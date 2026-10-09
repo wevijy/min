@@ -1,22 +1,22 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-SIZE-CEILING-IS-SILENT` шаг 2: группа, собранная ЗА прежним
-//! потолком, работает.
+//! `GROUP-SIZE-CEILING-IS-SILENT` step 2: a group assembled BEYOND the former
+//! ceiling works.
 //!
-//! Прежний потолок — 34 участника (`probe_welcome_cap_group_size`: Welcome
-//! 35-го = 8238 Б против `MAX_WELCOME_BYTES` = 8192). Приёмка этого шага —
-//! не «Welcome уехал», а рабочая группа: новичок расшифровывает сообщения
-//! остальных, остальные — его, и следующий Commit применяют все.
+//! The former ceiling was 34 members (`probe_welcome_cap_group_size`: the Welcome
+//! for member 35 = 8238 B against `MAX_WELCOME_BYTES` = 8192). The acceptance of this step is
+//! not "the Welcome went out" but a working group: the newcomer decrypts the messages of
+//! the others, the others decrypt its, and all apply the next Commit.
 //!
-//! Сцена гоняет НАСТОЯЩИЙ залп добавления через кодек в обе стороны:
-//! `build_mls_add_burst` → байты → `parse_carried` → `handle_welcome` /
-//! `apply_commit_for_group`. Так рука утверждает, что провод донёс артефакт,
-//! а не что реестр умеет складывать числа.
+//! The scene runs a REAL add burst through the codec in both directions:
+//! `build_mls_add_burst` → bytes → `parse_carried` → `handle_welcome` /
+//! `apply_commit_for_group`. This way the arm asserts that the wire carried the artifact,
+//! not that the registry can add numbers.
 //!
-//! **Контрфакт встроен**: тот же залп, разобранный строгим `parse`
-//! (потолки одиночного пакета), обязан отдать пустые поля — то есть ровно
-//! вчерашнее поведение. Зелёный контрфакт значил бы, что приёмка смотрит не
-//! на тот механизм.
+//! **A counterfactual is built in**: the same burst, parsed by the strict `parse`
+//! (single-packet ceilings), must yield empty fields — that is, exactly
+//! yesterday's behaviour. A green counterfactual would mean the acceptance looks at not
+//! the right mechanism.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::GroupRegistry;
@@ -74,8 +74,8 @@ fn a_group_past_the_old_ceiling_still_talks() {
         )
         .expect("create_group");
 
-    // Справка об исполнении: сколько добавлений прошло через провод и
-    // сколько из них были ЗА прежним потолком.
+    // Execution reference: how many additions went through the wire, and
+    // how many of them were BEYOND the former ceiling.
     let mut over_old_cap = 0usize;
     let mut last: Option<Added> = None;
 
@@ -100,7 +100,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
             over_old_cap += 1;
         }
 
-        // На провод — тем же сборщиком, что и продакшн.
+        // To the wire — with the same builder as production.
         let burst = min_lxmf::build_mls_add_burst(
             &owner,
             src,
@@ -118,8 +118,8 @@ fn a_group_past_the_old_ceiling_still_talks() {
             burst,
         };
 
-        // Новичок читает СВОЙ Welcome из залпа, как это делает приёмный путь
-        // носителя (`handle_incoming_group_meta_pushing` → `parse_carried`).
+        // The newcomer reads ITS OWN Welcome from the burst, as the receiving path of
+        // the carrier does (`handle_incoming_group_meta_pushing` → `parse_carried`).
         let parsed = min_lxmf::parse_carried(&added.burst).expect("parse burst");
         let relay = parsed
             .welcome_relay
@@ -136,7 +136,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
                 .expect("join from the carried Welcome");
         }
 
-        // Старые члены применяют Commit из того же залпа.
+        // The old members apply the Commit from the same burst.
         let commit = parsed
             .mls_commit
             .as_ref()
@@ -176,12 +176,12 @@ fn a_group_past_the_old_ceiling_still_talks() {
          краем: {over_old_cap} добавлений за cap'ом"
     );
 
-    // --- Контрфакт: строгий разбор того же залпа теряет Welcome.
+    // --- Counterfactual: the strict parse of the same burst loses the Welcome.
     //
-    // Режется ровно та половина, что переросла свой потолок: Welcome 9504 Б
-    // против 8192, Commit 4130 Б — под своим cap'ом и уцелел. Залп без
-    // Welcome'а — это и есть вчерашнее поведение: новичку приезжает пакет,
-    // из которого вступать нечем.
+    // Exactly the half that outgrew its ceiling is cut: the Welcome 9504 B
+    // against 8192, the Commit 4130 B — under its own cap, and it survived. A burst without a
+    // Welcome is exactly yesterday's behaviour: a package arrives at the newcomer from which
+    // there is nothing to join with.
     let strict = min_lxmf::parse(&last.burst).expect("parse не падает");
     assert!(
         (last.welcome_len as u64) > min_lxmf::MAX_WELCOME_BYTES
@@ -200,7 +200,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
          контрфакт про Welcome, а не про «строгий разбор теряет всё»"
     );
 
-    // --- 1. Новичок читает сообщения группы.
+    // --- 1. The newcomer reads the messages of the group.
     let newcomer = members.len() - 1;
     let text = b"the group outgrew its field and kept talking";
     let ct = owner_reg
@@ -216,7 +216,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
         .expect("новичок обязан расшифровать сообщение владельца");
     assert_eq!(got, text);
 
-    // --- 2. Остальные читают сообщения новичка.
+    // --- 2. The others read the messages of the newcomer.
     let reply = b"and the newcomer is heard by the rest";
     let ct = members[newcomer]
         .reg
@@ -234,7 +234,7 @@ fn a_group_past_the_old_ceiling_still_talks() {
         assert_eq!(got, reply, "member {probe}");
     }
 
-    // --- 3. Следующий Commit применяют все, и разговор продолжается.
+    // --- 3. All apply the next Commit, and the conversation continues.
     let mut extra = Member::new();
     let extra_src = lxmf_dest(&extra.id);
     owner_reg

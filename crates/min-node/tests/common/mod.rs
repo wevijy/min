@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Общие помощники интеграционных тестов `min-node`.
+//! Shared helpers for the `min-node` integration tests.
 //!
-//! Модуль подключается в каждый тест-бинарь через `mod common;`. Именно
-//! `common/mod.rs`, а не свободный `common.rs`: интеграционные тесты —
-//! отдельные бинари, и файл верхнего уровня в `tests/` cargo собрал бы как
-//! ещё один тест-таргет (пустой, но с собственным прогоном).
+//! The module is pulled into each test binary via `mod common;`. It is precisely
+//! `common/mod.rs`, not a free `common.rs`: integration tests are
+//! separate binaries, and a top-level file in `tests/` would be built by cargo as
+//! one more test target (empty, but with its own run).
 //!
-//! `dead_code` здесь глушится осознанно и по построению, а не «чтобы не
-//! мешало»: модуль включается целиком в 33 бинаря, каждый берёт из него
-//! своё, и «не используется В ЭТОМ бинаре» — не признак мёртвого кода.
+//! `dead_code` is silenced here deliberately and by construction, not "so that it
+//! does not get in the way": the module is included whole in 33 binaries, each takes its own
+//! part of it, and "not used IN THIS binary" is not a sign of dead code.
 
 #![allow(dead_code)]
 
@@ -16,39 +16,39 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Каталог под БД одного узла сцены. Путь уникален БЕЗУСЛОВНО.
+/// Directory for the DB of one scene node. The path is unique UNCONDITIONALLY.
 ///
-/// `TEST-TMPDB-TAG-IS-ROLE-NOT-ARM`. Раньше эта функция была скопирована в
-/// каждый тест-файл, и различителем пути служила роль узла (`"a"`/`"b"`) плюс
-/// `pid` и `now_ms`. Обе руки одной сцены живут в ОДНОМ процессе и стартуют
-/// параллельно: `pid` у них общий, а `now_ms` совпадает, стоит машине быть
-/// занятой. Путь совпал ⇒ БД одна на двоих ⇒ вторая рука падает на
-/// `UNIQUE constraint failed: outbox.send_id` (`send_id` в сценах —
-/// фиксированный литерал). Замерено на `propagation_upload_reject_e2e`:
-/// 0 падений из 4 прогонов без соседнего тест-бинарника и 2 из 3 с ним.
+/// `TEST-TMPDB-TAG-IS-ROLE-NOT-ARM`. Previously this function was copied into
+/// each test file, and the path discriminator was the node's role (`"a"`/`"b"`) plus
+/// `pid` and `now_ms`. Both arms of one scene live in ONE process and start
+/// in parallel: their `pid` is shared, and `now_ms` coincides whenever the machine is
+/// busy. The path coincided ⇒ one DB for both ⇒ the second arm fails on
+/// `UNIQUE constraint failed: outbox.send_id` (`send_id` in the scenes is a
+/// fixed literal). Measured on `propagation_upload_reject_e2e`:
+/// 0 failures in 4 runs without a neighboring test binary, and 2 of 3 with it.
 ///
-/// Лечение — не «добавить тег руки»: это снова рассуждение о том, совпадут ли
-/// значения, и оно держится на догадливости автора следующего теста.
-/// Уникальность здесь обеспечена конструкцией:
+/// The remedy is not "add a tag per arm": that is again reasoning about whether the
+/// values will coincide, and it relies on the cleverness of the next test's author.
+/// Uniqueness is guaranteed here by construction:
 ///
-/// * `SEQ` — счётчик, уникальный внутри процесса; две руки одной сцены
-///   получают разные каталоги независимо от часов и тегов;
-/// * `pid` — разводит параллельные тест-бинари;
-/// * имя тест-крейта (`CARGO_CRATE_NAME`) — разводит сцены между собой и
-///   сохраняет то, ради чего в копиях писали префикс вручную: по каталогу
-///   видно, чей он. Берётся автоматически, поэтому разъехаться с именем файла
-///   не может;
-/// * `now_ms` — разводит ПОВТОРНЫЕ прогоны: `pid` система переиспользует, и
-///   без часов новый прогон мог бы попасть в каталог, оставшийся от старого.
+/// * `SEQ` — a counter unique within the process; two arms of one scene
+///   get different directories regardless of clocks and tags;
+/// * `pid` — separates parallel test binaries;
+/// * the test crate name (`CARGO_CRATE_NAME`) — separates scenes from each other and
+///   keeps what the copies used to do with a hand-written prefix: the directory shows
+///   whose it is. It is taken automatically and so cannot drift away from
+///   the file name;
+/// * `now_ms` — separates REPEATED runs: the system reuses `pid`, and
+///   without the clock a new run could land in a directory left by an old one.
 ///
-/// Последний довод всё же вероятностный, поэтому он не единственная защита:
-/// совпадение проверяется явно и падает громко. Молча войти в чужой каталог
-/// хуже, чем не запуститься.
+/// The last argument is still probabilistic, so it is not the only defense:
+/// coincidence is checked explicitly and fails loudly. Silently entering a foreign
+/// directory is worse than not starting.
 pub fn tmp_db(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    // Подмести вчерашнее — один раз на процесс, на входе, а не на выходе.
-    // Точка выбрана потому, что она единственная общая у всех 39 тест-бинарей;
-    // на выходе такой точки нет и быть не может (см. `TMP_LEFTOVER_TTL`).
+    // Sweep yesterday's leftovers — once per process, on entry, not on exit.
+    // The point was chosen because it is the only one shared by all 39 test binaries;
+    // there is no such point on exit, and there cannot be (see `TMP_LEFTOVER_TTL`).
     static SWEPT: std::sync::Once = std::sync::Once::new();
     SWEPT.call_once(|| {
         let cutoff = std::time::SystemTime::now() - TMP_LEFTOVER_TTL;
@@ -71,65 +71,66 @@ pub fn tmp_db(tag: &str) -> PathBuf {
     dir.join("messages.db")
 }
 
-/// Потолок ожидания одного этапа сценария (`wait_for`).
+/// Ceiling on the wait for one stage of a scenario (`wait_for`).
 ///
-/// `TEST-TIMEOUT-LITERALS-84`: это число стояло голым литералом
-/// `Duration::from_secs(60)` **86 раз в 14 файлах**, и по коду не было видно
-/// ни что это один и тот же предохранитель, ни какой у него запас. Разбор
-/// ниже существовал ровно в одной копии (`group_5node_scale.rs`); теперь он
-/// один на все сцены — вместе с самим числом.
+/// `TEST-TIMEOUT-LITERALS-84`: this number stood as a bare literal
+/// `Duration::from_secs(60)` **86 times in 14 files**, and from the code one could not see
+/// that it is one and the same circuit breaker, nor what its margin is. The analysis
+/// below existed in exactly one copy (`group_5node_scale.rs`); now it is
+/// one for all scenes — together with the number itself.
 ///
-/// **Откуда 60 с.** Число историческое — выбрано «с запасом» ещё когда весь
-/// тест стоил ~4 с, и до 2026-08 ни разу не пересматривалось. Его нельзя
-/// читать как «этап обязан уложиться в минуту»: это предохранитель от
-/// зависания, а не бюджет. Реальный бюджет — время всего теста, и оно
-/// измерено:
+/// **Where 60 s comes from.** The number is historical — chosen "with a margin" back when the
+/// whole test cost ~4 s, and never revisited until 2026-08. It must not be
+/// read as "a stage must finish within a minute": it is a guard against
+/// hanging, not a budget. The real budget is the time of the whole test, and it is
+/// measured:
 ///
-/// | режим | wall теста |
+/// | mode | wall time of the test |
 /// |---|---|
-/// | тихая машина | 2.7 с |
-/// | 1 ядро + 6 конкурентов (7-кратная переподписка) | 34–46 с |
-/// | то же + debug-`opt-level` на крипто-зависимостях | 6.8 с |
+/// | quiet machine | 2.7 s |
+/// | 1 core + 6 competitors (7× oversubscription) | 34–46 s |
+/// | the same + debug `opt-level` on crypto dependencies | 6.8 s |
 ///
-/// Диапазон голодающей руки — три разные сцены по фоновой нагрузке, медианы
-/// 3–4 повторов каждая (`docs/e2e-convergence.md` §8.3, §8.4). Голодающая
-/// рука между сценами не воспроизводится, тихая — воспроизводится до 0.06 с.
-/// Профильная строфа живёт в корневом `Cargo.toml`; там же замер, почему она
-/// адресная, а не `"*"`.
+/// The range of the starved arm: three different scenes by background load, medians
+/// of 3–4 repeats each (`docs/e2e-convergence.md` §8.3, §8.4). The starved
+/// arm is not reproduced between scenes; the quiet one is, down to 0.06 s.
+/// The profile stanza lives in the root `Cargo.toml`; the measurement of why it is
+/// targeted rather than `"*"` is there too.
 ///
-/// **Менять нельзя вслепую.** Если тест начал упираться в этот потолок —
-/// это регрессия сходимости либо голодание по процессору (см.
-/// `docs/e2e-convergence.md`), и чинить надо причину. Поднятие потолка
-/// прячет и дефект, и следующую регрессию — ровно тот исход, из-за которого
-/// задача `E2E-DEBUG-CPU-CLIFF` и заведена. Теперь такое поднятие ещё и
-/// общее для всех сцен разом — тем более не вслепую.
+/// **Do not change blindly.** If a test has started hitting this ceiling —
+/// this is a convergence regression or CPU starvation (see
+/// `docs/e2e-convergence.md`), and the cause must be fixed. Raising the ceiling
+/// hides both the defect and the next regression — exactly the outcome for which the
+/// task `E2E-DEBUG-CPU-CLIFF` was opened. Now such a raise is also
+/// shared by all scenes at once — all the more reason not to do it blindly.
 pub const E2E_STAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Сколько ждём выхода узловых петель после `cancel()`.
+/// How long we wait for the node loops to exit after `cancel()`.
 ///
-/// `E2E-5NODE-UNBOUNDED-JOIN`: в `group_5node_scale` финальный
-/// `tokio::join!(ja, jb, jc, jd, je)` стоял БЕЗ потолка. Пока петли выходят —
-/// разницы нет; в тот день, когда одна из них перестанет реагировать на
-/// `cancel()`, тест не упадёт с диагнозом, а повиснет до потолка всего
-/// прогона — то есть самый интересный дефект превратится в «CI завис».
-/// Остальные сцены давно ждут выхода под `timeout`; здесь то же число.
+/// `E2E-5NODE-UNBOUNDED-JOIN`: in `group_5node_scale` the final
+/// `tokio::join!(ja, jb, jc, jd, je)` stood WITHOUT a ceiling. While the loops exit,
+/// there is no difference. On the day one of them stops reacting to
+/// `cancel()`, the test will not fail with a diagnosis but will hang until the
+/// ceiling of the whole run
+/// — the most interesting defect turns into "CI hung".
+/// The other scenes have long waited for exit under `timeout`; here it is the same number.
 pub const E2E_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
-/// Убрать каталоги сцены после УСПЕШНОГО прогона.
+/// Remove the scene's directories after a SUCCESSFUL run.
 ///
-/// Каталоги под БД никто не удалял, и в `/tmp` копились остатки каждого
-/// прогона (на этой машине их нашлось несколько десятков по ~1 МБ). Это не
-/// только мусор: `/tmp` здесь — tmpfs, то есть остатки занимают оперативную
-/// память до перезагрузки.
+/// Nobody deleted the DB directories, and in `/tmp` the remnants of every
+/// run piled up (several dozen of ~1 MB were found on this machine). This is not
+/// only garbage: `/tmp` here is tmpfs, that is, the remnants occupy RAM
+/// until reboot.
 ///
-/// Зовётся ЯВНО и только на успешном пути. Автоматической уборки по `Drop`
-/// тут намеренно нет: каталог упавшей сцены — улика (в нём лежит БД с тем
-/// состоянием, на котором тест сломался), и стирать её ради чистоты значит
-/// менять отладку на опрятность.
+/// Called EXPLICITLY and only on the success path. There is deliberately no automatic
+/// cleanup via `Drop` here: the directory of a failed scene is evidence (it holds the DB with the
+/// state on which the test broke), and erasing it for the sake of tidiness would mean
+/// trading debugging for neatness.
 ///
-/// Удаляем узко и с проверкой: только каталог внутри `temp_dir()`, только с
-/// нашим префиксом. Всё остальное игнорируем молча — уборка не имеет права
-/// ронять зелёный тест, но и права стереть чужое у неё тоже нет.
+/// We delete narrowly and with a check: only a directory inside `temp_dir()`, only with
+/// our prefix. Everything else is silently ignored — the cleanup has no right to
+/// break a green test, but it also has no right to erase someone else's files.
 pub fn discard_scene_dirs(db_paths: &[PathBuf]) {
     let tmp = std::env::temp_dir();
     for db in db_paths {
@@ -145,40 +146,40 @@ pub fn discard_scene_dirs(db_paths: &[PathBuf]) {
     }
 }
 
-/// Сколько остатки живут до подметания. Ровно сутки, и число это не круглое
-/// «на всякий случай».
+/// How long the remnants live before the sweep. Exactly one day, and the number is not a round
+/// "just in case" one.
 ///
-/// `TEST-TMPDIR-LEFTOVERS`: явную уборку выше зовут **2 сцены из 39**
-/// (`grep -rn discard_scene_dirs crates/min-node/tests`), и разнести её по
-/// остальным 37 механически нельзя — часть читает БД ПОСЛЕ остановки узлов,
-/// поэтому вызов обязан стоять после чтения, а не после `join`. Отсюда вторая
-/// половина: то, что явная уборка не забрала, забирается по возрасту.
+/// `TEST-TMPDIR-LEFTOVERS`: the explicit cleanup above is called by **2 scenes out of 39**
+/// (`grep -rn discard_scene_dirs crates/min-node/tests`), and mechanically spreading it to the
+/// remaining 37 is impossible — some read the DB AFTER the nodes stop, so the call must
+/// stand after the read, not after `join`. Hence the second half: whatever the explicit
+/// cleanup did not take is taken by age.
 ///
-/// Сутки — потому что уборка ПО ВОЗРАСТУ обязана не столкнуться с правилом
-/// «каталог упавшей сцены — улика». Улику читают в тот же заход, а не через
-/// день; при замеренной выработке 524 МБ в сутки (2132 каталога в `/tmp`
-/// 2026-09-01, все с сегодняшней меткой `now_ms` в имени) суточная отсечка
-/// держит tmpfs в пределах ~0.5 ГБ из 16 ГБ вместо неограниченного роста.
-/// Заодно она делает неважной тонкость с mtime каталога: он не обновляется
-/// при записи в лежащий внутри файл, но ни одна сцена не живёт сутки.
+/// A day, because cleanup BY AGE must not collide with the rule
+/// "the directory of a failed scene is evidence". The evidence is read in the same session, not
+/// a day later; at a measured yield of 524 MB per day (2132 directories in `/tmp`
+/// on 2026-09-01, all with today's `now_ms` label in the name), the daily cutoff keeps
+/// tmpfs within ~0.5 GB out of 16 GB instead of unbounded growth.
+/// It also makes a subtlety about the directory mtime irrelevant: it is not updated
+/// on writes into a file inside it, but no scene lives for a day.
 pub const TMP_LEFTOVER_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Подмести остатки прошлых прогонов в `root`: всё наше, что старше
-/// `older_than`. Возвращает **число убранных входов** — не «получилось ли»:
-/// ноль без счётчика значит «не видно», а не «нечего было убирать».
+/// Sweep the remnants of past runs in `root`: everything of ours that is older than
+/// `older_than`. Returns the **number of entries removed** — not "whether it succeeded":
+/// zero without a counter means "not visible", not "there was nothing to remove".
 ///
-/// Отсечка передаётся аргументом, а не берётся из часов внутри, чтобы у
-/// сборщика была сцена: тест двигает границу, а не системное время.
+/// The cutoff is passed as an argument, not taken from the clock inside, so that the
+/// sweeper has a scene: the test moves the boundary, not the system time.
 ///
-/// Две половины, и обе несущие. **Префикс** — что вообще наше (`min-`; его
-/// носят и каталоги сцен `min-node`, и файлы `min-store-sec9-*.db`, и
-/// `min-ffi-*`). **Возраст** — что уже мертво. Знающий только префикс стёр бы
-/// живую сцену соседнего бинаря, знающий только возраст — чужой
+/// Two halves, both load-bearing. **Prefix** — what is ours at all (`min-`; it is carried
+/// by the scene directories of `min-node`, the files `min-store-sec9-*.db`, and
+/// `min-ffi-*`). **Age** — what is already dead. Someone who knows only the prefix would erase a
+/// live scene of a neighboring binary; someone who knows only the age would erase a foreign one.
 /// `systemd-private-*`.
 ///
-/// Ошибки игнорируются молча и поодиночке: уборка не имеет права уронить
-/// зелёный тест, а вход, который в этот момент удаляет соседний процесс, —
-/// нормальное состояние, а не отказ.
+/// Errors are ignored silently and one at a time: the cleanup has no right to bring down
+/// a green test, and an entry that a neighboring process is deleting at that moment is
+/// a normal state, not a failure.
 pub fn sweep_stale_scene_dirs(root: &std::path::Path, older_than: std::time::SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -209,22 +210,22 @@ pub fn sweep_stale_scene_dirs(root: &std::path::Path, older_than: std::time::Sys
     removed
 }
 
-/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: в этих сценах человек говорит
-/// «да».
+/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: in these scenes the person says
+/// "yes".
 ///
-/// Приглашение, которое никто не пиннул, узел больше не принимает молча — он
-/// заводит строку вопроса и ждёт ответа (`NodeEvent::GroupInviteOffered`).
-/// Сцены ниже про провод и про состояние группы, а не про согласие, поэтому
-/// их коллектор отвечает «да» за пользователя. Само согласие меряется
-/// отдельно, в `group_unpinned_invite_consent.rs`, и здесь не дублируется.
+/// An invitation that nobody pinned: the node no longer accepts it silently; it
+/// opens a question row and waits for the answer (`NodeEvent::GroupInviteOffered`).
+/// The scenes below are about the wire and the group state, not about consent, so
+/// their collector answers "yes" on the user's behalf. Consent itself is measured
+/// separately, in `group_unpinned_invite_consent.rs`, and is not duplicated here.
 ///
-/// Встаёт между событийным каналом узла и сценой: события передаёт
-/// как есть, а на вопрос по дороге отвечает «да».
+/// Sits between the node's event channel and the scene: it passes events
+/// through as they are, and answers the question on the way with "yes".
 ///
-/// Прослойка, а не правка каждого `wait_for`: сцена продолжает читать тот же
-/// `Receiver` и про вопрос ничего не знает. Узлу при этом нужен командный
-/// канал — ответ едет обычной командой `AnswerGroupInvite`, тем же путём,
-/// каким его шлёт UI.
+/// A shim, not an edit of every `wait_for`: the scene keeps reading the same
+/// `Receiver` and knows nothing about the question. The node, however, needs the command
+/// channel — the answer travels as an ordinary `AnswerGroupInvite` command, by the same path
+/// by which the UI sends it.
 pub fn events_answering_invites(
     mut from_node: tokio::sync::mpsc::Receiver<min_node::NodeEvent>,
     cmd_tx: tokio::sync::mpsc::Sender<min_node::NodeCommand>,
@@ -342,24 +343,24 @@ pub fn scene_pairs(
     pairs
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: свести broadcast-кадры к
-/// СООБЩЕНИЯМ.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: reduce broadcast frames to
+/// MESSAGES.
 ///
-/// Групповая мета за `min_packet::mtu::ORIGINATOR_WIRE_MAX` уходит нарезкой
-/// (`min:group_meta_frag`), поэтому «сколько кадров» перестало отвечать на
-/// вопрос «сколько сообщений»: один Welcome — это 10–24 кадра. Функция
-/// расшифровывает кадры ключом получателя, склеивает нарезку по
-/// `(source_hash, blob_id)` и отдаёт по одному исходному signed-wire на
-/// сообщение, в порядке завершения.
+/// Group meta over `min_packet::mtu::ORIGINATOR_WIRE_MAX` goes out split
+/// (`min:group_meta_frag`), so "how many frames" stopped answering
+/// "how many messages": one Welcome is 10–24 frames. The function
+/// decrypts the frames with the recipient's key, glues the split parts together by
+/// `(source_hash, blob_id)`, and yields one original signed wire per
+/// message, in order of completion.
 ///
-/// Что она НЕ прячет, и это её главное свойство: незавершённая нарезка не
-/// отдаётся вовсе. У теста, ожидавшего сообщение, счёт станет нулевым, а не
-/// «почти единицей» — потерянный фрагмент обязан краснеть, потому что в
-/// продакшне он хоронит сообщение целиком.
+/// What it does NOT hide, and this is its main property: an incomplete split is not
+/// yielded at all. For a test awaiting a message, the count will be zero, not
+/// "almost one" — a lost fragment must turn red, because in production it buries
+/// the message entirely.
 ///
-/// Кадры, не расшифровываемые этим ключом (адресованные другому получателю),
-/// пропускаются молча — сцена вправе слать нескольким. Кадры запечатаны
-/// парой сцены от `sender` ([`scene_pairs`]).
+/// Frames not decryptable with this key (addressed to another recipient)
+/// are skipped silently — a scene is entitled to send to several. The frames are sealed by
+/// the scene's pair from `sender` ([`scene_pairs`]).
 pub fn group_meta_messages(
     frames: &[Vec<u8>],
     recipient: &min_identity::PrivateIdentity,
@@ -399,10 +400,10 @@ pub fn group_meta_messages(
             continue;
         }
         slot.1.insert(frag.index, frag.chunk.clone());
-        // Последняя часть нарезки из трёх и более — паритет, а не данные.
-        // Правило берётся у продукта, а не пересчитывается здесь: копии уже
-        // расходились. Потерянную часть этот сборщик по паритету НЕ чинит —
-        // намеренно, иначе потеря в тесте перестала бы краснеть.
+        // The last part of a split of three or more is parity, not data.
+        // The rule is taken from the product, not recomputed here: the copies had already
+        // diverged. This assembler does NOT repair a lost part by parity —
+        // deliberately, otherwise a loss in the test would stop turning red.
         let n_data = min_node::group_session::data_parts(slot.0);
         if (0..n_data).all(|i| slot.1.contains_key(&(i as u16))) {
             let (_, chunks) = bufs.remove(&key).expect("только что вставлен");

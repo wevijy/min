@@ -1,75 +1,75 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F16`: бюджет времени на установление Link'а — **по расстоянию до
-//! адресата, а не одной константой на всех**.
+//! `PKT-F16`: the time budget for establishing a Link — **by the distance to the
+//! destination, not one constant for everyone**.
 //!
-//! Пакету, идущему через десять ретрансляторов, до адресата и обратно нужно
-//! ровно вдесятеро больше времени, чем соседскому. Число хопов у нас лежит в
-//! таблице путей с самого первого announce ([`min_path::PathEntry::hops`],
-//! `known_destinations.hops`), но до `PKT-F16` ни один дедлайн его не читал:
-//! `TIMEOUT_PER_HOP` давал ноль хитов по всему workspace. Отсюда отказ
-//! `SecureSessionFailed{"ratchet Link handshake timeout (no LinkProof)"}` у
-//! дальнего собеседника **по дедлайну, а не по потере**.
+//! A packet travelling through ten relays needs to reach the destination and back
+//! exactly ten times as much time as a neighbour's. The hop count for us lies in
+//! the path table since the very first announce ([`min_path::PathEntry::hops`],
+//! `known_destinations.hops`), but before `PKT-F16` no deadline read it:
+//! `TIMEOUT_PER_HOP` produced zero hits across the whole workspace. Hence the failure
+//! `SecureSessionFailed{"ratchet Link handshake timeout (no LinkProof)"}` for a
+//! distant peer **by deadline, not by loss**.
 //!
-//! Reference: `RNS/Link.py:282-284` — инициатор считает
+//! Reference: `RNS/Link.py:282-284` — the initiator computes
 //! `establishment_timeout = first_hop_timeout(dest) + ESTABLISHMENT_TIMEOUT_PER_HOP
-//! × max(1, Transport.hops_to(dest))`, где `ESTABLISHMENT_TIMEOUT_PER_HOP =
+//! × max(1, Transport.hops_to(dest))`, where `ESTABLISHMENT_TIMEOUT_PER_HOP =
 //! RNS.Reticulum.DEFAULT_PER_HOP_TIMEOUT = 6` (`Link.py:75`,
 //! `Reticulum.py:141`).
 //!
-//! **Три расхождения с RNS — осознанные, не недоделки.**
+//! **Three divergences from RNS — deliberate, not unfinished work.**
 //!
-//! 1. **Слагаемого `first_hop_timeout` нет.** В RNS оно выводится из битрейта
-//!    интерфейса; у нас модели полосы нет вовсе (та же дыра заведена как G9 в
-//!    `docs/rns-diff/transport-routing.md`). Складывать с нулём честнее, чем
-//!    подставить выдуманное число.
-//! 2. **Неизвестное расстояние НЕ равно `PATHFINDER_M`.** `Transport.hops_to`
-//!    при отсутствии пути возвращает 128 (`Transport.py:2630-2638`), и RNS
-//!    может себе это позволить: он LR **маршрутизирует** и без записи в таблице
-//!    вообще не отправит. Мы LR флудим (`SIM-FIND-1`), поэтому «пути не знаю»
-//!    у нас — рабочий режим, а не отказ, и 6 × 128 = 768 с ожидания были бы не
-//!    щедростью, а зависанием. Не знаем расстояния — остаётся прежний плоский
-//!    базис.
-//! 3. **Потолок.** `hops` приходит из чужой визитки, то есть это ввод
-//!    недоброжелателя: announce с `hops = 127` купил бы ему 762 с нашей RAM на
-//!    каждую запись pending-Link'а. Потолок — [`LINK_PROOF_WAIT_MAX`].
+//! 1. **The `first_hop_timeout` term is absent.** In RNS it is derived from the interface bitrate;
+//!    we have no bandwidth model at all (the same gap is logged as G9 in
+//!    `docs/rns-diff/transport-routing.md`). Adding zero is more honest than
+//!    substituting an invented number.
+//! 2. **An unknown distance is NOT equal to `PATHFINDER_M`.** `Transport.hops_to`
+//!    returns 128 when there is no path (`Transport.py:2630-2638`), and RNS
+//!    can afford that: it **routes** LR and never even sends without an entry in
+//!    the table. We flood LR (`SIM-FIND-1`), so "path unknown"
+//!    is a working mode for us, not a refusal, and 6 × 128 = 768 s of waiting would not be
+//!    generosity but a hang. If the distance is unknown, the previous flat
+//!    basis remains.
+//! 3. **The ceiling.** `hops` comes from a foreign announce, i.e. it is input
+//!    from an adversary: an announce with `hops = 127` would buy them 762 s of our RAM on
+//!    each pending-Link record. The ceiling is [`LINK_PROOF_WAIT_MAX`].
 
 use std::time::Duration;
 
 use min_identity::ADDRESS_LEN;
 use min_path::PathTable;
 
-/// Сколько времени добавляет один хоп к бюджету установления Link'а.
+/// How much time one hop adds to the Link establishment budget.
 ///
-/// Reference: `RNS/Reticulum.py:141` `DEFAULT_PER_HOP_TIMEOUT = 6`, который
-/// `RNS/Link.py:75` переименовывает в `ESTABLISHMENT_TIMEOUT_PER_HOP`, а
-/// `RNS/Transport.py:1574` использует для транзитного `proof_timeout`.
+/// Reference: `RNS/Reticulum.py:141` `DEFAULT_PER_HOP_TIMEOUT = 6`, which
+/// `RNS/Link.py:75` renames to `ESTABLISHMENT_TIMEOUT_PER_HOP`, and
+/// `RNS/Transport.py:1574` uses for the transit `proof_timeout`.
 pub(crate) const ESTABLISHMENT_TIMEOUT_PER_HOP: Duration = Duration::from_secs(6);
 
-/// Потолок окна ожидания `LinkProof`.
+/// Ceiling of the `LinkProof` wait window.
 ///
-/// Равен [`crate::ratchet_session::RATCHET_PENDING_TTL`], и это не совпадение:
-/// весь handshake обязан уложиться в него, `gc_expired` снимает запись
-/// реестра ровно на этом сроке. Ждать LP дольше, чем живёт сам handshake,
-/// значит держать заведомо осиротевшую запись — инициатор бы получил LP,
-/// которому уже некуда приехать.
+/// Equal to [`crate::ratchet_session::RATCHET_PENDING_TTL`], and this is not a coincidence:
+/// the whole handshake must fit within it, and `gc_expired` removes the record of the
+/// registry exactly at that deadline. Waiting for LP longer than the handshake itself lives
+/// means keeping a record that is known to be orphaned — the initiator would receive an LP
+/// with nowhere left to arrive.
 ///
-/// Той же величиной ограничены и Link'и Resource-плеча, у которых реестра
-/// сессий нет: там потолок стережёт не согласованность, а RAM — `hops` в него
-/// приходит из чужой визитки (см. расхождение 3 в доке модуля).
+/// The Links of the Resource arm are bounded by the same value, and they have no session
+/// registry: there the ceiling guards not consistency but RAM — `hops` reaches it from a
+/// foreign announce (see divergence 3 in the module doc).
 pub(crate) const LINK_PROOF_WAIT_MAX: Duration = crate::ratchet_session::RATCHET_PENDING_TTL;
 
-/// Расстояние до адресата в хопах — из таблицы путей в RAM, затем из строки
-/// `known_destinations` на диске.
+/// Distance to the destination in hops — from the path table in RAM, then from the
+/// `known_destinations` row on disk.
 ///
-/// Mirror `RNS/Transport.py:2630-2638 hops_to`, но `None` вместо
-/// `PATHFINDER_M` при неизвестном пути (расхождение 2 в доке модуля).
+/// Mirror of `RNS/Transport.py:2630-2638 hops_to`, but `None` instead of
+/// `PATHFINDER_M` for an unknown path (divergence 2 in the module doc).
 ///
-/// Порядок «RAM, потом диск» тот же, что у
-/// [`crate::pq_bundle_session::pq_readiness`], и по той же причине: обе записи
-/// пишет один и тот же приём announce (`handlers::handle_incoming_announce`),
-/// но у RAM-таблицы есть cap `MAX_KNOWN_DESTINATIONS` — вытеснённый путь
-/// остаётся только на диске. `path_table = None` — для вызывающих, у которых
-/// под рукой лишь store (плечо Resource'а).
+/// The order "RAM, then disk" is the same as for
+/// [`crate::pq_bundle_session::pq_readiness`], and for the same reason: both records are
+/// written by the same announce intake (`handlers::handle_incoming_announce`),
+/// but the RAM table has a cap `MAX_KNOWN_DESTINATIONS` — an evicted path
+/// remains only on disk. `path_table = None` — for callers who have only the
+/// store at hand (the Resource arm).
 pub(crate) fn hops_to(
     dest: &[u8; ADDRESS_LEN],
     path_table: Option<&PathTable>,
@@ -85,14 +85,14 @@ pub(crate) fn hops_to(
         })
 }
 
-/// Сколько ждать `LinkProof` от адресата, до которого `hops` хопов.
+/// How long to wait for a `LinkProof` from a destination `hops` hops away.
 ///
-/// `base` — прежний плоский TTL вызывающего; он остаётся **полом**, а не
-/// заменяется. У RNS ретрансмита `LinkRequest` нет вовсе, у нас он есть
-/// (`SIM-FIND-6`, расписание 1 с/2 с/4 с), и все попытки обязаны укладываться
-/// в окно — иначе backoff тихо превратится в один-единственный выстрел. Ровно
-/// поэтому близкий пир (`hops` 0 или 1) получает тот же бюджет, что и до
-/// `PKT-F16`: 6 × 1 = 6 с оказалось бы КОРОЧЕ сегодняшних 10 с.
+/// `base` — the caller's previous flat TTL; it remains the **floor** and is not
+/// replaced. RNS has no retransmit of `LinkRequest` at all; we have one
+/// (`SIM-FIND-6`, schedule 1 s / 2 s / 4 s), and all attempts must fit
+/// within the window — otherwise the backoff would quietly become a single shot. Exactly
+/// for that reason a nearby peer (`hops` 0 or 1) gets the same budget as before
+/// `PKT-F16`: 6 × 1 = 6 s would turn out SHORTER than today's 10 s.
 pub(crate) fn link_proof_wait(base: Duration, hops: Option<u8>) -> Duration {
     let scaled = ESTABLISHMENT_TIMEOUT_PER_HOP * u32::from(hops.unwrap_or(0).max(1));
     scaled.max(base).min(LINK_PROOF_WAIT_MAX)
@@ -103,13 +103,13 @@ mod tests {
     use super::*;
     use min_identity::PrivateIdentity;
 
-    /// Базис вызывающих (оба плеча Link'а живут на 10 с).
+    /// Basis for the callers (both arms of the Link live for 10 s).
     const BASE: Duration = Duration::from_secs(10);
 
     #[test]
     fn near_peer_budget_is_unchanged() {
-        // Ни расстояния не знаем, ни хопа не прошли, ни один хоп — всё это
-        // прежние 10 с. Правка не имеет права трогать соседа.
+        // We know neither the distance, nor a hop traversed, nor a single hop — all of this
+        // is the former 10 s. The change has no right to touch the neighbour.
         for hops in [None, Some(0), Some(1)] {
             assert_eq!(link_proof_wait(BASE, hops), BASE, "hops = {hops:?}");
         }
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn far_peer_budget_grows_per_hop() {
-        // 6 с/хоп начинают перебивать пол с двух хопов.
+        // 6 s/hop starts to override the floor from two hops.
         assert_eq!(link_proof_wait(BASE, Some(2)), Duration::from_secs(12));
         assert_eq!(link_proof_wait(BASE, Some(3)), Duration::from_secs(18));
         assert_eq!(link_proof_wait(BASE, Some(4)), Duration::from_secs(24));
@@ -125,8 +125,8 @@ mod tests {
 
     #[test]
     fn budget_never_outlives_the_handshake_window() {
-        // Потолок держит ВСЕ значения, включая враждебные: `hops` приезжает
-        // из чужой визитки.
+        // The ceiling holds ALL values, including hostile ones: `hops` arrives
+        // from a foreign announce.
         for hops in 0u8..=u8::MAX {
             assert!(
                 link_proof_wait(BASE, Some(hops)) <= crate::ratchet_session::RATCHET_PENDING_TTL,
@@ -136,9 +136,9 @@ mod tests {
         assert_eq!(link_proof_wait(BASE, Some(127)), LINK_PROOF_WAIT_MAX);
     }
 
-    /// `SIM-FIND-6`-инвариант: весь backoff LR (1 + 2 + 4 = 7 с) обязан
-    /// помещаться в окно при ЛЮБОМ расстоянии — иначе ретрансмит перестанет
-    /// быть ретрансмитом.
+    /// `SIM-FIND-6` invariant: the whole LR backoff (1 + 2 + 4 = 7 s) must
+    /// fit within the window at ANY distance — otherwise the retransmit would cease
+    /// to be a retransmit.
     #[test]
     fn lr_retransmit_budget_fits_any_distance() {
         let backoff: Duration = crate::node::RATCHET_LR_RETRANSMIT_BASE * 7; // 1+2+4
@@ -158,7 +158,7 @@ mod tests {
         let store = min_store::Store::open_in_memory().expect("store");
         let mut table = PathTable::new();
 
-        // Ни там, ни там — расстояния нет (а не «0» и не 128).
+        // Neither there nor there — there is no distance (not "0" and not 128).
         assert_eq!(hops_to(&dest, Some(&table), Some(&store)), None);
 
         store

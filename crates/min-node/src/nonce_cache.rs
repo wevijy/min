@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! NonceCache — in-memory защита от replay-атак на decrypt-путь.
+//! NonceCache — in-memory protection against replay attacks on the decrypt path.
 //!
-//! Реализует C-S3 (SEC-8). The key is 32 bytes holding the 24-byte AEAD
+//! Implements C-S3 (SEC-8). The key is 32 bytes holding the 24-byte AEAD
 //! nonce of the sealed packet, zero-padded: a fresh random nonce per seal,
 //! so a repeat means a captured replay.
 //!
-//! Алгоритм — handroll LRU без новых depencency: `VecDeque` хранит
-//! insertion order (FIFO для capacity-eviction), `HashMap` даёт O(1) lookup
-//! и хранит `inserted_at_ms` для TTL.
+//! Algorithm: handrolled LRU with no new dependency: `VecDeque` holds
+//! insertion order (FIFO for capacity eviction), `HashMap` gives O(1) lookup
+//! and stores `inserted_at_ms` for the TTL.
 //!
-//! Долговременная персистентность — таблица `nonce_journal` (C-S3b);
-//! `populate_from` восстанавливает кэш после рестарта.
+//! Long-term persistence is the `nonce_journal` table (C-S3b);
+//! `populate_from` restores the cache after a restart.
 
 use std::collections::{HashMap, VecDeque};
 
-/// Дефолтная ёмкость in-memory кэша (решение SEC-8: LRU на 10k записей).
+/// Default capacity of the in-memory cache (SEC-8 decision: LRU of 10k entries).
 pub const DEFAULT_CAPACITY: usize = 10_000;
-/// Дефолтный TTL — 1 час (решение SEC-8: окно, которое журнал поднимает на boot).
+/// Default TTL: 1 hour (SEC-8 decision: the window the journal lifts on boot).
 pub const DEFAULT_TTL_MS: i64 = 60 * 60 * 1_000;
 
 /// A nonce the cache has seen: when, and whether the packet was proven.
@@ -28,7 +28,7 @@ struct Seen {
     proven: bool,
 }
 
-/// In-memory LRU-кэш увиденных nonce'ов.
+/// In-memory LRU cache of seen nonces.
 #[derive(Debug)]
 pub struct NonceCache {
     order: VecDeque<[u8; 32]>,
@@ -38,7 +38,7 @@ pub struct NonceCache {
 }
 
 impl NonceCache {
-    /// Создать кэш с заданной ёмкостью и TTL (мс).
+    /// Create a cache with the given capacity and TTL (ms).
     pub fn new(capacity: usize, ttl_ms: i64) -> Self {
         Self {
             order: VecDeque::with_capacity(capacity),
@@ -48,16 +48,16 @@ impl NonceCache {
         }
     }
 
-    /// Создать кэш с дефолтами (10k записей, 1ч TTL).
+    /// Create a cache with defaults (10k entries, 1h TTL).
     pub fn with_defaults() -> Self {
         Self::new(DEFAULT_CAPACITY, DEFAULT_TTL_MS)
     }
 
-    /// Проверить и записать nonce. Возвращает `true`, если впервые видим;
-    /// `false`, если это replay (уже в кэше и не expired).
+    /// Check and record a nonce. Returns `true` if it is seen for the first time;
+    /// `false` if it is a replay (already in the cache and not expired).
     ///
-    /// Истёкшие записи лениво не вычищаются — для этого есть
-    /// [`Self::evict_expired`] (зовётся периодически из tick'а).
+    /// Expired entries are not purged lazily — for that there is
+    /// [`Self::evict_expired`] (called periodically from the tick).
     pub fn check_and_record(&mut self, nonce: [u8; 32], now_ms: i64) -> bool {
         if self.contains(&nonce, now_ms) {
             return false;
@@ -69,12 +69,12 @@ impl NonceCache {
                 break;
             }
         }
-        // `NONCE-ORDER-GROWS-ON-POST-TTL-REACCEPT`: позицию в очереди заводит
-        // только НОВЫЙ nonce. Повторный приём после истечения TTL — штатный
-        // исход (см. `duplicate_after_ttl_is_fresh`), и безусловный
-        // `push_back` клал по второму экземпляру на каждый такой приём: `seen`
-        // перезаписывался, `order` рос. Форма — та же, что у сиблинга
-        // [`Self::populate_from`] тридцатью строками ниже.
+        // `NONCE-ORDER-GROWS-ON-POST-TTL-REACCEPT`: a queue position is created
+        // only by a NEW nonce. Re-acceptance after the TTL has expired is a normal
+        // outcome (see `duplicate_after_ttl_is_fresh`), and an unconditional
+        // `push_back` added a second entry on each such acceptance: `seen`
+        // was overwritten, `order` grew. The shape is the same as the sibling
+        // [`Self::populate_from`] thirty lines below.
         let fresh = Seen {
             at_ms: now_ms,
             proven: false,
@@ -104,7 +104,7 @@ impl NonceCache {
         self.seen.get(nonce).is_some_and(|s| s.proven)
     }
 
-    /// Удалить записи старше `ttl_ms` относительно `now_ms`.
+    /// Remove entries older than `ttl_ms` relative to `now_ms`.
     pub fn evict_expired(&mut self, now_ms: i64) {
         while let Some(front) = self.order.front() {
             let Some(inserted_at) = self.seen.get(front).map(|s| s.at_ms) else {
@@ -121,8 +121,8 @@ impl NonceCache {
         }
     }
 
-    /// Восстановить кэш из journal-выгрузки (boot-replay). Entries должны
-    /// быть отсортированы по `seen_at_ms` по возрастанию.
+    /// Restore the cache from a journal dump (boot replay). Entries must
+    /// be sorted by `seen_at_ms` in ascending order.
     pub fn populate_from(&mut self, entries: Vec<([u8; 32], i64)>) {
         for (nonce, at) in entries {
             if self.seen.len() >= self.capacity {
@@ -155,8 +155,8 @@ impl Default for NonceCache {
     }
 }
 
-/// Адаптер над [`NonceCache`] для интеграции в `node_loop`. Хранит pending-
-/// батч новых nonce'ов до следующего persist-tick'а (C-S3c).
+/// Adapter over [`NonceCache`] for integration into `node_loop`. Holds a pending
+/// batch of new nonces until the next persist tick (C-S3c).
 #[derive(Debug, Default)]
 pub struct NonceTracker {
     cache: NonceCache,
@@ -164,7 +164,7 @@ pub struct NonceTracker {
 }
 
 impl NonceTracker {
-    /// Создать tracker с дефолтным кэшем (10k / 1ч).
+    /// Create a tracker with the default cache (10k / 1h).
     pub fn new() -> Self {
         Self {
             cache: NonceCache::with_defaults(),
@@ -199,19 +199,19 @@ impl NonceTracker {
         self.cache.is_proven(nonce)
     }
 
-    /// Забрать накопленные nonce'ы для persist-batch'а (`Store::
+    /// Take the accumulated nonces for the persist batch (`Store::
     /// nonce_journal_append_batch`).
     pub fn drain_pending(&mut self) -> Vec<([u8; 32], i64)> {
         std::mem::take(&mut self.pending)
     }
 
-    /// Восстановить кэш на boot из journal'а. Принимает уже отсортированные
-    /// записи (см. `Store::nonce_journal_load_recent`).
+    /// Restore the cache at boot from the journal. Accepts entries that are already
+    /// sorted (see `Store::nonce_journal_load_recent`).
     pub fn populate_from(&mut self, entries: Vec<([u8; 32], i64)>) {
         self.cache.populate_from(entries);
     }
 
-    /// Истечь устаревшие записи (gc-tick).
+    /// Expire stale entries (gc tick).
     pub fn evict_expired(&mut self, now_ms: i64) {
         self.cache.evict_expired(now_ms);
     }
@@ -300,19 +300,19 @@ mod tests {
         assert_eq!(t.pending_len(), 0);
     }
 
-    /// `NONCE-ORDER-GROWS-ON-POST-TTL-REACCEPT`: у кэша с потолком есть режим,
-    /// в котором потолок не включается ни разу, — и в нём очередь росла без
-    /// предела.
+    /// `NONCE-ORDER-GROWS-ON-POST-TTL-REACCEPT`: the cache with a ceiling has a mode
+    /// in which the ceiling is never reached — and in it the queue grew without
+    /// bound.
     ///
-    /// Сцена — та самая: набор чуть МЕНЬШЕ ёмкости, повторяемый каждый TTL.
-    /// `seen` навсегда ниже потолка ⇒ ветка вытеснения по ёмкости не
-    /// исполняется, и единственное, что может расти, — `order`. Что сцена
-    /// именно такая, рука УТВЕРЖДАЕТ отдельным ассертом (`len` == размер
-    /// набора), а не предполагает: иначе равенство длин ниже могло бы
-    /// держаться на вытеснении, а не на фиксе.
+    /// The scene is exactly that: a set slightly SMALLER than the capacity, repeated each TTL.
+    /// `seen` is permanently below the ceiling ⇒ the capacity eviction branch never
+    /// runs, and the only thing that can grow is `order`. That the scene is exactly
+    /// such is asserted by the arm with a separate assert (`len` == the set size),
+    /// rather than assumed: otherwise the equality of lengths below could hold
+    /// because of eviction, not because of the fix.
     ///
-    /// Число в контрфакте названо до прогона: без фикса `order` = 9 × 20 = 180
-    /// при `seen` = 9.
+    /// Counterfactual number, stated before the run: without the fix `order` = 9 × 20 = 180
+    /// with `seen` = 9.
     #[test]
     fn post_ttl_reaccept_does_not_duplicate_order() {
         const SET: u8 = 9;

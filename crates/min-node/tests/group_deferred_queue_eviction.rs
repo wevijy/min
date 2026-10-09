@@ -33,7 +33,7 @@
 //! right to build; `min-ratchet` is driven directly, the way
 //! `group_roles_are_state` forces a plain member's Add.
 //!
-//! Прогон: `cargo test -p min-node --test group_deferred_queue_eviction`.
+//! Run: `cargo test -p min-node --test group_deferred_queue_eviction`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::{GroupRegistry, HandleCommitOut};

@@ -85,45 +85,45 @@ pub(super) async fn on_announce<T: Transport>(
             state.path_table.emitted(&outcome.destination_hash),
             tokio::time::Instant::now(),
         );
-        // PKT-F15: визитка этого адресата уже в эфире
-        // — ответил сосед либо объявился он сам. Наш
-        // отложенный ответ теперь лишний.
+        // PKT-F15: this addressee's card is already on the air
+        // — a neighbour answered, or it announced itself. Our
+        // deferred reply is now superfluous.
         //
         // `PATH-ANSWER-CANCELLED-BY-UNVERIFIED-ANNOUNCE`:
-        // снимаем ПОСЛЕ `verify()`, который живёт
-        // внутри `handle_incoming_announce`. Прежний
-        // комментарий оправдывал снятие до проверки
-        // тем, что «факт „в эфире уже летает ответ“
-        // верен и для битой визитки», — для подделки
-        // эта посылка ложна: такую визитку не примет
-        // как ответ ни один другой узел, а наш
-        // настоящий ответ уже снят. Класс тот же, что
-        // у `LP-FORGED-DROPS-PENDING-HANDSHAKE` ниже.
+        // we clear it AFTER `verify()`, which lives
+        // inside `handle_incoming_announce`. The earlier
+        // comment justified clearing before the check
+        // by the fact that \"a reply is already flying on the air\"
+        // holds for a broken card too — for a forgery this premise is
+        // false: no other node will accept such a card as a reply, and
+        // our real reply has already been cleared. The class is
+        // the same as that of `LP-FORGED-DROPS-PENDING-HANDSHAKE`
+        // below.
         state.pending_path_answers.remove(&outcome.destination_hash);
         // `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`:
-        // визитка зачитывается автору ЗДЕСЬ, после
-        // `verify()` внутри `handle_incoming_announce`,
-        // а не на допуске выше. До проверки подписи
-        // `destination_hash` — заявление отправителя, и
-        // зачёт по нему отдавал атакующему рычаг: 30
-        // подделок с чужим адресом, поданных с
-        // меняющихся источников, выжигали бюджет
-        // жертвы, и её настоящая визитка дропалась
-        // 60 с. Эталон считает так же
+        // the card is credited to its author HERE, after
+        // `verify()` inside `handle_incoming_announce`,
+        // not at the admission above. Until the signature is checked,
+        // `destination_hash` is the sender's claim, and
+        // crediting on it handed the attacker a lever: 30
+        // forgeries with a foreign address, sent from
+        // changing sources, burned the victim's budget,
+        // and the victim's real card was dropped for
+        // 60 s. The reference counts it the same way.
         // (`Transport.py:1676-1679`).
         state
             .announce_per_source_rl
             .charge_originator(outcome.destination_hash, clock.now());
-        // P0: announce — единственный путь роста таблицы,
-        // значит и единственный источник cap-вытеснений.
-        // Синхронизируем сразу здесь (а не по gc-тику раз
-        // в 60s), иначе короткий прогон теряет хвост.
+        // P0: announce is the only path that grows the table,
+        // so it is also the only source of cap evictions.
+        // We sync right here (rather than on the 60 s gc tick),
+        // otherwise a short run loses its tail.
         if let Some(sink) = &events_tx {
             sink.note_path_evictions(state.path_table.evictions());
         }
-        // Pathfinder resume: если state.pending_path ждёт
-        // этот destination — поднимаем pub_id из verify()
-        // и отправляем отложенный LXMF.
+        // Pathfinder resume: if state.pending_path is waiting for
+        // this destination — we take pub_id from verify()
+        // and send the deferred LXMF.
         if let Some(resolve) = state.pending_path.remove(&outcome.destination_hash) {
             if let Some(entry) = state.path_table.get(&outcome.destination_hash) {
                 let recipient_pub = entry.public_identity.clone();
@@ -144,9 +144,9 @@ pub(super) async fn on_announce<T: Transport>(
                 }
             }
         }
-        // A-S4c2-miss-resume: отложенный
-        // EstablishSecureSession ждал path к этому
-        // dest — теперь резолвлен, поднимаем Link.
+        // A-S4c2-miss-resume: the deferred
+        // EstablishSecureSession was waiting for a path to this
+        // dest — now it is resolved, so we bring up the Link.
         if state
             .pending_secure_establish
             .remove(&outcome.destination_hash)
@@ -167,20 +167,20 @@ pub(super) async fn on_announce<T: Transport>(
                 true,
             )
             .await;
-            // BUG-ESTABLISH-LOST-ON-PULL: правило — в
-            // `keeps_request_pending`; здесь важно, что
-            // исход больше НЕ отбрасывается.
+            // BUG-ESTABLISH-LOST-ON-PULL: the rule lives in
+            // `keeps_request_pending`; what matters here is that
+            // the outcome is NO LONGER discarded.
             if started.keeps_request_pending() {
                 state
                     .pending_secure_establish
                     .insert(outcome.destination_hash, tokio::time::Instant::now());
             }
         }
-        // MSGR-DELIVERY (SIM-FIND-8): peer снова в
-        // сети ⇒ его строки очереди становятся
-        // готовыми немедленно, не дожидаясь
-        // backoff'а (иначе сообщение лежало бы час
-        // после его возвращения через минуту).
+        // MSGR-DELIVERY (SIM-FIND-8): the peer is back on
+        // the network ⇒ its queue rows become
+        // ready immediately, without waiting for the
+        // backoff (otherwise a message would sit for an hour
+        // after its return a minute later).
         redrive_delivery_queue(
             &state.store,
             outcome.destination_hash,
@@ -188,13 +188,13 @@ pub(super) async fn on_announce<T: Transport>(
             delivery_policy,
             events_tx,
         );
-        // SIM-FIND-9: peer вернулся (его announce)
-        // при in-flight LR — ре-шлём сохранённый LR
-        // сразу, не дожидаясь RATCHET_LINK_TTL-
-        // fallback'а (≈9.3s лага). Дубль LR безопасен:
-        // responder идемпотентен (SIM-FIND-4);
-        // min-gap гасит мульти-соседние копии
-        // announce-волны.
+        // SIM-FIND-9: the peer came back (its announce)
+        // while an LR was in flight — we re-send the stored LR
+        // at once, without waiting for the RATCHET_LINK_TTL-
+        // fallback (≈9.3 s of lag). A duplicate LR is safe:
+        // the responder is idempotent (SIM-FIND-4);
+        // a min-gap suppresses the multiple neighbour copies of
+        // the announce wave.
         {
             let rl_now = tokio::time::Instant::now();
             for prl in state.pending_ratchet_links.values_mut() {
@@ -203,8 +203,8 @@ pub(super) async fn on_announce<T: Transport>(
                 {
                     transport.broadcast(prl.lr_wire.clone()).await;
                     prl.last_lr_sent = rl_now;
-                    // Peer доказал liveness — даём
-                    // ре-send'у полное LP-окно.
+                    // The peer proved liveness — we give the
+                    // re-send the full LP window.
                     prl.created_at = rl_now;
                     info!(
                         dest = %hex::encode(outcome.destination_hash),
@@ -213,13 +213,13 @@ pub(super) async fn on_announce<T: Transport>(
                     );
                 }
             }
-            // ANNOUNCE-A5: то же самое для LR подтяжки
-            // бандла. После слима первый контакт
-            // НАЧИНАЕТСЯ с него, и без ре-send'а
-            // потерянный LR стоил бы всего окна
-            // PQ_BUNDLE_PULL_TTL (30 с) молчания —
-            // ровно тот лаг, который SIM-FIND-9 убрал
-            // у handshake'а.
+            // ANNOUNCE-A5: the same for the LR of the bundle
+            // pull. After the slim, the first contact
+            // STARTS from it, and without a re-send a lost
+            // LR would cost the whole
+            // PQ_BUNDLE_PULL_TTL (30 s) of silence —
+            // exactly the lag that SIM-FIND-9 removed
+            // for the handshake.
             for bp in state.bundle_pulls.values_mut() {
                 if bp.peer == outcome.destination_hash
                     && matches!(bp.phase, BundlePullPhase::AwaitingLinkProof(_))
@@ -235,18 +235,18 @@ pub(super) async fn on_announce<T: Transport>(
                 }
             }
         }
-        // SIM-FIND-9: непустая secure-очередь без
-        // establishment вообще (in-flight LR истёк
-        // TTL-sweep'ом до возврата peer'а) — новый
-        // establish, очередь дренится flush-тиком.
+        // SIM-FIND-9: a non-empty secure queue without any
+        // establishment (the in-flight LR expired
+        // to the TTL sweep before the peer returned) — a new
+        // establish; the queue is drained by the flush tick.
         {
-            // MSGR-DELIVERY (SIM-FIND-8): очередь
-            // теперь бывает и durable — строки
-            // пережили и уход пира, и наш рестарт.
-            // Без этого условия повтор упирался бы
-            // в мёртвый Link: сессия отвалилась
-            // вместе с уходом адресата, а поднять
-            // её было некому.
+            // MSGR-DELIVERY (SIM-FIND-8): the queue
+            // is now durable at times — rows
+            // survived both the peer's departure and our restart.
+            // Without this condition a retry would run into
+            // a dead Link: the session dropped
+            // together with the addressee's departure, and there was
+            // no one to bring it up.
             let has_queue = state
                 .pending_secure_send
                 .get(&outcome.destination_hash)
@@ -285,9 +285,9 @@ pub(super) async fn on_announce<T: Transport>(
                 .await;
             }
         }
-        // Propagation delivery (Шаг 4.5 Phase 2b-3):
-        // узел-нода при Announce получателя с очередью
-        // доставляет отложенное. ack = optimistic
+        // Propagation delivery (Step 4.5 Phase 2b-3):
+        // when an Announce of a recipient with a queue arrives, the node
+        // delivers the deferred items. ack = optimistic
         // delete (PROP-ACK-MVP).
         if config.propagation.enabled && state.path_table.get(&outcome.destination_hash).is_some() {
             // §16.4 D4: the recipient's announce ends any pause its failed
@@ -313,24 +313,24 @@ pub(super) async fn on_announce<T: Transport>(
             }
         }
         // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`:
-        // клиент при Announce СВОЕЙ сконфигурированной
-        // propagation-ноды сам подтягивает отложенную
-        // почту — раньше `sync_propagation` не звал
-        // никто (FFI-путь мёртв, из Kotlin не вызван,
-        // таймера нет). Триггер = AnnounceReceived, не
-        // LinkEstablished из записи 2026-09-04:
-        // `begin_propagation_sync` сам поднимает Link
-        // и гейтится на `state.path_table`, которую
-        // заполняет именно Announce — ждать
-        // LinkEstablished для звонка функции, которая
-        // САМА его поднимает, было бы циклично
-        // (решение автора 2026-09-08, подтверждено
-        // после разбора цикличности).
-        // Анти-дубль-гейт (не второй Link, пока один
-        // уже в процессе) живёт ВНУТРИ
-        // `begin_propagation_sync` — единый для этого
-        // и для ручного `NodeCommand::SyncPropagation`
-        // вызова, а не продублирован здесь.
+        // when a client gets an Announce of ITS configured
+        // propagation node, it pulls the deferred
+        // mail itself — before, `sync_propagation` was called by
+        // no one (the FFI path is dead, not called from Kotlin,
+        // no timer). The trigger = AnnounceReceived, not
+        // LinkEstablished (from the 2026-09-04 record):
+        // `begin_propagation_sync` brings up the Link itself
+        // and is gated on `state.path_table`, which
+        // is filled by exactly the Announce — waiting for
+        // LinkEstablished to call a function that
+        // brings it up itself would be circular
+        // (decision 2026-09-08, confirmed
+        // after working through the circularity).
+        // The anti-duplicate gate (no second Link while one
+        // is already in progress) lives INSIDE
+        // `begin_propagation_sync` — shared by this
+        // and the manual `NodeCommand::SyncPropagation`
+        // call, rather than duplicated here.
         // Which announce qualifies: `opens_node_path`
         // at the top of this arm (not every one).
         if opens_node_path {
@@ -344,16 +344,16 @@ pub(super) async fn on_announce<T: Transport>(
             )
             .await;
         }
-        // `PROP-ACK-MVP`: разбор ДО эмита `AnnounceReceived` ниже — тот
-        // забирает `outcome.app_data` по значению, так что после него
-        // ссылку на app_data уже не взять (design `PROP-ACK-MVP`
-        // говорит "после" по тексту, но `AnnounceOutcome::app_data`
-        // не `Copy` — здесь порядок обратный по необходимости, decode
-        // работает по общей ссылке на тот же `outcome.app_data`, второго
-        // разбора announce не требуется).
+        // `PROP-ACK-MVP`: parsing happens BEFORE the `AnnounceReceived` emit below — that
+        // one takes `outcome.app_data` by value, so afterwards the reference to app_data can
+        // no longer be taken (the `PROP-ACK-MVP` design says \"after\" in its text, but
+        // `AnnounceOutcome::app_data` is not `Copy` — here the order is reversed out of
+        // necessity: decode works through a shared reference to the same `outcome.app_data`,
+        // so a second parse of the announce is
+        // not needed.
         if let Some(pn) = crate::pn_announce::decode(&outcome.app_data) {
             // `PROP-PEER-SYNC-DRIVER`, step 9: the card of a peer is the only
-            // thing that tells this node the peer is there — decision F1(б)
+            // thing that tells this node the peer is there — decision F1(b)
             // forbids asking the network for a route to it. So the card
             // clears the backoff (parity `LXMRouter.py:1904-1918`) and
             // carries the flag that says whether the peer is taking mail at

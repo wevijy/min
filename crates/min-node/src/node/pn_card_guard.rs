@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PROP-PEER-SYNC-INSTRUMENT`, шаг 1: страж PN-визитки.
+//! `PROP-PEER-SYNC-INSTRUMENT`, step 1: the guard on the PN card.
 //!
-//! Решение F8(а) (decided 2026-09-19): визитка propagation-ноды для клиентов
-//! остаётся, а про пиринг в эфире не появляется ничего нового — ни флага
-//! «готова пириться», ни числа пиров, ни их адресов. Решение 2026-09-03
-//! закрыло автопиринг ровно потому, что такой сигнал перечисляет сеть нод
-//! любому, кто слушает announce'ы.
+//! Decision F8(a) (decided 2026-09-19): the card of the propagation node for clients
+//! stays, and nothing new appears on the air about peering — neither a flag
+//! "ready to peer", nor a peer count, nor their addresses. The 2026-09-03 decision
+//! closed auto-peering exactly because such a signal lists the network's nodes to
+//! anyone who listens to announces.
 //!
-//! До этого теста требование жило только текстом. Он держит его на
-//! единственной точке сборки визитки: [`propagation_app_data`] зовут и
-//! периодический announce (`ticks.rs`), и ответ на path-request (`recv.rs`).
-//! Визитка, собранная мимо этой функции, страж обойдёт — это его граница.
+//! Until this test, the requirement lived only in the text. It is held at the one
+//! assembly point of the card: [`propagation_app_data`] is called both by the
+//! periodic announce (`ticks.rs`) and by the reply to a path request (`recv.rs`).
+//! A card assembled around this function bypasses the guard — that is its boundary.
 
 use super::*;
 
-/// Два адреса «соседних нод» в формате `propagation.peers` (hex
-/// destination-hash). Значения произвольны: страж проверяет, что визитка от
-/// них не зависит вовсе.
+/// Two addresses of peer nodes in the `propagation.peers` format (hex
+/// destination-hash). The values are arbitrary: the guard checks that the card does not
+/// depend on them at all.
 fn peer_hex(fill: u8) -> String {
     hex::encode([fill; ADDRESS_LEN])
 }
 
 #[tokio::test(start_paused = true)]
 async fn pn_card_does_not_depend_on_the_peer_list() {
-    // Часы на паузе: timebase визитки — секунды часов узла, и без паузы два
-    // вызова на границе секунды разошлись бы по причине, к пирингу не
-    // относящейся.
+    // The clock is paused: the card's timebase is the node's clock seconds, and without
+    // a pause, two calls on a second boundary would diverge for a reason not related
+    // to peering.
     let clock = Clock::virtual_paused(1_750_000_000_000);
     let base = crate::config::PropagationConfig {
         enabled: true,
@@ -36,16 +36,16 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
 
     let card_alone = propagation_app_data(&base, "pn-a", clock);
 
-    // Справка об исполнении: визитка собралась и несёт то, что должна. Пустой
-    // или неразборчивый буфер совпал бы сам с собой при любых пирах.
+    // Execution proof: the card was assembled and carries what it should. An empty or
+    // unparseable buffer would match itself under any peers.
     let decoded = crate::pn_announce::decode(&card_alone).expect("PN-визитка разбирается");
     assert!(decoded.enabled);
     assert_eq!(decoded.stamp_cost, 8);
     assert_eq!(decoded.name, "pn-a");
 
-    // Живой контроль: прибор различает визитки. Цена штампа в визитке едет,
-    // значит её смена обязана менять байты; без этой руки равенство ниже
-    // было бы совместимо с «функция игнорирует конфиг целиком».
+    // Live control: the instrument tells the cards apart. The stamp cost in the card travels,
+    // so its change must change the bytes; without this arm, the equality below
+    // would be compatible with "the function ignores the config entirely".
     let pricier = crate::config::PropagationConfig {
         stamp_cost: 9,
         ..base.clone()

@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: удаление участника отказывает НЕ молча,
-//! и вступивший больше не приходит в группу с полностью пустой картой
+//! `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: removing a member refuses NOT silently,
+//! and a joiner no longer arrives in the group with a completely empty map
 //! `dest_hash → credential`.
 //!
-//! Механизм: MLS удаляет по credential'у, UI знает только LXMF `dest_hash`,
-//! мостом между ними служит `GroupEntry::dest_hash_map`. Заполнял её ровно
-//! один сайт — `handle_kp_response`, то есть только тот, кто приглашал.
-//! У вступившего по Welcome'у карта была пуста **по построению**, и любое
-//! удаление упиралось в `Registry("not in group map (owner-only)")` —
-//! строковую ошибку, которую обработчик команды печатал `warn!`'ом и молча
-//! возвращался. Для пользователя это выглядело так: кнопка «удалить» нажата,
-//! ничего не произошло, никто ничего не сказал.
+//! Mechanism: MLS removes by credential, the UI knows only the LXMF `dest_hash`;
+//! the bridge between them is `GroupEntry::dest_hash_map`. Exactly one site filled it —
+//! `handle_kp_response`, i.e. only the one who invited.
+//! For a joiner via Welcome the map was empty **by construction**, and any
+//! removal hit `Registry("not in group map (owner-only)")` —
+//! a string error, which the command handler printed as a `warn!` and silently
+//! returned. For the user it looked like this: the "remove" button was pressed,
+//! nothing happened, and nobody said anything.
 //!
-//! Здесь проверяются три вещи: пара владельца записывается и записывается
-//! только когда она аутентифицирована; отказы различимы по варианту ошибки, а
-//! не по тексту; владелец не удаляется даже теперь, когда его credential нам
-//! известен.
+//! Three things are checked here: the owner pair is recorded, and recorded
+//! only when it is authenticated; refusals are distinguishable by the error variant, and
+//! not by the text; the owner is not removed even now, when its credential is
+//! known to us.
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_node::group_session::{GroupRegistry, GroupRegistryError};
@@ -27,7 +27,7 @@ fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Приглашающий создаёт группу и доводит приглашённого до Welcome'а.
+/// The inviter creates the group and brings the invitee to the Welcome.
 fn issue_welcome(
     inviter: &PrivateIdentity,
     inviter_reg: &mut GroupRegistry,
@@ -114,10 +114,10 @@ fn a_carrier_supplied_dest_records_nothing() {
 
 #[test]
 fn removing_someone_we_never_invited_names_the_reason() {
-    // Главная жалоба строки: у вступившего нет ни одного credential'а рядовых
-    // участников, и отказ обязан называть ИМЕННО это — разбором варианта, а не
-    // текста. `Registry(String)` наверху неразличим от любой другой поломки, и
-    // обработчик команды поэтому и печатал его в лог.
+    // The main complaint of the record: the joiner has none of the credentials of ordinary
+    // members, and the refusal must name EXACTLY that — by parsing the variant, not
+    // the text. `Registry(String)` at the top is indistinguishable from any other breakage, and
+    // the command handler therefore printed it to the log.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_dest: [u8; ADDRESS_LEN] = alice.public().hash();
@@ -144,14 +144,14 @@ fn removing_someone_we_never_invited_names_the_reason() {
 
 #[test]
 fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
-    // Оборотная сторона записанной пары владельца. Собственной авторизации у
-    // `remove_member` нет — она живёт у получателей commit'а
-    // (`apply_commit_gated` + `can(Admin, Kick, Owner) = false`). Значит без
-    // явного запрета инициатор провернул бы epoch у себя, все остальные его
-    // Commit отвергли бы, и вместо удаления вышел бы тихий раскол группы.
+    // The reverse side of the recorded owner pair. `remove_member` has no
+    // authorization of its own — it lives with the recipients of the commit
+    // (`apply_commit_gated` + `can(Admin, Kick, Owner) = false`). So without an
+    // explicit ban the initiator would advance the epoch on its own side, all the others
+    // would reject its Commit, and instead of a removal the group would silently split.
     //
-    // Проверяем не только отказ, но и то, что epoch НЕ сдвинулась: сам по себе
-    // Err ничего не сказал бы о том, успела ли сессия измениться.
+    // We check not only the refusal but also that the epoch did NOT advance: the Err on its own
+    // would say nothing about whether the session had changed.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_dest = lxmf_dest(&alice);
@@ -184,9 +184,9 @@ fn the_owner_cannot_be_removed_and_the_epoch_stays_put() {
 
 #[test]
 fn the_inviter_can_still_remove_whom_they_invited() {
-    // Регрессия на рабочий путь: приглашавший знает credential приглашённого
-    // из `kp_resp`, и удаление обязано проходить целиком — с продвижением
-    // epoch'и и с исчезновением пары из карты.
+    // Regression on the working path: the inviter knows the invitee's credential
+    // from `kp_resp`, and the removal must pass in full — with the epoch advancing
+    // and the pair disappearing from the map.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
@@ -216,13 +216,13 @@ fn the_inviter_can_still_remove_whom_they_invited() {
     );
 }
 
-/// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: вступивший узнаёт состав группы.
+/// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: the joiner learns the group roster.
 ///
-/// До этой правки `GroupMemberAdded` эмитился ровно из одного места и только
-/// owner-side, поэтому у вступившего по Welcome'у состав навсегда оставался
-/// `{пригласивший}`. Он не видел никого, кого не приглашал сам, — а значит и
-/// удалить их не мог по построению. Именно это, а не сам отказ, было корнем
-/// жалобы «админ не может удалить».
+/// Before this fix `GroupMemberAdded` was emitted from exactly one place and only
+/// on the owner side, so for a joiner via Welcome the roster stayed forever
+/// `{the inviter}`. They saw nobody they had not invited themselves — and so could not
+/// remove them by construction. That, not the refusal itself, was the root
+/// of the complaint "the admin cannot remove".
 #[test]
 fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
     let alice = PrivateIdentity::generate();
@@ -235,8 +235,8 @@ fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
     let mut bob_reg = GroupRegistry::new();
     let mut carol_reg = GroupRegistry::new();
 
-    // Алиса зовёт Кэрол, затем Боба: к моменту Welcome'а Боба Кэрол уже в
-    // дереве, но Боб её credential'а не знает ниоткуда.
+    // Alice invites Carol, then Bob: by the time of Bob's Welcome, Carol is already in the
+    // tree, but Bob knows her credential from nowhere.
     let carol_src: [u8; ADDRESS_LEN] = carol.public().hash();
     let gid = alice_reg
         .create_group(&alice, &[carol_src], &mut alice_store, 1_000)
@@ -273,7 +273,7 @@ fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
         "сцена подразумевает незнание — иначе тест ни о чём"
     );
 
-    // Пара приходит снаружи: `dest` ↔ Ed25519-ключ, которым подписан announce.
+    // The pair comes from outside: `dest` ↔ the Ed25519 key with which the announce is signed.
     let carol_cred = carol.public().sign_pub_bytes().to_vec();
     let learned = bob_reg
         .learn_member_credentials(&gid, &[(carol_dest, carol_cred.clone())], &mut bob_store)
@@ -285,16 +285,16 @@ fn a_joiner_learns_the_rest_of_the_group_from_announce_verified_keys() {
         "теперь вступивший видит того, кого не приглашал"
     );
 
-    // Повтор той же пары — не новость, иначе UI рисовал бы «добавился» на
-    // каждый чих.
+    // A repeat of the same pair is no news, otherwise the UI would draw "added" on
+    // every sneeze.
     assert!(bob_reg
         .learn_member_credentials(&gid, &[(carol_dest, carol_cred)], &mut bob_store)
         .expect("learn повторно")
         .is_empty());
 }
 
-/// Карта обязана описывать ГРУППУ, а не то, что вызывающий сумел найти:
-/// пара с credential'ом, которого нет в дереве, отбрасывается.
+/// The map must describe the GROUP, not what the caller managed to find:
+/// a pair with a credential that is not in the tree is discarded.
 #[test]
 fn a_credential_that_is_not_in_the_tree_never_enters_the_map() {
     let alice = PrivateIdentity::generate();

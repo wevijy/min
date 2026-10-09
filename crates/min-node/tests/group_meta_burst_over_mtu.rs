@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — красная рука: **самый большой
-//! meta-пакет проекта меряется и сверяется с потолком одного кадра.**
+//! `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` — the red arm: **the largest
+//! meta packet of the project is measured and checked against the ceiling of one frame.**
 //!
-//! Соседний замер (`wire_group_meta_budget`) пинит одиночные Welcome и Commit.
-//! Он не меряет то, чем групповая мета уходит на самом деле с
-//! `GROUP-BURST-SORTS-RECIPIENTS`: **залп** — один пакет, несущий Welcome И
-//! Commit сразу (`build_mls_add_burst`: арм `kp_resp` и повтор в
-//! `group_pending`). Именно он дал `len=4040 max=499` в логе ночной сессии,
-//! и до этого файла ни один тест его размер не снимал.
+//! The neighboring measurement (`wire_group_meta_budget`) pins single Welcomes and Commits.
+//! It does not measure what group meta actually goes out as, with
+//! `GROUP-BURST-SORTS-RECIPIENTS`: a **burst** — one packet carrying a Welcome AND a
+//! Commit at once (`build_mls_add_burst`: the `kp_resp` arm and the repeat in
+//! `group_pending`). It is exactly this that gave `len=4040 max=499` in the night log,
+//! and until this file no test measured its size.
 //!
-//! Рука отвечает на один вопрос числом: **влезает ли мета в один кадр.**
-//! Ответ «нет» — не «нет проверки в коде», а измеренная величина против
+//! The arm answers one question with a number: **does the meta fit into one frame.**
+//! The answer "no" is not "there is no check in the code", but a measured value against
 //! [`mtu::ORIGINATOR_WIRE_MAX`].
 //!
-//! Контроль, без которого числа читать нельзя: тот же путь на ПУСТЫХ
-//! артефактах обязан влезать. Иначе «не влезает» означало бы «накладные пути
-//! таковы всегда», и предмет строки (размер артефактов MLS) был бы ни при чём.
+//! A control without which the numbers cannot be read: the same path on EMPTY
+//! artifacts must fit. Otherwise "does not fit" would mean "the overhead paths are
+//! always like that", and the subject of the record (the size of the MLS artifacts)
+//! would be beside the point.
 
 #![allow(clippy::print_stdout)]
 
@@ -28,8 +29,8 @@ fn seal_under_pair(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plaintext)
 }
 
-/// Длины MLS-артефактов — вход замера, а не его утверждение. Взяты из
-/// `wire_group_meta_budget` (замер 2026-08-06), где они и пинятся.
+/// MLS artifact lengths — the input of the measurement, not its claim. Taken from
+/// `wire_group_meta_budget` (measured 2026-08-06), where they are pinned.
 const WELCOME_ARTIFACT_2: usize = 847;
 const WELCOME_ARTIFACT_6: usize = 1803;
 const COMMIT_ARTIFACT_2: usize = 743;
@@ -41,9 +42,9 @@ fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Полный wire залпа (`Welcome` + `Commit` + адрес новичка в одном LXMF),
-/// каким он уходит из `send_opportunistic`: подписанный LXMF под
-/// identity-конвертом внутри `DataPacket`.
+/// The full wire of the burst (`Welcome` + `Commit` + the newcomer's address in one LXMF),
+/// as it goes out of `send_opportunistic`: a signed LXMF under
+/// the identity envelope inside a `DataPacket`.
 fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
     let owner = PrivateIdentity::generate();
     let recipient = PrivateIdentity::generate();
@@ -70,15 +71,15 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
         .len()
 }
 
-/// Приговор строки, снятый прибором: залп не влезает в один кадр НИКОГДА,
-/// начиная с двухчленной группы.
+/// The verdict of the record, taken by the instrument: the burst never fits into one frame,
+/// starting from a two-member group.
 #[test]
 fn add_burst_never_fits_one_packet() {
     let budget = mtu::ORIGINATOR_WIRE_MAX;
     let b2 = burst_wire_len(WELCOME_ARTIFACT_2, COMMIT_ARTIFACT_2);
     let b6 = burst_wire_len(WELCOME_ARTIFACT_6, COMMIT_ARTIFACT_6);
-    // Контроль: тот же сборщик на пустых артефактах. Если и он не влезает,
-    // предмет замера — накладные пути, а не размер меты.
+    // Control: the same builder on empty artifacts. If it does not fit either,
+    // the subject of the measurement is the overhead paths, not the size of the meta.
     let empty = burst_wire_len(0, 0);
     println!("burst wire: empty={empty} @2={b2} @6={b6}; budget={budget}");
 
@@ -88,7 +89,7 @@ fn add_burst_never_fits_one_packet() {
          иначе замер мерит накладные пути, а не размер меты",
     );
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: 123 B less than with the owner
-    // anchor this measurement used to carry (2031 / 3387). TASK-170 step 6д:
+    // anchor this measurement used to carry (2031 / 3387). TASK-170 step 6d:
     // sealed under a pair, as the send path is, +8 B of pair hint. TASK-234:
     // +74 B for the named forwarders (3 × 24 B in one bin).
     assert_eq!((b2, b6), (1990, 3346), "залп на проводе: 2 / 6 членов");
@@ -99,7 +100,7 @@ fn add_burst_never_fits_one_packet() {
     assert!(b6 > budget * 6, "залп на 6 членов {b6} Б против {budget}");
 }
 
-/// Во что обойдётся нарезка залпа Resource'ом — число частей, а не мнение.
+/// What the Resource slicing of the burst will cost — a number of parts, not an opinion.
 #[test]
 fn add_burst_takes_a_handful_of_resource_parts() {
     let sdu = min_resource::consts::SDU;

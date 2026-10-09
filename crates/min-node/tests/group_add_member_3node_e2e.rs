@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F6 S2 load-bearing gate: **add-to-existing-group через 3
-//! ПОЛНЫХ `node_loop` поверх loopback-TCP**, с MIN-доказательством
+//! GROUP-FS F6 S2 load-bearing gate: **add-to-existing-group over 3
+//! FULL `node_loop`s on loopback TCP**, with a MIN proof
 //! commit fan-out HIT-only.
 //!
-//! Топология (mirror `ble_relay_e2e.rs` pattern):
+//! Topology (mirror of the `ble_relay_e2e.rs` pattern):
 //!   Bob   = TCP-server, `transport.mode=On` (relay-hub)
 //!   Alice = TCP-client → Bob
 //!   Carol = TCP-client → Bob
 //!
-//! Alice ↔ Carol communicate ЧЕРЕЗ Bob relay (Bob retransmit'ит чужие
-//! пакеты при mode=On). Прямого Alice↔Carol link нет — это и нужно
-//! S2: Commit fan-out от Alice идёт opportunistic, Bob получает свой
-//! commit directly (он direct-peer Alice'a), Carol получает welcome
-//! через relay (Bob).
+//! Alice ↔ Carol communicate VIA the Bob relay (Bob retransmits foreign
+//! packets in mode=On). There is no direct Alice↔Carol link — and that is exactly what
+//! S2 needs: the Commit fan-out from Alice goes opportunistically; Bob receives its own
+//! commit directly (he is Alice's direct peer); Carol receives the welcome
+//! via the relay (Bob).
 //!
 //! Chain:
-//! 1. Mutual discovery Alice↔Bob↔Carol через announce.
-//! 2. F4: Alice creates{Bob} → kp_req→kp_resp→welcome → Alice+Bob на
+//! 1. Mutual discovery Alice↔Bob↔Carol via announce.
+//! 2. F4: Alice creates{Bob} → kp_req→kp_resp→welcome → Alice+Bob on
 //!    epoch=1.
 //! 3. F6 S2: Alice `AddGroupMember(group_id, carol_dest)`:
-//!    - Alice → Carol kp_req (через Bob-relay)
-//!    - Carol → Alice kp_resp (через Bob-relay)
+//!    - Alice → Carol kp_req (via the Bob relay)
+//!    - Carol → Alice kp_resp (via the Bob relay)
 //!    - Alice `handle_kp_response` → add_member (epoch 1→2):
-//!      Welcome к Carol (через relay), Commit к Bob (direct peer).
-//!    - Carol получает Welcome → GroupCreated на epoch 2.
-//!    - Bob получает Commit → apply_commit → GroupCommitApplied на
+//!      Welcome to Carol (via relay), Commit to Bob (direct peer).
+//!    - Carol receives Welcome → GroupCreated on epoch 2.
+//!    - Bob receives Commit → apply_commit → GroupCommitApplied on
 //!      epoch 2.
-//!    - Alice получает GroupMemberAdded{new_epoch=2}.
+//!    - Alice receives GroupMemberAdded{new_epoch=2}.
 //! 4. Carol `SendGroupMessage("hi from carol")`:
-//!    - fan-out per-member: Carol→Alice (через relay) + Carol→Bob
-//!      (через relay; Bob = direct peer Carol).
-//!    - Alice + Bob получают GroupMessageReceived c byte-equal
+//!    - per-member fan-out: Carol→Alice (via relay) + Carol→Bob
+//!      (via relay; Bob = Carol's direct peer).
+//!    - Alice + Bob receive GroupMessageReceived with byte-equal
 //!      plaintext.
 
 use std::time::Duration;
@@ -55,8 +55,8 @@ fn fast_announce(relay: bool) -> Config {
     c
 }
 
-/// Как `wait_for`, но с именем стадии в панике. Без него таймаут в
-/// многошаговом тесте говорит только «что-то не пришло» (mirror
+/// Like `wait_for`, but with the stage name in the panic. Without it a timeout in
+/// a multi-step test says only "something did not arrive" (mirror
 /// `group_5node_scale`).
 async fn wait_for_stage<F, T>(
     rx: &mut mpsc::Receiver<NodeEvent>,
@@ -110,8 +110,8 @@ async fn add_member_3node_loopback() {
     // --- Bob (hub, mode=On) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -135,8 +135,8 @@ async fn add_member_3node_loopback() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -160,8 +160,8 @@ async fn add_member_3node_loopback() {
         .expect("carol connect");
     let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evc_rx = common::events_answering_invites(evc_rx, cmd_tx_c.clone());
     let ctx_c = NodeContext {
         clock: Default::default(),
@@ -179,11 +179,11 @@ async fn add_member_3node_loopback() {
     let tc = MultiTransport::new(vec![Iface::Client(carol_client)]);
     let jc = tokio::spawn(async move { node_loop(tc, ctx_c).await });
 
-    // 1. Mutual discovery: дренируем announce'ы по очереди (each future
-    //    держит &mut receiver — нельзя создать 4 одновременно, await
-    //    сначала освобождает borrow). Таймауты щедрые — workspace test
-    //    run параллельно с другими TCP-loopback тестами (ble_relay,
-    //    attachment, и т.п.) тяжёлый для CI.
+    // 1. Mutual discovery: drain the announces one by one (each future
+    //    holds &mut receiver — 4 cannot be created at once; await
+    //    first releases the borrow). Timeouts are generous — the workspace test
+    //    run in parallel with other TCP-loopback tests (ble_relay,
+    //    attachment, etc.) is heavy for CI.
     wait_for_stage(
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
@@ -273,13 +273,13 @@ async fn add_member_3node_loopback() {
         .await
         .unwrap();
 
-    // Параллельные исходы:
+    // Parallel outcomes:
     // (a) Alice: GroupMemberAdded{member=carol, new_epoch=2}
     // (b) Carol: GroupCreated{group_id}
     // (c) Bob: GroupCommitApplied{group_id, new_epoch=2}
-    // Фильтр по member==carol_dest — отбрасывает прежний
-    // GroupMemberAdded(bob, epoch=1) от F4 chain (на Alice's stream он
-    // эмитится тоже, kp_resp arm = единая точка для обоих add'ов).
+    // Filter by member==carol_dest — discards the earlier
+    // GroupMemberAdded(bob, epoch=1) from the F4 chain (on Alice's stream it is emitted
+    // too; the kp_resp arm is the single point for both adds).
     let alice_added = wait_for_stage(
         &mut eva_rx,
         E2E_STAGE_TIMEOUT,
@@ -332,7 +332,7 @@ async fn add_member_3node_loopback() {
     assert_eq!(bob_committed.1, 2, "Bob epoch 1→2 после Alice add Carol");
 
     // 4. Carol sends app-msg. Fan-out: Carol→Alice (relay) +
-    //    Carol→Bob (direct peer). Все на epoch=2 ⇒ оба decrypt.
+    //    Carol→Bob (direct peer). All on epoch=2 ⇒ both decrypt.
     let plaintext = b"hi from carol on epoch 2".to_vec();
     cmd_tx_c
         .send(NodeCommand::SendGroupMessage {

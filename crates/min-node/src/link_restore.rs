@@ -1,81 +1,81 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S1-persist-startup-wiring S3a: pure-functional decision-layer для
-//! responder-стороны restore-LR. Безопасная политика wire-молчания при
-//! отсутствии match'а (по решению/advisor 2026-05-28).
+//! A-S1-persist-startup-wiring S3a: pure-functional decision layer for the
+//! responder side of restore-LR. A safe wire-silence policy when there is no
+//! match (per the decision of user/advisor 2026-05-28).
 //!
-//! ## Контракт
+//! ## Contract
 //!
-//! Initiator кладёт [`RestoreMarker`] (epoch + salt + blinded-fingerprint) в
-//! LR. Responder принимает решение через [`resolve_restore_marker`]:
-//! - **Match** — `(epoch, blinded)` совпал с одним из persisted MLS-state'ов
-//!   responder'а (после блиндирования его `fingerprint` тем же `salt`) →
-//!   отвечать LP, resume'ить session без `BUNDLE_REQUEST`.
-//! - **NoMatch** — совпадения нет → silent drop, initiator fallback'нётся на
-//!   vanilla-LR по LP-timeout'у (или vanilla peer отвергнет 104/107 payload
-//!   как `BadPayloadLen` — тот же путь).
+//! The initiator puts a [`RestoreMarker`] (epoch + salt + blinded fingerprint) into
+//! LR. The responder decides via [`resolve_restore_marker`]:
+//! - **Match** — `(epoch, blinded)` matched one of the responder's persisted MLS states
+//!   (after blinding its `fingerprint` with the same `salt`) →
+//!   reply with LP, resume the session without `BUNDLE_REQUEST`.
+//! - **NoMatch** — no match → silent drop; the initiator falls back to
+//!   vanilla-LR on the LP timeout (or a vanilla peer rejects the 104/107 payload
+//!   as `BadPayloadLen` — the same path).
 //!
-//! Scope v1: только 1:1-сессии из `mls_state`; groups (см. `mls_groups`)
-//! изолированы своей таблицей и в lookup'е не участвуют.
+//! Scope v1: only 1:1 sessions from `mls_state`; groups (see `mls_groups`)
+//! are isolated in their own table and do not take part in the lookup.
 //!
-//! ## A-S1-RESTORE-SCAN-PREAUTH: почему lookup индексный и почему нет drift'а
+//! ## A-S1-RESTORE-SCAN-PREAUTH: why the lookup is indexed and why there is no drift
 //!
-//! Маркер — 40 байт в НЕаутентифицированном `LinkRequest`: его пришлёт любой
-//! сосед по интерфейсу, ничего не доказав. Отсюда два ограничения.
+//! The marker is 40 bytes in an UNAUTHENTICATED `LinkRequest`: any neighbour on the
+//! interface can send it, having proven nothing. Hence two constraints.
 //!
-//! **Работа до аутентификации ограничена индексным SELECT'ом по `epoch` +
-//! дешёвым сравнением хэшей.** Версия до A-S1-RESTORE-SCAN-PREAUTH перебирала
-//! ВСЕ строки `mls_state` с полным `unseal` + `Session::from_snapshot` на
-//! каждой. Замер (on-disk + Tier-2 DEK, N=256): 742 мс, ровно 256 unseal +
-//! 256 decode на один такой пакет — а вызов стоит синхронно в арме `select!`
-//! узла. Теперь blob расшифровывается ТОЛЬКО при попадании, а попадание
-//! требует знания 16-байтного fingerprint'а (производная `epoch_authenticator`
-//! — общего секрета группы) — unseal на пути СВЕРКИ не участвует вовсе, даже
-//! когда на одном `epoch`'е у узла несколько чужих 1:1-сессий (см.
+//! **Work before authentication is limited to an index SELECT by `epoch` plus a
+//! cheap hash comparison.** The version before A-S1-RESTORE-SCAN-PREAUTH iterated over
+//! ALL rows of `mls_state` with a full `unseal` + `Session::from_snapshot` on
+//! each. Measured (on-disk + Tier-2 DEK, N=256): 742 ms, exactly 256 unseals +
+//! 256 decodes per such packet — and the call runs synchronously in the `select!` arm
+//! of the node. Now the blob is decrypted ONLY on a hit, and a hit
+//! requires knowing the 16-byte fingerprint (derived from `epoch_authenticator`,
+//! the group's shared secret) — unseal does not take part in the CHECK path at all, even
+//! when a node has several foreign 1:1 sessions on one `epoch` (see
 //! `min-store/src/mls_state.rs::mls_state_find_by_marker`,
-//! RESTORE-MARKER-UNLINKABLE, волна 4 рука N).
+//! RESTORE-MARKER-UNLINKABLE, wave 4 arm N).
 //!
-//! **`DriftDetected` убран, потому что его нечем связать с личностью пира.**
-//! Он выдавался при совпадении ОДНОГО `epoch` — а epoch это маленькое целое
-//! (после первого `add_member` он равен 1), его подбирают перебором. Хуже
-//! того, в `LinkRequest` вообще нет долговременной идентичности инициатора:
-//! `link_initiator.rs` кладёт туда свежий `PrivateIdentity::generate()` и в
-//! x25519-, и в ed25519-поле. Привязать сигнал к пиру нечем в принципе:
-//! единственный секрет в маркере — fingerprint, а он при настоящем drift'е по
-//! определению НЕ совпадает. Поэтому по неаутентифицированному LR нельзя
-//! отличить «пир разъехался» от «сосед угадал epoch», и `SessionDesyncDetected`
-//! (диалог в UI, ведущий к `ResetRatchet`, который сносит ИСПРАВНУЮ сессию)
-//! из этого пути не эмитится. Настоящий drift виден на аутентифицированном
-//! пути, и он теперь подключён: провал расшифровки на Established-сессии,
-//! `A-S1-DRIFT-AUTHENTICATED-PATH` в `ratchet_session::dispatch_app`.
+//! **`DriftDetected` was removed, because there is nothing to tie it to the peer's identity.**
+//! It was issued when ONE `epoch` matched — and an epoch is a small integer
+//! (after the first `add_member` it equals 1), and it is guessed by enumeration. Worse
+//! than that, the `LinkRequest` has no long-term identity of the initiator at all:
+//! `link_initiator.rs` puts a fresh `PrivateIdentity::generate()` there, in both the
+//! x25519 and the ed25519 field. There is in principle nothing to bind the signal to a peer:
+//! the only secret in the marker is the fingerprint, and under real drift it by definition
+//! does NOT match. Therefore an unauthenticated LR cannot distinguish "the peer drifted" from
+//! "a neighbour guessed the epoch", and `SessionDesyncDetected`
+//! (a dialog in the UI leading to `ResetRatchet`, which tears down a HEALTHY session)
+//! is not emitted from this path. Real drift is visible on the authenticated
+//! path, and it is now wired: a decryption failure on an Established session,
+//! `A-S1-DRIFT-AUTHENTICATED-PATH` in `ratchet_session::dispatch_app`.
 
 use min_packet::link::{blind_restore_fingerprint, RestoreMarker};
 use min_ratchet::Session;
 use min_store::Store;
 
-/// Decision-результат [`resolve_restore_marker`]. Caller (node_loop / S3b)
-/// решает что делать с `Session` (`Match`).
+/// Decision result of [`resolve_restore_marker`]. The caller (node_loop / S3b)
+/// decides what to do with the `Session` (`Match`).
 pub enum RestoreOutcome {
-    /// Persisted session совпала по `(epoch, fingerprint)` — и совпадение
-    /// перепроверено по расшифрованному snapshot'у, не только по индексу.
-    /// Caller resume'ит session без `BUNDLE_REQUEST`. `peer_credential_pk`
-    /// = ключ в `mls_state` (= identifier пира в Min: dest_hash либо
-    /// long-term Ed25519 pubkey hash — какой использовался при save).
+    /// The persisted session matched by `(epoch, fingerprint)` — and the match
+    /// was re-checked against the decrypted snapshot, not only by the index.
+    /// The caller resumes the session without `BUNDLE_REQUEST`. `peer_credential_pk`
+    /// = the key in `mls_state` (= the peer identifier in Min: dest_hash or
+    /// the long-term Ed25519 pubkey hash — whichever was used at save).
     ///
-    /// `Session` обёрнута в `Box` — её размер ~1.6 KB, иначе enum раздуется
-    /// и каждый эмитимый `RestoreOutcome::NoMatch` стоит heap-объёма.
+    /// The `Session` is wrapped in a `Box`: its size is ~1.6 KB, otherwise the enum would
+    /// bloat, and each emitted `RestoreOutcome::NoMatch` would cost a heap allocation.
     Match {
         peer_credential_pk: Vec<u8>,
         session: Box<Session>,
     },
-    /// Совпадения нет → silent drop, initiator fallback'ится на vanilla-LR по
-    /// timeout'у. Сюда же попадает `Store::Locked` / битый snapshot / строка
-    /// без индекса (записана до схемы v24) — fail-closed.
+    /// No match → silent drop; the initiator falls back to vanilla-LR on
+    /// timeout. This also covers `Store::Locked` / a corrupt snapshot / a row
+    /// without an index (written before schema v24) — fail-closed.
     NoMatch,
 }
 
 impl std::fmt::Debug for RestoreOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `Session` не реализует Debug (private MLS storage). Элидируем тело.
+        // `Session` does not implement Debug (private MLS storage). The body is elided.
         match self {
             RestoreOutcome::Match {
                 peer_credential_pk, ..
@@ -89,46 +89,46 @@ impl std::fmt::Debug for RestoreOutcome {
     }
 }
 
-/// Сколько работы стоил один вызов [`resolve_restore_marker`]. Прибор, а не
-/// метрика для красоты: именно эти числа отделяют «lookup по индексу» от
-/// «перебор с расшифровкой», и именно они регрессируют молча. Раскладывается
-/// без остатка — каждая расшифровка попадает ровно в один счётчик.
+/// The work one call of [`resolve_restore_marker`] cost. An instrument, not a
+/// metric for show: exactly these numbers separate "lookup by index" from
+/// "enumeration with decryption", and exactly they regress silently. It decomposes
+/// without remainder — every decryption falls into exactly one counter.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScanCost {
-    /// 0 (промах) либо 1 (попадание найдено). RESTORE-MARKER-UNLINKABLE
-    /// (волна 4 рука N): под капотом lookup теперь сравнивает блиндированные
-    /// хэши по ВСЕМ кандидатам целевого `epoch`'а (не point-lookup колонкой),
-    /// поэтому SQL-работа растёт с числом чужих 1:1-сессий на этом epoch'е —
-    /// но именно эта работа (дешёвый SHA-256) НЕ считается здесь: это поле
-    /// по-прежнему отвечает только «найден ли match», а дорогие операции
-    /// (unseal / decode) считаются отдельными полями ниже и остаются
-    /// 0 на промахе независимо от числа кандидатов — см.
+    /// 0 (miss) or 1 (hit found). RESTORE-MARKER-UNLINKABLE
+    /// (wave 4 arm N): under the hood the lookup now compares blinded
+    /// hashes over ALL candidates of the target `epoch` (not a point lookup on a column),
+    /// so the SQL work grows with the number of foreign 1:1 sessions on this epoch —
+    /// but this work (a cheap SHA-256) is NOT counted here: this field
+    /// still answers only "was a match found", while the expensive operations
+    /// (unseal / decode) are counted in the separate fields below and remain
+    /// 0 on a miss regardless of the number of candidates — see
     /// `mls_state::find_by_marker_finds_target_among_many_candidates_on_same_epoch`
-    /// и `garbage_blinded_on_shared_epoch_costs_zero_unseals` здесь же.
+    /// and `garbage_blinded_on_shared_epoch_costs_zero_unseals` here as well.
     pub rows_examined: usize,
-    /// Сколько sealed-blob'ов расшифровано (`unseal` под Tier-2 DEK).
+    /// How many sealed blobs were decrypted (`unseal` under the Tier-2 DEK).
     pub blobs_unsealed: usize,
-    /// Сколько `Session::from_snapshot` (= `Identity::restore_state` +
-    /// `MlsGroup::load`) выполнено — самая дорогая операция из трёх.
+    /// How many `Session::from_snapshot` calls (= `Identity::restore_state` +
+    /// `MlsGroup::load`) were performed — the most expensive operation of the three.
     pub sessions_decoded: usize,
 }
 
-/// Найти persisted session под restore-маркер: SELECT по `idx_mls_state_marker`
-/// (ведущая колонка `epoch`) + дешёвое сравнение блиндированных хэшей по
-/// кандидатам этого `epoch`'а, расшифровка — только при попадании.
+/// Find the persisted session for a restore marker: a SELECT via `idx_mls_state_marker`
+/// (leading column `epoch`) + a cheap comparison of blinded hashes over the
+/// candidates of this `epoch`, decryption only on a hit.
 ///
-/// Возвращает и стоимость вызова ([`ScanCost`]): вызов стоит на пути
-/// неаутентифицированного пакета, поэтому его цена — часть контракта, а не
-/// деталь реализации.
+/// Also returns the cost of the call ([`ScanCost`]): the call runs on the path of an
+/// unauthenticated packet, so its cost is part of the contract, not an
+/// implementation detail.
 pub fn resolve_restore_marker(marker: &RestoreMarker, store: &Store) -> (RestoreOutcome, ScanCost) {
     let mut cost = ScanCost::default();
     let cred_pk = match store.mls_state_find_by_marker(marker.epoch, &marker.salt, &marker.blinded)
     {
         Ok(Some(pk)) => pk,
-        // Промаха достаточно: дальше работы нет вообще (ноль unseal —
-        // сравнение внутри `mls_state_find_by_marker` уже дешёвое).
+        // A miss is enough: there is no further work at all (zero unseals —
+        // the comparison inside `mls_state_find_by_marker` is already cheap).
         Ok(None) => return (RestoreOutcome::NoMatch, cost),
-        // Store::Locked / IO — fail-closed, молча.
+        // Store::Locked / IO — fail-closed, silently.
         Err(_) => return (RestoreOutcome::NoMatch, cost),
     };
     cost.rows_examined = 1;
@@ -145,12 +145,12 @@ pub fn resolve_restore_marker(marker: &RestoreMarker, store: &Store) -> (Restore
     };
     cost.sessions_decoded = 1;
 
-    // Индекс — ускоритель, а не доказательство: если он разъехался с blob'ом,
-    // «match» вернул бы состояние, которого нет. Сверяем по расшифрованному
-    // snapshot'у — блиндируем РЕАЛЬНЫЙ fingerprint тем же `salt`, что пришёл
-    // в маркере, и сравниваем с `marker.blinded`. Цена проверки платится
-    // только на попадании, а попадание требует знания fingerprint'а —
-    // подобрать его нельзя.
+    // The index is an accelerator, not a proof: if it has drifted from the blob,
+    // a "match" would return a state that does not exist. We verify against the decrypted
+    // snapshot — blind the REAL fingerprint with the same `salt` that arrived
+    // in the marker, and compare with `marker.blinded`. The cost of the check is paid
+    // only on a hit, and a hit requires knowing the fingerprint —
+    // it cannot be guessed.
     let fp = sess.state_fingerprint();
     let recomputed_blinded = blind_restore_fingerprint(&fp.fingerprint, &marker.salt);
     if fp.epoch != marker.epoch || recomputed_blinded != marker.blinded {
@@ -179,14 +179,14 @@ mod tests {
     use min_store::mls_state::MlsStateIndex;
 
     fn pair_synced_sessions() -> (RatchetSession, RatchetSession) {
-        // Создать живую 1:1 MLS-сессию (Alice+Bob через Welcome).
+        // Create a live 1:1 MLS session (Alice + Bob via Welcome).
         let alice = Identity::new(b"alice").unwrap();
         let bob = Identity::new(b"bob").unwrap();
         let bob_kp = bob.keypackage().unwrap();
         let mut alice_session = RatchetSession::create_group(alice).unwrap();
         let artifacts = alice_session.add_member(&bob_kp).unwrap();
         let bob_session = RatchetSession::join_from_welcome(bob, &artifacts.welcome).unwrap();
-        // Sanity: state_fingerprint у обеих сторон идентичен на одинаковом epoch'е.
+        // Sanity: state_fingerprint on both sides is identical at the same epoch.
         assert_eq!(
             alice_session.state_fingerprint(),
             bob_session.state_fingerprint()
@@ -194,7 +194,7 @@ mod tests {
         (alice_session, bob_session)
     }
 
-    /// Как это делает `persist_after_op`: blob и его индекс — одной записью.
+    /// As `persist_after_op` does it: the blob and its index — in one record.
     fn save_indexed(store: &mut Store, pk: &[u8], sess: &RatchetSession) {
         let fp = sess.state_fingerprint();
         let blob = sess.snapshot().unwrap();
@@ -219,10 +219,10 @@ mod tests {
         let peer_cred = b"bob-credpk-aaa";
         save_indexed(&mut store, peer_cred, &alice_session);
 
-        // СЕМАНТИЧЕСКИ значимая правка (не только форма): match теперь
-        // зависит от того, что `blinded` реально посчитан от bob_fp.fingerprint
-        // тем же `salt`, что уходит в маркер — иначе тест сторожил бы не
-        // «находит совпадение», а «не находит».
+        // A SEMANTICALLY significant change (not only form): the match now
+        // depends on `blinded` actually being computed from bob_fp.fingerprint
+        // with the same `salt` that goes into the marker — otherwise the test would guard not
+        // "finds the match", but "does not find".
         let salt = [0x5Cu8; 16];
         let marker = RestoreMarker {
             epoch: bob_fp.epoch,
@@ -243,7 +243,7 @@ mod tests {
             }
             other => panic!("expected Match, got {:?}", other),
         }
-        // Попадание стоит ровно одну строку / один unseal / один decode.
+        // A hit costs exactly one row / one unseal / one decode.
         assert_eq!(
             cost,
             ScanCost {
@@ -257,8 +257,8 @@ mod tests {
     #[test]
     fn no_match_when_store_empty() {
         let store = Store::open_in_memory().unwrap();
-        // Механическая правка формы: пустой store не матчит НИЧЕГО ни при
-        // каком содержимом маркера — значение salt/blinded здесь не
+        // A mechanical change of form: an empty store matches NOTHING with any
+        // marker content — the value of salt/blinded is not
         // load-bearing.
         let marker = RestoreMarker {
             epoch: 1,
@@ -272,17 +272,17 @@ mod tests {
 
     #[test]
     fn no_match_when_epochs_differ() {
-        // Persisted session есть, но peer прислал маркер с эпохой, которой
-        // у нас нет → silent NoMatch (initiator fallback'нётся timeout'ом).
+        // A persisted session exists, but the peer sent a marker with an epoch we
+        // do not have → silent NoMatch (the initiator falls back on timeout).
         let (alice_session, _bob_session) = pair_synced_sessions();
         let mut store = Store::open_in_memory().unwrap();
         save_indexed(&mut store, b"peer-pk", &alice_session);
         let true_fp = alice_session.state_fingerprint();
-        // Форма меняется, смысл нет: epoch-фильтр на кандидатов НЕ находит ни
-        // одной строки на epoch+99 независимо от blinded — но derive'им
-        // blinded от РЕАЛЬНОГО fingerprint'а, чтобы сохранить исходное
-        // намерение теста («правильный fingerprint, чужая эпоха»), а не
-        // подменить его на «маркер вообще мусорный».
+        // The form changes, the meaning does not: the epoch filter finds NO
+        // candidate row on epoch+99 regardless of blinded — but we derive
+        // blinded from the REAL fingerprint, to preserve the original
+        // intent of the test ("correct fingerprint, foreign epoch") rather than
+        // replacing it with "the marker is garbage altogether".
         let salt = [0x11u8; 16];
         let marker = RestoreMarker {
             epoch: true_fp.epoch + 99,
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn locked_store_is_silent_no_match() {
-        // Fail-closed: locked store → NoMatch, не паника, не leak состояния.
+        // Fail-closed: a locked store → NoMatch, no panic, no state leak.
         let (alice_session, _bob_session) = pair_synced_sessions();
         let tmp = {
             let mut p = std::env::temp_dir();
@@ -311,9 +311,9 @@ mod tests {
         save_indexed(&mut store, b"peer-pk", &alice_session);
         store.lock();
         let fp = alice_session.state_fingerprint();
-        // Форма меняется, смысл нет: `locked` рубит путь ДО SQL, marker'а
-        // никто не смотрит. Derive'им корректно для реализма (это то, что
-        // прислал бы настоящий initiator), но не load-bearing.
+        // The form changes, the meaning does not: `locked` cuts the path BEFORE SQL, no one
+        // looks at the marker. We derive it correctly for realism (this is what
+        // a real initiator would send), but it is not load-bearing.
         let salt = [0x22u8; 16];
         let marker = RestoreMarker {
             epoch: fp.epoch,
@@ -328,16 +328,16 @@ mod tests {
 
     #[test]
     fn row_persisted_before_schema_v24_never_matches() {
-        // Строка без индекса (апгрейд с v23) — fail-closed, не «на всякий
-        // случай перебором». Инициатор откатится на vanilla-LR.
+        // A row without an index (upgrade from v23) — fail-closed, not "just in
+        // case by enumeration". The initiator will fall back to vanilla-LR.
         let (alice_session, _bob) = pair_synced_sessions();
         let blob = alice_session.snapshot().unwrap();
         let mut store = Store::open_in_memory().unwrap();
         store.mls_state_save(b"peer-pk", &blob, None).unwrap();
         let fp = alice_session.state_fingerprint();
-        // Форма меняется, смысл нет: индекс NULL ⇒ строка не участвует в
-        // WHERE epoch=? независимо от blinded. Derive'им корректно для
-        // реализма, не load-bearing.
+        // The form changes, the meaning does not: a NULL index ⇒ the row does not take part in
+        // WHERE epoch=? regardless of blinded. We derive it correctly for
+        // realism, not load-bearing.
         let salt = [0x33u8; 16];
         let marker = RestoreMarker {
             epoch: fp.epoch,
@@ -351,8 +351,8 @@ mod tests {
 
     #[test]
     fn stale_index_does_not_authorise_a_match() {
-        // Индекс — ускоритель, не доказательство. Если он указывает на
-        // состояние, которого в blob'е нет, match выдавать нельзя.
+        // The index is an accelerator, not a proof. If it points to
+        // a state that is not in the blob, a match must not be returned.
         let (alice_session, _bob) = pair_synced_sessions();
         let blob = alice_session.snapshot().unwrap();
         let mut store = Store::open_in_memory().unwrap();
@@ -363,14 +363,14 @@ mod tests {
         store
             .mls_state_save(b"peer-pk", &blob, Some(bogus))
             .unwrap();
-        // СЕМАНТИЧЕСКИ значимая правка — самая нагруженная из шести. `blinded`
-        // ОБЯЗАН быть посчитан от bogus.fingerprint (не реального), иначе
-        // индексный SELECT промахнётся ещё ДО unseal и тест перестанет
-        // проверять то, что заявлен: «индекс совпал (unseal+decode
-        // состоялись), но реальный snapshot разошёлся с индексом». Если
-        // здесь взять произвольный blinded, `cost.sessions_decoded` останется
-        // 0, а не 1 — assert ниже это бы поймал, но проверял бы уже другой,
-        // менее интересный путь («индекс не совпал вообще»).
+        // A SEMANTICALLY significant change — the most loaded of the six. `blinded`
+        // MUST be computed from bogus.fingerprint (not the real one), otherwise
+        // the index SELECT would miss already BEFORE unseal and the test would stop
+        // checking what it claims: "the index matched (unseal+decode
+        // happened), but the real snapshot diverged from the index". If
+        // an arbitrary blinded is taken here, `cost.sessions_decoded` stays
+        // 0, not 1 — the assert below would catch that, but it would check a different,
+        // less interesting path ("the index did not match at all").
         let salt = [0x2Du8; 16];
         let marker = RestoreMarker {
             epoch: bogus.epoch,
@@ -385,13 +385,13 @@ mod tests {
         assert_eq!(cost.sessions_decoded, 1, "проверка стоила один decode");
     }
 
-    /// RESTORE-MARKER-UNLINKABLE (волна 4 рука N) — страж НОВОГО инварианта,
-    /// которого не было до блиндирования: несколько ЧУЖИХ 1:1-сессий на
-    /// ОДНОМ И ТОМ ЖЕ epoch'е, что и в маркере (не мимо epoch'а, как в
-    /// `garbage_marker_costs_nothing_regardless_of_table_size` выше) — ни
-    /// одна не совпадает с присланным `blinded`. Дизайн обещает: сравнение
-    /// кандидатов этого epoch'а — дешёвый SHA-256, БЕЗ unseal. Тест падает,
-    /// если на пути сверки появился хоть один unseal.
+    /// RESTORE-MARKER-UNLINKABLE (wave 4 arm N) — a guard of a NEW invariant,
+    /// which did not exist before blinding: several FOREIGN 1:1 sessions on
+    /// ONE AND THE SAME epoch as the one in the marker (not beside the epoch, as in
+    /// `garbage_marker_costs_nothing_regardless_of_table_size` above) — none
+    /// matches the sent `blinded`. The design promises: comparing the candidates of this
+    /// epoch is a cheap SHA-256, WITHOUT unseal. The test fails if even one unseal
+    /// appears on the comparison path.
     #[test]
     fn garbage_blinded_on_shared_epoch_costs_zero_unseals() {
         let (alice_session, _bob) = pair_synced_sessions();
@@ -401,8 +401,8 @@ mod tests {
             for i in 0..n {
                 let mut pk = vec![0u8; 24];
                 pk[0..8].copy_from_slice(&(i as u64).to_be_bytes());
-                // Разные fingerprint'ы, ВСЕ на shared_epoch — реальные
-                // кандидаты, которых lookup обязан перебрать и отвергнуть.
+                // Different fingerprints, ALL on shared_epoch — real
+                // candidates that the lookup must enumerate and reject.
                 store
                     .mls_state_save(
                         &pk,
@@ -415,8 +415,8 @@ mod tests {
                     .unwrap();
             }
             let salt = [0x66u8; 16];
-            // Не принадлежит ни одному кандидату (fingerprint'ы кандидатов —
-            // [0..n as u8; 16], 0xEE вне диапазона для n<=64).
+            // Belongs to no candidate (the candidates' fingerprints are
+            // [0..n as u8; 16], 0xEE is outside the range for n<=64).
             let marker = RestoreMarker {
                 epoch: shared_epoch,
                 salt,
@@ -434,12 +434,12 @@ mod tests {
         }
     }
 
-    // ---- A-S1-RESTORE-SCAN-PREAUTH: регрессия на сам дефект ----
+    // ---- A-S1-RESTORE-SCAN-PREAUTH: regression on the defect itself ----
 
-    /// Раньше это был перебор всей таблицы с `unseal` + `Session::from_snapshot`
-    /// на каждой строке — 24 байта от неаутентифицированного соседа стоили
-    /// узлу O(N) расшифровок синхронно в арме `select!`. Замер до правки:
-    /// N=256 → 256 unseal + 256 decode, 742 мс.
+    /// Previously this was an enumeration of the whole table with `unseal` +
+    /// `Session::from_snapshot` on every row — 24 bytes from an unauthenticated neighbour
+    /// cost the node O(N) decryptions synchronously in the `select!` arm. Before the fix:
+    /// N=256 → 256 unseal + 256 decode, 742 ms.
     #[test]
     fn garbage_marker_costs_nothing_regardless_of_table_size() {
         let (alice_session, _bob) = pair_synced_sessions();
@@ -450,8 +450,8 @@ mod tests {
                 pk[0..8].copy_from_slice(&(i as u64).to_be_bytes());
                 save_indexed(&mut store, &pk, &alice_session);
             }
-            // Форма меняется, смысл нет: epoch+99 не совпадает ни с одной
-            // строкой независимо от blinded.
+            // The form changes, the meaning does not: epoch+99 matches no
+            // row regardless of blinded.
             let salt = [0x44u8; 16];
             let marker = RestoreMarker {
                 epoch: alice_session.state_fingerprint().epoch + 99,
@@ -468,11 +468,11 @@ mod tests {
         }
     }
 
-    /// Вторая половина того же корня: `DriftDetected` выдавался по совпадению
-    /// одного `epoch`. Epoch — маленькое целое (здесь 1), подбирается
-    /// перебором, и назывался при этом ПРОИЗВОЛЬНЫЙ пир — LR не несёт никакой
-    /// долговременной идентичности инициатора. Пользователь получал диалог
-    /// «сессия разъехалась» и `ResetRatchet` сносил исправную сессию.
+    /// The second half of the same root: `DriftDetected` was issued on a match of
+    /// one `epoch`. The epoch is a small integer (here 1), it is guessed by
+    /// enumeration, and an ARBITRARY peer was named for it — LR carries no
+    /// long-term identity of the initiator. The user got the dialog
+    /// "session drifted" and `ResetRatchet` tore down a healthy session.
     #[test]
     fn guessing_the_epoch_no_longer_names_an_unrelated_peer() {
         let (alice_session, _bob) = pair_synced_sessions();
@@ -483,11 +483,11 @@ mod tests {
 
         for epoch in 0..16u64 {
             for fp_byte in [0x00u8, 0xFF, 0xAB] {
-                // Форма меняется, смысл нет: подобранный fp_byte не совпадает
-                // с реальным (MLS-производным) fingerprint'ом «innocent-peer»
-                // ни при каком epoch'е — derive'им blinded корректно, чтобы
-                // сохранить намерение «атакующий честно посчитал blinded от
-                // угаданного fingerprint'а», а не подсунуть заведомый мусор.
+                // The form changes, the meaning does not: the guessed fp_byte does not match
+                // the real (MLS-derived) fingerprint of "innocent-peer" at any epoch —
+                // we derive blinded correctly, to preserve the intent "the attacker honestly
+                // computed blinded from a guessed fingerprint", rather than slip in
+                // obvious garbage.
                 let salt = [0x55u8; 16];
                 let marker = RestoreMarker {
                     epoch,

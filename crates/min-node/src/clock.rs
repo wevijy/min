@@ -1,40 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-1 S1b: инжектируемый источник времени узла.
+//! SIM-1 S1b: injectable time source of the node.
 //!
-//! Узел не должен звать `std::time::Instant::now()` / `SystemTime::now()`
-//! напрямую: под симулятором (`min-sim`, tokio `start_paused`) реальные часы
-//! ломают детерминизм — таймеры node_loop едут по виртуальному времени, а
-//! inline-`now()` по wall-времени. `Clock` даёт обе оси из одного источника:
+//! The node must not call `std::time::Instant::now()` / `SystemTime::now()`
+//! directly: under the simulator (`min-sim`, tokio `start_paused`) real clocks
+//! break determinism: node_loop timers advance on virtual time, while
+//! inline `now()` follows wall time. `Clock` provides both axes from one source:
 //!
-//! - **mono** ([`Clock::now`]) — монотонное `std::time::Instant`. В
-//!   [`Clock::real`] это системные часы; в [`Clock::virtual_paused`] —
-//!   `tokio::time::Instant::now().into_std()`, т.е. виртуальное время paused
-//!   runtime'а (tokio с `test-util` фабрикует консистентные `Instant`'ы).
-//!   Тип на call-сайтах остаётся `std::time::Instant` — sans-io ядра и
-//!   структуры не меняются. Инвариант: под Virtual ВСЕ mono-значения узла
-//!   обязаны происходить из `clock.now()` (сырой `Instant::now()` даст
-//!   несравнимую шкалу).
+//! - **mono** ([`Clock::now`]) — monotonic `std::time::Instant`. In
+//!   [`Clock::real`] these are the system clock; in [`Clock::virtual_paused`] —
+//!   `tokio::time::Instant::now().into_std()`, i.e. the virtual time of the paused
+//!   runtime (tokio with `test-util` fabricates consistent `Instant`s).
+//!   The type at call sites stays `std::time::Instant` — sans-io core and
+//!   structs do not change. Invariant: under Virtual ALL node mono values must
+//!   originate from `clock.now()` (a raw `Instant::now()` gives an incomparable
+//!   scale).
 //! - **wall** ([`Clock::unix_ms`] / [`Clock::unix_secs_f64`] /
-//!   [`Clock::system_now`]) — Unix-время для LXMF-ts / store-GC / event-ts.
-//!   Под Virtual = `wall_epoch + виртуальный elapsed` — детерминировано и
-//!   одинаково для всех узлов одного сценария.
+//!   [`Clock::system_now`]) — Unix time for LXMF ts / store GC / event ts.
+//!   Under Virtual = `wall_epoch + virtual elapsed` — deterministic and
+//!   identical for all nodes of one scenario.
 //!
-//! `Clock` — `Copy`; живёт полем в `NodeContext` и передаётся по значению в
-//! структуры/хелперы, которым нужно время вне loop-уровня.
+//! `Clock` is `Copy`; it lives as a field in `NodeContext` and is passed by value
+//! into structs/helpers that need time outside the loop level.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Источник времени узла (mono + wall). См. модульную доку.
+/// Time source of the node (mono + wall). See the module docs.
 #[derive(Debug, Clone, Copy)]
 pub struct Clock(ClockKind);
 
 #[derive(Debug, Clone, Copy)]
 enum ClockKind {
-    /// Системные часы (прод/CLI/FFI).
+    /// System clock (prod/CLI/FFI).
     Real,
-    /// Виртуальные часы симулятора: mono = tokio paused-time, wall =
-    /// `wall_epoch_ms` + виртуальный elapsed от момента создания.
+    /// Virtual clock of the simulator: mono = tokio paused time, wall =
+    /// `wall_epoch_ms` + virtual elapsed since creation.
     Virtual {
         wall_epoch_ms: u64,
         mono_epoch: tokio::time::Instant,
@@ -45,16 +45,16 @@ enum ClockKind {
 }
 
 impl Clock {
-    /// Реальные системные часы — дефолт для всех прод-путей.
+    /// Real system clock — the default for all production paths.
     pub fn real() -> Self {
         Clock(ClockKind::Real)
     }
 
-    /// Виртуальные часы поверх paused tokio-runtime (`test-util`).
+    /// Virtual clock on top of a paused tokio runtime (`test-util`).
     ///
-    /// Захватывает текущий `tokio::time::Instant` как нулевую точку wall-оси.
-    /// Звать ИЗНУТРИ runtime'а сценария (harness min-sim) — иначе нулевая
-    /// точка не совпадёт с виртуальной шкалой узлов.
+    /// Captures the current `tokio::time::Instant` as the zero point of the wall axis.
+    /// Call it INSIDE the scenario's runtime (min-sim harness) — otherwise the zero
+    /// point will not match the virtual scale of the nodes.
     pub fn virtual_paused(wall_epoch_ms: u64) -> Self {
         Clock(ClockKind::Virtual {
             wall_epoch_ms,
@@ -86,9 +86,9 @@ impl Clock {
         }
     }
 
-    /// Монотонное «сейчас». Тип — `std::time::Instant`, чтобы не менять
-    /// sans-io сигнатуры; под Virtual значение фабрикуется paused-clock'ом
-    /// tokio и сравнимо только с другими значениями из `Clock`.
+    /// Monotonic 'now'. Type `std::time::Instant`, so as not to change the
+    /// sans-io signatures; under Virtual the value is fabricated by the paused
+    /// tokio clock and is comparable only with other values from `Clock`.
     pub fn now(&self) -> Instant {
         match self.0 {
             ClockKind::Real => Instant::now(),
@@ -96,7 +96,7 @@ impl Clock {
         }
     }
 
-    /// Wall-время: миллисекунды Unix-эпохи.
+    /// Wall time: milliseconds since the Unix epoch.
     pub fn unix_ms(&self) -> u64 {
         match self.0 {
             ClockKind::Real => SystemTime::now()
@@ -116,19 +116,19 @@ impl Clock {
         }
     }
 
-    /// Wall-время: секунды Unix-эпохи как `f64` (формат LXMF-timestamp).
+    /// Wall time: seconds since the Unix epoch as `f64` (LXMF timestamp format).
     pub fn unix_secs_f64(&self) -> f64 {
         self.unix_ms() as f64 / 1000.0
     }
 
-    /// Wall-время: миллисекунды Unix-эпохи как `i64` — формат store-колонок
-    /// (`min_store::now_ms()`-совместим; received_at/TTL-deadline/last_seen).
+    /// Wall time: milliseconds since the Unix epoch as `i64` — the store column format
+    /// (`min_store::now_ms()`-compatible; received_at / TTL deadline / last_seen).
     pub fn unix_ms_i64(&self) -> i64 {
         self.unix_ms() as i64
     }
 
-    /// Wall-время как `SystemTime` — для API, требующих системный тип
-    /// (store-GC cutoff и т.п.). Под Virtual = `UNIX_EPOCH + unix_ms`.
+    /// Wall time as `SystemTime` — for APIs that require the system type
+    /// (store GC cutoff etc.). Under Virtual = `UNIX_EPOCH + unix_ms`.
     pub fn system_now(&self) -> SystemTime {
         match self.0 {
             ClockKind::Real => SystemTime::now(),
@@ -155,7 +155,7 @@ mod tests {
         assert!(ms > 1_500_000_000_000, "unix_ms не похож на эпоху: {ms}");
         let sys = clock.system_now();
         assert!(sys >= wall_before - Duration::from_secs(1));
-        // mono монотонен
+        // mono is monotonic
         let a = clock.now();
         let b = clock.now();
         assert!(b >= a);
@@ -187,7 +187,7 @@ mod tests {
         );
     }
 
-    /// TASK-170 (м″): a shifted wall axis follows the shift as it changes,
+    /// TASK-170 (m″): a shifted wall axis follows the shift as it changes,
     /// both ways, and leaves mono time alone.
     #[tokio::test(start_paused = true)]
     async fn a_wall_shift_moves_the_wall_axis_only() {

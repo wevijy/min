@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F6 S1 golden round-trip: реальный MLS Commit из
-//! `min_ratchet::Session::add_member()` едет туда-обратно через
-//! `min_lxmf::build_mls_commit` / `parse` byte-в-byte.
+//! GROUP-FS F6 S1 golden round-trip: a real MLS Commit from
+//! `min_ratchet::Session::add_member()` travels back and forth through
+//! `min_lxmf::build_mls_commit` / `parse` byte for byte.
 //!
-//! Зачем: F6 в min-lxmf тестируется здесь end-to-end с реальной
-//! группой (Alice добавляет Bob — получаем `WelcomeArtifacts.commit`
-//! который надо разослать всем existing-members). Запинивает:
-//! (a) реальный Commit под ciphersuite
-//! `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519` укладывается
-//! в [`min_lxmf::MAX_COMMIT_BYTES`]; (b) wire-роундтрип не повреждает
-//! Commit bytes; (c) regression — builders без commit байт-идентичны
-//! прежним.
+//! Why: F6 in min-lxmf is tested here end-to-end with a real
+//! group (Alice adds Bob — we get `WelcomeArtifacts.commit`,
+//! which must be sent to all existing members). It pins:
+//! (a) a real Commit under the ciphersuite
+//! `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519` fits
+//! into [`min_lxmf::MAX_COMMIT_BYTES`]; (b) the wire round-trip does not corrupt the
+//! Commit bytes; (c) regression — builders without a commit are byte-identical to
+//! the previous ones.
 
 use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
@@ -30,10 +30,10 @@ fn commit_roundtrip_with_real_commit_bytes() {
     let carol_min = PrivateIdentity::generate();
     let carol_dest = lxmf_dest(&carol_min);
 
-    // Alice создаёт группу {alice}, добавляет Bob → real Commit для рассылки
-    // existing-members (изначально только Alice, но Commit сериализуется по
-    // тому же tls-codec независимо от audience — S1 не делает fan-out, лишь
-    // проверяет wire-роундтрип).
+    // Alice creates the group {alice} and adds Bob → a real Commit for sending to
+    // existing members (initially only Alice, but the Commit is serialized by
+    // the same tls-codec regardless of audience — S1 does no fan-out, it only
+    // checks the wire round-trip).
     let alice_id = Identity::from_min_identity(&alice_min).expect("alice mls");
     let bob_id = Identity::from_min_identity(&bob_min).expect("bob mls");
     let bob_kp = bob_id.keypackage().expect("bob kp");
@@ -42,8 +42,8 @@ fn commit_roundtrip_with_real_commit_bytes() {
     let artifacts = alice_session.add_member(&bob_kp).expect("add_member");
     let commit_bytes = artifacts.commit;
 
-    // Запинить: реальный Commit укладывается в cap. Защита от регрессии,
-    // если будущая версия OpenMLS / extensions раздует Commit framing.
+    // Pin: a real Commit fits within the cap. Regression guard in case
+    // a future OpenMLS / extensions version inflates the Commit framing.
     assert!(
         (commit_bytes.len() as u64) <= MAX_COMMIT_BYTES,
         "реальный Commit ({} байт) > cap ({}) — пересмотреть cap или \
@@ -52,13 +52,13 @@ fn commit_roundtrip_with_real_commit_bytes() {
         MAX_COMMIT_BYTES,
     );
 
-    // Wire round-trip (Alice → Carol, как если бы Carol была existing-member
-    // получающим Commit; в S1 — чистый codec, S2 fan-out drive'ит per-member).
+    // Wire round-trip (Alice → Carol, as if Carol were an existing member
+    // receiving the Commit; in S1 — pure codec, S2 fan-out drives per member).
     let wire = build_mls_commit(&alice_min, carol_dest, 42.0, &commit_bytes).expect("fits the cap");
     let parsed = parse(&wire).expect("parse commit");
     verify(&parsed, &alice_min.public(), &wire).expect("alice sig");
 
-    // Plaintext-поля пустые (commit едет в fields[0xFD], не в content).
+    // Plaintext fields are empty (the commit travels in fields[0xFD], not in content).
     assert!(parsed.title.is_empty(), "title пусто");
     assert!(parsed.content.is_empty(), "content пусто");
     assert!(!parsed.kp_request);
@@ -70,10 +70,10 @@ fn commit_roundtrip_with_real_commit_bytes() {
     assert_eq!(got, &commit_bytes, "byte-exact commit roundtrip");
 }
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: требование перевёрнуто. Тест звался
-/// `commit_oversized_dropped_silently` и защищал молчание: sender за cap'ом
-/// получал валидный пустой meta-LXMF и никакого сигнала. Теперь отказ
-/// назван, и назван он на стороне отправителя, а не на wire'е.
+/// `GROUP-SIZE-CEILING-IS-SILENT`: the requirement was inverted. The test was called
+/// `commit_oversized_dropped_silently` and protected silence: a sender over the cap
+/// received a valid empty meta-LXMF and no signal. Now the refusal
+/// is named, and it is named on the sender's side, not on the wire.
 #[test]
 fn commit_oversized_is_refused_with_its_numbers() {
     let me = PrivateIdentity::generate();
@@ -91,7 +91,7 @@ fn commit_oversized_is_refused_with_its_numbers() {
 
 #[test]
 fn commit_max_cap_accepted() {
-    // На границе cap (ровно MAX_COMMIT_BYTES) — должно пройти.
+    // At the cap boundary (exactly MAX_COMMIT_BYTES) — it must pass.
     let me = PrivateIdentity::generate();
     let peer_dest = lxmf_dest(&PrivateIdentity::generate());
     let c_bytes: Vec<u8> = vec![0x66; MAX_COMMIT_BYTES as usize];
@@ -102,8 +102,8 @@ fn commit_max_cap_accepted() {
 
 #[test]
 fn builds_without_commit_remain_byte_identical() {
-    // Regression: все прежние builders без mls_commit остаются byte-id —
-    // wire НЕ должен содержать новый ключ если поле не запрошено.
+    // Regression: all earlier builders without mls_commit remain byte-identical —
+    // the wire must NOT contain the new key if the field is not requested.
     let alice = PrivateIdentity::generate();
     let bob_dest = lxmf_dest(&PrivateIdentity::generate());
     let wire = build(&alice, bob_dest, 1.0, b"hello");

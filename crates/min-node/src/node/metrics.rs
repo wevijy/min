@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Счётчики узла и их снимок.
+//! Node counters and their snapshot.
 //!
-//! Вынесены из `node.rs` без изменений — блок не имел приватных элементов,
-//! которые смотрят наружу: все поля `Metrics`, все поля `MetricsSnapshot` и
-//! оба `impl` уже были `pub`.
+//! Moved out of `node.rs` without changes — the block had no private elements
+//! that are visible from outside: all fields of `Metrics`, all fields of `MetricsSnapshot`, and
+//! both `impl` blocks were already `pub`.
 //!
-//! **Числа полей здесь намеренно нет.** Оно жило бы там, где его не обновят
-//! вместе с содержимым: прежняя редакция говорила «73» при 78 на `3cea073` и
-//! 79 на `007361a`. Вместо числа — различитель, которым оно снимается заново:
+//! **The field count is deliberately not given here.** It would live where nobody updates it
+//! together with the content: an earlier revision said "73" when there were 78 at `3cea073`, and
+//! 79 at `007361a`. Instead of a number, a distinguisher that re-takes it:
 //!
 //! ```text
 //! awk '/^pub struct Metrics \{/,/^\}/'         src/node/metrics.rs | grep -c '^    pub '
 //! awk '/^pub struct MetricsSnapshot \{/,/^\}/' src/node/metrics.rs | grep -c '^    pub '
 //! ```
 //!
-//! Три счёта — поля `Metrics`, поля `MetricsSnapshot` и присваивания в
-//! [`Metrics::snapshot`] — обязаны сойтись между собой. Соответствие держится
-//! вручную: компилятор молчит, если новое поле забыть в `snapshot()`.
+//! Three counts — fields of `Metrics`, of `MetricsSnapshot`, and the assignments in
+//! [`Metrics::snapshot`] — must agree with each other. The agreement is kept
+//! by hand: the compiler stays silent if a new field is forgotten in `snapshot()`.
 
 use super::*;
 
@@ -30,261 +30,261 @@ use super::*;
 /// of their own path (TASK-209: roster invites by
 /// `crate::roster_prompts`). `receipts == None` (tests/CLI) sends reliable
 /// events to the `events` lane best-effort (one observable channel).
-/// PROD-OBS-CRASH Part 2: lifetime-счётчики наблюдаемости узла (atomics,
-/// инкремент из `node_loop` без блокировок). Считаются в едином choke-point
-/// [`emit`] по варианту [`NodeEvent`] ⇒ без каскада сигнатур по send/receive-
-/// путям. Назначение — диагностировать канал тихой потери (`FT-net4-2/7`:
-/// DEK-lock spool/drop) на устройстве через FFI-snapshot.
+/// PROD-OBS-CRASH Part 2: lifetime observability counters of the node (atomics,
+/// incremented from `node_loop` without locks). Counted at the single choke point
+/// [`emit`], by [`NodeEvent`] variant ⇒ no cascade of signatures across the send/receive
+/// paths. Purpose: diagnose a silent-loss channel (`FT-net4-2/7`:
+/// DEK-lock spool/drop) on a device via the FFI snapshot.
 #[derive(Debug, Default)]
 pub struct Metrics {
-    /// Доставленные приложению входящие LXMF (live + drain из spool).
+    /// Incoming LXMF delivered to the application (live + drain from the spool).
     pub rx: AtomicU64,
-    /// Исходящие broadcast'ы на wire (`SendStatus::Sending`, 1 на отправку).
+    /// Outgoing broadcasts on the wire (`SendStatus::Sending`, 1 per send).
     pub tx: AtomicU64,
-    /// UI-события, потерянные при переполнении bounded events-полосы.
+    /// UI events lost when the bounded events lane overflowed.
     pub dropped: AtomicU64,
-    /// Входящие, отложенные в sealed-spool из-за заблокированного DEK.
+    /// Incoming messages deferred to the sealed spool because the DEK was locked.
     pub spooled: AtomicU64,
-    /// SIM-1 S1b: Resource-пакеты, переотправленные watchdog-tick'ом
-    /// (`RESOURCE-RETRY` re-REQ / re-send по part-timeout). Невидимы ни в
-    /// событиях, ни на trace-уровне sim'а как «повтор» — единственная точка
-    /// счёта здесь. Потребитель — `min-sim` RunReport (retransmit-метрика).
+    /// SIM-1 S1b: Resource packets re-sent by the watchdog tick
+    /// (`RESOURCE-RETRY` re-REQ / re-send on part timeout). Invisible in
+    /// events and at the sim's trace level as a "retry" — the only counting point is here.
+    /// Consumer: `min-sim` RunReport (retransmit metric).
     pub resource_retransmits: AtomicU64,
-    /// `PKT-F1`: стуки по молчащему `RESOURCE_PRF` (сторона отправителя).
-    /// Растёт ровно там, где proof потерялся, — то есть это и есть частота
-    /// клетки «одноразовый контрольный пакет» на данной сцене.
+    /// `PKT-F1`: knocks on a silent `RESOURCE_PRF` (the sender side).
+    /// Grows exactly where the proof was lost, so this is the frequency of the
+    /// "one-off control packet" cell on the given scene.
     pub resource_proof_knocks: AtomicU64,
-    /// `PKT-F1`: повторные `RESOURCE_PRF`, отданные из TIME_WAIT-следа
-    /// (сторона получателя). Пара к [`Self::resource_proof_knocks`]: стуки без
-    /// эха = стучали в пустоту (приёмник уже истёк либо его и не было).
+    /// `PKT-F1`: repeated `RESOURCE_PRF`s sent from a TIME_WAIT trace
+    /// (the receiver side). Paired with [`Self::resource_proof_knocks`]: knocks without
+    /// an echo = knocked into the void (the receiver had expired, or was never there).
     pub resource_proof_echoes: AtomicU64,
-    /// P0-ёмкость: announce, принятые с wire (до rate-лимитера и до
-    /// Ed25519-verify). Базис для доли служебного трафика.
+    /// P0 capacity: announces received from the wire (before the rate limiter and before
+    /// Ed25519 verify). The base for the share of service traffic.
     pub announce_rx: AtomicU64,
-    /// P0-ёмкость: ЧУЖИЕ announce, погашенные SEC-10 per-source лимитером до
-    /// verify. Высокая доля = сеть плотнее, чем лимитер рассчитан пропускать.
+    /// P0 capacity: FOREIGN announces dropped by the SEC-10 per-source limiter before
+    /// verify. A high share = the network is denser than the limiter is designed to pass.
     ///
-    /// `ANNOUNCE-CAP-HIT-NOT-COUNTED`: поле звалось `announce_suppressed` —
-    /// имя обещало «подавленные announce» вообще, а считало ровно ВХОДЯЩИЕ и
-    /// ровно одним лимитером из двух. Второй (`AnnounceRateLimiter`, полоса)
-    /// гасит НАШИ СОБСТВЕННЫЕ визитки, и в замере это выглядело так: 621
-    /// срабатывание полосового капа при `announce_suppressed = 0`, а в
-    /// контрфакте зеркально — 0 срабатываний при 586. Прибор был, но отвечал
-    /// про другой механизм. Пара к нему — [`Self::announce_tx_capped`].
+    /// `ANNOUNCE-CAP-HIT-NOT-COUNTED`: the field was called `announce_suppressed` —
+    /// the name promised "suppressed announces" in general, but counted exactly the INCOMING ones
+    /// and exactly one of the two limiters. The second (`AnnounceRateLimiter`, the lane)
+    /// suppresses OUR OWN cards, and in a measurement it looked like this: 621
+    /// hits of the lane cap with `announce_suppressed = 0`, and in the
+    /// counter-fact, mirrored — 0 hits with 586. The instrument existed but answered
+    /// about another mechanism. Its pair is [`Self::announce_tx_capped`].
     pub announce_rx_rate_limited: AtomicU64,
-    /// P0-ёмкость: НАШИ announce, не ушедшие в эфир из-за полосового капа
-    /// (`AnnounceRateLimiter::can_send` вернул `false`).
+    /// P0 capacity: OUR announces that did not go out on the air because of the lane cap
+    /// (`AnnounceRateLimiter::can_send` returned `false`).
     ///
-    /// Главный механизм `ANNOUNCE-CAP-BANDWIDTH`, и до этого счётчика он был
-    /// виден только в `warn!`/`debug!`. Растёт на ВСЕХ пяти сайтах, где мы
-    /// спрашиваем разрешения: self-tick, propagation-tick, ответ на чужой
-    /// path-request, ответ на path-request о себе и self-announce при
-    /// добавлении контакта.
+    /// The main mechanism of `ANNOUNCE-CAP-BANDWIDTH`, and until this counter it was
+    /// visible only in `warn!`/`debug!`. Grows at ALL five sites where we
+    /// ask for permission: self-tick, propagation-tick, reply to a foreign
+    /// path request, reply to a path request about ourselves, and the self-announce on
+    /// adding a contact.
     ///
-    /// Читать вместе с доставкой, а не отдельно: подавленный announce — это не
-    /// сэкономленный эфир, а НЕ НАЙДЕННЫЙ путь, и цена этого в доставке пока
-    /// не измерена ни одной сценой.
+    /// Read together with delivery, not separately: a suppressed announce is not
+    /// saved air, but a path NOT FOUND, and the cost of this in delivery has not yet
+    /// been measured by any scene.
     pub announce_tx_capped: AtomicU64,
-    /// P0-ёмкость: announce, ретранслированные дальше (флуд). Растёт как
-    /// O(N·degree) — главный источник служебной нагрузки на среду.
+    /// P0 capacity: announces relayed further (flood). Grows as
+    /// O(N·degree) — the main source of service load on the medium.
     pub announce_relayed: AtomicU64,
-    /// P0-ёмкость: суммарное число получателей ретрансляций
-    /// (`broadcast_except` вернул n). Это и есть цена флуда в передачах.
+    /// P0 capacity: total number of recipients of relays
+    /// (`broadcast_except` returned n). This is the cost of the flood in transmissions.
     pub announce_relay_fanout: AtomicU64,
-    /// P0-ёмкость: вытеснения из `PathTable` по cap'у
-    /// `MAX_KNOWN_DESTINATIONS`. `> 0` ⇒ узел не помещает сеть в память.
+    /// P0 capacity: evictions from `PathTable` by the
+    /// `MAX_KNOWN_DESTINATIONS` cap. `> 0` ⇒ the node does not fit the network in memory.
     pub path_evictions: AtomicU64,
-    /// `SIM-FIND-13-S3`: начатые подтяжки PQ-бандла (одна = один Link + 6.9 КБ).
-    /// Базис для всех остальных исходов ниже.
+    /// `SIM-FIND-13-S3`: started PQ-bundle pulls (one = one Link + 6.9 KB).
+    /// The base for all the other outcomes below.
     pub pq_bundle_pull_started: AtomicU64,
-    /// `SIM-FIND-13-S3`: подтяжки, у которых Link поднялся и запрос бандла ушёл.
-    /// Разница со [`Self::pq_bundle_pull_started`] — цена handshake'а.
+    /// `SIM-FIND-13-S3`: pulls whose Link came up and whose bundle request went out.
+    /// The difference from [`Self::pq_bundle_pull_started`] is the cost of the handshake.
     pub pq_bundle_pull_requested: AtomicU64,
-    /// `SIM-FIND-13-S3`: ЧУЖИЕ запросы бандла, дошедшие до нас (до проверки
-    /// адреса и до подавления дублей). Вместе с
-    /// [`Self::pq_bundle_request_served`] отделяет «запрос не дошёл» от
-    /// «дошёл, но мы не ответили» — лечения у этих двух разные.
+    /// `SIM-FIND-13-S3`: FOREIGN bundle requests that reached us (before the address
+    /// check and before duplicate suppression). Together with
+    /// [`Self::pq_bundle_request_served`] it separates "the request did not arrive" from
+    /// "it arrived, but we did not answer" — the cures for these two differ.
     pub pq_bundle_request_rx: AtomicU64,
-    /// `SIM-FIND-13-S3`: ЧУЖИЕ запросы, на которые мы ответили Resource'ом
-    /// (сторона отвечающего). Пара к [`Self::pq_bundle_pull_requested`]: если
-    /// ответов заметно меньше, чем запросов, теряется запрос, а не ответ, — и
-    /// это разные лечения.
+    /// `SIM-FIND-13-S3`: FOREIGN requests we answered with a Resource
+    /// (the responder side). Paired with [`Self::pq_bundle_pull_requested`]: if
+    /// answers are noticeably fewer than requests, a request is lost, not an answer — and
+    /// those are different cures.
     pub pq_bundle_request_served: AtomicU64,
-    /// `SIM-FIND-13-S3`: подтяжки, доехавшие до проверенной привязки ключей.
+    /// `SIM-FIND-13-S3`: pulls that reached the verified key binding.
     pub pq_bundle_pull_bound: AtomicU64,
-    /// `SIM-FIND-13-S3`: подтяжки, умершие по `PQ_BUNDLE_PULL_TTL` ДО подъёма
-    /// Link'а (LR или LP не дошли). Резюмировать тут нечего — ни одного байта
-    /// бандла ещё не заказывали.
+    /// `SIM-FIND-13-S3`: pulls that died by `PQ_BUNDLE_PULL_TTL` BEFORE the Link
+    /// came up (LR or LP did not arrive). Nothing to resume here — not a single byte
+    /// of the bundle had been ordered yet.
     pub pq_bundle_pull_timeout_handshake: AtomicU64,
-    /// `SIM-FIND-13-S3`: подтяжки, умершие по TTL УЖЕ на передаче бандла.
-    /// Только эта половина и может выигрывать от резюма.
+    /// `SIM-FIND-13-S3`: pulls that died by TTL ALREADY during the bundle transfer.
+    /// Only this half can gain from a resume.
     pub pq_bundle_pull_timeout_transfer: AtomicU64,
-    /// `SIM-FIND-13-S3`: part'ы, собранные к моменту смерти передачи и
-    /// выброшенные вместе с ней. Сырые part'ы, не доли: доли разных передач
-    /// суммировать нельзя.
+    /// `SIM-FIND-13-S3`: parts collected by the moment the transfer died and
+    /// discarded along with it. Raw parts, not fractions: fractions of different
+    /// transfers cannot be summed.
     pub pq_bundle_parts_discarded: AtomicU64,
-    /// `SIM-FIND-13-S3`: сколько part'ов эти же передачи должны были собрать.
-    /// Пара к [`Self::pq_bundle_parts_discarded`]: их отношение и есть ответ на
-    /// «почти собранные 7 КБ» — 0.9 подтвердил бы посылку, 0.05 опроверг бы.
+    /// `SIM-FIND-13-S3`: how many parts these same transfers should have collected.
+    /// Pair to [`Self::pq_bundle_parts_discarded`]: their ratio is the answer to
+    /// "almost-collected 7 KB" — 0.9 would confirm the premise, 0.05 would refute it.
     pub pq_bundle_parts_expected: AtomicU64,
-    /// `PKT-F16`: окна ожидания `LinkProof`, истёкшие впустую (все три карты
-    /// инициированных Link'ов — ratchet, Resource-заливка, доставка с ноды).
+    /// `PKT-F16`: `LinkProof` wait windows that expired in vain (all three maps of
+    /// initiated Links — ratchet, Resource upload, delivery from the node).
     ///
-    /// Счётчик отвечает на вопрос «сработал ли механизм», отдельно от вопроса
-    /// «помогло ли это доставке» — тот же приём, что `resource_retransmits` у
-    /// `PKT-F7` и `pq_*` у `SIM-FIND-13`. Без него масштабирование окна по
-    /// хопам нечем ни подтвердить, ни опровергнуть: наружу истёкшее окно
-    /// выглядит как «сообщение не дошло», ровно как потеря.
+    /// The counter answers the question "did the mechanism fire", separately from the question
+    /// "did it help delivery" — the same trick as `resource_retransmits` for
+    /// `PKT-F7` and `pq_*` for `SIM-FIND-13`. Without it, scaling the window by
+    /// hops has nothing to confirm or refute it with: outwardly an expired window
+    /// looks like "the message did not arrive", exactly like a loss.
     pub link_proof_timeout: AtomicU64,
-    /// `PKT-F20`: `RESOURCE_REQ`, отправленные ПО ТАЙМАУТУ приёма — окно
-    /// `part_rtx_timeout` истекло без единой новой части.
+    /// `PKT-F20`: `RESOURCE_REQ`s sent ON RECEIVE TIMEOUT — the
+    /// `part_rtx_timeout` window expired without a single new part.
     ///
-    /// Зачем отдельно от [`Self::resource_rx_window_requests`]. На проводе оба
-    /// — один и тот же контекст 0x03, и классификатор `PktCtx` в min-sim их
-    /// складывает. Разделение отвечает на вопрос, который иначе не задать:
-    /// крупная передача дорога потому, что много ретрансмитов (тогда растёт
-    /// оконный счётчик), или потому, что она простаивает целыми окнами (тогда
-    /// растёт этот). Лечения у двух случаев разные.
+    /// Why separate from [`Self::resource_rx_window_requests`]. On the wire both are
+    /// the same context 0x03 on the wire, and the `PktCtx` classifier in min-sim sums them.
+    /// that cannot otherwise be asked:
+    /// a large transfer is slow because of many retransmits (then the window counter grows),
+    /// or because it idles whole windows (then this one grows). The cures
+    /// for the two cases differ.
     pub resource_rx_timeout_requests: AtomicU64,
-    /// `PKT-F20`: `RESOURCE_REQ` по ХОДУ приёма — окно закрылось или пришёл
-    /// HMU-continuation. Это «здоровый» REQ: передача движется.
+    /// `PKT-F20`: `RESOURCE_REQ` during the receive IN PROGRESS — the window closed or an
+    /// HMU continuation arrived. This is a "healthy" REQ: the transfer is moving.
     pub resource_rx_window_requests: AtomicU64,
-    /// `PKT-F20`: входящие Resource'ы, сдавшиеся по `MAX_RETRIES` (мы послали
-    /// `RESOURCE_RCL` и выбросили все принятые части). Сторона получателя.
+    /// `PKT-F20`: incoming Resources that gave up on `MAX_RETRIES` (we sent
+    /// `RESOURCE_RCL` and threw away all accepted parts). The receiver side.
     pub resource_rx_gave_up: AtomicU64,
-    /// `PKT-F20`: сколько РАЗ мы начинали исходящий Resource под строку
-    /// очереди (`start_send_tracked`). Вместе с
-    /// [`Self::resource_tx_readvertised`] точно раскладывает `resource_adv` на
-    /// проводе: `adv = started + readvertised`. Без этого разложения ADV = 10
-    /// на одно сообщение читается двояко — то ли объявление повторяли, то ли
-    /// тело десять раз отправляли заново, а это разные дефекты.
+    /// `PKT-F20`: how many TIMES we started an outgoing Resource under a send-queue row
+    /// (`start_send_tracked`). Together with
+    /// [`Self::resource_tx_readvertised`] it lays out `resource_adv` on the
+    /// wire exactly: `adv = started + readvertised`. Without this breakdown, ADV = 10
+    /// for one message reads two ways — either the announcement was repeated, or
+    /// the body was sent ten times over, and these are different defects.
     pub resource_tx_started: AtomicU64,
-    /// `PKT-F20`: повторы ADV из `TxTick::Readvertise` (объявление не дошло,
-    /// передача ещё не начиналась). Вторая половина разложения выше.
+    /// `PKT-F20`: ADV repeats from `TxTick::Readvertise` (the announcement did not arrive,
+    /// the transfer had not started yet). The second half of the breakdown above.
     pub resource_tx_readvertised: AtomicU64,
-    /// `PKT-F20`: НАШИ исходящие Resource'ы, убитые пришедшим `RESOURCE_RCL`.
-    /// Сторона отправителя, зеркало [`Self::resource_rx_gave_up`].
+    /// `PKT-F20`: OUR outgoing Resources killed by an incoming `RESOURCE_RCL`.
+    /// The sender side, the mirror of [`Self::resource_rx_gave_up`].
     ///
-    /// Это и есть счётчик перезапусков: resume не существует, поэтому каждый
-    /// такой отказ означает, что тело поедет заново — новый `resource_random`,
-    /// новый resource-hash, новая карта map-хешей, все части с нуля.
-    /// Расхождение с парным счётчиком = RCL потерялся по дороге (он
-    /// «выстрелил и забыл», ретраев у него нет).
+    /// This is the restart counter: there is no resume, so each such refusal means
+    /// the body will go again — a new `resource_random`,
+    /// a new resource hash, a new map-hash table, all parts from zero.
+    /// A mismatch with the paired counter = the RCL was lost on the way (it
+    /// "fires and forgets", and has no retries).
     pub resource_tx_rejected: AtomicU64,
-    /// `RES-INCOMING-UNCAPPED`: входящие Resource'ы, которые мы ОТКАЗАЛИСЬ
-    /// принимать, разложенные по причине отказа. Причин три, и они не
-    /// синонимы: `oversize` — объявленный размер больше того, что вообще
-    /// способен произвести честный отправитель; `sessions` — на Link'е уже
-    /// `MAX_INCOMING_RESOURCES` живых приёмников; `bytes` — исчерпан бюджет
-    /// `MAX_INCOMING_BYTES` объявленных байт.
+    /// `RES-INCOMING-UNCAPPED`: incoming Resources that we REFUSED to accept, broken down
+    /// by the refusal reason. There are three reasons, and they are not synonyms:
+    /// `oversize` — the declared size is larger than an honest sender can ever produce;
+    /// `sessions` — the Link already has `MAX_INCOMING_RESOURCES` live receivers;
+    /// `bytes` — the `MAX_INCOMING_BYTES` budget of declared bytes is exhausted.
+    /// `MAX_INCOMING_BYTES` of declared bytes.
     ///
-    /// Складывать их в один счётчик значило бы получить число, не отвечающее
-    /// ни на один вопрос: у «нас заливают крошечными объявлениями» и «нам
-    /// объявили десяток по мегабайту» разные лечения, и один потолок ловит не
-    /// то, что другой.
+    /// Folding them into one counter would yield a number answering
+    /// none of the questions: "we are being flooded with tiny announcements" and
+    /// "we were announced a dozen of a megabyte each" have different cures, and one ceiling catches
+    /// not what the other does.
     pub resource_rx_refused_oversize: AtomicU64,
     pub resource_rx_refused_sessions: AtomicU64,
     pub resource_rx_refused_bytes: AtomicU64,
-    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.
+    /// `LINK-BUDGET-PRODUCT`: incoming Resources that REACHED `accept`.
     ///
-    /// Пара к трём `refused_*` выше, и без неё они неполны: ноль отказов
-    /// значит «потолок не сработал» и «до потолка никто не дошёл»
-    /// одновременно. Приёмной пары у `resource_tx_started` до этой правки не
-    /// существовало вовсе.
+    /// The pair to the three `refused_*` above, and without it they are incomplete: zero refusals
+    /// means "the ceiling did not fire" and "nobody reached the ceiling"
+    /// at once. Before this fix, `resource_tx_started` had no receive-side pair at all.
+    /// existed at all.
     pub resource_rx_accepted: AtomicU64,
-    /// `LINK-BUDGET-PRODUCT`: **пик** байт РАЗМЕТКИ, занятых входящими
-    /// Resource'ами по всем Link'ам разом.
+    /// `LINK-BUDGET-PRODUCT`: **peak** of the MARKUP bytes occupied by incoming
+    /// Resource transfers across all Links at once.
     ///
-    /// Не счётчик, а пиковый датчик (`fetch_max` по образцу
-    /// [`Self::prop_delivery_links_inflight_max`]): снимок в конце прогона
-    /// показал бы последнее значение — обычно ноль, потому что сессии
-    /// разошлись, — то есть отвечал бы не на тот вопрос.
+    /// Not a counter but a peak gauge (`fetch_max`, on the pattern of
+    /// [`Self::prop_delivery_links_inflight_max`]): a snapshot at the end of a run
+    /// would show the last value — usually zero, because the sessions
+    /// have ended — that is, it would answer a different question.
     ///
-    /// Разметка — то, что выделено под ещё НЕ пришедшие части
-    /// (`resource_session::markup_bytes_for`). Держать её рядом с пиком тел
-    /// обязательно: имея только байты тел, следующий читатель померит бюджет
-    /// по телам и не заметит, что разметка съедена на два порядка раньше
-    /// (замер: 154.9 МиБ разметки против 2 ГиБ тел на тех же 256 Link'ах).
+    /// Markup — what is set aside for parts NOT YET arrived
+    /// (`resource_session::markup_bytes_for`). It must be kept next to the peak of the bodies:
+    /// with only the body bytes, the next reader would measure the budget
+    /// by bodies, and would not notice that the markup runs out orders of magnitude earlier
+    /// (measurement: 154.9 MiB of markup against 2 GiB of bodies on the same 256 Links).
     pub resource_rx_markup_bytes_max: AtomicU64,
-    /// `LINK-BUDGET-PRODUCT`: **пик** ОБЪЯВЛЕННЫХ байт тел по всем Link'ам.
-    /// Второе из двух «толстых» чисел; см. [`Self::resource_rx_markup_bytes_max`].
+    /// `LINK-BUDGET-PRODUCT`: **peak** of the DECLARED body bytes across all Links.
+    /// The second of two "thick" numbers; see [`Self::resource_rx_markup_bytes_max`].
     pub resource_rx_declared_bytes_max: AtomicU64,
-    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, отклонённые ГЛОБАЛЬНЫМ
-    /// бюджетом узла (`GlobalRxBudget`). Отдельно от `resource_rx_refused_bytes`
-    /// (per-Link): «бюджет узла исчерпан» означает нагрузку или нападение и
-    /// лечится иначе, чем «бюджет одного Link'а исчерпан».
+    /// `LINK-BUDGET-PRODUCT`: incoming Resources refused by the GLOBAL
+    /// node budget (`GlobalRxBudget`). Separate from `resource_rx_refused_bytes`
+    /// (per-Link): "the node budget is exhausted" means load or an attack and
+    /// is cured differently from "the budget of one Link is exhausted".
     pub resource_rx_refused_global: AtomicU64,
-    /// `LINK-BUDGET-PRODUCT`: сколько раз инкрементальный `level` бюджета
-    /// разошёлся с фактической суммой по карте (страж честности поля). Не
-    /// счётчик событий, а **последнее** значение `GlobalRxBudget::drift` —
-    /// `store`, а не `fetch_add`: важно текущее число расхождений, а не сумма.
-    /// Его ноль на всех руках замера и есть доказательство, что поле не соврало.
+    /// `LINK-BUDGET-PRODUCT`: how many times the incremental `level` of the budget
+    /// diverged from the actual sum over the map (the honesty guard of the field). Not an
+    /// event counter but the **last** value of `GlobalRxBudget::drift` —
+    /// `store`, not `fetch_add`: the current number of divergences matters, not the sum.
+    /// Its zero on all measurement arms is the proof that the field did not lie.
     pub resource_rx_budget_drift: AtomicU64,
-    /// `BUNDLE-B-LAZY-PULL`: попытки собрать офлайн-конверт, отклонённые
-    /// ИМЕННО отсутствием пре-ключа адресата (`OfflineDecline::NoPrekey`), а не
-    /// отсутствием ноды или пути к ней.
+    /// `BUNDLE-B-LAZY-PULL`: attempts to assemble an offline envelope, refused
+    /// SPECIFICALLY because of the absence of the addressee's prekey (`OfflineDecline::NoPrekey`),
+    /// and not because of the absence of the node or the path to it.
     ///
-    /// Это прибор к цене слайса. Без него «офлайн-плечо не сработало»
-    /// неотличимо от «ноды нет», и ноль в отчёте читался бы как «такого не
-    /// бывает», а не как «различить нечем».
+    /// This is the instrument for the slice's cost. Without it, "the offline shoulder failed"
+    /// is indistinguishable from "no node", and a zero in the report would read as "never happens",
+    /// does not happen", not as "nothing to tell it apart with".
     pub offline_seal_no_prekey: AtomicU64,
-    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: остальные четыре причины
-    /// отказа офлайн-плеча, каждая своим числом.
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: the other four reasons
+    /// for refusal of the offline shoulder, each with its own number.
     ///
-    /// Считал их до этого никто. Врал при этом счётчик выше: его ноль читается
-    /// как «плечо не отказывало», хотя отказать оно умеет пятью способами, и на
-    /// свежей установке стоит вовсе не пре-ключ, а [`Self::offline_seal_no_node`].
+    /// Nobody counted them before. The counter above was misleading: its zero reads
+    /// as "the shoulder did not refuse", although it can refuse in five ways, and on a
+    /// fresh install the missing item is not the prekey but [`Self::offline_seal_no_node`].
     ///
-    /// **Считается ПЕРВАЯ блокирующая причина, а не все отсутствующие
-    /// пререквизиты.** `offline_target` — линейная цепочка `?`: один вход
-    /// уходит ровно в один вариант (сумма пяти равна числу отказов без
-    /// остатка), но ранний пререквизит МАСКИРУЕТ поздние. На руке без ноды
-    /// `offline_seal_no_prekey == 0` даже когда пре-ключа тоже нет, и читать
-    /// этот ноль как «с пре-ключами порядок» нельзя.
+    /// **The FIRST blocking reason is counted, not all the missing prerequisites.**
+    /// `offline_target` is a linear chain of `?`: one input goes
+    /// into exactly one variant (the sum of the five equals the number of refusals with no
+    /// remainder), but an early prerequisite MASKS the later ones. On an arm without a node
+    /// `offline_seal_no_prekey == 0` even when there is no prekey either, and reading
+    /// this zero as "with prekeys the order is" is not allowed.
     ///
-    /// С [`Self::offline_wait_surfaced`] сумма пяти сходиться НЕ обязана, и
-    /// расхождение — не дефект: наружу «письмо ждёт адресата» выдаёт только
-    /// delivery-тик, а отказ на истечении establish-TTL считается здесь и
-    /// молчит снаружи. Сумма пяти ≥ того числа.
+    /// With [`Self::offline_wait_surfaced`] the sum of the five is NOT obliged to match, and
+    /// the mismatch is not a defect: outwardly, "waiting for the addressee" is shown only by the
+    /// delivery tick, while a refusal at the expiry of the establish TTL is counted here and
+    /// stays silent outside. The sum of the five is ≥ that number.
     pub offline_seal_no_node: AtomicU64,
-    /// См. [`Self::offline_seal_no_node`].
+    /// See [`Self::offline_seal_no_node`].
     pub offline_seal_node_unreachable: AtomicU64,
-    /// См. [`Self::offline_seal_no_node`].
+    /// See [`Self::offline_seal_no_node`].
     pub offline_seal_node_declines: AtomicU64,
-    /// См. [`Self::offline_seal_no_node`].
+    /// See [`Self::offline_seal_no_node`].
     pub offline_seal_recipient_unknown: AtomicU64,
-    /// `PREKEY-NO-USER-SURFACE`: сколько раз наружу ушло «письмо ждёт
-    /// адресата» (`SendStatus::WaitingForPeer`).
+    /// `PREKEY-NO-USER-SURFACE`: how many times "the message waits for the
+    /// addressee" (`SendStatus::WaitingForPeer`) went outward.
     ///
-    /// Отдельно от [`Self::offline_seal_no_prekey`] и шире его: тот именной и
-    /// отвечает за ОДНУ из пяти причин отказа офлайн-плеча, а на свежей
-    /// установке стоит другая (`NoNode` — ноды в конфиге нет). Замер единицы 7:
-    /// обе руки снаружи давали одно и то же, но именной счётчик у руки без
-    /// ноды — ноль, и в отчёте кампании это читалось как «писем не ждало».
-    /// Здесь считаются все пять причин одним числом.
+    /// Separate from [`Self::offline_seal_no_prekey`] and broader than it: that one is named and
+    /// covers ONE of the five refusal reasons of the offline shoulder, while on a fresh
+    /// install another applies (`NoNode` — there is no node in the config). Measurement of unit 7:
+    /// both arms gave the same thing outwardly, but the named counter on the arm without a
+    /// node is zero, and in the campaign report this read as "no messages were waiting".
+    /// Here all five reasons are counted as one number.
     pub offline_wait_surfaced: AtomicU64,
-    /// `QUEUE-1`: оппортунистическая отправка выброшена, потому что очередь
-    /// придержанных к этому пиру уже полна (`MAX_BLOCKED_SENDS_PER_PEER`).
+    /// `QUEUE-1`: an opportunistic send was thrown away, because the queue
+    /// of sends held for this peer is already full (`MAX_BLOCKED_SENDS_PER_PEER`).
     ///
-    /// Различитель, а не кап. Кап осознан, а вот девятая отправка исчезала
-    /// неотличимо от восьмой: обе логировались одним `debug!` с одинаковым
-    /// `held`, обе возвращали `false`. Теряются ровно те потоки, у которых
-    /// повтора нет вообще — `kp_req`, Welcome, первое app-сообщение группы.
+    /// A distinguisher, not a cap. The cap was deliberate, but the ninth send vanished
+    /// indistinguishably from the eighth: both were logged by one `debug!` with the same
+    /// `held`, both returned `false`. Exactly those flows are lost that have no
+    /// retry at all — `kp_req`, Welcome, the first app message of a group.
     pub opportunistic_dropped_overflow: AtomicU64,
     /// `QUEUE-1`: the one cap a hold still drops by — the depth of the queue
     /// to one peer (`MAX_BLOCKED_SENDS_PER_PEER`). The peer-count cap
     /// (`QUEUE-3`) drops nothing since TASK-256: past it a send waits for its
     /// bundle, so its counter left; this sum stays comparable with older runs.
     pub opportunistic_dropped_queue_full: AtomicU64,
-    /// `GROUP-SIZE-CEILING-IS-SILENT`: групповые управляющие сообщения
-    /// (Welcome, Commit, залп добавления), которые отправитель НЕ выписал,
-    /// потому что группа переросла поле-носитель.
+    /// `GROUP-SIZE-CEILING-IS-SILENT`: group control messages
+    /// (Welcome, Commit, the add volley) that the sender did NOT write out,
+    /// because the group outgrew the carrier field.
     ///
-    /// До 2026-09-21 этого исхода не было видно ни счётчиком, ни ошибкой:
-    /// `encode_payload` вырезал поле и отдавал валидный пустой meta-LXMF, и
-    /// «пригласили» от «не пригласили» отличалось только тем, что новичок не
-    /// появлялся. Счётчик отвечает на вопрос «упёрлись ли мы в потолок» до
-    /// того, как его задаст пользователь.
+    /// Before 2026-09-21 this outcome was not visible either by a counter or by an error:
+    /// `encode_payload` cut the field and returned a valid empty meta-LXMF, and
+    /// "invited" from "not invited" differed only in that the newcomer did not
+    /// appear. The counter answers the question "did we hit the ceiling" before
+    /// the user asks it.
     pub group_meta_refused_over_cap: AtomicU64,
     /// TASK-170 §5: a live group message did not open, by the reason MLS
     /// gave (`min_ratchet::DecryptFailure`): the sender's generation behind
@@ -471,320 +471,320 @@ pub struct Metrics {
     pub pair_envelope_unknown_pair: AtomicU64,
     /// TASK-170 §5: an envelope whose LXMF source is not its pair's sender.
     pub pair_envelope_source_mismatch: AtomicU64,
-    /// `QUEUE-1`: очередь придержанных к пиру уничтожена целиком, потому что
-    /// путь к нему пропал (`PqReadiness::Unknown`).
+    /// `QUEUE-1`: the queue of sends held for a peer was destroyed whole, because
+    /// the path to it vanished (`PqReadiness::Unknown`).
     ///
-    /// Второй сайт того же класса, этажом выше: `drive_blocked_sends` делал
-    /// `remove` молча. Считается ЧИСЛО ВЫБРОШЕННЫХ ОТПРАВОК, а не число
-    /// пиров — иначе «потеряли одну» и «потеряли восемь» снова слились бы.
+    /// The second site of the same class, one floor up: `drive_blocked_sends` did a
+    /// `remove` silently. The NUMBER OF THROWN-AWAY SENDS is counted, not the number
+    /// of peers — otherwise "lost one" and "lost eight" would merge again.
     pub opportunistic_dropped_no_path: AtomicU64,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: очередь придержанных отправок выброшена
-    /// по сроку годности — пир известен, но бандла так и не дал.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: the queue of held sends was thrown out
+    /// on expiry — the peer is known, but never gave the bundle.
     ///
-    /// Отдельно от [`Self::opportunistic_dropped_no_path`] намеренно: «путь
-    /// пропал» лечится маршрутом, «пир не отдаёт бандл» — самим пиром, и одним
-    /// счётчиком они неразличимы.
+    /// Deliberately separate from [`Self::opportunistic_dropped_no_path`]: "the path
+    /// vanished" is cured by a route, "the peer does not give the bundle" is cured by the peer
+    /// itself, and one counter cannot tell them apart.
     pub opportunistic_dropped_expired: AtomicU64,
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных отправок
-    /// РЕАЛЬНО выпущено после привязки пира.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: how many held sends were
+    /// ACTUALLY released after the peer was bound.
     ///
-    /// Заведён потому, что у выпуска инструмента не было ни одного, а у
-    /// потери — четыре. Молчание всех четырёх читалось как «ничего не
-    /// терялось», хотя оно же означает «очередь исчезла вместе с процессом»:
-    /// рестарт уносит `blocked_sends` из ОЗУ, не пройдя ни через один
-    /// `dropped`-сайт. Без этого счётчика замер «пережила ли очередь
-    /// рестарт» неотличим от «сцена не сложилась».
+    /// Introduced because the release had no instrument at all, while the loss had four.
+    /// The silence of all four read as "nothing was lost", although it also means
+    /// "the queue vanished with the process": a restart takes `blocked_sends` out of RAM
+    /// without passing through a single `dropped` site. Without this counter, a measurement
+    /// of "did the queue survive the restart" is indistinguishable from "the scene
+    /// did not come together".
     ///
-    /// Считаются ОТПРАВКИ, а не пиры — по той же причине, что у
+    /// SENDS are counted, not peers — for the same reason as the counters above.
     /// [`Self::opportunistic_dropped_no_path`].
     pub opportunistic_released: AtomicU64,
     /// TASK-234: newcomers' Welcomes this node forwarded as a named
     /// forwarder (`node.rs` arm (4b)).
     pub welcome_relay_forwarded: AtomicU64,
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных отправок
-    /// НЕ выпущено на событии привязки, потому что bound-identity не
-    /// собралась, — очередь при этом цела и ждёт двигателя.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: how many held sends were NOT
+    /// released at the binding event, because the bound identity did not
+    /// assemble — the queue stays intact and waits for the engine.
     ///
-    /// Отдельно от `released` и отдельно от всех `dropped_*`: это не выпуск и
-    /// не потеря, а отложенный выпуск, и слить его с любым из соседей значило
-    /// бы получить число, не отвечающее ни на один вопрос. Достижимость ветки
-    /// не доказана — счётчик и заведён, чтобы ответить на это замером.
+    /// Separate from `released` and from all the `dropped_*`: this is neither a release
+    /// nor a loss, but a deferred release, and merging it with any neighbour would
+    /// yield a number answering none of the questions. Whether the branch is reachable
+    /// is not proven — the counter was introduced to answer this by measurement.
     pub opportunistic_release_deferred: AtomicU64,
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: сколько придержанных ОТКАЗАНО
-    /// потолком НА ПОДЪЁМЕ — по каждой очереди своё число.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: how many held sends were REFUSED
+    /// by the ceiling AT STARTUP — a separate number for each queue.
     ///
-    /// Счётчики, а не только строка в логе: ветка исполняется один раз за
-    /// жизнь процесса, и лог её видит лишь у того, кто в этот лог смотрит.
-    /// Ненулевой отказ при неизменном зеркале — единственный признак, по
-    /// которому расхождение ОЗУ и диска на подъёме вообще заметно замером.
+    /// Counters, not only a line in the log: the branch runs once per
+    /// process lifetime, and the log sees it only for whoever is looking at that log.
+    /// A non-zero refusal with an unchanged mirror is the only sign by which the RAM/disk
+    /// divergence at startup is measurably visible at all.
     pub opportunistic_restore_refused: AtomicU64,
     pub held_inbound_restore_refused: AtomicU64,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано, потому что у
-    /// этого отправителя уже полная очередь (`MAX_HELD_PER_SENDER`).
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: an incoming message is NOT held, because this
+    /// sender already has a full queue (`MAX_HELD_PER_SENDER`).
     pub held_inbound_refused_depth: AtomicU64,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано, потому что карта
-    /// держит уже `MAX_HELD_SENDERS` отправителей, а этот — новый.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: an incoming message is NOT held, because the map
+    /// already holds `MAX_HELD_SENDERS` senders and this one is new.
     ///
-    /// Причины разделены с [`Self::held_inbound_refused_depth`] по той же
-    /// причине, по которой они разделены у отправки: одна значит «этот
-    /// собеседник шумит», другая — «приём захлебнулся незнакомцами».
+    /// The reasons are separated from [`Self::held_inbound_refused_depth`] for the same
+    /// reason they are separated on the send side: one means "this correspondent is noisy",
+    /// the other means "intake choked on strangers".
     pub held_inbound_refused_senders: AtomicU64,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее НЕ придержано по размеру —
-    /// либо само оно больше `MAX_HELD_WIRE` (вложение от непроверяемого
-    /// отправителя), либо исчерпан бюджет карты `MAX_HELD_BYTES`.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: an incoming message is NOT held by size —
+    /// either it is itself larger than `MAX_HELD_WIRE` (an attachment from an unverifiable
+    /// sender), or the `MAX_HELD_BYTES` budget of the map is exhausted.
     pub held_inbound_refused_size: AtomicU64,
-    /// TASK-196: входящее НЕ придержано, потому что его подпись не сходится с
-    /// ключом из визитки заявленного отправителя — подделка под известный
-    /// адрес.
+    /// TASK-196: an incoming message is NOT held, because its signature does not match the
+    /// key from the card of the declared sender — a forgery under a known
+    /// address.
     pub held_inbound_refused_forged: AtomicU64,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие, выброшенные по
-    /// сроку годности (`HELD_INBOUND_TTL`) — визитка отправителя так и не
-    /// приехала. Считаются СООБЩЕНИЯ, не отправители.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: held incoming messages thrown out on
+    /// expiry (`HELD_INBOUND_TTL`) — the sender's card never arrived.
+    /// MESSAGES are counted, not senders.
     pub held_inbound_expired: AtomicU64,
-    /// `QUEUE-2`: зеркало [`Transport::dropped_frames`] — кадры, отброшенные
-    /// транспортами на переполненных очередях, суммарно за жизнь узла.
+    /// `QUEUE-2`: a mirror of [`Transport::dropped_frames`] — frames dropped by
+    /// the transports on full queues, summed over the node's lifetime.
     ///
-    /// Счётчик существовал в `min-transport` с `df5c3c2`, но **не имел ни
-    /// одного потребителя за пределами крейта**: `node_loop` его не
-    /// спрашивал, наружу он не выходил, в sim-отчёты не попадал. Прибор,
-    /// показания которого никто не снимает, покрытия не даёт.
+    /// The counter existed in `min-transport` since `df5c3c2`, but **had no single consumer
+    /// outside the crate**: `node_loop` did not ask for it, it did not get out, and it did not
+    /// reach the sim reports. An instrument
+    /// whose readings nobody takes gives no coverage.
     pub transport_dropped_frames: AtomicU64,
-    /// `QUEUE-3`: сообщения, вытесненные из быстрой RAM-очереди 1-1 по капу.
+    /// `QUEUE-3`: messages evicted from the fast RAM queue 1-1 by the cap.
     ///
-    /// Не потеря: durable-строка outbox'а пишется раньше постановки в RAM, и
-    /// вытесненное уезжает медленным путём. Но это ИЗМЕРИМАЯ цена — задержка
-    /// с миллисекунд до периода `outbox_tick`, — и без счётчика «кап никогда
-    /// не срабатывал» было бы неотличимо от «кап срабатывает постоянно».
+    /// Not a loss: the durable outbox row is written before the RAM enqueue, and
+    /// the evicted one goes by the slow path. But this is a MEASURABLE cost — a delay
+    /// from milliseconds up to the `outbox_tick` period — and without the counter "the cap never
+    /// fired" would be indistinguishable from "the cap fires constantly".
     pub pending_secure_send_evicted: AtomicU64,
-    /// `COLD-START-STALL-UNDER-LOSS`: handshake'и, снятые по исчерпанию
-    /// ретрансмитов стадии, а не по 30-секундному TTL.
+    /// `COLD-START-STALL-UNDER-LOSS`: handshakes removed on exhaustion of the
+    /// stage's retransmits, not by the 30-second TTL.
     ///
-    /// Различитель рук замера: с выключенным fail-fast счётчик остаётся нулём,
-    /// и «сессия не поднялась» в обеих руках выглядело бы одинаково.
+    /// The distinguisher of the measurement arms: with fail-fast switched off the counter stays at
+    /// zero, and "the session did not come up" would look the same in both arms.
     pub ratchet_hs_exhausted: AtomicU64,
     /// TASK-177: 1-1 sessions dropped because the peer sealed a new message
     /// under a spent generation (its state was rolled back).
     pub ratchet_stale_sender: AtomicU64,
-    /// `LINK-COUNT-UNCAPPED`: непрошеные (responder) Link-сессии, вытесненные
-    /// по капу [`crate::link_state::MAX_RESPONDER_LINKS`].
+    /// `LINK-COUNT-UNCAPPED`: unsolicited (responder) Link sessions evicted
+    /// by the [`crate::link_state::MAX_RESPONDER_LINKS`] cap.
     ///
-    /// Ненулевое значение — это либо флуд `LinkRequest`, либо честно
-    /// исчерпанный потолок на большой сцене, и различает их только величина.
-    /// Без счётчика оба выглядели бы как «у пира почему-то отвалился Link».
+    /// A non-zero value is either a `LinkRequest` flood, or an honestly
+    /// exhausted ceiling on a large scene, and only the magnitude tells them apart.
+    /// Without the counter both would look like "for some reason the peer's Link dropped".
     pub responder_links_evicted: AtomicU64,
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: **максимум** конвертов, которые нода
-    /// вела одновременно, — обе фазы (Link ждёт `LinkProof` + начатый по нему
-    /// Resource). Это и есть величина, которую держит
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: the **maximum** of envelopes that the node
+    /// was handling simultaneously — both phases (the Link waits for `LinkProof` + the
+    /// Resource started on it). This is the quantity held by
     /// `propagation.max_concurrent_deliveries`.
     ///
-    /// Отдельно от [`Self::prop_delivery_links_inflight_max`] намеренно:
-    /// фаза-1 пустеет раньше, чем доезжает фаза-2, и слитые в одно число они
-    /// не отвечают ни на «сколько ушло разом», ни на «сколько узел ведёт».
+    /// Deliberately separate from [`Self::prop_delivery_links_inflight_max`]: phase 1 empties
+    /// before phase 2 arrives, and merged into one number they answer neither "how many went
+    /// out at once" nor "how many the node is handling".
     pub prop_delivery_inflight_max: AtomicU64,
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: самый глубокий остаток, который
-    /// потолок придержал за один проход.
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: the deepest remainder that the
+    /// ceiling held back in a single pass.
     ///
-    /// Пик, а не сумма, и это выбор замера, а не вкус: добор остатка идёт
-    /// тиком в 500 мс, поэтому накопительный счётчик считал бы ТИКИ, а не
-    /// конверты, и рос бы от одного лишь того, что очередь глубокая. Пик
-    /// отвечает на оба вопроса сразу — сработал ли потолок (`> 0`) и насколько
-    /// очередь была глубже него.
+    /// A peak, not a sum, and this is a choice of measurement, not taste: the pickup of the
+    /// remainder goes on a 500 ms tick, so a cumulative counter would count TICKS, not
+    /// envelopes, and would grow merely because the queue is deep. The peak
+    /// answers both questions at once — whether the ceiling fired (`> 0`) and by how much the
+    /// queue was deeper than it.
     pub prop_delivery_deferred_max: AtomicU64,
     /// `PROP-FANOUT-CAP-FLAKE` (TASK-189): the most envelopes one delivery
     /// pass found queued and not yet in flight — what the pass had to start.
     /// An envelope that reaches the node after a pass rides the next one, so
     /// a fan-out is checked against this, not against the number of sends.
     pub prop_delivery_pass_eligible_max: AtomicU64,
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: **максимум** одновременно ожидающих
-    /// `LinkProof` Link'ов доставки с propagation-ноды за жизнь узла.
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: the **maximum** of simultaneously waiting
+    /// `LinkProof` delivery Links from the propagation node over the node's lifetime.
     ///
-    /// Не счётчик, а пиковый датчик (`fetch_max`): вопрос строки — «сколько
-    /// LinkRequest'ов уходит в эфир РАЗОМ», и сумма на него не отвечает, потому
-    /// что не отличает N последовательных от N одновременных. Снимается в
-    /// [`deliver_propagation_queue`] сразу после вставки, то есть по числу
-    /// ждущих апгрейда `ClientLeg::Deliver` (до §16.4 — карта
-    /// `pending_delivery_links`) — единственному месту, где «отправлен и ещё
-    /// не подтверждён» существует явно.
+    /// Not a counter but a peak gauge (`fetch_max`): the question of the line is "how many
+    /// LinkRequests go onto the air AT ONCE", and a sum does not answer it, because
+    /// it does not distinguish N sequential from N concurrent. It is read in
+    /// [`deliver_propagation_queue`] right after insertion, that is, by the number of
+    /// those awaiting the `ClientLeg::Deliver` upgrade (until §16.4 — the map
+    /// `pending_delivery_links`) — the only place where "sent and not yet confirmed" exists
+    /// explicitly.
     pub prop_delivery_links_inflight_max: AtomicU64,
-    /// `PROP-PEER-SYNC-INSTRUMENT`: конверт лёг в очередь ноды — исход
-    /// `IngestOutcome::Stored` на ЛЮБОМ из трёх входов приёма (Resource по
-    /// Link'у, одиночный пакет, link-пакет). Все три зовут один
-    /// [`EventSink::note_propagation_ingest`], поэтому разложение ниже одно на
-    /// все входы, а не по копии на каждый.
+    /// `PROP-PEER-SYNC-INSTRUMENT`: an envelope landed in the node's queue — outcome
+    /// `IngestOutcome::Stored` on ANY of the three intake entries (Resource over a
+    /// Link, a single packet, a link packet). All three call one
+    /// [`EventSink::note_propagation_ingest`], so the breakdown below is one for
+    /// all entries, not a copy for each.
     ///
-    /// Прибор слоя 3 (`PROP-PEER-SYNC-ABSENT`): по решению F9 (2026-09-19) пир
-    /// заливает соседу тем же плечом, что клиент, поэтому «B принял тело от A»
-    /// видно здесь, а отдельного пирового счётчика приёма нет. До этой правки
-    /// исход приёма уходил только в `tracing`.
+    /// Instrument of layer 3 (`PROP-PEER-SYNC-ABSENT`): by decision F9 (2026-09-19) a peer
+    /// uploads to its neighbour through the same arm as a client, so "B accepted the body from A"
+    /// is visible here, and there is no separate peer counter for intake. Before this fix
+    /// the intake outcome went only to `tracing`.
     ///
-    /// ⚠️ Четыре поля этой группы НЕ исчерпывают исходы: `QueueFull`,
-    /// `InvalidData`, `Throttled` и `NodeFault` не считаются. Сумма группы —
-    /// нижняя граница числа приёмов, а не их счёт.
+    /// ⚠️ The four fields of this group do NOT exhaust the outcomes: `QueueFull`,
+    /// `InvalidData`, `Throttled` and `NodeFault` are not counted. The sum of the group is
+    /// a lower bound on the number of intakes, not their count.
     pub prop_ingest_stored: AtomicU64,
-    /// См. [`Self::prop_ingest_stored`]: исход `Duplicate` — конверт уже лежал
-    /// в очереди. Для заливающего исход тот же, что `Stored`; для прибора —
-    /// нет: пир, повторно заливший уже принятое, виден только здесь.
+    /// See [`Self::prop_ingest_stored`]: outcome `Duplicate` — the envelope was already in
+    /// the queue. For the uploader the outcome is the same as `Stored`; for the instrument it is
+    /// not: a peer that re-uploaded what was already accepted is visible only here.
     pub prop_ingest_duplicate: AtomicU64,
-    /// F2 (решение 2026-09-19): отказ `InvalidStamp` — конверт не оплачен по
-    /// цене ЭТОЙ ноды. Тело пира проверяется по цене приёмника, как у клиента,
-    /// поэтому почта, оплаченная по цене соседа, здесь может не пройти.
+    /// F2 (decision 2026-09-19): refusal `InvalidStamp` — the envelope is not paid at the
+    /// price of THIS node. The peer's body is checked at the recipient's price, as for a client,
+    /// so mail paid at a neighbour's price may fail here.
     ///
-    /// Пировым отказ делает сцена, а не счётчик: нода не знает, что загружающий
-    /// — её пир. В сценах `prop_peer_*` у B единственный загружающий — A.
+    /// The peer-ness of the refusal is decided by the scene, not by the counter: the node does not
+    /// know that the uploader is its peer. In the `prop_peer_*` scenes B's only uploader is A.
     pub prop_ingest_refused_stamp: AtomicU64,
-    /// F2: отказ `NotAdmitted` — приватная нода (`AllowList`) не пускает
-    /// загружающего. Отдельно от [`Self::prop_ingest_refused_stamp`]: «не
-    /// заплатил» лечится ценой, «не пущен» — списком оператора.
+    /// F2: refusal `NotAdmitted` — a private node (`AllowList`) does not admit
+    /// the uploader. Separate from [`Self::prop_ingest_refused_stamp`]: "did not
+    /// pay" is cured by the price, "not admitted" by the operator's list.
     pub prop_ingest_refused_admission: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER`: раунд синка с пиром начат — у пира, которому
-    /// пора, есть что забрать, и сеанс запрошен. Раз на раунд, а не раз на
-    /// тик: ноль здесь значит «A ни разу не пошёл», и различается это от
-    /// «пошёл и не дошёл» полями ниже.
+    /// `PROP-PEER-SYNC-DRIVER`: a sync round with a peer started — the peer whose
+    /// time has come has something to take, and the session was requested. Once per round, not per
+    /// tick: zero here means "A never went", and this is told apart from
+    /// "went and did not arrive" by the fields below.
     pub prop_peer_sync_started: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER` (**решение F1(б)**): пиру есть что отдать, а
-    /// ключа его нам не приносила ни одна визитка. Запроса маршрута узел не
-    /// шлёт — путь к пиру берётся только из его визитки, — поэтому
-    /// недостижимый пир виден ТОЛЬКО здесь. Ноль при ненулевом
-    /// [`Self::prop_peer_sync_started`] значит «визитки доходят».
+    /// `PROP-PEER-SYNC-DRIVER` (**decision F1(b)**): the peer has something to give, but no
+    /// card ever brought us its key. The node sends no route request — the path to a peer
+    /// is taken only from its card — so an unreachable peer is visible ONLY here.
+    /// Zero with a non-zero
+    /// [`Self::prop_peer_sync_started`] means "the cards arrive".
     pub prop_peer_no_path: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER`: сеанс с пиром кончился, ничего не отвезя, —
-    /// отказ апгрейда либо списание по дедлайну раунда.
+    /// `PROP-PEER-SYNC-DRIVER`: the session with a peer ended with nothing carried —
+    /// a refusal of the upgrade, or a write-off on the round's deadline.
     pub prop_peer_link_failed: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER`: тело отдано в сеанс с пиром. Вместе с
-    /// [`Self::prop_peer_bodies_accepted`] и [`Self::prop_peer_bodies_refused`]
-    /// раскладывает раунд: отправленное, но не отвеченное — это разница.
+    /// `PROP-PEER-SYNC-DRIVER`: a body handed into the session with a peer. Together with
+    /// [`Self::prop_peer_bodies_accepted`] and [`Self::prop_peer_bodies_refused`]
+    /// it lays out the round: sent but unanswered is the difference.
     pub prop_peer_bodies_sent: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER`: пир ответил `Accepted` (положил либо уже
-    /// имел — для отправляющего это один исход).
+    /// `PROP-PEER-SYNC-DRIVER`: the peer answered `Accepted` (stored it or already
+    /// had it — for the sending side this is one outcome).
     pub prop_peer_bodies_accepted: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER` (**решение F2(a)**): пир отверг тело названной
-    /// причиной — он проверяет конверт по СВОЕЙ цене, как у клиента, поэтому
-    /// почта, оплаченная по цене соседа, тут может не пройти. Строка у
-    /// отправителя всё равно разрешается: иначе курсор встал бы на ней навсегда.
+    /// `PROP-PEER-SYNC-DRIVER` (**decision F2(a)**): the peer rejected the body with a
+    /// named reason — it checks the envelope at ITS OWN price, as for a client, so
+    /// mail paid at a neighbour's price may fail here. The row on the sender's side is resolved
+    /// anyway: otherwise the cursor would stick on it forever.
     pub prop_peer_bodies_refused: AtomicU64,
-    /// `PROP-PEER-SYNC-DRIVER`: пир ответил `Throttled` — раунд прекращён, и
-    /// строка НЕ разрешена. Отдельно от [`Self::prop_peer_bodies_refused`]:
-    /// «слишком частишь» про момент, а не про конверт, и лечится паузой.
+    /// `PROP-PEER-SYNC-DRIVER`: the peer answered `Throttled` — the round is stopped, and
+    /// the row is NOT resolved. Separate from [`Self::prop_peer_bodies_refused`]:
+    /// "you are sending too often" is about the moment, not the envelope, and is cured by a pause.
     pub prop_peer_throttled: AtomicU64,
-    /// `PROP-OFFER-WIRE`: сторона A положила на провод REQUEST `/offer`.
-    /// Раз на раунд. Это и есть цена самой фазы в пакетах — величина, которую
-    /// замер `docs/measure_prop_peer_push_cost_2026-09-21.txt` оставил
-    /// `UNCONFIRMED`, потому что мерить было нечего.
+    /// `PROP-OFFER-WIRE`: side A put a REQUEST `/offer` on the wire.
+    /// Once per round. This is the cost of the phase itself in packets — a quantity that the
+    /// measurement `docs/measure_prop_peer_push_cost_2026-09-21.txt` left
+    /// `UNCONFIRMED`, because there was nothing to measure.
     pub prop_peer_offers_sent: AtomicU64,
-    /// `PROP-OFFER-WIRE`: сколько `transient_id` уехало в этих офферах
-    /// (прибавляется, а не инкрементится). Делённое на
-    /// [`Self::prop_peer_offers_sent`] — средняя страница раунда.
+    /// `PROP-OFFER-WIRE`: how many `transient_id`s went out in these offers
+    /// (added, not incremented). Divided by
+    /// [`Self::prop_peer_offers_sent`] — the average page of the round.
     pub prop_peer_offer_ids: AtomicU64,
-    /// `PROP-OFFER-WIRE`: сколько бит маска вернула поднятыми. Разность с
-    /// [`Self::prop_peer_offer_ids`] — тела, которые фаза НЕ повезла, то есть
-    /// весь её выигрыш одним числом.
+    /// `PROP-OFFER-WIRE`: how many bits the mask returned as set. The difference from
+    /// [`Self::prop_peer_offer_ids`] — the bodies that the phase did NOT carry, that is,
+    /// its whole gain in one number.
     pub prop_peer_offer_wanted: AtomicU64,
-    /// `PROP-OFFER-WIRE`: раунд, чья маска вернулась пустой, — Link, апгрейд
-    /// и пакет оплачены, а везти нечего. Отдельным именем, потому что это
-    /// ровно тот раунд, который фаза оплачивает впустую, и спорить о его
-    /// доле без числа нельзя.
+    /// `PROP-OFFER-WIRE`: a round whose mask came back empty — the Link, the upgrade
+    /// and the packet were paid for, and nothing is carried. Under a separate name, as this is
+    /// exactly the round that the phase pays for in vain, and its
+    /// share cannot be discussed without a number.
     pub prop_peer_offer_empty: AtomicU64,
-    /// `PROP-OFFER-WIRE`: пир ответил статусом не `Ok` либо маской, которую
-    /// эта нода не читает (бит за пределами страницы, чужая версия). Раунд
-    /// кончается, вслепую не шлём.
+    /// `PROP-OFFER-WIRE`: the peer answered with a status other than `Ok`, or with a mask that
+    /// this node does not read (bit beyond the page, a foreign version). The round
+    /// ends; we do not send blindly.
     pub prop_peer_offer_refused: AtomicU64,
-    /// `PROP-OFFER-WIRE` (риск R8): ответа не было весь дедлайн. Нода без
-    /// `/offer` роняет незнакомый путь молча, поэтому отказа нет вовсе —
-    /// только этот счётчик отличает «старый пир» от «пира нет».
+    /// `PROP-OFFER-WIRE` (risk R8): there was no answer for the whole deadline. A node without
+    /// `/offer` drops an unknown path silently, so there is no refusal at all —
+    /// only this counter tells "an old peer" from "no peer".
     pub prop_peer_offer_timeout: AtomicU64,
-    /// `PROP-OFFER-WIRE`, сторона B: оффер пира обслужен маской.
+    /// `PROP-OFFER-WIRE`, side B: the peer's offer was served with a mask.
     pub prop_peer_offers_served: AtomicU64,
-    /// `PROP-OFFER-WIRE`, сторона B: оффер отвергнут гейтом «только пиры из
-    /// списка» — риск R3 в виде числа. Ноль здесь читается как «никто не
-    /// пробовал» только там, где рука утверждает, что спрашивал не пир.
+    /// `PROP-OFFER-WIRE`, side B: the offer was rejected by the gate "only peers from the
+    /// list" — risk R3 in the form of a number. Zero here reads as "nobody
+    /// tried" only where the arm asserts that the asker was not a peer.
     pub prop_peer_offers_denied: AtomicU64,
-    /// `DELIVERY-REDRIVE-POLICY`: строки очереди, снятые с backoff'а announce'ом
-    /// пира и УЖЕ провалившие хотя бы один дедлайн ACK'а (`attempts > 1`).
-    /// Их подтягивают обе руки политики — это цена, общая для любой из них.
+    /// `DELIVERY-REDRIVE-POLICY`: queue rows taken off backoff by the peer's announce
+    /// that have ALREADY failed at least one ACK deadline (`attempts > 1`).
+    /// Both arms of the policy pull them in — this is a cost common to either of them.
     pub delivery_redrive_backoff: AtomicU64,
-    /// `DELIVERY-REDRIVE-POLICY`: строки, снятые announce'ом с backoff'а, у
-    /// которых окно ожидания ACK'а ещё ОТКРЫТО (`attempts <= 1`).
+    /// `DELIVERY-REDRIVE-POLICY`: rows taken off backoff by the announce, for which
+    /// the ACK wait window is still OPEN (`attempts <= 1`).
     ///
-    /// Вместе с [`Self::delivery_redrive_backoff`] раскладывает re-drive без
-    /// остатка, и различает руки политики ровно этот счётчик: узкая рука
-    /// (`RedriveOnAnnounce::Retried`) эти строки не трогает. Ноль здесь на
-    /// всей сцене означает, что руки на ней неотличимы, — а не что широкая
-    /// рука безвредна.
+    /// Together with [`Self::delivery_redrive_backoff`] it lays out the re-drive without
+    /// remainder, and it is exactly this counter that tells the policy arms apart: the narrow arm
+    /// (`RedriveOnAnnounce::Retried`) does not touch these rows. Zero here over the
+    /// whole scene means the arms are indistinguishable on it — and not that the wide
+    /// arm is harmless.
     pub delivery_redrive_ack_window: AtomicU64,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: data-пакет погашен адресным
-    /// гейтом приёмника — он адресован НЕ нашему delivery- и не нашему
-    /// propagation-destination'у ([`crate::handlers::handle_incoming_data`]).
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a data packet was suppressed by the address
+    /// gate of the receiver — it is addressed NOT to our delivery destination and not to our
+    /// propagation destination ([`crate::handlers::handle_incoming_data`]).
     ///
-    /// Гейт молчал целиком: ни счётчика, ни строки лога, поэтому «пакет погас
-    /// здесь» было неотличимо от «пакета не было». `DataDropCounts` в
-    /// `min-transport` до этой ветки не достаёт по построению — она выше по
-    /// стеку и считает только то, что не разобралось.
+    /// The gate was silent entirely: no counter, no log line, so "the packet died
+    /// here" was indistinguishable from "there was no packet". `DataDropCounts` in
+    /// `min-transport` does not reach this branch by construction — it sits higher
+    /// in the stack and counts only what was not understood.
     pub data_dropped_not_our_dest: AtomicU64,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: Link-адресованный data-пакет
-    /// погашен потому, что живой сессии с таким `link_id` у нас нет (чужой
-    /// либо истёкший Link).
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a Link-addressed data packet
+    /// was suppressed because we have no live session with such a `link_id` (a foreign
+    /// or an expired Link).
     ///
-    /// Строка лога тут была (`debug!`), числа не было: отличить «сосед шлёт в
-    /// мёртвый Link» от «трафика нет» можно было только грепом лога.
+    /// There was a log line here (`debug!`), but no number: "a neighbour sends into a
+    /// dead Link" could be told apart from "there is no traffic" only by grepping the log.
     pub link_data_dropped_no_session: AtomicU64,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: pre-Link PQ-фрагмент отвергнут
-    /// DoS-guard'ом (per-source cap / TTL / dedup).
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a pre-Link PQ fragment rejected by the
+    /// DoS guard (per-source cap / TTL / dedup).
     ///
-    /// Считается ровно ветка ОТКАЗА, а не всякий незавершённый handshake:
-    /// нормальное «ждём ещё фрагментов» через этот счётчик не проходит.
+    /// Exactly the REFUSAL branch is counted, not every unfinished handshake:
+    /// a normal "still waiting for fragments" does not pass through this counter.
     pub preauth_fragment_dropped_guard: AtomicU64,
-    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: `LinkProof` погашен — подпись не
-    /// сошлась с pending-записью, которую он назвал своим `link_id`.
+    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: a `LinkProof` suppressed — its signature did not
+    /// match the pending record that it named with its own `link_id`.
     ///
-    /// Гейт молчит наружу намеренно: `link_id` считает любой, кто слышал
-    /// broadcast'нутый LR, поэтому реакция на невалидный LP не имеет права
-    /// ни снимать запись, ни печатать пользователю ошибку от имени пира.
-    /// Без числа «подделку погасили» было бы неотличимо от «LP не приходил».
+    /// The gate is silent outwardly on purpose: `link_id` is computed by anyone who heard the
+    /// broadcast LR, so the reaction to an invalid LP has no right to
+    /// remove the record or print an error to the user on behalf of the peer.
+    /// Without a number, "a forgery was suppressed" would be indistinguishable from "no LP came".
     pub link_proof_verify_rejected: AtomicU64,
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: собранный pre-auth
-    /// PQ-`LinkRequest` к нашему destination'у НЕ получил ответа — исчерпан
-    /// бюджет окна (`pq_link::PQ_RESPOND_BUDGET_PER_WINDOW`).
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: an assembled pre-auth
+    /// PQ `LinkRequest` to our destination got NO answer — the window
+    /// budget is exhausted (`pq_link::PQ_RESPOND_BUDGET_PER_WINDOW`).
     ///
-    /// Отдельно от [`Self::preauth_fragment_dropped_guard`]: тот считает отказ
-    /// DoS-guard'а реассембли, этот — отказ отвечать на уже собранный LR.
-    /// Ненулевое значение читается как «нас грузят pre-auth PQ-работой», и
-    /// перепутать его с обычным дропом фрагмента нельзя.
+    /// Separate from [`Self::preauth_fragment_dropped_guard`]: that one counts the refusal of the
+    /// DoS guard of reassembly, this one — the refusal to answer an already assembled LR.
+    /// A non-zero value reads as "we are being loaded with pre-auth PQ work", and it
+    /// cannot be confused with an ordinary fragment drop.
     pub pq_respond_budget_exhausted: AtomicU64,
-    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован — исчерпан
-    /// счётчик хопов. **Шесть полей, по одному на релеируемый тип**, и это
-    /// решение, а не вкус: «шторм визиток» и «шторм данных» — разные диагнозы,
-    /// а один общий счётчик не отличил бы их (тот же довод, что у
-    /// `PKT-F20`: значение, отвечающее на два вопроса, не отвечает ни на один).
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: a frame was not relayed — the hop
+    /// counter is exhausted. **Six fields, one per relayable type**, and this is a
+    /// decision, not taste: "a storm of cards" and "a storm of data" are different diagnoses,
+    /// and one shared counter would not tell them apart (the same argument as for
+    /// `PKT-F20`: a value answering two questions answers neither).
     ///
-    /// Гейт стоит шесть раз (`relay.rs:505/604/618/721/783/918`), все шесть —
-    /// чистые функции без лога; наблюдение живёт у единственного вызывающего
-    /// [`relay_packet`] и у всех шести теперь ОДНО.
+    /// The gate stands six times (`relay.rs:505/604/618/721/783/918`), all six of them
+    /// pure functions without a log; the observation lives in the single caller
+    /// [`relay_packet`], and all six now ARE one.
     pub relay_hop_limit_announce: AtomicU64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_data: AtomicU64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_path_request: AtomicU64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_link_request: AtomicU64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_link_proof: AtomicU64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_proof: AtomicU64,
-    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: кадр не ретранслирован, потому
-    /// что это ПОВТОР в окне дедупа. Четыре поля — по одному на тип, у которого
-    /// дедуп вообще есть; у `Proof`/`LinkProof` его нет, они идут unicast'ом по
-    /// обратному пути.
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: a frame was not relayed because
+    /// it is a REPEAT within the dedup window. Four fields — one per type that has
+    /// dedup at all; `Proof`/`LinkProof` do not have it, they go unicast
+    /// along the return path.
     ///
-    /// До этой правки у повтора не было числа вовсе, только `trace!`, а у Data
-    /// и визитки в ту же ветку сливался ВТОРОЙ случай — «хеш не посчитался».
-    /// Слитое значение не отвечало ни на «сколько петель», ни на «сколько битых
-    /// кадров» (тот же довод, что у `PKT-F20`).
+    /// Before this fix the repeat had no number at all, only a `trace!`, and for Data
+    /// and cards the SECOND case merged into the same branch — "the hash did not compute".
+    /// The merged value answered neither "how many loops" nor "how many broken
+    /// frames" (the same argument as for `PKT-F20`).
     pub relay_duplicate_announce: AtomicU64,
-    /// См. [`Self::relay_duplicate_announce`].
+    /// See [`Self::relay_duplicate_announce`].
     pub relay_duplicate_data: AtomicU64,
-    /// См. [`Self::relay_duplicate_announce`].
+    /// See [`Self::relay_duplicate_announce`].
     pub relay_duplicate_path_request: AtomicU64,
-    /// См. [`Self::relay_duplicate_announce`].
+    /// See [`Self::relay_duplicate_announce`].
     pub relay_duplicate_link_request: AtomicU64,
     /// `LINK-PQ-UPGRADE`: one reason per
     /// counter, each named after its reason. The mapping from outcomes lives
@@ -865,8 +865,8 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Снимок текущих значений (`Relaxed` — счётчики независимы, точная
-    /// межсчётчиковая согласованность не требуется для диагностики).
+    /// Snapshot of the current values (`Relaxed` — the counters are independent, exact
+    /// cross-counter consistency is not required for diagnostics).
     pub fn snapshot(&self) -> MetricsSnapshot {
         MetricsSnapshot {
             rx: self.rx.load(Ordering::Relaxed),
@@ -1167,10 +1167,10 @@ impl Metrics {
     }
 }
 
-/// Plain-снимок [`Metrics`] для передачи через FFI-границу.
+/// Plain snapshot of [`Metrics`] for passing across the FFI boundary.
 ///
-/// `Serialize` — для артефактов `min-sim` (`summary.json`); на FFI-путь
-/// не влияет.
+/// `Serialize` — for the `min-sim` artifacts (`summary.json`); it does not
+/// affect the FFI path.
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct MetricsSnapshot {
     pub rx: u64,
@@ -1178,17 +1178,17 @@ pub struct MetricsSnapshot {
     pub dropped: u64,
     pub spooled: u64,
     pub resource_retransmits: u64,
-    /// `PKT-F1` (см. одноимённые поля [`Metrics`]).
+    /// `PKT-F1` (see the same-named fields of [`Metrics`]).
     pub resource_proof_knocks: u64,
     pub resource_proof_echoes: u64,
-    /// P0-ёмкость (см. одноимённые поля [`Metrics`]).
+    /// P0 capacity (see the same-named fields of [`Metrics`]).
     pub announce_rx: u64,
     pub announce_rx_rate_limited: u64,
     pub announce_tx_capped: u64,
     pub announce_relayed: u64,
     pub announce_relay_fanout: u64,
     pub path_evictions: u64,
-    /// `SIM-FIND-13-S3` исходы подтяжки бандла (см. одноимённые поля [`Metrics`]).
+    /// `SIM-FIND-13-S3` outcomes of the bundle pull (see the same-named fields of [`Metrics`]).
     pub pq_bundle_pull_started: u64,
     pub pq_bundle_pull_requested: u64,
     pub pq_bundle_request_rx: u64,
@@ -1198,9 +1198,9 @@ pub struct MetricsSnapshot {
     pub pq_bundle_pull_timeout_transfer: u64,
     pub pq_bundle_parts_discarded: u64,
     pub pq_bundle_parts_expected: u64,
-    /// `PKT-F16` (см. одноимённое поле [`Metrics`]).
+    /// `PKT-F16` (see the same-named field of [`Metrics`]).
     pub link_proof_timeout: u64,
-    /// `PKT-F20` разложение Resource-REQ и перезапусков (см. одноимённые поля
+    /// `PKT-F20` breakdown of Resource-REQs and restarts (see the same-named fields
     /// [`Metrics`]).
     pub resource_rx_timeout_requests: u64,
     pub resource_rx_window_requests: u64,
@@ -1209,7 +1209,7 @@ pub struct MetricsSnapshot {
     pub resource_rx_refused_oversize: u64,
     pub resource_rx_refused_sessions: u64,
     pub resource_rx_refused_bytes: u64,
-    /// `LINK-BUDGET-PRODUCT` (см. одноимённые поля [`Metrics`]).
+    /// `LINK-BUDGET-PRODUCT` (see the same-named fields of [`Metrics`]).
     pub resource_rx_accepted: u64,
     pub resource_rx_markup_bytes_max: u64,
     pub resource_rx_declared_bytes_max: u64,
@@ -1217,26 +1217,26 @@ pub struct MetricsSnapshot {
     pub resource_rx_budget_drift: u64,
     pub resource_tx_started: u64,
     pub resource_tx_readvertised: u64,
-    /// `BUNDLE-B-LAZY-PULL` (см. одноимённое поле [`Metrics`]).
+    /// `BUNDLE-B-LAZY-PULL` (see the same-named field of [`Metrics`]).
     pub offline_seal_no_prekey: u64,
-    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY` (см. одноимённые поля
-    /// [`Metrics`]). Инвариант: сумма пяти равна числу отказов плеча, и на
-    /// одном отказе ненулевой ровно один — причина считается ПЕРВАЯ
-    /// блокирующая.
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY` (see the same-named fields
+    /// of [`Metrics`]). Invariant: the five sum to the number of the shoulder's refusals, and on
+    /// one refusal exactly one is non-zero — the reason counted is the FIRST
+    /// blocking one.
     pub offline_seal_no_node: u64,
-    /// См. [`Self::offline_seal_no_node`].
+    /// See [`Self::offline_seal_no_node`].
     pub offline_seal_node_unreachable: u64,
-    /// См. [`Self::offline_seal_no_node`].
+    /// See [`Self::offline_seal_no_node`].
     pub offline_seal_node_declines: u64,
-    /// См. [`Self::offline_seal_no_node`].
+    /// See [`Self::offline_seal_no_node`].
     pub offline_seal_recipient_unknown: u64,
     pub offline_wait_surfaced: u64,
-    /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
+    /// `QUEUE-1` (see the same-named field of [`Metrics`]).
     pub opportunistic_dropped_overflow: u64,
     /// `QUEUE-1` (see the field of the same name in [`Metrics`]).
     /// Invariant: `queue_full == overflow`.
     pub opportunistic_dropped_queue_full: u64,
-    /// `GROUP-SIZE-CEILING-IS-SILENT` (см. одноимённое поле [`Metrics`]).
+    /// `GROUP-SIZE-CEILING-IS-SILENT` (see the same-named field of [`Metrics`]).
     pub group_meta_refused_over_cap: u64,
     /// TASK-170 §5 (see the fields of the same name in [`Metrics`]).
     pub group_decrypt_failed_past: u64,
@@ -1320,9 +1320,9 @@ pub struct MetricsSnapshot {
     pub pair_envelope_opened: u64,
     pub pair_envelope_unknown_pair: u64,
     pub pair_envelope_source_mismatch: u64,
-    /// `QUEUE-1` (см. одноимённое поле [`Metrics`]).
+    /// `QUEUE-1` (see the same-named field of [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (см. одноимённые поля [`Metrics`]).
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (see the same-named fields of [`Metrics`]).
     pub opportunistic_dropped_expired: u64,
     pub opportunistic_released: u64,
     /// TASK-234 (see the field of the same name on [`Metrics`]).
@@ -1335,106 +1335,106 @@ pub struct MetricsSnapshot {
     pub held_inbound_refused_size: u64,
     pub held_inbound_refused_forged: u64,
     pub held_inbound_expired: u64,
-    /// `QUEUE-2` (см. одноимённое поле [`Metrics`]).
+    /// `QUEUE-2` (see the same-named field of [`Metrics`]).
     pub transport_dropped_frames: u64,
-    /// `QUEUE-3` (см. одноимённое поле [`Metrics`]).
+    /// `QUEUE-3` (see the same-named field of [`Metrics`]).
     pub pending_secure_send_evicted: u64,
-    /// `LINK-COUNT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
+    /// `LINK-COUNT-UNCAPPED` (see the same-named field of [`Metrics`]).
     pub responder_links_evicted: u64,
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED` (см. одноимённое поле [`Metrics`]).
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED` (see the same-named field of [`Metrics`]).
     pub prop_delivery_links_inflight_max: u64,
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED` (см. одноимённые поля [`Metrics`]).
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED` (see the same-named fields of [`Metrics`]).
     pub prop_delivery_inflight_max: u64,
-    /// См. [`Self::prop_delivery_inflight_max`].
+    /// See [`Self::prop_delivery_inflight_max`].
     pub prop_delivery_deferred_max: u64,
-    /// `PROP-FANOUT-CAP-FLAKE` (см. одноимённое поле [`Metrics`]).
+    /// `PROP-FANOUT-CAP-FLAKE` (see the same-named field of [`Metrics`]).
     pub prop_delivery_pass_eligible_max: u64,
-    /// `PROP-PEER-SYNC-INSTRUMENT` — исходы приёма конверта на ноде (см.
-    /// одноимённые поля [`Metrics`]; разложение не исчерпывающее).
+    /// `PROP-PEER-SYNC-INSTRUMENT` — outcomes of envelope intake on the node (see
+    /// the same-named fields of [`Metrics`]; the breakdown is not exhaustive).
     pub prop_ingest_stored: u64,
-    /// См. [`Self::prop_ingest_stored`].
+    /// See [`Self::prop_ingest_stored`].
     pub prop_ingest_duplicate: u64,
-    /// См. [`Self::prop_ingest_stored`].
+    /// See [`Self::prop_ingest_stored`].
     pub prop_ingest_refused_stamp: u64,
-    /// См. [`Self::prop_ingest_stored`].
+    /// See [`Self::prop_ingest_stored`].
     pub prop_ingest_refused_admission: u64,
-    /// `COLD-START-STALL-UNDER-LOSS` (см. одноимённое поле [`Metrics`]).
+    /// `COLD-START-STALL-UNDER-LOSS` (see the same-named field of [`Metrics`]).
     pub ratchet_hs_exhausted: u64,
     pub ratchet_stale_sender: u64,
-    /// `PROP-PEER-SYNC-DRIVER` — раунды, сеансы и тела синка с пирами (см.
-    /// одноимённые поля [`Metrics`]). Ноль на любом из них читается как
-    /// «механизма не было» только там, где рука утверждает, что путь
-    /// исполнялся.
+    /// `PROP-PEER-SYNC-DRIVER` — rounds, sessions and bodies of the sync with peers (see
+    /// the same-named fields of [`Metrics`]). Zero on any of them reads as
+    /// "the mechanism did not exist" only where the arm asserts that the path
+    /// was executed.
     pub prop_peer_sync_started: u64,
-    /// См. [`Self::prop_peer_sync_started`].
+    /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_no_path: u64,
-    /// См. [`Self::prop_peer_sync_started`].
+    /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_link_failed: u64,
-    /// См. [`Self::prop_peer_sync_started`].
+    /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_bodies_sent: u64,
-    /// См. [`Self::prop_peer_sync_started`].
+    /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_bodies_accepted: u64,
-    /// См. [`Self::prop_peer_sync_started`].
+    /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_bodies_refused: u64,
-    /// См. [`Self::prop_peer_sync_started`].
+    /// See [`Self::prop_peer_sync_started`].
     pub prop_peer_throttled: u64,
-    /// `PROP-OFFER-WIRE` — фаза оффера: пакеты, id, поднятые биты и раунды,
-    /// оплаченные впустую (см. одноимённые поля [`Metrics`]). Это те числа,
-    /// которыми закрывается цена самой фазы.
+    /// `PROP-OFFER-WIRE` — the offer phase: packets, ids, raised bits and rounds
+    /// paid for in vain (see the same-named fields of [`Metrics`]). These are the numbers
+    /// by which the cost of the phase itself is closed.
     pub prop_peer_offers_sent: u64,
-    /// См. [`Self::prop_peer_offers_sent`].
+    /// See [`Self::prop_peer_offers_sent`].
     pub prop_peer_offer_ids: u64,
-    /// См. [`Self::prop_peer_offers_sent`].
+    /// See [`Self::prop_peer_offers_sent`].
     pub prop_peer_offer_wanted: u64,
-    /// См. [`Self::prop_peer_offers_sent`].
+    /// See [`Self::prop_peer_offers_sent`].
     pub prop_peer_offer_empty: u64,
-    /// См. [`Self::prop_peer_offers_sent`].
+    /// See [`Self::prop_peer_offers_sent`].
     pub prop_peer_offer_refused: u64,
-    /// См. [`Self::prop_peer_offers_sent`].
+    /// See [`Self::prop_peer_offers_sent`].
     pub prop_peer_offer_timeout: u64,
-    /// См. [`Self::prop_peer_offers_sent`].
+    /// See [`Self::prop_peer_offers_sent`].
     pub prop_peer_offers_served: u64,
-    /// `PROP-OFFER-WIRE`, риск R3: офферы, отвергнутые гейтом (см. одноимённое
-    /// поле [`Metrics`]).
+    /// `PROP-OFFER-WIRE`, risk R3: offers rejected by the gate (see the same-named
+    /// field of [`Metrics`]).
     pub prop_peer_offers_denied: u64,
-    /// `DELIVERY-REDRIVE-POLICY` (см. одноимённые поля [`Metrics`]).
+    /// `DELIVERY-REDRIVE-POLICY` (see the same-named fields of [`Metrics`]).
     pub delivery_redrive_backoff: u64,
     pub delivery_redrive_ack_window: u64,
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — четыре молчавших гейта
-    /// (см. одноимённые поля [`Metrics`]). Ноль на любом из них читается как
-    /// «через гейт ничего не проходило» только там, где рука УТВЕРЖДАЕТ, что
-    /// исполнила путь; иначе это «не видно».
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — four silent gates
+    /// (see the same-named fields of [`Metrics`]). Zero on any of them reads as
+    /// "nothing passed through the gate" only where the arm ASSERTS that it
+    /// executed the path; otherwise it means "not visible".
     pub data_dropped_not_our_dest: u64,
-    /// См. [`Self::data_dropped_not_our_dest`].
+    /// See [`Self::data_dropped_not_our_dest`].
     pub link_data_dropped_no_session: u64,
-    /// См. [`Self::data_dropped_not_our_dest`].
+    /// See [`Self::data_dropped_not_our_dest`].
     pub preauth_fragment_dropped_guard: u64,
-    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE` (см. одноимённое поле [`Metrics`]).
+    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE` (see the same-named field of [`Metrics`]).
     pub link_proof_verify_rejected: u64,
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE` (см. одноимённое
-    /// поле [`Metrics`]).
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE` (see the same-named
+    /// field of [`Metrics`]).
     pub pq_respond_budget_exhausted: u64,
-    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — шесть релеируемых типов, шесть
-    /// счётчиков одного гейта (см. одноимённые поля [`Metrics`]).
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS` — six relayable types, six
+    /// counters of one gate (see the same-named fields of [`Metrics`]).
     pub relay_hop_limit_announce: u64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_data: u64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_path_request: u64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_link_request: u64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_link_proof: u64,
-    /// См. [`Self::relay_hop_limit_announce`].
+    /// See [`Self::relay_hop_limit_announce`].
     pub relay_hop_limit_proof: u64,
-    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — повтор в окне дедупа, по одному
-    /// счётчику на тип (см. одноимённые поля [`Metrics`]).
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES` — a repeat within the dedup window, one
+    /// counter per type (see the same-named fields of [`Metrics`]).
     pub relay_duplicate_announce: u64,
-    /// См. [`Self::relay_duplicate_announce`].
+    /// See [`Self::relay_duplicate_announce`].
     pub relay_duplicate_data: u64,
-    /// См. [`Self::relay_duplicate_announce`].
+    /// See [`Self::relay_duplicate_announce`].
     pub relay_duplicate_path_request: u64,
-    /// См. [`Self::relay_duplicate_announce`].
+    /// See [`Self::relay_duplicate_announce`].
     pub relay_duplicate_link_request: u64,
     /// `LINK-PQ-UPGRADE` (see the fields of the same name in [`Metrics`]).
     pub link_pq_upgrade_started: u64,
@@ -1476,19 +1476,19 @@ pub struct MetricsSnapshot {
     pub pq_link_responder_disabled: u64,
 }
 
-/// `METRICS-MIRROR-HAS-NO-GATE`: компилятор держит ОДНУ сторону зеркала.
+/// `METRICS-MIRROR-HAS-NO-GATE`: the compiler holds ONE side of the mirror.
 ///
-/// Литерал `MetricsSnapshot { … }` в [`Metrics::snapshot`] идёт без
-/// `..Default`, поэтому поле, добавленное только в `MetricsSnapshot`, не
-/// собирается. Обратное направление сторожа не имело: поле, добавленное
-/// только в [`Metrics`], собиралось молча и наружу не выходило — прибор
-/// слеп без единой красной руки.
+/// The literal `MetricsSnapshot { … }` in [`Metrics::snapshot`] goes without
+/// `..Default`, so a field added only to `MetricsSnapshot` does not
+/// compile. The reverse direction of the guard had no such check: a field added
+/// only to [`Metrics`] compiled silently and did not get out — the instrument
+/// is blind without a single red arm.
 ///
-/// Оба типа состоят исключительно из восьмибайтовых полей одинакового
-/// выравнивания (`AtomicU64` и `u64`), то есть размер каждого — ровно
-/// `8 × число полей`, и равенство размеров равносильно равенству счётов.
-/// Совпадение ИМЁН этим не проверяется — за него отвечает рука
-/// `metrics_mirror_gate`, читающая текст этого файла.
+/// Both types consist exclusively of eight-byte fields of the same
+/// alignment (`AtomicU64` and `u64`), so the size of each is exactly
+/// `8 × number of fields`, and equality of sizes is equivalent to equality of counts.
+/// Agreement of NAMES is not checked by this — it is the job of the
+/// `metrics_mirror_gate` arm, which reads the text of this file.
 const _: () = assert!(
     std::mem::size_of::<Metrics>() == std::mem::size_of::<MetricsSnapshot>(),
     "METRICS-MIRROR-HAS-NO-GATE: у Metrics и MetricsSnapshot разное число полей"

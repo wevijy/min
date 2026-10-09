@@ -1,43 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-META-CLEAR-LXMF`: **что о группе узнаёт релей, не имея ни одного
-//! ключа.**
+//! `GROUP-META-CLEAR-LXMF`: **what a relay learns about a group without holding a single
+//! key.**
 //!
-//! Запись бэклога утверждала: групповая мета едет «signed clear LXMF», а
-//! потому «состав группы и факт приглашения видны любому релею на пути».
-//! Инструмента, который бы это ПОКАЗАЛ, не было ни одного — а без него ноль
-//! в отчёте читается как «не видно», хотя означает «не смотрели».
+//! The backlog record claimed that group meta travels as "signed clear LXMF", and
+//! therefore "the group's membership and the fact of an invitation are visible to every relay
+//! on the path". No instrument showed this — and without one a zero in the report
+//! reads as "not visible", although it means "did not look".
 //!
-//! Релей здесь моделируется буквально: ему дают ровно те байты, что уходят в
-//! `transport.broadcast`, и НИ ОДНОГО ключа. Четыре разных вопроса, которые
-//! запись смешивала в один:
+//! The relay is modelled literally here: it is given exactly the bytes that go into
+//! `transport.broadcast`, and NOT A SINGLE key. Four different questions that the
+//! record mixed into one:
 //!
-//! | вопрос | чем меряем | что вышло |
+//! | question | what we measure with | what came out |
 //! |---|---|---|
-//! | видно ли СОДЕРЖИМОЕ (кто кого зовёт, состав) | поиск известных байт в проводе | **нет**, всё запечатано AEAD'ом |
-//! | видно ли, что это НЕ переписка | `destination_type` в байте `[0]` | **да**, SINGLE против LINK — без единого замера длины |
-//! | видно ли, что это групповая мета среди прочей opportunistic-меты | длина против полосы SINGLE-класса | **да**, 2379 Б против 227..=475 |
-//! | видно ли, КЕМ адресат приходится группе | длина и ЧИСЛО пакетов на адресата | **уже нет** (замеры 3-4) |
+//! | CONTENT visible? (who invites whom) | search for known bytes on wire | **no**, AEAD-sealed |
+//! | not correspondence visible? | `destination_type` in byte `[0]` | **yes**: SINGLE vs LINK |
+//! | group meta among opportunistic meta? | length vs SINGLE band | **yes**: 2379 B vs 227..=475 |
+//! | addressee's group role visible? | length and packet count per addressee | **no** (see 3-4) |
 //!
-//! То есть вывод записи держится, а названная в ней причина — нет, и дважды.
-//! Дело не в открытом тексте (его нет) и не только в длине: тело 1-1 сегодня
-//! вообще не ходит SINGLE-пакетом, поэтому первым признаком идёт КЛАСС кадра,
-//! а длина — вторым. Шифрованием не лечится ни то, ни другое: XChaCha20
-//! поточный (`ciphertext.len() == plaintext.len()`), набивки в конверте нет, а
-//! байт `[0]` не шифруется вовсе.
+//! So the record's conclusion holds, but the cause it named does not — and twice over.
+//! The matter is not the plaintext (there is none), nor only the length: a 1-1 body today does not
+//! travel as a SINGLE packet at all, so the first sign is the CLASS of the frame, and the
+//! length is the second. Encryption cures neither: XChaCha20 is a stream cipher
+//! (`ciphertext.len() == plaintext.len()`), there is no padding in the envelope, and byte
+//! `[0]` is not encrypted at all.
 //!
-//! Контрольные руки обязательны в каждом замере: в первом — тот же поиск по
-//! НЕзашифрованному LXMF (иначе «не нашли» неотличимо от «искали не то»), во
-//! втором — `kp_req`, который в полосу попадает (иначе полоса могла бы
-//! оказаться выдуманно узкой), в третьем — контрфакт «до» на той же сцене, в
-//! пятом — два 1-1 сообщения разной длины (иначе «класс» был бы просто другим
-//! именем для размера).
+//! Control arms are mandatory in every measurement: in the first, the same search over the
+//! UNencrypted LXMF (otherwise "not found" is indistinguishable from "looked for the wrong thing");
+//! in the second, `kp_req`, which does fall into the band (otherwise the band could be
+//! invented as narrow); in the third, a "before" counterfactual on the same scene; in the
+//! fifth, two 1-1 messages of different lengths (otherwise "class" would just be another
+//! name for size).
 //!
-//! Honest-boundary: меряется провод, а не эфир. Тайминги, порядок отправки и
-//! радио-отпечаток интерфейса — вне этого инструмента.
+//! Honest boundary: the wire is measured, not the air. Timings, the send order and the
+//! radio fingerprint of the interface are outside this instrument.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of the file (binary/example/test), not a
+// debug trace. The "logging only via tracing" rule (workspace lint
+// print_stdout) does not apply to it, so it is lifted targetedly, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
@@ -45,9 +45,9 @@ use min_node::group_session::GroupRegistry;
 use min_packet::{DataPacket, CONTEXT_NONE};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Ровно то, что делает `send_opportunistic` после проверки `is_pq_bound`:
-/// конверт под парой с получателем (`pair_send::seal_for_peer`, TASK-170 §8)
-/// + `DataPacket` + байты в эфир.
+/// Exactly what `send_opportunistic` does after the `is_pq_bound` check:
+/// the envelope under the pair with the recipient (`pair_send::seal_for_peer`, TASK-170 §8)
+/// + `DataPacket` + the bytes onto the air.
 fn on_the_wire(
     recipient: &min_identity::PublicIdentity,
     dest_hash: [u8; ADDRESS_LEN],
@@ -67,9 +67,9 @@ fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Настоящие MLS-артефакты: Alice заводит группу с Bob'ом, затем добавляет
-/// Carol. Меряется ЗАЛП добавления Carol — Welcome ей, Commit и
-/// welcome_relay Bob'у.
+/// Real MLS artifacts: Alice creates a group with Bob, then adds
+/// Carol. The add BURST for Carol is measured — the Welcome for her, the Commit and
+/// the welcome_relay for Bob.
 struct Invite {
     alice: PrivateIdentity,
     bob: PrivateIdentity,
@@ -102,8 +102,8 @@ fn real_invite() -> Invite {
         .unwrap()
         .unwrap();
 
-    // Commit появляется только со второго члена: без Carol'ы у Bob'а не было
-    // бы настоящего Commit'а, и залп мерился бы на заготовке.
+    // The Commit appears only from the second member: without Carol Bob would not have
+    // a real Commit, and the burst would be measured on a stub.
     let mut carol_reg = GroupRegistry::new();
     alice_reg
         .register_pending_invite(&alice, &gid, carol_id, 2_000)
@@ -129,17 +129,17 @@ fn real_invite() -> Invite {
     }
 }
 
-/// Пакеты ЗАЛПА add-member — тем же builder'ом, что и арм `kp_resp` в
+/// The packets of the add-member BURST — with the same builder as the `kp_resp` arm, in
 /// `node_loop`. Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` the burst carries
 /// no owner anchor: the owner binding rides inside the Welcome bytes.
 ///
-/// `GROUP-BURST-SORTS-RECIPIENTS`: payload ОДИН на всех получателей, включая
-/// новичка — Welcome, Commit и relay-target одним полем-тройкой. Длина от
-/// ключа получателя не зависит (XChaCha20 поточный), поэтому тут все три
-/// шифруются на один и тот же публичный ключ: меряется длина, не адресация.
+/// `GROUP-BURST-SORTS-RECIPIENTS`: the payload is ONE for all recipients, including the
+/// newcomer — Welcome, Commit and relay-target in one triple field. The length
+/// does not depend on the recipient's key (XChaCha20 is a stream cipher), so all three are
+/// sealed to the same public key: the length is measured, not the addressing.
 ///
-/// Возвращает `(класс, адресат, провод)`: адресат нужен третьему замеру —
-/// вопрос там не «какой длины пакет», а «делит ли провод ПОЛУЧАТЕЛЕЙ».
+/// Returns `(class, addressee, wire)`: the addressee is needed by the third measurement:
+/// there the question is not "what length is the packet" but "does the wire DIVIDE the RECIPIENTS".
 fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
     let bob_dest = lxmf_dest(&inv.bob);
     let bob_pub = inv.bob.public();
@@ -167,12 +167,12 @@ fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> 
         .collect()
 }
 
-/// **Контрфакт «до»** на той же сцене: прежняя раскладка залпа — Welcome
-/// новичку, Commit и отдельный `welcome_relay` каждому старому члену.
+/// **The "before" counterfactual** on the same scene: the former burst layout — the Welcome
+/// to the newcomer, the Commit and a separate `welcome_relay` to each old member.
 ///
-/// Builder'ы живы (они же обслуживают retry-тик и форвард relayer'а), поэтому
-/// «до» меряется тем же прогоном, а не хранится числом в отчёте: снятие
-/// дефекта видно как РАЗНИЦА двух рук, а не как утверждение про прошлое.
+/// The builders are alive (they also serve the retry tick and the relayer's forward), so
+/// "before" is measured in the same run, not stored as a number in the report: the removal
+/// of the defect is seen as the DIFFERENCE of two arms, not as an assertion about the past.
 fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> {
     let bob_dest = lxmf_dest(&inv.bob);
     let bob_pub = inv.bob.public();
@@ -219,7 +219,7 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
     ]
 }
 
-/// Мета-пакеты ВНЕ залпа: рукопожатие приглашения.
+/// Meta packets OUTSIDE the burst: the invitation handshake.
 fn handshake_wires(inv: &Invite) -> Vec<(&'static str, Vec<u8>)> {
     let bob_dest = lxmf_dest(&inv.bob);
     let alice_dest = lxmf_dest(&inv.alice);
@@ -243,20 +243,20 @@ fn handshake_wires(inv: &Invite) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// Опорная рука: opportunistic SINGLE-пакет тем же отправителем тому же
-/// получателю. Длина провода для текста в `n` байт.
+/// The reference arm: an opportunistic SINGLE packet from the same sender to the same
+/// recipient. The wire length for a text of `n` bytes.
 ///
-/// **Это НЕ путь обычной переписки** — так когда-то ехало тело 1-1, а сегодня
-/// оно перехватывается в `node_loop` и уходит Link-пакетом (замер 5). Через
-/// этот builder идут channel-посты, квитанции и прочая opportunistic-мета, и
-/// полоса ниже описывает именно их класс.
+/// **This is NOT the path of ordinary correspondence**: the 1-1 body once travelled this way, today
+/// it is intercepted in `node_loop` and goes out as a Link packet (measurement 5). Through
+/// this builder go channel posts, receipts and other opportunistic meta, and the band
+/// below describes exactly their class.
 fn opportunistic_wire_len(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> usize {
     let lxmf = min_lxmf::build_with_fields(alice, lxmf_dest(bob), 1.0, &vec![b'a'; n], None, None);
     let wire = on_the_wire(&bob.public(), lxmf_dest(bob), &lxmf);
     wire.len()
 }
 
-/// Полоса длин, достижимых opportunistic-сообщением в ОДНОМ пакете.
+/// The band of lengths reachable by an opportunistic message in ONE packet.
 fn opportunistic_single_packet_band(inv: &Invite) -> BTreeSet<usize> {
     let ceiling = min_packet::mtu::ORIGINATOR_WIRE_MAX;
     let mut band = BTreeSet::new();
@@ -272,19 +272,19 @@ fn opportunistic_single_packet_band(inv: &Invite) -> BTreeSet<usize> {
     band
 }
 
-/// **Замер 1: содержимое не видно.** Это и есть опровержение записи: «clear
-/// LXMF» — имя send-пути (мимо PQXDH-сессии), а не свойство провода.
-/// `send_opportunistic` запечатывает конверт под парой, и релей не достаёт
-/// из пакета ни group_id, ни Welcome, ни адрес второго участника.
+/// **Measurement 1: the content is not visible.** This is the refutation of the record: "clear
+/// LXMF" is the name of the send path (bypassing the PQXDH session), not a property of the wire.
+/// `send_opportunistic` seals the envelope under the pair, and the relay cannot extract
+/// from the packet either the group_id, the Welcome, or the address of the second member.
 #[test]
 fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     let inv = real_invite();
     let bob_dest = lxmf_dest(&inv.bob);
     let alice_dest = lxmf_dest(&inv.alice);
 
-    // Адрес ПОЛУЧАТЕЛЯ пакета из поиска исключён намеренно: на проводе он
-    // обязан быть, иначе пакет некому вручить, и ровно так же выглядит любое
-    // 1-1 сообщение. Всё остальное в списке — уже про группу.
+    // The packet's RECIPIENT address is excluded from the search deliberately: on the wire it
+    // must be present, otherwise the packet has no one to hand it to, and any
+    // 1-1 message looks the same. Everything else on the list is already about the group.
     let hunt = |wire: &[u8], addressee: [u8; ADDRESS_LEN]| -> Vec<&'static str> {
         let needles: Vec<(&'static str, Vec<u8>)> = vec![
             ("адрес новичка", inv.carol_dest.to_vec()),
@@ -323,9 +323,9 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
         );
     }
 
-    // Контроль различителя: искать умеем. Тот же поиск по НЕзашифрованному
-    // LXMF находит всё — значит пустые списки выше означают «запечатано», а
-    // не «искали не тем поиском».
+    // Control of the discriminator: we can search. The same search over the UNENCRYPTED
+    // LXMF finds everything — so the empty lists above mean "sealed", and not
+    // "searched with the wrong search".
     let plain = min_lxmf::build_mls_welcome_relay(
         &inv.alice,
         bob_dest,
@@ -349,22 +349,22 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     }
 }
 
-/// **Замер 2: внутри opportunistic-класса мета видна по размеру.** Половина
-/// пина открытой строки `GROUP-META-SIZE-CLASS-VISIBLE`; вторая половина —
-/// замер 5, и она сильнее.
+/// **Measurement 2: within the opportunistic class, meta is visible by size.** This is half of
+/// the pin of the open line `GROUP-META-SIZE-CLASS-VISIBLE`; the other half is
+/// measurement 5, and that one is stronger.
 ///
-/// Opportunistic-сообщение одним пакетом живёт в узкой полосе (потолок —
-/// `ORIGINATOR_WIRE_MAX`), а групповая мета вдевятеро длиннее и в неё
-/// физически не влезает. Значит среди пакетов ОДНОГО класса (SINGLE,
-/// `CONTEXT_NONE`) релей отличает групповую мету по одному размеру.
+/// An opportunistic message in one packet lives in a narrow band (the ceiling is
+/// `ORIGINATOR_WIRE_MAX`), while group meta is nine times longer and physically does not
+/// fit into it. So among the packets of ONE class (SINGLE,
+/// `CONTEXT_NONE`) the relay distinguishes group meta by size alone.
 ///
-/// Чего замер НЕ говорит, хотя запись это утверждала: что так мета отличается
-/// от «обычной переписки». Тело 1-1 через этот builder не ходит (замер 5) —
-/// полоса ниже принадлежит channel-постам и квитанциям.
+/// What the measurement does NOT say (the record asserted it): that meta is told apart this way
+/// from "ordinary correspondence". The 1-1 body does not go through this builder (measurement 5) —
+/// the band below belongs to channel posts and receipts.
 ///
-/// Тест **фиксирует дефект**, а не его отсутствие: позеленевшее «влезло»
-/// здесь означало бы, что мету увели на Resource-over-Link и строку пора
-/// закрывать.
+/// The test **pins the defect**, not its absence: a "fits" that turned green
+/// here would mean that the meta had been moved to Resource-over-Link and the line should
+/// be closed.
 #[test]
 fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
     let inv = real_invite();
@@ -397,8 +397,8 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
         "kp_resp ({kp_resp_len} Б) внутри opportunistic-полосы — замер устарел"
     );
 
-    // Контрольная рука полосы: `kp_req` в неё ПОПАДАЕТ. Без этого «всё вне
-    // полосы» могло бы означать просто выдуманно узкую полосу.
+    // The control arm of the band: `kp_req` DOES fall into it. Without this, "everything outside
+    // the band" could simply mean an invented, too-narrow band.
     println!(
         "{:>16}: {kp_req_len:>5} байт (контроль — внутри полосы)",
         "kp_req"
@@ -410,20 +410,20 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
     );
 }
 
-/// **Замер 3: залп больше не сортирует своих получателей — ни по длине, ни по
-/// ЧИСЛУ пакетов.** Пин строки `GROUP-BURST-SORTS-RECIPIENTS`.
+/// **Measurement 3: the burst no longer sorts its recipients — neither by length nor by the
+/// NUMBER of packets.** The pin of the line `GROUP-BURST-SORTS-RECIPIENTS`.
 ///
-/// Целого залпа в mesh'е не видит никто, но свой кусок видит каждый узел на
-/// пути — и раньше кусок сам себя называл: новичку уезжал ОДИН пакет одной
-/// длины, старому члену — ДВА пакета двух других длин. Два различителя, и
-/// набивка до общей длины закрывала только первый.
+/// Nobody sees the whole burst in the mesh, but each node on the path sees its own piece; before,
+/// the piece itself named the recipient: the newcomer was sent ONE packet of one
+/// length, the old member TWO packets of two other lengths. Two discriminators, and
+/// padding up to a common length closed only the first.
 ///
-/// Теперь payload залпа один на всех: Welcome, Commit и relay-target едут
-/// одним полем-тройкой, а роль получателя читает сам получатель по
-/// `target_dest_hash`. Обе величины сравнялись.
+/// Now the burst payload is one for all: Welcome, Commit and relay-target travel as
+/// one triple field, and the recipient's role is read by the recipient itself via
+/// `target_dest_hash`. Both quantities are equalized.
 ///
-/// Контрфакт «до» строится теми же живыми builder'ами на ТОЙ ЖЕ сцене — без
-/// него «одна длина» неотличимо от «сцена выродилась».
+/// The "before" counterfactual is built by the same live builders on the SAME scene — without it
+/// "one length" would be indistinguishable from "the scene degenerated".
 #[test]
 fn the_burst_no_longer_sorts_its_recipients() {
     let inv = real_invite();
@@ -489,7 +489,7 @@ fn the_burst_no_longer_sorts_its_recipients() {
         per_recipient.len()
     );
 
-    // Цена: сколько эфира стоило уравнивание на этой сцене.
+    // The cost: how much airtime the equalization cost on this scene.
     let before: usize = legacy.iter().map(|(_, _, w)| w.len()).sum();
     let after: usize = wires.iter().map(|(_, _, w)| w.len()).sum();
     println!(
@@ -501,22 +501,22 @@ fn the_burst_no_longer_sorts_its_recipients() {
     );
 }
 
-/// **Замер 4: цена уравнивания в эфире.** Уравнивание не бесплатно: новичок
-/// теперь везёт ещё и Commit, который ему не нужен, зато каждый старый член
-/// перестал получать второй пакет.
+/// **Measurement 4: the airtime cost of equalization.** Equalization is not free: the newcomer
+/// now also carries a Commit it does not need, but every old member
+/// no longer receives a second packet.
 ///
-/// Считается на синтетических артефактах известной длины — вход берётся из
-/// соседнего замера (`wire_group_meta_budget.rs`, `847`/`1803` Б Welcome и
-/// `743`/`1143` Б Commit на 2 и 6 членов). Вопрос здесь арифметика залпа, а
-/// не MLS, поэтому `GroupRegistry` не трогается: так число не зависит от
-/// версии openmls.
+/// Computed on synthetic artifacts of known length — the input is taken from the neighboring
+/// measurement (`wire_group_meta_budget.rs`, `847`/`1803` B for the Welcome and
+/// `743`/`1143` B for the Commit at 2 and 6 members). The question here is arithmetic, not
+/// MLS, so `GroupRegistry` is not touched: this way the number does not depend on the
+/// openmls version.
 #[test]
 fn the_price_of_equalising_the_burst_is_measured() {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest = lxmf_dest(&bob);
     let bob_pub = bob.public();
-    let carol_dest = bob_dest; // адресат на длину не влияет
+    let carol_dest = bob_dest; // the addressee does not affect the length
     let gid = vec![0x5au8; 16];
 
     let legacy_air = |w: &[u8], c: &[u8], existing: usize| -> (usize, usize) {
@@ -569,7 +569,7 @@ fn the_price_of_equalising_the_burst_is_measured() {
         ((existing + 1) * one, existing + 1)
     };
 
-    // (число членов ПОСЛЕ добавления, welcome-артефакт, commit-артефакт)
+    // (number of members AFTER the addition, the welcome artifact, the commit artifact)
     let scenes: [(usize, usize, usize); 2] = [(3, 1121, 867), (6, 1803, 1143)];
     let mut deltas = Vec::new();
     for (members, w_len, c_len) in scenes {
@@ -592,16 +592,16 @@ fn the_price_of_equalising_the_burst_is_measured() {
         ));
     }
 
-    // Пакетов всегда меньше — это и есть механизм: второй пакет на члена исчез.
+    // Fewer packets always — that is the mechanism: the second packet per member is gone.
     for (members, _, dp) in &deltas {
         assert!(
             *dp < 0,
             "группа {members}: пакетов должно стать МЕНЬШЕ, дельта {dp}"
         );
     }
-    // Байт больше — ровно на Commit, уехавший новичку. Цена названа числом,
-    // а не словом «немного»: если она вдруг стала отрицательной или выросла
-    // на порядок, посылку надо перечитать.
+    // More bytes — exactly the Commit sent to the newcomer. The cost is named by a number,
+    // not by the word "a little": if it has suddenly become negative or grown
+    // by an order of magnitude, the premise must be re-read.
     for (members, db, _) in &deltas {
         assert!(
             (0..=1500).contains(db),
@@ -611,18 +611,18 @@ fn the_price_of_equalising_the_burst_is_measured() {
     }
 }
 
-/// Обычное 1-1 сообщение так, как оно ЕДЕТ СЕГОДНЯ: тело 1-1
-/// (`NodeCommand::SendLxmf` с `channel_id_hex == None`) перехватывается в
-/// `node_loop` до `handle_command` и уходит через secure-MLS поверх Link'а
-/// (`handle_send_lxmf_secure_routed`, «НЕТ opportunistic-fallback для тела
-/// 1-1»). Значит на проводе это **LINK**-пакет с `CONTEXT_RATCHET`, а не
-/// SINGLE-пакет к dest-хешу.
+/// An ordinary 1-1 message as it TRAVELS TODAY: the 1-1 body
+/// (`NodeCommand::SendLxmf` with `channel_id_hex == None`) is intercepted in
+/// `node_loop` before `handle_command` and goes out via secure MLS over the Link
+/// (`handle_send_lxmf_secure_routed`, "NO opportunistic fallback for the 1-1 body"). So on
+/// the wire this is a **LINK** packet with `CONTEXT_RATCHET`, not a
+/// SINGLE packet to the dest hash.
 fn one_to_one_secure_wire(alice: &PrivateIdentity, bob: &PrivateIdentity, n: usize) -> Vec<u8> {
     let lxmf = min_lxmf::build(alice, lxmf_dest(bob), 1.0, &vec![b'a'; n]);
     min_node::sender::build_ratchet_datapacket(&lxmf, &[0x5Au8; 16], 0, 0, &[0x33u8; 64])
 }
 
-/// Полоса длин, достижимых обычным 1-1 сообщением в ОДНОМ Link-пакете.
+/// The band of lengths reachable by an ordinary 1-1 message in ONE Link packet.
 fn one_to_one_secure_band(alice: &PrivateIdentity, bob: &PrivateIdentity) -> BTreeSet<usize> {
     let ceiling = min_packet::mtu::ORIGINATOR_WIRE_MAX;
     let mut band = BTreeSet::new();
@@ -638,8 +638,8 @@ fn one_to_one_secure_band(alice: &PrivateIdentity, bob: &PrivateIdentity) -> BTr
     band
 }
 
-/// Класс пакета, как его читает релей: `destination_type` из flags-байта и
-/// байт `context`. Оба лежат в фиксированных позициях и не зашифрованы.
+/// The packet class as the relay reads it: `destination_type` from the flags byte and
+/// the `context` byte. Both sit at fixed positions and are not encrypted.
 fn wire_class(wire: &[u8]) -> (min_packet::PacketDestinationType, u8) {
     let flags = min_packet::PacketFlags::unpack(wire[0]);
     let addr_len = match flags.destination_type {
@@ -649,27 +649,27 @@ fn wire_class(wire: &[u8]) -> (min_packet::PacketDestinationType, u8) {
     (flags.destination_type, wire[2 + addr_len])
 }
 
-/// **Замер 5: посылка `GROUP-META-SIZE-CLASS-VISIBLE` неполна — класс читается
-/// из НУЛЕВОГО БАЙТА, а не из размера.**
+/// **Measurement 5: `GROUP-META-SIZE-CLASS-VISIBLE` is incomplete: the class is read
+/// from the ZERO BYTE, not from the size.**
 ///
-/// Запись говорит: «групповая мета отличима от обычной переписки по одному
-/// размеру пакета». Размер действительно различает — но он тут второй по силе
-/// признак, и назвать первым его значит выбрать лечение, которое не работает.
+/// The record says: "group meta is distinguishable from ordinary correspondence by one
+/// packet size". Size does distinguish — but here it is the second-strongest
+/// signal, and naming it first means choosing a treatment that does not work.
 ///
-/// Обычное 1-1 сообщение сегодня НЕ едет одним SINGLE-пакетом вовсе: тело 1-1
-/// перехватывается в `node_loop` (`NodeCommand::SendLxmf` с
-/// `channel_id_hex == None` → `handle_send_lxmf_secure_routed`) и уходит
-/// **Link**-пакетом с `CONTEXT_RATCHET` поверх secure-MLS, fail-closed и без
-/// opportunistic-fallback. Групповая мета уходит `send_opportunistic`'ом —
-/// **SINGLE**-пакетом к dest-хешу с `CONTEXT_NONE`.
+/// An ordinary 1-1 message today does NOT travel as a SINGLE packet at all: the 1-1 body
+/// is intercepted in `node_loop` (`NodeCommand::SendLxmf` with
+/// `channel_id_hex == None` → `handle_send_lxmf_secure_routed`) and goes out as a
+/// **Link** packet with `CONTEXT_RATCHET` over secure MLS, fail-closed and without an
+/// opportunistic fallback. Group meta goes out via `send_opportunistic` —
+/// as a **SINGLE** packet to the dest hash with `CONTEXT_NONE`.
 ///
-/// `destination_type` лежит в битах 2-3 flags-байта, то есть в байте `[0]`
-/// каждого пакета, до всякой длины. Релей разделяет два класса, не измерив
-/// ни одного размера и не расшифровав ни байта.
+/// `destination_type` lies in bits 2-3 of the flags byte, that is, in byte `[0]`
+/// of each packet, before any length. The relay separates the two classes without measuring
+/// a single size or decrypting a single byte.
 ///
-/// Контрольная рука обязательна и здесь: два 1-1 сообщения РАЗНОЙ длины
-/// обязаны дать один и тот же класс — иначе «класс» был бы просто другим
-/// именем для размера.
+/// The control arm is mandatory here too: two 1-1 messages of DIFFERENT length
+/// must yield the same class — otherwise "class" would be just another
+/// name for size.
 #[test]
 fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
     let inv = real_invite();
@@ -717,8 +717,8 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
         );
     }
 
-    // Тот же байт отделяет групповую мету и от рукопожатия приглашения —
-    // они одного класса между собой, и оба не того класса, что переписка.
+    // The same byte separates group meta from the invitation handshake too —
+    // they are one class among themselves, and both are not the class of correspondence.
     for (class, wire) in handshake_wires(&inv) {
         assert_eq!(
             wire_class(&wire).0,
@@ -728,17 +728,17 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
     }
 }
 
-/// **Замер 6: набивка до классов размера дефект НЕ закрывает — и это число, а
-/// не мнение.** Альтернатива из бэклога отвергается здесь.
+/// **Measurement 6: padding up to the size classes does NOT close the defect, and this is a number,
+/// not an opinion.** The alternative from the backlog is rejected here.
 ///
-/// Чтобы попасть в класс обычной переписки, групповому мета-пакету надо
-/// одновременно (а) сменить `destination_type` в байте `[0]` и (б) СЖАТЬСЯ до
-/// полосы одного Link-пакета. Набивка умеет только увеличивать длину и байта
-/// `[0]` не касается вовсе, поэтому не даёт ни (а), ни (б).
+/// To get into the class of ordinary correspondence, a group meta packet must
+/// simultaneously (a) change `destination_type` in byte `[0]` and (b) SHRINK to
+/// the band of one Link packet. Padding can only increase the length and does not touch
+/// `[0]` at all, so it gives neither (a) nor (b).
 ///
-/// Печатается и цена единственного направления, которое обе половины закрывает
-/// (Resource-over-Link): сколько частей потребует каждый класс при рабочем
-/// `SDU`. Это вход в решение, а не решение.
+/// The cost of the only direction that closes both halves is also printed
+/// (Resource-over-Link): how many parts each class would require at the working
+/// `SDU`. This is an input to the decision, not the decision.
 #[test]
 fn padding_cannot_move_group_meta_into_the_conversation_class() {
     let inv = real_invite();
@@ -765,15 +765,15 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
             shrink > 0,
             "{class} вдруг влез в полосу переписки — тогда посылку надо переписывать"
         );
-        // Набивка увеличивает длину: любой её результат тем более вне полосы.
+        // Padding increases the length: any result of it is all the more outside the band.
         assert!(
             wire.len() + 1 > hi,
             "{class}: набитый пакет обязан остаться вне полосы"
         );
     }
 
-    // Контроль: сам SDU выбран не с потолка — часть Resource'а на проводе
-    // остаётся внутри бюджета одного пакета, иначе «нарезка» ничего не решала бы.
+    // Control: the SDU itself is not chosen arbitrarily — a part of the Resource on the wire
+    // stays within the budget of one packet, otherwise "slicing" would solve nothing.
     assert!(
         sdu <= min_packet::mtu::ORIGINATOR_WIRE_MAX,
         "SDU {sdu} обязан помещаться в бюджет одного пакета {}",
@@ -781,21 +781,21 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
     );
 }
 
-/// **Замер 7: тик повтора — второй сайт того же класса.**
+/// **Measurement 7: the retry tick — a second site of the same class.**
 ///
-/// `GROUP-BURST-SORTS-RECIPIENTS` был найден на первичном залпе, но тот же
-/// признак жил и в `F6 S3`-повторе: неack'нувшему новичку уходил Welcome,
-/// неack'нувшему старому члену — Commit. Пакет на адресата там один и был, а
-/// вот длины разные — то есть второй различитель работал, пока первый чинили.
+/// `GROUP-BURST-SORTS-RECIPIENTS` was found on the primary burst, but the same
+/// sign lived in the `F6 S3` retry as well: a newcomer that had not been acked got the Welcome,
+/// an old member that had not been acked got the Commit. One packet per addressee there, but
+/// the lengths differed: the second discriminator worked while the first was being fixed.
 ///
-/// Аудит по классу, а не по сайту: повтор теперь собирается тем же единым
-/// пакетом, что и первичный залп (`node_loop`, `retry_burst`), и меряется той
-/// же меркой.
+/// An audit by class, not by site: the retry is now assembled as the same single
+/// packet as the primary burst (`node_loop`, `retry_burst`), and is measured by the
+/// same yardstick.
 #[test]
 fn the_retry_pair_no_longer_sorts_its_recipients_either() {
     let inv = real_invite();
 
-    // «До»: пара повтора — ровно те два класса, что строил тик.
+    // "Before": the retry pair — exactly the two classes the tick built.
     let legacy = legacy_burst_wires(&inv);
     let legacy_retry: Vec<usize> = legacy
         .iter()
@@ -815,7 +815,7 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
         "контрфакт «до» обязан давать две разные длины — иначе сравнивать не с чем"
     );
 
-    // «После»: обе половины повтора — один и тот же пакет.
+    // "After": both halves of the retry — one and the same packet.
     let now: BTreeSet<usize> = burst_wires(&inv).iter().map(|(_, _, w)| w.len()).collect();
     println!("повтор после: {now:?}");
     assert_eq!(

@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F10 S4 gate: **QR-invite acceptance end-to-end через 2 ПОЛНЫХ
-//! `node_loop` поверх loopback-TCP**, доказывает что scanner получает
-//! Welcome через token-based invite-flow.
+//! GROUP-FS F10 S4 gate: **QR-invite acceptance end-to-end over 2 FULL
+//! `node_loop`s over loopback TCP**, proves that the scanner receives
+//! the Welcome via the token-based invite flow.
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob.
-//! 2. Alice creates group {} (без initial-members).
+//! 2. Alice creates group {} (without initial-members).
 //! 3. Alice GenerateInviteToken → InviteTokenGenerated{token}.
 //! 4. Bob AcceptInviteByQr(alice_dest, token).
-//!    - Bob отправляет min:qr_invite Alice'у.
-//!    - Alice валидирует token → consume + register_pending_invite +
-//!      kp_req к Bob.
-//!    - Эмитится QrInviteAccepted на Alice-стороне.
-//! 5. Bob отвечает kp_resp; Alice add_member + welcome → Bob получает
+//!    - Bob sends min:qr_invite to Alice.
+//!    - Alice validates the token → consume + register_pending_invite +
+//!      kp_req to Bob.
+//!    - QrInviteAccepted is emitted on Alice's side.
+//! 5. Bob replies with kp_resp; Alice add_member + welcome → Bob receives
 //!    GroupCreated (welcomed-path).
 //!
-//! Negative-case проверки (одноразовость + expired): отдельный unit-тест
-//! в group_session::tests::f10_* (юнит-уровень).
+//! Negative-case checks (single use + expired): a separate unit test
+//! in group_session::tests::f10_* (unit level).
 
 use std::time::Duration;
 
@@ -68,8 +68,8 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest = alice_lxmf.hash;
     let bob_dest = bob_lxmf.hash;
-    // `GROUP-FABRICATED-IN-OWNERS-NAME`: снимаем до того, как `alice` уедет в
-    // `NodeContext`. Это ключ, который обязан приехать в `InviteTokenGenerated`.
+    // `GROUP-FABRICATED-IN-OWNERS-NAME`: we take it before `alice` leaves for
+    // `NodeContext`. This is the key that must arrive in `InviteTokenGenerated`.
     let alice_sign_pub = alice.public().sign_pub_bytes();
 
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -97,7 +97,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     let ta = MultiTransport::new(vec![Iface::Server(server)]);
     let ja = tokio::spawn(async move { node_loop(ta, ctx_a).await });
 
-    // --- Bob (client → Alice; scanner side; шлёт AcceptInviteByQr) ---
+    // --- Bob (client → Alice; scanner side; sends AcceptInviteByQr) ---
     let bob_client = connect_persistent(&alice_addr, None)
         .await
         .expect("bob connect");
@@ -170,16 +170,16 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         token.iter().any(|&b| b != 0),
         "token не должен быть нулевым"
     );
-    // `GROUP-FABRICATED-IN-OWNERS-NAME`: QR несёт ключ подписи Alice, и это
-    // тот же ключ, которым она подпишет GroupInfo Welcome'а Bob'у. Сверяем с
-    // её личностью здесь, чтобы «Welcome прошёл пин» ниже не могло оказаться
-    // пином на неверный ключ, совпавший сам с собой.
+    // `GROUP-FABRICATED-IN-OWNERS-NAME`: the QR carries Alice's signing key, and this is
+    // the same key with which she signs the GroupInfo of Bob's Welcome. We check it against
+    // her identity here, so that "the Welcome passes the pin" below cannot turn out to be a
+    // pin on a wrong key that happened to match itself.
     assert_eq!(
         alice_key, alice_sign_pub,
         "InviteTokenGenerated назвал не ключ подписи Alice",
     );
 
-    // 4. Bob "сканирует QR" → AcceptInviteByQr(alice_dest, key, gid, token).
+    // 4. Bob "scans the QR" → AcceptInviteByQr(alice_dest, key, gid, token).
     cmd_tx_b
         .send(NodeCommand::AcceptInviteByQr {
             inviter_dest_hash: alice_dest,
@@ -190,8 +190,8 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
         .await
         .unwrap();
 
-    // 4a. Alice валидирует token и эмитит QrInviteAccepted (scanner_dest_hash
-    // — это LXMF dest_hash Bob'а, resolved через path_table из его identity_hash).
+    // 4a. Alice validates the token and emits QrInviteAccepted (scanner_dest_hash
+    // — this is Bob's LXMF dest_hash, resolved via path_table from his identity_hash).
     wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::QrInviteAccepted {
             group_id,
@@ -201,7 +201,7 @@ async fn qr_invite_2node_loopback_scanner_joins_via_token() {
     })
     .await;
 
-    // 5. Bob получает GroupCreated (welcomed-path) — kp_req → kp_resp → Welcome.
+    // 5. Bob receives GroupCreated (welcomed path) — kp_req → kp_resp → Welcome.
     let (gid_b, prev_b) = wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated {
             group_id,

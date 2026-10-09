@@ -1,78 +1,78 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MSGR-PROFILE wire-codec: сериализация self-профиля (display-name + status
-//! + PQ-BODY-1 B.3 офлайн ML-KEM пре-ключ) в announce `app_data`.
+//! MSGR-PROFILE wire codec: serialisation of the self profile (display name + status
+//! + PQ-BODY-1 B.3 offline ML-KEM pre-key) into the announce `app_data`.
 //!
-//! Формат v2 (`[0x02][u16 name_len BE][name][u16 status_len BE][status]
-//! [u16 prekey_len BE][prekey]`) версионирован тегом в первом байте. `0x02` —
-//! управляющий символ, не встречающийся первым байтом UTF-8 display-name, поэтому
-//! [`decode`] безопасно отличает структурный формат от legacy plain-name announce
-//! (только имя, без тега) и от прежнего v1 (`0x01`, без пре-ключа). Ошибка/
-//! несоответствие длин при разборе → legacy-fallback (весь буфер = имя, статус
-//! пуст, пре-ключ None) — приём не паникует на битом/чужом app_data.
+//! Format v2 (`[0x02][u16 name_len BE][name][u16 status_len BE][status]
+//! [u16 prekey_len BE][prekey]`) is versioned by a tag in the first byte. `0x02` —
+//! a control character that never occurs as the first byte of a UTF-8 display name, so
+//! [`decode`] reliably tells the structured format apart from a legacy plain-name announce
+//! (name only, no tag) and from the earlier v1 (`0x01`, no pre-key). An error/
+//! length mismatch while parsing → legacy fallback (the whole buffer = the name, status
+//! is empty, pre-key None) — the receiver does not panic on a broken or foreign app_data.
 //!
-//! **B.3 пре-ключ:** `prekey` = статический ML-KEM-1024 encapsulation-key (1568B,
-//! [`min_ratchet::pqxdh::MLKEM1024_EK_LEN`]) — публичный офлайн пре-ключ, по
-//! которому отправитель запечатывает офлайн PQ-конверт (P3-C). `prekey_len=0` ⇒
-//! пир не объявил пре-ключ (`None`). Неверная длина ⇒ пре-ключ игнорируется
-//! (fail-safe), профиль остаётся валиден.
+//! **B.3 pre-key:** `prekey` = static ML-KEM-1024 encapsulation key (1568B,
+//! [`min_ratchet::pqxdh::MLKEM1024_EK_LEN`]) — a public offline pre-key, by
+//! which the sender seals the offline PQ envelope (P3-C). `prekey_len=0` ⇒
+//! the peer did not declare a pre-key (`None`). A wrong length ⇒ the pre-key is ignored
+//! (fail-safe), the profile stays valid.
 //!
 //! A wrapped node appends a fourth field, its
 //! [`EndpointHint`]; user announces never carry it, so their bytes are unchanged.
 //!
-//! `encode`/`decode` симметричны и покрыты round-trip + golden-vector тестами
-//! (единственный источник байтовой формы — этот модуль).
+//! `encode`/`decode` are symmetric and covered by round-trip + golden-vector tests
+//! (the single source of the byte form is this module).
 
 use std::net::{IpAddr, SocketAddr};
 
 use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
 
-/// Тег версии профиля v1 (display-name + status, без пре-ключа). Принимается на
-/// приём для обратной совместимости; на отправку больше не эмитится.
+/// Profile version tag v1 (display name + status, no pre-key). Accepted on
+/// receive for backward compatibility; no longer emitted on send.
 const PROFILE_V1: u8 = 0x01;
 
-/// Тег версии профиля v2 (v1 + офлайн ML-KEM пре-ключ). Эмитится на отправку.
+/// Profile version tag v2 (v1 + offline ML-KEM pre-key). Emitted on send.
 const PROFILE_V2: u8 = 0x02;
 
-/// Верхняя граница display-name в байтах: обрезка по char-boundary на отправке
-/// ([`encode`]) и на ВСЕХ приёмных ветках ([`decode`], v1 и v2).
-/// `PROFILE-V2-NAME-NO-RX-CAP`: раньше потолок стоял только на отправке и в
-/// legacy-ветке, поэтому чужое имя в v1/v2 доезжало до ≈508 Б — наш декодер
-/// был снисходительнее нашего же формата.
+/// Upper bound of the display name in bytes: truncation at a char boundary on send
+/// ([`encode`]) and on ALL receive branches ([`decode`], v1 and v2).
+/// `PROFILE-V2-NAME-NO-RX-CAP`: previously the ceiling stood only on send and in the
+/// legacy branch, so a foreign name in v1/v2 arrived at ≈508 B — our decoder
+/// was more lenient than our own format.
 const MAX_NAME_BYTES: usize = 128;
 
-/// Верхняя граница статуса в байтах (аналогично [`MAX_NAME_BYTES`]).
+/// Upper bound of the status in bytes (similar to [`MAX_NAME_BYTES`]).
 const MAX_STATUS_BYTES: usize = 256;
 
-/// Служебные байты профиля v2: тег + три длины `u16`.
+/// Overhead bytes of profile v2: tag + three `u16` lengths.
 const PROFILE_V2_OVERHEAD: usize = 1 + 2 + 2 + 2;
 
-/// `ANNOUNCE-SEND-NO-MTU-GATE`: сколько `app_data` влезает в визитку, которую
-/// релей ещё способен переретранслировать.
+/// `ANNOUNCE-SEND-NO-MTU-GATE`: how much `app_data` fits into a card that the
+/// relay is still able to retransmit.
 ///
-/// Оба прежних потолка (128 имени + 256 статуса) выбирались против ПРИЁМНОГО
-/// потолка `announce::MAX_APP_DATA_LEN` = 512, и в него они влезали — 391 Б.
-/// Но приёмный потолок отвечает на другой вопрос: он про чужой пакет. Бюджет
-/// провода строже: визитка целиком = 175 Б шапки + `app_data`, а релею нужно
-/// уложиться в [`min_packet::mtu::ORIGINATOR_WIRE_MAX`] = 475 Б (MTU минус
-/// байт IFAC минус 24 Б transport_id, которые релей ДОПИСЫВАЕТ). 175 + 391 =
-/// 566 — на 91 Б больше, чем мы сами готовы утащить дальше.
+/// Both earlier ceilings (128 for the name + 256 for the status) were chosen against the
+/// RECEIVE ceiling `announce::MAX_APP_DATA_LEN` = 512, and they fit into it: 391 B.
+/// But the receive ceiling answers another question: it concerns a foreign packet. The wire
+/// budget is stricter: the whole card = 175 B of header + `app_data`, and the relay must
+/// fit it into [`min_packet::mtu::ORIGINATOR_WIRE_MAX`] = 475 B (MTU minus
+/// the IFAC byte minus 24 B of transport_id, which the relay APPENDS). 175 + 391 =
+/// 566 — 91 B more than we ourselves are ready to carry further.
 ///
-/// Считается из констант, а не пишется числом: подвинется MTU или шапка
-/// визитки — подвинется и бюджет, а не разъедется с ними молча.
+/// Computed from the constants, not written as a number: if the MTU or the card header
+/// shifts, the budget shifts with it and does not silently drift apart.
 const ANNOUNCE_APP_DATA_BUDGET: usize =
     min_packet::mtu::ORIGINATOR_WIRE_MAX - min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1;
 
-/// Профиль пира, извлечённый из announce `app_data`.
+/// The peer's profile, extracted from the announce `app_data`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
-    /// Отображаемое имя (RNS-конвенция app_data). Может быть пустым.
+    /// Display name (RNS convention for app_data). May be empty.
     pub name: String,
-    /// MSGR-PROFILE: статус/подпись пира. Пуст, если пир его не задал или
-    /// прислал legacy plain-name announce.
+    /// MSGR-PROFILE: the peer's status/signature. Empty if the peer did not set it or
+    /// sent a legacy plain-name announce.
     pub status: String,
-    /// PQ-BODY-1 B.3: статический ML-KEM-1024 офлайн пре-ключ пира (1568B), если
-    /// он объявил его в announce (v2). `None` — legacy/v1 announce либо неверная
-    /// длина. Потребитель (P3-C offline-seal) шифрует по нему офлайн-конверт.
+    /// PQ-BODY-1 B.3: the peer's static ML-KEM-1024 offline pre-key (1568B), if
+    /// it declared one in the announce (v2). `None` — legacy/v1 announce or a wrong
+    /// length. The consumer (P3-C offline-seal) encrypts the offline envelope with it.
     pub mlkem_prekey: Option<Vec<u8>>,
     /// Where a wrapped node listens now, if it said so.
     pub endpoint: Option<EndpointHint>,
@@ -120,13 +120,13 @@ impl EndpointHint {
     }
 }
 
-/// Обрезать `s` до не более `max` байт по char-boundary (без «рваного»
-/// UTF-8). Возвращает срез исходной строки.
+/// Truncate `s` to at most `max` bytes at a char boundary (without a "ragged"
+/// UTF-8). Returns a slice of the original string.
 fn truncate_bytes(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
     }
-    // Ищем наибольший char-boundary ≤ max.
+    // Find the largest char boundary ≤ max.
     let mut end = max;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
@@ -134,18 +134,18 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Записать поле `[u16 len BE][bytes]` в `out`.
+/// Write a field `[u16 len BE][bytes]` into `out`.
 fn write_field(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
     out.extend_from_slice(bytes);
 }
 
-/// Кодировать `(name, status, mlkem_prekey)` в app_data формата v2.
-/// `name`/`status` обрезаются до [`MAX_NAME_BYTES`]/[`MAX_STATUS_BYTES`] по
-/// char-boundary. `mlkem_prekey` (`None` ⇒ `prekey_len=0`) — статический
-/// ML-KEM пре-ключ (ожидается ровно [`MLKEM1024_EK_LEN`] байт). Формат единый
-/// (тег ставится всегда), поэтому все announce-сайты байт-идентичны при
-/// одинаковом входе.
+/// Encode `(name, status, mlkem_prekey)` into app_data of format v2.
+/// `name`/`status` are truncated to [`MAX_NAME_BYTES`]/[`MAX_STATUS_BYTES`] at a
+/// char boundary. `mlkem_prekey` (`None` ⇒ `prekey_len=0`) is the static
+/// ML-KEM pre-key (exactly [`MLKEM1024_EK_LEN`] bytes are expected). The format is single
+/// (the tag is always set), so all announce sites are byte-identical for
+/// the same input.
 pub fn encode(name: &str, status: &str, mlkem_prekey: Option<&[u8]>) -> Vec<u8> {
     encode_with_endpoint(name, status, mlkem_prekey, None)
 }
@@ -164,18 +164,18 @@ pub fn encode_with_endpoint(
     let hint_len = hint.as_ref().map_or(0, |h| 2 + h.len());
     let name = truncate_bytes(name, MAX_NAME_BYTES).as_bytes();
     let prekey = mlkem_prekey.unwrap_or(&[]);
-    // `ANNOUNCE-SEND-NO-MTU-GATE`: статус берёт то, что осталось от бюджета
-    // провода после имени и пре-ключа. Режется именно он: имя — это то, по чему
-    // собеседника узнают, а статус — приписка. Бюджет считается от ФАКТИЧЕСКОЙ
-    // длины имени, а не от его потолка, поэтому у обычного пользователя с
-    // коротким именем статус не укорачивается вовсе.
+    // `ANNOUNCE-SEND-NO-MTU-GATE`: the status takes what is left of the wire budget
+    // after the name and the pre-key. It is exactly this that is cut: the name is what
+    // the counterpart recognises by, while the status is an appendix. The budget is counted
+    // from the ACTUAL length of the name, not from its ceiling, so for an ordinary user
+    // with a short name the status is not shortened at all.
     //
-    // Пре-ключ в бюджет НЕ входит намеренно: он длиной 1568 Б, и никакая
-    // обрезка статуса визитку с ним в бюджет не вернёт (ловушка на этот случай
-    // — в `worst_case_profile_fits_announce_app_data_cap`). Вычитать его
-    // значило бы молча стирать статус там, где это ничего не спасает —
-    // проверено тестом `round_trip_name_status_prekey`, который на такой
-    // редакции покраснел.
+    // The pre-key is deliberately NOT in the budget: it is 1568 B long, and no
+    // truncation of the status will bring a card with it back into the budget (a trap
+    // for this case — in `worst_case_profile_fits_announce_app_data_cap`). Subtracting it
+    // would mean silently erasing the status where that saves nothing —
+    // checked by the test `round_trip_name_status_prekey`, which turned red on such a
+    // revision.
     let status_budget = ANNOUNCE_APP_DATA_BUDGET
         .saturating_sub(PROFILE_V2_OVERHEAD + name.len() + hint_len)
         .min(MAX_STATUS_BYTES);
@@ -192,18 +192,18 @@ pub fn encode_with_endpoint(
     out
 }
 
-/// Декодировать app_data в [`Profile`]. Порядок: пустой буфер → пустой
-/// профиль; тег `0x02` → v2; тег `0x01` → v1 (пре-ключ `None`); иначе (или при
-/// несоответствии длин) → legacy-fallback (весь буфер = имя UTF-8 lossy,
-/// статус пуст, пре-ключ `None`). Никогда не паникует.
+/// Decode app_data into a [`Profile`]. Order: an empty buffer → an empty
+/// profile; tag `0x02` → v2; tag `0x01` → v1 (pre-key `None`); otherwise (or on a
+/// length mismatch) → legacy fallback (the whole buffer = the UTF-8 lossy name,
+/// status empty, pre-key `None`). Never panics.
 pub fn decode(app_data: &[u8]) -> Profile {
     if app_data.is_empty() {
         return Profile::default();
     }
-    // `PKT-F10d` G6: визитка propagation-ноды (тег `0x03`) — не профиль
-    // пользователя. Без этой ветки она попала бы в legacy-fallback и стала бы
-    // «именем контакта» из мусорных байт, потому что fallback принимает ЛЮБОЙ
-    // нераспознанный буфер.
+    // `PKT-F10d` G6: a propagation-node card (tag `0x03`) is not a
+    // user profile. Without this branch it would fall into the legacy fallback and become a
+    // "contact name" made of garbage bytes, because the fallback accepts ANY
+    // unrecognised buffer.
     if crate::pn_announce::is_pn_app_data(app_data) {
         return Profile::default();
     }
@@ -224,19 +224,19 @@ pub fn decode(app_data: &[u8]) -> Profile {
         }
         _ => {}
     }
-    // Тег не распознан / тело битое — legacy-fallback. Имя обрезаем тем же
-    // потолком, что и на отправке: в этой ветке рамки полей НЕТ вообще, длина
-    // имени = длина всего чужого буфера. `min_packet::announce::MAX_APP_DATA_LEN`
-    // её уже ограничил, но своим форматом эта ветка отвечает сама — `decode`
-    // публична и зовётся по сырым чужим байтам.
+    // Tag not recognised / body broken — legacy fallback. The name is truncated by the same
+    // ceiling as on send: in this branch there is NO field framing at all, the length of the
+    // name = the length of the whole foreign buffer. `min_packet::announce::MAX_APP_DATA_LEN`
+    // has already bounded it, but this branch answers for itself with its own format — `decode`
+    // is public and is called on raw foreign bytes.
     //
-    // `PROFILE-V2-NAME-NO-RX-CAP` (та самая «отдельная строка»): ветки v1/v2
-    // теперь режут теми же потолками. Прежний довод «там имя обрамлено
-    // `read_field`, значит ограничено буфером» верен как утверждение о памяти,
-    // но потолок нужен не против DoS: `MAX_NAME_BYTES` — это граница НАШЕГО
-    // формата, и принимать значение, которого наш же кодировщик никогда не
-    // произведёт, значит требовать кап от каждого потребителя по отдельности
-    // (Android-список, CLI, будущий веб) — то есть тот же кап в N местах.
+    // `PROFILE-V2-NAME-NO-RX-CAP` (that very "separate line"): the v1/v2 branches now
+    // cut with the same ceilings. The earlier argument "the name there is framed by
+    // `read_field`, so it is bounded by the buffer" is true as a statement about memory,
+    // but the ceiling is needed not against DoS: `MAX_NAME_BYTES` is the bound of OUR
+    // format, and accepting a value that our own encoder would never
+    // produce means demanding the cap from every consumer separately
+    // (the Android list, CLI, a future web) — that is, the same cap in N places.
     let lossy = String::from_utf8_lossy(app_data);
     Profile {
         name: truncate_bytes(&lossy, MAX_NAME_BYTES).to_owned(),
@@ -246,13 +246,13 @@ pub fn decode(app_data: &[u8]) -> Profile {
     }
 }
 
-/// Разобрать тело v1 (`[u16 name_len][name][u16 status_len][status]`).
-/// `None` при любом выходе за границы буфера — вызывающий сделает fallback.
+/// Parse the v1 body (`[u16 name_len][name][u16 status_len][status]`).
+/// `None` on any overrun of the buffer — the caller will do the fallback.
 fn decode_v1(body: &[u8]) -> Option<Profile> {
     let mut cursor = 0usize;
     let name = read_field(body, &mut cursor)?;
     let status = read_field(body, &mut cursor)?;
-    // Ровно потреблённый буфер — иначе формат подозрителен.
+    // The buffer must be consumed exactly — otherwise the format is suspicious.
     if cursor != body.len() {
         return None;
     }
@@ -264,9 +264,9 @@ fn decode_v1(body: &[u8]) -> Option<Profile> {
     })
 }
 
-/// Разобрать тело v2 (v1-поля + `[u16 prekey_len][prekey]` + optional
-/// `[u16 len][endpoint hint]`). Неверная длина
-/// пре-ключа ⇒ `mlkem_prekey = None` (fail-safe), профиль остаётся валиден;
+/// Parse the v2 body (v1 fields + `[u16 prekey_len][prekey]` + optional
+/// `[u16 len][endpoint hint]`). A wrong length
+/// of the pre-key ⇒ `mlkem_prekey = None` (fail-safe), the profile stays valid;
 /// the same for a hint of a length no address family has.
 fn decode_v2(body: &[u8]) -> Option<Profile> {
     let mut cursor = 0usize;
@@ -284,7 +284,7 @@ fn decode_v2(body: &[u8]) -> Option<Profile> {
     let mlkem_prekey = match prekey.len() {
         0 => None,
         MLKEM1024_EK_LEN => Some(prekey.to_vec()),
-        // Неверная длина: игнорируем пре-ключ, но профиль (name/status) валиден.
+        // Wrong length: ignore the pre-key, but the profile (name/status) is valid.
         _ => None,
     };
     Some(Profile {
@@ -295,20 +295,20 @@ fn decode_v2(body: &[u8]) -> Option<Profile> {
     })
 }
 
-/// Чужие байты → строка под нашим потолком. Обрезка по char-boundary, поэтому
-/// многобайтовый символ не рвётся пополам (иначе `from_utf8_lossy` подставил бы
-/// U+FFFD и «обрезка» меняла бы последний видимый символ).
+/// Foreign bytes → a string under our ceiling. Truncation at a char boundary, so
+/// a multibyte character is not torn in half (otherwise `from_utf8_lossy` would substitute
+/// U+FFFD and the "truncation" would change the last visible character).
 fn capped_name(raw: &[u8]) -> String {
     truncate_bytes(&String::from_utf8_lossy(raw), MAX_NAME_BYTES).to_owned()
 }
 
-/// Зеркало [`capped_name`] для статуса.
+/// Mirror of [`capped_name`] for the status.
 fn capped_status(raw: &[u8]) -> String {
     truncate_bytes(&String::from_utf8_lossy(raw), MAX_STATUS_BYTES).to_owned()
 }
 
-/// Прочитать `[u16 len BE][len bytes]` из `buf` начиная с `*cursor`,
-/// продвинув курсор. `None` при нехватке байт.
+/// Read `[u16 len BE][len bytes]` from `buf` starting at `*cursor`,
+/// advancing the cursor. `None` when bytes are short.
 fn read_field<'a>(buf: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
     let start = *cursor;
     let len_end = start.checked_add(2)?;
@@ -328,7 +328,7 @@ fn read_field<'a>(buf: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
 mod tests {
     use super::*;
 
-    /// Валидный пре-ключ-заполнитель (детерминированные 1568B).
+    /// A valid pre-key placeholder (deterministic 1568 B).
     fn fake_prekey() -> Vec<u8> {
         (0..MLKEM1024_EK_LEN).map(|i| (i % 251) as u8).collect()
     }
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn golden_vector_v2_no_prekey() {
-        // "ab" (name) + "" (status) + no prekey: тег 0x02, len=2 "ab", len=0, len=0.
+        // "ab" (name) + "" (status) + no prekey: tag 0x02, len=2 "ab", len=0, len=0.
         assert_eq!(
             encode("ab", "", None),
             vec![0x02, 0x00, 0x02, b'a', b'b', 0x00, 0x00, 0x00, 0x00]
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn golden_vector_v2_prekey_framing() {
-        // Пре-ключ из 3 байт (тест только framing длины, не крипто).
+        // A 3-byte pre-key (the test covers only length framing, not crypto).
         let enc = encode("x", "", Some(&[0xAA, 0xBB, 0xCC]));
         assert_eq!(
             enc,
@@ -378,8 +378,8 @@ mod tests {
 
     #[test]
     fn prekey_wrong_length_ignored_profile_valid() {
-        // v2 с пре-ключом неверной длины (3B ≠ 1568) ⇒ mlkem_prekey None,
-        // name/status целы.
+        // v2 with a pre-key of wrong length (3 B ≠ 1568) ⇒ mlkem_prekey None,
+        // name/status intact.
         let enc = encode("carol", "hi", Some(&[1, 2, 3]));
         let dec = decode(&enc);
         assert_eq!(dec.name, "carol");
@@ -389,8 +389,8 @@ mod tests {
 
     #[test]
     fn decode_v1_still_supported() {
-        // Прежний v1-байт-формат (тег 0x01, без prekey-поля) читается,
-        // пре-ключ None. Собираем v1 вручную (encode больше его не эмитит).
+        // The earlier v1 byte format (tag 0x01, no prekey field) is read,
+        // pre-key None. We assemble v1 by hand (encode no longer emits it).
         let v1 = vec![0x01, 0x00, 0x03, b'i', b'v', b'a', 0x00, 0x00];
         let dec = decode(&v1);
         assert_eq!(dec.name, "iva");
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn legacy_plain_name_fallback() {
-        // Старый announce: app_data = сырой UTF-8 name без тега.
+        // Old announce: app_data = the raw UTF-8 name without a tag.
         let legacy = "carol".as_bytes();
         let dec = decode(legacy);
         assert_eq!(dec.name, "carol");
@@ -415,8 +415,8 @@ mod tests {
 
     #[test]
     fn truncation_respects_char_boundary() {
-        // Многобайтовые символы: обрезка не рвёт UTF-8.
-        let long_name = "я".repeat(100); // 200 байт > MAX_NAME_BYTES(128)
+        // Multibyte characters: truncation does not tear the UTF-8.
+        let long_name = "я".repeat(100); // 200 B > MAX_NAME_BYTES(128)
         let enc = encode(&long_name, "", None);
         let dec = decode(&enc);
         assert!(dec.name.len() <= MAX_NAME_BYTES);
@@ -426,19 +426,19 @@ mod tests {
 
     #[test]
     fn corrupt_v2_body_falls_back_to_legacy() {
-        // Тег 0x02, но объявленная длина имени вылезает за буфер.
+        // Tag 0x02, but the declared name length overruns the buffer.
         let corrupt = vec![0x02, 0xFF, 0xFF, b'x'];
         let dec = decode(&corrupt);
         assert_eq!(dec.status, "");
         assert_eq!(dec.mlkem_prekey, None);
     }
 
-    /// Legacy-ветка обрезает имя тем же потолком, что и отправка. До правки она
-    /// делала `from_utf8_lossy` по ВСЕМУ чужому буферу: «именем контакта»
-    /// становилось всё, что пролезло в announce (а пролезало 64 КиБ).
-    /// Собрать тело профиля РУКАМИ, минуя [`encode`]: он режет на отправке,
-    /// поэтому через него переросшее имя не выразить. Ровно так его и пришлёт
-    /// чужой узел с другой реализацией.
+    /// The legacy branch truncates the name by the same ceiling as sending. Before the fix it
+    /// did `from_utf8_lossy` over the WHOLE foreign buffer: "the contact name"
+    /// became everything that fit into the announce (and 64 KiB fit).
+    /// Assemble the profile body BY HAND, bypassing [`encode`]: it truncates on send,
+    /// so an overgrown name cannot be expressed through it. This is exactly how a
+    /// foreign node with a different implementation would send it.
     fn handmade(tag: u8, name: &[u8], status: &[u8], prekey: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
         for f in [name, status, prekey] {
@@ -451,8 +451,8 @@ mod tests {
         out
     }
 
-    /// `PROFILE-V2-NAME-NO-RX-CAP`: имя из чужого v2 обязано резаться тем же
-    /// потолком, что и на отправке. До правки сюда доезжало ≈508 Б.
+    /// `PROFILE-V2-NAME-NO-RX-CAP`: a name from a foreign v2 must be cut by the same
+    /// ceiling as on send. Before the fix ≈508 B arrived here.
     #[test]
     fn v2_name_and_status_are_capped_on_receive() {
         let long_name = "n".repeat(500);
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(p.status.len(), MAX_STATUS_BYTES, "статус — тоже");
     }
 
-    /// Тот же потолок на v1-ветке: класс общий, сайтов два.
+    /// The same ceiling on the v1 branch: the class is common, there are two sites.
     #[test]
     fn v1_name_and_status_are_capped_on_receive() {
         let raw = handmade(
@@ -487,8 +487,8 @@ mod tests {
         assert_eq!(p.status.len(), MAX_STATUS_BYTES);
     }
 
-    /// Контрольная рука: кап не должен трогать нормальные значения. Без неё
-    /// «режем всё до нуля» прошло бы тесты выше.
+    /// Control arm: the cap must not touch normal values. Without it
+    /// "cut everything to zero" would pass the tests above.
     #[test]
     fn short_name_survives_the_receive_cap_untouched() {
         let raw = handmade(PROFILE_V2, "алиса".as_bytes(), "на связи".as_bytes(), &[]);
@@ -497,12 +497,12 @@ mod tests {
         assert_eq!(p.status, "на связи");
     }
 
-    /// Обрезка чужого имени обязана резать по char-boundary: иначе последний
-    /// многобайтовый символ превратился бы в U+FFFD, то есть кап МЕНЯЛ бы
-    /// видимое имя, а не укорачивал его.
+    /// Truncating a foreign name must cut at a char boundary: otherwise the last
+    /// multibyte character would turn into U+FFFD, that is, the cap would CHANGE the
+    /// visible name rather than shorten it.
     #[test]
     fn receive_cap_does_not_split_a_multibyte_char() {
-        // «я» = 2 байта; 100 штук = 200 Б > 128.
+        // U+044F = 2 bytes; 100 of them = 200 B > 128.
         let raw = handmade(PROFILE_V2, "я".repeat(100).as_bytes(), b"", &[]);
         let p = decode(&raw);
         assert!(p.name.len() <= MAX_NAME_BYTES);
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn legacy_fallback_name_is_capped_at_max_name_bytes() {
-        let legacy = "я".repeat(200); // 400 Б сырого UTF-8 без тега
+        let legacy = "я".repeat(200); // 400 B of raw UTF-8 without a tag
         let dec = decode(legacy.as_bytes());
         assert_eq!(dec.name.len(), 128, "ровно потолок: 64 символа по 2 байта");
         assert!(!dec.name.contains('\u{FFFD}'), "обрезка не рвёт UTF-8");
@@ -524,20 +524,20 @@ mod tests {
         assert_eq!(dec.status, "");
     }
 
-    /// Единственная не-круговая связь между приёмным потолком announce
-    /// (`min_packet`, крейт НИЖЕ по зависимостям — сослаться на нас он не
-    /// может) и тем, что наш отправитель реально способен выпустить.
+    /// The only non-circular link between the receive ceiling of announce
+    /// (`min_packet`, a crate BELOW in the dependency order — it cannot refer to us)
+    /// and what our sender is actually able to emit.
     ///
-    /// Числа выписаны явно: 1 Б тега + (2+128) имени + (2+165) статуса + (2+0)
-    /// пре-ключа = 300 Б при приёмном потолке 512. Подними [`MAX_NAME_BYTES`]
-    /// за этот запас — и собственные визитки перестанут приниматься сетью;
-    /// скажет об этом тест, а не пользователь.
+    /// The numbers are spelled out: 1 B tag + (2+128) name + (2+165) status + (2+0)
+    /// of pre-key = 300 B against a receive ceiling of 512. Raise [`MAX_NAME_BYTES`]
+    /// by more than this margin and our own cards stop being accepted by the network;
+    /// the test will say so, not the user.
     ///
-    /// `ANNOUNCE-SEND-NO-MTU-GATE`: было 391 Б, потому что статус резался
-    /// потолком 256, выбранным против приёмного потолка. Теперь его режет
-    /// БЮДЖЕТ ПРОВОДА ([`ANNOUNCE_APP_DATA_BUDGET`] = 300), и худший случай
-    /// упирается ровно в него — а `worst_case_announce_fits_the_relay_budget`
-    /// сторожит это со стороны собранного пакета.
+    /// `ANNOUNCE-SEND-NO-MTU-GATE`: it was 391 B, because the status was cut by the
+    /// ceiling of 256, chosen against the receive ceiling. Now it is cut by the
+    /// WIRE BUDGET ([`ANNOUNCE_APP_DATA_BUDGET`] = 300), and the worst case hits
+    /// exactly that — and `worst_case_announce_fits_the_relay_budget` guards this
+    /// from the side of the assembled packet.
     #[test]
     fn worst_case_profile_fits_announce_app_data_cap() {
         let enc = encode(&"x".repeat(1000), &"y".repeat(1000), None);
@@ -547,14 +547,14 @@ mod tests {
         assert_eq!(min_packet::announce::MAX_APP_DATA_LEN, 512);
         assert!(enc.len() < min_packet::announce::MAX_APP_DATA_LEN);
 
-        // Короткое имя статус НЕ укорачивает: бюджет считается от фактической
-        // длины имени, поэтому обычный пользователь прежних 256 Б не теряет.
+        // A short name does not shorten the status: the budget is counted from the actual
+        // length of the name, so an ordinary user does not lose the former 256 B.
         let short_name = encode("ann", &"y".repeat(1000), None);
         assert_eq!(short_name.len(), PROFILE_V2_OVERHEAD + 3 + MAX_STATUS_BYTES);
         assert!(min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + short_name.len() <= 475);
 
-        // Сегодняшняя реальная визитка: 12 Б app_data ⇒ 187 Б на проводе
-        // (замер `line_convergence`, см. `min_packet::announce`).
+        // Today's real card: 12 B app_data ⇒ 187 B on the wire
+        // (measured by `line_convergence`, see `min_packet::announce`).
         assert_eq!(encode("alice", "", None).len(), 12);
         assert_eq!(
             min_packet::announce::MIN_ANNOUNCE_LEN_HEADER1 + 12,
@@ -562,20 +562,20 @@ mod tests {
             "потолок обязан быть заведомо выше того, что мы шлём"
         );
 
-        // Ловушка на будущее: с пре-ключом профиль в приёмный потолок НЕ лезет
-        // (1959 > 512). Сегодня это никого не задевает — announce-сайты после
-        // `ANNOUNCE-A5` передают `None`, а пре-ключ едет PQ-бандлом. Но если
-        // кто-то вернёт его в визитку, её отвергнет КАЖДЫЙ получатель, и путь
-        // не выучится нигде. Пусть об этом скажет assert, а не полевая сеть.
+        // A trap for the future: with a pre-key the profile does NOT fit the receive ceiling
+        // (1959 > 512). Today this affects no one — the announce sites after
+        // `ANNOUNCE-A5` pass `None`, and the pre-key travels in the PQ bundle. But if
+        // someone returns it to the card, every recipient will reject it, and the path
+        // will not be learned anywhere. Let the assert say so, not the field network.
         let with_prekey = encode("alice", "", Some(&vec![0u8; MLKEM1024_EK_LEN]));
         assert_eq!(with_prekey.len(), 1580);
         assert!(with_prekey.len() > min_packet::announce::MAX_APP_DATA_LEN);
     }
 
-    /// `ANNOUNCE-SEND-NO-MTU-GATE`: вторая не-круговая связь — между профилем и
-    /// БЮДЖЕТОМ ПРОВОДА. Приёмный потолок (512) отвечает на другой вопрос: он
-    /// про чужой пакет. А здесь проверяется наш собственный: визитку, которую
-    /// мы способны выпустить, обязан утащить релей.
+    /// `ANNOUNCE-SEND-NO-MTU-GATE`: the second non-circular link — between the profile and
+    /// the WIRE BUDGET. The receive ceiling (512) answers another question: it
+    /// is about a foreign packet. Here what is checked is our own: a card that
+    /// we are able to emit must be carried by the relay.
     #[test]
     fn worst_case_announce_fits_the_relay_budget() {
         let me = min_identity::PrivateIdentity::generate();
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn real_prekey_length_roundtrip() {
-        // Полноразмерный (1568B) пре-ключ проходит round-trip как Some.
+        // A full-size (1568 B) pre-key round-trips as Some.
         let pk = fake_prekey();
         assert_eq!(pk.len(), MLKEM1024_EK_LEN);
         let dec = decode(&encode("d", "s", Some(&pk)));

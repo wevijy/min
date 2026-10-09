@@ -1,57 +1,58 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ANNOUNCE-A3b: подтяжка PQ-бандла пира по установленному Link'у.
+//! ANNOUNCE-A3b: pulling the peer's PQ bundle over an established Link.
 //!
-//! A3a дал кодек и самопроверку бандла (`min_ratchet::pq_bundle`), но ни одного
-//! байта на провод. Здесь — проводка: **запрос → ответ Resource'ом → привязка
-//! проверенного ключа к записи о пире**.
+//! A3a provided the codec and self-check of the bundle (`min_ratchet::pq_bundle`), but not one
+//! byte on the wire. Here is the wiring: **request → response as a Resource → binding
+//! of the verified key to the peer's record**.
 //!
-//! ## Форма обмена
+//! ## Shape of the exchange
 //!
 //! ```text
 //! Alice                                            Bob
-//!   │  LinkRequest ──────────────────────────────────▶   классический Link
+//!   │  LinkRequest ──────────────────────────────────▶   classic Link
 //!   │  ◀──────────────────────────────────── LinkProof   (X25519+Ed25519)
-//!   │  запрос 27 Б, ctx = CONTEXT_PQ_BUNDLE_REQ ────▶   «дай часть А адреса X»
-//!   │  ◀──────────────── часть А 1964 Б Resource'ом     (чанки + ARQ)
-//!   │  verify против адреса X (S8c) → persist
-//!   │  запрос 27 Б «дай часть Б» ──────────────────▶   S4: сразу, пока Link жив
-//!   │  ◀──────────────── часть Б 5003 Б Resource'ом     офлайновый пре-ключ
+//!   │  request 27 B, ctx = CONTEXT_PQ_BUNDLE_REQ ────▶   "give part A of address X"
+//!   │  ◀──────────────── part A, 1964 B as a Resource   (chunks + ARQ)
+//!   │  verify against address X (S8c) → persist
+//!   │  request 27 B "give part B" ──────────────────▶   S4: at once, while the Link lives
+//!   │  ◀──────────────── part B, 5003 B as a Resource     offline pre-key
 //! ```
 //!
-//! Запрос и ответ едут РАЗНЫМИ путями намеренно: 27 Б влезают в один
-//! Link-пакет, тысячи байт ключевого материала — нет (на BLE это 39 фрагментов, и потеря любого убила бы
-//! всю передачу; ровно эту болезнь A3 и лечит). `min-resource` (R0..R4d) уже
-//! даёт чанки с ретраями поверх Link'а, поэтому новой транспортной подсистемы
-//! не заводим.
+//! Requests and responses travel on DIFFERENT paths on purpose: 27 B fit into one
+//! Link packet, thousands of bytes of key material do not (on BLE that is 39 fragments, and
+//! losing any one of them would kill the whole transfer; A3 cures exactly this). `min-resource`
+//! (R0..R4d) already gives chunks with retries on top of a Link, so we add no new transport
+//! subsystem.
 //!
-//! ## Почему это безопасно без дополнительной аутентификации Link'а
+//! ## Why this is safe without additional authentication of the Link
 //!
-//! Бандл самопроверяем: `verify` пересчитывает адрес из присланного ML-DSA-ключа
-//! и сверяет с тем, который **назвал проверяющий**. Значит подсунуть чужой
-//! ключевой материал нельзя ни с Link'а к другому пиру, ни MITM'ом посередине —
-//! отказ наступает по адресной привязке, а не по доверию к каналу. Отсюда и
-//! структура состояния: [`BundlePull`] помнит, ЧЕЙ бандл мы ждём на этом
-//! link_id, и без этой памяти принять ответ попросту нечем.
+//! The bundle is self-verifying: `verify` recomputes the address from the sent ML-DSA key
+//! and compares it with the one **named by the verifier**. So a foreign
+//! key material cannot be slipped in, neither from a Link to another peer nor via a MITM —
+//! rejection comes from the address binding, not from trust in the channel. Hence also
+//! the state structure: [`BundlePull`] remembers WHOSE bundle we await on this
+//! link_id, and without this memory there is simply nothing to accept the response with.
 //!
-//! ## Когда подтяжка запускается (A4)
+//! ## When the pull starts (A4)
 //!
-//! A3b дал механизм и явную команду (`NodeCommand::RequestPqBundle`); A4
-//! добавил триггер — [`pq_readiness`]. Правило одно на обе стороны: **secure-
-//! сессия только с ПРОВЕРЕННОЙ личностью**, а непроверенная — повод подтянуть
-//! бандл, а не отказать.
+//! A3b provided the mechanism and an explicit command (`NodeCommand::RequestPqBundle`); A4
+//! added the trigger — [`pq_readiness`]. One rule for both sides: **secure-
+//! session only with a VERIFIED identity**, and an unverified one is a reason to pull
+//! the bundle, not to refuse.
 //!
-//! - **Отправитель** — `node::begin_secure_establish`: перед подъёмом сессии
-//!   спрашиваем готовность адресата; `NeedsBundle` ⇒ сперва подтяжка, handshake
-//!   после успешной проверки (resume по `PqBundleBound`).
-//! - **Отвечающий** — арм ratchet-пакета в `node_loop`: `BUNDLE_REQUEST`
-//!   называет адрес инициатора, и это первый момент, когда мы знаем, КТО с нами
-//!   говорит. Непроверенная личность ⇒ снимаем `PendingResponder`, тянем бандл и
-//!   не отвечаем; повтор запроса (SIM-FIND-6, ~1 с) застанет нас готовыми.
+//! - **Sender** — `node::begin_secure_establish`: before raising a session we ask
+//!   the readiness of the addressee; `NeedsBundle` ⇒ the pull first, the handshake
+//!   after a successful check (resume on `PqBundleBound`).
+//! - **Responder** — the ratchet-packet arm in `node_loop`: `BUNDLE_REQUEST`
+//!   names the initiator's address, and this is the first moment when we know WHO is
+//!   talking to us. An unverified identity ⇒ we drop `PendingResponder`, pull the bundle and
+//!   do not answer; a repeated request (SIM-FIND-6, ~1 s) will find us ready.
 //!
-//! Вторая половина не симметрия ради симметрии: подпись входящего сверяется
-//! через `min_lxmf::lxmf_source_hash`, который выводится из ПОЛНОЙ identity
-//! отправителя. У core-only пересчитать её нельзя ⇒ `verified = false` ⇒ SEC-5
-//! срезает тело, и сообщение приходит пустым.
+//! The second half is not symmetry for its own sake: the signature of an incoming
+//! message is checked
+//! via `min_lxmf::lxmf_source_hash`, which is derived from the FULL identity
+//! of the sender. A core-only peer cannot recompute it ⇒ `verified = false` ⇒ SEC-5
+//! strips the body, and the message arrives empty.
 
 use std::time::Duration;
 
@@ -73,82 +74,83 @@ use tracing::{info, warn};
 
 use crate::events::LinkRole;
 
-/// Сколько живёт одна попытка подтяжки **без признаков жизни**. Одно окно на
-/// обе фазы: снаружи это единая операция «получить ключи пира», и разбивать её
-/// на два таймера значило бы врать про два разных отказа там, где исход один —
-/// ключей нет.
+/// How long one pull attempt lives **without signs of life**. One window for
+/// both phases: from outside it is one operation "get the peer's keys", and splitting it
+/// into two timers would mean lying about two different failures where the outcome is one —
+/// there are no keys.
 ///
-/// 30 с покрывают LP (10 с в [`crate::node`]-таймерах) плюс передачу ~6.9 КБ
-/// Resource'ом с ретраями на медленном линке.
+/// 30 s covers the LP (10 s in the [`crate::node`] timers) plus the transfer of ~6.9 KB
+/// as a Resource with retries on a slow link.
 ///
-/// `SIM-FIND-13-S3`: отсчёт идёт от последнего ПРОГРЕССА, не от начала. Прежняя
-/// стена по `created_at` убивала передачу, которая исправно шла: замер той же
-/// сцены дал 60 таких смертей на прогон при средней собранности 34% — и
-/// следующая попытка начинала те же 17 part'ов с нуля. Ждать по молчанию
-/// самоограничивающе: ARQ Resource'а сам сдаётся после `MAX_RETRIES` окон, и
-/// тогда тишина наступает естественным образом.
+/// `SIM-FIND-13-S3`: the countdown runs from the last PROGRESS, not from the start. The former
+/// wall by `created_at` killed a transfer that was steadily going: a measurement of the same
+/// scene gave 60 such deaths per run at an average assembly of 34% — and
+/// the next attempt started the same 17 parts from zero. Waiting for silence
+/// is self-limiting: the Resource's ARQ gives up by itself after `MAX_RETRIES` windows, and
+/// then silence arrives naturally.
 pub const PQ_BUNDLE_PULL_TTL: Duration = Duration::from_secs(30);
 
-/// `SIM-FIND-13-S3`: жёсткий потолок жизни одной попытки — на случай, если
-/// «прогресс» идёт, а сборка не сходится (порченые part'ы, злонамеренный пир,
-/// шлющий байты бесконечно). Без потолка попытка по молчанию не истекает
-/// никогда, а слот подтяжки к этому пиру занят (идемпотентность
+/// `SIM-FIND-13-S3`: a hard lifetime ceiling for one attempt — in case
+/// "progress" keeps going while the assembly does not converge (corrupt parts, a malicious peer
+/// sending bytes endlessly). Without a ceiling an attempt by silence never expires,
+/// and the pull slot for this peer stays occupied (idempotence
 /// `initiate_bundle_pull`).
 ///
-/// 120 с = 4 окна: пробный подъём TTL до этого значения (A5, до S1/S2) давал
-/// −30..45% кадров, то есть цена такого хвоста уже измерена и приемлема.
+/// 120 s = 4 windows: a trial run of the TTL up to this value (A5, before S1/S2) gave
+/// −30..45% of frames, so the price of such a tail is already measured and acceptable.
 pub const PQ_BUNDLE_PULL_HARD_TTL: Duration = Duration::from_secs(120);
 
-/// `BUNDLE-B-LAZY-PULL`: **зачем** мы тянем бандл — и, следовательно, нужна ли
-/// нам часть Б.
+/// `BUNDLE-B-LAZY-PULL`: **why** we pull the bundle — and therefore whether we need
+/// part B.
 ///
-/// Различитель не косметический: офлайн-конверт запечатывает ОТПРАВИТЕЛЬ, и
-/// единственный потребитель хранимого пре-ключа — `offline_target`
-/// (`known_dest_prekey`). Сторона, которой бандл нужен лишь чтобы проверить
-/// подпись входящего (`lxmf_source_hash` выводится из полной identity), не
-/// использует пре-ключ ни одним байтом — и до этой правки платила за него
-/// [`min_ratchet::pq_bundle::PQ_BUNDLE_PART_B_WIRE_LEN`] = 5003 Б на каждое
-/// знакомство.
+/// The discriminator is not cosmetic: the offline envelope is sealed by the SENDER, and
+/// the only consumer of the stored pre-key is `offline_target`
+/// (`known_dest_prekey`). A side that needs the bundle only to check
+/// the signature of an incoming message (`lxmf_source_hash` is derived from the full
+/// identity) does not
+/// use the pre-key by a single byte — and before this fix it paid for it
+/// [`min_ratchet::pq_bundle::PQ_BUNDLE_PART_B_WIRE_LEN`] = 5003 B for every
+/// acquaintance.
 ///
-/// Аргумент обязателен у [`crate::node`]-вызовов намеренно: пусть новый сайт
-/// подтяжки перечисляет компилятор, а не ревьюер.
+/// The argument is mandatory at the [`crate::node`] call sites on purpose: let a new pull site
+/// be enumerated by the compiler, not by a reviewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PullIntent {
-    /// Мы собираемся ЭТОМУ пиру писать: отправка, приглашение в группу,
-    /// придержанная очередь, явное добавление в контакты. Пре-ключ понадобится,
-    /// когда он уйдёт в офлайн, — а тянуть его можно только пока он здесь.
+    /// We are going to WRITE to THIS peer: sending, a group invite,
+    /// a held queue, an explicit add to contacts. The pre-key will be needed
+    /// when it goes offline — and it can be pulled only while it is here.
     ToSend,
-    /// Нам нужна только его личность — проверить подпись уже пришедшего от него
-    /// пакета. Часть Б в этой роли не участвует.
+    /// We need only its identity — to verify the signature of a packet already arrived
+    /// from it. Part B does not take part in this role.
     ToVerify,
 }
 
-/// Одна идущая подтяжка бандла, keyed по `link_id` в `node_loop`.
+/// One running bundle pull, keyed by `link_id` in `node_loop`.
 pub struct BundlePull {
-    /// Чей бандл ждём. Этот адрес и будет назван в `PqBundle::verify` —
-    /// принять «бандл вообще» API не даёт.
+    /// Whose bundle we await. This address will be named in `PqBundle::verify` —
+    /// the API does not allow accepting "a bundle at all".
     pub peer: [u8; ADDRESS_LEN],
-    /// Какую часть просит ПЕРВЫЙ запрос этой подтяжки. `Verify` — обычный путь
-    /// первого контакта (часть А, за ней по гейту часть Б); `Prekey` — догон
-    /// пре-ключа у пира, чья личность уже проверена (`BUNDLE-B-LAZY-PULL`:
-    /// отвечавший выучил личность без части Б, а потом сам решил написать).
+    /// Which part the FIRST request of this pull asks for. `Verify` — the usual path
+    /// of first contact (part A, then part B behind the gate); `Prekey` — catching up
+    /// the pre-key of a peer whose identity is already verified (`BUNDLE-B-LAZY-PULL`:
+    /// the responder learned the identity without part B, and later decided to write itself).
     pub want: PqBundleWant,
     pub created_at: tokio::time::Instant,
     pub phase: BundlePullPhase,
-    /// ANNOUNCE-A5: сохранённый `LinkRequest` подтяжки — чтобы ре-слать его на
-    /// announce вернувшегося пира (SIM-FIND-9 для ratchet-LR, здесь то же
-    /// самое для LR подтяжки). До A5 путь был редким и жил без ре-send'а;
-    /// после слима им начинается КАЖДЫЙ первый контакт, и потерянный LR стоит
-    /// целого окна [`PQ_BUNDLE_PULL_TTL`] молчания.
+    /// ANNOUNCE-A5: the saved pull `LinkRequest` — so it is re-sent on
+    /// the announce of a returning peer (SIM-FIND-9 for ratchet-LR, here the same
+    /// for the pull LR). Before A5 the path was rare and lived without a re-send;
+    /// after the merge EVERY first contact starts with it, and a lost LR costs
+    /// a whole window of [`PQ_BUNDLE_PULL_TTL`] silence.
     pub lr_wire: Vec<u8>,
     /// TASK-170 §3.0: the challenge every request of this pull carries. Fixed
     /// for the whole pull (it lives inside `req_wire` and repeats with it);
     /// the owner answering about itself puts it into part B's `freshness`.
     pub challenge: [u8; FRESHNESS_LEN],
-    /// Когда `lr_wire` уходил в эфир последний раз.
+    /// When `lr_wire` last went onto the air.
     pub last_lr_sent: tokio::time::Instant,
-    /// `SIM-FIND-13-S3`: когда по этой подтяжке последний раз пришёл хоть один
-    /// байт ответа (ADV либо part). От него, а не от `created_at`, считается
+    /// `SIM-FIND-13-S3`: when the last byte of a response (ADV or part) arrived
+    /// for this pull. The countdown is taken from it, not from `created_at`,
     /// [`PQ_BUNDLE_PULL_TTL`].
     pub last_progress: tokio::time::Instant,
     /// TASK-170 §3.0 "what is kept": part A as this pull bound it, so part B
@@ -157,17 +159,17 @@ pub struct BundlePull {
     pub part_a: Option<Vec<u8>>,
 }
 
-/// Фаза подтяжки. Зеркало `PathPhase` в [`crate::node`]: состояние живёт в
-/// варианте, а не в паре взаимно-исключающих полей.
+/// Phase of the pull. Mirror of `PathPhase` in [`crate::node`]: the state lives in
+/// a variant, not in a pair of mutually exclusive fields.
 pub enum BundlePullPhase {
-    /// LR отправлен, ждём `LinkProof` с нашим `link_id`.
+    /// LR sent, awaiting a `LinkProof` with our `link_id`.
     AwaitingLinkProof(Box<crate::link_initiator::PendingLink>),
-    /// Link установлен, запрос отправлен, ждём Resource с бандлом.
+    /// Link established, request sent, awaiting a Resource with the bundle.
     ///
-    /// `SIM-FIND-13-S3`: запрос хранится, чтобы повторить его. Он весит 26 Б и
-    /// был ОДНОРАЗОВЫМ: его потеря стоила целого окна [`PQ_BUNDLE_PULL_TTL`]
-    /// молчания, а затем всей подтяжки заново (замер: 23% ушедших запросов не
-    /// доходили). Тот же класс, что SIM-FIND-6 для LR и `kp_req` в A5.
+    /// `SIM-FIND-13-S3`: the request is kept in order to repeat it. It weighs 26 B and
+    /// was ONE-SHOT: its loss cost a whole window of [`PQ_BUNDLE_PULL_TTL`]
+    /// silence, and then the whole pull again (measurement: 23% of sent requests did not
+    /// arrive). The same class as SIM-FIND-6 for LR and `kp_req` in A5.
     AwaitingBundle {
         req_wire: Vec<u8>,
         last_req_sent: tokio::time::Instant,
@@ -176,42 +178,42 @@ pub enum BundlePullPhase {
 }
 
 impl BundlePull {
-    /// Попытка мертва: либо тишина дольше [`PQ_BUNDLE_PULL_TTL`], либо жизнь
-    /// дольше [`PQ_BUNDLE_PULL_HARD_TTL`] (см. доки констант).
+    /// The attempt is dead: either silence longer than [`PQ_BUNDLE_PULL_TTL`], or life
+    /// longer than [`PQ_BUNDLE_PULL_HARD_TTL`] (see the constants' docs).
     pub fn expired(&self, now: tokio::time::Instant) -> bool {
         now.saturating_duration_since(self.last_progress) >= PQ_BUNDLE_PULL_TTL
             || now.saturating_duration_since(self.created_at) >= PQ_BUNDLE_PULL_HARD_TTL
     }
 
-    /// Пришли байты ответа — сдвинуть точку отсчёта тишины.
+    /// Response bytes arrived — shift the silence reference point.
     pub fn note_progress(&mut self, now: tokio::time::Instant) {
         self.last_progress = now;
     }
 }
 
-/// ANNOUNCE-A4: что мы знаем о пире перед тем, как шифровать ему тело.
+/// ANNOUNCE-A4: what we know about a peer before we encrypt the body for it.
 ///
-/// Различает не «есть запись / нет записи», а **проверена ли личность**. После
-/// слима (A5) визитка перестаёт быть самодостаточной: её нельзя пересчитать в
-/// адрес, потому что ML-DSA-ключ в неё не входит, — значит core-ключи из неё
-/// суть непроверенная подсказка «к такому адресу есть путь». Проверку замыкает
-/// бандл (S8c), и до неё secure-сессию поднимать нельзя.
+/// It distinguishes not "record present / absent" but **whether the identity is verified**. After
+/// the merge (A5) a contact card stops being self-sufficient: it cannot be recomputed into
+/// an address, because the ML-DSA key is not in it — so the core keys from it are
+/// an unverified hint "there is a path to such an address". The verification is closed by
+/// the bundle (S8c), and until then a secure session must not be raised.
 pub enum PqReadiness {
-    /// Адрес пересчитывается из известных ключей ⇒ личность доказана.
+    /// The address is recomputed from the known keys ⇒ the identity is proven.
     Bound(PublicIdentity),
-    /// Знаем только core-ключи. Нужен бандл; `PublicIdentity` внутри годится
-    /// для классического Link'а, по которому его и запросим.
+    /// We know only the core keys. The bundle is needed; a `PublicIdentity` inside is fit
+    /// for the classic Link over which we will request it.
     NeedsBundle(PublicIdentity),
-    /// О пире не известно ничего — сперва путь (`PathRequest`).
+    /// Nothing is known about the peer — first the path (`PathRequest`).
     Unknown,
 }
 
-/// Решить [`PqReadiness`] по обоим местам, где живёт identity пира: in-RAM
-/// `PathTable` и строка `known_destinations` на диске.
+/// Decide [`PqReadiness`] from both places where the peer's identity lives: the in-RAM
+/// `PathTable` and the `known_destinations` row on disk.
 ///
-/// `bound` — доказанное свойство, а не состояние кеша: если проверенная запись
-/// нашлась хоть где-то, пир проверен. Порядок иной (RAM, потом диск) значим
-/// только для core-only ветки, где свежее — RAM.
+/// `bound` is a proven property, not a cache state: if a verified record
+/// is found anywhere at all, the peer is verified. The order (RAM, then disk) matters
+/// only for the core-only branch, where the fresher one is RAM.
 pub fn pq_readiness(
     dest: &[u8; ADDRESS_LEN],
     path_table: &PathTable,
@@ -227,12 +229,12 @@ pub fn pq_readiness(
     }
 }
 
-/// ANNOUNCE-A5: проверенная (bound) identity пира, если она у нас уже есть.
+/// ANNOUNCE-A5: the peer's verified (bound) identity, if we already have it.
 ///
-/// Отдельная от [`pq_readiness`] точка входа нужна приёму announce: там вопрос
-/// не «готовы ли мы шифровать», а «есть ли чем проверить адрес в визитке».
-/// `store` необязателен — приём announce работает и без хранилища (CLI-режим
-/// без persist), тогда авторитет один, in-RAM.
+/// A separate entry point from [`pq_readiness`] is needed by announce reception: there the question
+/// is not "are we ready to encrypt" but "is there anything to verify the address in the card".
+/// `store` is optional — announce reception works without storage too (CLI mode
+/// without persist), then the single authority is the in-RAM one.
 pub fn bound_identity(
     dest: &[u8; ADDRESS_LEN],
     path_table: &PathTable,
@@ -262,9 +264,9 @@ pub fn peer_cores(
         .collect()
 }
 
-/// Оба места, где живёт identity пира: in-RAM `PathTable` и строка
-/// `known_destinations`. Одна деривация на двух потребителей — иначе правило
-/// «проверено где угодно = проверено» существовало бы двумя копиями.
+/// Both places where the peer's identity lives: the in-RAM `PathTable` and the
+/// `known_destinations` row. One derivation for two consumers — otherwise the rule
+/// "verified anywhere = verified" would exist as two copies.
 fn lookup_identity(
     dest: &[u8; ADDRESS_LEN],
     path_table: &PathTable,
@@ -274,8 +276,8 @@ fn lookup_identity(
     (from_ram, identity_on_disk(dest, store))
 }
 
-/// Дисковая половина [`lookup_identity`] — отдельной функцией, чтобы
-/// disk-only вызывающий не переписывал разбор строки третьей копией.
+/// The disk half of [`lookup_identity`] — as a separate function, so that
+/// a disk-only caller does not rewrite the row parsing as a third copy.
 fn identity_on_disk(
     dest: &[u8; ADDRESS_LEN],
     store: Option<&min_store::Store>,
@@ -285,17 +287,17 @@ fn identity_on_disk(
         .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
 }
 
-/// То же правило, что [`bound_identity`], но по ОДНОМУ диску — для
-/// вызывающих вне `node_loop`'а (FFI), которым in-RAM `PathTable` недоступна.
+/// The same rule as [`bound_identity`], but over ONE disk — for
+/// callers outside `node_loop` (FFI), for which the in-RAM `PathTable` is unavailable.
 ///
-/// **Ослабления нет, и это проверено по коду, а не предположено:** bound-identity
-/// попадает на диск в `bind_bundle_part_a` РАНЬШЕ, чем в таблицу
-/// (`known_dest_upsert` стоит перед `path_table.seed`), а тёплый старт наоборот
-/// засевает таблицу из диска (`handlers::warm_path_table`). Диск — тот же
-/// авторитет, а не его подмножество «на всякий случай».
+/// **There is no weakening, and this is verified by the code, not assumed:** a bound identity
+/// reaches disk in `bind_bundle_part_a` BEFORE it reaches the table
+/// (`known_dest_upsert` comes before `path_table.seed`), while a warm start, conversely,
+/// seeds the table from disk (`handlers::warm_path_table`). The disk is the same
+/// authority, not a subset of it "just in case".
 ///
-/// Промах здесь означает «пир незнаком» и обязан вести к ОТКАЗУ в доверии, а
-/// не к его выдаче: вызывающий не имеет права схлопнуть `None` в «ок».
+/// A miss here means "the peer is unknown" and must lead to a REFUSAL of trust, and
+/// not to its release: the caller has no right to collapse `None` into "ok".
 pub fn bound_identity_on_disk(
     dest: &[u8; ADDRESS_LEN],
     store: &min_store::Store,
@@ -314,29 +316,29 @@ fn bound_of(
         .cloned()
 }
 
-// ─────────── SIM-FIND-13 S4: тот же шов, но по частям ───────────
+// ─────────── SIM-FIND-13 S4: the same seam, but per part ───────────
 //
-// Кодек и мотивация — `min_ratchet::pq_bundle`. Здесь только узловая половина:
-// чем опознать часть на приёме, как её попросить и куда положить.
+// Codec and motivation — `min_ratchet::pq_bundle`. Here is only the node half:
+// how to recognise a part on reception, how to ask for it and where to put it.
 //
-// Порядок задан не удобством, а тем, КОГДА нужна каждая половина: часть А
-// делает адрес проверяемым и нужна ПРЯМО СЕЙЧАС (без неё не поднять сессию),
-// часть Б нужна только при уходе адресата в офлайн — но тянуть её можно
-// исключительно у ПРИСУТСТВУЮЩЕГО пира. Отсюда «А сразу, Б в фоне, пока Link
-// ещё жив», а не «Б по требованию».
+// The order is set not by convenience but by WHEN each half is needed: part A
+// makes the address verifiable and is needed RIGHT NOW (without it no session can be raised),
+// part B is needed only when the addressee goes offline — but it can be pulled
+// only from a PRESENT peer. Hence "A at once, B in the background while the Link
+// is still alive", not "B on demand".
 
-/// Это payload собранного Resource'а с частью А? Тег **плюс** точная длина —
-/// по тем же соображениям, что и [`is_pq_bundle_part_a_payload`].
+/// Is this the payload of an assembled Resource with part A? The tag **plus** the exact length —
+/// for the same reasons as [`is_pq_bundle_part_a_payload`].
 pub fn is_pq_bundle_part_a_payload(raw: &[u8]) -> bool {
     raw.len() == PQ_BUNDLE_PART_A_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PART_A_PREFIX)
 }
 
-/// Это payload собранного Resource'а с частью Б?
+/// Is this the payload of an assembled Resource with part B?
 pub fn is_pq_bundle_part_b_payload(raw: &[u8]) -> bool {
     raw.len() == PQ_BUNDLE_PART_B_WIRE_LEN && raw.first() == Some(&PQ_BUNDLE_PART_B_PREFIX)
 }
 
-/// Запечатать запрос части бандла: it names which part is asked for and
+/// Seal a request for a bundle part: it names which part is asked for and
 /// carries the pull challenge (TASK-170 §3.0).
 pub fn seal_split_request(
     wanted: &[u8; ADDRESS_LEN],
@@ -363,7 +365,7 @@ pub fn new_pull_challenge() -> [u8; FRESHNESS_LEN] {
     challenge
 }
 
-/// Собрать часть А О СЕБЕ. Подписей у неё нет — ни RNG, ни часов не нужно.
+/// Build part A ABOUT ITSELF. It has no signatures — neither RNG nor clock is needed.
 pub fn build_own_part_a(me: &PrivateIdentity, my_dest: &Destination) -> Vec<u8> {
     PqBundlePartA::build(me, my_dest).to_bytes()
 }
@@ -403,7 +405,7 @@ pub fn serves_prekey(peer: &[u8; ADDRESS_LEN], proved: &PublicIdentity) -> bool 
     crate::prop_peer::propagation_dest_of(proved).as_ref() != Some(peer)
 }
 
-/// Собрать часть Б О СЕБЕ. `freshness` даёт вызывающий — как и у монолита.
+/// Build part B ABOUT ITSELF. The caller provides `freshness` — as with the monolith.
 ///
 /// `PREKEY-ROTATION` S2: part B carries the signed prekey `spk` (normally
 /// [`OfflinePrekeyStore::current`]), not a key derived from the identity seed.
@@ -649,12 +651,12 @@ fn stored_prekey(spk: &SignedPrekey) -> PeerPrekey {
     }
 }
 
-/// Проверить часть А и привязать ML-DSA-ключ к записи о пире.
+/// Verify part A and bind the ML-DSA key to the peer's record.
 ///
-/// **Пре-ключ существующей строки сохраняется.** Это не осторожность, а урок
-/// `ANNOUNCE-A2`: upsert перезаписывает строку целиком, и «привязали личность»
-/// не имеет права стереть уже полученный офлайновый пре-ключ — иначе часть Б,
-/// пришедшая раньше повторной части А, молча пропадала бы.
+/// **The pre-key of the existing row is kept.** This is not caution but a lesson
+/// `ANNOUNCE-A2`: upsert overwrites the row entirely, and "the identity was bound"
+/// has no right to erase an already received offline pre-key — otherwise part B,
+/// having arrived before a repeated part A, would silently be lost.
 ///
 /// Returns the identity the part proved, so the caller decides what follows
 /// (part B or not, [`serves_prekey`]) by the keys just checked, not by a
@@ -699,7 +701,7 @@ pub fn bind_verified_part_a(
             next_hop,
             hops,
             last_seen_ms: now_ms,
-            // Часть А про пре-ключ ничего не знает — переносим, а не обнуляем.
+            // Part A knows nothing about the pre-key — carry it over, do not zero it.
             prekey: row.as_ref().and_then(|r| r.prekey.clone()),
         })
         .map_err(|e| BundleBindError::Store(e.to_string()))?;
@@ -772,12 +774,12 @@ pub fn bind_proved_identity(
     Ok(())
 }
 
-/// Проверить часть Б и положить офлайновый пре-ключ.
+/// Verify part B and store the offline pre-key.
 ///
-/// Требует уже привязанной личности (часть А): подпись коммитит к ML-DSA-ключу,
-/// и брать его неоткуда, кроме как из `known_destinations`. Если пир ещё
-/// core-only — это [`PqBundleError::PeerNotBound`], отдельный отказ, а не
-/// «плохая подпись».
+/// Requires an already bound identity (part A): the signature commits to the ML-DSA key,
+/// and it can be taken from nowhere but `known_destinations`. If the peer is still
+/// core-only — this is [`PqBundleError::PeerNotBound`], a separate refusal, not
+/// "a bad signature".
 ///
 /// TASK-170 §3.0 order: the signature, then the future ceiling (for any
 /// source, the owner included), then forward-only against the held prekey.
@@ -911,8 +913,8 @@ pub fn part_b_ceiling(now_secs: u64) -> u64 {
 pub enum BundleBindError {
     #[error("бандл не разобран: {0}")]
     Parse(PqBundleError),
-    /// Core-ключи пира неизвестны — проверять бандл не против чего. Так быть
-    /// не должно: запрос отправляется по адресу, о котором мы уже что-то знаем.
+    /// The peer's core keys are unknown — there is nothing to check the bundle against. This
+    /// must not happen: the request is sent to an address about which we know something.
     #[error("core-ключи пира {peer} неизвестны — проверить бандл не против чего")]
     UnknownPeer { peer: String },
     #[error("бандл отвергнут: {0}")]
@@ -929,25 +931,25 @@ pub enum BundleBindError {
 }
 
 // ---------------------------------------------------------------------------
-// ONBOARD-1-NFC: визитка «в один носитель»
+// ONBOARD-1-NFC: the contact card "in one medium"
 // ---------------------------------------------------------------------------
 
-/// Магический байт визитки. Продолжает ряд `0xC2` (запрос) / `0xC3` (часть А) /
-/// `0xC4` (часть Б), но НА ПРОВОД НЕ ВЫХОДИТ: это контейнер для носителя
-/// (NFC, файл, ссылка), а не пакет Reticulum.
+/// Magic byte of the contact card. Continues the series `0xC2` (request) / `0xC3` (part A) /
+/// `0xC4` (part B), but DOES NOT GO ON THE WIRE: it is a container for a medium
+/// (NFC, file, link), not a Reticulum packet.
 pub const INTRO_CARD_MAGIC: u8 = 0xC5;
 
-/// Версия контейнера визитки. `PREKEY-ROTATION` S2: 2 — the card embeds
+/// Version of the contact-card container. `PREKEY-ROTATION` S2: 2 — the card embeds
 /// part B ver=3 (5003 B); a ver=1 card carries a retired part B and is refused.
 pub const INTRO_CARD_VER: u8 = 2;
 
-/// Потолок display-имени в визитке. Имя НЕ входит в проверяемый материал
-/// (`name_hash` частей А/Б — это хеш аспектов destination, а не имени
-/// пользователя) ⇒ оно ровно так же непроверяемо, как `name=` в контакт-QR.
-/// Потолок нужен, чтобы размер визитки был ограничен сверху.
+/// Cap on the display name in the card. The name is NOT part of the verifiable material
+/// (`name_hash` of parts A/B is a hash of the destination aspects, not of the name
+/// of the user) ⇒ it is just as unverifiable as `name=` in a contact QR.
+/// The cap is needed so that the size of the card is bounded from above.
 pub const INTRO_CARD_NAME_MAX: usize = 64;
 
-/// Длина визитки без хвоста имени: magic ‖ ver ‖ адрес ‖ core ‖ А ‖ Б ‖ name_len.
+/// Length of the card without the name tail: magic ‖ ver ‖ address ‖ core ‖ A ‖ B ‖ name_len.
 pub const INTRO_CARD_FIXED_LEN: usize = 1
     + 1
     + ADDRESS_LEN
@@ -956,12 +958,12 @@ pub const INTRO_CARD_FIXED_LEN: usize = 1
     + PQ_BUNDLE_PART_B_WIRE_LEN
     + 1;
 
-/// Результат приёма визитки.
+/// Result of accepting a contact card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntroCardBound {
-    /// Адрес пира — тот, что визитка сама и доказывает.
+    /// The peer's address — the one the card itself proves.
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// Непроверяемая UI-метка из визитки (может быть пустой).
+    /// Unverifiable UI label from the card (may be empty).
     pub display_name: String,
 }
 
@@ -969,20 +971,20 @@ pub struct IntroCardBound {
 pub enum IntroCardError {
     #[error("визитка не разобрана: {0}")]
     Malformed(String),
-    /// Core-ключи в визитке не сходятся с её же адресом. Единственное, что
-    /// делает визитку самопроверяемой: подменить ключи, сохранив адрес, нельзя.
+    /// The core keys in the card do not match its own address. The only thing that
+    /// makes the card self-verifying: the keys cannot be replaced while keeping the address.
     #[error("визитка отвергнута: {0}")]
     Verify(PqBundleError),
     #[error("persist не удался: {0}")]
     Store(String),
-    /// `ONBOARD-1`: пре-ключ визитки старше `valid_until + PREKEY_GRACE_SECS` —
-    /// эпоха, которой он подписан, уже вышла у пира из grace-окна
-    /// ([`OfflinePrekeyStore::rotate_if_due`] стирает такой seed), и сообщение,
-    /// запечатанное на неё, никогда не откроется. Раньше (до `PREKEY-ROTATION`
-    /// S2) это было структурно невозможно: пре-ключ выводился из identity-seed'а
-    /// и не протухал. Явный отказ здесь — и есть деградация «протух ⇒ за
-    /// свежим в announce»: тихая запись мёртвого ключа привела бы к
-    /// «отправил — не дошло», неотличимому от зависания.
+    /// `ONBOARD-1`: the card's pre-key is older than `valid_until + PREKEY_GRACE_SECS` —
+    /// the epoch it is signed with has already left the peer's grace window
+    /// ([`OfflinePrekeyStore::rotate_if_due`] erases such a seed), and a message
+    /// sealed to it will never open. Before (until `PREKEY-ROTATION`
+    /// S2) this was structurally impossible: the pre-key was derived from the identity seed
+    /// and did not expire. The explicit refusal here IS the degradation "expired ⇒ fetch
+    /// a fresh one in the announce": a silent write of a dead key would lead to
+    /// "sent — not delivered", indistinguishable from a hang.
     #[error(
         "визитка отвергнута: пре-ключ протух {valid_until}+{grace} < {now} — нужна свежая ссылка"
     )]
@@ -993,13 +995,13 @@ pub enum IntroCardError {
     },
 }
 
-/// Собрать СВОЮ визитку целиком: адрес, core-ключи, часть А и часть Б.
+/// Build OUR OWN contact card in full: address, core keys, part A and part B.
 ///
-/// Зачем всё в одном: части А/Б самопроверяемы только против адреса И
-/// core-ключей, а у того, кто видит нас впервые, ни того ни другого нет. По
-/// эфиру core-ключи приезжают отдельным announce (187 Б), и разделение там
-/// оправдано — экономит эфир. У носителя вроде NFC потолка ёмкости нет, и
-/// разделение превратилось бы в требование «сначала дождись announce».
+/// Why everything in one: parts A/B are self-verifying only against the address AND
+/// the core keys, and the one who sees us for the first time has neither. Over
+/// the air the core keys arrive in a separate announce (187 B), and the split there
+/// is justified — it saves airtime. A medium like NFC has no capacity cap, and
+/// the split would turn into a requirement "first wait for the announce".
 ///
 /// Freshness is drawn here. `PREKEY-ROTATION` S2: the signed prekey `spk` is
 /// the caller's current epoch ([`load_own_prekeys`]); it is no longer derived
@@ -1012,8 +1014,8 @@ pub fn build_own_intro_card(
 ) -> Vec<u8> {
     let freshness = crate::handlers::generate_random_hash();
 
-    // Имя режется по ГРАНИЦЕ СИМВОЛА, а не по байту: обрыв внутри UTF-8
-    // последовательности сделал бы визитку неразбираемой на приёме.
+    // The name is cut at a CHARACTER boundary, not a byte: a cut inside a UTF-8
+    // sequence would make the card unparseable on reception.
     let mut name = String::new();
     for ch in display_name.chars() {
         if name.len() + ch.len_utf8() > INTRO_CARD_NAME_MAX {
@@ -1034,13 +1036,14 @@ pub fn build_own_intro_card(
     out
 }
 
-/// Проверить визитку и положить пира в `known_destinations` — вместе с
-/// офлайновым пре-ключом.
+/// Verify the card and store the peer in `known_destinations` — together with
+/// the offline pre-key.
 ///
-/// Проверка ровно та же, что на проводе, и в том же порядке: часть А сверяется
-/// с адресом визитки, часть Б — с уже привязанной личностью. Разница лишь в
-/// том, что core-ключи берутся из самой визитки, а не из `path_table` —
-/// подставить их нельзя, адрес пересчитывается из них же.
+/// The check is exactly the same as on the wire, and in the same order: part A is checked
+/// against the card's address, part B — against the already bound identity. The
+/// difference is only in
+/// the fact that the core keys are taken from the card itself, not from `path_table` —
+/// they cannot be substituted, the address is recomputed from them.
 pub fn bind_verified_intro_card(
     raw: &[u8],
     store: &min_store::Store,
@@ -1100,13 +1103,13 @@ pub fn bind_verified_intro_card(
         .verify(&dest_hash, &bound)
         .map_err(IntroCardError::Verify)?;
 
-    // `ONBOARD-1`: визитка — офлайн-носитель, читаемый спустя дни или недели
-    // после выпуска ("показал QR, ушёл, пишу"), в отличие от живого провода,
-    // где часть Б всегда сервится текущей эпохой (`serve_own_part_b` ротирует
-    // ДО подписи). Grace-окно — тот же порог, которым сам пир стирает seed
-    // (`OfflinePrekeyStore::rotate_if_due`): после него эпоха у пира уже
-    // недоступна, и молчаливая запись такого пре-ключа выглядела бы снаружи
-    // как «отправил — не дошло», без единого сигнала о причине.
+    // `ONBOARD-1`: a card is an offline medium, read days or weeks
+    // after issue ("showed the QR, left, writing"), unlike a live wire,
+    // where part B is always served by the current epoch (`serve_own_part_b` rotates
+    // BEFORE signing). The grace window is the same threshold by which the peer erases its seed
+    // (`OfflinePrekeyStore::rotate_if_due`): after it the epoch at the peer is already
+    // unavailable, and a silent write of such a pre-key would look from outside
+    // like "sent — not delivered", without a single signal about the cause.
     let now_secs = u64::try_from(now_ms).unwrap_or(0) / 1000;
     let dead_since = prekey.valid_until.saturating_add(PREKEY_GRACE_SECS);
     if now_secs > dead_since {
@@ -1117,9 +1120,9 @@ pub fn bind_verified_intro_card(
         });
     }
 
-    // Одна запись, а не две: обе части проверены до записи, поэтому
-    // промежуточного состояния «личность есть, пре-ключа нет» тут не бывает.
-    // Существующие next_hop/hops сохраняются — визитка про маршрут не знает.
+    // One record, not two: both parts are verified before the write, so
+    // an intermediate state "identity present, no pre-key" cannot occur here.
+    // Existing next_hop/hops are kept — the card knows nothing about the route.
     let row = store
         .known_dest_get(dest_hash)
         .map_err(|e| IntroCardError::Store(e.to_string()))?;
@@ -1154,13 +1157,13 @@ mod tests {
     /// Unix seconds at which test peers issue their first prekey epoch.
     const T0: u64 = 1_800_000_000;
 
-    /// `SIM-FIND-13-S3`: попытка умирает от ТИШИНЫ, а не от возраста.
+    /// `SIM-FIND-13-S3`: an attempt dies from SILENCE, not from age.
     ///
-    /// Прежняя стена по `created_at` рубила передачу, которая исправно шла:
-    /// замер `ble_sparse` r=30 дал 60 таких смертей на прогон при средней
-    /// собранности 34%, и следующая попытка начинала те же 17 part'ов с нуля.
-    /// Обратная сторона тут же: «идёт, но не сходится» обязано кончиться —
-    /// иначе слот подтяжки к пиру занят навсегда.
+    /// The former wall by `created_at` cut down a transfer that was steadily going:
+    /// the `ble_sparse` r=30 measurement gave 60 such deaths per run at an average
+    /// assembly of 34%, and the next attempt started the same 17 parts from zero.
+    /// The reverse side is right here: "going, but not converging" must end —
+    /// otherwise the pull slot to the peer stays occupied forever.
     #[test]
     fn pull_expires_on_silence_but_hard_ceiling_still_ends_it() {
         let t0 = tokio::time::Instant::now();
@@ -1189,15 +1192,15 @@ mod tests {
             "полное окно тишины — мертва"
         );
 
-        // Байты шли на 25-й секунде ⇒ на 50-й попытка жива, хотя по прежнему
-        // правилу (стена от created_at) она была бы уже мертва.
+        // Bytes flowed at the 25th second ⇒ at the 50th the attempt is alive, although by the old
+        // rule (the wall from created_at) it would already be dead.
         pull.note_progress(t0 + Duration::from_secs(25));
         assert!(
             !pull.expired(t0 + Duration::from_secs(50)),
             "передача с прогрессом переживает прежнюю стену TTL"
         );
 
-        // …но не вечно: прогресс за 5 с до потолка его не отменяет.
+        // …but not forever: progress 5 s before the ceiling does not cancel it.
         pull.note_progress(t0 + PQ_BUNDLE_PULL_HARD_TTL - Duration::from_secs(5));
         assert!(
             pull.expired(t0 + PQ_BUNDLE_PULL_HARD_TTL),
@@ -1239,8 +1242,8 @@ mod tests {
         }
     }
 
-    /// Записать пира так, как его знает получатель слим-announce: адрес, путь,
-    /// core-ключи — и никакого PQ-материала.
+    /// Record the peer the way the recipient of a slim announce knows it: address, path,
+    /// core keys — and no PQ material at all.
     fn seed_core_only(store: &min_store::Store, table: &mut PathTable, p: &Peer, hops: u8) {
         store
             .known_dest_upsert(&KnownDest {
@@ -1284,7 +1287,7 @@ mod tests {
         )
         .unwrap();
 
-        // Диск: строка стала bound, пре-ключ появился, путь НЕ затёрт.
+        // Disk: the row became bound, the pre-key appeared, the path is NOT overwritten.
         let row = store.known_dest_get(p.dest.hash).unwrap().unwrap();
         assert!(row.is_pq_bound());
         assert_eq!(row.prekey, Some(stored(&p.spk)));
@@ -1292,8 +1295,8 @@ mod tests {
         assert_eq!(row.hops, 3);
         assert_eq!(row.last_seen_ms, NOW_MS);
 
-        // RAM: тот же процесс больше не считает пира core-only (иначе A4
-        // дёргал бы подтяжку по кругу до рестарта).
+        // RAM: the same process no longer treats the peer as core-only (otherwise A4
+        // would re-trigger the pull in a loop until restart).
         let entry = table.get(&p.dest.hash).unwrap();
         assert!(entry.is_pq_bound());
         assert_eq!(entry.identity_hash(), Some(p.dest.identity_hash));
@@ -1511,8 +1514,8 @@ mod tests {
         assert_eq!(held_prekey(&store, &p), Some(stored(&older)));
     }
 
-    /// Несущая гарантия A3b на уровне узла: бандл, снятый с чужого обмена,
-    /// не привязывается к нашему пиру — и ничего не записывает.
+    /// The load-bearing guarantee of A3b at node level: a bundle taken from a foreign exchange
+    /// is not bound to our peer — and writes nothing.
     #[test]
     fn bundle_of_another_peer_is_rejected_and_writes_nothing() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -1543,8 +1546,8 @@ mod tests {
         assert!(!table.get(&victim.dest.hash).unwrap().is_pq_bound());
     }
 
-    /// Про пира, о котором не известно ничего, проверять бандл не против чего —
-    /// это честный отказ, а не молчаливая запись «на веру».
+    /// For a peer about which nothing is known, there is nothing to check the bundle against —
+    /// it is an honest refusal, not a silent record "on trust".
     #[test]
     fn unknown_peer_is_an_honest_failure() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -1741,8 +1744,8 @@ mod tests {
         );
     }
 
-    /// A4: пир, о котором известны только core-ключи, требует бандла — это и
-    /// есть триггер ленивой подтяжки.
+    /// A4: a peer about which only the core keys are known requires the bundle — this is
+    /// the trigger of the lazy pull.
     #[test]
     fn core_only_peer_needs_bundle() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -1758,8 +1761,8 @@ mod tests {
         }
     }
 
-    /// …и перестаёт требовать сразу после привязки: подтяжка одноразова за
-    /// жизнь контакта, иначе каждая отправка стоила бы вторых 6.9 КБ.
+    /// …and stops requiring it right after binding: the pull is one-off over the
+    /// life of the contact, otherwise every send would cost another 6.9 KB.
     #[test]
     fn bound_peer_is_ready_and_pull_is_not_repeated() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -1783,8 +1786,8 @@ mod tests {
         }
     }
 
-    /// Проверенная строка на диске решает даже при пустой RAM-таблице:
-    /// после рестарта пир не должен превращаться обратно в непроверенного.
+    /// A verified row on disk decides even with an empty RAM table:
+    /// after a restart the peer must not turn back into an unverified one.
     #[test]
     fn bound_row_on_disk_survives_empty_path_table() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -1819,22 +1822,22 @@ mod tests {
         ));
     }
 
-    /// Демукс payload'а Resource'а: тег формата И точная длина.
+    /// Demux of a Resource payload: the format tag AND the exact length.
     ///
-    /// Вторая половина — не педантизм. По тому же Link'у едет подписанный
-    /// LXMF-wire, начинающийся со случайного байта `destination_hash`: на одном
-    /// теге каждое 256-е сообщение уезжало бы в разбор бандла и терялось.
+    /// The second half is not pedantry. The same Link carries a signed
+    /// LXMF wire starting with a random byte of `destination_hash`: on one
+    /// tag every 256th message would go to bundle parsing and be lost.
     #[test]
     fn payload_demux_needs_tag_and_exact_length() {
         let p = peer();
         let wire = p.part_a_wire();
         assert!(is_pq_bundle_part_a_payload(&wire));
 
-        // Чужой payload, случайно начавшийся с 0xC1, бандлом не считается.
+        // A foreign payload that happened to start with 0xC1 does not count as a bundle.
         let mut lxmf_like = vec![0u8; 512];
         lxmf_like[0] = PQ_BUNDLE_PART_A_PREFIX;
         assert!(!is_pq_bundle_part_a_payload(&lxmf_like));
-        // …и наоборот: правильная длина с чужим тегом — тоже не бандл.
+        // …and vice versa: the right length with a foreign tag is not a bundle either.
         let mut wrong_tag = wire.clone();
         wrong_tag[0] = min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX;
         assert!(!is_pq_bundle_part_a_payload(&wrong_tag));
@@ -2206,9 +2209,9 @@ mod tests {
         }
     }
 
-    /// Визитка знакомит с НУЛЯ: пира нет ни в сторе, ни в path-table, а после
-    /// приёма он сразу и проверяемый (часть А), и офлайн-адресуемый (часть Б).
-    /// По эфиру такого не бывает — там сперва нужен announce с core-ключами.
+    /// A card introduces from ZERO: the peer is in neither the store nor the path-table, and after
+    /// reception it is at once verifiable (part A) and offline-addressable (part B).
+    /// Over the air this does not happen — there an announce with core keys is needed first.
     #[test]
     fn intro_card_binds_a_stranger_in_one_step() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2225,7 +2228,7 @@ mod tests {
         assert_eq!(row.last_seen_ms, 9_000);
     }
 
-    /// Уже известный маршрут визитка не затирает — она про маршрут не знает.
+    /// A card does not overwrite an already known route — it knows nothing about routes.
     #[test]
     fn intro_card_keeps_known_route() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2240,8 +2243,8 @@ mod tests {
         assert_eq!(row.hops, 3);
     }
 
-    /// Единственное, на чём держится самопроверяемость визитки: подменить
-    /// core-ключи, сохранив адрес, нельзя — адрес пересчитывается из них.
+    /// The only thing the card's self-verifiability rests on: replacing
+    /// the core keys while keeping the address is impossible — the address is recomputed from them.
     #[test]
     fn intro_card_with_swapped_core_keys_is_rejected() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2260,7 +2263,7 @@ mod tests {
         assert!(store.known_dest_get(victim.dest.hash).unwrap().is_none());
     }
 
-    /// Часть Б от ДРУГОГО пира не проходит: подпись коммитит к адресу.
+    /// Part B from ANOTHER peer does not pass: the signature commits to the address.
     #[test]
     fn intro_card_with_foreign_prekey_is_rejected() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2278,9 +2281,9 @@ mod tests {
         assert!(store.known_dest_get(victim.dest.hash).unwrap().is_none());
     }
 
-    /// Обрыв носителя не должен выглядеть как валидная визитка. Проверяем
-    /// КАЖДЫЙ префикс, а не только «на байт короче»: у NFC ровно так и рвётся —
-    /// на произвольном чанке.
+    /// A break in the medium must not look like a valid card. We check
+    /// EVERY prefix, not just "one byte shorter": with NFC it breaks exactly so —
+    /// on an arbitrary chunk.
     #[test]
     fn every_truncation_of_a_card_is_rejected() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2296,7 +2299,7 @@ mod tests {
         assert!(bind_verified_intro_card(&card, &store, 9_000).is_ok());
     }
 
-    /// Лишний хвост — тоже отказ: длина визитки задана её же полями.
+    /// An extra tail is a refusal too: the card's length is set by its own fields.
     #[test]
     fn trailing_garbage_is_rejected() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2310,13 +2313,13 @@ mod tests {
         ));
     }
 
-    /// Имя режется по границе символа: обрыв внутри UTF-8 сделал бы визитку
-    /// неразбираемой на приёме, а не просто уродливой.
+    /// The name is cut at a character boundary: a break inside UTF-8 would make the card
+    /// unparseable on reception, not merely ugly.
     #[test]
     fn long_name_is_cut_on_a_char_boundary() {
         let store = min_store::Store::open_in_memory().unwrap();
         let p = peer();
-        // Кириллица = 2 байта на символ ⇒ 40 символов = 80 Б > потолка 64.
+        // Cyrillic = 2 bytes per character ⇒ 40 characters = 80 B > the cap of 64.
         let long: String = "я".repeat(40);
 
         let card = p.card(&long);
@@ -2326,8 +2329,8 @@ mod tests {
         assert_eq!(bound.display_name, "я".repeat(32));
     }
 
-    /// Чужой контейнер не принимается по magic/версии — визитка не должна
-    /// молча съедать, например, голую часть А.
+    /// A foreign container is not accepted by magic/version — the card must not
+    /// silently swallow, for example, a bare part A.
     #[test]
     fn foreign_container_is_rejected_by_magic_and_version() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2348,20 +2351,20 @@ mod tests {
         ));
     }
 
-    // -- ONBOARD-1: явная деградация на протухшей визитке --------------------
+    // -- ONBOARD-1: explicit degradation on an expired card ----------------------
 
-    /// Момент, после которого пре-ключ визитки `peer()` (эпоха выпущена в
-    /// `T0`) уже точно мёртв у пира: `rotate_if_due` стёр бы этот seed. Он же
-    /// момент, начиная с которого визитка обязана отвергаться, а не молча
-    /// приниматься с ключом, которым уже некому открыть конверт.
+    /// The moment after which the card's pre-key `peer()` (the epoch issued in
+    /// `T0`) is certainly dead at the peer: `rotate_if_due` would erase this seed. It is also
+    /// the moment from which the card must be rejected, not silently
+    /// accepted with a key that no one can open the envelope with any more.
     fn dead_since() -> u64 {
         T0 + PREKEY_ROTATION_PERIOD_SECS + min_ratchet::prekey_rotation::PREKEY_GRACE_SECS
     }
 
-    /// Красный до фикса: старая реализация принимала визитку с любым
-    /// `valid_until`, потому что до `PREKEY-ROTATION` S2 пре-ключ никогда не
-    /// протухал структурно. Явная ошибка вместо тихой записи мёртвого ключа —
-    /// и есть деградация «протух ⇒ за свежим в announce» из `ONBOARD-1`.
+    /// Red before the fix: the old implementation accepted a card with any
+    /// `valid_until`, because before `PREKEY-ROTATION` S2 the pre-key never
+    /// expired structurally. An explicit error instead of a silent write of a dead key —
+    /// and that IS the degradation "expired ⇒ fetch a fresh one in the announce" from `ONBOARD-1`.
     #[test]
     fn intro_card_with_expired_prekey_is_rejected_and_writes_nothing() {
         let store = min_store::Store::open_in_memory().unwrap();
@@ -2381,9 +2384,9 @@ mod tests {
         );
     }
 
-    /// Граница: `now == dead_since` эпоха ещё жива (страж не должен отвергать
-    /// живой ключ — регрессия, которую уже один раз откатили для
-    /// `ONBOARD-1-NFC`, см. `PREKEY-ROTATION`).
+    /// Boundary: `now == dead_since` the epoch is still alive (the guard must not reject
+    /// a live key — a regression that was already rolled back once for
+    /// `ONBOARD-1-NFC`, see `PREKEY-ROTATION`).
     #[test]
     fn intro_card_with_prekey_still_in_grace_is_accepted() {
         let store = min_store::Store::open_in_memory().unwrap();

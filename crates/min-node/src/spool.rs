@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! FT-net4 bug-2/7: sealed inbound spool — codec + seal-to-self.
 //!
-//! Когда DEK залочен (app в фоне), входящее LXMF уже расшифровано в RAM
-//! (identity-ключами, не DEK), но `inbox_insert` не может записать в Store
-//! (`Err(Locked)`). Вместо drop сериализуем поля в [`SpoolRecord`], шифруем
-//! к собственной эпохе 0 и кладём raw-байты в `Store::spool_append`. На
-//! foreground (DEK есть) `drain` расшифровывает и переносит в inbox.
+//! When the DEK is locked (app in background), incoming LXMF is already decrypted in RAM
+//! (with identity keys, not the DEK), but `inbox_insert` cannot write to the Store
+//! (`Err(Locked)`). Instead of dropping it, we serialize the fields into a [`SpoolRecord`],
+//! encrypt them to our own epoch 0 and put the raw bytes into `Store::spool_append`. On
+//! foreground (DEK present) `drain` decrypts them and moves them to the inbox.
 //!
 //! TASK-170 step 6 (`plans/pq-pair-envelope.md` §7.4): the seal is the hybrid
 //! offline envelope (X25519 ∧ ML-KEM-1024) to the node's own epoch 0 — the
@@ -15,7 +15,7 @@
 //! sealed with it no longer open (hard cutover, §8). The spool has no
 //! forward secrecy and never had: a row lives only while the store is locked.
 //!
-//! Формат (versioned, length-prefixed; локальный, НЕ wire ⇒ без golden-cross):
+//! Format (versioned, length-prefixed; local, NOT wire ⇒ no golden cross-check):
 //! ```text
 //! ver(1) | source_hash(16) | received_at(i64 BE,8) | lxmf_ts(f64 BE,8)
 //!   | ttl: flag(1) [+ u32 BE]
@@ -23,22 +23,22 @@
 //!   | reply_quote: opt_blob
 //!   | [ver≥2] image: opt_attach   (type:String + bytes)
 //!   | [ver≥2] file:  opt_attach   (name:String + bytes)
-//!   | [ver≥3] msg_hash: opt_blob   (16 байт)
+//!   | [ver≥3] msg_hash: opt_blob   (16 bytes)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
 //! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
 //! [+ u32 BE name_len + name + u32 BE bytes_len + bytes].
 //!
-//! **Версии:** v1 (legacy) = без attachment-полей — старые spool-строки,
-//! записанные до attachment-follow-up, остаются drainable (decode читает их
-//! как `image=None`/`file=None`). v2 несёт inline-вложение, чтобы фото/файл,
-//! пришедшие при залоченном DEK, не терялись на drain. v3 (текущий encode)
-//! добавляет `msg_hash` — без него дедуп входящих
-//! (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`) имел бы дыру ровно в самом частом
-//! на телефоне случае: обе копии сообщения приезжают, пока приложение
-//! свёрнуто, обе спулятся, и на unlock'е в чат легли бы две строки. Записи
-//! v1/v2 драйнятся с `msg_hash = None`, то есть остаются вне дедупа — как и
-//! любая строка inbox'а, записанная до миграции 0022.
+//! **Versions:** v1 (legacy) = without the attachment fields — old spool rows
+//! written before the attachment follow-up remain drainable (decode reads them
+//! as `image=None`/`file=None`). v2 carries an inline attachment, so that a photo/file
+//! arriving while the DEK is locked is not lost on drain. v3 (current encode)
+//! adds `msg_hash` — without it the dedup of incoming messages
+//! (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`) would have a hole in exactly the most frequent
+//! case on the phone: both copies of a message arrive while the app is
+//! backgrounded, both get spooled, and on unlock two rows would land in the chat. Records
+//! v1/v2 are drained with `msg_hash = None`, i.e. they stay outside dedup — as does
+//! any inbox row written before migration 0022.
 //!
 //! TASK-219: a group message a locked store refused rides the same spool as
 //! a [`GroupSpoolRecord`]. Its first byte, [`SPOOL_GROUP_VER`], is none of
@@ -73,9 +73,9 @@ use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
 use min_ratchet::RatchetError;
 use thiserror::Error;
 
-/// Текущая версия записи (encode пишет её). v1/v2 принимаются на decode для
-/// обратной совместимости со строками, записанными до attachment-follow-up
-/// и до дедупа входящих.
+/// Current record version (encode writes it). v1/v2 are accepted on decode for
+/// backward compatibility with rows written before the attachment follow-up
+/// and before incoming dedup.
 const SPOOL_VER: u8 = 3;
 const SPOOL_VER_ATTACH: u8 = 2;
 const SPOOL_VER_LEGACY: u8 = 1;
@@ -101,8 +101,8 @@ pub enum SpoolError {
     Decrypt(#[source] RatchetError),
 }
 
-/// Достаточный для восстановления `inbox_insert_full` снимок входящего LXMF.
-/// Поля 1:1 с тем, что пишет `handlers.rs` (один атомарный `inbox_insert_full`:
+/// A snapshot of an incoming LXMF sufficient to restore `inbox_insert_full`.
+/// Fields 1:1 with what `handlers.rs` writes (one atomic `inbox_insert_full`:
 /// content/title/reply_quote/ttl/lxmf_timestamp + inline image/file).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpoolRecord {
@@ -113,18 +113,18 @@ pub struct SpoolRecord {
     pub ttl_secs: Option<u32>,
     pub reply_quote: Option<Vec<u8>>,
     pub lxmf_timestamp: f64,
-    /// Inline-картинка `(mime_type, bytes)` (`lxmf.image`), v2+.
+    /// Inline picture `(mime_type, bytes)` (`lxmf.image`), v2+.
     pub image: Option<(String, Vec<u8>)>,
-    /// Первый inline-файл `(name, bytes)` (`lxmf.files.first()`), v2+.
-    /// inbox персистит только один файл ⇒ спулим только первый (паритет).
+    /// The first inline file `(name, bytes)` (`lxmf.files.first()`), v2+.
+    /// The inbox persists only one file ⇒ we spool only the first (parity).
     pub file: Option<(String, Vec<u8>)>,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER` (v3+): ключ дедупа входящих —
-    /// `truncated_hash` подписанного LXMF-wire'а. `None` у записей v1/v2.
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER` (v3+): the incoming dedup key is
+    /// `truncated_hash` of the signed LXMF wire. `None` for v1/v2 records.
     pub msg_hash: Option<[u8; min_identity::TRUNCATED_HASH_LEN]>,
 }
 
 impl SpoolRecord {
-    /// Сериализовать в length-prefixed байты v2 (см. модульный формат).
+    /// Serialize to length-prefixed bytes v2 (see the module format).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34 + self.content.len());
         out.push(SPOOL_VER);
@@ -143,14 +143,14 @@ impl SpoolRecord {
         put_opt_attach(&mut out, self.image.as_ref());
         put_opt_attach(&mut out, self.file.as_ref());
         put_opt_blob(&mut out, self.msg_hash.as_ref().map(|h| &h[..]));
-        // content — всегда, последним.
+        // content — always, last.
         out.extend_from_slice(&(self.content.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.content);
         out
     }
 
-    /// Разобрать обратно. Loud на любой обрезке/мусоре (не silent-default).
-    /// Принимает v1 (без вложений) и v2 (с вложениями).
+    /// Parse back. Loud on any truncation/garbage (not a silent default).
+    /// Accepts v1 (without attachments) and v2 (with attachments).
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
         let mut c = Cursor { buf, pos: 0 };
         let ver = c.u8()?;
@@ -167,13 +167,13 @@ impl SpoolRecord {
         };
         let title = c.opt_blob()?;
         let reply_quote = c.opt_blob()?;
-        // v1-строки не несут attachment-полей — content идёт сразу.
+        // v1 rows carry no attachment fields — content follows directly.
         let (image, file) = if ver >= SPOOL_VER_ATTACH {
             (c.opt_attach()?, c.opt_attach()?)
         } else {
             (None, None)
         };
-        // v1/v2 не несут msg_hash — такие записи остаются вне дедупа.
+        // v1/v2 carry no msg_hash — such records stay outside dedup.
         let msg_hash = if ver >= SPOOL_VER {
             match c.opt_blob()? {
                 Some(b) => Some(
@@ -459,8 +459,8 @@ fn put_opt_blob(out: &mut Vec<u8>, blob: Option<&[u8]>) {
     }
 }
 
-/// `(String, Vec<u8>)` пара (image type+bytes / file name+bytes): presence-flag,
-/// затем name/type как length-prefixed blob, затем bytes как length-prefixed blob.
+/// A `(String, Vec<u8>)` pair (image type+bytes / file name+bytes): a presence flag,
+/// then name/type as a length-prefixed blob, then bytes as a length-prefixed blob.
 fn put_opt_attach(out: &mut Vec<u8>, attach: Option<&(String, Vec<u8>)>) {
     match attach {
         Some((name, bytes)) => {
@@ -496,7 +496,7 @@ impl<'a> Cursor<'a> {
     fn u8(&mut self) -> Result<u8, SpoolError> {
         Ok(self.take(1)?[0])
     }
-    /// Прочитать адрес ([`ADDRESS_LEN`] байт) — `source_hash` записи.
+    /// Read an address ([`ADDRESS_LEN`] bytes) — the record's `source_hash`.
     fn address(&mut self) -> Result<[u8; ADDRESS_LEN], SpoolError> {
         Ok(self.take(ADDRESS_LEN)?.try_into().unwrap())
     }
@@ -575,7 +575,7 @@ mod tests {
         let back = SpoolRecord::decode(&rec.encode()).unwrap();
         assert_eq!(rec, back);
 
-        // только image / только file / пустые байты.
+        // only image / only file / empty bytes.
         let mut img_only = sample(b"", None, None, None);
         img_only.image = Some(("image/jpeg".to_string(), vec![]));
         assert_eq!(SpoolRecord::decode(&img_only.encode()).unwrap(), img_only);
@@ -587,8 +587,8 @@ mod tests {
 
     #[test]
     fn v1_legacy_record_decodes_without_attachments() {
-        // Сэмулировать строку v1 (записанную старым кодом): тот же префикс, но
-        // version-байт=1 и БЕЗ двух opt_attach перед content.
+        // Simulate a v1 row (written by the old code): same prefix, but
+        // version byte = 1 and WITHOUT the two opt_attach before content.
         let rec = sample(b"legacy body", Some(b"Old"), Some(10), Some(b"oldq"));
         let mut v1 = Vec::new();
         v1.push(SPOOL_VER_LEGACY);

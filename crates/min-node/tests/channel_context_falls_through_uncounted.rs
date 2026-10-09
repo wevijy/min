@@ -1,24 +1,24 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F13-channel-unwired` — прибор к утверждению записи.
+//! `PKT-F13-channel-unwired` — the instrument for the record's claim.
 //!
-//! Запись говорит: «приёмного арма для `CHANNEL_CONTEXT` в `min-node` нет ⇒
-//! пакет **провалился бы** в catch-all». Сослагательное наклонение здесь не
-//! случайность: на ветке стоял один `tracing::debug!`, то есть ни один прогон
-//! не мог ни подтвердить утверждение, ни опровергнуть его. Барьер требует
-//! назвать прибор — вот он.
+//! The record says: "there is no receiving arm for `CHANNEL_CONTEXT` in `min-node` ⇒
+//! the packet **would fall through** to the catch-all". The subjunctive here is not
+//! accidental: on the branch there stood a single `tracing::debug!`, i.e. no run
+//! could either confirm or refute the claim. The barrier requires
+//! naming the instrument — here it is.
 //!
-//! Рука НЕ подключает `min-channel` и не притворяется, что подключила.
-//! Подключение — отдельная работа с собственным потребителем: без него
-//! приёмный арм маршрутизировал бы пакеты в `Channel`, который никто не
-//! читает, а это ровно тот спекулятивный код, который запрещён правилами
-//! проекта. Здесь снимается сослагательное наклонение и заводится число.
+//! The arm does NOT wire `min-channel` and does not pretend that it did.
+//! Wiring is separate work with its own consumer: without it the
+//! receiving arm would route packets into a `Channel` that nobody
+//! reads, which is exactly the speculative code the project rules forbid. Here the
+//! subjunctive is removed and a number is set down.
 //!
-//! Оба исхода прочитаны ДО прогона:
-//! · пакет доходит до catch-all ⇒ утверждение записи верно и теперь
-//!   наблюдаемо, а строка ждёт своего потребителя;
-//! · пакет туда НЕ доходит ⇒ его гасит что-то раньше, и запись надо
-//!   переписывать, потому что она указывает не на тот механизм.
+//! Both outcomes were read BEFORE the run:
+//! · the packet reaches the catch-all ⇒ the record's claim is correct and now
+//!   observable, and the line waits for its consumer;
+//! · the packet does NOT reach it ⇒ something stops it earlier, and the record must be
+//!   rewritten, because it points at the wrong mechanism.
 
 use min_node::config::PropagationConfig;
 use min_node::events::LinkRole;
@@ -67,10 +67,10 @@ fn link_packet(context: u8, plain: &[u8]) -> DataPacket {
     DataPacket::new_for_link(LINK_ID, encrypted, context)
 }
 
-/// Channel-пакет по ЖИВОМУ Link'у доходит до catch-all и теперь считается.
+/// A Channel packet over a LIVE Link reaches the catch-all and is now counted.
 ///
-/// Живой Link — половина утверждения, без которой рука мерила бы «нет
-/// сессии», а не «нет арма»: `no_live_link` проверяется отдельно.
+/// A live Link is half of the claim, without which the arm would measure "no
+/// session", not "no arm": `no_live_link` is checked separately.
 #[test]
 fn a_channel_packet_on_a_live_link_reaches_the_catch_all() {
     let store = Store::open_in_memory().unwrap();
@@ -106,10 +106,10 @@ fn a_channel_packet_on_a_live_link_reaches_the_catch_all() {
     );
 }
 
-/// Контроль прибора: известный context в catch-all НЕ попадает.
+/// Positive control of the instrument: a known context does NOT fall into the catch-all.
 ///
-/// Без него `Some(_)` читалось бы как «сюда попадает всё подряд», и число
-/// ничего не говорило бы про `min-channel`.
+/// Without it, `Some(_)` would read as "everything falls in here", and the number
+/// would say nothing about `min-channel`.
 #[test]
 fn a_known_context_does_not_reach_the_catch_all() {
     let store = Store::open_in_memory().unwrap();

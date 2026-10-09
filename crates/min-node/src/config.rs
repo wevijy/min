@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Схема и парсер TOML-конфига Min.
+//! Schema and TOML parser for the Min config.
 //!
-//! Путь до файла резолвит caller (CLI — XDG, Android — `Context.getFilesDir()`).
-//! Опциональный файл — если отсутствует, используются дефолты. Парсинг строгий:
-//! неизвестные значения enum-полей (например `mode = "roaming"`) валят запуск,
-//! чтобы пользователь явно увидел typo / non-supported feature.
+//! The caller resolves the path to the file (CLI: XDG, Android: `Context.getFilesDir()`).
+//! The file is optional: if it is missing, the defaults are used. Parsing is strict:
+//! unknown values of enum fields (for example `mode = "roaming"`) abort the start,
+//! so that the user explicitly sees a typo / unsupported feature.
 
 use min_identity::ADDRESS_LEN;
 use std::collections::HashMap;
@@ -13,91 +13,91 @@ use std::path::{Path, PathBuf};
 use min_transport::IfacContext;
 use serde::Deserialize;
 
-/// Default `self_interval_secs` для `[announce]` — 240s (production-safe).
-/// Зеркалит reference RNS default (240s): экономит трафик/батарею и не упирается
-/// в announce-rate-cap на реальных деплоях (на Android `config.toml` отсутствует ⇒
-/// в прод уходит именно эта compiled-константа). Dev-харнессы (Стенд А, e2e-тесты)
-/// понижают значение явно через `[announce] self_interval_secs` в config.toml или
-/// программно через `AnnounceConfig`, чтобы peer узнавал нас быстро.
+/// Default `self_interval_secs` for `[announce]`: 240s (production-safe).
+/// Mirrors the reference RNS default (240s): it saves traffic and battery and does not hit
+/// the announce rate cap on real deployments (on Android there is no `config.toml` ⇒
+/// production uses exactly this compiled constant). Dev harnesses (Stand A, e2e tests)
+/// lower the value explicitly via `[announce] self_interval_secs` in config.toml or
+/// programmatically via `AnnounceConfig`, so that a peer learns about us quickly.
 pub const DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS: u64 = 240;
-/// Default `rate_cap_percent` — 2% bandwidth. Зеркалит `Reticulum.py:ANNOUNCE_CAP = 2.0`.
+/// Default `rate_cap_percent`: 2% bandwidth. Mirrors `Reticulum.py:ANNOUNCE_CAP = 2.0`.
 pub const DEFAULT_ANNOUNCE_RATE_CAP_PERCENT: f32 = 2.0;
-/// Default `capacity_bps` для rate-cap. 1 Mbps — разумно для Wi-Fi/Ethernet.
+/// Default `capacity_bps` for the rate cap. 1 Mbps is reasonable for Wi-Fi/Ethernet.
 pub const DEFAULT_ANNOUNCE_CAPACITY_BPS: u64 = 1_000_000;
-/// Default `window_secs` для rolling-window счётчика байт.
+/// Default `window_secs` for the rolling-window byte counter.
 pub const DEFAULT_ANNOUNCE_WINDOW_SECS: u64 = 60;
-/// Default `[path] ttl_secs` — 7 дней. Зеркалит `Transport.py:DESTINATION_TIMEOUT = 7*24*60*60`.
+/// Default `[path] ttl_secs`: 7 days. Mirrors `Transport.py:DESTINATION_TIMEOUT = 7*24*60*60`.
 pub const DEFAULT_PATH_TTL_SECS: u64 = 7 * 24 * 60 * 60;
-/// Интервал GC-тика для path-table'а. 60 секунд: достаточно часто, чтобы TTL рабочий,
-/// но не нагружает event loop.
+/// GC tick interval for the path table. 60 seconds: frequent enough for the TTL to work,
+/// but it does not load the event loop.
 pub const PATH_GC_INTERVAL_SECS: u64 = 60;
 
-/// Default `[pathfinder] request_timeout_secs` — 15s. Зеркалит
+/// Default `[pathfinder] request_timeout_secs`: 15s. Mirrors
 /// `Transport.py:PATH_REQUEST_TIMEOUT = 15.0`.
 pub const DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS: u64 = 15;
 
-/// Default `[outbox] tick_interval_secs` — 10s. Период тика обработки pending
-/// outbox-строк (transport-failure retry / manual resurrect). Production = 10s;
-/// тесты понижают для детерминированной проверки BUG-1 (empty-payload race).
+/// Default `[outbox] tick_interval_secs`: 10s. The period of the tick that processes pending
+/// outbox rows (transport-failure retry / manual resurrect). Production = 10s;
+/// tests lower it for a deterministic check of BUG-1 (empty-payload race).
 pub const DEFAULT_OUTBOX_TICK_INTERVAL_SECS: u64 = 10;
 
-/// MSGR-DELIVERY: default `[outbox] unacked_deadline_secs` — 30s. Сколько ждём
-/// delivery-ACK, прежде чем считать отправку потерянной и вернуть строку в
-/// очередь на повтор. Совпадает по порядку с `RATCHET_PENDING_TTL` (30s) —
-/// дольше любого разумного RTT в mesh (замер SIM-CAMPAIGN-1: TTFD 270-570ms,
-/// сходимость ≤8 хопов 20-70ms), но достаточно коротко, чтобы повтор случился
-/// в том же окне присутствия peer'а.
+/// MSGR-DELIVERY: default `[outbox] unacked_deadline_secs`: 30s. How long we wait for a
+/// delivery ACK before considering the send lost and returning the row to the
+/// queue for a retry. It is of the same order as `RATCHET_PENDING_TTL` (30s):
+/// longer than any reasonable RTT in the mesh (SIM-CAMPAIGN-1 measurement: TTFD 270-570ms,
+/// convergence over ≤8 hops 20-70ms), but short enough that the retry happens
+/// within the same window of the peer's presence.
 pub const DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS: u64 = 30;
 
-/// MSGR-DELIVERY: default `[outbox] queue_ttl_secs` — 7 суток (решение
-/// 2026-07-25). Сколько сообщение живёт в исходящей очереди, переживая
-/// offline-окна peer'а, прежде чем стать честным «не доставлено». Покрывает
-/// ночь без связи, поездку, разряженный телефон и локальный шатдаун.
-/// Конфигурируемо не «на будущее», а чтобы симуляция могла проверить
-/// истечение TTL за 300s прогона.
+/// MSGR-DELIVERY: default `[outbox] queue_ttl_secs`: 7 days (decision
+/// 2026-07-25). How long a message stays in the outgoing queue, surviving the peer's
+/// offline windows, before it becomes an honest "not delivered". It covers a
+/// night without connectivity, a trip, a drained phone and a local shutdown.
+/// It is configurable not "for the future", but so that the simulation can check
+/// TTL expiry within a 300s run.
 pub const DEFAULT_OUTBOX_QUEUE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: default
-/// `[outbox] offline_handoff_after_attempts` — **1**, то есть после ОДНОГО
-/// безответного повтора delivery-тика (≈60 с от отправки: окно ACK'а 30 с +
-/// первый backoff 30 с) сообщение дополнительно уезжает офлайн-конвертом на
-/// propagation-ноду.
+/// `[outbox] offline_handoff_after_attempts`: **1**, i.e. after ONE unanswered
+/// retry of the delivery tick (≈60 s after sending: the 30 s ACK window +
+/// the first 30 s backoff), the message additionally goes out on an offline envelope to a
+/// propagation node.
 ///
-/// **Почему вообще по числу попыток, а не по состоянию сессии.** Признака
-/// «пир ушёл» у отправителя нет: MLS-сессия остаётся `is_established`, а Link
-/// живёт в реестре ещё `STALE_TIME + STALE_GRACE` = 725 с после того, как
-/// собеседник пропал. Единственная улика — молчание, то есть неприход ACK'а.
+/// **Why the count of attempts at all, rather than the session state.** The sender has no
+/// sign that "the peer has left": the MLS session stays `is_established`, and the Link
+/// lives in the registry for `STALE_TIME + STALE_GRACE` = 725 s after the counterpart
+/// has disappeared. The only clue is silence, i.e. no ACK arriving.
 ///
-/// **Почему 1, и почему это гипотеза, а не вывод.** Симметрия с уже принятым
-/// решением: незнакомому пиру офлайн-плечо достаётся через
-/// `SECURE_SEND_ESTABLISH_TTL` = 30 с, а здесь к тем же 30 с добавляется одно
-/// окно ожидания ACK'а, которого в том случае не было. Цена ошибки в меньшую
-/// сторону — лишний штамп + Link + Resource на ноду для сообщения, которое
-/// доехало бы следующим прямым повтором; в большую — сообщение не попадает на
-/// ноду вовсе, если отправитель уйдёт из сети раньше. Значение — ручка ровно
-/// затем, чтобы его мерили кампанией, а не выбирали на вкус.
+/// **Why 1, and why this is a hypothesis rather than a conclusion.** Symmetry with the already
+/// accepted decision: an unknown peer gets the offline leg via
+/// `SECURE_SEND_ESTABLISH_TTL` = 30 s, whereas here the same 30 s gets one ACK wait window
+/// added, which was absent in that case. The cost of an error on the smaller
+/// side is an extra stamp + Link + Resource on the node for a message that
+/// would have arrived on the next direct retry; on the larger side the message does not reach
+/// the node at all if the sender drops off the network earlier. The value is a knob precisely
+/// so that it is measured by a campaign rather than picked by taste.
 ///
-/// `0` = передавать на первом же безответном тике. Порог выше любого
-/// достижимого за `queue_ttl_secs` числа попыток фактически выключает плечо —
-/// именно этим и пользуется контрфакт-рука симулятора
+/// `0` = send on the very first unanswered tick. A threshold above any
+/// number of attempts reachable within `queue_ttl_secs` effectively disables the leg:
+/// that is exactly what the simulator's counterfactual arm relies on
 /// (`--set node_config.offline_handoff_after_attempts=1000`).
 pub const DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS: u32 = 1;
 
-/// `DELIVERY-REDRIVE-POLICY`: что делает announce вернувшегося пира с его
-/// строками очереди. Дефолт — [`RedriveOnAnnounce::All`], то есть поведение,
-/// которое было до появления ручки.
+/// `DELIVERY-REDRIVE-POLICY`: what the announce of a returning peer does with its
+/// queue rows. The default is [`RedriveOnAnnounce::All`], that is, the behaviour
+/// that existed before this knob appeared.
 pub const DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE: RedriveOnAnnounce = RedriveOnAnnounce::All;
-/// Default `[pathfinder] retry_grace_secs` — 5s. Зеркалит `pathfinder::PATHFINDER_G`.
+/// Default `[pathfinder] retry_grace_secs`: 5s. Mirrors `pathfinder::PATHFINDER_G`.
 pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
-/// Default `[pathfinder] retry_jitter_ms` — 500ms. Зеркалит `pathfinder::PATHFINDER_RW_MS`.
+/// Default `[pathfinder] retry_jitter_ms`: 500ms. Mirrors `pathfinder::PATHFINDER_RW_MS`.
 pub const DEFAULT_PATHFINDER_RETRY_JITTER_MS: u64 = 500;
-/// Default `[pathfinder] retries` — 1 retry, всего 2 попытки. Зеркалит
+/// Default `[pathfinder] retries`: 1 retry, 2 attempts in total. Mirrors
 /// `pathfinder::PATHFINDER_R`.
 pub const DEFAULT_PATHFINDER_RETRIES: u32 = 1;
 
-/// `PKT-F1`: default `[resource] proof_knocks` — потолок стуков по молчащему
-/// `RESOURCE_PRF`. Значение живёт в `min-resource` (там же, где сам механизм и
-/// его деривация), здесь только зеркалится, чтобы не появилось второго числа.
+/// `PKT-F1`: default `[resource] proof_knocks`: the cap on knocks at a silent
+/// `RESOURCE_PRF`. The value lives in `min-resource` (where the mechanism itself and
+/// its derivation are), here it is only mirrored, so that a second number does not appear.
 pub const DEFAULT_RESOURCE_PROOF_KNOCKS: u32 = min_resource::consts::MAX_PROOF_KNOCKS;
 
 /// `TRANSPORT-BATTERY-AWARE`: default `[power] stale_after_mins`. Android's
@@ -108,7 +108,7 @@ pub const DEFAULT_RESOURCE_PROOF_KNOCKS: u32 = min_resource::consts::MAX_PROOF_K
 /// relaying on a day-old reading.
 pub const DEFAULT_POWER_STALE_AFTER_MINS: u64 = 5;
 
-/// Top-level config. Все секции опциональные.
+/// Top-level config. All sections are optional.
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -150,7 +150,7 @@ pub struct Config {
 /// average, cost 14 would be 22.2 s; the user's ceiling is 15 s.
 pub const DEFAULT_CARD_STAMP_COST: u32 = 13;
 
-/// Секция `[channels]`.
+/// The `[channels]` section.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct ChannelsConfig {
@@ -189,7 +189,7 @@ pub const DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS: u32 = 64;
 
 /// Section `[bundle_serve]`: what a node answers about bundles per window
 /// (plan `pq-pair-envelope.md` §3.0, "serve limits"). The numbers are
-/// initial; arm (е) closes them.
+/// initial; arm (e) closes them.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct BundleServeConfig {
@@ -267,39 +267,39 @@ impl LinkPqConfig {
     }
 }
 
-/// Секция `[auto_iface]` — параметры Wi-Fi-плеча (multicast peer discovery).
+/// The `[auto_iface]` section: parameters of the Wi-Fi leg (multicast peer discovery).
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct AutoIfaceConfig {
-    /// Peering-группа: произвольная строка, из которой считаются И
-    /// multicast-адрес, И peering hash. Не задана — публичная константа RNS
+    /// Peering group: an arbitrary string from which BOTH
+    /// the multicast address AND the peering hash are derived. If not set, the public RNS constant
     /// `b"reticulum"` ([`min_transport::auto_iface::DEFAULT_GROUP_ID`]),
-    /// то есть слышны все соседи по L2, кто её знает.
+    /// that is, all neighbours on L2 who know it can hear it.
     ///
-    /// Это **не аутентификация**: группа передаётся в открытом виде и
-    /// подбирается перебором. Она даёт сегментацию — «два стенда на одном
-    /// коммутаторе не видят друг друга», — а не приватность. Приватность на
-    /// data-плече даёт IFAC (`[interface.*]`), и одно другого не заменяет.
+    /// This is **not authentication**: the group is transmitted in the clear and
+    /// is guessable by brute force. It provides segmentation ("two stands on one
+    /// switch do not see each other" — not privacy. Privacy on
+    /// the data leg is provided by IFAC (`[interface.*]`), and one does not replace the other.
     pub group_id: Option<String>,
 }
 
-/// Шаг 6 S5 (D7): BLE battery-профиль. Точные scan/advertise-интервалы
-/// задаёт Android-сторона (`BleRadioManager`) по этому профилю —
-/// `ble-reticulum` `power_mode` даёт только семантику, не мс.
+/// Step 6 S5 (D7): BLE battery profile. The exact scan/advertise intervals
+/// are set on the Android side (`BleRadioManager`) according to this profile:
+/// `ble-reticulum` `power_mode` gives only the semantics, not ms.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BlePowerMode {
-    /// Continuous scan, discovery <5s — быстрее, дороже по батарее.
+    /// Continuous scan, discovery <5s: faster, more expensive on battery.
     Aggressive,
-    /// Periodic ~5s (default) — баланс.
+    /// Periodic ~5s (default): a balance.
     #[default]
     Balanced,
-    /// Minimal ~10s — экономия батареи, медленнее discovery.
+    /// Minimal ~10s: saves battery, slower discovery.
     Saver,
 }
 
 impl BlePowerMode {
-    /// Стабильная строка для FFI (Kotlin мапит в Scan/AdvertiseSettings).
+    /// Stable string for FFI (Kotlin maps it to Scan/AdvertiseSettings).
     pub fn as_str(&self) -> &'static str {
         match self {
             BlePowerMode::Aggressive => "aggressive",
@@ -318,17 +318,17 @@ pub struct BleConfig {
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportMode {
-    /// Никогда не форвардим чужой трафик (default, threat-model §Слой 2).
+    /// Never forward foreign traffic (default, threat-model §Layer 2).
     #[default]
     Off,
-    /// Всегда форвардим (явный opt-in).
+    /// Always forward (explicit opt-in).
     ///
-    /// `"auto"` — исторический псевдоним этого же режима, батарейного условия
-    /// нет. Отдельный вариант обещал Briar-паттерн («на зарядке + Wi-Fi +
-    /// battery > 50%»), но условие не было реализовано нигде, а замер трёх рук
-    /// на одной сцене (`ble_relay_e2e`) показал `on` и `auto` неразличимыми
-    /// (1.82 с обе) при полном отсутствии доставки на `off`. Алиас оставлен,
-    /// чтобы существующий конфиг с `mode = "auto"` не перестал парситься.
+    /// `"auto"` is a historical alias of this same mode; the battery condition
+    /// is absent. A separate variant promised the Briar pattern ("on charge + Wi-Fi +
+    /// battery > 50%"), but the condition was implemented nowhere, and the three-arm measurement
+    /// on one scene (`ble_relay_e2e`) showed `on` and `auto` indistinguishable
+    /// (1.82 s both) with total absence of delivery on `off`. The alias is kept,
+    /// so that an existing config with `mode = "auto"` does not stop parsing.
     #[serde(alias = "auto")]
     On,
 }
@@ -368,31 +368,31 @@ impl Default for PowerConfig {
     }
 }
 
-/// `PKT-F1`: политика починки одноразового `RESOURCE_PRF`.
+/// `PKT-F1`: the policy for repairing the one-shot `RESOURCE_PRF`.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct ResourceConfig {
-    /// Сколько раз отправитель, отдавший все part'ы, «стучит» повтором
-    /// последнего part'а, не дождавшись proof'а. `0` — механизм выключен
-    /// целиком (ни стуков, ни TIME_WAIT-следов у приёмника).
+    /// How many times the sender that has handed over all parts "knocks" with a repeat
+    /// of the last part without waiting for the proof. `0` means the mechanism is off
+    /// entirely (no knocks, no TIME_WAIT traces at the receiver).
     ///
-    /// Конфигурируемо не «на будущее»: правка ДОБАВЛЯЕТ пакеты, а сцена может
-    /// быть ограничена эфиром — тумблер это и рука замера (контрфакт), и
-    /// способ отключить механизм там, где он вредит.
+    /// It is configurable not "for the future": the edit ADDS packets, and the scene may
+    /// be limited by the air time: the toggle is both the measurement arm (counterfactual) and
+    /// a way to turn the mechanism off where it does harm.
     pub proof_knocks: u32,
-    /// `LINK-BUDGET-PRODUCT`: глобальный потолок ОДНОВРЕМЕННО объявленных байт
-    /// входящих Resource'ов узла, поверх per-Link `MAX_INCOMING_BYTES`. `0` —
-    /// потолок снят (контрфактная рука замера). Дефолт —
-    /// [`crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_GLOBAL`] (64 МиБ);
-    /// **не** `0`, потому что Android живёт на `Config::default()`.
+    /// `LINK-BUDGET-PRODUCT`: the global cap on bytes of SIMULTANEOUSLY declared
+    /// incoming Resources of the node, on top of the per-Link `MAX_INCOMING_BYTES`. `0` —
+    /// the cap is lifted (counterfactual measurement arm). Default —
+    /// [`crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_GLOBAL`] (64 MiB);
+    /// **not** `0`, because Android runs on `Config::default()`.
     pub max_incoming_bytes_global: usize,
-    /// `PROP-TRANSFER-LIMITS-UNPORTED` (накопительная половина): ставка
-    /// впитывания объявленных байт входящих Resource'ов, байт/с — token
-    /// bucket поверх [`Self::max_incoming_bytes_global`]. Ограничивает
-    /// повторные завершённые передачи (N × 8 МиБ подряд), которые
-    /// одновременный потолок не видит. `0` — ставка снята (контрфакт). Дефолт
+    /// `PROP-TRANSFER-LIMITS-UNPORTED` (the cumulative half): the rate
+    /// of absorbing the declared bytes of incoming Resources, bytes/s: a token
+    /// bucket on top of [`Self::max_incoming_bytes_global`]. It limits
+    /// repeated completed transfers (N × 8 MiB in a row), which
+    /// the simultaneous cap does not see. `0`: rate lifted (counterfactual). Default
     /// — [`crate::resource_budget::DEFAULT_MAX_INCOMING_BYTES_PER_SEC`]
-    /// (1 МиБ/с); **не** `0` по той же причине, что и потолок.
+    /// (1 MiB/s); **not** `0` for the same reason as the cap.
     pub max_incoming_bytes_per_sec: u64,
 }
 
@@ -409,14 +409,14 @@ impl Default for ResourceConfig {
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct AnnounceConfig {
-    /// Период periodic self-announce.
+    /// Period of the periodic self-announce.
     pub self_interval_secs: u64,
-    /// Потолок bandwidth для announce'ов на интерфейсе, проценты.
+    /// Bandwidth cap for announces on the interface, in percent.
     pub rate_cap_percent: f32,
-    /// Предполагаемая capacity интерфейса в bits/sec (для расчёта rate-cap).
-    /// Default 1 Mbps. Для LoRa/BLE снижать до реальной capacity.
+    /// Assumed capacity of the interface in bits/sec (for computing the rate cap).
+    /// Default 1 Mbps. For LoRa/BLE, lower it to the real capacity.
     pub capacity_bps: u64,
-    /// Скользящее окно для rolling-counter, секунды.
+    /// Sliding window for the rolling counter, in seconds.
     pub window_secs: u64,
     /// The endpoint a wrapped server node puts in its
     /// self-announce. Set by `min run --listen … --public-endpoint`, never
@@ -440,7 +440,7 @@ impl Default for AnnounceConfig {
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct PathConfig {
-    /// TTL для записей path-table в секундах. Реcord старше TTL evict'ятся через GC.
+    /// TTL for path-table entries, in seconds. A record older than the TTL is evicted by GC.
     pub ttl_secs: u64,
 }
 
@@ -452,18 +452,18 @@ impl Default for PathConfig {
     }
 }
 
-/// Конфигурация resolver'а path-request'ов (in-loop state machine, Phase 3b).
+/// Configuration of the path-request resolver (in-loop state machine, Phase 3b).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct PathfinderConfig {
-    /// Сколько ждать ответа на одиночный PathRequest. Reference RNS:
+    /// How long to wait for a reply to a single PathRequest. Reference RNS:
     /// `Transport.py:PATH_REQUEST_TIMEOUT = 15s`.
     pub request_timeout_secs: u64,
-    /// Базовый grace между retry-попытками. Reference: `pathfinder::PATHFINDER_G`.
+    /// Base grace between retry attempts. Reference: `pathfinder::PATHFINDER_G`.
     pub retry_grace_secs: u64,
-    /// Дополнительный jitter (0..=value) к grace, ms. Reference: `PATHFINDER_RW_MS`.
+    /// Additional jitter (0..=value) on top of the grace, ms. Reference: `PATHFINDER_RW_MS`.
     pub retry_jitter_ms: u64,
-    /// Число retry-попыток после первой (всего PR-сендов = retries + 1).
+    /// Number of retry attempts after the first (PR sends in total = retries + 1).
     /// Reference: `PATHFINDER_R = 1`.
     pub retries: u32,
 }
@@ -479,82 +479,82 @@ impl Default for PathfinderConfig {
     }
 }
 
-/// `DELIVERY-REDRIVE-POLICY`: три руки одного механизма «пир объявился —
-/// не жди backoff'а».
+/// `DELIVERY-REDRIVE-POLICY`: three arms of one mechanism "a peer announced itself —
+/// do not wait for the backoff".
 ///
-/// Механизм существует в коде дважды и живёт по разным правилам: путь announce
-/// снимает backoff со ВСЕХ `in_flight`-строк пира, путь появления сессии — лишь
-/// с тех, что уже провалили дедлайн (`attempts > 1`). Разница ровно в строках,
-/// у которых окно ожидания ACK'а ещё не истекло: их повтор — это второй
-/// экземпляр сообщения, ACK на первое ещё в пути.
+/// The mechanism exists in the code twice and follows different rules: the announce path
+/// lifts the backoff from ALL `in_flight` rows of the peer; the session-appearance path only
+/// from those that already missed the deadline (`attempts > 1`). The difference lies in the rows
+/// whose ACK wait window has not yet expired: retrying them is a second
+/// copy of the message, while the ACK for the first is still on its way.
 ///
-/// Какая из рук верна — вопрос замера, а не чтения кода, поэтому обе (и
-/// контрфакт «механизма нет») выведены в конфиг: `--set
-/// node_config.redrive_on_announce=retried` в кампании симулятора.
+/// Which arm is right is a question for measurement, not for reading the code, so both (and
+/// the counterfactual "no mechanism") are exposed in the config: `--set
+/// node_config.redrive_on_announce=retried` in a simulator campaign.
 ///
-/// **Замер 2026-08-12, чем и решено.** Все руки одним бинарём, `--jobs 1`
-/// (при 8 потоках прибор врёт — `SIM-GATE-LOAD-SENSITIVITY`).
+/// **Measurement 2026-08-12, which is what decided it.** All arms in one binary, `--jobs 1`
+/// (with 8 threads the instrument lies: `SIM-GATE-LOAD-SENSITIVITY`).
 ///
-/// `lossy_sweep` (2 узла, 10% потерь, 40 прогонов на руку) — единственная
-/// сцена, где руки расходятся по ДОСТАВКЕ:
+/// `lossy_sweep` (2 nodes, 10% loss, 40 runs per arm) is the only
+/// scene where the arms diverge on DELIVERY:
 /// ```text
-///   рука      доставка (среднее)   худший прогон   кадров
+///   arm      delivery (mean)   worst run   frames
 ///   all       0.987                0.950           353
 ///   retried   0.932                0.733           342
 ///   off       0.913                0.517           338
 /// ```
-/// Выигрыш широкой руки не в медиане (та у всех ≈0.95), а в хвосте: под
-/// потерями теряется сам ACK, и строка с ещё «открытым» окном на деле уже
-/// осиротела — узкая рука ждёт полный backoff впустую.
+/// The gain of the wide arm is not in the median (≈0.95 for all arms), but in the tail: under
+/// losses the ACK itself gets lost, and a row whose window is still "open" is in fact already
+/// orphaned: the narrow arm waits for the full backoff in vain.
 ///
-/// Цена широкого захвата там, где ACK доходит: `churn_cold` +26 копий тел (+14% к
-/// `ctx.ratchet`), `chat_then_peer_left` +52 кадра (одна подтянутая строка
-/// тянет за собой лишний Link-handshake и целый Resource-перенос) — при
-/// доставке 1.000 у всех трёх рук. Доставку эта цена не роняет нигде, включая
-/// плотную радио-сцену `ble_sparse` (30 узлов, коллизии 14%): 0.047 против
-/// 0.053 при перекрывающихся разбросах — руки там неотличимы.
+/// The cost of the wide capture where the ACK arrives: `churn_cold` +26 copies of bodies (+14% to
+/// `ctx.ratchet`), `chat_then_peer_left` +52 frames (one pulled-up row
+/// drags along an extra Link handshake and a whole Resource transfer) — with
+/// delivery 1.000 in all three arms. This cost does not lower delivery anywhere, including
+/// the dense radio scene `ble_sparse` (30 nodes, 14% collisions): 0.047 against
+/// 0.053 with overlapping spreads: the arms are indistinguishable there.
 ///
-/// Контрфакт `off` заодно доказал, что механизм нужен как таковой:
-/// `churn_direct` p95 66 с → 56 с, и это даёт уже узкая рука.
+/// The `off` counterfactual also proved that the mechanism is needed as such:
+/// `churn_direct` p95 66 s → 56 s, and it is the narrow arm that already gives this.
 ///
-/// Отсюда дефолт остался `All`: доставка под потерями дороже лишних копий на
-/// тихой сцене. Пересматривать — тем же замером, а не рассуждением.
+/// Hence the default stayed `All`: delivery under losses costs more than extra copies on
+/// a quiet scene. Revisit it with the same measurement, not with reasoning.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RedriveOnAnnounce {
-    /// Снять backoff со всех `in_flight`-строк пира, включая те, чьё ACK-окно
-    /// ещё открыто. Быстрое восстановление ценой возможных дублей на wire.
+    /// Lift the backoff from all `in_flight` rows of the peer, including those whose ACK window
+    /// is still open. Fast recovery at the cost of possible duplicates on the wire.
     #[default]
     All,
-    /// Снять backoff только со строк, уже проваливших хотя бы один дедлайн
-    /// (`attempts > 1`) — ACK-окно неприкосновенно. То же правило, что на пути
-    /// появления сессии (`PKT-F19`).
+    /// Lift the backoff only from rows that have already missed at least one deadline
+    /// (`attempts > 1`); the ACK window is untouched. The same rule as on the path
+    /// of session appearance (`PKT-F19`).
     Retried,
-    /// Контрфакт-рука: announce очередь не трогает вовсе, работает только
-    /// лестница `delivery_backoff_ms` (30 с → 60 с → … → час).
+    /// Counterfactual arm: the announce does not touch the queue at all; only
+    /// the `delivery_backoff_ms` ladder (30 s → 60 s → … → an hour) works.
     Off,
 }
 
-/// Конфигурация outbox-тика. Период обработки pending-строк (retry/resurrect).
+/// Configuration of the outbox tick. Period of processing pending rows (retry/resurrect).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct OutboxConfig {
-    /// Период тика обработки pending outbox-строк, секунды. Production 10s;
-    /// минимум 1s (0 → tokio `interval` panic, clamp'ится в `node_loop`).
+    /// Period of the tick that processes pending outbox rows, in seconds. Production 10s;
+    /// minimum 1s (0 → tokio `interval` panic, clamped in `node_loop`).
     pub tick_interval_secs: u64,
-    /// MSGR-DELIVERY: сколько ждать delivery-ACK до повтора, секунды.
-    /// См. [`DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS`].
+    /// MSGR-DELIVERY: how long to wait for a delivery ACK before a retry, in seconds.
+    /// See [`DEFAULT_OUTBOX_UNACKED_DEADLINE_SECS`].
     pub unacked_deadline_secs: u64,
-    /// MSGR-DELIVERY: TTL исходящей очереди, секунды. По истечении строка
-    /// становится `dead` → UI показывает «не доставлено».
-    /// См. [`DEFAULT_OUTBOX_QUEUE_TTL_SECS`].
+    /// MSGR-DELIVERY: TTL of the outgoing queue, in seconds. On expiry the row
+    /// becomes `dead` → the UI shows "not delivered".
+    /// See [`DEFAULT_OUTBOX_QUEUE_TTL_SECS`].
     pub queue_ttl_secs: u64,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: сколько безответных повторов
-    /// стерпеть, прежде чем дополнительно отдать сообщение propagation-ноде.
-    /// См. [`DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS`].
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: how many unanswered retries
+    /// to tolerate before additionally handing the message to a propagation node.
+    /// See [`DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS`].
     pub offline_handoff_after_attempts: u32,
-    /// `DELIVERY-REDRIVE-POLICY`: что announce пира делает с его очередью.
-    /// См. [`RedriveOnAnnounce`].
+    /// `DELIVERY-REDRIVE-POLICY`: what a peer's announce does with its queue.
+    /// See [`RedriveOnAnnounce`].
     pub redrive_on_announce: RedriveOnAnnounce,
 }
 
@@ -570,46 +570,46 @@ impl Default for OutboxConfig {
     }
 }
 
-/// `COLD-START-STALL-UNDER-LOSS`: снимать ли handshake сразу по исчерпании
-/// ретрансмитов его стадии. Дефолт — да; `false` оставлен как контрфактная
-/// рука замера, а не как режим для продакшна.
+/// `COLD-START-STALL-UNDER-LOSS`: whether to drop the handshake immediately once
+/// the retransmits of its stage are exhausted. Default: yes; `false` is kept as a counterfactual
+/// measurement arm, not as a production mode.
 pub const DEFAULT_RATCHET_HANDSHAKE_FAIL_FAST: bool = true;
 
-/// `COLD-START-STALL-UNDER-LOSS`: сколько ЕЩЁ ждать после исчерпания
-/// ретрансмитов стадии, прежде чем снять запись.
+/// `COLD-START-STALL-UNDER-LOSS`: how much MORE to wait after the exhaustion
+/// of the stage's retransmits before dropping the entry.
 ///
-/// Ноль по умолчанию, и это не «на всякий случай»: ручка нужна двум замерам —
-/// фиктивной руке (снос в те же ~29 с, что и TTL: она отделяет «разблокировали
-/// очередь» от «пересдали жребий потерь») и медленным каналам, где ответ пира
-/// физически не успевает в окно стадии.
+/// Zero by default, and this is not a "just in case": the knob is needed by two measurements —
+/// a dummy arm (dropping at the same ~29 s as the TTL: it separates "unblocked the
+/// queue" from "re-rolled the loss dice") and to slow channels, where the peer's reply
+/// physically does not make it into the stage window.
 pub const DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS: u64 = 0;
 
-/// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: тянуть часть Б PQ-бандла сразу вместе с
-/// частью А, а не только по `prekey_wanted_is_set` (реальному намерению
-/// писать этому пиру). Дефолт — `false` (ленивая подтяжка, `BUNDLE-B-LAZY-PULL`
-/// остаётся поведением по умолчанию); `true` — рука A/B-замера, платящая
-/// частью Б за каждого пира, включая тех, кому писать не собираются.
+/// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: pull part B of the PQ bundle at once together with
+/// part A, and not only by `prekey_wanted_is_set` (the real intention
+/// to write to this peer). Default `false` (lazy pull, `BUNDLE-B-LAZY-PULL`
+/// stays the default behaviour); `true` is the A/B measurement arm that pays
+/// part B for every peer, including those to whom nobody intends to write.
 pub const DEFAULT_PQ_BUNDLE_EAGER_PREKEY: bool = false;
 
-/// Настройки 1-1 secure-сессии (MLS-handshake).
+/// Settings of the 1-1 secure session (MLS handshake).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct RatchetConfig {
-    /// `COLD-START-STALL-UNDER-LOSS`: считать handshake мёртвым, как только
-    /// его стадия исчерпала ретрансмиты (1+2+4 с), не досиживая
-    /// `RATCHET_PENDING_TTL` = 30 с.
+    /// `COLD-START-STALL-UNDER-LOSS`: treat the handshake as dead as soon as
+    /// its stage has exhausted its retransmits (1+2+4 s), without sitting out
+    /// `RATCHET_PENDING_TTL` = 30 s.
     ///
-    /// **Замер, ради которого ручка появилась** (`lossy_sweep`, 2 узла, 10%
-    /// потерь, 60 с, `--jobs 1`): последний ретрансмит стадии уходил на ~7-й
-    /// секунде, мёртвой она становилась на ~11-й, а запись жила до 30 с — и в
-    /// оставшиеся ~19 с КАЖДЫЙ send к этому пиру получал `AlreadyInFlight`
-    /// и молча оставался в очереди. На прогонах, где это случалось дважды,
-    /// прогон уходил в полное молчание: `e2e.silent` 60 из 60 при `failed` = 0.
+    /// **The measurement for which the knob appeared** (`lossy_sweep`, 2 nodes, 10%
+    /// loss, 60 s, `--jobs 1`): the last retransmit of the stage went out at about the 7th
+    /// second, it became dead at about the 11th, and the entry lived until 30 s, and in
+    /// the remaining ~19 s EVERY send to this peer got `AlreadyInFlight`
+    /// and silently stayed in the queue. In runs where this happened twice,
+    /// the run went into total silence: `e2e.silent` 60 of 60 with `failed` = 0.
     pub handshake_fail_fast: bool,
-    /// `COLD-START-STALL-UNDER-LOSS`: отсрочка сноса после исчерпания стадии.
-    /// См. [`DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS`].
+    /// `COLD-START-STALL-UNDER-LOSS`: the deferral of the drop after the stage is exhausted.
+    /// See [`DEFAULT_RATCHET_HANDSHAKE_STAGE_GRACE_SECS`].
     pub handshake_stage_grace_secs: u64,
-    /// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: см. [`DEFAULT_PQ_BUNDLE_EAGER_PREKEY`].
+    /// `SIM-AB-SPLIT-NO-CONFIG-LEVER`: see [`DEFAULT_PQ_BUNDLE_EAGER_PREKEY`].
     pub pq_bundle_eager_prekey: bool,
 }
 
@@ -623,222 +623,222 @@ impl Default for RatchetConfig {
     }
 }
 
-/// Чем клиент платит за право залить конверт на propagation-ноду (`PKT-F10b`).
-/// Выбор — размен «работа против метаданных», и он осознанный.
+/// What the client pays for the right to upload an envelope to a propagation node (`PKT-F10b`).
+/// The choice is a trade-off "work against metadata", and it is deliberate.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum UploadAuth {
-    /// Платить PoW (конверт `ver=4`) и остаться для ноды **анонимным**.
-    /// Дефолт: незнакомая нода — обычный случай.
+    /// Pay PoW (envelope `ver=4`) and remain **anonymous** to the node.
+    /// Default: an unknown node is the ordinary case.
     #[default]
     Stamp,
-    /// Назваться по `LINKIDENTIFY` и залить без работы (конверт `ver=3`).
-    /// Работает, только если нода держит нас в `allow_unstamped_from`.
-    /// **Цена — метаданные:** нода узнаёт, что заливал именно этот ключ
-    /// (содержимое по-прежнему закрыто, SEC-3).
+    /// Identify yourself via `LINKIDENTIFY` and upload without work (envelope `ver=3`).
+    /// Works only if the node keeps us in `allow_unstamped_from`.
+    /// **The price is metadata:** the node learns that exactly this key uploaded
+    /// (the content remains closed, SEC-3).
     Identify,
 }
 
-/// `PROP-NO-ADMISSION-NO-THROTTLE`: кого нода вообще пускает заливать/синкать.
+/// `PROP-NO-ADMISSION-NO-THROTTLE`: whom the node admits to upload/sync at all.
 ///
-/// Ортогонально [`PropagationConfig::allow_unstamped_from`]: тот — список
-/// ПРИВИЛЕГИЙ (можно без оплаты), а этот — список ДОПУСКА (можно вообще).
-/// Повесить допуск на список привилегий значило бы молча сменить смысл
-/// настройки у всех, кто её задал.
+/// Orthogonal to [`PropagationConfig::allow_unstamped_from`]: that one is the list
+/// of PRIVILEGES (may skip payment), while this one is the list of ADMISSION (may upload at all).
+/// Putting admission on the privilege list would silently change the meaning
+/// of the setting for everyone who set it.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PropagationAdmission {
-    /// Пускать всех (сегодняшнее поведение). Дефолт ⇒ нулевая регрессия и
-    /// честная контрфактная рука.
+    /// Admit everyone (today's behaviour). Default ⇒ zero regression and
+    /// an honest counterfactual arm.
     #[default]
     Open,
-    /// Пускать только тех, чей хеш ядра ключей стоит в
-    /// [`PropagationConfig::allowed_uploaders`] (приватная нода). Незнакомец
-    /// получает отказ по обоим плечам, Link при этом жив.
+    /// Admit only those whose key-core hash is in
+    /// [`PropagationConfig::allowed_uploaders`] (a private node). A stranger
+    /// is refused on both legs, while the Link stays alive.
     AllowList,
 }
 
-/// LXMF Propagation Node (Шаг 4.5) + анти-спам `PKT-F10b`.
+/// LXMF Propagation Node (Step 4.5) + anti-spam `PKT-F10b`.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields, default)]
 pub struct PropagationConfig {
-    /// Узел работает как propagation-нода (принимает чужой LXMF в очередь
-    /// store-and-forward и доставляет получателю при его Announce).
+    /// The node works as a propagation node (accepts foreign LXMF into the queue
+    /// store-and-forward and delivers to the recipient on its Announce).
     pub enabled: bool,
-    /// **Нода:** требовать оплаченный конверт (`ver=4` + валидный PoW) от
-    /// всех, кроме перечисленных в [`Self::allow_unstamped_from`].
+    /// **Node:** require a paid envelope (`ver=4` + valid PoW) from
+    /// everyone except those listed in [`Self::allow_unstamped_from`].
     ///
-    /// До `PKT-F10b` флаг был надгробием: он обещал LXMF-штамп над plaintext'ом,
-    /// которого нода не видит (SEC-3), поэтому `true` валил загрузку конфига
-    /// (`PKT-F10`). Теперь работа считается над байтами КОНВЕРТА, нода
-    /// проверяет её не расшифровывая — и флаг снова означает ровно то, что
-    /// написано. Дефолт `true`: незащищённая очередь заполняется бесплатно.
+    /// Before `PKT-F10b` the flag was a tombstone: it promised an LXMF stamp over the plaintext,
+    /// which the node does not see (SEC-3), so `true` broke config loading
+    /// (`PKT-F10`). Now the work is computed over the ENVELOPE bytes, and the node
+    /// checks it without decrypting, and the flag again means exactly what
+    /// it says. Default `true`: an unprotected queue fills up for free.
     pub enforce_stamps: bool,
-    /// Стоимость PoW в битах: отправитель перебирает ≈`2^cost` кандидатов,
-    /// нода проверяет один хеш. Дефолт [`DEFAULT_STAMP_COST`] = **10** —
-    /// осознанное отклонение от reference-минимума LXMF (13 =
+    /// The PoW cost in bits: the sender tries ≈`2^cost` candidates,
+    /// the node checks one hash. Default [`DEFAULT_STAMP_COST`] = **10** —
+    /// a deliberate deviation from the LXMF reference minimum (13 =
     /// `max(0, PROPAGATION_COST(16) - FLEX(3))`, `LXMRouter.py:2121`).
     ///
-    /// **Цена замерена, а не оценена** (`stamp_cost_price_measured`, release,
-    /// одно ядро десктопа): `10` → **0.33 с**, `13` → 2.65 с, `16` → 22.4 с.
-    /// На слабом Android ждать ×5–10 от этих чисел, и платится это на КАЖДУЮ
-    /// заливку в офлайн — то есть прямо в UX первого офлайн-сообщения.
-    /// **Почему 10, а не 13 (решение автора 2026-07-31):** у LXMF штамп
-    /// считает десктопный демон, у нас — телефон в кармане, и 2.65 с ядра
-    /// десктопа означают на нём ~15–25 с ожидания на КАЖДОЕ офлайн-сообщение.
-    /// Асимметрия «отправитель платит `2^cost`, нода проверяет один хеш» от
-    /// понижения не страдает: она множительная, а не аддитивная, и хранилище
-    /// ноды защищает вместе со вторым рычагом — потолками очереди.
+    /// **The price was measured, not estimated** (`stamp_cost_price_measured`, release,
+    /// one desktop core): `10` → **0.33 s**, `13` → 2.65 s, `16` → 22.4 s.
+    /// On a weak Android expect ×5–10 on top of these numbers, and it is paid on EVERY
+    /// upload while offline, that is, right in the UX of the first offline message.
+    /// **Why 10 and not 13 (the decision of 2026-07-31):** for LXMF the stamp
+    /// is computed by a desktop daemon; for us it is a phone in a pocket, and 2.65 s of a core
+    /// of a desktop mean ~15–25 s of waiting on it for EVERY offline message.
+    /// The asymmetry "the sender pays `2^cost`, the node checks one hash" does not suffer
+    /// from lowering: it is multiplicative, not additive, and the node's storage
+    /// is protected together with the second lever: the queue caps.
     ///
-    /// **Объявленная узлом цена побеждает эту, а не наоборот.** G6 научил
-    /// announce её сообщать: поле `[10..14]` в app-data (раскладка — шапка
-    /// `pn_announce.rs`, поле `PnAnnounce::stamp_cost`), клиент несёт его в
-    /// `node_stamp_cost` и платит
-    /// `node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost)` — греп по этому
-    /// выражению в `node.rs` даёт ровно одно попадание. То есть
-    /// значение отсюда — **фолбэк** на случай, когда узел о себе не сказал.
-    /// Прежняя редакция комментария утверждала обратное («сообщать её в
-    /// announce мы не умеем»); она снята, а не вычеркнута молча, потому что
-    /// служила посылкой находок. Различитель — собственный тест
-    /// `announced_stamp_cost_wins_over_local_config` (`node/tests.rs`, греп по
-    /// имени — одно попадание; номер строки здесь не живёт, файл движется):
-    /// конверт собирается при `stamp_cost: 8` с объявленной ценой `Some(2)` и
-    /// обязан нести штамп, посчитанный на `2`.
+    /// **The price declared by the node overrides this one, not the other way round.** G6 taught
+    /// the announce to report it: field `[10..14]` in app-data (layout: header of
+    /// `pn_announce.rs`, field `PnAnnounce::stamp_cost`), the client carries it into
+    /// `node_stamp_cost` and pays
+    /// `node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost)` — a grep for this
+    /// expression in `node.rs` gives exactly one hit. That is,
+    /// the value here is a **fallback** for when the node has not said anything about itself.
+    /// The previous wording of the comment claimed the opposite ("report it in
+    /// announce cannot do it"); it was removed, not silently struck out, because
+    /// it served as the premise of findings. The discriminator is the dedicated test
+    /// `announced_stamp_cost_wins_over_local_config` (`node/tests.rs`, grep by
+    /// name gives one hit; the line number does not live here, the file moves):
+    /// the envelope is built with `stamp_cost: 8` and a declared price of `Some(2)`, and
+    /// must carry a stamp computed for `2`.
     ///
-    /// `0` = работа не требуется (сцены симулятора; в проде = выключить
-    /// анти-спам, лучше уж `enforce_stamps = false` честно).
+    /// `0` = no work required (simulator scenes; in production it means switching off
+    /// anti-spam; better honestly `enforce_stamps = false`).
     pub stamp_cost: u32,
-    /// **Нода:** кому можно заливать без оплаты. Элемент — hex-хеш ЯДРА
-    /// ключей загружающего (`SHA-256(X25519_pub ‖ Ed25519_pub)`, 48 симв),
-    /// то есть ровно то, что доказывает `LINKIDENTIFY`. Это НЕ адрес
-    /// назначения: адрес PQ-привязанной identity считается с ML-DSA-ключом,
-    /// которого в LINKIDENTIFY нет (см. `PublicIdentity::hash`).
+    /// **Node:** who may upload without payment. Each element is the hex hash of the CORE
+    /// of the uploader's keys (`SHA-256(X25519_pub ‖ Ed25519_pub)`, 48 chars),
+    /// that is, exactly what `LINKIDENTIFY` proves. This is NOT the
+    /// destination address: the address of a PQ-bound identity is computed with the ML-DSA key,
+    /// which is absent from LINKIDENTIFY (see `PublicIdentity::hash`).
     pub allow_unstamped_from: Vec<String>,
-    /// **Нода:** политика допуска (`PROP-NO-ADMISSION-NO-THROTTLE`). `Open`
-    /// (дефолт) — пускать всех; `AllowList` — только
-    /// [`Self::allowed_uploaders`] (приватная нода).
+    /// **Node:** admission policy (`PROP-NO-ADMISSION-NO-THROTTLE`). `Open`
+    /// (default): admit everyone; `AllowList`: only
+    /// [`Self::allowed_uploaders`] (a private node).
     pub admission: PropagationAdmission,
-    /// **Нода:** при [`PropagationAdmission::AllowList`] — кому вообще можно
-    /// заливать и синкать. Элемент — hex-хеш ЯДРА ключей (48 симв), тот же
-    /// формат, что [`Self::allow_unstamped_from`]; отдельный список, потому
-    /// что «пущен» и «пущен без оплаты» — разные решения оператора.
+    /// **Node:** with [`PropagationAdmission::AllowList`], whom may be admitted at all to
+    /// upload and sync. Each element is the hex hash of the CORE of keys (48 chars), the same
+    /// format as [`Self::allow_unstamped_from`]; a separate list, because
+    /// "admitted" and "admitted without payment" are different operator decisions.
     pub allowed_uploaders: Vec<String>,
-    /// **Клиент:** чем платим за заливку — работой или именем.
+    /// **Client:** what we pay for the upload with — work or a name.
     pub upload_auth: UploadAuth,
-    /// **Нода:** потолок очереди в байтах (сумма размеров сообщений).
-    /// Переполнение вытесняет самые тяжёлые (`возраст × размер`, порт
-    /// `LXMRouter.clean_message_store`). `0` = без потолка (было до
-    /// `PKT-F10b`, и это означало «растём до диска»).
+    /// **Node:** the queue cap in bytes (the sum of message sizes).
+    /// On overflow the heaviest are evicted (`age × size`, a port of
+    /// `LXMRouter.clean_message_store`). `0` = no cap (it was before
+    /// `PKT-F10b`, and this meant "growing until the disk is full").
     pub max_queue_bytes: i64,
-    /// **Нода:** потолок на ОДНОГО получателя. Флуд в один адрес вытесняет
-    /// только его собственную очередь, а не чужие. У LXMF такого нет.
+    /// **Node:** the cap per ONE recipient. A flood to one address evicts
+    /// only its own queue, not others'. LXMF has no such thing.
     pub max_queue_bytes_per_dest: i64,
-    /// **Нода:** `CHANNEL-S3` — потолок архива ОДНОГО канала в байтах постов.
-    /// Сверх него вытесняются самые старые посты канала. `0` = без потолка.
+    /// **Node:** `CHANNEL-S3`: the cap on the archive of ONE channel, in bytes of posts.
+    /// Beyond it, the oldest channel posts are evicted. `0` = no cap.
     pub archive_bytes_per_channel: i64,
-    /// **Нода:** сколько секунд пост канала живёт в архиве; GC на тике
-    /// очереди.
+    /// **Node:** how many seconds a channel post lives in the archive; GC on the tick
+    /// of the queue.
     pub archive_ttl_secs: u64,
-    /// Hex (48 симв = `ADDRESS_LEN` = 24 байта) destination-hash propagation-ноды, КУДА
-    /// клиент пушит LXMF для оффлайн-получателя (Шаг 4.5 Phase 3 client-side).
-    /// `None` = клиент не использует propagation (fail как раньше).
+    /// Hex (48 chars = `ADDRESS_LEN` = 24 bytes) destination hash of the propagation node TO WHICH
+    /// the client pushes LXMF for an offline recipient (Step 4.5 Phase 3 client-side).
+    /// `None` = the client does not use propagation (fail as before).
     pub node_dest_hex: Option<String>,
-    /// `PROP-PEER-SYNC-ABSENT`, слой 1. **Нода:** с какими СОСЕДНИМИ
-    /// propagation-нодами оператор разрешает синхронизировать очередь.
-    /// Элемент — hex-destination-hash соседней ноды (48 симв = `ADDRESS_LEN`),
-    /// тот же формат, что [`Self::node_dest_hex`], а НЕ хеш ядра ключей из
-    /// [`Self::allow_unstamped_from`]: сюда мы дозваниваемся, а не сверяем
-    /// предъявленное имя.
+    /// `PROP-PEER-SYNC-ABSENT`, layer 1. **Node:** with which NEIGHBOURING
+    /// propagation nodes the operator allows the queue to be synchronised.
+    /// Each element is the hex destination hash of a neighbouring node (48 chars = `ADDRESS_LEN`),
+    /// the same format as [`Self::node_dest_hex`], and NOT the key-core hash from
+    /// [`Self::allow_unstamped_from`]: here we dial out, we do not check
+    /// the presented name.
     ///
-    /// # Почему список оператора, а не автопиринг (решение автора 2026-09-03)
+    /// # Why an operator list rather than autopeering (the decision of 2026-09-03)
     ///
-    /// У эталона тут развилка, живущая флагами: `autopeer` /
-    /// `autopeer_maxdepth` набирают соседей по announce, `static_peers` /
-    /// `from_static_only` держат ровно то, что вписал оператор
-    /// (`LXMRouter.py:91-92`). **Взята вторая ветка, и первая не строится даже
-    /// под флагом.** Причина — метадата-приватность, а не простота: автопиринг
-    /// требует, чтобы узел ПУБЛИЧНО объявлял себя propagation-нодой и принимал
-    /// незнакомых соседей, после чего состав сети нод перечисляется любым
-    /// наблюдателем, слушающим announce. Для гражданского мессенджера это и
-    /// есть та карта, которую собирать не надо.
+    /// The reference implementation has a fork here, living in flags: `autopeer` /
+    /// `autopeer_maxdepth` collect neighbours from announces, `static_peers` /
+    /// `from_static_only` hold exactly what the operator entered
+    /// (`LXMRouter.py:91-92`). **The second branch is taken, and the first is not built even
+    /// behind a flag.** The reason is metadata privacy, not simplicity: autopeering
+    /// requires that the node PUBLICLY declare itself a propagation node and accept
+    /// unknown neighbours, after which the membership of the node network is enumerated by any
+    /// observer listening to announces. For a civilian messenger that is exactly
+    /// the map that must not be assembled.
     ///
-    /// Имя `peers`, а не `static_peers`: «static» у эталона противопоставлено
-    /// динамически набранным, а у нас другого рода пиров не бывает — приставка
-    /// обещала бы несуществующую вторую половину. Греп-якорь на эталонные
-    /// имена (`static_peers`, `autopeer`, `from_static_only`, `max_peers`)
-    /// живёт в этом абзаце намеренно.
+    /// The name `peers`, not `static_peers`: in the reference, "static" is contrasted with
+    /// dynamically collected peers, and we have no other kind of peers: the prefix
+    /// would promise a non-existent second half. The grep anchor on the reference
+    /// names (`static_peers`, `autopeer`, `from_static_only`, `max_peers`)
+    /// lives in this paragraph on purpose.
     ///
-    /// **Ограничителя `max_peers` нет** и он не нужен: длину списка задаёт
-    /// оператор руками, а защищал `max_peers` от автонабора.
+    /// **There is no `max_peers` limiter** and it is not needed: the length of the list is set
+    /// by the operator by hand, and `max_peers` protected against automatic collection.
     pub peers: Vec<String>,
-    /// **Нода:** сколько конвертов доставки узел ведёт ОДНОВРЕМЕННО, когда
-    /// получатель вернулся к непустой очереди.
+    /// **Node:** how many delivery envelopes the node runs SIMULTANEOUSLY, when
+    /// the recipient has returned to a non-empty queue.
     ///
-    /// Считаются обе фазы одного конверта — Link, ждущий `LinkProof`, и
-    /// начатый по нему Resource, — потому что фаза-1 сама по себе не потолок:
-    /// на быстром канале `LinkProof` возвращается за миллисекунды, слот
-    /// освобождается, и следующий announce поставил бы столько же передач
-    /// поверх ещё не доехавших.
+    /// Both phases of one envelope are counted: the Link waiting for `LinkProof`, and
+    /// the Resource started on it, because phase 1 by itself is not a cap:
+    /// on a fast channel `LinkProof` returns within milliseconds, the slot
+    /// is freed, and the next announce would queue as many transfers
+    /// on top of those not yet arrived.
     ///
-    /// `0` = без потолка (поведение до `PROP-DELIVERY-FANOUT-UNCAPPED`:
-    /// N конвертов = N одновременных `LinkRequest` в эфир — измерено
-    /// `prop_fanout_cap.rs`, M = N при N до 50 включительно).
+    /// `0` = no cap (behaviour before `PROP-DELIVERY-FANOUT-UNCAPPED`:
+    /// N envelopes = N simultaneous `LinkRequest`s on the air, measured
+    /// `prop_fanout_cap.rs`, M = N for N up to and including 50).
     pub max_concurrent_deliveries: usize,
-    /// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): после скольких отказов
-    /// подряд от ОДНОЙ доказанной личности (в окне [`Self::throttle_secs`])
-    /// нода начинает отвечать ей `0xF6` по обоим плечам. `0` = выключено
-    /// (дефолт).
+    /// `PROP-NO-ADMISSION-NO-THROTTLE` (throttle): after how many refusals
+    /// in a row from ONE proven identity (within the window [`Self::throttle_secs`])
+    /// the node starts answering it with `0xF6` on both legs. `0` = off
+    /// (default).
     ///
-    /// **Честная граница, названная до кода:** троттл по личности обходится
-    /// генерацией новой личности (она бесплатна), поэтому это инструмент
-    /// оператора против конкретного злоупотребляющего клиента, а НЕ защита от
-    /// DoS. Защиту от DoS держат штампы и глобальный бюджет. Дефолт `0`,
-    /// потому что «включено по умолчанию» читалось бы как анти-DoS, которым
-    /// троттл не является.
+    /// **An honest boundary, named before the code:** a throttle per identity is bypassed
+    /// by generating a new identity (it is free), so this is a tool
+    /// of the operator against a specific abusive client, and NOT a protection against
+    /// DoS. Protection against DoS is held by the stamps and the global budget. Default `0`,
+    /// because "enabled by default" would read as anti-DoS, which
+    /// a throttle is not.
     pub throttle_after_rejects: u32,
-    /// Окно троттла в секундах: отказы старше окна забываются, и по истечении
-    /// окна троттл снимается. Смысл имеет только при
+    /// The throttle window in seconds: refusals older than the window are forgotten, and on expiry
+    /// the window the throttle is lifted. It has meaning only when
     /// [`Self::throttle_after_rejects`] > 0.
     pub throttle_secs: u64,
 }
 
-/// Стоимость PoW по умолчанию. **Не** reference-минимум LXMF (13) — см.
-/// [`PropagationConfig::stamp_cost`]: замер 2.65 с против 0.33 с на ядро
-/// десктопа, и платит это телефон на каждой офлайн-заливке.
+/// Default PoW cost. **Not** the LXMF reference minimum (13): see
+/// [`PropagationConfig::stamp_cost`]: measured 2.65 s against 0.33 s on one core
+/// of a desktop, and a phone pays it on every offline upload.
 pub const DEFAULT_STAMP_COST: u32 = 10;
-/// `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: потолок цены, которую клиент
-/// готов заплатить ЧУЖОМУ узлу.
+/// `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: the cap on the price the client
+/// is willing to pay to a FOREIGN node.
 ///
-/// Цену объявляет сам узел (G6), клиент брал её без всякого клампа — а
-/// `crate::stamp::stamp_valid` при `target_cost > 256` ложен **всегда**, тогда
-/// как `generate_envelope_stamp` крутит `loop` без предела итераций. То есть
-/// объявленные 257 и выше — не «дорого», а невыполнимо с нулевой
-/// вероятностью выхода: поток `spawn_blocking` жжёт ядро навсегда (на телефоне
-/// это батарея), а результат ждут `.await`'ом прямо в арме `node_loop`.
+/// The node declares the price itself (G6), and the client took it without any clamp, and
+/// `crate::stamp::stamp_valid` is **always** false when `target_cost > 256`, whereas
+/// `generate_envelope_stamp` spins a `loop` with no iteration limit. That is,
+/// a declared 257 or above is not "expensive" but infeasible, with zero
+/// probability of exit: the `spawn_blocking` thread burns a core forever (on a phone
+/// that is the battery), and the result is awaited with `.await` right in the `node_loop` arm.
 ///
-/// **Значение = 16** — reference-максимум LXMF (`PROPAGATION_COST`) и верхняя
-/// точка замеренной шкалы [`PropagationConfig::stamp_cost`]: 22.4 с на ядро
-/// десктопа, ×5–10 на слабом Android. Выше этого узел просит не денег, а
-/// нашего процессора, и честный ответ — отказ от заливки, а не молчаливая
-/// оплата.
+/// **Value = 16**: the LXMF reference maximum (`PROPAGATION_COST`) and the upper
+/// point of the measured scale of [`PropagationConfig::stamp_cost`]: 22.4 s on one core
+/// of a desktop, ×5–10 on a weak Android. Above this the node asks not for money, but for
+/// our CPU, and the honest answer is a refusal of the upload, not a silent
+/// payment.
 pub const MAX_ACCEPTED_STAMP_COST: u32 = 16;
-/// Потолок очереди по умолчанию: 64 МиБ.
+/// Queue cap by default: 64 MiB.
 pub const DEFAULT_MAX_QUEUE_BYTES: i64 = 64 * 1024 * 1024;
-/// Потолок на получателя по умолчанию: 4 МиБ.
+/// Per-recipient cap by default: 4 MiB.
 pub const DEFAULT_MAX_QUEUE_BYTES_PER_DEST: i64 = 4 * 1024 * 1024;
-/// Сколько конвертов доставки нода ведёт одновременно по умолчанию — см.
+/// How many delivery envelopes the node runs at once by default — see
 /// [`PropagationConfig::max_concurrent_deliveries`].
 ///
-/// Числа в имени нет намеренно: значение переживёт не всякую сцену, а имя
-/// переживает значение.
+/// The number is not in the name on purpose: the value will outlive not every scene, while the name
+/// outlives the value.
 pub const DEFAULT_MAX_CONCURRENT_DELIVERIES: usize = 4;
-/// Окно троттла по умолчанию, секунды. Значимо только когда оператор включил
-/// троттл (`throttle_after_rejects` > 0); сам троттл по умолчанию выключен.
+/// Throttle window by default, in seconds. Meaningful only when the operator has enabled
+/// the throttle (`throttle_after_rejects` > 0); the throttle itself is off by default.
 pub const DEFAULT_THROTTLE_SECS: u64 = 60;
 
-/// `CHANNEL-S3`: архив канала на ноде по умолчанию — 1 МиБ постов.
+/// `CHANNEL-S3`: the channel archive on the node by default: 1 MiB of posts.
 pub const DEFAULT_ARCHIVE_BYTES_PER_CHANNEL: i64 = 1024 * 1024;
-/// `CHANNEL-S3`: срок поста в архиве по умолчанию — 30 дней, как у очереди.
+/// `CHANNEL-S3`: the post lifetime in the archive by default: 30 days, as for the queue.
 pub const DEFAULT_ARCHIVE_TTL_SECS: u64 = 30 * 24 * 3600;
 
 impl Default for PropagationConfig {
@@ -865,25 +865,25 @@ impl Default for PropagationConfig {
 }
 
 impl PropagationConfig {
-    /// Распарсить `node_dest_hex` в destination-hash ноды.
-    /// `None` если поле не задано / некорректный hex / не та ширина.
+    /// Parse `node_dest_hex` into the node's destination hash.
+    /// `None` if the field is not set / invalid hex / wrong width.
     ///
-    /// `PROP-NODE-DEST-HEX-TYPO-SILENT`: два отказа из трёх кричат, как у
-    /// соседей по этому же `impl` ([`Self::allow_unstamped_hashes`],
-    /// [`Self::allowed_uploader_hashes`]). Молчать здесь дороже, чем там:
-    /// поле вводит оператор руками (48 hex-символов), а одна опечатка
-    /// выключает офлайн-плечо целиком — вызывающий на «не hex», «не та
-    /// ширина» и «нода не настроена» получает один и тот же `None`
-    /// (`OfflineDecline::NoNode`), и различить их по нему нечем.
-    /// «Поле не задано» остаётся тихим: это штатная конфигурация.
+    /// `PROP-NODE-DEST-HEX-TYPO-SILENT`: two of the three refusals shout, as the
+    /// neighbours in this same `impl` ([`Self::allow_unstamped_hashes`],
+    /// [`Self::allowed_uploader_hashes`]). Staying silent here costs more than there:
+    /// the operator enters the field by hand (48 hex characters), and a single typo
+    /// switches the offline leg off entirely: the caller gets "not hex", "wrong
+    /// width" and "node not configured" the same `None`
+    /// (`OfflineDecline::NoNode`), and there is no way to tell them apart by it.
+    /// "Field not set" stays silent: that is the normal configuration.
     pub fn node_dest(&self) -> Option<[u8; ADDRESS_LEN]> {
         let h = self.node_dest_hex.as_ref()?;
         parse_address_hex(h, "propagation.node_dest_hex", "офлайн-плечо выключено")
     }
 
-    /// Разобранный `allow_unstamped_from`. Нечитаемые элементы отбрасываются
-    /// с warn'ом: молча принять «список из нуля адресов» значило бы
-    /// требовать оплату с того, кого оператор считал впущенным.
+    /// Parsed `allow_unstamped_from`. Unreadable elements are discarded
+    /// with a warning: silently accepting "a list of zero addresses" would mean
+    /// demanding payment from someone the operator considered admitted.
     pub fn allow_unstamped_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.allow_unstamped_from
             .iter()
@@ -893,11 +893,11 @@ impl PropagationConfig {
             .collect()
     }
 
-    /// Разобранный `allowed_uploaders` (`PROP-NO-ADMISSION-NO-THROTTLE`).
-    /// Тот же разбор, что у [`Self::allow_unstamped_hashes`], но
-    /// отдельный список: нечитаемый элемент отбрасывается с warn'ом, потому
-    /// что молча сузить/расширить круг допущенных значило бы либо запереть
-    /// оператора снаружи собственной ноды, либо впустить лишнего.
+    /// Parsed `allowed_uploaders` (`PROP-NO-ADMISSION-NO-THROTTLE`).
+    /// The same parsing as [`Self::allow_unstamped_hashes`], but
+    /// a separate list: an unreadable element is discarded with a warning, because
+    /// silently narrowing/widening the circle of admitted would mean either locking
+    /// the operator out of their own node, or letting in someone extra.
     pub fn allowed_uploader_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.allowed_uploaders
             .iter()
@@ -907,17 +907,17 @@ impl PropagationConfig {
             .collect()
     }
 
-    /// Разобранный [`Self::peers`] (`PROP-PEER-SYNC-ABSENT`, слой 1).
+    /// Parsed [`Self::peers`] (`PROP-PEER-SYNC-ABSENT`, layer 1).
     ///
-    /// Тот же разбор, что у соседей по `impl`; формат элемента совпадает с
-    /// [`Self::node_dest_hex`], а не со списками хешей ядра. Нечитаемый
-    /// элемент отбрасывается с warn'ом — молча принять «список из нуля пиров»
-    /// значило бы выключить синк целиком там, где оператор его включал, и
-    /// отличить это от «пиров не задано» было бы нечем.
+    /// The same parsing as for the neighbours in `impl`; the element format matches
+    /// [`Self::node_dest_hex`], not the core hash lists. An unreadable
+    /// element is discarded with a warning: silently accepting "a list of zero peers"
+    /// would mean switching sync off entirely where the operator had enabled it, and
+    /// there would be no way to tell this apart from "no peers set".
     ///
-    /// Порядок сохраняется, дубликаты **не** снимаются: и то и другое —
-    /// решение уровня таблицы пиров ([`crate::prop_peer::PeerTable`]), которой
-    /// известен собственный адрес узла; разбор конфига своего адреса не знает.
+    /// The order is kept, duplicates are **not** removed: both are
+    /// decisions of the peer-table level ([`crate::prop_peer::PeerTable`]), which
+    /// knows the node's own address; config parsing does not know its own address.
     pub fn peer_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.peers
             .iter()
@@ -951,52 +951,52 @@ fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS
     }
 }
 
-/// Per-interface настройки. Сейчас только зарезервированное `mode = "full"`.
-/// Полный `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
-/// отложен до Шага 6 — see `docs/rns-diff/transport-routing.md` (`MODE_*`, G10).
+/// Per-interface settings. Currently only the reserved `mode = "full"`.
+/// The full `MODE_*` (Access Point / Roaming / Boundary / Gateway / Point-to-Point)
+/// is deferred to Step 6 — see `docs/rns-diff/transport-routing.md` (`MODE_*`, G10).
 #[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {
     pub mode: InterfaceMode,
-    /// Имя IFAC-сегмента сети (RNS `networkname`). IFAC активен при заданном
-    /// name И/ИЛИ passphrase.
+    /// Name of the network's IFAC segment (RNS `networkname`). IFAC is active when
+    /// name AND/OR passphrase is set.
     #[serde(default)]
     pub network_name: Option<String>,
-    /// Passphrase IFAC-сегмента (RNS `passphrase`).
+    /// Passphrase of the IFAC segment (RNS `passphrase`).
     #[serde(default)]
     pub passphrase: Option<String>,
-    /// Размер IFAC-токена в БИТАХ (как в RNS-конфиге). `None` → дефолт
-    /// интерфейса. Резолвится в байты через [`InterfaceConfig::ifac_size_bytes`].
+    /// Size of the IFAC token in BITS (as in the RNS config). `None` → default
+    /// of the interface. Resolved to bytes via [`InterfaceConfig::ifac_size_bytes`].
     #[serde(default)]
     pub ifac_size: Option<u32>,
 }
 
-/// L0 deferral: только `Full`. Любое другое значение валит парсинг.
+/// L0 deferral: only `Full`. Any other value breaks parsing.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum InterfaceMode {
     #[default]
     Full,
-    // PointToPoint / AccessPoint / Roaming / Boundary / Gateway — добавим в Шаге 6.
+    // PointToPoint / AccessPoint / Roaming / Boundary / Gateway: to be added in Step 6.
 }
 
 impl InterfaceConfig {
-    /// RNS `TCPInterface.DEFAULT_IFAC_SIZE` — 16 байт (Min = TCP-транспорт;
+    /// RNS `TCPInterface.DEFAULT_IFAC_SIZE`: 16 bytes (Min = TCP transport;
     /// `RNS/Interfaces/TCPInterface.py:77`).
     const DEFAULT_IFAC_SIZE_BYTES: usize = 16;
-    /// RNS `IFAC_MIN_SIZE`(1 байт) × 8 — минимально принимаемый размер в битах
+    /// RNS `IFAC_MIN_SIZE` (1 byte) × 8: the minimum accepted size in bits
     /// (`Reticulum.py:148,721`).
     const IFAC_MIN_BITS: u32 = 8;
 
-    /// IFAC включён, если задан `network_name` и/или `passphrase` (RNS:
-    /// интерфейс получает IFAC при `ifac_netname` ИЛИ `ifac_netkey`).
+    /// IFAC is enabled if `network_name` and/or `passphrase` is set (RNS:
+    /// the interface gets IFAC with `ifac_netname` OR `ifac_netkey`).
     pub fn ifac_enabled(&self) -> bool {
         self.network_name.is_some() || self.passphrase.is_some()
     }
 
-    /// Размер IFAC-токена в БАЙТАХ. RNS-семантика (`Reticulum.py:719-722`):
-    /// конфиг в битах принимается лишь при `>= IFAC_MIN_SIZE*8`, хранится как
-    /// `bits // 8`; иначе — дефолт интерфейса (TCP = 16 байт).
+    /// Size of the IFAC token in BYTES. RNS semantics (`Reticulum.py:719-722`):
+    /// a config in bits is accepted only when `>= IFAC_MIN_SIZE*8`, and is stored as
+    /// `bits // 8`; otherwise the interface default applies (TCP = 16 bytes).
     pub fn ifac_size_bytes(&self) -> usize {
         match self.ifac_size {
             Some(bits) if bits >= Self::IFAC_MIN_BITS => (bits / 8) as usize,
@@ -1020,58 +1020,58 @@ impl std::fmt::Debug for InterfaceConfig {
     }
 }
 
-/// Отказ загрузки `config.toml`.
+/// Failure to load `config.toml`.
 ///
-/// Три варианта — не таксономия «на будущее», а три РАЗНЫХ ответа
-/// пользователю: среда не отдала файл; в файле опечатка, которую надо
-/// поправить буквой; файл написан без единой опечатки и просит того, чего
-/// узел не умеет. Прежний `anyhow::Error` эту разницу нёс только текстом,
-/// поэтому вызывающая сторона различала случаи либо никак, либо подстрокой.
+/// The three variants are not a taxonomy "for the future", but three DIFFERENT answers
+/// to the user: the environment did not provide the file; the file has a typo to be
+/// fixed by a letter; the file is written without a single typo and asks for something that
+/// the node cannot do. The former `anyhow::Error` carried this difference only in the text,
+/// so the caller distinguished the cases either not at all, or by a substring.
 ///
-/// Различитель нужен раньше выбора поведения: `min-ffi` сегодня гасит ЛЮБОЙ
-/// отказ дефолтом (`NodeApi::load_config_at`), и решить «блокировать запуск
-/// или нет» можно только зная, какой это из трёх случаев.
+/// The discriminator is needed before choosing the behaviour: `min-ffi` today swallows ANY
+/// refusal with the default (`NodeApi::load_config_at`), and deciding "block the start
+/// or not" can only be done by knowing which of the three cases this is.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    /// Файл есть, но не прочитался: права, битый носитель, не-UTF-8.
-    /// Отвечает среде, а не содержимому конфига.
+    /// The file exists but could not be read: permissions, a broken medium, non-UTF-8.
+    /// It answers for the environment, not for the config contents.
     #[error("read config {}", path.display())]
     Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    /// TOML не лёг на схему: опечатка в имени секции или поля, неизвестное
-    /// значение enum-поля, не тот тип. Пользователь промахнулся пальцами —
-    /// лечится правкой буквы.
+    /// The TOML does not fit the schema: a typo in a section or field name, an unknown
+    /// value of an enum field, the wrong type. The user mis-typed with their fingers:
+    /// it is fixed by correcting a letter.
     #[error("parse config {}", path.display())]
     Malformed {
         path: PathBuf,
         #[source]
         source: toml::de::Error,
     },
-    /// Файл разобран целиком, опечаток в нём нет — он просит
-    /// функциональности, которой в узле не существует (сегодня: несколько
-    /// IFAC-сегментов при node-global IFAC-контексте, см.
-    /// [`Config::validate_ifac`]). Правкой буквы не лечится.
+    /// The file parses in full, with no typos: it asks for
+    /// functionality that does not exist in the node (today: several
+    /// IFAC segments with a node-global IFAC context, see
+    /// [`Config::validate_ifac`]). It is not fixed by correcting a letter.
     #[error("config {}: {detail}", path.display())]
     Unsupported { path: PathBuf, detail: String },
 }
 
-/// Отказ [`Config::resolve_ifac`]: IFAC-контекст в Min один на узел, а
-/// сегментов в конфиге названо несколько.
+/// Refusal of [`Config::resolve_ifac`]: the IFAC context in Min is one per node, while
+/// several segments are named in the config.
 ///
-/// `IFAC-RESOLVE-CANNOT-EXPRESS-REFUSAL`: прежняя сигнатура `Option` укладывала
-/// в `None` два РАЗНЫХ ответа — «IFAC не настроен» и «конфиг неподдержан», —
-/// поэтому отказ приходилось держать только на загрузке, а `Config`, собранный
-/// в обход неё, молча получал контекст одного из названных сегментов. Замер на
-/// сцене `TWO_IFAC_SEGMENTS`: `resolve_ifac` отдавал рабочий контекст,
-/// собранный из сегмента `bravo`.
+/// `IFAC-RESOLVE-CANNOT-EXPRESS-REFUSAL`: the former `Option` signature packed
+/// into `None` two DIFFERENT answers — "IFAC not configured" and "config unsupported" —
+/// so the refusal had to be kept only at load time, and a `Config` assembled
+/// bypassing it silently got the context of one of the named segments. Measured on
+/// the scene `TWO_IFAC_SEGMENTS`: `resolve_ifac` returned a working context,
+/// assembled from the segment `bravo`.
 ///
-/// Тип свой, а не [`ConfigError`]: у того каждый вариант несёт `path`, а
-/// `resolve_ifac` пути не знает и знать не должен — он отвечает про
-/// СОДЕРЖИМОЕ, кто бы это содержимое ни собрал. Путь дописывает загрузчик
-/// ([`Config::validate_ifac`]), и текст отказа у обоих один и тот же.
+/// The type is its own, not [`ConfigError`]: each variant of that one carries `path`, while
+/// `resolve_ifac` does not know and must not know the path: it answers about
+/// the CONTENTS, whoever assembled those contents. The loader appends the path
+/// ([`Config::validate_ifac`]), and the refusal text is the same for both.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "IFAC segments: {configured} configured, at most {supported} supported. \
@@ -1080,20 +1080,20 @@ pub enum ConfigError {
      answer. Segments: {segments}. Leave exactly one."
 )]
 pub struct IfacUnsupported {
-    /// Сколько сегментов с включённым IFAC названо в конфиге.
+    /// How many segments with IFAC enabled are named in the config.
     pub configured: usize,
-    /// Сколько узел умеет (`Config::MAX_IFAC_SEGMENTS`, сегодня 1).
+    /// How many the node supports (`Config::MAX_IFAC_SEGMENTS`, today 1).
     pub supported: usize,
-    /// Перечисление сегментов ПО ИМЕНИ, отсортированное. Passphrase сюда не
-    /// попадает: текст уезжает в лог узла.
+    /// The list of segments BY NAME, sorted. The passphrase does not
+    /// get in here: the text goes to the node log.
     pub segments: String,
 }
 
 impl Config {
-    /// Загрузить конфиг из произвольного пути. Если файла нет — вернуть дефолты.
+    /// Load the config from an arbitrary path. If the file is missing, return the defaults.
     ///
-    /// Путь приходит снаружи: CLI резолвит XDG (`$XDG_CONFIG_HOME/min/config.toml`),
-    /// Android FFI передаёт `Context.getFilesDir()/config.toml`.
+    /// The path comes from outside: the CLI resolves XDG (`$XDG_CONFIG_HOME/min/config.toml`),
+    /// Android FFI passes `Context.getFilesDir()/config.toml`.
     pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
         if !path.exists() {
             return Ok(Self::default());
@@ -1111,29 +1111,29 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Сколько IFAC-сегментов узел умеет обслуживать одновременно. Ровно один:
-    /// IFAC-контекст в Min node-global ([`Config::resolve_ifac`]), per-interface
-    /// routing отложен вместе с `MODE_*` (Шаг 6).
+    /// How many IFAC segments the node can serve at once. Exactly one:
+    /// the IFAC context in Min is node-global ([`Config::resolve_ifac`]), per-interface
+    /// routing is deferred together with `MODE_*` (Step 6).
     const MAX_IFAC_SEGMENTS: usize = 1;
 
-    /// Границы `announce.rate_cap_percent` — ПРОЦЕНТЫ полосы интерфейса, не
-    /// доля. Ноль законен (осознанно молчащий узел), выше сотни смысла нет:
-    /// потолок не может быть шире самого канала.
+    /// The bounds of `announce.rate_cap_percent` are PERCENTAGES of the interface bandwidth, not
+    /// a share. Zero is legal (a deliberately silent node); above one hundred there is no sense:
+    /// a cap cannot be wider than the channel itself.
     const ANNOUNCE_RATE_CAP_PERCENT_MIN: f32 = 0.0;
     const ANNOUNCE_RATE_CAP_PERCENT_MAX: f32 = 100.0;
 
-    /// Чем подписывается сегмент без `network_name` (IFAC включён одним
-    /// `passphrase`). Само значение passphrase в текст отказа не попадает.
+    /// What signs a segment without `network_name` (IFAC enabled by a single
+    /// `passphrase`). The passphrase value itself does not get into the refusal text.
     const UNNAMED_IFAC_SEGMENT: &'static str = "<unset>";
 
-    /// Имена секций `[interface.*]` с включённым IFAC, **отсортированные**.
+    /// Names of the `[interface.*]` sections with IFAC enabled, **sorted**.
     ///
-    /// Сортировка не косметика: `interface` — это `HashMap`, порядок обхода
-    /// которого рандомизирован от процесса к процессу. Замер: 20 запусков
-    /// одного бинаря на одном конфиге с двумя сегментами дали 8 раз первый
-    /// сегмент и 12 раз второй. Список, собранный в порядке обхода, менял бы
-    /// текст отказа при каждом старте, то есть повторял бы ровно тот дефект,
-    /// который отказ лечит.
+    /// Sorting is not cosmetic: `interface` is a `HashMap`, whose iteration order
+    /// is randomised from process to process. Measurement: 20 runs
+    /// of one binary on one config with two segments gave the first
+    /// segment 8 times and the second 12 times. A list assembled in iteration order would change
+    /// the refusal text on every start, that is, it would repeat exactly the defect
+    /// that the refusal cures.
     fn ifac_segment_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self
             .interface
@@ -1145,17 +1145,17 @@ impl Config {
         names
     }
 
-    /// Отказ, а не выбор. Конфиг с двумя и более IFAC-сегментами задаёт вопрос,
-    /// на который у узла нет ответа: IFAC-контекст один на узел, а сегментов
-    /// названо несколько. Выбрать один — не умолчание, а подбрасывание монеты,
-    /// поэтому такой конфиг **неподдержан явно**, пока per-interface IFAC не
-    /// сделан.
+    /// A refusal, not a choice. A config with two or more IFAC segments poses a question
+    /// to which the node has no answer: the IFAC context is one per node, while the segments
+    /// are named several. Picking one is not a default but a coin toss,
+    /// so such a config is **explicitly unsupported** until per-interface IFAC is
+    /// done.
     ///
-    /// Почему не громкий `warn!` с выбором: выбор недетерминирован ОТ
-    /// ПЕРЕЗАПУСКА, поэтому лог вчерашнего запуска ничего не говорит о
-    /// сегодняшнем. Прибор, показания которого не воспроизводятся, хуже отказа.
-    /// Отказ с названием обоих сегментов — единственная форма, одинаково
-    /// читаемая при каждом старте.
+    /// Why not a loud `warn!` with a choice: the choice is non-deterministic ACROSS
+    /// RESTARTS, so yesterday's start log says nothing about
+    /// today's. An instrument whose readings are not reproducible is worse than a refusal.
+    /// A refusal naming both segments is the only form that is equally
+    /// readable at every start.
     fn validate_ifac(&self, path: &Path) -> Result<(), ConfigError> {
         self.resolve_ifac()
             .map(|_| ())
@@ -1165,11 +1165,11 @@ impl Config {
             })
     }
 
-    /// Байты peering-группы AutoInterface: из конфига либо константа RNS.
+    /// The bytes of the AutoInterface peering group: from the config or the RNS constant.
     ///
-    /// Строка кодируется UTF-8 ровно как у эталона
-    /// (`AutoInterface.DEFAULT_GROUP_ID = "reticulum".encode("utf-8")`), поэтому
-    /// одинаково написанная группа сходится с python-rns побайтово.
+    /// The string is encoded as UTF-8, exactly as in the reference
+    /// (`AutoInterface.DEFAULT_GROUP_ID = "reticulum".encode("utf-8")`), so
+    /// an identically written group matches python-rns byte for byte.
     pub fn auto_iface_group_id(&self) -> Vec<u8> {
         match self.auto_iface.group_id.as_deref() {
             Some(name) => name.as_bytes().to_vec(),
@@ -1177,25 +1177,25 @@ impl Config {
         }
     }
 
-    /// Числовая валидация полей, чей ТИП шире их смысла.
+    /// Numeric validation of fields whose TYPE is wider than their meaning.
     ///
-    /// `rate_cap_percent` — `f32`, то есть в TOML выразимы `-1`, `nan` и
-    /// `inf`. Потребитель считает
+    /// `rate_cap_percent` is an `f32`, so TOML can express `-1`, `nan` and
+    /// `inf`. The consumer computes
     /// `cap_bps = (capacity_bps * cap_percent / 100.0) as u64`
-    /// ([`crate::announce_rate::AnnounceRateLimiter::can_send`]), а приведение
-    /// `f64 → u64` в Rust **насыщающее**: все три значения дают `cap_bps = 0`.
-    /// При нулевом потолке `can_send` ложно для любой реальной визитки (187 Б
-    /// в окне 60 с = 24 bps), то есть узел перестаёт объявлять себя ВОВСЕ, а
-    /// единственный след — счётчик `announce_tx_capped`. Опечатка оператора
-    /// обязана выглядеть как отказ, а не как штатная работа, поэтому проверка
-    /// стоит на загрузке.
+    /// ([`crate::announce_rate::AnnounceRateLimiter::can_send`]), and the conversion
+    /// `f64 → u64` in Rust is **saturating**: all three values give `cap_bps = 0`.
+    /// With a zero cap `can_send` is false for any real card (187 B
+    /// in a 60 s window = 24 bps), that is, the node stops announcing itself AT ALL, and
+    /// the only trace is the `announce_tx_capped` counter. An operator's typo
+    /// must look like a refusal, not like normal operation, so the check
+    /// sits at load time.
     ///
-    /// Почему `Unsupported`, а не `Malformed`: TOML лёг на схему без единой
-    /// претензии — файл просит режима, которого у узла нет. Ровно та ветка,
-    /// которую [`ConfigError`] и заводили различать.
+    /// Why `Unsupported` and not `Malformed`: the TOML fits the schema without a single
+    /// complaint: the file asks for a mode the node does not have. Exactly the branch
+    /// that [`ConfigError`] was meant to tell apart.
     ///
-    /// Ноль остаётся законным: на нём стоят три e2e-руки `min-node/tests`,
-    /// держащие узел молчащим намеренно. Отсекается только невыразимое.
+    /// Zero remains legal: three e2e arms in `min-node/tests` rely on it,
+    /// that keep the node silent on purpose. Only the inexpressible is cut off.
     fn validate_numeric(&self, path: &Path) -> Result<(), ConfigError> {
         let percent = self.announce.rate_cap_percent;
         let legal = Self::ANNOUNCE_RATE_CAP_PERCENT_MIN..=Self::ANNOUNCE_RATE_CAP_PERCENT_MAX;
@@ -1216,23 +1216,23 @@ impl Config {
         })
     }
 
-    /// Резолвит node-global IFAC-контекст из единственного IFAC-сегмента.
-    /// `Ok(None)` ⇒ IFAC выключен (байты на проводе как раньше — backward-compat);
-    /// `Err` ⇒ конфиг просит того, чего узел не умеет, и это НЕ то же самое.
-    /// Деривация ключа = тот же `derive_ifac_key`, что golden-cross-тестится
-    /// byte-exact против python-rns (Slice 1).
+    /// Resolves the node-global IFAC context from the single IFAC segment.
+    /// `Ok(None)` ⇒ IFAC is off (bytes on the wire as before: backward-compat);
+    /// `Err` ⇒ the config asks for something the node cannot do, and this is NOT the same thing.
+    /// Key derivation = the same `derive_ifac_key` that is golden-cross-tested
+    /// byte-exact against python-rns (Slice 1).
     ///
-    /// «Единственный» теперь **принуждение, а не ожидание**: [`Config::validate_ifac`]
-    /// отвергает файл с двумя и более сегментами прямо в
-    /// [`Config::load_or_default`], то есть до появления `Config` на боевом
-    /// пути. Прежний докблок обещал «ожидается ≤1» и ничего не проверял, а
-    /// `values().find()` брал ПРОИЗВОЛЬНЫЙ сегмент.
+    /// "The single one" is now **enforcement, not expectation**: [`Config::validate_ifac`]
+    /// rejects a file with two or more segments right in
+    /// [`Config::load_or_default`], that is, before a `Config` appears on the live
+    /// path. The former doc block promised "expected ≤1" and checked nothing, while
+    /// `values().find()` took an ARBITRARY segment.
     ///
-    /// `Config`, собранный в обход загрузчика, теперь накрыт тем же отказом:
-    /// [`IfacUnsupported`] отвечает про содержимое, а не про файл, поэтому
-    /// проверка одна и живёт в ОДНОМ месте — [`Config::validate_ifac`] её же и
-    /// зовёт. Прежнее остаточное плечо («берём первый сегмент по имени»)
-    /// снято: молчаливого выбора больше нет ни на одном пути.
+    /// A `Config` assembled bypassing the loader is now covered by the same refusal:
+    /// [`IfacUnsupported`] answers about the contents, not the file, so
+    /// the check is single and lives in ONE place: [`Config::validate_ifac`] itself also
+    /// calls it. The former residual branch ("take the first segment by name")
+    /// is removed: there is no silent choice on any path any more.
     pub fn resolve_ifac(&self) -> Result<Option<IfacContext>, IfacUnsupported> {
         let names = self.ifac_segment_names();
         if names.len() > Self::MAX_IFAC_SEGMENTS {
@@ -1318,7 +1318,7 @@ mod tests {
             DEFAULT_OUTBOX_TICK_INTERVAL_SECS
         );
         assert!(!cfg.propagation.enabled);
-        // PKT-F10b: дефолт `true` — незащищённая очередь заполняется бесплатно.
+        // PKT-F10b: default `true` — an unprotected queue fills up for free.
         assert!(cfg.propagation.enforce_stamps);
         assert_eq!(cfg.propagation.stamp_cost, DEFAULT_STAMP_COST);
         assert_eq!(cfg.propagation.upload_auth, UploadAuth::Stamp);
@@ -1329,9 +1329,9 @@ mod tests {
         assert!(cfg.interface.is_empty());
     }
 
-    /// `PKT-F10b` снял надгробие, поставленное `PKT-F10`: тогда `true` валил
-    /// загрузку, потому что обещал проверку, которой не существовало. Теперь
-    /// проверка есть (PoW над байтами конверта) — и флаг обязан включаться.
+    /// `PKT-F10b` removed the tombstone set by `PKT-F10`: then `true` broke
+    /// loading, because it promised a check that did not exist. Now
+    /// the check exists (PoW over the envelope bytes), and the flag must be enabled.
     #[test]
     fn enforce_stamps_true_is_accepted_again() {
         let cfg: Config =
@@ -1339,15 +1339,15 @@ mod tests {
         assert!(cfg.propagation.enforce_stamps);
         assert_eq!(cfg.propagation.stamp_cost, 9);
 
-        // `false` остаётся валидным: нода без анти-спама — осознанный выбор
-        // оператора, а не забытая настройка.
+        // `false` remains valid: a node without anti-spam is a deliberate choice
+        // of the operator, not a forgotten setting.
         let ok: Config = toml::from_str("[propagation]\nenforce_stamps = false").unwrap();
         assert!(!ok.propagation.enforce_stamps);
     }
 
-    /// Клиентская половина: чем платим за заливку. Значение читается строчным
-    /// (`serde(rename_all = "lowercase")`), мусор валит загрузку — тихо
-    /// откатиться к дефолту значило бы сменить модель приватности молча.
+    /// The client half: what we pay for the upload with. The value is read in lowercase
+    /// (`serde(rename_all = "lowercase")`), garbage breaks loading: silently
+    /// falling back to the default would silently change the privacy model.
     #[test]
     fn upload_auth_parses_both_arms_and_rejects_garbage() {
         let s: Config = toml::from_str(r#"propagation.upload_auth = "stamp""#).unwrap();
@@ -1357,9 +1357,9 @@ mod tests {
         assert!(toml::from_str::<Config>(r#"propagation.upload_auth = "none""#).is_err());
     }
 
-    /// Список впущенных разбирается в хеши ядра ключей; нечитаемая запись
-    /// выбрасывается, а не роняет конфиг — но и не превращается в «пустой
-    /// список = пускаем всех».
+    /// The list of admitted entries is parsed into key-core hashes; an unreadable entry
+    /// is discarded rather than breaking the config, but also does not turn into "an empty
+    /// list = admit everyone".
     #[test]
     fn allow_unstamped_from_drops_unreadable_entries() {
         let good = hex::encode([0xAB; ADDRESS_LEN]);
@@ -1371,10 +1371,10 @@ mod tests {
         assert_eq!(parsed, vec![[0xAB; ADDRESS_LEN]]);
     }
 
-    /// `PROP-PEER-SYNC-ABSENT`, слой 1. До лечения `PropagationConfig` стоит
-    /// под `deny_unknown_fields`, поэтому список пиров оператора не просто
-    /// игнорируется — он валит разбор конфига ЦЕЛИКОМ, то есть узел с таким
-    /// конфигом не стартует вовсе.
+    /// `PROP-PEER-SYNC-ABSENT`, layer 1. Before the fix `PropagationConfig` sits
+    /// under `deny_unknown_fields`, so the operator's peer list is not merely
+    /// ignored: it breaks the config parse ENTIRELY, that is, a node with such
+    /// a config does not start at all.
     #[test]
     fn propagation_peers_list_parses() {
         let a = "ab".repeat(ADDRESS_LEN);
@@ -1394,9 +1394,9 @@ mod tests {
         );
     }
 
-    /// Нечитаемая запись выбрасывается поштучно, а не роняет секцию и не
-    /// превращает список в пустой: оператор, у которого одна строка с
-    /// опечаткой, должен потерять именно её.
+    /// An unreadable entry is discarded individually, rather than breaking the section and
+    /// turning the list into an empty one: an operator with one line with
+    /// a typo must lose exactly that one.
     #[test]
     fn propagation_peers_drop_unreadable_entries() {
         let good = hex::encode([0xAB; ADDRESS_LEN]);
@@ -1412,8 +1412,8 @@ mod tests {
         assert_eq!(cfg.propagation.peer_hashes(), vec![[0xAB; ADDRESS_LEN]]);
     }
 
-    /// Дефолт — пустой список: пиринг выключен, пока оператор не назвал соседей
-    /// поимённо. Автонабора, который мог бы наполнить список сам, нет.
+    /// Default: an empty list: peering is off until the operator names the neighbours
+    /// by name. There is no automatic collection that could fill the list by itself.
     #[test]
     fn propagation_peers_default_is_empty() {
         let cfg: Config = toml::from_str("").unwrap();
@@ -1425,7 +1425,7 @@ mod tests {
     fn outbox_section_parses() {
         let cfg: Config = toml::from_str(r#"outbox.tick_interval_secs = 1"#).unwrap();
         assert_eq!(cfg.outbox.tick_interval_secs, 1);
-        // прочие секции — дефолты
+        // other sections — defaults
         assert_eq!(cfg.pathfinder.retries, DEFAULT_PATHFINDER_RETRIES);
     }
 
@@ -1435,12 +1435,12 @@ mod tests {
             toml::from_str("[propagation]\nenabled = true\nenforce_stamps = false").unwrap();
         assert!(cfg.propagation.enabled);
         assert!(!cfg.propagation.enforce_stamps);
-        // partial: только enabled → enforce_stamps дефолт true (PKT-F10b)
+        // partial: only enabled → enforce_stamps defaults to true (PKT-F10b)
         let p: Config = toml::from_str(r#"propagation.enabled = true"#).unwrap();
         assert!(p.propagation.enabled);
         assert!(p.propagation.enforce_stamps);
 
-        // node_dest_hex: валидный hex → Some(адрес).
+        // node_dest_hex: valid hex → Some(address).
         let nd: Config = toml::from_str(
             r#"propagation.node_dest_hex = "0123456789abcdef0123456789abcdef0123456789abcdef""#,
         )
@@ -1452,7 +1452,7 @@ mod tests {
                 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef
             ])
         );
-        // невалидный hex / неверная длина → None (клиент просто не пушит).
+        // invalid hex / wrong length → None (the client simply does not push).
         let bad: Config = toml::from_str(r#"propagation.node_dest_hex = "zz""#).unwrap();
         assert!(bad.propagation.node_dest().is_none());
         let short: Config = toml::from_str(r#"propagation.node_dest_hex = "0123""#).unwrap();
@@ -1509,12 +1509,12 @@ mod tests {
         assert_eq!(wlan0.mode, InterfaceMode::Full);
     }
 
-    /// Кросс-язычный контракт: `config.toml` на Android пишет Kotlin
-    /// (`NodeConfig.toml`), читает этот парсер. Здесь заморожен ТОЧНЫЙ текст,
-    /// который эмитит writer — иначе смена формата на одной стороне тихо
-    /// уводит настройку в дефолт, а увидит это только пользователь на
-    /// устройстве. Зеркальный пин — `NodeConfigTest.toml_matches_rust_contract`;
-    /// расхождение красит именно его.
+    /// Cross-language contract: `config.toml` on Android is written by Kotlin
+    /// (`NodeConfig.toml`), and this parser reads it. The EXACT text is frozen here,
+    /// that the writer emits; otherwise a format change on one side silently
+    /// moves the setting to the default, and only the user sees it on the
+    /// device. The mirror pin is `NodeConfigTest.toml_matches_rust_contract`;
+    /// a divergence turns exactly that one red.
     #[test]
     fn android_writer_toml_parses() {
         let relay_only = "[transport]\nmode = \"on\"\n";
@@ -1526,17 +1526,17 @@ mod tests {
         assert_eq!(cfg.transport.mode, TransportMode::On);
         assert_eq!(cfg.propagation.node_dest_hex.as_deref(), Some("aabb"));
 
-        // Выключенный релей = отсутствие секции (writer её не пишет), а не
-        // `mode = "off"`: пустой файл обязан означать ровно дефолты.
+        // A disabled relay = absence of the section (the writer does not write it), not
+        // `mode = "off"`: an empty file must mean exactly the defaults.
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.transport.mode, TransportMode::Off);
     }
 
     #[test]
     fn transport_mode_auto_is_alias_for_on() {
-        // Отдельного варианта `Auto` больше нет, но старый конфиг обязан
-        // продолжать парситься: молчаливый отказ читать файл хуже, чем строка,
-        // означающая ровно тот режим, которым она и была на деле.
+        // There is no separate `Auto` variant any more, but an old config must
+        // keep parsing: a silent refusal to read the file is worse than a line
+        // meaning exactly the mode it actually was.
         let aliased: Config = toml::from_str(r#"transport.mode = "auto""#).unwrap();
         assert_eq!(aliased.transport.mode, TransportMode::On);
 
@@ -1600,8 +1600,8 @@ mod tests {
 
     #[test]
     fn unknown_interface_mode_rejected_l0() {
-        // L0 deferral: пока поддерживается ТОЛЬКО "full". Любое другое значение —
-        // ошибка парсинга, чтобы пользователь увидел что фича не реализована.
+        // L0 deferral: for now ONLY "full" is supported. Any other value is
+        // a parse error, so that the user sees that the feature is not implemented.
         let err = toml::from_str::<Config>(
             r#"[interface.x]
 mode = "roaming""#,
@@ -1616,7 +1616,7 @@ mode = "roaming""#,
 
     #[test]
     fn unknown_section_rejected() {
-        // deny_unknown_fields ловит typo в названии секции.
+        // deny_unknown_fields catches a typo in a section name.
         let err = toml::from_str::<Config>(
             r#"
             [transprt]
@@ -1655,12 +1655,12 @@ ifac_size = 64"#,
         assert_eq!(seg.network_name.as_deref(), Some("testnet"));
         assert_eq!(seg.passphrase.as_deref(), Some("secret"));
         assert!(seg.ifac_enabled());
-        assert_eq!(seg.ifac_size_bytes(), 8); // 64 бит / 8
+        assert_eq!(seg.ifac_size_bytes(), 8); // 64 bits / 8
     }
 
     #[test]
     fn ifac_absent_defaults_tcp16() {
-        // Только mode → IFAC выключен, размер = TCP DEFAULT_IFAC_SIZE (16 байт).
+        // Only mode → IFAC is off, size = TCP DEFAULT_IFAC_SIZE (16 bytes).
         let cfg: Config = toml::from_str(
             r#"[interface.x]
 mode = "full""#,
@@ -1686,7 +1686,7 @@ mode = "full""#,
 
     #[test]
     fn ifac_size_below_min_falls_back() {
-        // RNS-гейт: принимается лишь >= IFAC_MIN_SIZE*8 (=8 бит); иначе default.
+        // RNS gate: accepted only if >= IFAC_MIN_SIZE*8 (=8 bits); otherwise default.
         let cfg: Config = toml::from_str(
             r#"[interface.s]
 mode = "full"
@@ -1699,7 +1699,7 @@ ifac_size = 4"#,
 
     #[test]
     fn ifac_enabled_with_only_passphrase() {
-        // RNS: IFAC активен при netname ИЛИ netkey — passphrase в одиночку годится.
+        // RNS: IFAC is active with netname OR netkey — a passphrase alone is enough.
         let cfg: Config =
             toml::from_str("[interface.s]\nmode = \"full\"\npassphrase = \"only\"").unwrap();
         assert!(cfg.interface.get("s").unwrap().ifac_enabled());
@@ -1707,7 +1707,7 @@ ifac_size = 4"#,
 
     #[test]
     fn resolve_ifac_none_without_segment() {
-        // Нет ifac-интерфейса → None (IFAC выкл, wire backward-compat).
+        // No ifac interface → None (IFAC off, wire backward-compat).
         let cfg: Config = toml::from_str("[interface.x]\nmode = \"full\"").unwrap();
         assert!(matches!(cfg.resolve_ifac(), Ok(None)));
         assert!(matches!(Config::default().resolve_ifac(), Ok(None)));
@@ -1715,7 +1715,7 @@ ifac_size = 4"#,
 
     #[test]
     fn resolve_ifac_some_when_enabled() {
-        // Интерфейс с network_name/passphrase → Some(IfacContext).
+        // Interface with network_name/passphrase → Some(IfacContext).
         let cfg: Config = toml::from_str(
             "[interface.seg]\nmode = \"full\"\nnetwork_name = \"n\"\npassphrase = \"p\"\nifac_size = 128",
         )
@@ -1725,8 +1725,8 @@ ifac_size = 4"#,
 
     #[test]
     fn announce_default_is_production_safe() {
-        // PROD-NET-ANNOUNCE-DEFAULT: compiled-дефолт (то, что уходит в прод на
-        // Android, где config.toml отсутствует) = 240s, зеркалит RNS-стандарт.
+        // PROD-NET-ANNOUNCE-DEFAULT: the compiled default (what goes to production on
+        // Android, where config.toml is absent) = 240s, mirroring the RNS standard.
         assert_eq!(DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS, 240);
         assert_eq!(Config::default().announce.self_interval_secs, 240);
         assert_eq!(
@@ -1736,7 +1736,7 @@ ifac_size = 4"#,
                 .self_interval_secs,
             240
         );
-        // config-file override всё ещё побеждает дефолт (Стенд А полагается на это).
+        // a config-file override still beats the default (Stand A relies on this).
         let dev: Config = toml::from_str(r#"announce.self_interval_secs = 10"#).unwrap();
         assert_eq!(dev.announce.self_interval_secs, 10);
     }
@@ -1748,20 +1748,20 @@ ifac_size = 4"#,
         assert!((cfg.announce.rate_cap_percent - 2.0).abs() < 1e-6); // default
     }
 
-    /// Строка бэклога `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: конфиг с несколькими
-    /// IFAC-сегментами отвергается, а не разрешается монеткой.
+    /// Backlog line `IFAC-SEGMENT-CHOSEN-AT-RANDOM`: a config with several
+    /// IFAC segments is rejected, not resolved by a coin toss.
     ///
-    /// Печать в этих руках — справка об ИСПОЛНЕНИИ (сколько секций рука
-    /// действительно увидела), а не отладочный след в библиотеке: «не упало»
-    /// приёмкой не считается. Workspace-линт `print_stdout` снят адресно на
-    /// этот модуль — тот же приём, что в `stamp.rs`.
+    /// Printing in these arms is an execution proof (how many sections the arm
+    /// actually saw), not a debug trace in the library: "did not crash"
+    /// does not count as acceptance. The workspace lint `print_stdout` is lifted for
+    /// this module only — the same approach as in `stamp.rs`.
     #[allow(clippy::print_stdout)]
     mod ifac_segments {
         use super::*;
 
-        /// Сцена замера: два интерфейса, у обоих IFAC включён. Именно на ней
-        /// снят раскол 8/12 по выбранному сегменту за 20 запусков одного
-        /// бинаря.
+        /// Measurement scene: two interfaces, both with IFAC enabled. It is on this one that
+        /// the 8/12 split by the chosen segment was observed over 20 runs of one
+        /// binary.
         const TWO_IFAC_SEGMENTS: &str = r#"
 [interface.wlan0]
 mode = "full"
@@ -1774,8 +1774,8 @@ network_name = "bravo"
 passphrase = "SECRET-BRAVO"
 "#;
 
-        /// Записать конфиг во временный файл — `load_or_default` читает путь,
-        /// а не строку, и отказ обязан быть проверен на боевом пути загрузки.
+        /// Write the config to a temporary file: `load_or_default` reads a path,
+        /// not a string, and the refusal must be checked on the live load path.
         fn write_tmp_config(tag: &str, body: &str) -> std::path::PathBuf {
             let mut p = std::env::temp_dir();
             p.push(format!(
@@ -1787,27 +1787,27 @@ passphrase = "SECRET-BRAVO"
             p
         }
 
-        /// Два IFAC-сегмента = вопрос, на который у узла нет ответа: IFAC-контекст
-        /// node-global, per-interface routing не реализован. До этой правки
-        /// `resolve_ifac` брал ПРОИЗВОЛЬНЫЙ сегмент через `HashMap::values().find`
-        /// — замер 20 запусков одного бинаря на одном конфиге дал раскол 8/12 по
-        /// выбранному сегменту, то есть выбор менялся ОТ ПЕРЕЗАПУСКА и ничего не
-        /// писал в лог.
+        /// Two IFAC segments = a question to which the node has no answer: the IFAC context
+        /// is node-global, per-interface routing is not implemented. Before this fix
+        /// `resolve_ifac` took an ARBITRARY segment via `HashMap::values().find`
+        /// — 20 runs of one binary on one config gave an 8/12 split by the
+        /// chosen segment, that is, the choice changed ACROSS RESTARTS and wrote
+        /// nothing to the log.
         ///
-        /// Проверяется ТЕКСТ отказа, а не факт отказа: сообщение, не называющее
-        /// оба сегмента, не даёт оператору убрать лишний.
+        /// The refusal TEXT is checked, not the fact of refusal: a message that does not name
+        /// both segments does not let the operator remove the extra one.
         #[test]
         fn two_ifac_segments_are_refused_by_name() {
             let path = write_tmp_config("two-ifac", TWO_IFAC_SEGMENTS);
             let text = std::fs::read_to_string(&path).expect("read back");
             let loaded = Config::load_or_default(&path);
-            // Убрать файл ДО утверждений: падение руки не должно оставлять
-            // мусор в `temp_dir()` (`TEST-TMPDIR-LEFTOVERS`).
+            // Remove the file BEFORE the assertions: a crash of the arm must not leave
+            // junk in `temp_dir()` (`TEST-TMPDIR-LEFTOVERS`).
             let _ = std::fs::remove_file(&path);
 
-            // Справка об исполнении: рука утверждает, что сцена ДЕЙСТВИТЕЛЬНО
-            // содержит два включённых сегмента, то есть ветка `>= 2` достижима,
-            // а не «не упало».
+            // Execution proof: the arm asserts that the scene ACTUALLY
+            // contains two enabled segments, that is, the `>= 2` branch is reachable,
+            // not "did not crash".
             let parsed: Config = toml::from_str(&text).expect("сцена разбирается");
             let sections = parsed.interface.len();
             let enabled = parsed
@@ -1830,25 +1830,25 @@ passphrase = "SECRET-BRAVO"
                 msg.contains(&format!("{enabled} configured")),
                 "отказ не называет число сегментов: {msg}"
             );
-            // Отказ уезжает в лог узла — passphrase сегмента в нём быть не может.
+            // The refusal goes to the node log — the segment's passphrase cannot be in it.
             for secret in ["SECRET-ALPHA", "SECRET-BRAVO"] {
                 assert!(!msg.contains(secret), "passphrase утёк в отказ: {msg}");
             }
         }
 
-        /// Текст отказа обязан читаться ОДИНАКОВО при каждом старте — иначе он
-        /// повторяет ровно тот дефект, который лечит. Порядок обхода `HashMap`
-        /// рандомизирован, поэтому имена сортируются.
+        /// The refusal text must read IDENTICALLY at every start — otherwise it
+        /// repeats exactly the defect it cures. The `HashMap` iteration order
+        /// is randomised, so the names are sorted.
         ///
-        /// Мощность названа: при несортированном перечислении шесть сегментов
-        /// совпадут с отсортированным порядком с вероятностью 1/6! = 1/720 за
-        /// сравнение, то есть страж не декоративен.
+        /// The power is named: with an unsorted listing six segments
+        /// would match the sorted order with probability 1/6! = 1/720 per
+        /// comparison, so the guard is not decorative.
         #[test]
         fn refusal_text_is_stable_across_hashmap_orderings() {
-            // `if3` намеренно без `network_name` — IFAC включён одним
-            // passphrase. Это плечо покрывает `UNNAMED_IFAC_SEGMENT`: сегмент
-            // без имени обязан попасть в отказ заглушкой, а не исчезнуть из
-            // перечисления (иначе оператор не узнает, что убирать).
+            // `if3` is deliberately without `network_name` — IFAC is enabled by one
+            // passphrase. This branch covers `UNNAMED_IFAC_SEGMENT`: a segment
+            // without a name must appear in the refusal as a placeholder, not vanish from
+            // the listing (otherwise the operator would not know what to remove).
             const UNNAMED_INDEX: usize = 3;
             let body: String = (0..6)
                 .map(|i| {
@@ -1904,7 +1904,7 @@ passphrase = "SECRET-BRAVO"
             );
         }
 
-        /// Не-регресс: ОДИН сегмент грузится и резолвится ровно как прежде.
+        /// Non-regression: ONE segment loads and resolves exactly as before.
         #[test]
         fn one_ifac_segment_still_loads_and_resolves() {
             let path = write_tmp_config(
@@ -1930,15 +1930,15 @@ passphrase = "SECRET-BRAVO"
             );
         }
 
-        /// `IFAC-RESOLVE-CANNOT-EXPRESS-REFUSAL`: `Config`, собранный В ОБХОД
-        /// `load_or_default` (`toml::from_str` — ровно он), накрыт тем же
-        /// отказом, что и файл.
+        /// `IFAC-RESOLVE-CANNOT-EXPRESS-REFUSAL`: a `Config` assembled BYPASSING
+        /// `load_or_default` (`toml::from_str` — exactly it), is covered by the same
+        /// refusal as the file.
         ///
-        /// Замер ДО лечения на этой же сцене: `resolve_ifac` отдавал
-        /// `Some(...)` — рабочий IFAC-контекст, собранный из сегмента `bravo`
-        /// (`eth0`, первый по СОРТИРОВАННОМУ имени), при двух названных
-        /// оператором. Выразить отказ было нечем, поэтому единственный
-        /// сторож стоял на загрузке.
+        /// Measurement BEFORE the fix on this same scene: `resolve_ifac` returned
+        /// `Some(...)`: a working IFAC context assembled from the segment `bravo`
+        /// (`eth0`, first by the SORTED name), with two named
+        /// by the operator. There was nothing to express the refusal with, so the only
+        /// guard stood at load time.
         #[test]
         fn bypass_config_with_two_segments_is_refused_too() {
             let cfg: Config = toml::from_str(TWO_IFAC_SEGMENTS).expect("сцена разбирается");
@@ -1949,8 +1949,8 @@ passphrase = "SECRET-BRAVO"
             );
             assert_eq!(enabled, 2, "сцена обязана нести два включённых сегмента");
 
-            // `expect_err` здесь недоступен: `IfacContext` не `Debug` (и не
-            // должен быть — в нём ключевой материал), поэтому разбор явный.
+            // `expect_err` is unavailable here: `IfacContext` is not `Debug` (and must not
+            // be — it holds key material), so the parsing is explicit.
             let refusal = match cfg.resolve_ifac() {
                 Ok(_) => panic!("два сегмента обязаны быть отказом, а не выбором"),
                 Err(refusal) => refusal,
@@ -1967,8 +1967,8 @@ passphrase = "SECRET-BRAVO"
             }
         }
 
-        /// Два ответа `resolve_ifac` больше не сливаются: «не настроен» и
-        /// «неподдержан» различимы ПО ТИПУ, а не по переспрашиванию конфига.
+        /// The two answers of `resolve_ifac` no longer merge: "not configured" and
+        /// "unsupported" are distinguishable BY TYPE, not by re-asking the config.
         #[test]
         fn absent_and_unsupported_are_distinguishable() {
             let absent: Config = toml::from_str("").unwrap();
@@ -1980,8 +1980,8 @@ passphrase = "SECRET-BRAVO"
             assert!(unsupported.resolve_ifac().is_err(), "конфиг неподдержан");
         }
 
-        /// Не-регресс: НОЛЬ сегментов — загрузка проходит, `resolve_ifac` = `None`
-        /// (IFAC выключен, байты на проводе как раньше).
+        /// Non-regression: ZERO segments — loading passes, `resolve_ifac` = `None`
+        /// (IFAC off, bytes on the wire as before).
         #[test]
         fn zero_ifac_segments_load_and_resolve_none() {
             let path = write_tmp_config(
@@ -2006,10 +2006,10 @@ passphrase = "SECRET-BRAVO"
         }
     }
 
-    /// Строка бэклога `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: половина в
-    /// `min-transport` была сделана давно (`DiscoveryConfig.group_id`), дыра
-    /// была снаружи — поля в конфиге не существовало, замер
-    /// `grep -c group_id crates/min-node/src/config.rs` давал **0**.
+    /// Backlog line `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: the half in
+    /// `min-transport` was done long ago (`DiscoveryConfig.group_id`), the hole
+    /// was outside — the field did not exist in the config; the measurement
+    /// `grep -c group_id crates/min-node/src/config.rs` gave **0**.
     #[allow(clippy::print_stdout)]
     mod auto_iface_group {
         use super::*;
@@ -2030,10 +2030,10 @@ passphrase = "SECRET-BRAVO"
             );
         }
 
-        /// Смысл строки не в поле, а в том, что группа расходит СЦЕНУ: два
-        /// разных значения обязаны дать и разный multicast-адрес, и разный
-        /// peering hash. Одинаковый адрес при разной группе означал бы, что
-        /// сегментации нет, а поле есть.
+        /// The point of the line is not the field, but that the group separates the SCENE: two
+        /// different values must yield both a different multicast address and a different
+        /// peering hash. An identical address with a different group would mean that
+        /// there is no segmentation, yet the field exists.
         #[test]
         fn different_groups_segment_both_halves() {
             use min_transport::auto_iface::{discovery_config_for, peering_hash};
@@ -2054,7 +2054,7 @@ passphrase = "SECRET-BRAVO"
                 "peering hash обязан разойтись"
             );
 
-            // Контроль: дефолтный конфиг даёт ровно прежний провод.
+            // Control: the default config gives exactly the previous wire.
             let bare: Config = toml::from_str("").unwrap();
             let d = discovery_config_for(&bare.auto_iface_group_id(), "eth0".into(), 2, addr);
             assert_eq!(
@@ -2064,10 +2064,10 @@ passphrase = "SECRET-BRAVO"
         }
     }
 
-    /// Строка бэклога `ANNOUNCE-RATE-CAP-ACCEPTS-NEGATIVE-AND-NAN`: опечатка
-    /// оператора в числовом поле делает узел ненаходимым, а загрузчик молчит.
-    /// Печать — справка об исполнении (какое значение рука действительно
-    /// увидела в разобранном конфиге), поэтому `print_stdout` снят адресно.
+    /// Backlog line `ANNOUNCE-RATE-CAP-ACCEPTS-NEGATIVE-AND-NAN`: an operator's typo
+    /// in a numeric field makes the node unreachable, and the loader stays silent.
+    /// Printing is an execution proof (which value the arm actually
+    /// saw in the parsed config), so `print_stdout` is lifted specifically.
     #[allow(clippy::print_stdout)]
     mod announce_numeric {
         use super::*;
@@ -2083,9 +2083,9 @@ passphrase = "SECRET-BRAVO"
             p
         }
 
-        /// Отказ на загрузке, а не насыщение в рантайме. Проверяется ТЕКСТ:
-        /// сообщение, не называющее поле и увиденное значение, не даёт
-        /// оператору найти строку в своём `config.toml`.
+        /// A refusal at load time, not saturation at runtime. The TEXT is checked:
+        /// a message that does not name the field and the value seen does not let
+        /// the operator find the line in their own `config.toml`.
         #[test]
         fn negative_and_nan_rate_cap_are_refused_by_name() {
             for (tag, body) in [
@@ -2094,9 +2094,9 @@ passphrase = "SECRET-BRAVO"
                 ("inf", "announce.rate_cap_percent = inf\n"),
                 ("over", "announce.rate_cap_percent = 101.0\n"),
             ] {
-                // Справка об исполнении: сцена ДЕЙСТВИТЕЛЬНО несёт негодное
-                // значение, то есть проверяемая ветка достижима, а не «не
-                // упало на пустом конфиге».
+                // Execution proof: the scene ACTUALLY carries an invalid
+                // value, that is, the checked branch is reachable, and not "did not
+                // crash on an empty config".
                 let parsed: Config = toml::from_str(body).expect("сцена разбирается");
                 let seen = parsed.announce.rate_cap_percent;
                 println!("ARM rate_cap tag={tag} parsed={seen}");
@@ -2123,9 +2123,9 @@ passphrase = "SECRET-BRAVO"
             }
         }
 
-        /// Положительный контроль: законные значения по-прежнему грузятся.
-        /// Ноль — выразимое намерение «молчать» (на нём стоят три e2e-руки
-        /// `min-node/tests`), а не промах пальцами, и отвергать его нельзя.
+        /// Positive control: legitimate values still load.
+        /// Zero is an expressible intent to "stay silent" (three e2e arms rely on it
+        /// `min-node/tests`), not a finger slip, and it must not be rejected.
         #[test]
         fn legal_rate_cap_values_still_load() {
             for (tag, body, want) in [

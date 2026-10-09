@@ -1,19 +1,19 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `GROUP-SIZE-CEILING-IS-SILENT` шаг 1: группа, переросшая поле-носитель,
-//! обязана сказать об этом отправителю.
+//! `GROUP-SIZE-CEILING-IS-SILENT` step 1: a group that outgrew the carrier field
+//! must say so to the sender.
 //!
-//! До этой правки owner добавлял 35-го участника, `encode_payload` вырезал
-//! `min:mls_welcome` по cap'у и отдавал валидный пустой meta-LXMF. Наружу
-//! это выглядело как отправленное приглашение: ни ошибки, ни счётчика, ни
-//! строки в логе на продакшн-пути — новичок просто не появлялся.
+//! Before this fix the owner added member 35, `encode_payload` cut out
+//! `min:mls_welcome` by the cap and yielded a valid empty meta-LXMF. Outwardly
+//! this looked like a sent invitation: no error, no counter, no
+//! line in the log on the production path — the newcomer simply never appeared.
 //!
-//! Рука идёт по продакшн-пути (`handle_incoming_group_meta` ← `min:kp_resp`),
-//! а не по реестру: и событие, и счётчик живут там.
+//! The arm goes down the production path (`handle_incoming_group_meta` ← `min:kp_resp`),
+//! not through the registry: both the event and the counter live there.
 //!
-//! **Отрицательный контроль встроен в ту же руку**: до потолка обе величины
-//! обязаны стоять на нуле. Без него ненулевая дельта у 35-го добавления
-//! могла бы означать фоновый шум сцены, а не пройденный гейт.
+//! **A negative control is built into the same arm**: up to the ceiling both quantities
+//! must stand at zero. Without it a non-zero delta at addition 35
+//! could mean background noise of the scene rather than a passed gate.
 //!
 //! Raising the carried ceiling from 160 to 588 members took the arm
 //! out of the gate: 170 adds took 44.7 s in debug. Hence `#[ignore]` and a run
@@ -90,9 +90,9 @@ fn kp_resp_outcome(sender: &PrivateIdentity, to: [u8; ADDRESS_LEN], kp: &[u8]) -
 
 /// What the n-th add produced: whether the sender was told the invite failed,
 /// and how far the over-cap counter moved on that one add.
-/// Сколько добавлений проводит рука. Больше потолка носимой формы (588
-/// участников по Commit'у, 621 по Welcome'у, замер 2026-09-25), иначе
-/// «отказа нет» и «до отказа не дошли» выглядят одинаково.
+/// How many additions the arm performs: more than the ceiling of the carried form (588
+/// members via Commit, 621 via Welcome, measured 2026-09-25), otherwise
+/// "no refusal" and "the refusal was not reached" would look the same.
 const ADDS_WALKED: usize = 640;
 
 struct Round {
@@ -162,9 +162,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
             invite_failed,
             refused_delta: metrics.group_meta_refused_over_cap.load(Ordering::Relaxed) - before,
         });
-        // Справка об исполнении: принятое добавление обязано РАСТИТЬ реестр,
-        // иначе рука меряет отказ, до которого сцена так и не дошла. Отказанное
-        // обязано оставить его как был: отказ случился до merge'а.
+        // Execution reference: an accepted addition must GROW the registry,
+        // otherwise the arm measures a refusal the scene never reached. A refused
+        // one must leave it as it was: the refusal happened before the merge.
         if !refused {
             members += 1;
         }
@@ -175,7 +175,7 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         );
     }
 
-    // Справка об исполнении: сколько добавлений рука реально провела.
+    // Execution reference: how many additions the arm actually performed.
     println!("rounds walked: {}", rounds.len());
     let first_refusal = rounds
         .iter()
@@ -188,8 +188,8 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         first_refusal.members_before, first_refusal.invite_failed, first_refusal.refused_delta
     );
 
-    // 1. Отказ НАЗВАН: событие несёт и длину, и cap, иначе показать
-    //    пользователю нечего.
+    // 1. The refusal is NAMED: the event carries both the length and the cap, otherwise
+    //    there would be nothing to show the user.
     let reason = first_refusal.invite_failed.as_deref().unwrap();
     assert!(
         reason.contains("commit too large")
@@ -197,8 +197,8 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         "reason обязан называть cap, и первым упирается Commit: {reason}"
     );
 
-    // 2. Счётчик движется ровно на тех добавлениях, где отказ, и стоит на
-    //    нуле на всех остальных. Ноль без этой пары значил бы «не видно».
+    // 2. The counter moves exactly on those additions where there is a refusal, and stands at
+    //    zero on all the others. Zero without this pair would mean "not visible".
     for r in &rounds {
         assert_eq!(
             r.refused_delta,
@@ -208,9 +208,9 @@ async fn past_the_ceiling_the_sender_is_told_and_the_counter_moves() {
         );
     }
 
-    // 3. Отрицательный контроль: до потолка ни одного отказа. Сцена реальная
-    //    (настоящие MLS-артефакты), поэтому число не назначается, а
-    //    проверяется на порядок — группа обязана держать сотни.
+    // 3. Negative control: up to the ceiling there is not a single refusal. The scene is real
+    //    (real MLS artifacts), so the number is not assigned but
+    //    checked by order of magnitude — the group must hold hundreds.
     assert!(
         first_refusal.members_before >= 550,
         "потолок уехал вниз: первый отказ уже на {} членах",

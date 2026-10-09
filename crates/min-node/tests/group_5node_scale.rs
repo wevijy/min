@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F6 S5: 5-node scale-validation gate.
 //!
-//! **Scope (advisor-санкц., narrow):** доказать что F6 fan-out
-//! механизм масштабируется на N=5 — F4 create + F6 sequential Add
+//! **Scope (advisor-sanctioned, narrow):** prove that the F6 fan-out
+//! mechanism scales to N=5 — F4 create + F6 sequential Add
 //! (Bob→Carol→Dave→Eve) + F5 app-msg fan-out (one sender → 4 readers).
-//! **НЕ доказывает:** mesh routing reliability (использует hub-relay),
-//! concurrent-invite reconciliation (out of scope: Add/Remove выпускают owner
-//! и admin'ы без полного слияния конкурентных MLS-коммитов).
+//! **does NOT prove:** mesh routing reliability (uses hub-relay),
+//! concurrent-invite reconciliation (out of scope: Add/Remove issue owner
+//! and admins without a full merge of concurrent MLS commits).
 //!
-//! Топология (mirror F6 S2 3-node, расширение по N):
+//! Topology (mirror of F6 S2 3-node, extended by N):
 //!   Bob   = TCP-server, `mode=On` (relay-hub)
 //!   Alice = TCP-client → Bob
 //!   Carol = TCP-client → Bob
 //!   Dave  = TCP-client → Bob
 //!   Eve   = TCP-client → Bob
 //!
-//! Финальное состояние: 5-member группа на epoch=4. Alice шлёт
-//! `SendGroupMessage("hello mesh")`; Bob+Carol+Dave+Eve получают
+//! Final state: 5-member group at epoch=4. Alice sends
+//! `SendGroupMessage("hello mesh")`; Bob+Carol+Dave+Eve receive
 //! byte-equal plaintext.
 
 use std::time::Duration;
@@ -93,8 +93,8 @@ async fn five_node_group_fanout() {
 
     let cancels: Vec<CancellationToken> = (0..5).map(|_| CancellationToken::new()).collect();
 
-    // Пути держим отдельно: после успешного прогона каталоги надо убрать, а
-    // из `Store` путь обратно не достать.
+    // The paths are kept separately: after a successful run the directories must be removed, and
+    // the path cannot be recovered from `Store` again.
     let (db_a, db_b, db_c, db_d, db_e) = (
         tmp_db("a"),
         tmp_db("b"),
@@ -106,8 +106,8 @@ async fn five_node_group_fanout() {
     // ===== Bob (hub-relay, mode=On) =====
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -132,8 +132,8 @@ async fn five_node_group_fanout() {
     let alice_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -158,8 +158,8 @@ async fn five_node_group_fanout() {
     let carol_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evc_rx = common::events_answering_invites(evc_rx, cmd_tx_c.clone());
     let ctx_c = NodeContext {
         clock: Default::default(),
@@ -184,8 +184,8 @@ async fn five_node_group_fanout() {
     let dave_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (evd_tx, evd_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_d, cmd_rx_d) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evd_rx = common::events_answering_invites(evd_rx, cmd_tx_d.clone());
     let ctx_d = NodeContext {
         clock: Default::default(),
@@ -210,8 +210,8 @@ async fn five_node_group_fanout() {
     let eve_client = connect_persistent(&bob_addr, None).await.unwrap();
     let (eve_tx_, eve_rx) = mpsc::channel::<NodeEvent>(512);
     let (cmd_tx_e, cmd_rx_e) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eve_rx = common::events_answering_invites(eve_rx, cmd_tx_e.clone());
     let ctx_e = NodeContext {
         clock: Default::default(),
@@ -232,9 +232,9 @@ async fn five_node_group_fanout() {
             .instrument(tracing::info_span!("node", who = "eve")),
     );
 
-    // 1. Mutual discovery — Alice знает {Bob, Carol, Dave, Eve}.
-    //    Bob relay'ит announces всех клиентов → все знают всех. Mode=On
-    //    у Bob критично; иначе path-table'ы не заполнятся.
+    // 1. Mutual discovery — Alice knows {Bob, Carol, Dave, Eve}.
+    //    Bob relays the announces of all clients → everyone knows everyone. Mode=On
+    //    on Bob is critical; otherwise the path tables will not fill.
     let want_destinations = [bob_dest, carol_dest, dave_dest, eve_dest];
     for d in want_destinations {
         wait_for(
@@ -280,9 +280,9 @@ async fn five_node_group_fanout() {
     )
     .await;
 
-    // 3. F6 S2/S4: добавляем Carol → Dave → Eve. После каждого ждём
-    //    GroupMemberAdded на Alice'ой стороне (детерминированный sync
-    //    point — иначе следующий Add может уйти на старой epoch'е).
+    // 3. F6 S2/S4: add Carol → Dave → Eve. After each, wait for
+    //    GroupMemberAdded on Alice's side (a deterministic sync
+    //    point — otherwise the next Add could go out on the old epoch).
     for (idx, (target, _name)) in [
         (carol_dest, "carol"),
         (dave_dest, "dave"),
@@ -319,9 +319,9 @@ async fn five_node_group_fanout() {
         );
     }
 
-    // 4. F5: Alice шлёт app-msg; все остальные (Bob+Carol+Dave+Eve)
-    //    должны decrypt'нуть на final epoch=4. Используем
-    //    SendGroupMessage с реальным fan-out per-member (как F5 e2e).
+    // 4. F5: Alice sends an app-msg; all the others (Bob+Carol+Dave+Eve)
+    //    must decrypt on the final epoch=4. Using
+    //    SendGroupMessage with real per-member fan-out (as in the F5 e2e).
     let payload = b"hello mesh n=5".to_vec();
     cmd_tx_a
         .send(NodeCommand::SendGroupMessage {
@@ -332,7 +332,7 @@ async fn five_node_group_fanout() {
         .await
         .unwrap();
 
-    // Каждый из 4 receiver'ов получает GroupMessageReceived.
+    // Each of the 4 receivers gets GroupMessageReceived.
     for (who, rx) in [
         ("bob", &mut evb_rx),
         ("carol", &mut evc_rx),
@@ -355,9 +355,9 @@ async fn five_node_group_fanout() {
     for c in cancels {
         c.cancel();
     }
-    // `E2E-5NODE-UNBOUNDED-JOIN`: ждём выхода петель ПОД ПОТОЛКОМ. Без него
-    // петля, переставшая слушать `cancel()`, вешала бы тест вместо того, чтобы
-    // его уронить, — а «CI завис» диагноза не содержит.
+    // `E2E-5NODE-UNBOUNDED-JOIN`: we wait for the loops to exit UNDER A CEILING. Without it
+    // a loop that stopped listening to `cancel()` would hang the test instead of
+    // failing it — and "CI hung" contains no diagnosis.
     let joined = tokio::time::timeout(E2E_SHUTDOWN_WAIT, async {
         let _ = tokio::join!(ja, jb, jc, jd, je);
     })

@@ -1,33 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! LXMF propagation-stamp PoW-валидатор (SEC-2 анти-спам).
+//! LXMF propagation-stamp PoW validator (SEC-2 anti-spam).
 //!
-//! Чистый byte-exact порт reference python-LXMF 0.9.8:
+//! A pure byte-exact port of the reference python-LXMF 0.9.8:
 //! - `stamp_workblock`   — `LXMF/LXStamper.py:49-60`.
 //! - `stamp_valid`       — `LXMF/LXStamper.py:73-77`.
 //! - `validate_pn_stamp` — `LXMF/LXStamper.py:84-96`.
-//! - enforcement-стоимость — `LXMF/LXMRouter.py:2121` (propagation-ingest):
+//! - the enforcement cost — `LXMF/LXMRouter.py:2121` (propagation ingest):
 //!   `min_accepted_cost = max(0, propagation_stamp_cost(16) - flex(3)) = 13`
-//!   (резолвит вызывающий из конфига; модуль чистый, берёт `target_cost`).
+//!   (the caller resolves it from the config; the module is pure and takes `target_cost`).
 //!
-//! Cross-тестируется byte-exact против `tests/interop/lxmf_stamp_vectors.json`
-//! (golden из РЕАЛЬНОГО python-LXMF; проектный wire red-line — урок SEC-2:
-//! self-consistent Rust-тесты недостаточны, нужен ground-truth-авторитет).
+//! Cross-tested byte-exact against `tests/interop/lxmf_stamp_vectors.json`
+//! (golden from a REAL python-LXMF; the project's wire red line — the SEC-2 lesson:
+//! self-consistent Rust tests are not enough, a ground-truth authority is needed).
 //!
-//! **Два штампа, не один.** Здесь их обоих:
-//! - **message-штамп LXMF** ([`validate_pn_stamp`]) — работа над plaintext'ом
-//!   LXMF. Нам его проверять негде: propagation-нода plaintext'а не видит
-//!   (SEC-3), а `ingest_propagation_batch` production-вызовов не имеет.
-//!   Оставлен как byte-exact порт для interop-сверки.
-//! - **envelope-штамп Min** ([`generate_envelope_stamp`],
-//!   [`validate_envelope_stamp`]) — работа над байтами КОНВЕРТА (`ver=4`,
-//!   `PKT-F10b`). Считает отправитель, проверяет нода, ничего не расшифровывая.
-//!   Формула работы та же (`stamp_workblock` + [`stamp_valid`]), отличается
-//!   только материал: `SHA-256(конверт без хвостовых 32 байт)` вместо
+//! **Two stamps, not one.** Both are here:
+//! - **the LXMF message stamp** ([`validate_pn_stamp`]) — work over the plaintext of
+//!   LXMF. We have no place to check it: a propagation node does not see the plaintext
+//!   (SEC-3), and `ingest_propagation_batch` has no production callers.
+//!   It is kept as a byte-exact port for interop cross-checking.
+//! - **the Min envelope stamp** ([`generate_envelope_stamp`],
+//!   [`validate_envelope_stamp`]) — work over the bytes of the ENVELOPE (`ver=4`,
+//!   `PKT-F10b`). The sender computes it, the node verifies it, decrypting nothing.
+//!   The work formula is the same (`stamp_workblock` + [`stamp_valid`]); it differs
+//!   only in the material: `SHA-256(envelope without the trailing 32 bytes)` instead of
 //!   `SHA-256(lxm_data)`.
 //!
-//! Interop-граница записана честно: заливка на СТАНДАРТНУЮ propagation-ноду
-//! LXMF по-прежнему не пройдёт — ей нужен message-штамп в пачке, а мы шлём
-//! конверт. Закрыто это не штампами, а 24-байтными адресами (`ANNOUNCE-A1`).
+//! The interop boundary is recorded honestly: uploading to a STANDARD LXMF propagation node
+//! still will not pass — it needs a message stamp in the batch, while we send an
+//! envelope. This is closed not by stamps but by the 24-byte addresses (`ANNOUNCE-A1`).
 
 use min_crypto::hkdf_kdf;
 use sha2::{Digest, Sha256};
@@ -38,28 +38,28 @@ pub const LXMF_OVERHEAD: usize = 112;
 pub const STAMP_SIZE: usize = 32;
 /// `LXMF/LXStamper.py:13` — `WORKBLOCK_EXPAND_ROUNDS_PN` (propagation-node).
 pub const PN_ROUNDS: u32 = 1000;
-/// HKDF-чанк на раунд (`LXStamper.stamp_workblock` `length=256`).
+/// HKDF chunk per round (`LXStamper.stamp_workblock` `length=256`).
 const WB_CHUNK: usize = 256;
 
-/// Минимально принимаемая стоимость **message-штампа LXMF** — величина
-/// референса, а не наша политика.
+/// The minimum accepted cost of a **LXMF message stamp** — a value
+/// of the reference, not our policy.
 /// `LXMF/LXMRouter.py:2121` (PN-ingest): `max(0, propagation_stamp_cost
-/// minus flexibility)`; reference-дефолты `PROPAGATION_COST=16` (:54),
+/// minus flexibility)`; reference defaults `PROPAGATION_COST=16` (:54),
 /// `PROPAGATION_COST_FLEX=3` (:53) ⇒ `13` (= `PROPAGATION_COST_MIN` :52).
-/// Кастомный cost/flex из конфига = carry (MVP: reference-дефолт).
+/// A custom cost/flex from the config = carry (MVP: the reference default).
 ///
-/// **Не путать с `propagation.stamp_cost`** (`PKT-F10b`, дефолт **10**): это
-/// стоимость НАШЕГО envelope-штампа, и она сознательно ниже референсной —
-/// у LXMF её платит десктопный демон, у нас телефон.
+/// **Not to be confused with `propagation.stamp_cost`** (`PKT-F10b`, default **10**): this is
+/// the cost of OUR envelope stamp, and it is deliberately below the reference —
+/// with LXMF it is paid by the desktop daemon, with us by the phone.
 pub const MIN_ACCEPTED_COST: u32 = 13;
 
 use min_identity::full_hash;
 
-/// `RNS.vendor.umsgpack.packb(n)` для неотрицательных int — байт-в-байт.
+/// `RNS.vendor.umsgpack.packb(n)` for non-negative ints — byte for byte.
 ///
-/// fixint `0..=127` → 1 байт; uint8 `128..=255` → `cc XX`; uint16
+/// fixint `0..=127` → 1 byte; uint8 `128..=255` → `cc XX`; uint16
 /// `256..=65535` → `cd XX XX` (BE); uint32 → `ce XXXXXXXX` (BE,
-/// defensive — для раундов `0..1000` не достигается). Сверено с golden
+/// defensive — for rounds `0..1000` it is not reached). Verified against golden
 /// (`0→00 127→7f 128→cc80 255→ccff 256→cd0100 999→cd03e7`).
 pub fn umsgpack_packb_uint(n: u32) -> Vec<u8> {
     if n <= 0x7f {
@@ -78,7 +78,7 @@ pub fn umsgpack_packb_uint(n: u32) -> Vec<u8> {
 /// `LXStamper.stamp_workblock(material, expand_rounds=PN_ROUNDS)`.
 ///
 /// `workblock = ‖_{n=0}^{999} HKDF-SHA256(len=256, ikm=material,
-/// salt=SHA256(material‖umsgpack(n)), info=∅)` ⇒ 256000 байт.
+/// salt=SHA256(material‖umsgpack(n)), info=∅)` ⇒ 256000 bytes.
 pub fn stamp_workblock(material: &[u8]) -> Vec<u8> {
     let mut wb = Vec::with_capacity(PN_ROUNDS as usize * WB_CHUNK);
     for n in 0..PN_ROUNDS {
@@ -86,7 +86,7 @@ pub fn stamp_workblock(material: &[u8]) -> Vec<u8> {
         salt_in.extend_from_slice(material);
         salt_in.extend_from_slice(&umsgpack_packb_uint(n));
         let salt = full_hash(&salt_in);
-        // RNS hkdf(context=None) ≡ пустой info (verified в IFAC).
+        // RNS hkdf(context=None) ≡ empty info (verified in IFAC).
         wb.extend_from_slice(&hkdf_kdf::derive(material, Some(&salt), &[], WB_CHUNK));
     }
     wb
@@ -94,7 +94,7 @@ pub fn stamp_workblock(material: &[u8]) -> Vec<u8> {
 
 /// `LXStamper.stamp_valid` — `int(SHA256(wb‖stamp), big) <= 1<<(256-cost)`.
 ///
-/// `target_cost==0` ⇒ всегда valid (`1<<256` ≥ любой 256-битный результат).
+/// `target_cost==0` ⇒ always valid (`1<<256` ≥ any 256-bit result).
 pub fn stamp_valid(stamp: &[u8], target_cost: u32, workblock: &[u8]) -> bool {
     if target_cost == 0 {
         return true;
@@ -107,37 +107,37 @@ pub fn stamp_valid(stamp: &[u8], target_cost: u32, workblock: &[u8]) -> bool {
     h.update(stamp);
     let result: [u8; 32] = h.finalize().into();
 
-    // target = 2^(256-cost): единственный set-бит. Позиция от MSB = cost-1.
+    // target = 2^(256-cost): the single set bit. Position from the MSB = cost-1.
     let mut target = [0u8; 32];
     let msb_pos = (target_cost - 1) as usize; // 0..=255
     target[msb_pos / 8] = 1 << (7 - (msb_pos % 8));
 
-    // valid ⇔ result <= target (big-endian лексикографически).
+    // valid ⇔ result <= target (big-endian lexicographic order).
     result <= target
 }
 
-/// `PKT-F10b`: материал работы для envelope-штампа — `SHA-256` тела конверта
-/// (всё, кроме хвостовых 32 байт). Границу режет
-/// `min_crypto::propagation::parse_envelope_outer`, здесь только хеш: так
-/// отправитель и нода считают материал ОДНОЙ функцией, а не двумя похожими.
+/// `PKT-F10b`: the work material for the envelope stamp — the `SHA-256` of the envelope body
+/// (everything except the trailing 32 bytes). The boundary is cut by
+/// `min_crypto::propagation::parse_envelope_outer`; here only the hash: this way
+/// the sender and the node compute the material with ONE function, not two similar ones.
 pub fn envelope_stamp_material(stamp_material_bytes: &[u8]) -> [u8; 32] {
     full_hash(stamp_material_bytes)
 }
 
-/// Найти штамп для `material` стоимостью `target_cost`.
+/// Find a stamp for `material` with cost `target_cost`.
 ///
-/// Порт `LXStamper.generate_stamp` (`LXMF/LXStamper.py:123-144`, ветка
-/// `job_simple`): workblock считается ОДИН раз, дальше перебираются кандидаты,
-/// пока не сойдётся [`stamp_valid`]. Ожидаемое число попыток — `2^cost`.
+/// A port of `LXStamper.generate_stamp` (`LXMF/LXStamper.py:123-144`, the branch
+/// `job_simple`): the workblock is computed ONCE, then candidates are enumerated
+/// until [`stamp_valid`] holds. The expected number of attempts is `2^cost`.
 ///
-/// **Отличие от референса, намеренное:** кандидаты берутся счётчиком, а не
-/// `os.urandom`. Материал уникален для каждого конверта (в нём эфемерный
-/// X25519-ключ), поэтому предвычислить перебор нельзя и без случайности, а
-/// детерминизм нужен симулятору (OsRng — его red-line) и golden-векторам.
+/// **Deliberate difference from the reference:** candidates come from a counter, not
+/// `os.urandom`. The material is unique for each envelope (it contains the ephemeral
+/// X25519 key), so the search cannot be precomputed even without randomness, while
+/// determinism is needed by the simulator (OsRng is its red line) and by the golden vectors.
 ///
-/// `target_cost == 0` ⇒ первый же кандидат валиден (порт `stamp_valid`).
-/// Работа синхронная и считается секундами — вызывать только из
-/// `spawn_blocking`, никогда из async-контекста.
+/// `target_cost == 0` ⇒ the first candidate is valid (a port of `stamp_valid`).
+/// The work is synchronous and takes seconds — call it only from
+/// `spawn_blocking`, never from an async context.
 pub fn generate_envelope_stamp(material: &[u8; 32], target_cost: u32) -> [u8; STAMP_SIZE] {
     let workblock = stamp_workblock(material);
     let mut candidate = [0u8; STAMP_SIZE];
@@ -151,11 +151,11 @@ pub fn generate_envelope_stamp(material: &[u8; 32], target_cost: u32) -> [u8; ST
     }
 }
 
-/// Node-side: проверить envelope-штамп на байтах конверта как они пришли.
+/// Node side: verify the envelope stamp on the envelope bytes as they arrived.
 ///
-/// `false` — конверт не разобрался, штампа нет (`ver=3`) либо работа не сошлась.
-/// Стоимость проверки — один workblock + один хеш (единицы мс) против `2^cost`
-/// попыток у отправителя; в этой асимметрии весь смысл.
+/// `false` — the envelope did not parse, has no stamp (`ver=3`), or the work did not match.
+/// The verification cost is one workblock + one hash (units of ms) against the `2^cost`
+/// attempts of the sender; this asymmetry is the whole point.
 pub fn validate_envelope_stamp(envelope_bytes: &[u8], target_cost: u32) -> bool {
     let Ok(outer) = min_crypto::propagation::parse_envelope_outer(envelope_bytes) else {
         return false;
@@ -171,7 +171,7 @@ pub fn validate_envelope_stamp(envelope_bytes: &[u8], target_cost: u32) -> bool 
 /// `LXStamper.validate_pn_stamp` — guard + split + workblock + valid.
 ///
 /// `transient_data = lxm_data ‖ stamp(32)`. `len <= LXMF_OVERHEAD+STAMP_SIZE`
-/// ⇒ невалиден до PoW (как reference `return None,…`).
+/// ⇒ invalid before PoW (like the reference `return None,…`).
 pub fn validate_pn_stamp(transient_data: &[u8], target_cost: u32) -> bool {
     if transient_data.len() <= LXMF_OVERHEAD + STAMP_SIZE {
         return false;
@@ -185,8 +185,8 @@ pub fn validate_pn_stamp(transient_data: &[u8], target_cost: u32) -> bool {
 }
 
 #[cfg(test)]
-// Печать в тесте — диагностика прогона, а не отладочный след в библиотеке;
-// workspace-линт print_stdout снят адресно на этот модуль.
+// Printing in a test is a run diagnostic, not a debug trace in the library;
+// the workspace print_stdout lint is lifted for this module by address.
 #[allow(clippy::print_stdout)]
 mod envelope_stamp_tests {
     use super::*;
@@ -195,9 +195,9 @@ mod envelope_stamp_tests {
         PROPAGATION_ENVELOPE_VER_PQ, PROPAGATION_ENVELOPE_VER_PQ_STAMPED,
     };
 
-    /// Конверт-заготовка: настоящий `ver=4` строит
-    /// `min_ratchet::offline_envelope`, но штампу безразлично содержимое —
-    /// он считается по байтам.
+    /// An envelope blank: a real `ver=4` is built by
+    /// `min_ratchet::offline_envelope`, but the stamp does not care about the content —
+    /// it is computed over the bytes.
     fn body(ver: u8, fill: u8) -> Vec<u8> {
         let mut v = vec![fill; PROPAGATION_ENVELOPE_HEADER_LEN + 64];
         v[0] = PROPAGATION_ENVELOPE_PREFIX;
@@ -212,8 +212,8 @@ mod envelope_stamp_tests {
         body
     }
 
-    /// Дешёвая стоимость: тест обязан считаться за миллисекунды. Цена
-    /// продуктового `13` мерится отдельно (`docs/rns-diff/`), не в юнитах.
+    /// A cheap cost: the test must run in milliseconds. The price of the
+    /// product `13` is measured separately (`docs/rns-diff/`), not in units.
     const TEST_COST: u32 = 4;
 
     #[test]
@@ -226,16 +226,16 @@ mod envelope_stamp_tests {
         assert!(validate_envelope_stamp(&envelope, TEST_COST));
     }
 
-    /// Штамп коммитит ко ВСЕМ байтам конверта: правка любого — от версии до
-    /// последнего байта шифротекста — меняет материал, а значит и workblock,
-    /// по которому проверяется работа.
+    /// The stamp commits to ALL bytes of the envelope: an edit to any of them — from the version to
+    /// the last byte of the ciphertext — changes the material, and hence the workblock
+    /// against which the work is verified.
     ///
-    /// Проверяется именно материал, а не вердикт: **отвергнуть подделку
-    /// наверняка PoW и не может** — испорченный конверт сходится случайно с
-    /// вероятностью `2^-cost`. При тестовой стоимости 4 это 1/16, и один из
-    /// проверявшихся байтов в неё попал (найдено этим же тестом). Гарантию
-    /// даёт продуктовая стоимость: подделать = заплатить столько же, сколько
-    /// честный отправитель (`2^13` попыток), а не «сломать хеш».
+    /// The material itself is verified, not the verdict: **rejecting a forgery by PoW
+    /// alone is impossible** — a corrupted envelope matches by chance with
+    /// probability `2^-cost`. At a test cost of 4 that is 1/16, and one of the
+    /// bytes checked fell into it (found by this same test). The guarantee is
+    /// provided by the product cost: forging = paying as much as an honest sender
+    /// (`2^13` attempts), not "breaking the hash".
     #[test]
     fn any_flipped_byte_changes_the_stamp_material() {
         let envelope = stamped(body(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, 0x22), TEST_COST);
@@ -253,9 +253,9 @@ mod envelope_stamp_tests {
         }
     }
 
-    /// Перенести оплаченный штамп на другой конверт нельзя — материал разный.
-    /// Вердикт здесь детерминирован (байты фиксированы), но общая гарантия —
-    /// та же `2^-cost`, что и у подделки: см. тест материала выше.
+    /// A paid stamp cannot be moved to another envelope — the material differs.
+    /// The verdict here is deterministic (the bytes are fixed), but the general guarantee is
+    /// the same `2^-cost` as for a forgery: see the material test above.
     #[test]
     fn stamp_is_not_transferable_between_envelopes() {
         let paid = stamped(body(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, 0x33), TEST_COST);
@@ -266,9 +266,9 @@ mod envelope_stamp_tests {
         assert!(!validate_envelope_stamp(&other, TEST_COST));
     }
 
-    /// `ver=3` — конверт без штампа: проверка не «проходит по умолчанию»,
-    /// а честно возвращает `false`. Решение «а можно ли ему без штампа»
-    /// принимает политика ноды, не эта функция.
+    /// `ver=3` — an envelope without a stamp: the check does not "pass by default",
+    /// but honestly returns `false`. The decision "may it go without a stamp"
+    /// is made by the node's policy, not by this function.
     #[test]
     fn unstamped_version_is_not_valid_by_default() {
         let envelope = body(PROPAGATION_ENVELOPE_VER_PQ, 0x55);
@@ -279,7 +279,7 @@ mod envelope_stamp_tests {
         );
     }
 
-    /// Мусор и обрезки не должны паниковать парсер.
+    /// Garbage and truncations must not panic the parser.
     #[test]
     fn garbage_is_rejected_not_panicked() {
         assert!(!validate_envelope_stamp(&[], TEST_COST));
@@ -287,8 +287,8 @@ mod envelope_stamp_tests {
         assert!(!validate_envelope_stamp(&[0xFF; 200], TEST_COST));
     }
 
-    /// `cost = 0` — механизм выключен: первый же кандидат валиден (порт
-    /// `stamp_valid`, `1<<256` ≥ любого результата). Нужно симулятору.
+    /// `cost = 0` — the mechanism is off: the first candidate is valid (a port of
+    /// `stamp_valid`, `1<<256` ≥ any result). Needed by the simulator.
     #[test]
     fn zero_cost_accepts_first_candidate() {
         let envelope = stamped(body(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, 0x66), 0);
@@ -300,10 +300,10 @@ mod envelope_stamp_tests {
         );
     }
 
-    /// Цена перебора на ЭТОЙ машине — замер, а не оценка в доке.
-    /// Запуск: `cargo test -p min-node --release --lib -- --ignored --nocapture
-    /// stamp_cost_price`. `#[ignore]`, потому что секунды в обычном прогоне
-    /// тестов — это не проверка, а налог.
+    /// The cost of the search on THIS machine — a measurement, not an estimate in the doc.
+    /// Run: `cargo test -p min-node --release --lib -- --ignored --nocapture
+    /// stamp_cost_price`. `#[ignore]`, because seconds in a regular test run are
+    /// not a check but a tax.
     #[test]
     #[ignore = "замер цены PoW, не проверка поведения"]
     fn stamp_cost_price_measured() {
@@ -315,11 +315,11 @@ mod envelope_stamp_tests {
         }
     }
 
-    /// Штамп, оплаченный дешевле требуемого, отвергается.
+    /// A stamp paid below the required cost is rejected.
     #[test]
     fn cheaper_stamp_is_rejected_at_higher_cost() {
         let envelope = stamped(body(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, 0x77), 1);
-        // cost=1 сходится с вероятностью 1/2 на кандидата, cost=20 — 1/2^20.
+        // cost=1 matches with probability 1/2 per candidate, cost=20 — 1/2^20.
         assert!(!validate_envelope_stamp(&envelope, 20));
     }
 }

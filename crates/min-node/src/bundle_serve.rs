@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 §3.0, step 4в-3: what a node answers about bundles per window.
+//! TASK-170 §3.0, step 4c-3: what a node answers about bundles per window.
 //!
 //! Asked after the right to answer is settled (silence otherwise), so a
 //! "busy" never tells a stranger more than silence would. Answers about the
@@ -9,7 +9,7 @@
 //! the unidentified ones one pool, a quarter of the ceiling, shared by
 //! previous hop. The identified askers of a window are counted with those
 //! of the window before it and one more, so whoever asks first leaves the
-//! late their share (TASK-170 (е)). Whoever got no answer in a window is
+//! late their share (TASK-170 (e)). Whoever got no answer in a window is
 //! owed one in the next: a newcomer is answered only if the ceiling still
 //! holds an answer for everyone refused longer than it (TASK-235). A
 //! phone's answers about members of its

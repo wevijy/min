@@ -123,7 +123,7 @@ fn a_zero_part_cut_opens_no_buffer() {
 }
 
 /// TASK-256: a member whose own unfinished cuts hold the pool still gets its
-/// new cut through. On the (е) stand a hundred joins left the early members'
+/// new cut through. On the (e) stand a hundred joins left the early members'
 /// pools full of the owner's cuts missing a part, live for the TTL, and the
 /// owner's next message did not reassemble at ten of them.
 #[test]

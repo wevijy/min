@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F5 load-bearing gate: **application-сообщение группы
-//! end-to-end через два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP
-//! сокетов.**
+//! GROUP-FS F5 load-bearing gate: **a group application message
+//! end-to-end through two FULL `node_loop`s over REAL loopback TCP
+//! sockets.**
 //!
-//! Mirror `group_first_welcome_e2e.rs`, расширяет F4 chain ещё одним
-//! шагом — Alice шлёт application-сообщение, Bob его decrypt'ит.
+//! Mirrors `group_first_welcome_e2e.rs`, extending the F4 chain by one more
+//! step — Alice sends an application message, Bob decrypts it.
 //!
-//! Scope-cut от 3-node (advisor 2026-05-27): multi-recipient
+//! Scope cut from 3-node (advisor 2026-05-27): multi-recipient
 //! consistency = distribution-layer concern = F6 territory (commit
-//! fan-out при последовательных add_member'ах). 2-node-gate доказывает
-//! то, что F5 заявляет — encrypt/decrypt в LXMF send path; F6 затем
-//! доказывает N-recipient consistency (`group_add_member_3node_e2e.rs`,
+//! fan-out with sequential add_member's). The 2-node gate proves
+//! what F5 claims — encrypt/decrypt in the LXMF send path; F6 then
+//! proves N-recipient consistency (`group_add_member_3node_e2e.rs`,
 //! `group_5node_capstone.rs`).
 //!
 //! Chain:
-//! - Alice (initiator) шлёт `CreateGroup{initial_members=[bob]}`
+//! - Alice (initiator) sends `CreateGroup{initial_members=[bob]}`
 //! - F4-chain kp_req → kp_resp → mls_welcome → join → GroupCreated×2
-//! - Alice шлёт `SendGroupMessage{group_id, plaintext}` → fan-out wire
-//!   = ОДИН LXMF к Bob с `min:mls_app_msg`
-//! - Bob decrypt'ит → эмитит `GroupMessageReceived` с byte-equal
+//! - Alice sends `SendGroupMessage{group_id, plaintext}` → fan-out wire
+//!   = ONE LXMF to Bob with `min:mls_app_msg`
+//! - Bob decrypts → emits `GroupMessageReceived` with byte-equal
 //!   `group_id`, `plaintext`, `sender=alice_identity_hash`.
 
 use std::time::Duration;
@@ -55,8 +55,8 @@ async fn group_app_message_2node_loopback() {
     let cancel_b = CancellationToken::new();
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -80,8 +80,8 @@ async fn group_app_message_2node_loopback() {
     let cancel_a = CancellationToken::new();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
     let alice_metrics = std::sync::Arc::new(min_node::Metrics::default());
     let ctx_a = NodeContext {
@@ -137,7 +137,7 @@ async fn group_app_message_2node_loopback() {
         .await
         .unwrap();
 
-    // 3. Alice GroupCreated (owner-side, до wire).
+    // 3. Alice GroupCreated (owner side, before the wire).
     let alice_group_id = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match eva_rx.recv().await {
@@ -150,7 +150,7 @@ async fn group_app_message_2node_loopback() {
     .await
     .expect("alice GroupCreated 10s");
 
-    // 4. Bob GroupCreated (после kp_req/kp_resp/welcome chain).
+    // 4. Bob GroupCreated (after the kp_req/kp_resp/welcome chain).
     let bob_group_id = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match evb_rx.recv().await {
@@ -175,7 +175,7 @@ async fn group_app_message_2node_loopback() {
         .await
         .unwrap();
 
-    // 6. Bob получает GroupMessageReceived.
+    // 6. Bob receives GroupMessageReceived.
     let bob_rx = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             match evb_rx.recv().await {
@@ -192,17 +192,17 @@ async fn group_app_message_2node_loopback() {
     .await
     .expect("bob GroupMessageReceived 15s");
     assert_eq!(bob_rx.0, alice_group_id, "bob: byte-equal group_id");
-    // sender = LXMF delivery-dest отправителя (node.rs:837 `lxmf.source_hash`),
-    // не identity-hash (python-LXMF compat).
+    // sender = the LXMF delivery-dest of the sender (node.rs:837 `lxmf.source_hash`),
+    // not the identity hash (python-LXMF compat).
     assert_eq!(
         bob_rx.1, alice_dest_hash,
         "bob: sender = alice delivery-dest"
     );
     assert_eq!(bob_rx.2, plaintext, "bob: byte-equal plaintext");
 
-    // 7. Alice должна получить SendReceipt{Delivered{Packet}} (fan-out
-    //    к bob прошёл opportunistic, как direct-LXMF Min↔Min). Drain
-    //    остальные events не блокирующе.
+    // 7. Alice must receive SendReceipt{Delivered{Packet}} (fan-out
+    //    to bob went opportunistically, as direct LXMF Min↔Min). Drain
+    //    the remaining events non-blockingly.
     let receipt = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match eva_rx.recv().await {

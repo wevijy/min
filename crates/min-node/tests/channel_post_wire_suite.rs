@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4-group-wire S2 golden + canary: запинить, что канальный путь
-//! (модель A — `min:channel` fan-out / owner-relay) наследует ту же
-//! WIRE-CRYPTO-2 suite (XChaCha20-Poly1305, suite-tag `0x02`), что и
-//! групповой MLS-путь (S1), и что downgrade/tamper режется fail-closed.
+//! A-S4-group-wire S2 golden + canary: pin that the channel path
+//! (model A — `min:channel` fan-out / owner-relay) inherits the same
+//! WIRE-CRYPTO-2 suite (XChaCha20-Poly1305, suite-tag `0x02`) as
+//! the group MLS path (S1), and that downgrade/tamper is cut fail-closed.
 //!
-//! Since TASK-170 step 6д a channel post on the single-packet path goes
+//! Since TASK-170 step 6d a channel post on the single-packet path goes
 //! only under a pair (`pair_send::seal_for_peer`, `plans/pq-pair-envelope.md`
 //! §8): the same `pair_envelope::seal` as a 1-1 letter, so the channel
 //! inherits the suite without a fork of its own. This test pins that on the
@@ -40,8 +40,8 @@ fn open_under_pair(
     pair_envelope::open(me, envelope, |_| Some(Zeroizing::new(PAIR_SEED))).map(|o| o.plaintext)
 }
 
-/// roster_id в hex — ровно `ROSTER_ID_HEX_LEN`=32 hex-символа (16B id),
-/// как `roster_create` отдаёт UI; иная длина ⇒ parse дропает min:channel.
+/// roster_id in hex — exactly `ROSTER_ID_HEX_LEN`=32 hex characters (16B id),
+/// as `roster_create` returns it to the UI; any other length ⇒ parse drops min:channel.
 const ROSTER_ID_HEX: &str = "11223344556677889900aabbccddeeff";
 
 fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
@@ -50,10 +50,10 @@ fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Запинить, что подписанный channel-post `signed_lxmf` после реального
-/// send→wire→receive цикла: (a) запечатан под suite-tag `0x02`; (b) имеет
-/// ожидаемый envelope-layout; (c) расшифровывается byte-exact; (d) подпись
-/// отправителя верифицируется. Возвращает восстановленный plaintext.
+/// Pin that the signed channel post `signed_lxmf`, after a real
+/// send→wire→receive cycle: (a) is sealed under suite-tag `0x02`; (b) has the
+/// expected envelope layout; (c) decrypts byte-exact; (d) the sender's
+/// signature verifies. Returns the recovered plaintext.
 fn assert_channel_wire_on_new_suite(
     sender: &PrivateIdentity,
     recipient: &PrivateIdentity,
@@ -65,7 +65,7 @@ fn assert_channel_wire_on_new_suite(
     // send-path seal (mirror of `pair_send::seal_for_peer`).
     let envelope = pair_envelope::seal(&recipient.public(), &PAIR_SEED, signed_lxmf);
 
-    // (a) golden wire-format: suite-tag = XChaCha (НЕ legacy AES-CBC).
+    // (a) golden wire format: suite-tag = XChaCha (NOT legacy AES-CBC).
     assert!(
         envelope.len() >= MIN_CHANNEL_ENVELOPE_LEN,
         "{label}: envelope {} < минимум {MIN_CHANNEL_ENVELOPE_LEN}",
@@ -77,12 +77,12 @@ fn assert_channel_wire_on_new_suite(
          наследуя ту же suite, что групповой путь — а не остаточный AES-256-CBC",
     );
 
-    // (b) полный DataPacket wire round-trip (send → receive).
+    // (b) full DataPacket wire round-trip (send → receive).
     let pkt = DataPacket::new(recipient_dest, envelope, CONTEXT_NONE);
     let wire = pkt.to_bytes();
     let parsed_pkt = DataPacket::from_bytes(&wire).expect("DataPacket parse");
 
-    // (c) receive-path open: byte-exact восстановление signed_lxmf.
+    // (c) receive-path open: byte-exact recovery of signed_lxmf.
     let plain = open_under_pair(recipient, &parsed_pkt.encrypted_token)
         .unwrap_or_else(|e| panic!("{label}: decrypt после wire round-trip упал: {e}"));
     assert_eq!(
@@ -90,8 +90,8 @@ fn assert_channel_wire_on_new_suite(
         "{label}: signed_lxmf byte-exact после send→wire→receive",
     );
 
-    // (d) восстановленный post всё ещё валидно подписан отправителем
-    //     (C-S2 receive-side требует source == roster.owner; подпись — база).
+    // (d) the recovered post is still validly signed by the sender
+    //     (C-S2 receive side requires source == roster.owner; the signature is the base).
     let reparsed = parse(&plain).unwrap_or_else(|e| panic!("{label}: re-parse: {e:?}"));
     verify(&reparsed, &sender.public(), &plain)
         .unwrap_or_else(|e| panic!("{label}: подпись отправителя не верифицируется: {e:?}"));
@@ -110,7 +110,7 @@ fn channel_post_wire_on_xchacha_suite() {
 
     let plain = assert_channel_wire_on_new_suite(&owner, &member, &signed, "channel_post");
 
-    // channel-специфика: roster-метка + content доезжают byte-exact внутри envelope.
+    // channel specifics: the roster tag + content arrive byte-exact inside the envelope.
     let parsed = parse(&plain).expect("parse");
     assert_eq!(
         parsed.channel_id.as_deref(),
@@ -122,13 +122,13 @@ fn channel_post_wire_on_xchacha_suite() {
 
 #[test]
 fn channel_post_relayed_wire_on_xchacha_suite() {
-    // owner re-fanout: пост от автора `author`, пересылаемый owner'ом члену.
+    // owner re-fanout: a post by the author `author`, forwarded by the owner to a member.
     let owner = PrivateIdentity::generate();
     let author = PrivateIdentity::generate();
     let member = PrivateIdentity::generate();
     let member_dest = lxmf_dest(&member);
-    // rel_from = Ed25519 pubkey hex (ровно REL_FROM_HEX_LEN=64 hex);
-    // builder отбрасывает min:rel_from при иной длине ⇒ берём 32B sign-pub.
+    // rel_from = Ed25519 pubkey hex (exactly REL_FROM_HEX_LEN=64 hex);
+    // the builder drops min:rel_from for any other length ⇒ we take the 32B sign-pub.
     let author_hex = hex::encode(author.public().sign_pub_bytes());
 
     let content = b"relayed post under new suite";
@@ -160,9 +160,9 @@ fn channel_post_relayed_wire_on_xchacha_suite() {
     );
 }
 
-/// Canary/cutover: канальный wire наследует hard-cutover S3 — downgrade на
-/// legacy `0x01`, unknown suite-tag и tamper режутся fail-closed (Err, не
-/// паника, не plaintext).
+/// Canary/cutover: the channel wire inherits the S3 hard cutover — a downgrade to
+/// legacy `0x01`, an unknown suite-tag and tamper are cut fail-closed (Err, not
+/// a panic, not plaintext).
 #[test]
 fn channel_post_wire_rejects_downgrade_and_tamper() {
     let owner = PrivateIdentity::generate();
@@ -172,13 +172,13 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
     let signed = build_channel_post(&owner, member_dest, 4.0, b"canary", ROSTER_ID_HEX);
     let envelope = pair_envelope::seal(&member.public(), &PAIR_SEED, &signed);
 
-    // Sanity: чистый envelope расшифровывается.
+    // Sanity: a clean envelope decrypts.
     assert!(
         open_under_pair(&member, &envelope).is_ok(),
         "чистый канальный envelope должен расшифровываться",
     );
 
-    // (1) downgrade на legacy AES-CBC suite-tag 0x01 → fail-closed.
+    // (1) downgrade to legacy AES-CBC suite-tag 0x01 → fail-closed.
     let mut legacy = envelope.clone();
     legacy[SUITE_TAG_OFFSET] = SUITE_TAG_CLASSIC_RNS_CBC;
     assert!(
@@ -194,7 +194,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
         "unknown suite-tag ОБЯЗАН быть отвергнут fail-closed",
     );
 
-    // (3) tamper последнего байта (Poly1305 tag) → AEAD reject.
+    // (3) tamper with the last byte (Poly1305 tag) → AEAD reject.
     let mut tampered = envelope.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
@@ -203,7 +203,7 @@ fn channel_post_wire_rejects_downgrade_and_tamper() {
         "tampered канальный ciphertext ОБЯЗАН быть отвергнут (Poly1305)",
     );
 
-    // (4) чужой получатель не расшифрует (привязка к ключу).
+    // (4) a foreign recipient does not decrypt (binding to the key).
     let mallory = PrivateIdentity::generate();
     assert!(
         open_under_pair(&mallory, &envelope).is_err(),

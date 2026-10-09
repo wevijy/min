@@ -206,7 +206,7 @@ mod tests {
         (pair, pair_id(&seed))
     }
 
-    /// §10 step 3г: a write fails, the next succeeds, the node restarts, and
+    /// §10 step 3d: a write fails, the next succeeds, the node restarts, and
     /// the pair's `last_used` on disk is the one the failed write carried.
     #[tokio::test]
     async fn a_failed_write_hands_the_mark_back() {

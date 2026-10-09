@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Полосы событий узла (`EventSink`) и отправка в них.
+//! Node event lanes (`EventSink`) and sending into them.
 //!
-//! Вынесено из `node.rs`. Единственное расширение видимости здесь — `emit`:
-//! родитель и его тест-модуль зовут её снаружи этого модуля.
+//! Moved out of `node.rs`. The only widening of visibility here is `emit`:
+//! the parent and its test module call it from outside this module.
 
 use super::*;
 
@@ -10,9 +10,9 @@ use super::*;
 pub struct EventSink {
     events: mpsc::Sender<NodeEvent>,
     receipts: Option<mpsc::UnboundedSender<NodeEvent>>,
-    /// PROD-OBS-CRASH Part 2: общие счётчики. По умолчанию свежий Arc
-    /// (тесты/CLI его игнорируют); production инъектит общий из `NodeApi`
-    /// через [`EventSink::with_metrics`] ⇒ FFI snapshot'ит те же значения.
+    /// PROD-OBS-CRASH Part 2: shared counters. By default a fresh Arc
+    /// (tests/CLI ignore it); production injects the shared one from `NodeApi`
+    /// via [`EventSink::with_metrics`] ⇒ the FFI snapshots the same values.
     metrics: Arc<Metrics>,
     /// TASK-209: the open roster-invite questions, which bound how many
     /// prompts remote owners put in the unbounded reliable lane.
@@ -20,7 +20,7 @@ pub struct EventSink {
 }
 
 impl EventSink {
-    /// Production-конструктор: обе полосы (bounded events + unbounded receipts).
+    /// Production constructor: both lanes (bounded events + unbounded receipts).
     pub fn new(
         events: mpsc::Sender<NodeEvent>,
         receipts: mpsc::UnboundedSender<NodeEvent>,
@@ -33,8 +33,8 @@ impl EventSink {
         }
     }
 
-    /// Test/CLI-конструктор: одна наблюдаемая полоса. Reliable-события
-    /// падают в неё же ⇒ существующие ассерты на `SendReceipt` целы.
+    /// Test/CLI constructor: one observed lane. Reliable events
+    /// fall into it too ⇒ existing asserts on `SendReceipt` remain intact.
     pub fn test(events: mpsc::Sender<NodeEvent>) -> Self {
         Self {
             events,
@@ -44,8 +44,8 @@ impl EventSink {
         }
     }
 
-    /// Инъекция общих счётчиков (production: один Arc на процесс из `NodeApi`).
-    /// Builder, чтобы не менять сигнатуры `new`/`test` (тест-конструкции целы).
+    /// Injection of shared counters (production: one Arc per process from `NodeApi`).
+    /// A builder, so that the `new`/`test` signatures stay unchanged (test constructions intact).
     #[must_use]
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = metrics;
@@ -83,8 +83,8 @@ impl EventSink {
         verdict
     }
 
-    /// SIM-1 S1b: учёт Resource-переотправок (re-REQ/re-send из watchdog-
-    /// tick'а). Отдельный метод, а не event-вариант: повторы не событие UI.
+    /// SIM-1 S1b: accounting of Resource re-sends (re-REQ/re-send from the watchdog
+    /// tick). A separate method, not an event variant: retries are not a UI event.
     pub fn note_resource_retransmits(&self, n: u64) {
         if n > 0 {
             self.metrics
@@ -93,7 +93,7 @@ impl EventSink {
         }
     }
 
-    /// `PKT-F1`: учёт стуков по молчащему proof'у (сторона отправителя).
+    /// `PKT-F1`: accounting of knocks on a silent proof (the sender side).
     pub fn note_resource_proof_knocks(&self, n: u64) {
         if n > 0 {
             self.metrics
@@ -102,10 +102,10 @@ impl EventSink {
         }
     }
 
-    /// `PKT-F20`: разложение Resource-REQ на «по таймауту» и «по ходу приёма»
-    /// плюс отказы обеих сторон. Один метод на весь набор: счётчики
-    /// снимаются в одних и тех же точках (tick драйвера и маршрутизация), и
-    /// раздельные вызовы только плодили бы шум на call-сайтах.
+    /// `PKT-F20`: the split of Resource REQs into "by timeout" and "by receive progress"
+    /// plus refusals on both sides. One method for the whole set: the counters
+    /// are taken at the same points (the driver tick and routing), and
+    /// separate calls would only multiply noise at the call sites.
     pub fn note_resource_arq(&self, timeout_requests: u64, window_requests: u64, gave_up: u64) {
         if timeout_requests > 0 {
             self.metrics
@@ -124,9 +124,9 @@ impl EventSink {
         }
     }
 
-    /// `RES-INCOMING-UNCAPPED`: отказы принять входящий Resource, по причинам.
-    /// Три числа одним вызовом ровно потому, что приходят они из одного
-    /// `RouterOut` и врозь разъехались бы по сайтам.
+    /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, by cause.
+    /// Three numbers in one call precisely because they come from the same
+    /// `RouterOut`, and apart they would drift across the sites.
     pub fn note_resource_rx_refused(&self, oversize: u64, sessions: u64, bytes: u64, global: u64) {
         if oversize == 0 && sessions == 0 && bytes == 0 && global == 0 {
             return;
@@ -145,19 +145,19 @@ impl EventSink {
             .fetch_add(global, Ordering::Relaxed);
     }
 
-    /// `LINK-BUDGET-PRODUCT`: последнее значение `GlobalRxBudget::drift`.
-    /// `store`, не `fetch_add`: интересно текущее число расхождений поля с
-    /// картой, а не их сумма за жизнь узла.
+    /// `LINK-BUDGET-PRODUCT`: the last value of `GlobalRxBudget::drift`.
+    /// `store`, not `fetch_add`: what matters is the current number of divergences of the field
+    /// from the map, not their sum over the node's lifetime.
     pub fn note_resource_budget_drift(&self, drift: u64) {
         self.metrics
             .resource_rx_budget_drift
             .store(drift, Ordering::Relaxed);
     }
 
-    /// `LINK-BUDGET-PRODUCT`: входящие Resource'ы, ДОШЕДШИЕ до `accept`.
+    /// `LINK-BUDGET-PRODUCT`: incoming Resources that REACHED `accept`.
     ///
-    /// Пара к [`Self::note_resource_rx_refused`]: без неё ноль отказов не
-    /// отличить от «до потолка никто не дошёл».
+    /// A pair to [`Self::note_resource_rx_refused`]: without it zero refusals cannot be
+    /// told apart from "nobody got as far as the cap".
     pub fn note_resource_rx_accepted(&self, accepted: u64) {
         if accepted == 0 {
             return;
@@ -167,15 +167,15 @@ impl EventSink {
             .fetch_add(accepted, Ordering::Relaxed);
     }
 
-    /// `LINK-BUDGET-PRODUCT`: зафиксировать текущие суммы по ВСЕМ Link'ам как
-    /// кандидатов в пики.
+    /// `LINK-BUDGET-PRODUCT`: record the current sums over ALL Links as
+    /// candidates for peaks.
     ///
-    /// `fetch_max`, а не `store`, по той же причине, что у
-    /// [`Self::note_prop_delivery_inflight`]: снимок в конце прогона показал
-    /// бы последнее значение — обычно ноль, сессии разошлись.
+    /// `fetch_max`, not `store`, for the same reason as
+    /// [`Self::note_prop_delivery_inflight`]: a snapshot at the end of a run would show
+    /// the last value — usually zero, the sessions had diverged.
     ///
-    /// Оба числа сразу и одним вызовом: врозь они разъехались бы по сайтам, а
-    /// смысл строки бэклога именно в том, что их надо читать рядом.
+    /// Both numbers at once and in one call: apart they would drift across the sites, and the
+    /// point of the backlog row is precisely that they must be read side by side.
     pub fn note_resource_rx_footprint(&self, markup_bytes: usize, declared_bytes: usize) {
         self.metrics
             .resource_rx_markup_bytes_max
@@ -185,22 +185,22 @@ impl EventSink {
             .fetch_max(declared_bytes as u64, Ordering::Relaxed);
     }
 
-    /// `PKT-F20`: наш исходящий Resource убит пришедшим `RESOURCE_RCL` ⇒
-    /// тело поедет заново целиком (resume нет).
+    /// `PKT-F20`: our outgoing Resource was killed by an incoming `RESOURCE_RCL` ⇒
+    /// the body will be sent again in full (there is no resume).
     pub fn note_resource_tx_rejected(&self) {
         self.metrics
             .resource_tx_rejected
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `PKT-F20`: начат исходящий Resource под строку очереди.
+    /// `PKT-F20`: an outgoing Resource was started under a queue row.
     pub fn note_resource_tx_started(&self) {
         self.metrics
             .resource_tx_started
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `PKT-F20`: повторено объявление (`TxTick::Readvertise`).
+    /// `PKT-F20`: an advertisement was repeated (`TxTick::Readvertise`).
     pub fn note_resource_tx_readvertised(&self, n: u64) {
         if n > 0 {
             self.metrics
@@ -209,29 +209,29 @@ impl EventSink {
         }
     }
 
-    /// `PKT-F1`: учёт повторных proof'ов из TIME_WAIT (сторона получателя).
+    /// `PKT-F1`: accounting of repeated proofs from TIME_WAIT (the receiver side).
     pub fn note_resource_proof_echo(&self) {
         self.metrics
             .resource_proof_echoes
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// P0: announce принят с wire (до rate-лимитера и до verify).
+    /// P0: an announce accepted from the wire (before the rate limiter and before verify).
     pub fn note_announce_rx(&self) {
         self.metrics.announce_rx.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// P0: ЧУЖОЙ announce погашен до verify — SEC-10 per-source лимитером
-    /// либо (с `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING` verify-budget)
-    /// узловым `AnnounceVerifyBudget`. Обе причины ведут в один и тот же
-    /// hold, поэтому и счётчик один: разбор по причине — в trace-логе.
+    /// P0: a FOREIGN announce was dropped before verify — by the SEC-10 per-source limiter
+    /// or (with `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING` the verify budget)
+    /// by the node-level `AnnounceVerifyBudget`. Both causes lead to the same
+    /// hold, so the counter is one too: the breakdown by cause is in the trace log.
     pub fn note_announce_rx_rate_limited(&self) {
         self.metrics
             .announce_rx_rate_limited
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// P0: НАШ announce не ушёл в эфир — полосовой кап
+    /// P0: OUR announce did not go out on the air — the lane cap
     /// (`ANNOUNCE-CAP-HIT-NOT-COUNTED`).
     pub fn note_announce_tx_capped(&self) {
         self.metrics
@@ -239,8 +239,8 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// P0: announce ретранслирован; `recipients` — сколько соседей его
-    /// получило (цена флуда в передачах).
+    /// P0: an announce was relayed; `recipients` is how many neighbours
+    /// received it (the cost of flooding in transfers).
     pub fn note_announce_relayed(&self, recipients: u64) {
         self.metrics
             .announce_relayed
@@ -250,51 +250,51 @@ impl EventSink {
             .fetch_add(recipients, Ordering::Relaxed);
     }
 
-    /// P0: текущее суммарное число вытеснений из `PathTable` (значение
-    /// монотонно, поэтому пишем, а не инкрементим).
+    /// P0: the current total number of evictions from `PathTable` (the value
+    /// is monotonic, so we write it rather than increment it).
     pub fn note_path_evictions(&self, total: u64) {
         self.metrics.path_evictions.store(total, Ordering::Relaxed);
     }
 
-    /// `SIM-FIND-13-S3`: начата подтяжка бандла.
+    /// `SIM-FIND-13-S3`: a bundle pull has started.
     pub fn note_pq_bundle_pull_started(&self) {
         self.metrics
             .pq_bundle_pull_started
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `SIM-FIND-13-S3`: Link под подтяжку поднялся, запрос бандла ушёл.
+    /// `SIM-FIND-13-S3`: the Link for the pull came up, the bundle request went out.
     pub fn note_pq_bundle_pull_requested(&self) {
         self.metrics
             .pq_bundle_pull_requested
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `SIM-FIND-13-S3`: до нас дошёл чужой запрос бандла (до всех проверок).
+    /// `SIM-FIND-13-S3`: a foreign bundle request reached us (before all checks).
     pub fn note_pq_bundle_request_rx(&self) {
         self.metrics
             .pq_bundle_request_rx
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `SIM-FIND-13-S3`: мы ответили на чужой запрос бандла (ADV ушёл в эфир).
+    /// `SIM-FIND-13-S3`: we answered a foreign bundle request (the ADV went out on the air).
     pub fn note_pq_bundle_request_served(&self) {
         self.metrics
             .pq_bundle_request_served
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: офлайн-плечо не собралось —
-    /// записать ПРИЧИНУ.
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: the offline leg did not assemble —
+    /// record the CAUSE.
     ///
-    /// Один метод на все пять намеренно, а не пять методов: вызывающих у
-    /// `offline_target` двое (истечение establish-TTL и delivery-тик), и
-    /// разложение, собранное на каждом из них отдельно, разъехалось бы на
-    /// первой новой причине — ровно как разъехались бы две копии самого
-    /// `offline_target`, о чём сказано в его доке.
+    /// One method for all five, deliberately rather than five methods: there are two callers of
+    /// `offline_target` (the expiry of the establish TTL and the delivery tick), and
+    /// a breakdown assembled at each of them separately would drift apart at the
+    /// first new cause — just as two copies of `offline_target` would drift, as its doc says.
     ///
-    /// `pub(crate)`, а не `pub`: [`OfflineDecline`] — внутренний тип узла, и
-    /// снаружи причина отказа читается из снапшота числами, а не вариантом.
+    ///
+    /// `pub(crate)`, not `pub`: [`OfflineDecline`] is an internal node type, and
+    /// from outside the refusal cause is read from the snapshot as numbers, not as a variant.
     pub(crate) fn note_offline_decline(&self, why: OfflineDecline) {
         let field = match why {
             OfflineDecline::NoNode => &self.metrics.offline_seal_no_node,
@@ -306,12 +306,12 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: зафиксировать текущее число Link'ов
-    /// доставки, ждущих `LinkProof`, как кандидата в пик.
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: record the current number of delivery Links
+    /// waiting for `LinkProof` as a candidate for the peak.
     ///
-    /// `fetch_max`, а не `store`: снимок в конце прогона иначе показал бы
-    /// последнее значение (обычно ноль — очередь слилась), то есть отвечал бы
-    /// не на тот вопрос. Пик переживает слив.
+    /// `fetch_max`, not `store`: a snapshot at the end of a run would otherwise show
+    /// the last value (usually zero — the queue had drained), that is, it would answer
+    /// not the question asked. The peak survives the drain.
     pub(crate) fn note_prop_delivery_inflight(&self, links: usize, total: usize) {
         self.metrics
             .prop_delivery_links_inflight_max
@@ -329,20 +329,20 @@ impl EventSink {
             .fetch_max(n as u64, Ordering::Relaxed);
     }
 
-    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: столько конвертов проход не начал —
-    /// упёрся в потолок.
+    /// `PROP-DELIVERY-FANOUT-UNCAPPED`: this many envelopes the pass did not start —
+    /// it ran into the cap.
     pub(crate) fn note_prop_delivery_deferred(&self, n: u64) {
         self.metrics
             .prop_delivery_deferred_max
             .fetch_max(n, Ordering::Relaxed);
     }
 
-    /// `PROP-PEER-SYNC-INSTRUMENT`: исход одного приёма конверта на ноде.
+    /// `PROP-PEER-SYNC-INSTRUMENT`: the outcome of one envelope receive on the node.
     ///
-    /// Один метод на все три входа приёма (Resource, одиночный пакет,
-    /// link-пакет) по той же причине, что у [`Self::note_offline_decline`]:
-    /// разложение, собранное на каждом входе отдельно, разъехалось бы на
-    /// первой новой причине. Исходы без своего поля не считаются — см.
+    /// One method for all three receive entries (Resource, single packet,
+    /// link packet) for the same reason as [`Self::note_offline_decline`]:
+    /// a breakdown assembled at each entry separately would drift apart at the
+    /// first new cause. Outcomes without their own field are not counted — see
     /// [`Metrics::prop_ingest_stored`].
     pub(crate) fn note_propagation_ingest(&self, outcome: crate::propagation::IngestOutcome) {
         use crate::propagation::{IngestOutcome, UploadReject};
@@ -355,8 +355,8 @@ impl EventSink {
             IngestOutcome::Rejected(UploadReject::NotAdmitted) => {
                 &self.metrics.prop_ingest_refused_admission
             }
-            // Перечислены поимённо, а не `_`: новая причина отказа обязана
-            // получить решение «считать ли её», и спросит о нём компилятор.
+            // Listed by name, not `_`: a new refusal cause must
+            // get a decision on whether to count it, and the compiler will ask about it.
             IngestOutcome::Rejected(
                 UploadReject::InvalidData | UploadReject::QueueFull | UploadReject::Throttled,
             )
@@ -365,12 +365,12 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `PROP-PEER-SYNC-DRIVER`: одно решение драйвера синка с пиром.
+    /// `PROP-PEER-SYNC-DRIVER`: one decision of the sync driver with a peer.
     ///
-    /// Один метод на все имена (тот же приём, что у
-    /// [`Self::note_propagation_ingest`]): новая ветка драйвера обязана
-    /// получить решение «каким счётчиком она видна», и спросит о нём
-    /// компилятор, а не ревьюер.
+    /// One method for all names (the same trick as
+    /// [`Self::note_propagation_ingest`]): a new branch of the driver must
+    /// get a decision on "by which counter it is visible", and the compiler will ask about it,
+    /// not the reviewer.
     pub(crate) fn note_peer_sync(&self, counter: crate::peer_sync::PeerSyncCounter) {
         use crate::peer_sync::PeerSyncCounter as C;
         let m = &self.metrics;
@@ -435,11 +435,11 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `SIM-FIND-13-S3`: подтяжка умерла по TTL. `parts` = `Some((принято,
-    /// всего))`, если умирала УЖЕ на передаче бандла, и `None`, если Link даже
-    /// не поднялся. Один метод на оба исхода намеренно: снаружи это одна
-    /// смерть, и разводить её по двум вызовам значило бы позволить им
-    /// разъехаться.
+    /// `SIM-FIND-13-S3`: the pull died by TTL. `parts` = `Some((accepted,
+    /// total))` if it died ALREADY during the bundle transfer, and `None` if the Link did not even
+    /// come up. One method for both outcomes, deliberately: outwardly this is one
+    /// death, and splitting it across two calls would allow them to
+    /// drift apart.
     pub fn note_pq_bundle_pull_timeout(&self, parts: Option<(usize, usize)>) {
         match parts {
             Some((received, total)) => {
@@ -461,15 +461,15 @@ impl EventSink {
         }
     }
 
-    /// `PKT-F16`: окно ожидания `LinkProof` истекло впустую.
+    /// `PKT-F16`: the window waiting for a `LinkProof` expired in vain.
     pub fn note_link_proof_timeout(&self) {
         self.metrics
             .link_proof_timeout
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `QUEUE-1`: отправка выброшена глубиной очереди К ОДНОМУ пиру
-    /// (`MAX_BLOCKED_SENDS_PER_PEER`) — «этот собеседник шумит».
+    /// `QUEUE-1`: a send was discarded by the queue depth TO ONE peer
+    /// (`MAX_BLOCKED_SENDS_PER_PEER`) — "this correspondent is noisy".
     pub fn note_opportunistic_dropped_queue_full(&self) {
         self.metrics
             .opportunistic_dropped_queue_full
@@ -479,8 +479,8 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `GROUP-SIZE-CEILING-IS-SILENT`: одно групповое управляющее сообщение
-    /// не выписано, потому что артефакт перерос поле-носитель.
+    /// `GROUP-SIZE-CEILING-IS-SILENT`: one group control message
+    /// was not written out, because the artifact outgrew the carrier field.
     pub fn note_group_meta_refused_over_cap(&self) {
         self.metrics
             .group_meta_refused_over_cap
@@ -720,8 +720,8 @@ impl EventSink {
         field.fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `QUEUE-3`: `count` сообщений вытеснено из быстрой очереди 1-1 на
-    /// durable-путь.
+    /// `QUEUE-3`: `count` messages were evicted from the fast 1-1 queue onto
+    /// the durable path.
     pub fn note_pending_secure_send_evicted(&self, count: usize) {
         if count == 0 {
             return;
@@ -731,9 +731,9 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `COLD-START-STALL-UNDER-LOSS`: опубликовать накопленное реестром число
-    /// handshake'ов, снятых по исчерпанию ретрансмитов. Счётчик кумулятивный,
-    /// поэтому `store`, а не `fetch_add`: реестр — его единственный владелец.
+    /// `COLD-START-STALL-UNDER-LOSS`: publish the number of handshakes accumulated by the registry
+    /// that were removed on exhaustion of the retransmits. The counter is cumulative,
+    /// so `store`, not `fetch_add`: the registry is its only owner.
     /// TASK-177: a 1-1 session dropped for a rolled-back peer.
     pub(crate) fn note_ratchet_stale_sender(&self) {
         self.metrics
@@ -747,15 +747,15 @@ impl EventSink {
             .store(total, Ordering::Relaxed);
     }
 
-    /// `LINK-COUNT-UNCAPPED`: непрошеная Link-сессия вытеснена по капу.
+    /// `LINK-COUNT-UNCAPPED`: an unsolicited Link session was evicted by the cap.
     pub fn note_responder_link_evicted(&self) {
         self.metrics
             .responder_links_evicted
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `DELIVERY-REDRIVE-POLICY`: announce пира снял backoff с его строк —
-    /// разложение по тому, было ли ACK-окно строки ещё открыто.
+    /// `DELIVERY-REDRIVE-POLICY`: a peer's announce lifted the backoff from its rows —
+    /// a breakdown by whether the row's ACK window was still open.
     pub fn note_delivery_redrive(&self, backoff: usize, ack_window: usize) {
         if backoff > 0 {
             self.metrics
@@ -769,40 +769,40 @@ impl EventSink {
         }
     }
 
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: адресный гейт приёмника погасил
-    /// data-пакет (адресован не нам).
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: the receiver's address gate extinguished a
+    /// data packet (addressed not to us).
     pub fn note_data_dropped_not_our_dest(&self) {
         self.metrics
             .data_dropped_not_our_dest
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: Link-data погашена — живой
-    /// сессии с таким `link_id` нет.
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: Link data was extinguished — there is no live
+    /// session with such a `link_id`.
     pub fn note_link_data_dropped_no_session(&self) {
         self.metrics
             .link_data_dropped_no_session
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: pre-Link PQ-фрагмент отвергнут
-    /// DoS-guard'ом.
+    /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a pre-Link PQ fragment was rejected by the
+    /// DoS guard.
     pub fn note_preauth_fragment_dropped_guard(&self) {
         self.metrics
             .preauth_fragment_dropped_guard
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: `LinkProof` не сошёлся подписью с
-    /// pending-записью — запись сохранена, наружу ничего не сказано.
+    /// `LP-FORGED-DROPS-PENDING-HANDSHAKE`: a `LinkProof` did not match the signature of a
+    /// pending record — the record is kept, nothing is said outwards.
     pub fn note_link_proof_verify_rejected(&self) {
         self.metrics
             .link_proof_verify_rejected
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: собранный pre-auth
-    /// PQ-LR остался без ответа — бюджет окна исчерпан.
+    /// `PQLINK-RESPOND-AMPLIFIES-TO-UNAUTHENTICATED-SOURCE`: an assembled pre-auth
+    /// PQ-LR was left without an answer — the window budget is exhausted.
     pub fn note_pq_respond_budget_exhausted(&self) {
         self.metrics
             .pq_respond_budget_exhausted
@@ -871,10 +871,10 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: кадр не ретранслирован, исчерпан
-    /// счётчик хопов. **Один метод на все шесть типов** — тип приходит
-    /// параметром, а не именем метода: иначе седьмой тип потребовал бы седьмого
-    /// имени, и способов наблюдения снова стало бы больше одного.
+    /// `RELAY-HOP-GATES-OBSERVED-THREE-WAYS`: a frame was not relayed, the
+    /// hop counter was exhausted. **One method for all six types** — the type comes in as a
+    /// parameter, not as a method name: otherwise a seventh type would need a seventh
+    /// name, and there would again be more than one way to observe.
     pub(crate) fn note_relay_hop_limit(&self, kind: RelayHopKind) {
         let counter = match kind {
             RelayHopKind::Announce => &self.metrics.relay_hop_limit_announce,
@@ -887,10 +887,10 @@ impl EventSink {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: кадр не ретранслирован как
-    /// повтор. Один метод на все типы — по той же причине, что у
-    /// [`Self::note_relay_hop_limit`]: иначе четвёртому типу понадобилось бы
-    /// четвёртое имя.
+    /// `RELAY-DEDUP-LOG-CONFLATES-TWO-CAUSES`: a frame was not relayed as a
+    /// repeat. One method for all types — for the same reason as [`Self::note_relay_hop_limit`]:
+    /// otherwise a fourth type would need a fourth name.
+    /// fourth name.
     pub(crate) fn note_relay_duplicate(&self, kind: RelayDupKind) {
         let counter = match kind {
             RelayDupKind::Announce => &self.metrics.relay_duplicate_announce,
@@ -901,18 +901,18 @@ impl EventSink {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `QUEUE-2`: снять текущие показания транспорта. Значение монотонное,
-    /// поэтому зеркалим его целиком (`store`), а не накапливаем — так метрика
-    /// не разъедется с источником, даже если тик пропустит несколько срабатываний.
+    /// `QUEUE-2`: take the current transport readings. The value is monotonic,
+    /// so we mirror it in full (`store`) rather than accumulate — so the metric
+    /// does not drift from the source, even if the tick skips several firings.
     pub fn note_transport_dropped_frames(&self, total: u64) {
         self.metrics
             .transport_dropped_frames
             .store(total, Ordering::Relaxed);
     }
 
-    /// `QUEUE-1`: очередь придержанных выброшена целиком по потере пути.
-    /// `count` — сколько отправок в ней лежало; ноль не считаем, иначе
-    /// «путь пропал, а держать было нечего» попало бы в счётчик потерь.
+    /// `QUEUE-1`: the queue of held sends was thrown out entirely on the loss of the path.
+    /// `count` — how many sends lay in it; zero is not counted, otherwise
+    /// "the path vanished, and there was nothing to hold" would land in the loss counter.
     pub fn note_opportunistic_dropped_no_path(&self, count: usize) {
         if count == 0 {
             return;
@@ -922,8 +922,8 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: очередь придержанных отправок выброшена
-    /// по сроку годности. `count` — сколько отправок в ней лежало.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: the queue of held sends was thrown out
+    /// by its expiry. `count` — how many sends lay in it.
     pub fn note_opportunistic_dropped_expired(&self, count: usize) {
         if count == 0 {
             return;
@@ -933,10 +933,10 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: придержанные отправки выпущены
-    /// после привязки пира. `count` — сколько отправок уехало.
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: потолок отказал придержанным
-    /// отправкам на подъёме. `count` — сколько отправок не поднято.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: held sends were released
+    /// after the peer's binding. `count` — how many sends went out.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the cap refused the held
+    /// sends on the rise. `count` — how many sends were not raised.
     pub fn note_opportunistic_restore_refused(&self, count: usize) {
         if count == 0 {
             return;
@@ -946,7 +946,7 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// То же по входящей очереди.
+    /// The same for the incoming queue.
     pub fn note_held_inbound_restore_refused(&self, count: usize) {
         if count == 0 {
             return;
@@ -956,9 +956,9 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: выпуск отложен — bound-identity
-    /// не собралась, очередь осталась на месте. `count` — сколько отправок
-    /// ждёт дальше.
+    /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the release was deferred — the bound identity
+    /// did not assemble, the queue stayed in place. `count` — how many sends
+    /// wait further.
     pub fn note_opportunistic_release_deferred(&self, count: usize) {
         if count == 0 {
             return;
@@ -984,23 +984,23 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: входящее не удалось придержать.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: an incoming message could not be held.
     pub fn note_held_inbound_refused(&self, outcome: crate::held_inbound::HoldOutcome) {
         use crate::held_inbound::HoldOutcome as H;
         let counter = match outcome {
             H::Held => return,
             H::RefusedDepth => &self.metrics.held_inbound_refused_depth,
             H::RefusedSenders => &self.metrics.held_inbound_refused_senders,
-            // Обе причины размерные, и лечатся они одним — «кто-то шлёт
-            // слишком много»; какая именно, говорит `?held` в логе.
+            // Both causes are size-related and are cured by one thing — "someone is sending
+            // too much"; which one, `?held` in the log says.
             H::RefusedTooBig | H::RefusedBytes => &self.metrics.held_inbound_refused_size,
             H::RefusedForged => &self.metrics.held_inbound_refused_forged,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: придержанные входящие выброшены по сроку
-    /// годности. `count` — СООБЩЕНИЯ, не отправители.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: held incoming messages were thrown out by the expiry
+    /// (of their validity). `count` — MESSAGES, not senders.
     pub fn note_held_inbound_expired(&self, count: usize) {
         if count == 0 {
             return;
@@ -1011,38 +1011,38 @@ impl EventSink {
     }
 }
 
-/// Полоса, в которую уходит событие.
+/// The lane into which the event goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Band {
-    /// Unbounded `EventSink.receipts` — не дропается никогда.
+    /// Unbounded `EventSink.receipts` — never dropped.
     Reliable,
-    /// Bounded `EventSink.events` — при переполнении `try_send` дропает.
+    /// Bounded `EventSink.events` — on overflow `try_send` drops it.
     Droppable,
 }
 
-/// Полоса события и его имя для логов — **одним** исчерпывающим `match`'ем.
+/// The event's lane and its name for logs — with **one** exhaustive `match`.
 ///
-/// В reliable-полосе два разных основания, и путать их не надо: событие либо
-/// меняет ПОВЕДЕНИЕ защиты/статуса, либо является единственным носителем
-/// дельты, которую потребитель не может переспросить
+/// The reliable lane has two different grounds, and they must not be confused: an event either
+/// changes the PROTECTION or status BEHAVIOUR, or is the only carrier of a
+/// delta that the consumer cannot ask again about
 /// (`GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`).
 ///
-/// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: перечисление без `_`
-/// намеренно. Прежняя редакция была `matches!` с двумя именами, и любой новый
-/// вариант молча оказывался в дропаемой полосе — так туда попали защитные
-/// события, среди них `ScreenPolicyReceived`, **единственный** путь, которым у
-/// пира включается запрет скриншота: дропнутое событие означает, что запрет не
-/// применён и не сохранён, то есть защитный контроль отказывает открытым.
-/// Наполнить полосу может третья сторона (announce'ы идут в неё же), поэтому
-/// «полоса не переполняется на практике» посылкой не является. Теперь новый
-/// вариант **не компилируется**, пока автор не назовёт его полосу.
+/// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: the enumeration without `_` is
+/// deliberate. The former revision was a `matches!` with two names, and any new
+/// variant silently landed in the droppable lane — that is how security
+/// events got there, among them `ScreenPolicyReceived`, the **only** path by which a
+/// peer switches on the screenshot ban: a dropped event means the ban is not
+/// applied and not saved, that is, the protective control fails open.
+/// A third party can fill the lane (announces go there too), so "the lane does not
+/// overflow in practice" is not a premise. Now a new variant
+/// **does not compile** until its author names its lane.
 ///
-/// Имя рядом с полосой, а не отдельной таблицей: две таблицы по 47 строк
-/// разъехались бы, а `Debug` в лог отдавать нельзя — в полях тела сообщений
-/// и адреса.
+/// The name sits next to the lane, not in a separate table: two tables of 47 rows
+/// would drift apart, and `Debug` must not be sent to the log — its fields include message bodies
+/// and addresses.
 fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
     match ev {
-        // Reliable — потеря меняет поведение защиты или статуса, а не вид UI.
+        // Reliable — a loss changes the behaviour of protection or status, not the kind of UI.
         NodeEvent::SendReceipt { .. } => (Band::Reliable, "SendReceipt"),
         NodeEvent::BackgroundMessageSpooled { .. } => (Band::Reliable, "BackgroundMessageSpooled"),
         NodeEvent::SessionDesyncDetected { .. } => (Band::Reliable, "SessionDesyncDetected"),
@@ -1058,12 +1058,12 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // until the chat asks for a fresh roles snapshot.
         NodeEvent::GroupLivenessConfirmed { .. } => (Band::Reliable, "GroupLivenessConfirmed"),
         NodeEvent::GroupMemberBlockedReject { .. } => (Band::Reliable, "GroupMemberBlockedReject"),
-        // Reliable — дельта меняет ЗЕРКАЛО состава группы у потребителя,
-        // а переспросить состав ему негде: снимка наружу нет у состава
-        // (`refreshGroups` перечитывает локальный store, не узел). Снимок
-        // blocklist'а есть (`RequestGroupBlocklist`), но он только добавляет:
-        // пропущенное `GroupMemberUnblocked` им не исправить.
-        // Поимённый перечень и его проверка — `every_group_mirror_delta_is_reliable`.
+        // Reliable — the delta changes the MIRROR of the group's roster at the consumer,
+        // and there is nowhere for it to ask about the roster again: the roster has no snapshot
+        // outwards (`refreshGroups` re-reads the local store, not the node). The blocklist
+        // has a snapshot (`RequestGroupBlocklist`), but it only adds:
+        // a skipped `GroupMemberUnblocked` cannot be fixed by it.
+        // The enumerated list and its check — `every_group_mirror_delta_is_reliable`.
         NodeEvent::GroupCreated { .. } => (Band::Reliable, "GroupCreated"),
         // Reliable, same reasoning as `RosterInviteReceived`: this event is
         // the only carrier of the question, the node joins nothing until it
@@ -1072,9 +1072,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::GroupInviteOffered { .. } => (Band::Reliable, "GroupInviteOffered"),
         NodeEvent::GroupMemberAdded { .. } => (Band::Reliable, "GroupMemberAdded"),
         // Reliable, same reasoning as `RosterInviteReceived`: this event is
-        // the only carrier of the "Приглашён"→"В группе" transition
+        // the only carrier of the "Invited" → "In group" transition
         // (`GROUP-CONTROL-NO-APPLY-ACK` decision 2026-09-14) — a dropped
-        // one strands the member on "Приглашён" until they manually retry.
+        // one strands the member on "Invited" until they manually retry.
         // Not in `group_mirror_deltas()`: it is a per-member status flag,
         // not a membership-set delta (that's already `GroupMemberAdded`).
         NodeEvent::GroupMemberJoinConfirmed { .. } => (Band::Reliable, "GroupMemberJoinConfirmed"),
@@ -1086,8 +1086,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // attempt; its number is bounded by I's own schedule, so no third
         // party can fill the lane with it.
         NodeEvent::LinkPqUpgradeFailed { .. } => (Band::Reliable, "LinkPqUpgradeFailed"),
-        // Droppable — при переполнении полосы теряются; UI переспросит
-        // состояние сам либо переживёт пропуск кадра.
+        // Droppable — on overflow of the lane they are lost; the UI will ask again
+        // for the state itself or survive the skipped frame.
         NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),
         NodeEvent::LxmfReceived { .. } => (Band::Droppable, "LxmfReceived"),
         NodeEvent::ChannelPostReceived { .. } => (Band::Droppable, "ChannelPostReceived"),
@@ -1169,14 +1169,14 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
     }
 }
 
-/// Push event в sink, если он есть. Reliable-события → unbounded receipts-
-/// полоса (никогда не дропаются); остальные → bounded events-полоса с
-/// `try_send` (overflow = warn+drop, loop никогда не блокируется).
+/// Push an event into the sink, if there is one. Reliable events → the unbounded receipts
+/// lane (never dropped); the rest → the bounded events lane with
+/// `try_send` (overflow = warn + drop, the loop never blocks).
 pub(super) fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
     let Some(sink) = tx.as_ref() else { return };
-    // PROD-OBS-CRASH Part 2: считаем по варианту в едином choke-point.
-    // rx считается до try_send ⇒ «received & обработано», независимо от того,
-    // переполнена ли UI-полоса (overflow тогда даст ещё и dropped++).
+    // PROD-OBS-CRASH Part 2: count by variant at a single choke point.
+    // rx is counted before try_send ⇒ "received & processed", regardless of whether
+    // the UI lane is full (an overflow then also yields dropped++).
     match &ev {
         NodeEvent::LxmfReceived { .. } => {
             sink.metrics.rx.fetch_add(1, Ordering::Relaxed);
@@ -1203,13 +1203,13 @@ pub(super) fn emit(tx: &Option<EventSink>, ev: NodeEvent) {
     let (band, kind) = event_band(&ev);
     if band == Band::Reliable {
         if let Some(receipts) = sink.receipts.as_ref() {
-            // Unbounded: ошибка только если receiver закрыт (consumer ушёл).
+            // Unbounded: an error only if the receiver is closed (the consumer went away).
             if receipts.send(ev).is_err() {
                 tracing::trace!("receipts_tx closed (consumer dropped receiver)");
             }
             return;
         }
-        // receipts-полосы нет (test/CLI) → best-effort в events-полосу.
+        // no receipts lane (test/CLI) → best-effort into the events lane.
     }
     if let Err(e) = sink.events.try_send(ev) {
         match e {
@@ -1237,8 +1237,8 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
-    /// Защитные варианты, дроп которых меняет ПОВЕДЕНИЕ, а не вид UI.
-    /// Перечислены поимённо: «их шесть» без имён проверять нечем.
+    /// Protective variants, whose drop changes the BEHAVIOUR, not the kind of UI.
+    /// Listed by name: "there are six of them" cannot be checked without names.
     fn protective_events() -> Vec<NodeEvent> {
         vec![
             NodeEvent::ScreenPolicyReceived {
@@ -1269,22 +1269,22 @@ mod tests {
         ]
     }
 
-    /// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: bounded-полоса забита под
-    /// завязку (её наполняет кто угодно — announce'ы идут туда же), и защитное
-    /// событие обязано всё равно доехать, а не увеличить `metrics.dropped`.
+    /// `EVENT-BAND-OVERFLOW-DROPS-SECURITY-EVENTS`: the bounded lane is stuffed to the
+    /// brim (anyone can fill it — announces go there too), and a protective
+    /// event must still get through rather than increment `metrics.dropped`.
     #[test]
     fn protective_events_survive_a_full_droppable_band() {
         for ev in protective_events() {
             let (_, kind) = event_band(&ev);
-            // events-полоса capacity=1 и уже занята ⇒ любой droppable дропнется.
+            // the events lane has capacity=1 and is already taken ⇒ any droppable is dropped.
             let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
             let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
             let metrics = Arc::new(Metrics::default());
             let sink =
                 Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
 
-            // Забиваем полосу посторонним трафиком и убеждаемся, что она
-            // ДЕЙСТВИТЕЛЬНО полна: следующий droppable уже дропается.
+            // We fill the lane with foreign traffic and make sure it is
+            // ACTUALLY full: the next droppable is already dropped.
             emit(
                 &sink,
                 NodeEvent::TypingReceived {
@@ -1316,8 +1316,8 @@ mod tests {
         }
     }
 
-    /// Положительный контроль: обычное событие в той же сцене ДЕЙСТВИТЕЛЬНО
-    /// дропается. Без него «зелёное» выше не отличить от «полоса не полна».
+    /// A positive control: an ordinary event in the same scene IS ACTUALLY
+    /// dropped. Without it the "green" above cannot be told from "the lane is not full".
     #[test]
     fn ordinary_event_is_still_dropped_when_band_is_full() {
         let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
@@ -1340,10 +1340,10 @@ mod tests {
         );
     }
 
-    /// Барьер против возврата дефекта другим путём: полоса каждого варианта
-    /// названа явно, и число вариантов в таблице сходится с числом вариантов
-    /// перечисления. Компилятор держит первое (match без `_`), эта рука —
-    /// второе: имя без полосы не собралось бы, а полоса без имени — да.
+    /// A barrier against the defect returning by another route: the lane of each variant
+    /// is named explicitly, and the number of variants in the table matches the number of variants
+    /// of the enumeration. The compiler holds the first (match without `_`); this arm holds
+    /// the second: a name without a lane would not compile, but a lane without a name would.
     #[test]
     fn every_protective_event_is_reliable() {
         for ev in protective_events() {
@@ -1352,30 +1352,30 @@ mod tests {
         }
     }
 
-    /// Ёмкость droppable-полосы в production — зеркало `min-ffi::EVENTS_BUFFER`
-    /// (`crates/min-ffi/src/lib.rs:86`). Литерал, а не импорт: зависимость идёт
-    /// в обратную сторону (`min-ffi` → `min-node`). Расхождение с той
-    /// константой видно по справке об исполнении ниже — полоса не наполнится
-    /// ровно на этом числе, и рука покраснеет на справке, а не на предмете.
+    /// The capacity of the droppable lane in production — a mirror of `min-ffi::EVENTS_BUFFER`
+    /// (`crates/min-ffi/src/lib.rs:86`). A literal, not an import: the dependency goes
+    /// the other way (`min-ffi` → `min-node`). A divergence from that
+    /// constant shows in the execution proof below — the lane will not fill
+    /// at exactly this number, and the arm will go red on the proof, not on the subject.
     const PROD_EVENTS_BUFFER: usize = 256;
 
-    /// Дельты, которые меняют ЗЕРКАЛО состава группы у потребителя и которые
-    /// переспросить негде. Перечислены поимённо — «их восемь» без имён
-    /// проверять нечем.
+    /// Deltas that change the MIRROR of the group roster at the consumer, and for which
+    /// there is nowhere to ask again. Listed by name — "there are eight of them" without names
+    /// cannot be checked.
     ///
-    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: состав группы в UI собран
-    /// ТОЛЬКО из этого потока. `refreshGroups`
-    /// (`android/.../NodeViewModel.kt:601-616`) перечитывает локальный
-    /// Kotlin-`GroupStore`, а не узел, и FFI-метода «дай состав группы» не
-    /// существует вовсе. У roster'ов он есть (`min-ffi/src/lib.rs:2782`
-    /// `roster_members`), поэтому `RosterMemberLeft`/`RosterMemberRemoved`
-    /// сюда НЕ входят: они лишь тик «перечитай», а авторитет за
-    /// перечитыванием. У blocklist'а снимок есть, но он только добавляет, и
-    /// пропущенное снятие блокировки не исправляет — причина рядом с полосой
-    /// в `event_band`. `GroupMemberLeft` и
-    /// `GroupCommitApplied` тоже не входят — на стороне потребителя они
-    /// только строчка в лог (`NodeViewModel.kt:1671`, `:1611`), зеркала не
-    /// трогают.
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: the group roster in the UI is assembled
+    /// ONLY from this stream. `refreshGroups`
+    /// (`android/.../NodeViewModel.kt:601-616`) re-reads the local Kotlin
+    /// `GroupStore`, not the node, and no FFI method "give me the group roster"
+    /// exists at all. Roster objects do have one (`min-ffi/src/lib.rs:2782`
+    /// `roster_members`), so `RosterMemberLeft`/`RosterMemberRemoved`
+    /// are NOT included here: they are merely a tick "re-read", and the authority is in
+    /// the re-reading. The blocklist has a snapshot, but it only adds, and a skipped
+    /// unblock is not fixed by it — the reason sits next to the lane in `event_band`.
+    ///     `GroupMemberLeft` and
+    ///     `GroupCommitApplied` are not included either —
+    ///     on the consumer side they are only a log line
+    ///     (`NodeViewModel.kt:1671`, `:1611`), they do not touch the mirrors.
     fn group_mirror_deltas() -> Vec<NodeEvent> {
         let gid = b"g".to_vec();
         vec![
@@ -1418,8 +1418,8 @@ mod tests {
         ]
     }
 
-    /// Зеркало состава, собранное ровно так, как его собирает потребитель
-    /// (`android/.../GroupReducer.kt`): из дельт и ниоткуда больше.
+    /// The roster mirror, assembled exactly as the consumer assembles it
+    /// (`android/.../GroupReducer.kt`): from deltas and from nowhere else.
     #[derive(Default, PartialEq, Eq, Debug)]
     struct GroupMirror {
         groups: BTreeSet<Vec<u8>>,
@@ -1472,8 +1472,8 @@ mod tests {
         }
     }
 
-    /// Фоновый эпизод: владелец завёл группу и позвал двоих, потом одного
-    /// убрал. Истина после эпизода — группа известна, в ней один участник.
+    /// A background episode: the owner created a group and invited two, then removed one.
+    /// The truth after the episode — the group is known, with one member in it.
     fn background_episode() -> Vec<NodeEvent> {
         let gid = b"gid".to_vec();
         vec![
@@ -1500,18 +1500,18 @@ mod tests {
         ]
     }
 
-    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: полоса забита сторонним
-    /// трафиком (announce'ы идут в неё же, и темп задаёт сеть), после чего
-    /// проходит фоновый эпизод изменений состава. Зеркало потребителя обязано
-    /// сойтись с истиной.
+    /// `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`: the lane is filled with foreign
+    /// traffic (announces go there too, and the network sets the pace), after which
+    /// a background episode of roster changes passes. The consumer's mirror must
+    /// converge with the truth.
     ///
-    /// Мерится РАСХОЖДЕНИЕ зеркала, а не «есть ли проверка в коде»: до
-    /// лечения доезжала 1 дельта из 4 (единственная reliable — удаление), и
-    /// зеркало показывало пустоту при истине «группа + один участник», то
-    /// есть потребитель видел корректное удаление участника, о котором
-    /// никогда не узнавал.
+    /// What is measured is the DIVERGENCE of the mirror, not "is there a check in the code": before
+    /// the cure, 1 delta of 4 arrived (the only reliable one — the removal), and
+    /// the mirror showed emptiness where the truth was "group + one member", that
+    /// is, the consumer saw a correct removal of a member about whom
+    /// it never learned.
     #[test]
-    #[allow(clippy::print_stdout)] // конвенция дерева для мерящих рук: config.rs:1425, stamp.rs:189
+    #[allow(clippy::print_stdout)] // measuring-hands convention: config.rs:1425, stamp.rs:189
     fn group_mirror_deltas_survive_a_full_droppable_band() {
         let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(PROD_EVENTS_BUFFER);
         let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
@@ -1545,8 +1545,8 @@ mod tests {
             emit(&sink, ev);
         }
 
-        // Дренируем ОБЕ полосы, как это делает FFI (`min-ffi/src/lib.rs:3857`,
-        // biased в пользу reliable): зеркало собирается из того, что дошло.
+        // We drain BOTH lanes, as the FFI does (`min-ffi/src/lib.rs:3857`,
+        // biased in favour of reliable): the mirror is assembled from what arrived.
         let mut mirror = GroupMirror::default();
         let mut delivered = 0usize;
         while let Ok(ev) = receipts_rx.try_recv() {
@@ -1580,19 +1580,19 @@ mod tests {
         assert_eq!(mirror, truth, "зеркало состава разъехалось с истиной");
     }
 
-    /// Второй способ разъехаться — **порядок**, а не потеря, и полоса при
-    /// этом даже не полна.
+    /// The second way to diverge — the **order**, not the loss, and the lane at
+    /// that point is not even full.
     ///
-    /// До лечения `GroupMemberAdded` жил в droppable-полосе, а
-    /// `GroupMemberRemoved` — в reliable, и FFI дренирует полосы с biased
-    /// в пользу reliable (`min-ffi/src/lib.rs:3872`). Пара «добавили, потом
-    /// удалили» приезжала к потребителю ПЕРЕВЁРНУТОЙ: удаление применялось к
-    /// зеркалу, которое ещё не знало участника (no-op), а следом приходило
-    /// добавление — и участник оставался в зеркале навсегда. Замер: зеркало
-    /// `{a1}` при истине `{}`. Лечение сводит обе дельты в одну полосу, чем
-    /// порядок между ними и восстанавливается.
+    /// Before the cure, `GroupMemberAdded` lived in the droppable lane, and
+    /// `GroupMemberRemoved` in the reliable one, and the FFI drains the lanes with bias
+    /// in favour of reliable (`min-ffi/src/lib.rs:3872`). The pair "added, then
+    /// removed" arrived at the consumer REVERSED: the removal was applied to the
+    /// mirror, which did not yet know the member (no-op), and right after came
+    /// the addition — and the member stayed in the mirror forever. A measurement: the mirror
+    /// `{a1}` against the truth `{}`. The cure puts both deltas into one lane, which
+    /// restores the order between them.
     #[test]
-    #[allow(clippy::print_stdout)] // конвенция дерева для мерящих рук: config.rs:1425, stamp.rs:189
+    #[allow(clippy::print_stdout)] // measuring-hands convention: config.rs:1425, stamp.rs:189
     fn add_and_remove_of_one_member_keep_their_order() {
         let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(PROD_EVENTS_BUFFER);
         let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
@@ -1645,10 +1645,10 @@ mod tests {
         );
     }
 
-    /// Барьер против возврата дефекта другим путём — зеркало
-    /// `every_protective_event_is_reliable`: полоса каждой зеркальной дельты
-    /// названа явно. Компилятор держит «вариант обязан быть в таблице»
-    /// (`match` без `_`), эта рука — «дельта обязана быть reliable».
+    /// A barrier against the defect returning by another route — the mirror
+    /// `every_protective_event_is_reliable`: the lane of each mirror delta is
+    /// named explicitly. The compiler holds "the variant must be in the table"
+    /// (`match` without `_`); this arm holds "the delta must be reliable".
     /// `LINK-PQ-UPGRADE` §9: I's own failure is reliable, R's failure and the
     /// success are droppable. Counterfactual 16 swaps the two failure lanes.
     #[test]

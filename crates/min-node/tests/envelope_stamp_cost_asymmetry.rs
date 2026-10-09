@@ -1,33 +1,33 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` — приборы к строке.
+//! `ENVELOPE-STAMP-CHECK-INVERTS-POW-ASYMMETRY` — instruments for the record.
 //!
-//! Строка подана с замером, но у того замера названа **граница**: мерилась
-//! транскрипция `stamp_workblock`, слинкованная с боевыми rlib, а не сам
-//! прод-вызов. Здесь прибор гоняет ровно прод-код (`min_node::stamp::
-//! validate_envelope_stamp`) и рядом — положительный контроль, «дешёвый разбор
-//! заголовка», с которым док и сравнивает.
+//! The record was presented with a measurement, but that measurement named a **boundary**:
+//! it measured a transcription of `stamp_workblock`, linked against the real rlibs, not the
+//! production call itself. Here the instrument runs the production code (`min_node::stamp::
+//! `validate_envelope_stamp`) and, alongside it, a positive control: "a cheap header parse",
+//! against which the doc compares it.
 //!
-//! Вторая рука снимает `UNCONFIRMED` строки: «похоже на доминирование трёх
-//! аллокаций на раунд; аллокационно-свободный вариант срезал бы константу».
-//! Различитель — А/Б двух транскрипций на одной сцене.
+//! The second arm resolves the `UNCONFIRMED` mark: "looks like the domination of three
+//! allocations per round; an allocation-free variant would shrink the constant".
+//! The discriminator is an A/B of two transcriptions on one scene.
 //!
-//! # Снято, 3 прогона × N=200, release, worktree на `ea368d0`
+//! # Measured: 3 runs × N=200, release, worktree at `ea368d0`
 //!
-//! - `validate_envelope_stamp` на 90 байтах мусора, p50 = **3.021 / 3.031 /
-//!   3.019 мс** — прод-код, не транскрипция. Замер строки (2.78 мс) при своей
-//!   границе подтверждён.
-//! - Положительный контроль `parse_envelope_outer`, p50 = **50 нс во всех
-//!   трёх прогонах**, неподвижен ⇒ 3 мс — свойство workblock'а, а не машины.
-//!   Отношение **×60 400**, **≈33 600 нс на байт злоумышленника**.
-//! - `UNCONFIRMED` строки **опровергнут**: аллокационно-свободный workblock
-//!   даёт **6.0 / 6.0 / 6.2 %**, а не порядок. Константа упирается в
-//!   компрессии SHA-256 (≈27 тыс. на workblock), а не в три аллокации на
-//!   раунд, — поэтому переписывать байт-точный порт под 6 % не за что, и в
-//!   дереве остался прежний вариант. Асимметрия этим не лечится тем более.
+//! - `validate_envelope_stamp` on 90 bytes of garbage, p50 = **3.021 / 3.031 /
+//!   3.019 ms** — the production code, not a transcription. The record's measurement (2.78 ms)
+//!   is confirmed at its own boundary.
+//! - Positive control `parse_envelope_outer`, p50 = **50 ns in all
+//!   three runs**, fixed ⇒ the 3 ms is a property of the workblock, not of the machine.
+//!   Ratio **×60 400**, **≈33 600 ns per attacker byte**.
+//! - The `UNCONFIRMED` mark of the record is **refuted**: the allocation-free workblock
+//!   gives **6.0 / 6.0 / 6.2 %**, not an order of magnitude. The constant is bound by
+//!   SHA-256 compression (≈27 thousand per workblock), not by the three allocations per
+//!   round — so there is nothing to gain by rewriting the byte-exact port for 6 %, and the tree
+//!   kept the former variant. The asymmetry is even less cured by this.
 //!
-//! Обе временные руки `#[ignore]`: они мерят, а не сторожат, и осмысленны
-//! только в `--release`.
+//! Both timing arms are `#[ignore]`: they measure, they do not guard, and are meaningful
+//! only in `--release`.
 //! ```text
 //! cargo test -p min-node --release --test envelope_stamp_cost_asymmetry \
 //!     -- --ignored --nocapture
@@ -42,16 +42,16 @@ use min_identity::full_hash;
 use min_node::stamp::{stamp_workblock, umsgpack_packb_uint, validate_envelope_stamp, PN_ROUNDS};
 use std::time::{Duration, Instant};
 
-/// HKDF-чанк на раунд — копия `stamp.rs::WB_CHUNK` (там он приватный).
+/// HKDF chunk per round — a copy of `stamp.rs::WB_CHUNK` (private there).
 const WB_CHUNK: usize = 256;
-/// Продовая стоимость штампа (`config.rs::DEFAULT_STAMP_COST`) — берётся
-/// числом, потому что мерится цена ОТКАЗА, а она от стоимости не зависит.
+/// The production stamp cost (`config.rs::DEFAULT_STAMP_COST`) is taken as a
+/// number, because what is measured is the price of the REFUSAL, which does not depend on the cost.
 const STAMP_COST: u32 = 10;
-/// Сколько повторов на руку замера.
+/// How many repeats per measurement arm.
 const SAMPLES: usize = 200;
 
-/// Минимальный конверт, который проходит разбор и не несёт ни одного
-/// осмысленного байта: prefix, `ver=4`, дальше мусор. 58 + 32 = 90 Б.
+/// The minimal envelope that passes parsing and carries not a single
+/// meaningful byte: prefix, `ver=4`, then garbage. 58 + 32 = 90 B.
 fn garbage_envelope() -> Vec<u8> {
     let mut v = vec![0x5A; PROPAGATION_ENVELOPE_HEADER_LEN + ENVELOPE_STAMP_LEN];
     v[0] = PROPAGATION_ENVELOPE_PREFIX;
@@ -64,14 +64,14 @@ fn median(mut xs: Vec<Duration>) -> Duration {
     xs[xs.len() / 2]
 }
 
-// ------------------------------------------------- достижимость (сторож)
+// ------------------------------------------------- reachability (guard)
 
-/// Справка об исполнении к строке: 90 байт мусора **доходят** до PoW.
+/// Execution reference for the line: 90 bytes of garbage DO reach PoW.
 ///
-/// Утверждается не «не упало», а что путь пройден: разбор принял конверт,
-/// материал штампа — свёрнутое в 32 байта тело, workblock над ним ровно
-/// 256 000 Б, и вердикт `validate_envelope_stamp` — `false`, то есть вся
-/// работа посчитана ДО того, как стало известно, что отправитель не платил.
+/// What is asserted is not "did not crash" but that the path was traversed: the parse accepted
+/// the envelope; the stamp material (the body folded into 32 bytes); a workblock of exactly
+/// 256 000 B over it, and the verdict of `validate_envelope_stamp` — `false`, i.e. the whole
+/// work was computed BEFORE it became known that the sender had not paid.
 #[test]
 fn ninety_bytes_of_garbage_reach_the_workblock() {
     let envelope = garbage_envelope();
@@ -95,9 +95,9 @@ fn ninety_bytes_of_garbage_reach_the_workblock() {
     );
 }
 
-// ------------------------------------------------- А/Б аллокаций (сторож)
+// ------------------------------------------------- A/B of allocations (guard)
 
-/// Транскрипция сегодняшнего прод-варианта: три аллокации на раунд
+/// Transcription of today's production variant: three allocations per round
 /// (`salt_in`, `umsgpack_packb_uint`, `derive` → `Vec`).
 fn workblock_allocating(material: &[u8]) -> Vec<u8> {
     let mut wb = Vec::with_capacity(PN_ROUNDS as usize * WB_CHUNK);
@@ -111,15 +111,15 @@ fn workblock_allocating(material: &[u8]) -> Vec<u8> {
     wb
 }
 
-/// Тот же workblock без аллокаций в цикле: буфер соли переиспользуется,
-/// длина чанка известна на этапе компиляции (`derive_array`).
+/// The same workblock without allocations in the loop: the salt buffer is reused,
+/// the chunk length is known at compile time (`derive_array`).
 fn workblock_alloc_free(material: &[u8]) -> Vec<u8> {
     let mut wb = vec![0u8; PN_ROUNDS as usize * WB_CHUNK];
     let mut salt_in = Vec::with_capacity(material.len() + 5);
     for n in 0..PN_ROUNDS {
         salt_in.clear();
         salt_in.extend_from_slice(material);
-        // umsgpack для 0..=999: fixint / uint8 / uint16 — без Vec.
+        // umsgpack for 0..=999: fixint / uint8 / uint16 — without a Vec.
         if n <= 0x7f {
             salt_in.push(n as u8);
         } else if n <= 0xff {
@@ -135,10 +135,10 @@ fn workblock_alloc_free(material: &[u8]) -> Vec<u8> {
     wb
 }
 
-/// Обе транскрипции обязаны совпасть с прод-функцией **побайтно**: иначе А/Б
-/// сравнивал бы разные вычисления, а не разную их запись. Корпус, а не один
-/// материал — граница `umsgpack` проходит по 0x7f/0xff внутри одного прогона,
-/// но материал меняет соль каждого раунда.
+/// Both transcriptions must match the production function **byte for byte**: otherwise the A/B
+/// would compare different computations, not different writings of them. A corpus, not one
+/// material — the `umsgpack` boundary runs through 0x7f/0xff within one run,
+/// but the material changes the salt of each round.
 #[test]
 fn both_transcriptions_are_byte_identical_to_production() {
     let materials = [[0u8; 32], [0xFFu8; 32], full_hash(b"min"), full_hash(&[])];
@@ -158,15 +158,15 @@ fn both_transcriptions_are_byte_identical_to_production() {
     }
 }
 
-// ------------------------------------------------- замеры (`#[ignore]`)
+// ------------------------------------------------- measurements (`#[ignore]`)
 
-/// Цена отказа против положительного контроля — прод-кодом, не транскрипцией.
+/// The price of refusal against the positive control — by production code, not by a transcription.
 #[test]
 #[ignore = "замер, только --release"]
 fn cost_of_rejecting_garbage_vs_parsing_it() {
     let envelope = garbage_envelope();
 
-    // Прогрев: первый вызов платит за страницы аллокатора.
+    // Warm-up: the first call pays for the allocator's pages.
     let _ = validate_envelope_stamp(&envelope, STAMP_COST);
 
     let mut check = Vec::with_capacity(SAMPLES);
@@ -196,11 +196,11 @@ fn cost_of_rejecting_garbage_vs_parsing_it() {
     );
 }
 
-/// `UNCONFIRMED` строки: аллокации ли это. Одна сцена, два варианта подряд.
+/// The `UNCONFIRMED` mark of the record: are these allocations? One scene, two variants in a row.
 ///
-/// Читаются ОБА исхода, и порог назван до прогона: выигрыш заметно больше
-/// четверти означал бы, что переписывать стоит; меньше — что константа не в
-/// аллокациях. Снято 6.0-6.2 % ⇒ второе, имя руки этому и соответствует.
+/// BOTH outcomes are read, and the threshold is named before the run: a gain clearly more than a
+/// quarter would mean that rewriting is worth it; less means the constant is not in the
+/// allocations. Measured: 6.0–6.2 % ⇒ the second, and the arm's name matches this.
 #[test]
 #[ignore = "замер, только --release"]
 fn allocations_are_not_the_constant() {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 §3.0, step 4в: bundles a node holds for others.
+//! TASK-170 §3.0, step 4c: bundles a node holds for others.
 //!
 //! A client pushes its own bundle onto its storage node over the sync Link,
 //! and the node answers `want = Cached` about that client to anyone with a
@@ -201,7 +201,7 @@ impl OwnCached {
     }
 }
 
-/// The node's state of step 4в.
+/// The node's state of step 4c.
 #[derive(Debug, Default)]
 pub struct RelayState {
     /// This node's own answer, rebuilt when its epoch moves.

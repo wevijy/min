@@ -19,11 +19,11 @@ pub(super) async fn on_link_proof<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // `LP-FORGED-DROPS-PENDING-HANDSHAKE`: verify ДО
-    // снятия записи. `link_id` считает любой, кто
-    // слышал broadcast'нутый LR, поэтому пять
-    // `remove`-сайтов ниже сжигали чужой handshake
-    // одним пакетом с мусорной подписью.
+    // `LP-FORGED-DROPS-PENDING-HANDSHAKE`: verify BEFORE
+    // removing the record. `link_id` is computed by anyone who
+    // heard the broadcast LR, so the five
+    // `remove` sites below would burn someone else's handshake
+    // with one packet carrying a garbage signature.
     if !lp_matches_pending_handshake(
         &lp,
         &state.pending_ratchet_links,
@@ -60,9 +60,10 @@ pub(super) async fn on_link_proof<T: Transport>(
                         restore: prl.restore,
                     },
                 );
-                // `PKT-F6b`: RTT меряем от ПОСЛЕДНЕГО ушедшего LR, а не от
-                // `created_at`: у ratchet-Link'а есть backoff-ретрансмит
-                // (SIM-FIND-6), и от создания записи вышло бы окно ожидания.
+                // `PKT-F6b`: RTT is measured from the LAST LR sent, not from
+                // `created_at`: a ratchet Link has a backoff retransmit
+                // (SIM-FIND-6), and measuring from the record's creation would give
+                // the wait window.
                 super::pq_upgrade::start_on_proved_link(
                     &prl.pending,
                     &lp,
@@ -97,30 +98,30 @@ pub(super) async fn on_link_proof<T: Transport>(
         on_carry_proof(carry, &lp, clock, transport, events_tx, state).await;
         super::raise_waiting_carries(transport, &mut state.pairs.carry, events_tx).await;
     } else if let Some(pull) = state.bundle_pulls.remove(&lp.link_id) {
-        // ANNOUNCE-A3b: Link под подтяжку бандла
-        // поднялся → шлём запрос и переходим в
-        // ожидание Resource'а с ответом.
+        // ANNOUNCE-A3b: a Link for pulling the bundle
+        // came up → we send the request and move into
+        // waiting for the Resource with the reply.
         let peer = pull.peer;
         let want = pull.want;
         let created_at = pull.created_at;
-        // A5: LR переносим в новую запись — фаза
-        // сменилась, но пир тот же, и ре-send на его
-        // announce остаётся осмысленным ровно до
-        // прихода бандла.
+        // A5: the LR moves into the new record — the phase
+        // changed, but the peer is the same, and re-sending on its
+        // announce stays meaningful exactly until
+        // the bundle arrives.
         let lr_wire = pull.lr_wire;
         let challenge = pull.challenge;
         let last_lr_sent = pull.last_lr_sent;
         let part_a = pull.part_a;
-        // S3: LP — это признак жизни: пир на связи,
-        // и тишину отсчитываем заново.
+        // S3: LP is a sign of life: the peer is online,
+        // and we count the silence afresh.
         let last_progress = tokio::time::Instant::now();
         match pull.phase {
-            // Дубль LP на уже поднятом Link'е (responder
-            // идемпотентен, SIM-FIND-4): запрос уже
-            // отправлен — возвращаем запись и ждём ответ.
-            // Состояние повтора запроса (S3) переносим
-            // как есть: сбросить его значило бы начать
-            // backoff заново на каждом дубле LP.
+            // A duplicate LP on an already-up Link (the responder
+            // is idempotent, SIM-FIND-4): the request has already
+            // been sent — we return the record and wait for the reply.
+            // The retry state of the request (S3) is carried over
+            // as is: resetting it would mean starting the
+            // backoff afresh on every duplicate LP.
             awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
                 state.bundle_pulls.insert(
                     lp.link_id,
@@ -162,10 +163,10 @@ pub(super) async fn on_link_proof<T: Transport>(
                             source: None,
                             pq: Default::default(),
                         });
-                        // `PKT-F6b`: у подтяжки бандла LR
-                        // ре-шлётся по announce пира (A5),
-                        // поэтому от `created_at` вышло бы
-                        // время ожидания, а не RTT.
+                        // `PKT-F6b`: for the bundle pull the LR
+                        // is re-sent on the peer's announce (A5),
+                        // so measuring from `created_at` would give
+                        // the wait time, not the RTT.
                         note_and_send_link_rtt(
                             transport,
                             link_id,
@@ -180,8 +181,8 @@ pub(super) async fn on_link_proof<T: Transport>(
                                 role: crate::events::LinkRole::Initiator,
                             },
                         );
-                        // Ответ приедет Resource'ом ⇒ контекст
-                        // нужен ДО отправки запроса.
+                        // The reply arrives as a Resource ⇒ the context
+                        // is needed BEFORE the request is sent.
                         state.resource_links.entry(link_id).or_insert_with(|| {
                             ResourceLinkContext::new(
                                 dk,
@@ -189,11 +190,11 @@ pub(super) async fn on_link_proof<T: Transport>(
                                 crate::events::LinkRole::Initiator,
                             )
                         });
-                        // `BUNDLE-B-LAZY-PULL`: какую часть
-                        // просит первый запрос, решено при
-                        // старте подтяжки. `Prekey` —
-                        // догон пре-ключа у пира, чья
-                        // личность уже проверена.
+                        // `BUNDLE-B-LAZY-PULL`: which part
+                        // the first request asks for is decided at
+                        // the start of the pull. `Prekey` is
+                        // catching up on the pre-key of a peer whose
+                        // identity is already verified.
                         let payload = seal_split_request(
                             &peer,
                             want,
@@ -214,8 +215,8 @@ pub(super) async fn on_link_proof<T: Transport>(
                                 peer,
                                 want,
                                 created_at,
-                                // S3: запрос храним для повтора
-                                // (см. `AwaitingBundle`).
+                                // S3: the request is kept for a retry
+                                // (see `AwaitingBundle`).
                                 phase: BundlePullPhase::AwaitingBundle {
                                     req_wire: payload,
                                     last_req_sent: tokio::time::Instant::now(),

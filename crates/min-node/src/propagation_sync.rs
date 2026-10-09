@@ -1,131 +1,131 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PKT-F10d` **G1**: offer/want между клиентом и propagation-нодой.
+//! `PKT-F10d` **G1**: offer/want between a client and a propagation node.
 //!
-//! Порт `LXMPeer.MESSAGE_GET_PATH` (`/get`, `LXMF/LXMPeer.py:16`) и
-//! обработчика `LXMRouter.message_get_request` (`LXMF/LXMRouter.py:1426-1504`):
-//! почта с ноды забирается **инициативой клиента**, а не пушем по announce.
+//! Port of `LXMPeer.MESSAGE_GET_PATH` (`/get`, `LXMF/LXMPeer.py:16`) and of the
+//! handler `LXMRouter.message_get_request` (`LXMF/LXMRouter.py:1426-1504`):
+//! mail is fetched from the node **on the client's initiative**, not pushed by an announce.
 //!
-//! # Что взято у референса, а что нет
+//! # What is taken from the reference, and what is not
 //!
-//! **Взято:** сам путь `/get` (и его 16-байтовый `request_path_hash`),
-//! двухфазность «сначала список, потом тела», сортировка списка по размеру
-//! по возрастанию (`LXMRouter.py:1444` — мелкое уезжает первым, чтобы одна
-//! потерянная передача не блокировала весь синк) и коды отказа
-//! (`LXMPeer.py:24-30`, те же числа).
+//! **Taken:** the `/get` path itself (and its 16-byte `request_path_hash`),
+//! the two-phase shape "first the list, then the bodies", sorting the list by size
+//! in ascending order (`LXMRouter.py:1444` — small ones go first, so that one
+//! lost transfer does not block the whole sync) and the refusal codes
+//! (`LXMPeer.py:24-30`, the same numbers).
 //!
-//! **Не взято, и это осознанно:**
-//! 1. **Полезная нагрузка — не msgpack, а наш компактный формат.** Кодек
-//!    REQUEST/RESPONSE (`min_packet::request`) byte-exact против python-rns и
-//!    поддерживает `data` = nil/bin — списки/словари в него намеренно не
-//!    входят (honest-boundary в его же доке). Складывать msgpack-массив
-//!    внутрь bin'а значило бы завести ВТОРОЙ msgpack-кодек ради структуры,
-//!    которую с LXMF всё равно не свести: адрес у нас 24 байта против 16
-//!    (`ANNOUNCE-A1`), а тело — opaque-конверт SEC-3, а не plain-LXMF.
-//! 2. **Фаза `haves` (клиент подтверждает приём → нода удаляет) отсутствует.**
-//!    У нас тела едут Resource'ом, и запись удаляется по **Resource-proof**
-//!    получателя (`delete-on-proof`, `PQ-BODY-1 P2-A.2`) — то есть по
-//!    подтверждению, которое и так есть на транспортном уровне. Отдельный
-//!    round-trip добавил бы третий REQUEST и ничего не доказал бы сверх.
-//! 3. **Ответ не промотируется в Resource.** У RNS длинный ответ на REQUEST
-//!    едет Resource'ом автоматически; у нас такого нет, поэтому список
-//!    жёстко ограничен [`MAX_SYNC_IDS`] записями. Это потолок **одного
-//!    ответа**, а не одного синка: `PKT-F10d-G1-SYNC-CAP` — клиент, получив
-//!    полную страницу, сам просит следующую по тому же Link'у, пока страницы
-//!    не кончатся ([`MAX_SYNC_ROUNDS`] — потолок раундов). Отдельного поля
-//!    «сколько осталось» на проводе нет намеренно, см. [`MAX_SYNC_ROUNDS`].
+//! **Not taken, and this is deliberate:**
+//! 1. **The payload is not msgpack, but our compact format.** The codec for
+//!    REQUEST/RESPONSE (`min_packet::request`) is byte-exact against python-rns and
+//!    supports `data` = nil/bin — lists/dicts are deliberately not part of it
+//!    (the honest boundary in its own doc). Putting a msgpack array inside a bin would mean
+//!    introducing a SECOND msgpack codec for a structure that cannot be reconciled with LXMF
+//!    anyway: our address is 24 bytes against 16 (`ANNOUNCE-A1`), and the body is an opaque
+//!    envelope SEC-3, not plain LXMF.
+//! 2. **The `haves` phase (the client confirms receipt → the node deletes) is absent.**
+//!    Our bodies travel as a Resource, and the record is deleted on the **Resource proof**
+//!    of the recipient (`delete-on-proof`, `PQ-BODY-1 P2-A.2`) — that is, by a
+//!    confirmation that already exists at the transport level. A separate
+//!    round-trip would add a third REQUEST and prove nothing more.
+//! 3. **The response is not promoted to a Resource.** In RNS a long response to a REQUEST
+//!    travels as a Resource automatically; we have no such thing, so the list is
+//!    hard-limited to [`MAX_SYNC_IDS`] records. This is the ceiling of **one
+//!    response**, not of one sync: `PKT-F10d-G1-SYNC-CAP` — the client, having received
+//!    a full page, asks for the next one itself over the same Link, while pages
+//!    remain ([`MAX_SYNC_ROUNDS`] — the ceiling of rounds). A separate field
+//!    "how much is left" on the wire is deliberately absent, see [`MAX_SYNC_ROUNDS`].
 //!
-//! # Формат (все константы — целочисленные литералы)
+//! # Format (all constants are integer literals)
 //!
-//! REQUEST `data` (bin внутри `min_packet::request::Request`):
+//! REQUEST `data` (bin inside `min_packet::request::Request`):
 //! ```text
-//! [0]      0x01              версия payload'а (PROP_SYNC_V1)
+//! [0]      0x01              payload version (PROP_SYNC_V1)
 //! [1]      op                0x01 = LIST, 0x02 = WANT
-//! [2..26]  dest_hash         ADDRESS_LEN = 24 байта
+//! [2..26]  dest_hash         ADDRESS_LEN = 24 bytes
 //! WANT:    [26..28] u16 BE   count ≤ MAX_SYNC_IDS
-//!          затем count × 16B transient_id
+//!          then count × 16B transient_id
 //! ```
 //!
-//! RESPONSE `response` (bin внутри `min_packet::request::Response`):
+//! RESPONSE `response` (bin inside `min_packet::request::Response`):
 //! ```text
-//! [0]      0x01              версия
-//! [1]      op                какой запрос отвечён (self-describing)
-//! [2]      status            0x00 OK, иначе код отказа
-//! LIST-OK: [3..5] u16 BE count, затем count × (16B transient_id ‖ u32 BE size)
-//! WANT-OK: [3..5] u16 BE     сколько конвертов нода отправит Resource'ом
-//! отказ:   тело пустое
+//! [0]      0x01              version
+//! [1]      op                which request is answered (self-describing)
+//! [2]      status            0x00 OK, otherwise a refusal code
+//! LIST-OK: [3..5] u16 BE count, then count × (16B transient_id ‖ u32 BE size)
+//! WANT-OK: [3..5] u16 BE     how many envelopes the node will send as a Resource
+//! refusal: body is empty
 //! ```
 
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
 
-/// Путь запроса — тот же, что у LXMF (`LXMPeer.MESSAGE_GET_PATH`).
+/// The request path — the same as LXMF (`LXMPeer.MESSAGE_GET_PATH`).
 pub const SYNC_PATH: &[u8] = b"/get";
 
-/// Ширина `transient_id` на проводе. Живой ingest один
-/// ([`crate::propagation::ingest_propagation_envelope`]) и он кладёт первые
-/// 16 байт `SHA-256(конверт)`. Мёртвый батч-путь клал 32 байта
-/// (`min_lxmf::transient_id`); наследство таких строк пересчитано миграцией
+/// The width of `transient_id` on the wire. The live ingest alone
+/// ([`crate::propagation::ingest_propagation_envelope`]) puts the first
+/// 16 bytes of `SHA-256(envelope)`. The dead batch path put 32 bytes
+/// (`min_lxmf::transient_id`); the legacy of such rows was recomputed by a migration
 /// `0026_propagation_transient_id_cutover` (`PROP-SYNC-LEGACY-TID`).
 pub const TRANSIENT_ID_LEN: usize = 16;
 
-/// Ширина, под которую написан SQL-cutover, обязана совпадать с протокольной:
-/// внутри миграции стоит литерал `16`, а компилятор SQL не читает. Смена
-/// [`TRANSIENT_ID_LEN`] без новой миграции уронит сборку ЗДЕСЬ — иначе старый
-/// `DELETE … WHERE length(transient_id) <> 16` снёс бы на свежей БД уже
-/// корректные строки, и заметно это стало бы по пропавшей очереди.
+/// The width the SQL cutover was written for must match the protocol one:
+/// inside the migration there is a literal `16`, and the SQL compiler does not read it. A change
+/// of [`TRANSIENT_ID_LEN`] without a new migration breaks the build HERE — otherwise the old
+/// `DELETE … WHERE length(transient_id) <> 16` would wipe, on a fresh DB, rows that are
+/// already correct, and it would show up as a vanished queue.
 const _: () = assert!(
     TRANSIENT_ID_LEN == min_store::TRANSIENT_ID_LEN_AT_MIGRATION_0026,
     "ширина transient_id изменилась: `0026_propagation_transient_id_cutover.sql` написан \
      под старую и удалит корректные строки — добавьте новую миграцию-cutover"
 );
 
-/// Версия payload'а. Не флаг: смена набора полей меняет длину, и разобрать
-/// новый payload старым кодом нельзя (тот же приём, что `ver=4` у конверта).
+/// Payload version. Not a flag: a change of the field set changes the length, and parsing
+/// a new payload with old code is impossible (the same trick as `ver=4` for the envelope).
 const PROP_SYNC_V1: u8 = 0x01;
 
-/// Потолок числа `transient_id` в одном запросе/ответе.
+/// The ceiling on the number of `transient_id`s in one request/response.
 ///
-/// Не «на всякий случай», а арифметика: REQUEST/RESPONSE едут **одним
-/// пакетом** поверх Link (Resource-промоушена ответа у нас нет), бюджет
-/// пакета — `min_packet::mtu::ORIGINATOR_WIRE_MAX` = 475 Б, из которых Link-
-/// заголовок 19 Б, AEAD-конверт 41 Б и msgpack-обёртка REQUEST ≈ 31 Б.
-/// Остаётся ≈ 384 Б; запись списка — 20 Б (16 + 4), запись want — 16 Б.
-/// 16 записей = 320 Б списка ⇒ влезает с запасом на любой из двух форм.
-/// Остаток очереди клиент забирает следующей страницей ([`MAX_SYNC_ROUNDS`]).
+/// Not "just in case", but arithmetic: REQUEST/RESPONSE travel **in one
+/// packet** over the Link (we have no Resource promotion of a response), and the budget of the
+/// packet is `min_packet::mtu::ORIGINATOR_WIRE_MAX` = 475 B, of which the Link
+/// header is 19 B, the AEAD envelope 41 B and the msgpack wrapper of REQUEST ≈ 31 B.
+/// Leaves ≈ 384 B; a list record is 20 B (16 + 4), a want record 16 B.
+/// 16 records = 320 B of list ⇒ fits with margin in either form.
+/// The rest of the queue the client takes on the next page ([`MAX_SYNC_ROUNDS`]).
 pub const MAX_SYNC_IDS: usize = 16;
 
-/// `PKT-F10d-G1-SYNC-CAP`: потолок страниц (`список → тела`) за один синк.
+/// `PKT-F10d-G1-SYNC-CAP`: the ceiling of pages (`list → bodies`) per sync.
 ///
-/// # Почему продолжение, а не поле «остаток» на проводе
+/// # Why a continuation, and not a "remaining" field on the wire
 ///
-/// Поля `remaining` в [`SyncResponse`] нет и добавить его дёшево **нельзя**:
-/// оба декодера требуют точного конца буфера (`expect_eof`), поэтому лишний
-/// байт в ответе ломает СТАРОГО клиента (`Decode("trailing bytes")` →
-/// `Failed`), а лишний байт в запросе — старую ноду. Совместимо это делается
-/// только через новый `op` с откатом на `InvalidData`, то есть лишним
-/// round-trip'ом против каждой старой ноды — ради числа, которое продолжение
-/// делает ненужным: клиент узнаёт об остатке, спросив следующую страницу.
-/// Поэтому байты на проводе не изменились ни в одну сторону.
+/// There is no `remaining` field in [`SyncResponse`], and adding one **cannot** be done cheaply:
+/// both decoders require the exact end of the buffer (`expect_eof`), so an extra
+/// byte in the response breaks the OLD client (`Decode("trailing bytes")` →
+/// `Failed`), and an extra byte in the request breaks the old node. It is done compatibly
+/// only via a new `op` with a fallback to `InvalidData`, that is, by an extra
+/// round-trip against every old node — for the sake of a number that the continuation
+/// makes unnecessary: the client learns about the remainder by asking for the next page.
+/// Therefore the bytes on the wire did not change in either direction.
 ///
-/// # Откуда именно это число
+/// # Where exactly this number comes from
 ///
-/// Оно ограничивает не «сколько бывает почты», а **сколько передач может
-/// лететь одновременно**. Следующая страница запрашивается по ответу на
-/// `want`, то есть НЕ дожидаясь тел: дождаться их нечем — у входящего
-/// Resource'а `transient_id` не написан, и сопоставить его со страницей
-/// клиент не может. Значит в худшем случае (медленный Link, ни один proof не
-/// успел) на одном Link'е живёт `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` = 144
-/// передачи. До продолжения потолок был 16 — ровно одна страница; 144 — это
-/// сознательная цена за то, что очередь глубже одного ответа доезжает сама, и
-/// она же удерживает от 1024, куда уехал бы «щедрый» потолок.
+/// It limits not "how much mail there is", but **how many transfers may
+/// fly at once**. The next page is requested in response to the
+/// `want`, that is, WITHOUT waiting for the bodies: there is nothing to wait for — the incoming
+/// Resource has no `transient_id` written down, and the client cannot match it to a page.
+/// So in the worst case (a slow Link, not one proof has arrived yet)
+/// one Link carries `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` = 144 transfers. Before the
+/// continuation the ceiling was 16 — exactly one page; 144 is a deliberate price for the queue
+/// deeper than one response arriving by itself, and it is also what keeps it from 1024,
+/// where a "generous" ceiling would go.
 ///
-/// # Почему потолок вообще есть
+/// # Why a ceiling exists at all
 ///
-/// Продолжение само по себе конечно: раунд, не принёсший НИ ОДНОГО нового
-/// `transient_id`, синк завершает (так же выглядит и старая нода, которая
-/// страницу не сдвигает). Но враждебная нода может выдавать бесконечный поток
-/// выдуманных id — тел за ними не будет, а раунды будут. Потолок ограничивает
-/// и эту работу тем же числом.
+/// The continuation is finite in itself: a round that brought NOT ONE new
+/// `transient_id` finishes the sync (an old node that does not advance the page looks the same).
+/// But a hostile node can emit an endless stream
+/// of invented ids — there are no bodies behind them, but there will be rounds. The ceiling
+/// limits this work too, by the same number.
 ///
 /// Queues deeper than 144 envelopes exist: the default per-recipient ceiling
 /// is 4 MiB (`config::DEFAULT_MAX_QUEUE_BYTES_PER_DEST`), and a `ver=3`
@@ -136,12 +136,12 @@ pub const MAX_SYNC_IDS: usize = 16;
 /// how much mail is taken.
 pub const MAX_SYNC_ROUNDS: u32 = 8;
 
-/// Что спрашивает клиент.
+/// What the client asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncOp {
-    /// «Что для меня есть?» — ответом список `(transient_id, размер)`.
+    /// "What is there for me?" — the answer is a list of `(transient_id, size)`.
     List,
-    /// «Пришли вот эти» — ответом счётчик, тела едут Resource'ом.
+    /// "Send these" — the answer is a counter; the bodies travel as a Resource.
     Want,
 }
 
@@ -162,23 +162,23 @@ impl SyncOp {
     }
 }
 
-/// Исход запроса на стороне ноды. Числа — те же, что у LXMF
-/// (`LXMPeer.py:24-30`): при расхождении реализаций один и тот же отказ
-/// читался бы двумя разными кодами, а сверять их было бы не с чем.
+/// The outcome of a request on the node's side. The numbers are the same as LXMF's
+/// (`LXMPeer.py:24-30`): if the implementations diverged, the same refusal would be read
+/// with two different codes, and there would be nothing to check them against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncStatus {
-    /// Запрос обслужен.
+    /// The request was served.
     Ok,
-    /// Клиент не назвался по `LINKIDENTIFY` — нода не знает, чью почту отдавать.
+    /// The client did not identify via `LINKIDENTIFY`: the node does not know whose mail to give.
     NoIdentity,
-    /// Клиент назвался, но заявленный адрес принадлежит не ему.
+    /// The client identified itself, but the declared address is not its own.
     NoAccess,
-    /// Payload не разобран / нарушены потолки.
+    /// The payload was not parsed / the ceilings were violated.
     InvalidData,
-    /// Нода не знает такого адреса (визитки не было) ⇒ проверить владение нечем.
+    /// The node does not know this address (no card) ⇒ ownership cannot be checked.
     NotFound,
-    /// `PROP-NO-ADMISSION-NO-THROTTLE`: слишком много отказов подряд от этой
-    /// личности — нода временно отвечает `0xF6`. `LXMPeer.ERROR_THROTTLED`.
+    /// `PROP-NO-ADMISSION-NO-THROTTLE`: too many refusals in a row from this
+    /// identity — the node temporarily answers `0xF6`. `LXMPeer.ERROR_THROTTLED`.
     Throttled,
 }
 
@@ -210,17 +210,17 @@ impl SyncStatus {
         }
     }
 
-    /// `PKT-F10d-G1-NOTFOUND`: что пользователю с этим отказом ДЕЛАТЬ.
+    /// `PKT-F10d-G1-NOTFOUND`: what the user should DO with this refusal.
     ///
-    /// Наружу отказ уходит текстом в `PropagationSyncStatus::Failed{reason}` и
-    /// оттуда — в поле `reason` FFI-события. До этого там стояло
-    /// `format!("нода отказала: {status:?}")`, то есть имя варианта Rust'а:
-    /// `NotFound` в UI читается как «отказ без причины», хотя причина
-    /// известна точно и лечится одним действием — анонсом.
+    /// Outwardly the refusal goes out as text in `PropagationSyncStatus::Failed{reason}`, and
+    /// from there into the `reason` field of the FFI event. Before that there stood
+    /// `format!("the node refused: {status:?}")`, that is, the Rust variant name:
+    /// `NotFound` in the UI reads as "a refusal without a reason", although the reason
+    /// is known exactly and is cured by one action — an announce.
     ///
-    /// Машинный контракт не трогаем: `state` остаётся `"failed"`
-    /// (`min-ffi/src/lib.rs`, «стабильные строки» — Kotlin матчит по ним),
-    /// меняется только человекочитаемое поле.
+    /// The machine contract is not touched: `state` remains `"failed"`
+    /// (`min-ffi/src/lib.rs`, "stable strings" — Kotlin matches on them),
+    /// only the human-readable field changes.
     pub fn reason(self) -> &'static str {
         match self {
             SyncStatus::Ok => "нода запрос обслужила",
@@ -249,28 +249,28 @@ pub enum SyncCodecError {
     Decode(String),
 }
 
-/// Одна доступная запись в ответе на [`SyncOp::List`].
+/// One available record in the response to [`SyncOp::List`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncEntry {
     pub transient_id: [u8; TRANSIENT_ID_LEN],
-    /// Размер конверта в байтах (клиент решает, что тянуть первым).
+    /// The size of the envelope in bytes (the client decides what to pull first).
     pub size: u32,
 }
 
-/// Запрос клиента к ноде.
+/// The client's request to the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncRequest {
     pub op: SyncOp,
-    /// Адрес, почту которого клиент забирает. Нода **обязана** проверить
-    /// владение (см. `node.rs::authorize_sync_dest`): сам по себе адрес —
-    /// заявление, а не доказательство.
+    /// The address whose mail the client takes. The node **must** verify
+    /// ownership (see `node.rs::authorize_sync_dest`): the address by itself is
+    /// a claim, not a proof.
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// Запрошенные конверты ([`SyncOp::Want`]); у [`SyncOp::List`] пусто.
+    /// The requested envelopes ([`SyncOp::Want`]); for [`SyncOp::List`] it is empty.
     pub want: Vec<[u8; TRANSIENT_ID_LEN]>,
 }
 
 impl SyncRequest {
-    /// Запрос списка «что для меня есть».
+    /// A request for the list "what is there for me".
     pub fn list(dest_hash: [u8; ADDRESS_LEN]) -> Self {
         Self {
             op: SyncOp::List,
@@ -279,9 +279,9 @@ impl SyncRequest {
         }
     }
 
-    /// Запрос тел. `want` обрезается до [`MAX_SYNC_IDS`] — потолок пакета
-    /// режется ЗДЕСЬ, а не у вызывающего: иначе каждый caller считал бы
-    /// его заново и однажды посчитал бы иначе.
+    /// A request for bodies. `want` is truncated to [`MAX_SYNC_IDS`] — the packet ceiling
+    /// is cut HERE, not in the caller: otherwise each caller would count
+    /// it anew and would one day count it differently.
     pub fn want(dest_hash: [u8; ADDRESS_LEN], want: Vec<[u8; TRANSIENT_ID_LEN]>) -> Self {
         let mut want = want;
         want.truncate(MAX_SYNC_IDS);
@@ -307,12 +307,12 @@ impl SyncRequest {
         out
     }
 
-    /// Прочитать ТОЛЬКО `op`, не разбирая остального.
+    /// Read ONLY the `op`, without parsing the rest.
     ///
-    /// Нужно ровно для отказа: на нечитаемый payload нода обязана ответить
-    /// `InvalidData`, а ответ самоописателен — в нём есть поле `op`. Без
-    /// peek'а пришлось бы подставить туда произвольное значение, то есть
-    /// соврать клиенту о том, на какой запрос это ответ.
+    /// This is needed exactly for the refusal: on an unreadable payload the node must answer
+    /// `InvalidData`, and the response is self-describing — it has an `op` field. Without
+    /// the peek one would have to substitute an arbitrary value there, that is,
+    /// lie to the client about which request this is a response to.
     pub fn peek_op(buf: &[u8]) -> Option<SyncOp> {
         if buf.len() < 2 || buf[0] != PROP_SYNC_V1 {
             return None;
@@ -347,22 +347,22 @@ impl SyncRequest {
     }
 }
 
-/// Ответ ноды.
+/// The node's response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncResponse {
-    /// Какой запрос отвечён — ответ самоописателен, чтобы клиенту не
-    /// приходилось помнить op по `request_id` (и не перепутать при двух
-    /// запросах в полёте).
+    /// Which request is answered — the response is self-describing, so that the client does not
+    /// have to remember the op by `request_id` (and not mix it up with two
+    /// requests in flight).
     pub op: SyncOp,
     pub status: SyncStatus,
-    /// [`SyncOp::List`]: что лежит на ноде. Иначе пусто.
+    /// [`SyncOp::List`]: what lies on the node. Otherwise empty.
     pub entries: Vec<SyncEntry>,
-    /// [`SyncOp::Want`]: сколько конвертов нода отправит Resource'ом.
+    /// [`SyncOp::Want`]: how many envelopes the node will send as a Resource.
     pub accepted: u16,
 }
 
 impl SyncResponse {
-    /// Отказ: тело пустое, причина в статусе.
+    /// Refusal: the body is empty, the reason is in the status.
     pub fn error(op: SyncOp, status: SyncStatus) -> Self {
         Self {
             op,
@@ -372,8 +372,8 @@ impl SyncResponse {
         }
     }
 
-    /// Ответ на список. Обрезается до [`MAX_SYNC_IDS`] по той же причине,
-    /// что и `want`.
+    /// The response to a list. Truncated to [`MAX_SYNC_IDS`] for the same reason
+    /// as `want`.
     pub fn list(entries: Vec<SyncEntry>) -> Self {
         let mut entries = entries;
         entries.truncate(MAX_SYNC_IDS);
@@ -385,7 +385,7 @@ impl SyncResponse {
         }
     }
 
-    /// Ответ на want: сколько тел поедет.
+    /// The response to want: how many bodies will go.
     pub fn accepted(n: u16) -> Self {
         Self {
             op: SyncOp::Want,
@@ -456,7 +456,7 @@ impl SyncResponse {
     }
 }
 
-/// `request_path_hash` для [`SYNC_PATH`] — `SHA-256("/get")[:16]`, mirror
+/// `request_path_hash` for [`SYNC_PATH`] — `SHA-256("/get")[:16]`, mirror
 /// `RNS.Identity.truncated_hash` (`Identity.py:360-367`).
 pub fn sync_path_hash() -> [u8; min_packet::request::TRUNCATED_HASH_LEN] {
     min_packet::request::truncated_hash(SYNC_PATH)
@@ -539,9 +539,9 @@ impl<'a> Cursor<'a> {
 mod tests {
     use super::*;
 
-    /// Путь совпадает с LXMF побайтово. Golden посчитан **вне Rust**
-    /// (`python3 -c "hashlib.sha256(b'/get').hexdigest()[:32]"`) — иначе
-    /// проверка была бы циклической: та же функция сверялась бы с собой.
+    /// The path matches LXMF byte for byte. The golden was computed **outside Rust**
+    /// (`python3 -c "hashlib.sha256(b'/get').hexdigest()[:32]"`) — otherwise
+    /// the check would be circular: the same function would be checked against itself.
     #[test]
     fn sync_path_hash_matches_lxmf_message_get_path() {
         assert_eq!(SYNC_PATH, b"/get");
@@ -551,7 +551,7 @@ mod tests {
         );
     }
 
-    /// Golden-байты LIST-запроса: версия, op, адрес — и ничего больше.
+    /// Golden bytes of the LIST request: version, op, address — and nothing more.
     #[test]
     fn golden_list_request_bytes() {
         let req = SyncRequest::list([0xAB; ADDRESS_LEN]);
@@ -594,16 +594,16 @@ mod tests {
         assert_eq!(SyncResponse::decode(&resp.encode()).unwrap(), resp);
     }
 
-    /// `PKT-F10d-G1-NOTFOUND`: отказ обязан говорить, ЧТО ДЕЛАТЬ. Текст
-    /// проверяется точный, а не «непустая строка»: именно он и уезжает в UI.
+    /// `PKT-F10d-G1-NOTFOUND`: the refusal must say WHAT TO DO. The text
+    /// is checked exactly, not "a non-empty string": it is exactly that which goes to the UI.
     #[test]
     fn notfound_tells_the_user_to_announce() {
         assert_eq!(
             SyncStatus::NotFound.reason(),
             "нода не знает вашего адреса: анонсируйтесь (announce) и повторите синк"
         );
-        // Четыре отказа — четыре РАЗНЫХ текста: совпади они, UI перестал бы
-        // различать причины, ради чего всё и затевалось.
+        // Four refusals — four DIFFERENT texts: if they matched, the UI would stop
+        // distinguishing the causes, which is what all this was for.
         let mut reasons: Vec<&str> = [
             SyncStatus::NoIdentity,
             SyncStatus::NoAccess,
@@ -618,7 +618,7 @@ mod tests {
         assert_eq!(reasons.len(), 4);
     }
 
-    /// Коды отказа — те же числа, что у `LXMPeer` (`LXMPeer.py:24-30`).
+    /// The refusal codes are the same numbers as `LXMPeer` (`LXMPeer.py:24-30`).
     #[test]
     fn error_codes_match_lxmf_numbers() {
         for (status, byte) in [
@@ -633,8 +633,8 @@ mod tests {
         }
     }
 
-    /// Потолок режется кодеком, а не вызывающим: 40 запрошенных id
-    /// превращаются в 16 и на проводе, и после round-trip.
+    /// The ceiling is cut by the codec, not by the caller: 40 requested ids
+    /// turn into 16 both on the wire and after the round-trip.
     #[test]
     fn want_is_capped_at_max_sync_ids() {
         let ids: Vec<[u8; 16]> = (0..40u8).map(|i| [i; 16]).collect();
@@ -644,8 +644,8 @@ mod tests {
         assert_eq!(back.want.len(), MAX_SYNC_IDS);
     }
 
-    /// Заявленный count больше потолка — отказ разбора, а не аллокация по
-    /// чужому числу (`n` пришёл с провода).
+    /// A declared count above the ceiling is a parse refusal, not an allocation by
+    /// a foreign number (`n` came from the wire).
     #[test]
     fn oversized_count_is_rejected_not_allocated() {
         let mut buf = vec![0x01, 0x02];
@@ -677,8 +677,8 @@ mod tests {
         ));
     }
 
-    /// Полный список (потолок) обязан влезать в один пакет — иначе синк
-    /// «работал бы» ровно до заполнения очереди.
+    /// The full list (the ceiling) must fit into one packet — otherwise the sync
+    /// would "work" exactly up to the point the queue fills up.
     #[test]
     fn full_list_response_fits_one_link_packet() {
         let entries: Vec<SyncEntry> = (0..MAX_SYNC_IDS as u8)
@@ -693,7 +693,7 @@ mod tests {
             response: Some(payload),
         }
         .pack();
-        // Link-заголовок + AEAD-конверт поверх msgpack-обёртки.
+        // Link header + AEAD envelope on top of the msgpack wrapper.
         let budget = min_packet::mtu::ORIGINATOR_WIRE_MAX
             - min_packet::mtu::HEADER_MINSIZE_LINK
             - min_packet::mtu::AEAD_WIRE_OVERHEAD;
@@ -704,7 +704,7 @@ mod tests {
         );
     }
 
-    /// То же для запроса: 16 want-id + адрес.
+    /// The same for the request: 16 want-ids + an address.
     #[test]
     fn full_want_request_fits_one_link_packet() {
         let ids: Vec<[u8; 16]> = (0..MAX_SYNC_IDS as u8).map(|i| [i; 16]).collect();

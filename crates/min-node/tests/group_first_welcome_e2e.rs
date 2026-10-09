@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F4 load-bearing gate: **создание группы + первый Welcome
-//! end-to-end через два ПОЛНЫХ `node_loop` поверх РЕАЛЬНЫХ loopback-TCP
-//! сокетов.**
+//! GROUP-FS F4 load-bearing gate: **group creation + the first Welcome
+//! end-to-end through two FULL `node_loop`s over REAL loopback TCP
+//! sockets.**
 //!
-//! Mirror `attachment_e2e.rs` для F4 wire-integration:
-//! - Alice (initiator) шлёт `NodeCommand::CreateGroup{initial_members=[bob]}`
-//! - node-A создаёт MLS-группу + эмитит `GroupCreated{members=[me]}`
+//! Mirror of `attachment_e2e.rs` for F4 wire integration:
+//! - Alice (initiator) sends `NodeCommand::CreateGroup{initial_members=[bob]}`
+//! - node-A creates the MLS group and emits `GroupCreated{members=[me]}`
 //! - node-A wire-shoots `min:kp_req` → Bob
-//! - Bob receives `kp_req`, отвечает `min:kp_resp` со свежим KeyPackage
+//! - Bob receives `kp_req` and replies with `min:kp_resp` carrying a fresh KeyPackage
 //! - Alice receives `kp_resp` → `Session::add_member` → save_cas +
 //!   wire-shoots `min:mls_welcome` → Bob
 //! - Bob receives `mls_welcome` → `Session::join_from_welcome` → save +
-//!   эмитит `GroupCreated{members=[alice, me]}`
-//! - **Assert:** обе стороны видят `GroupCreated` с **byte-equal
-//!   `group_id`** — доказательство, что group_id переживает Welcome wire
-//!   round-trip и сторонами читается тот же MLS group state.
+//!   emits `GroupCreated{members=[alice, me]}`
+//! - **Assert:** both sides see `GroupCreated` with a **byte-equal
+//!   `group_id`** — proof that the group_id survives the Welcome wire
+//!   round-trip and both sides read the same MLS group state.
 //!
-//! Encrypt/decrypt capability — proven в `group_session::tests::
-//! full_2node_create_kp_welcome_flow` (direct registry API), не повторяем
-//! здесь (capability ≠ wire-integrity; разные test-axes).
+//! The encrypt/decrypt capability is proven in `group_session::tests::
+//! full_2node_create_kp_welcome_flow` (direct registry API), not repeated
+//! here (capability ≠ wire integrity; these are different test axes).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,22 +54,22 @@ async fn group_create_kp_welcome_2node_loopback() {
     let addr = server.local_addr.to_string();
     let store_b = Store::open(tmp_db("b"), None).unwrap();
     let cancel_b = CancellationToken::new();
-    // `FLAKY-KP-WELCOME-2NODE`: счётчик сброшенных событий у Bob'а. Сцена
-    // зелена изолированно и падает примерно раз в full-run, а падение до сих
-    // пор не несло различителя: `emit` при переполнении полосы **дропает**
-    // `GroupCreated` (`Band::Droppable`, `node/event_sink.rs:629`; сам сброс —
-    // `:689`) и печатает только `warn!`, которого под `cargo test` не видно.
-    // Поэтому таймаут шага 4 читался как «цепочка kp/welcome не доехала», хотя
-    // тем же таймаутом выглядит «доехала, но событие выброшено».
+    // `FLAKY-KP-WELCOME-2NODE`: the counter of dropped events at Bob. The scene is
+    // green in isolation and fails roughly once per full run, and until now the failure
+    // carried no discriminator: `emit` **drops** a `GroupCreated` when the band overflows
+    // (`Band::Droppable`, `node/event_sink.rs:629`; the drop itself is at
+    // `:689`) and prints only a `warn!`, which is not visible under `cargo test`.
+    // So the step-4 timeout read as "the kp/welcome chain did not arrive", although
+    // the same timeout looks like "it arrived, but the event was discarded".
     //
-    // Счётчик ничего не чинит и поведение сцены не меняет — он делает СЛЕДУЮЩЕЕ
-    // падение диагностируемым: ненулевой `dropped` называет причину, нулевой её
-    // снимает.
+    // The counter fixes nothing and does not change the scene's behaviour — it makes the NEXT
+    // failure diagnosable: a non-zero `dropped` names the cause, a zero one
+    // rules it out.
     let b_metrics = Arc::new(Metrics::default());
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -86,7 +86,7 @@ async fn group_create_kp_welcome_2node_loopback() {
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
 
-    // node-B-коллектор: пробрасывает alice-announce + GroupCreated.
+    // node-B collector: forwards the alice announce + GroupCreated.
     enum BMsg {
         AliceAnnounced,
         BobGroupCreated { group_id: Vec<u8> },
@@ -114,8 +114,8 @@ async fn group_create_kp_welcome_2node_loopback() {
     let cancel_a = CancellationToken::new();
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became a
+    // question, and the scene needs someone who answers it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -132,7 +132,7 @@ async fn group_create_kp_welcome_2node_loopback() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
 
-    // 1. Ждём mutual announces (Alice→Bob HIT-предусловие для kp_req send).
+    // 1. Wait for mutual announces (the Alice→Bob HIT precondition for the kp_req send).
     let saw_bob_at_alice = async {
         loop {
             match eva_rx.recv().await {
@@ -161,7 +161,7 @@ async fn group_create_kp_welcome_2node_loopback() {
         .await
         .expect("node-B должен получить announce от Alice (verify)");
 
-    let _ = alice_dest_hash; // used implicitly через bob-side announce
+    let _ = alice_dest_hash; // used implicitly via the bob-side announce
 
     // 2. Alice: NodeCommand::CreateGroup{name, initial_members=[bob]}.
     cmd_tx
@@ -172,8 +172,8 @@ async fn group_create_kp_welcome_2node_loopback() {
         .await
         .unwrap();
 
-    // 3. Alice обязана получить GroupCreated{members=[me]} (owner-side
-    //    эмит до wire-обмена). Запоминаем group_id для сравнения с Bob.
+    // 3. Alice must receive GroupCreated{members=[me]} (owner-side
+    //    emit before the wire exchange). We store group_id for comparison with Bob.
     let alice_group_id = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match eva_rx.recv().await {
@@ -187,8 +187,8 @@ async fn group_create_kp_welcome_2node_loopback() {
     .expect("node-A не эмитил GroupCreated за 10s");
     assert!(!alice_group_id.is_empty(), "non-empty group_id");
 
-    // 4. Bob обязан после kp_req↔kp_resp↔welcome увидеть GroupCreated
-    //    с тем же group_id. Drain anonces.
+    // 4. Bob must, after kp_req↔kp_resp↔welcome, see GroupCreated
+    //    with the same group_id. Drain the announces.
     let bob_group_id = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match b_rx.recv().await {
@@ -209,7 +209,7 @@ async fn group_create_kp_welcome_2node_loopback() {
         )
     });
 
-    // 5. Главный gate: byte-equal group_id.
+    // 5. The main gate: byte-equal group_id.
     assert_eq!(
         alice_group_id, bob_group_id,
         "оба узла должны видеть одинаковый MLS group_id после wire round-trip"

@@ -127,11 +127,11 @@ use min_packet::resource::{
 use min_packet::{DataPacket, CONTEXT_RATCHET};
 use min_transport::{Transport, TransportAddr, TransportEvent};
 
-/// Захватывает всё, что производственный `handle_incoming_link_request`
-/// реально шлёт (`transport.send_to`), сам никуда не отправляет — тот же
-/// приём, что приватный `TapTransport` в `node/tests.rs::
-/// group_meta_resource_push` (недоступен отсюда: пример не делит с ним
-/// модуль, `cfg(test)`-код в библиотеку не линкуется).
+/// Captures everything that the production `handle_incoming_link_request` actually
+/// sends (`transport.send_to`), and sends nowhere itself — the same technique as the
+/// private `TapTransport` in `node/tests.rs::
+/// group_meta_resource_push` (not reachable from here: the example does not share with it
+/// the module, `cfg(test)` code is not linked into the library).
 #[derive(Default, Clone)]
 struct TapTransport {
     sent: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -178,11 +178,11 @@ fn ctx_label(ctx: u8) -> &'static str {
     }
 }
 
-/// Прямая копия half (a)'s `drive_to_completion`
-/// (`group_meta_short_resource_cost.rs`): прокачать `payload` через Resource
-/// поверх ДВУХ `ResourceLinkState` (общий session key — как один Link) по
-/// FIFO без потерь и без RTT-джиттера. Возвращает кадры по порядку
-/// `(context, len)` и подтверждает, что тело приехало байт-в-байт.
+/// A direct copy of half (a)'s `drive_to_completion`
+/// (`group_meta_short_resource_cost.rs`): pump `payload` through a Resource
+/// over TWO `ResourceLinkState` (a shared session key, like one Link) over a
+/// FIFO without loss and without RTT jitter. Returns the frames in order
+/// `(context, len)` and confirms that the body arrived byte for byte.
 fn drive_resource_transfer(payload: &[u8], link_key: [u8; 64], tag: u8) -> Vec<(u8, usize)> {
     let mut a = ResourceLinkState::new(link_key);
     let mut b = ResourceLinkState::new(link_key);
@@ -226,22 +226,21 @@ fn drive_resource_transfer(payload: &[u8], link_key: [u8; 64], tag: u8) -> Vec<(
     panic!("петля исчерпана (1_000_000 шагов) без delivered");
 }
 
-/// Кадр, реально ушедший в "эфир" — с меткой, что это, и с тем, входит ли он
-/// в предусловие `push_group_meta_via_resource` (`established_link_id` +
-/// `derived_key`/`role`), или уходит той же операцией, но гейт его не
-/// спрашивает (Lrrtt, WELCOME).
+/// A frame actually sent onto the "air" — with a label saying what it is, and whether it
+/// is part of the precondition of `push_group_meta_via_resource` (`established_link_id` +
+/// `derived_key`/`role`), or goes out in the same operation but the gate does not
+/// ask about it (Lrrtt, WELCOME).
 struct Frame {
     label: String,
     bytes: usize,
     gates_push: bool,
 }
 
-/// Отправить один этап хендшейка ТОЧНО тем путём, которым его шлёт
-/// `node.rs::send_ratchet_stage`: сырым единственным кадром, если `plain`
-/// влезает под `LINK_MDU`, иначе — (только для BUNDLE_REQUEST) сырой
-/// announce-маркер + сам этап Resource'ом. Кладёт все реально отправленные
-/// кадры в `frames`; возвращает `true`, если ушло Resource'ом (это решает
-/// вызывающий код, каким методом кормить принимающую сторону).
+/// Send one handshake stage EXACTLY by the route that `node.rs::send_ratchet_stage`
+/// uses: as a raw single frame if `plain` fits under `LINK_MDU`, otherwise (only for
+/// BUNDLE_REQUEST) a raw announce marker + the stage itself as a Resource. Puts all
+/// frames actually sent into `frames`; returns `true` if it went as a Resource (the
+/// calling code decides which method to feed the receiving side with).
 #[allow(clippy::too_many_arguments)]
 fn send_stage(
     frames: &mut Vec<Frame>,
@@ -291,9 +290,9 @@ fn send_stage(
     true
 }
 
-/// Прокачать РЕАЛЬНЫЙ handshake (Link + Ratchet/MLS) между двумя свежими
-/// identity через производственные функции `min_node`, посчитать каждый
-/// кадр, который они кладут в транспорт. Возвращает кадры в порядке отправки.
+/// Pump the REAL handshake (Link + Ratchet/MLS) between two fresh identities through
+/// the production functions of `min_node`, counting each frame they put onto the
+/// transport. Returns the frames in send order.
 fn establish_one_session() -> Vec<Frame> {
     let alice_pid = PrivateIdentity::generate();
     let bob_pid = PrivateIdentity::generate();
@@ -306,8 +305,8 @@ fn establish_one_session() -> Vec<Frame> {
 
     let mut frames: Vec<Frame> = Vec::new();
 
-    // --- 1) LinkRequest / LinkProof: transport-Link handshake, те же
-    //     функции, что и все шесть боевых сайтов-инициаторов в node.rs. ---
+    // --- 1) LinkRequest / LinkProof: transport-Link handshake, the same
+    //     functions as all six production initiator sites in node.rs. ---
     let built = build_direct_link_request(bob_hash, bob_pid.public().to_bytes());
     frames.push(Frame {
         label: "LinkRequest".into(),
@@ -360,9 +359,9 @@ fn establish_one_session() -> Vec<Frame> {
         "ECDH обязан дать идентичный session key на обеих сторонах"
     );
 
-    // --- 2) LRRTT: `node.rs::note_and_send_link_rtt` шлёт его БЕЗУСЛОВНО
-    //     сразу после LP на всех шести боевых сайтах-инициаторах — но
-    //     `push_group_meta_via_resource` его не спрашивает (см. doc-модуль).
+    // --- 2) LRRTT: `node.rs::note_and_send_link_rtt` sends it UNCONDITIONALLY
+    //     right after LP at all six production initiator sites — but
+    //     `push_group_meta_via_resource` does not ask for it (see the module doc). ---
     let lrrtt_pkt = build_lrrtt_packet(link_id, &link_key, 0.05);
     frames.push(Frame {
         label: "Lrrtt (авто на инициаторе, НЕ гейт push'а)".into(),
@@ -370,11 +369,11 @@ fn establish_one_session() -> Vec<Frame> {
         gates_push: false,
     });
 
-    // --- 3) Ratchet/MLS-хендшейк: тот же RatchetRegistry, что node.rs,
-    //     тот же вызов-порядок, что `node/tests.rs::established_sender`
-    //     (приватный тест того же крейта — здесь пересобран как отдельный,
-    //     считанный, кросс-крейтовый прибор), но с реальным раз-ветвлением
-    //     raw-vs-Resource по фактическому размеру каждой стадии. ---
+    // --- 3) Ratchet/MLS handshake: the same RatchetRegistry as node.rs,
+    //     the same call order as `node/tests.rs::established_sender`
+    //     (a private test of the same crate — rebuilt here as a separate,
+    //     counted, cross-crate instrument), but with the real raw-vs-Resource branching
+    //     by the actual size of each stage. ---
     let mut alice_ratchet = RatchetRegistry::new(alice_hash);
     let mut bob_ratchet = RatchetRegistry::new(bob_hash);
     let mut store_a = min_store::Store::open_in_memory().expect("store-a");
@@ -405,7 +404,7 @@ fn establish_one_session() -> Vec<Frame> {
         bundle_flags,
         &bundle_req,
         "BUNDLE_REQUEST",
-        true, // единственная стадия с announce-маркером
+        true, // the only stage with the announce marker
         true,
         0x11,
     );
@@ -457,7 +456,7 @@ fn establish_one_session() -> Vec<Frame> {
         response_flags,
         &response_kp,
         "RESPONSE_AND_KP",
-        false, // dest_for_link уже известен приёмнику с BUNDLE_REQUEST
+        false, // dest_for_link is already known to the receiver from BUNDLE_REQUEST
         true,
         0x22,
     );
@@ -524,7 +523,7 @@ fn establish_one_session() -> Vec<Frame> {
         &welcome_plain,
         "WELCOME",
         false,
-        false, // не гейт push'а у инициатора — established_link_id уже Some
+        false, // not the push gate on the initiator — established_link_id is already Some
         0x33,
     );
     let bob_final = if welcome_via_resource {
@@ -638,12 +637,12 @@ fn main() {
          реальная сеть только увеличивает эти числа."
     );
 
-    // --- Комбинация с половиной (a): 6- и 12-участников группа, короткая
-    //     групповая мета КАЖДОМУ отдельным Resource-пушем поверх Link'а. ---
-    // Числа половины (a) измерены ОТДЕЛЬНО (`171ddd61`,
-    // `group_meta_short_resource_cost.rs`, 10 из 10 прогонов): ровно 4 кадра
-    // (ADV+REQ+PART+PRF) и 453 Б на КАЖДЫЙ мета-объект Resource'ом, против 1
-    // кадра / 292-293 Б одним пакетом. Не переизмеряется здесь — цитируется.
+    // --- Combination with half (a): a 6- and 12-member group, a short
+    //     group meta sent to EACH member by a separate Resource push over a Link. ---
+    // The numbers of half (a) were measured SEPARATELY (`171ddd61`,
+    // `group_meta_short_resource_cost.rs`, 10 of 10 runs): exactly 4 frames
+    // (ADV+REQ+PART+PRF) and 453 B per EACH meta object as a Resource, against 1
+    // frame / 292-293 B as one packet. Not re-measured here — cited.
     const HALF_A_FRAMES_PER_META: usize = 4;
     const HALF_A_BYTES_PER_META: usize = 453;
     const HALF_A_SINGLE_PACKET_BYTES_WORST: usize = 293;

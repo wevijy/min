@@ -53,7 +53,7 @@
 //! enough that "the chain never unwound" has to be told apart from "the scene
 //! never worked".
 //!
-//! Прогон: `cargo test -p min-node --test group_deferred_queue_sybil`.
+//! Run: `cargo test -p min-node --test group_deferred_queue_sybil`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
 use min_node::group_session::{

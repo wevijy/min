@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-FIND-9: announce вернувшегося peer'а немедленно ре-шлёт in-flight LR
-//! (вместо ожидания `RATCHET_LINK_TTL`-fallback'а ≈ 9.3s). Harness — mirror
-//! `node_loop_stress.rs` (`MemoryTransport` + `spawn_node`), но broadcast'ы
-//! записываются побайтово для ассертов.
+//! SIM-FIND-9: a returning peer's announce immediately resends the in-flight LR
+//! (instead of waiting for the `RATCHET_LINK_TTL` fallback, ≈ 9.3s). Harness — mirror of
+//! `node_loop_stress.rs` (`MemoryTransport` + `spawn_node`), but the broadcasts are
+//! recorded byte by byte for the asserts.
 //!
-//! ANNOUNCE-A5 разделил случай надвое, и это не косметика: первым в эфир
-//! теперь уходит LR **подтяжки бандла**, а не handshake'а — у пира, известного
-//! только по слим-визитке, личность не проверена, и до неё secure-сессии нет.
-//! Поэтому тестов два, по состоянию знания о пире:
+//! ANNOUNCE-A5 split the case in two, and this is not cosmetic: the first thing on the air
+//! is now the LR of the **bundle pull**, not the handshake — for a peer known
+//! only from a slim card, whose identity is unverified, and until then there is no secure session.
+//! Therefore there are two tests, by the state of knowledge about the peer:
 //!
-//! - [`announce_resends_inflight_bundle_pull_lr`] — пир core-only (мир после
-//!   слима): ре-слать нужно LR подтяжки, иначе первый контакт молчит целое
-//!   окно `PQ_BUNDLE_PULL_TTL` (30 с).
-//! - [`announce_resends_inflight_ratchet_lr`] — бандл пира уже подтянут: путь
-//!   тот же, что закрывал SIM-FIND-9, и он обязан продолжать работать.
+//! - [`announce_resends_inflight_bundle_pull_lr`] — the peer is core-only (the world after
+//!   the slim): the pull LR must be resent, otherwise the first contact stays silent for the whole
+//!   window of `PQ_BUNDLE_PULL_TTL` (30 s).
+//! - [`announce_resends_inflight_ratchet_lr`] — the peer's bundle is already pulled: the path
+//!   is the same one that closed SIM-FIND-9, and it must keep working.
 //!
-//! Один тест на оба случая молча проверял бы только первый: после A5 узел без
-//! посева знает пира core-only, и до ratchet-LR дело не доходит.
+//! One test for both cases would silently check only the first: after A5 a node without
+//! seeding knows the peer core-only, and the ratchet LR is never reached.
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -52,8 +52,8 @@ impl Transport for RecordingTransport {
     }
 }
 
-/// Store с записью о пире в нужном виде. `PqBound` кладёт полную (hybrid)
-/// identity — ровно то, что после A5 появляется только из PQ-бандла.
+/// Store with a record about the peer in the required form. `PqBound` stores the full (hybrid)
+/// identity — exactly what after A5 appears only from the PQ bundle.
 fn seeded_store(
     knowledge: PeerKnowledge,
     peer: &PrivateIdentity,
@@ -79,7 +79,7 @@ fn from_addr() -> TransportAddr {
     TransportAddr::Tcp("127.0.0.1:4242".parse().unwrap())
 }
 
-/// LR-broadcast'ы (по успешному парсу `LinkRequest::from_bytes`).
+/// LR broadcasts (on a successful parse by `LinkRequest::from_bytes`).
 fn lr_broadcasts(all: &[Vec<u8>]) -> Vec<Vec<u8>> {
     all.iter()
         .filter(|b| LinkRequest::from_bytes(b).is_ok())
@@ -87,24 +87,24 @@ fn lr_broadcasts(all: &[Vec<u8>]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Что узел знает о пире до отправки — от этого зависит, КАКОЙ LR полетит.
+/// What the node knows about the peer before sending — this decides WHICH LR goes out.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PeerKnowledge {
-    /// Только core-ключи (мир после слим-announce) ⇒ сперва подтяжка бандла.
+    /// Only core keys (the world after the slim announce) ⇒ the bundle pull comes first.
     CoreOnly,
-    /// PQ-бандл уже подтянут ⇒ сразу handshake.
+    /// The PQ bundle is already pulled ⇒ the handshake straight away.
     PqBound,
 }
 
-/// ANNOUNCE-A5: пир известен только по слим-визитке — первым уходит LR
-/// подтяжки бандла, и announce вернувшегося пира обязан ре-слать именно его.
+/// ANNOUNCE-A5: the peer is known only from a slim card — the first thing to go out is the LR
+/// of the bundle pull, and the announce of a returning peer must resend exactly that one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn announce_resends_inflight_bundle_pull_lr() {
     resends_inflight_lr_on_announce(PeerKnowledge::CoreOnly).await;
 }
 
-/// SIM-FIND-9 в исходном виде: личность пира проверена, in-flight LR — это
-/// handshake. Посев bound-записи здесь и есть условие задачи.
+/// SIM-FIND-9 in its original form: the peer's identity is verified, and the in-flight LR is
+/// a handshake. Seeding the bound record is the very condition of the task here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn announce_resends_inflight_ratchet_lr() {
     resends_inflight_lr_on_announce(PeerKnowledge::PqBound).await;
@@ -149,7 +149,7 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
     };
     let join = tokio::spawn(async move { node_loop(transport, ctx).await });
 
-    // 1. Announce peer'а → path table entry (иначе secure-send пойдёт в MISS).
+    // 1. Announce of the peer → path table entry (otherwise secure-send goes to MISS).
     let announce1 = AnnouncePacket::build(&peer, &peer_dest, [0x01; 10], b"");
     transport_tx
         .send(TransportEvent::Packet {
@@ -158,16 +158,16 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — единственный
-    // сайт инвентаря, который замер НЕ уличил. Оставлен намеренно: его
-    // снятие не ускоряет ничего (100 мс) и вносит гонку между двумя
-    // НЕЗАВИСИМЫМИ каналами (`transport_tx` и `commands_tx` приходят в
-    // разные армы `select!`, порядок между ними ничем не задан), а три
-    // прогона такую гонку не ловят.
+    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 3 of 3 — the only
+    // inventory site that the measurement did NOT catch. Kept on purpose: its
+    // removal speeds nothing up (100 ms) and introduces a race between two
+    // INDEPENDENT channels (`transport_tx` and `commands_tx` arrive in
+    // different arms of `select!`, and the order between them is not set by anything), and three
+    // runs do not catch such a race.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // 2. 1-1 send (P1b: SendLxmf без channel routed через secure-MLS c
-    //    авто-establish) → LR broadcast #1 (LP не отвечаем = «LR потерян»).
+    // 2. 1-1 send (P1b: SendLxmf without a channel routed through secure-MLS with
+    //    auto-establish) → LR broadcast #1 (LP not answered = "LR lost").
     commands_tx
         .send(NodeCommand::SendLxmf {
             send_id: "sf9-1".into(),
@@ -183,14 +183,14 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 0 из 3 — ассерт «ровно
-    // один LR» считает раньше, чем secure-send успевает его выпустить.
+    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 0 of 3 — the assert "exactly
+    // one LR" counts before secure-send manages to emit it.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let lrs_before = lr_broadcasts(&broadcasts.lock().unwrap());
     assert_eq!(lrs_before.len(), 1, "secure-send должен дать ровно один LR");
 
-    // 3. Пауза > LR_ANNOUNCE_RESEND_MIN_GAP (600ms), затем повторный announce
-    //    peer'а («вернулся в сеть») → немедленный ре-send того же LR.
+    // 3. Pause > LR_ANNOUNCE_RESEND_MIN_GAP (600ms), then a repeated announce
+    //    of the peer ("came back online") → immediate resend of the same LR.
     tokio::time::sleep(Duration::from_millis(700)).await;
     let announce2 = AnnouncePacket::build(&peer, &peer_dest, [0x02; 10], b"");
     transport_tx
@@ -200,8 +200,8 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 0 из 3 — ждёт обработки
-    // announce2 перед подсчётом LR ниже.
+    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 0 of 3 — waits for the
+    // processing of announce2 before the LR count below.
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let lrs_after = lr_broadcasts(&broadcasts.lock().unwrap());

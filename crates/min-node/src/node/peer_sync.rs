@@ -15,7 +15,7 @@
 //!    session. Everything beyond this line goes through that boundary
 //!    (`PROP-PEER-PQ-CHANNEL`), never around it.
 //!
-//! **No path request is ever sent to a peer** (decision F1(б) of §6.0): the
+//! **No path request is ever sent to a peer** (decision F1(b) of §6.0): the
 //! route to a peer comes from its card or not at all, and a peer this node has
 //! no key for is counted as [`PeerSyncCounter::NoPath`] instead. That refusal
 //! is the boundary's own `PeerUnknown`, and it costs no packet.
@@ -279,7 +279,7 @@ async fn on_acquired<T: Transport>(
             }
         }
         // `PeerUnknown` is the one refusal that means "no card of this peer
-        // ever reached us": decision F1(б) forbids asking the network for a
+        // ever reached us": decision F1(b) forbids asking the network for a
         // route, so this is where an unreachable peer becomes visible.
         Acquire::Refused(LinkPqFailure::PeerUnknown) => {
             count(events_tx, PeerSyncCounter::NoPath);
@@ -484,7 +484,7 @@ fn end_round_silently(peer: [u8; ADDRESS_LEN], now_ms: u64, state: &mut NodeLoop
 /// `peer`, so it is not to be offered back to it.
 ///
 /// In memory only, and only for as long as the row is in the queue: decision
-/// F4(б) kept the origin off the disk, so a seized node does not say which
+/// F4(b) kept the origin off the disk, so a seized node does not say which
 /// peer handed it which envelope.
 pub(super) fn note_peer_origin(
     link_id: &[u8; min_packet::LINK_ID_LEN],
