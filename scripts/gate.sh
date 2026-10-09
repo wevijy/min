@@ -140,7 +140,7 @@ rust_fmt()    { step "cargo fmt --check"   cargo fmt --manifest-path "$MANIFEST"
 rust_fmt_staged() {
   local files
   files="$(git -C "$TREE" diff --cached --name-only --diff-filter=ACM -- '*.rs')" || return 1
-  [ -n "$files" ] || { echo "── ok: cargo fmt --check (нет .rs в стейдже)"; return 0; }
+  [ -n "$files" ] || { echo "── ok: cargo fmt --check (no .rs staged)"; return 0; }
   # shellcheck disable=SC2086
   ( cd "$TREE" && step "cargo fmt --check (staged)" rustfmt --edition 2021 --check $files )
 }

@@ -229,7 +229,7 @@ class MinService : Service() {
         // (diagnostics of an unexpected `start_ble*`); the address itself has nowhere
         // left to go — the radio does not accept it and does not send it over GATT.
         if (parseBleUrlId(url) == null) {
-            Timber.w("start_ble* вернул неожиданный url: %s", url)
+            Timber.w("start_ble* returned an unexpected url: %s", url)
             return
         }
         val pm = runCatching { nodeApi.blePowerMode() }.getOrDefault("balanced")
@@ -263,7 +263,7 @@ class MinService : Service() {
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
         runCatching { nodeApi.stop() }
-            .onFailure { Timber.d(it, "node stop (switch) — вероятно NotRunning") }
+            .onFailure { Timber.d(it, "node stop (switch) — probably NotRunning") }
         peers.clear()
         // Any transition releases the lock first; the wifi branch below takes it again.
         // Guarantees: the lock is held ⟺ a wifi mode is really running (no leak on
@@ -277,7 +277,7 @@ class MinService : Service() {
         // half and bring up TCP/BLE. We hold the MulticastLock only when Wi-Fi
         // actually started. We do NOT use device for TCP (host:port ≠ interface).
         if (wifi && device == null) {
-            Timber.w("applyTransport wifi без device — пропуск Wi-Fi половины")
+            Timber.w("applyTransport wifi without device — skipping the Wi-Fi half")
         }
         val effectiveWifi = wifi && device != null
         // Every active node at once; a node that is down does not
@@ -606,7 +606,7 @@ class MinService : Service() {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
                     if (wifi && device == null) {
-                        Timber.w("transport reapply: wifi без интерфейса — пропуск Wi-Fi половины")
+                        Timber.w("transport reapply: wifi without interface — skipping the Wi-Fi half")
                     }
                     // applyTransport itself turns off the Wi-Fi half when device==null and
                     // brings up the others; an empty set never gets there (guard above).

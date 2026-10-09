@@ -74,9 +74,9 @@ class SecretInputPolicyTest {
         val heads = MainSourceTree.files().sumOf { file ->
             Regex("""TextField\s*\(""").findAll(MainSourceTree.masked(file.readText())).count()
         }
-        assertEquals("вызовы с неразобранным списком аргументов", 0, unbalanced)
-        assertEquals("разобрано вызовов против найденных голов", heads, parsed.size)
-        assertTrue("полей не видно вовсе — прибор смотрит не туда (${parsed.size})", parsed.size >= 15)
+        assertEquals("calls with an unparsed argument list", 0, unbalanced)
+        assertEquals("calls parsed vs. call heads found", heads, parsed.size)
+        assertTrue("fields are not visible at all: the probe looks in the wrong place (${parsed.size})", parsed.size >= 15)
     }
 
     @Test
@@ -86,7 +86,7 @@ class SecretInputPolicyTest {
 
         // The count of what was examined: zero masked fields would mean that the
         // template is outdated, not that there are no secrets in the tree.
-        assertTrue("ни одного поля с маскировкой — шаблон устарел", masked.isNotEmpty())
+        assertTrue("no masked field found: the pattern is outdated", masked.isNotEmpty())
         // …and it is also checked against an independent count over the whole text: a site
         // that did not get into any parsed call will be exposed here.
         val standalone = MainSourceTree.files().sumOf { file ->
@@ -95,12 +95,12 @@ class SecretInputPolicyTest {
                 "PasswordVisualTransformation()",
             )
         }
-        assertEquals("сайтов маскировки в тексте против попавших в разбор", standalone, masked.size)
+        assertEquals("masking sites in the text vs. those that reached the parse", standalone, masked.size)
 
         val offenders = masked.filterNot { asksImeNotToLearn(it.args) }.map { it.where }
         assertEquals(
-            "маскировка без keyboardType: секрет уходит в словарь IME " +
-                "(рассмотрено полей с маскировкой: ${masked.size}): $offenders",
+            "masking without keyboardType: the secret goes into the IME dictionary " +
+                "(masked fields examined: ${masked.size}): $offenders",
             emptyList<String>(),
             offenders,
         )
@@ -113,10 +113,10 @@ class SecretInputPolicyTest {
         // but the phrase remains the identity's master secret.
         val (parsed, _) = parseFields()
         val mnemonic = parsed.filter { it.args.contains("R.string.backup_mnem_label") }
-        assertEquals("поле ввода мнемоники в дереве ровно одно: $mnemonic", 1, mnemonic.size)
+        assertEquals("exactly one mnemonic input field in the tree: $mnemonic", 1, mnemonic.size)
         assertTrue(
-            "поле BIP39-мнемоники без keyboardType (${mnemonic[0].where}): " +
-                "слова уезжают в словарь клавиатуры",
+            "BIP39 mnemonic field without keyboardType (${mnemonic[0].where}): " +
+                "the words go into the keyboard dictionary",
             asksImeNotToLearn(mnemonic[0].args),
         )
     }

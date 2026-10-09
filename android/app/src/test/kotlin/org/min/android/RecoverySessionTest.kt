@@ -79,7 +79,7 @@ class RecoverySessionTest {
         val s = FakeStore()
         val rs = session(s)
         assertTrue(rs.persistPassword("blob-b64==", current = ""))
-        assertEquals("persistPassword = РОВНО один write", 1, s.writes)
+        assertEquals("persistPassword = EXACTLY one write", 1, s.writes)
         assertTrue(rs.isSet())
         assertEquals("blob-b64==", rs.recoveryBlob())
     }
@@ -89,7 +89,7 @@ class RecoverySessionTest {
         val s = FakeStore()
         val rs = session(s)
         assertThrows(IllegalStateException::class.java) { kotlinx.coroutines.runBlocking { rs.logout("x") } }
-        assertEquals("ни один write при незаданном пароле", 0, s.writes)
+        assertEquals("no write when no password is set", 0, s.writes)
         assertFalse(rs.requires.value)
     }
 
@@ -106,11 +106,11 @@ class RecoverySessionTest {
 
         assertTrue(rs.logout("old-pass"))
 
-        assertEquals("🔴 logout = РОВНО один atomic write", before + 1, s.writes)
+        assertEquals("🔴 logout = EXACTLY one atomic write", before + 1, s.writes)
         assertTrue(s.bools[RecoverySession.KEY_REQUIRES_PASSPHRASE] == true)
-        assertNull("DEK ct стёрт тем же write", s.strings[IdentityDek.PREF_DEK_CT])
-        assertNull("DEK iv стёрт тем же write", s.strings[IdentityDek.PREF_DEK_IV])
-        assertTrue("requires реактивно → true сразу", rs.requires.value)
+        assertNull("DEK ct erased by the same write", s.strings[IdentityDek.PREF_DEK_CT])
+        assertNull("DEK iv erased by the same write", s.strings[IdentityDek.PREF_DEK_IV])
+        assertTrue("requires reactively → true immediately", rs.requires.value)
     }
 
     @Test
@@ -126,7 +126,7 @@ class RecoverySessionTest {
 
         rs.completeReauth()
 
-        assertEquals("completeReauth = один write", before + 1, s.writes)
+        assertEquals("completeReauth = one write", before + 1, s.writes)
         assertFalse(s.bools[RecoverySession.KEY_REQUIRES_PASSPHRASE] ?: true)
         assertFalse("requires → false", rs.requires.value)
         // recovery_set stays true (a repeated logout is possible).

@@ -82,7 +82,7 @@ def link_utilization(events: list[dict], summary: dict) -> pd.DataFrame:
 def analyze_run(run_dir: Path, details: bool) -> dict | None:
     summary_path = run_dir / "summary.json"
     if not summary_path.is_file():
-        print(f"warn: {summary_path} нет — пропуск", file=sys.stderr)
+        print(f"warn: {summary_path} missing — skipped", file=sys.stderr)
         return None
     summary = json.loads(summary_path.read_text())
     events = load_trace(run_dir)
@@ -164,13 +164,13 @@ def analyze_run(run_dir: Path, details: bool) -> dict | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=Path)
-    parser.add_argument("--csv", type=Path, help="выгрузить таблицу в CSV")
-    parser.add_argument("--details", action="store_true", help="per-run разбор: потери, recovery, utilization")
+    parser.add_argument("--csv", type=Path, help="export the table to CSV")
+    parser.add_argument("--details", action="store_true", help="per-run breakdown: losses, recovery, utilization")
     args = parser.parse_args()
 
     rows = [row for d in args.run_dirs if (row := analyze_run(d, args.details)) is not None]
     if not rows:
-        print("error: ни одного прогона", file=sys.stderr)
+        print("error: no runs at all", file=sys.stderr)
         return 1
     frame = pd.DataFrame(rows)
     print(frame.to_string(index=False))

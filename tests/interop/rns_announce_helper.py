@@ -49,11 +49,11 @@ def write_client_config(cfg_dir: str, rnsd_host: str, rnsd_port: int) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--rnsd", required=True, help="host:port rnsd сервера")
+    parser.add_argument("--rnsd", required=True, help="host:port of the rnsd server")
     parser.add_argument("--app", required=True)
     parser.add_argument("--aspect", action="append", default=[])
     parser.add_argument("--app-data", default="")
-    parser.add_argument("--wait", type=float, default=4.0, help="секунд после announce")
+    parser.add_argument("--wait", type=float, default=4.0, help="seconds after announce")
     args = parser.parse_args()
 
     host, port_s = args.rnsd.split(":")

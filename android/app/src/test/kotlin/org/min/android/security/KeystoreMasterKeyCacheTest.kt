@@ -33,9 +33,9 @@ class KeystoreMasterKeyCacheTest {
         val loads = AtomicInteger()
         val first = cachedMasterKey(a) { loads.incrementAndGet(); key(1) }
         repeat(19) {
-            assertSame("тот же handle, без повторного open", first, cachedMasterKey(a) { loads.incrementAndGet(); key(1) })
+            assertSame("same handle, no repeated open", first, cachedMasterKey(a) { loads.incrementAndGet(); key(1) })
         }
-        assertEquals("20 обращений — одно открытие хранилища", 1, loads.get())
+        assertEquals("20 calls — one keystore open", 1, loads.get())
     }
 
     @Test
@@ -47,7 +47,7 @@ class KeystoreMasterKeyCacheTest {
         val kOne = cachedMasterKey(one) { key(1) }
         val kTwo = cachedMasterKey(two) { key(2) }
         assertEquals(
-            "разные alias — разные ключи",
+            "different aliases — different keys",
             false,
             kOne.encoded.contentEquals(kTwo.encoded),
         )
@@ -72,8 +72,8 @@ class KeystoreMasterKeyCacheTest {
         start.countDown()
         pool.shutdown()
         assertEquals(true, pool.awaitTermination(10, TimeUnit.SECONDS))
-        assertEquals("рассмотрено потоков", threads, results.size)
+        assertEquals("threads examined", threads, results.size)
         val distinct = results.distinctBy { System.identityHashCode(it) }
-        assertEquals("все потоки обязаны получить ОДИН handle", 1, distinct.size)
+        assertEquals("all threads must get ONE handle", 1, distinct.size)
     }
 }

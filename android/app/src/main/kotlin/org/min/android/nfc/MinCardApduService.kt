@@ -26,7 +26,7 @@ class MinCardApduService : HostApduService() {
             ?: return MinCardApdu.statusOnly(MinCardApdu.SW_NOT_ARMED)
 
         if (MinCardApdu.isSelectOurAid(apdu)) {
-            Timber.d("nfc: SELECT, отдаём визитку %d Б", card.size)
+            Timber.d("nfc: SELECT, serving card %d B", card.size)
             return MinCardApdu.ok(MinCardApdu.header(card.size))
         }
 

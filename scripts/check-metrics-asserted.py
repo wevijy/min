@@ -91,13 +91,13 @@ def locate_declaration() -> Path:
     # differ. So the scanned count goes into the error text.
     if len(hits) != 1:
         sys.exit(
-            f"check-metrics-asserted: объявлений MetricsSnapshot найдено "
-            f"{len(hits)} (просмотрено src-файлов: {scanned}) — разбор "
-            f"недействителен: "
-            + (", ".join(str(p.relative_to(TREE)) for p in hits) or "ни одного")
+            f"check-metrics-asserted: MetricsSnapshot declarations found "
+            f"{len(hits)} (src files examined: {scanned}) — the parse "
+            f"is invalid: "
+            + (", ".join(str(p.relative_to(TREE)) for p in hits) or "none")
         )
-    print(f"check-metrics-asserted: структура в {hits[0].relative_to(TREE)} "
-          f"(просмотрено src-файлов: {scanned})")
+    print(f"check-metrics-asserted: struct in {hits[0].relative_to(TREE)} "
+          f"(src files examined: {scanned})")
     return hits[0]
 
 
@@ -105,13 +105,13 @@ def fields() -> list[str]:
     src = locate_declaration().read_text(encoding="utf-8")
     m = STRUCT.search(src)
     if not m:
-        sys.exit("check-metrics-asserted: структура MetricsSnapshot не найдена — "
-                 "разбор недействителен")
+        sys.exit("check-metrics-asserted: MetricsSnapshot struct not found — "
+                 "the parse is invalid")
     found = FIELD.findall(m.group(1))
     # An empty parse would silently read as "all fields covered".
     if len(found) < 10:
-        sys.exit(f"check-metrics-asserted: разобрано лишь {len(found)} полей — "
-                 f"формат структуры уехал, проверка недействительна")
+        sys.exit(f"check-metrics-asserted: only {len(found)} fields parsed — "
+                 f"the struct format drifted, the check is invalid")
     return found
 
 
@@ -157,31 +157,31 @@ def main() -> int:
     # that is red, not green, but red with the wrong reason — the author would go
     # and add 120 arms instead of fixing the walk.
     if tested < 50:
-        sys.exit(f"check-metrics-asserted: тестовых файлов найдено {tested} из "
-                 f"{total} .rs — обход дерева сломан, проверка недействительна")
+        sys.exit(f"check-metrics-asserted: test files found {tested} of "
+                 f"{total} .rs — the tree walk is broken, the check is invalid")
     naked = {f for f in names if f not in seen}
-    print(f"check-metrics-asserted: полей {len(names)}, читается тестами "
-          f"{len(names) - len(naked)}; просмотрено тестовых файлов {tested} "
-          f"из {total} .rs")
+    print(f"check-metrics-asserted: fields {len(names)}, read by tests "
+          f"{len(names) - len(naked)}; test files examined {tested} "
+          f"of {total} .rs")
 
     fresh = sorted(naked - BASELINE_UNREAD)
     healed = sorted(BASELINE_UNREAD - naked)
     if healed:
-        print("check-metrics-asserted: у этих счётчиков ПОЯВИЛСЯ читатель — "
-              "убери их из BASELINE_UNREAD, иначе потеря руки не покраснеет:",
+        print("check-metrics-asserted: these counters GAINED a reader — "
+              "remove them from BASELINE_UNREAD, or losing the arm will not go red:",
               file=sys.stderr)
         for f in healed:
             print(f"    {f}", file=sys.stderr)
     if fresh:
-        print("check-metrics-asserted: НОВЫЕ счётчики без единого читателя в "
-              "тестах — они молча отдают ноль, а ноль читается как «механизма "
-              "не было»:", file=sys.stderr)
+        print("check-metrics-asserted: NEW counters without a single reader in "
+              "tests — they silently report zero, and zero reads as \"the mechanism "
+              "never ran\":", file=sys.stderr)
         for f in fresh:
             print(f"    {f}", file=sys.stderr)
     if fresh or healed:
         return 1
-    print(f"check-metrics-asserted: непрочитанных {len(naked)} — ровно храповик, "
-          f"новых нет")
+    print(f"check-metrics-asserted: unread {len(naked)} — exactly the ratchet, "
+          f"none new")
     return 0
 
 

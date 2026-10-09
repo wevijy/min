@@ -25,36 +25,36 @@ class NetworkSecurityPolicyTest {
         // rely on it silently — if the tree is not found, the test must go red.
         val candidates = listOf(File("src/main"), File("app/src/main"), File("android/app/src/main"))
         val root = candidates.firstOrNull { it.isDirectory }
-        assertTrue("не найдено src/main (cwd=${File(".").absolutePath}) — прибор сломан", root != null)
+        assertTrue("src/main not found (cwd=${File(".").absolutePath}) — the probe is broken", root != null)
         return root!!
     }
 
     @Test
     fun cleartext_is_denied_app_wide() {
         val xml = File(moduleRoot(), "res/xml/network_security_config.xml")
-        assertTrue("нет ${xml.path}", xml.isFile)
+        assertTrue("missing ${xml.path}", xml.isFile)
         val text = xml.readText()
         // A comment has nothing to parse and no reason to: we look only at the attributes.
         val attrs = Regex("""cleartextTrafficPermitted\s*=\s*"(\w+)"""")
             .findAll(text.replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), ""))
             .map { it.groupValues[1] }
             .toList()
-        assertEquals("ожидается ровно одно объявление политики, найдено $attrs", 1, attrs.size)
-        assertEquals("cleartext снова разрешён приложению целиком", "false", attrs[0])
+        assertEquals("expected exactly one policy declaration, found $attrs", 1, attrs.size)
+        assertEquals("cleartext is allowed for the whole app again", "false", attrs[0])
     }
 
     @Test
     fun the_manifest_still_points_at_that_config() {
         // A config that the manifest does not reference has no effect at all.
         val manifest = File(moduleRoot(), "AndroidManifest.xml")
-        assertTrue("нет ${manifest.path}", manifest.isFile)
+        assertTrue("missing ${manifest.path}", manifest.isFile)
         val text = manifest.readText()
         assertTrue(
-            "манифест не ссылается на @xml/network_security_config",
+            "the manifest does not reference @xml/network_security_config",
             text.contains("""android:networkSecurityConfig="@xml/network_security_config""""),
         )
         assertTrue(
-            "android:usesCleartextTraffic=\"true\" в манифесте — вторая, конфликтующая политика",
+            "android:usesCleartextTraffic=\"true\" in the manifest — a second, conflicting policy",
             !text.contains("""android:usesCleartextTraffic="true""""),
         )
     }
@@ -92,10 +92,10 @@ class NetworkSecurityPolicyTest {
         }
         // The counter of what was examined: zero matches with zero files viewed
         // means "the instrument is looking in the wrong place", not "there are no clients".
-        assertTrue("просмотрено файлов: $scanned — дерево не найдено", scanned > 50)
+        assertTrue("files examined: $scanned — tree not found", scanned > 50)
         assertEquals(
-            "появился cleartext-aware клиент: пересмотри network_security_config.xml, " +
-                "а не возвращай cleartextTrafficPermitted=true. Просмотрено файлов: $scanned",
+            "a cleartext-aware client appeared: revisit network_security_config.xml, " +
+                "do not restore cleartextTrafficPermitted=true. Files examined: $scanned",
             emptyList<String>(),
             hits,
         )

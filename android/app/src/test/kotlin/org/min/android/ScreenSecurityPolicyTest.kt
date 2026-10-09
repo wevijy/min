@@ -34,9 +34,9 @@ class ScreenSecurityPolicyTest {
         val p = ScreenSecurityPolicy.decide(
             selfBlock = false, extraSecure = false, appLockEnabled = true, sdkInt = api33,
         )
-        assertFalse("снимок задачи обязан быть запрещён при включённом замке", p.recentsSnapshot)
+        assertFalse("a task snapshot must be blocked when the lock is on", p.recentsSnapshot)
         assertFalse(
-            "но скриншоты САМОМУ пользователю на 33+ не запрещаем — есть точечный рычаг",
+            "but we do not block screenshots by the user themselves on 33+ — there is a targeted lever",
             p.flagSecure,
         )
     }
@@ -46,7 +46,7 @@ class ScreenSecurityPolicyTest {
         val p = ScreenSecurityPolicy.decide(
             selfBlock = false, extraSecure = false, appLockEnabled = true, sdkInt = api29,
         )
-        assertTrue("ниже 33 отдельного рычага нет — гасим окно целиком", p.flagSecure)
+        assertTrue("below 33 there is no separate lever — the window is blanked as a whole", p.flagSecure)
         assertFalse(p.recentsSnapshot)
     }
 

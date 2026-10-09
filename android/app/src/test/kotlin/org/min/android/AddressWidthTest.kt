@@ -35,11 +35,11 @@ class AddressWidthTest {
     @Test
     fun rust_address_len_matches_the_width_kotlin_was_reviewed_for() {
         assertEquals(
-            "Ширина адреса в Rust (min-identity::ADDRESS_LEN = " +
-                "${BuildConfig.RUST_ADDRESS_LEN}) разошлась с той, под которую " +
-                "проверена Kotlin-сторона ($reviewedAddressBytes). Это hard " +
-                "cutover, а не настройка: пройди потребителей AddressWidth и " +
-                "подними reviewedAddressBytes осознанно.",
+            "Address width in Rust (min-identity::ADDRESS_LEN = " +
+                "${BuildConfig.RUST_ADDRESS_LEN}) diverged from the value " +
+                "the Kotlin side was verified against ($reviewedAddressBytes). This is a hard " +
+                "cutover, not a tunable: walk the AddressWidth consumers and " +
+                "raise reviewedAddressBytes deliberately.",
             reviewedAddressBytes,
             BuildConfig.RUST_ADDRESS_LEN,
         )
@@ -57,7 +57,7 @@ class AddressWidthTest {
         // TRUNCATED_HASH_LEN): while the widths differ, an address cannot be confused
         // with msg_hash/packet_hash/link_id, which stay 16 bytes.
         assertTrue(
-            "адрес (${AddressWidth.BYTES}B) обязан быть шире RNS truncated_hash (16B)",
+            "address (${AddressWidth.BYTES}B) must be wider than the RNS truncated_hash (16B)",
             AddressWidth.BYTES > 16,
         )
     }

@@ -30,7 +30,7 @@ class MinCardAssemblerTest {
     private fun exchange(card: ByteArray, order: List<Int>): MinCardAssembler {
         val asm = assembler(card.size)
         for (i in order) {
-            assertTrue("чанк $i отвергнут", asm.accept(i, MinCardApdu.chunkOf(card, i)!!))
+            assertTrue("chunk $i rejected", asm.accept(i, MinCardApdu.chunkOf(card, i)!!))
         }
         return asm
     }
@@ -68,7 +68,7 @@ class MinCardAssemblerTest {
         val card = payload(CARD_FIXED_LEN)
         val asm = exchange(card, (0 until 29).toList())
         assertFalse(asm.isComplete)
-        assertNull("недокачанная визитка обязана быть null, а не буфером с нулями", asm.payload())
+        assertNull("an incompletely downloaded card must be null, not a zero-filled buffer", asm.payload())
         assertEquals(listOf(29), asm.missing())
     }
 

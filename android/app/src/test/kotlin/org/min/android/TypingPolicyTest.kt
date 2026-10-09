@@ -42,7 +42,7 @@ class TypingPolicyTest {
     fun arm_after_switch_off_sends_nothing_and_shows_nothing() {
         assertEquals(0, markersSent(enabled = false))
         assertFalse(
-            "выключенный тумблер взаимный: чужой индикатор тоже не показываем",
+            "a disabled toggle is mutual: we do not show their indicator either",
             peerTypingVisible(enabled = false, peerIsTyping = true, peerBlocked = false),
         )
     }
@@ -50,11 +50,11 @@ class TypingPolicyTest {
     /** CONTROL: the toggle on did not change the previous debounce behaviour. */
     @Test
     fun control_switch_on_keeps_the_old_debounce() {
-        assertFalse("второе нажатие в том же окне маркер не шлёт",
+        assertFalse("a second press within the same window does not send a marker",
             typingMarkerLeaves(enabled = true, nowMs = 1_000L, lastSentMs = 0L, debounceMs = debounce))
-        assertTrue("нажатие за окном — шлёт",
+        assertTrue("a press outside the window — sends",
             typingMarkerLeaves(enabled = true, nowMs = 5_000L, lastSentMs = 0L, debounceMs = debounce))
-        assertFalse("никто не печатает — показывать нечего",
+        assertFalse("nobody is typing — nothing to show",
             peerTypingVisible(enabled = true, peerIsTyping = false, peerBlocked = false))
     }
 
@@ -65,7 +65,7 @@ class TypingPolicyTest {
     @Test
     fun a_blocked_peer_is_never_shown_typing() {
         assertFalse(
-            "заблокированный не «печатает»: его трафик в UI не доходит",
+            "a blocked peer is not 'typing': its traffic does not reach the UI",
             peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = true),
         )
         // Control: the same marker from a non-blocked contact is visible.

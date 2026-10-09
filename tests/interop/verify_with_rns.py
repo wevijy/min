@@ -39,12 +39,12 @@ def main() -> int:
         aspects_csv = data.get("aspects", "")
         rust_destination_hash_hex = data["destination_hash_hex"]
     except KeyError as exc:
-        print(f"FAIL: отсутствует ключ {exc}", file=sys.stderr)
+        print(f"FAIL: missing key {exc}", file=sys.stderr)
         return 2
 
     pub_bytes = bytes.fromhex(pub_bytes_hex)
     if len(pub_bytes) != 64:
-        print(f"FAIL: pub_bytes должно быть 64 байта, получено {len(pub_bytes)}", file=sys.stderr)
+        print(f"FAIL: pub_bytes must be 64 bytes, got {len(pub_bytes)}", file=sys.stderr)
         return 2
 
     aspects = [a for a in aspects_csv.split(",") if a]
@@ -71,10 +71,10 @@ def main() -> int:
     print(f"destination_hash match: {destination_ok}")
 
     if identity_ok and destination_ok:
-        print("OK: Rust min-identity wire-compat с reference python-rns")
+        print("OK: Rust min-identity wire-compat with reference python-rns")
         return 0
 
-    print("FAIL: расхождение с reference", file=sys.stderr)
+    print("FAIL: mismatch with reference", file=sys.stderr)
     return 1
 
 

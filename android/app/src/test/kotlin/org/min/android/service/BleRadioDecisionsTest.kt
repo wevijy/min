@@ -58,11 +58,11 @@ class BleRadioDecisionsTest {
             ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x77.toByte() },
         )
         assertTrue(
-            "предусловие руки: challenge принят",
+            "probe precondition: challenge accepted",
             outcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
         )
         assertFalse(
-            "предусловие руки: после первого раунда ЕЩЁ не Authed (SEC-BLE-SYMMETRIC-AUTH)",
+            "probe precondition: still not Authed after the first round (SEC-BLE-SYMMETRIC-AUTH)",
             auth.peripheralIsAuthed(address),
         )
         val peerProofResult = auth.peripheralOnPeerProof(
@@ -70,10 +70,10 @@ class BleRadioDecisionsTest {
             ByteArray(BleChallengeStateMachine.RESPONSE_LEN) { 0x99.toByte() },
         )
         assertTrue(
-            "предусловие руки: peer proof принят",
+            "probe precondition: peer proof accepted",
             peerProofResult is BleChallengeStateMachine.AuthResult.Ok,
         )
-        assertTrue("предусловие руки: peripheral дошёл до Authed", auth.peripheralIsAuthed(address))
+        assertTrue("probe precondition: peripheral reached Authed", auth.peripheralIsAuthed(address))
     }
 
     /** Brings the central arm of the FSM to `Authed` at this address. */
@@ -82,10 +82,10 @@ class BleRadioDecisionsTest {
         val response = ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN) { 0x88.toByte() }
         val result = auth.centralOnResponse(address, response)
         assertTrue(
-            "предусловие руки: central принял ответ",
+            "probe precondition: central accepted the response",
             result is BleChallengeStateMachine.AuthResult.Ok,
         )
-        assertTrue("предусловие руки: central дошёл до Authed", auth.centralIsAuthed(address))
+        assertTrue("probe precondition: central reached Authed", auth.centralIsAuthed(address))
     }
 
     // ---- BLE-EGRESS-NO-AUTH-GATE ----
@@ -101,18 +101,18 @@ class BleRadioDecisionsTest {
         // The neighbour subscribed to TX and named its id — but there was no challenge yet.
         auth.peripheralOnIdWrite(addr, peerId)
         assertFalse(
-            "подписка без auth не должна открывать отдачу",
+            "a subscription without auth must not open delivery",
             egressToSubscribedCentralAllowed(auth, addr, subscribed = true),
         )
 
         val authed = fsm()
         authPeripheral(authed, addr, peerId)
         assertTrue(
-            "после auth отдача открыта",
+            "after auth, delivery is open",
             egressToSubscribedCentralAllowed(authed, addr, subscribed = true),
         )
         assertFalse(
-            "без подписки отдавать некуда",
+            "without a subscription there is nowhere to deliver",
             egressToSubscribedCentralAllowed(authed, addr, subscribed = false),
         )
     }
@@ -127,14 +127,14 @@ class BleRadioDecisionsTest {
         val auth = fsm()
         auth.centralOnIdentityClaimed(addr, peerHex)
         assertFalse(
-            "линк есть, доказательства нет",
+            "link exists, no proof",
             egressToLinkedPeripheralAllowed(auth, addr),
         )
 
         authCentral(auth, addr, peerHex)
-        assertTrue("после auth отдача открыта", egressToLinkedPeripheralAllowed(auth, addr))
+        assertTrue("after auth, delivery is open", egressToLinkedPeripheralAllowed(auth, addr))
         assertFalse(
-            "другой адрес авторизацию не наследует",
+            "another address does not inherit the authorization",
             egressToLinkedPeripheralAllowed(auth, otherAddr),
         )
     }
@@ -151,15 +151,15 @@ class BleRadioDecisionsTest {
         assertTrue(shouldDialPeer(alreadyConnected = false, activeLinks = 0, maxLinks = 4))
         assertTrue(shouldDialPeer(alreadyConnected = false, activeLinks = 3, maxLinks = 4))
         assertFalse(
-            "на потолке новый connect не открывается",
+            "at the ceiling, a new connect is not opened",
             shouldDialPeer(alreadyConnected = false, activeLinks = 4, maxLinks = 4),
         )
         assertFalse(
-            "за потолком тоже",
+            "beyond the ceiling too",
             shouldDialPeer(alreadyConnected = false, activeLinks = 9, maxLinks = 4),
         )
         assertFalse(
-            "уже подключённого не набираем и под потолком",
+            "an already connected peer is not counted again, even at the ceiling",
             shouldDialPeer(alreadyConnected = true, activeLinks = 0, maxLinks = 4),
         )
     }
@@ -200,12 +200,12 @@ class BleRadioDecisionsTest {
     @Test
     fun a_doomed_mtu_after_failed_negotiation_disconnects_instead_of_probing() {
         assertEquals(
-            "22 Б в READ-ответ не несут 24-байтовый адрес — доигрывать некуда",
+            "22 B in the READ response do not carry the 24-byte address, so there is nothing to continue",
             MtuFailureDisposition.DISCONNECT,
             mtuFailureDisposition(mtu = 23, idLen = 24),
         )
         assertEquals(
-            "MTU с запасом — продолжаем как обычно",
+            "MTU has headroom, continue as usual",
             MtuFailureDisposition.PROCEED,
             mtuFailureDisposition(mtu = 185, idLen = 24),
         )
@@ -215,12 +215,12 @@ class BleRadioDecisionsTest {
     @Test
     fun mtu_failure_disposition_flips_exactly_where_the_payload_stops_fitting() {
         assertEquals(
-            "mtu=24 -> payload=23 < idLen=24, ещё обрежется",
+            "mtu=24 -> payload=23 < idLen=24, it will still be truncated",
             MtuFailureDisposition.DISCONNECT,
             mtuFailureDisposition(mtu = 24, idLen = 24),
         )
         assertEquals(
-            "mtu=25 -> payload=24 == idLen=24, влезает впритык",
+            "mtu=25 -> payload=24 == idLen=24, fits exactly",
             MtuFailureDisposition.PROCEED,
             mtuFailureDisposition(mtu = 25, idLen = 24),
         )
@@ -278,9 +278,9 @@ class BleRadioDecisionsTest {
 
         val notify = serverCleanup(auth, maps, addr, "device-of-the-impostor")
 
-        assertNull("ядру о таком отключении сообщать нечего", notify)
+        assertNull("nothing to report to the core about such a disconnect", notify)
         assertEquals(
-            "чужая запись маршрутизации уцелела",
+            "the foreign routing entry survived",
             "device-of-the-real-peer",
             maps.deviceById[peerHex],
         )
@@ -302,9 +302,9 @@ class BleRadioDecisionsTest {
 
         val notify = serverCleanup(auth, maps, addr, "device-of-the-impostor")
 
-        assertArrayEquals("аутентифицированный отключился — ядру сообщаем", peerId, notify)
+        assertArrayEquals("authenticated peer disconnected, reporting it to the core", peerId, notify)
         assertEquals(
-            "снесена была бы чужая пара",
+            "a foreign pair would have been removed",
             "device-of-the-real-peer",
             maps.deviceById[peerHex],
         )
@@ -316,7 +316,7 @@ class BleRadioDecisionsTest {
         own.peerByAddr[addr] = peerId
         own.deviceById[peerHex] = "own-device"
         assertArrayEquals(peerId, serverCleanup(ownAuth, own, addr, "own-device"))
-        assertNull("своя пара снята", own.deviceById[peerHex])
+        assertNull("own pair removed", own.deviceById[peerHex])
     }
 
     /**
@@ -337,7 +337,7 @@ class BleRadioDecisionsTest {
             maps.mtu[rpa] = 185
             serverCleanup(auth, maps, rpa, "device-$rpa")
         }
-        assertTrue("MTU-карта пуста после отключений: ${maps.mtu}", maps.mtu.isEmpty())
+        assertTrue("MTU map is empty after disconnects: ${maps.mtu}", maps.mtu.isEmpty())
         assertTrue(maps.subscribed.isEmpty())
         assertTrue(maps.authRespSubscribed.isEmpty())
         assertTrue(maps.peerByAddr.isEmpty())
@@ -364,7 +364,7 @@ class BleRadioDecisionsTest {
             pendingMtu[rpa] = 247
             centralDisconnectCleanup(rpa, "gatt-$rpa", auth, dialing, nonces, peerIds, pendingMtu, gatts)
         }
-        assertTrue("pendingMtu пуста после отключений: $pendingMtu", pendingMtu.isEmpty())
+        assertTrue("pendingMtu is empty after disconnects: $pendingMtu", pendingMtu.isEmpty())
         assertTrue(dialing.isEmpty())
         assertTrue(nonces.isEmpty())
         assertTrue(peerIds.isEmpty())
@@ -393,7 +393,7 @@ class BleRadioDecisionsTest {
         )
 
         assertEquals(peerHex, hex)
-        assertEquals("живой линк не снесён", "gatt-of-the-live-link", gatts[peerHex])
-        assertFalse("состояние соединения забыто", auth.centralIsAuthed(addr))
+        assertEquals("live link not removed", "gatt-of-the-live-link", gatts[peerHex])
+        assertFalse("connection state forgotten", auth.centralIsAuthed(addr))
     }
 }

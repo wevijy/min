@@ -95,7 +95,7 @@ def main() -> int:
             parsed_tag = payload[HASHLEN * 2 :]
             if not has_transport_id:
                 fails.append(
-                    f"transport_id присутствует в bytes, но dump говорит 'none': {parsed_transport_id.hex()}"
+                    f"transport_id is present in bytes, but the dump says 'none': {parsed_transport_id.hex()}"
                 )
             elif parsed_transport_id != rust_transport_id:
                 fails.append(
@@ -104,7 +104,7 @@ def main() -> int:
         else:
             parsed_tag = payload[HASHLEN:]
             if has_transport_id:
-                fails.append("ожидался transport_id в bytes, но payload длина = 32")
+                fails.append("expected transport_id in bytes, but payload length = 32")
 
         if parsed_tag != rust_tag:
             fails.append(f"tag mismatch: rust={rust_tag.hex()} parsed={parsed_tag.hex()}")

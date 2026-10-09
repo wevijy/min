@@ -24,13 +24,13 @@ class AndroidManifestIntroDeepLinkTest {
         // rely on this silently — if the tree is not found, the test must turn red.
         val candidates = listOf(File("src/main"), File("app/src/main"), File("android/app/src/main"))
         val root = candidates.firstOrNull { it.isDirectory }
-        assertTrue("не найдено src/main (cwd=${File(".").absolutePath}) — прибор сломан", root != null)
+        assertTrue("src/main not found (cwd=${File(".").absolutePath}) — the probe is broken", root != null)
         return root!!
     }
 
     private fun manifestText(): String {
         val manifest = File(moduleRoot(), "AndroidManifest.xml")
-        assertTrue("нет ${manifest.path}", manifest.isFile)
+        assertTrue("missing ${manifest.path}", manifest.isFile)
         return manifest.readText()
     }
 
@@ -39,31 +39,31 @@ class AndroidManifestIntroDeepLinkTest {
         val text = manifestText()
         // The whole MainActivity block, not the first occurrence in the file.
         val activityStart = text.indexOf("""android:name=".MainActivity"""")
-        assertTrue("нет <activity android:name=\".MainActivity\"> в манифесте", activityStart >= 0)
+        assertTrue("no <activity android:name=\".MainActivity\"> in the manifest", activityStart >= 0)
         val activityEnd = text.indexOf("</activity>", activityStart)
-        assertTrue("не нашли закрывающий </activity>", activityEnd > activityStart)
+        assertTrue("closing </activity> not found", activityEnd > activityStart)
         val activityBlock = text.substring(activityStart, activityEnd)
 
         assertTrue(
-            "нет android.intent.action.VIEW в блоке MainActivity",
+            "no android.intent.action.VIEW in the MainActivity block",
             activityBlock.contains("""android.intent.action.VIEW"""),
         )
         assertTrue(
-            "нет category BROWSABLE в блоке MainActivity",
+            "no category BROWSABLE in the MainActivity block",
             activityBlock.contains("""android.intent.category.BROWSABLE"""),
         )
         assertTrue(
-            "нет category DEFAULT в блоке MainActivity",
+            "no category DEFAULT in the MainActivity block",
             activityBlock.contains("""android.intent.category.DEFAULT"""),
         )
         assertTrue(
-            "нет <data android:scheme=\"min\" android:host=\"intro\" /> в блоке MainActivity",
+            "no <data android:scheme=\"min\" android:host=\"intro\" /> in the MainActivity block",
             Regex("""<data\s+android:scheme="min"\s+android:host="intro"\s*/>""").containsMatchIn(activityBlock),
         )
         // The LAUNCHER intent filter must remain — the new block was added, and did not
         // replace the app launch.
         assertTrue(
-            "пропал LAUNCHER intent-filter",
+            "LAUNCHER intent-filter is gone",
             activityBlock.contains("""android.intent.category.LAUNCHER"""),
         )
     }
@@ -77,8 +77,8 @@ class AndroidManifestIntroDeepLinkTest {
         val text = manifestText()
         val dataElements = MainSourceTree.countOf(text, "<data")
         assertEquals(
-            "в манифесте должен остаться ровно один <data> (min://intro); " +
-                "contact/invite/node вне скоупа этого diff'а",
+            "the manifest must keep exactly one <data> (min://intro); " +
+                "contact/invite/node are out of scope of this diff",
             1,
             dataElements,
         )

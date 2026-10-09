@@ -369,11 +369,11 @@ class BleRadioManager(
         if (started) return
         val ad = adapter
         if (ad == null || !ad.isEnabled) {
-            Timber.w("BLE: адаптер недоступен/выключен — радио не поднято")
+            Timber.w("BLE: adapter unavailable/disabled — radio not started")
             return
         }
         if (!hasBlePerms()) {
-            Timber.w("BLE: нет рантайм-прав (SCAN/ADVERTISE/CONNECT) — радио не поднято")
+            Timber.w("BLE: no runtime permissions (SCAN/ADVERTISE/CONNECT) — radio not started")
             return
         }
         started = true
@@ -453,7 +453,7 @@ class BleRadioManager(
                         continue
                     }
                 }
-                Timber.d("BLE: нет соединения для %s — чанк дропнут", idHex)
+                Timber.d("BLE: no connection for %s — chunk dropped", idHex)
             }
         }
     }
@@ -500,11 +500,11 @@ class BleRadioManager(
     private fun startGattServerAndAdvertise(ad: BluetoothAdapter) {
         if (!ad.isMultipleAdvertisementSupported) {
             // D3: the device cannot advertise → central-only "leaf".
-            Timber.w("BLE: advertise не поддержан — central-only режим")
+            Timber.w("BLE: advertise not supported — central-only mode")
             return
         }
         val srv = btManager?.openGattServer(context, gattServerCallback) ?: run {
-            Timber.w("BLE: openGattServer вернул null")
+            Timber.w("BLE: openGattServer returned null")
             return
         }
         val service = BluetoothGattService(
@@ -670,7 +670,7 @@ class BleRadioManager(
             // EXECUTE nobody answered. Our protocol does not use long writes: we refuse
             // explicitly so that the stack does not wait.
             if (preparedWriteDisposition(preparedWrite) == BleWriteDisposition.REJECT_UNSUPPORTED) {
-                Timber.w("BLE peripheral: prepared write отвергнут (addr=%s)", device.address)
+                Timber.w("BLE peripheral: prepared write rejected (addr=%s)", device.address)
                 if (responseNeeded) {
                     gattServer?.sendResponse(
                         device,
@@ -781,7 +781,7 @@ class BleRadioManager(
                                 }
                             } else {
                                 Timber.w(
-                                    "BLE peripheral: peer proof ok, но claimed id пуст (addr=%s)",
+                                    "BLE peripheral: peer proof ok, but claimed id is empty (addr=%s)",
                                     device.address,
                                 )
                             }
@@ -874,7 +874,7 @@ class BleRadioManager(
     @SuppressLint("MissingPermission")
     private fun startScan(ad: BluetoothAdapter) {
         val sc = ad.bluetoothLeScanner ?: run {
-            Timber.w("BLE: scanner недоступен")
+            Timber.w("BLE: scanner unavailable")
             return
         }
         scanner = sc
@@ -913,7 +913,7 @@ class BleRadioManager(
                 )
             ) {
                 Timber.d(
-                    "BLE central: %s пропущен (уже линк либо потолок %d)",
+                    "BLE central: %s skipped (already linked or ceiling %d)",
                     addr,
                     MAX_CENTRAL_LINKS,
                 )
@@ -985,8 +985,8 @@ class BleRadioManager(
             // that has no chance of reaching Authed.
             if (mtuFailureDisposition(MIN_MTU, ID_LEN) == MtuFailureDisposition.DISCONNECT) {
                 Timber.w(
-                    "BLE central: дефолтный MTU %d несёт %d Б в READ, а адрес занимает %d — " +
-                        "Identity-char обрежется, отключаемся не дожидаясь хендшейка",
+                    "BLE central: default MTU %d carries %d B in READ, but the address takes %d — " +
+                        "Identity-char will be truncated, disconnecting without waiting for the handshake",
                     MIN_MTU, maxReadPayload(MIN_MTU), ID_LEN,
                 )
                 runCatching { gatt.disconnect() }
@@ -1005,7 +1005,7 @@ class BleRadioManager(
             val idCh = gatt.getService(SERVICE_UUID)
                 ?.getCharacteristic(IDENTITY_CHAR_UUID)
             if (idCh == null) {
-                Timber.w("BLE central: нет Identity-char — отключаемся")
+                Timber.w("BLE central: no Identity-char — disconnecting")
                 runCatching { gatt.disconnect() }
                 return
             }
@@ -1083,7 +1083,7 @@ class BleRadioManager(
             val nonce = pendingChallengeNonce.remove(gatt.device.address) ?: return
             val svc = gatt.getService(SERVICE_UUID) ?: return
             val authCh = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID) ?: run {
-                Timber.w("BLE central: peripheral без AUTH_CHALLENGE — disconnect")
+                Timber.w("BLE central: peripheral without AUTH_CHALLENGE — disconnect")
                 runCatching { gatt.disconnect() }
                 return
             }
@@ -1141,7 +1141,7 @@ class BleRadioManager(
         val authResp = svc.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
         val authChal = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID)
         if (authResp == null || authChal == null) {
-            Timber.w("BLE central: peripheral без AUTH characteristics — disconnect")
+            Timber.w("BLE central: peripheral without AUTH characteristics — disconnect")
             runCatching { gatt.disconnect() }
             return
         }
@@ -1153,7 +1153,7 @@ class BleRadioManager(
         // Subscribe to AUTH_RESPONSE NOTIFY BEFORE the WRITE of the challenge.
         gatt.setCharacteristicNotification(authResp, true)
         val cccd = authResp.getDescriptor(CCCD_UUID) ?: run {
-            Timber.w("BLE central: AUTH_RESPONSE без CCCD — disconnect")
+            Timber.w("BLE central: AUTH_RESPONSE without CCCD — disconnect")
             runCatching { gatt.disconnect() }
             return
         }
@@ -1199,14 +1199,14 @@ class BleRadioManager(
                 val proof = try {
                     auth.buildPeerProof(peerNonce)
                 } catch (t: Throwable) {
-                    Timber.w("BLE central: не смог подписать peer proof: %s", t.message)
+                    Timber.w("BLE central: could not sign peer proof: %s", t.message)
                     runCatching { gatt.disconnect() }
                     return
                 }
                 val svc = gatt.getService(SERVICE_UUID)
                 val peerRespCh = svc?.getCharacteristic(AUTH_PEER_RESPONSE_CHAR_UUID)
                 if (peerRespCh == null) {
-                    Timber.w("BLE central: peripheral без AUTH_PEER_RESPONSE — disconnect")
+                    Timber.w("BLE central: peripheral without AUTH_PEER_RESPONSE — disconnect")
                     runCatching { gatt.disconnect() }
                     return
                 }
@@ -1241,12 +1241,12 @@ class BleRadioManager(
         val fits = maxReadPayload(mtu)
         if (got == fits && fits < ID_LEN) {
             Timber.w(
-                "BLE central: Identity-char обрезан MTU (%d Б при MTU=%d, нужно %d), addr=%s",
+                "BLE central: Identity-char truncated by MTU (%d B at MTU=%d, need %d), addr=%s",
                 got, mtu, ID_LEN, gatt.device.address,
             )
         } else {
             Timber.w(
-                "BLE central: Identity-char длиной %d Б вместо %d (MTU=%d) — disconnect, addr=%s",
+                "BLE central: Identity-char length %d B instead of %d (MTU=%d) — disconnect, addr=%s",
                 got, ID_LEN, mtu, gatt.device.address,
             )
         }

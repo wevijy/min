@@ -111,10 +111,10 @@ object IdentityDek {
                 requiresPassphrase = requiresPassphrase,
             ),
         ) {
-            "SEC-1 DEK blob отсутствует при существующих identity-файлах " +
-                "без флага recovery-logout — несогласованное состояние " +
-                "(повреждённый logout). Отказ генерировать новый DEK " +
-                "(иначе sealed identity/messages.db нечитаемы навсегда)."
+            "SEC-1 DEK blob is missing while identity files exist " +
+                "without the recovery-logout flag — inconsistent state " +
+                "(broken logout). Refusing to generate a new DEK " +
+                "(otherwise sealed identity/messages.db would be unreadable forever)."
         }
         // First install (no identity) OR expected after a logout (re-auth
         // will still restore the DEK via the recovery password): generate + store.

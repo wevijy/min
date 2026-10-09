@@ -46,7 +46,7 @@ case "${1:-}" in
     echo "APK: $APK"
     ;;
   install)
-    [ -f "$APK" ] || { echo "нет APK — сначала: $0 build"; exit 1; }
+    [ -f "$APK" ] || { echo "no APK — first: $0 build"; exit 1; }
     "$ADB" install -r -t "$APK"
     "$ADB" reverse tcp:4242 tcp:4242 && echo "adb reverse tcp:4242 → host:4242 OK"
     ;;
@@ -54,7 +54,7 @@ case "${1:-}" in
     ID="${2:-alice}"
     [ -f "$HOME/.config/min/$ID.identity" ] || \
       "$ROOT/target/debug/min" identity-create --name "$ID"
-    echo ">>> узел '$ID' слушает 0.0.0.0:4242 (Ctrl-C для остановки)"
+    echo ">>> node '$ID' listens on 0.0.0.0:4242 (Ctrl-C to stop)"
     RUST_LOG=info "$ROOT/target/debug/min" run --identity "$ID" --listen 0.0.0.0:4242 --seconds 0
     ;;
   ip)
@@ -66,12 +66,12 @@ case "${1:-}" in
     export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.config/.android/avd}"
     AVD="${AVD:-min_test}"
     SYSDIR="$SDK/system-images/android-35/default/x86_64/"
-    echo ">>> boot AVD '$AVD' (фоном, ~20-40s); затем: $0 install && $0 host alice"
+    echo ">>> boot AVD '$AVD' (in background, ~20-40s); then: $0 install && $0 host alice"
     "$SDK/emulator/emulator" -avd "$AVD" -sysdir "$SYSDIR" \
       -no-snapshot-load -no-audio -no-boot-anim -gpu swiftshader_indirect >/tmp/min-emu.log 2>&1 &
     "$ADB" wait-for-device
     until [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
-    echo ">>> эмулятор готов (boot_completed=1)"
+    echo ">>> emulator ready (boot_completed=1)"
     ;;
   *)
     sed -n '2,30p' "$0"

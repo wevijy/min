@@ -65,7 +65,7 @@ class SafetyNumberTest {
     @Test
     fun format_is_8_groups_of_5_digits() {
         val n = SafetyNumber.compute(a, b)
-        assertTrue("формат: $n", Regex("""\d{5}( \d{5}){7}""").matches(n))
+        assertTrue("format: $n", Regex("""\d{5}( \d{5}){7}""").matches(n))
         assertEquals(47, n.length) // 40 digits + 7 spaces
     }
 

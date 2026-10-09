@@ -54,7 +54,7 @@ class VoiceRecorder(private val ctx: Context) {
 
     /** Create a MediaRecorder, start recording to a temp file. */
     fun start(): Result<Unit> = runCatching {
-        if (recorder != null) error("recorder уже активен")
+        if (recorder != null) error("recorder already active")
         val failures = mutableListOf<String>()
         for (profile in PROFILES) {
             if (tryStart(profile, failures)) {
@@ -62,7 +62,7 @@ class VoiceRecorder(private val ctx: Context) {
                 return@runCatching
             }
         }
-        error("ни один профиль записи не поднялся: ${failures.joinToString("; ")}")
+        error("no recording profile came up: ${failures.joinToString("; ")}")
     }
 
     /** One step of the ladder. `true` — recording started. */
@@ -102,7 +102,7 @@ class VoiceRecorder(private val ctx: Context) {
             return false
         }
         Timber.d(
-            "voice: профиль %s %d Hz %d bps",
+            "voice: profile %s %d Hz %d bps",
             profile.ext, profile.samplingRate, profile.bitRate,
         )
         recorder = rec

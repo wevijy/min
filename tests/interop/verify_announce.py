@@ -53,7 +53,7 @@ def main() -> int:
         rust_destination_hash = bytes.fromhex(data["destination_hash_hex"])
         rust_announce_bytes = bytes.fromhex(data["announce_bytes_hex"])
     except KeyError as exc:
-        print(f"FAIL: отсутствует ключ {exc}", file=sys.stderr)
+        print(f"FAIL: missing key {exc}", file=sys.stderr)
         return 2
 
     aspects = [a for a in aspects_csv.split(",") if a]
@@ -106,10 +106,10 @@ def main() -> int:
 
     # 5. Control: check that the signature is valid via RNS.Identity.validate (cross-check).
     if not identity.validate(signature, signed_data):
-        print("FAIL: RNS.Identity.validate отверг нашу подпись", file=sys.stderr)
+        print("FAIL: RNS.Identity.validate rejected our signature", file=sys.stderr)
         return 1
 
-    print("OK: announce wire-bytes байт-в-байт совпадают с reference RNS")
+    print("OK: announce wire bytes match reference RNS byte for byte")
     return 0
 
 

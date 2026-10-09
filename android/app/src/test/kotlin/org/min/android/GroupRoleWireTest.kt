@@ -38,24 +38,24 @@ class GroupRoleWireTest {
         // missed the shape of a branch — that is "the parser does not know the shape", not "fewer
         // roles").
         assertEquals(
-            "разобрано пар меньше, чем их в BuildConfig: ${BuildConfig.RUST_ROLE_WIRE_BYTES}",
+            "fewer pairs parsed than in BuildConfig: ${BuildConfig.RUST_ROLE_WIRE_BYTES}",
             BuildConfig.RUST_ROLE_WIRE_BYTES.count { it == ',' } + 1,
             rust.size,
         )
-        assertTrue("Rust-стороны не видно вовсе", rust.isNotEmpty())
+        assertTrue("the Rust side is not visible at all", rust.isNotEmpty())
 
         var checked = 0
         for ((name, byte) in rust) {
             val role = GroupRole.valueOf(name)
             assertEquals(
-                "wire-байт роли $name разошёлся с Rust",
+                "wire byte of role $name diverged from Rust",
                 byte.toUByte(),
                 role.toU8(),
             )
-            assertEquals("fromU8($byte) обязан вернуть $name", role, GroupRole.fromU8(byte.toUByte()))
+            assertEquals("fromU8($byte) must return $name", role, GroupRole.fromU8(byte.toUByte()))
             checked++
         }
-        assertEquals("проверено ролей", rust.size, checked)
+        assertEquals("roles checked", rust.size, checked)
     }
 
     @Test
@@ -72,6 +72,6 @@ class GroupRoleWireTest {
     @Test
     fun wire_bytes_are_distinct() {
         val bytes = rustMapping().values
-        assertEquals("два имени на один байт = неразличимые роли", bytes.size, bytes.toSet().size)
+        assertEquals("two names on one byte = indistinguishable roles", bytes.size, bytes.toSet().size)
     }
 }

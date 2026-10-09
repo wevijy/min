@@ -55,7 +55,7 @@ class ContactForgetCompletenessTest {
         val hash = "aabbccddeeff00112233445566778899"
         val builders = keyBuilders(ContactStore::class.java)
         assertTrue(
-            "рефлексия не нашла ни одного построителя ключа — сломан сам прибор",
+            "reflection found no key builder — the probe itself is broken",
             builders.isNotEmpty(),
         )
         val expected = builders.map { m ->
@@ -68,12 +68,12 @@ class ContactForgetCompletenessTest {
 
         val missed = expected - prefs.removed
         assertTrue(
-            "forget() не снимает ключи: $missed (построителей ${expected.size}, " +
-                "снято ${prefs.removed.size})",
+            "forget() does not clear keys: $missed (builders ${expected.size}, " +
+                "removed ${prefs.removed.size})",
             missed.isEmpty(),
         )
         assertEquals(
-            "forget() снимает ключи, которых класс не строит: ${prefs.removed - expected}",
+            "forget() clears keys the class does not build: ${prefs.removed - expected}",
             expected,
             prefs.removed.toSortedSet(),
         )
@@ -92,7 +92,7 @@ class ContactForgetCompletenessTest {
                 m.isAccessible = true
                 (m.invoke(GroupStore(RecordingPrefs()), gid) as String).startsWith("group.")
             }
-        assertTrue("построителей ключей группы не найдено", builders.isNotEmpty())
+        assertTrue("no group key builders found", builders.isNotEmpty())
         val expected = builders.map { m ->
             m.invoke(GroupStore(RecordingPrefs()), gid) as String
         }.toSortedSet()
@@ -100,7 +100,7 @@ class ContactForgetCompletenessTest {
         val prefs = RecordingPrefs()
         GroupStore(prefs).forget(gid)
         val missed = expected - prefs.removed
-        assertTrue("GroupStore.forget() не снимает: $missed", missed.isEmpty())
+        assertTrue("GroupStore.forget() does not clear: $missed", missed.isEmpty())
     }
 
     @Test

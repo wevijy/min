@@ -72,7 +72,7 @@ class MinCardReader(
         } catch (e: Exception) {
             // The field vanished between transceives — the most ordinary outcome if the
             // phones drifted apart. Not an application error.
-            Timber.d(e, "nfc: обмен прерван")
+            Timber.d(e, "nfc: exchange interrupted")
             NfcReadOutcome.Interrupted(e.message ?: "NFC")
         }
         onOutcome(outcome)

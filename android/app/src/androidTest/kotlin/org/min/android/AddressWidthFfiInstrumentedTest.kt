@@ -26,8 +26,8 @@ class AddressWidthFfiInstrumentedTest {
     @Test
     fun ffi_address_len_matches_kotlin_constant() {
         assertEquals(
-            "ширина адреса из загруженного libmin_ffi.so разошлась с " +
-                "AddressWidth — вероятен stale .so в APK",
+            "address width from the loaded libmin_ffi.so diverged from " +
+                "AddressWidth — a stale .so in the APK is likely",
             AddressWidth.BYTES,
             addressLen().toInt(),
         )

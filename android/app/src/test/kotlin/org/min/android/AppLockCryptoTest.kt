@@ -41,7 +41,7 @@ class AppLockCryptoTest {
         val pin = "4815"
         val a = AppLockCrypto.hashPin(pin, AppLockCrypto.newSalt())
         val b = AppLockCrypto.hashPin(pin, AppLockCrypto.newSalt())
-        assertFalse("соль обязана разносить хеши", a.contentEquals(b))
+        assertFalse("the salt must separate hashes", a.contentEquals(b))
     }
 
     @Test
@@ -58,15 +58,15 @@ class AppLockCryptoTest {
         val s1 = AppLockCrypto.newSalt()
         val s2 = AppLockCrypto.newSalt()
         assertEquals(16, s1.size)
-        assertFalse("соль обязана быть случайной", s1.contentEquals(s2))
+        assertFalse("the salt must be random", s1.contentEquals(s2))
     }
 
     @Test
     fun credential_roundtrip_verify_success_and_failure() {
         val cred = AppLockCrypto.makeCredential("2580")
-        assertTrue("верный PIN проходит", AppLockCrypto.verifyPin("2580", cred))
-        assertFalse("неверный PIN отвергнут", AppLockCrypto.verifyPin("2581", cred))
-        assertFalse("пустой PIN отвергнут", AppLockCrypto.verifyPin("", cred))
+        assertTrue("correct PIN passes", AppLockCrypto.verifyPin("2580", cred))
+        assertFalse("wrong PIN rejected", AppLockCrypto.verifyPin("2581", cred))
+        assertFalse("empty PIN rejected", AppLockCrypto.verifyPin("", cred))
     }
 
     @Test

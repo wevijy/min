@@ -8,5 +8,5 @@ disallowed-methods = [
   # "Never block the runtime" from CONTRIBUTING.md. In an async context you need
   # tokio::time::sleep; the std version stops the whole executor, and that can
   # later be found only by the symptom "everything stalled".
-  { path = "std::thread::sleep", reason = "блокирует runtime tokio — используй tokio::time::sleep" },
+  { path = "std::thread::sleep", reason = "blocks the tokio runtime — use tokio::time::sleep" },
 ]

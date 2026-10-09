@@ -148,7 +148,7 @@ class BleIdentityLeakTest {
                 "nonce=${nonce.size}B → исход=${outcome::class.simpleName}",
         )
         assertTrue(
-            "СЕГОДНЯ незнакомец проходит; когда утечку закроют — здесь будет Reject",
+            "TODAY a stranger passes; once the leak is closed — this becomes Reject",
             outcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
         )
         val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
@@ -167,23 +167,23 @@ class BleIdentityLeakTest {
                 "ed=${keyTail.copyOfRange(0, 32).toHexString()} x=${keyTail.copyOfRange(32, 64).toHexString()}",
         )
         assertEquals(
-            "длина ответа (SEC-BLE-SYMMETRIC-AUTH: +32B встречного nonce)",
+            "response length (SEC-BLE-SYMMETRIC-AUTH: +32B counter-nonce)",
             BleChallengeStateMachine.COMBINED_RESPONSE_LEN,
             payload.size,
         )
-        assertEquals("из них публичных ключей", 64, keyTail.size)
-        assertArrayEquals("наш Ed25519 pub ушёл дословно", ownEdPub, keyTail.copyOfRange(0, 32))
-        assertArrayEquals("наш X25519 pub ушёл дословно", ownXPub, keyTail.copyOfRange(32, 64))
+        assertEquals("of which public keys", 64, keyTail.size)
+        assertArrayEquals("our Ed25519 pub went out verbatim", ownEdPub, keyTail.copyOfRange(0, 32))
+        assertArrayEquals("our X25519 pub went out verbatim", ownXPub, keyTail.copyOfRange(32, 64))
 
         println(
             "[LEAK] справка об исполнении: sign=${probe.sign} verify=${probe.verify}",
         )
-        assertEquals("мы ИСПОЛНИЛИ подпись чужого nonce (и выдачу ключей — один вызов)", 1, probe.sign)
-        assertEquals("о собеседнике не спрошено ничего (verify)", 0, probe.verify)
+        assertEquals("we EXECUTED the signature over the foreign nonce (and key handout is one call)", 1, probe.sign)
+        assertEquals("nothing asked about the counterpart (verify)", 0, probe.verify)
 
         // The address does not travel in the reply — another characteristic hands it out.
         assertFalse(
-            "адрес отдаётся Identity-char'ом отдельно, в 128B ответе его нет",
+            "the address is served by the Identity characteristic separately, not in the 128B response",
             payload.toHexString().contains(ownAdvertisedId.toHexString()),
         )
     }
@@ -198,8 +198,8 @@ class BleIdentityLeakTest {
         // from Rust (`AddressWidth`), so the axis bound and the count of what was examined
         // computed from the axis itself — otherwise they would diverge silently on a width change.
         val sweep = 0..64
-        assertTrue("ось обязана накрывать ширину адреса", AddressWidth.BYTES in sweep)
-        assertTrue("ось обязана накрывать длину nonce", BleChallengeStateMachine.NONCE_LEN in sweep)
+        assertTrue("the axis must cover the address width", AddressWidth.BYTES in sweep)
+        assertTrue("the axis must cover the nonce length", BleChallengeStateMachine.NONCE_LEN in sweep)
 
         val idLensAccepted = mutableListOf<Int>()
         var idLensExamined = 0
@@ -232,15 +232,15 @@ class BleIdentityLeakTest {
             "[LEAK] рассмотрено длин id: $idLensExamined, принято: $idLensAccepted; " +
                 "рассмотрено длин nonce: $nonceLensExamined, принято: $nonceLensAccepted",
         )
-        assertEquals("прометена вся ось длин id", sweep.count(), idLensExamined)
-        assertEquals("прометена вся ось длин nonce", sweep.count(), nonceLensExamined)
+        assertEquals("the whole id-length axis was swept", sweep.count(), idLensExamined)
+        assertEquals("the whole nonce-length axis was swept", sweep.count(), nonceLensExamined)
         assertEquals(
-            "единственное требование к id — ширина адреса",
+            "the only requirement on id is the address width",
             listOf(AddressWidth.BYTES),
             idLensAccepted,
         )
         assertEquals(
-            "единственное требование к nonce — 32 байта",
+            "the only requirement on nonce is 32 bytes",
             listOf(BleChallengeStateMachine.NONCE_LEN),
             nonceLensAccepted,
         )
@@ -276,8 +276,8 @@ class BleIdentityLeakTest {
         println(
             "[LEAK] заявленных адресов рассмотрено=$examined, прошло=$responded",
         )
-        assertEquals("рассмотрены все", 5, examined)
-        assertEquals("прошли все — содержимое не проверяется", 5, responded)
+        assertEquals("all examined", 5, examined)
+        assertEquals("all passed — content is not checked", 5, responded)
     }
 
     /**
@@ -300,7 +300,7 @@ class BleIdentityLeakTest {
                 ByteArray(BleChallengeStateMachine.NONCE_LEN) { (0x80 + i).toByte() },
             )
             assertTrue(
-                "сессия $i прошла (сегодняшнее поведение)",
+                "session $i passed (today's behaviour)",
                 outcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
             )
             val payload = (outcome as BleChallengeStateMachine.ChallengeOutcome.Respond).payload
@@ -318,8 +318,8 @@ class BleIdentityLeakTest {
             "[LEAK] сессий=$sessions, различных 64-байтовых хвостов=${distinct.size} " +
                 "(${distinct.first()})",
         )
-        assertEquals("прогнаны три сессии", 3, sessions)
-        assertEquals("идентификатор один и тот же во всех трёх", 1, distinct.size)
+        assertEquals("three sessions run", 3, sessions)
+        assertEquals("the identifier is the same in all three", 1, distinct.size)
     }
 
     /**
@@ -354,23 +354,23 @@ class BleIdentityLeakTest {
                 "после ПЕРВОГО раунда=${afterChallenge::class.simpleName}",
         )
         assertTrue(
-            "до write'а id — drop",
+            "before the write, id — drop",
             beforeId is BleChallengeStateMachine.PeripheralIngestDecision.Drop,
         )
         assertTrue(
-            "до челленджа — drop",
+            "before the challenge — drop",
             beforeChallenge is BleChallengeStateMachine.PeripheralIngestDecision.Drop,
         )
         assertTrue(
-            "challenge всё ещё принят — это доказывает НАШУ личность, не central'ову",
+            "challenge still accepted — this proves OUR identity, not central's",
             challengeOutcome is BleChallengeStateMachine.ChallengeOutcome.Respond,
         )
         assertTrue(
-            "после ПЕРВОГО раунда — drop (было Forward до фикса)",
+            "after the FIRST round — drop (was Forward before the fix)",
             afterChallenge is BleChallengeStateMachine.PeripheralIngestDecision.Drop,
         )
         assertFalse(
-            "FSM НЕ считает его Authed после одного раунда (было true до фикса)",
+            "FSM does NOT count it Authed after one round (was true before the fix)",
             fsm.peripheralIsAuthed(addr),
         )
 
@@ -409,11 +409,11 @@ class BleIdentityLeakTest {
             "[LEAK-A] deviceAddr рассмотрено=$n, различных меток=${distinct.size}, " +
                 "равных ownId=$equalToOwn, mint исполнен=$mintCalls",
         )
-        assertEquals("mint исполнен на каждый новый deviceAddr", n, mintCalls)
-        assertEquals("N различных deviceAddr дают N различных меток", n, distinct.size)
-        assertEquals("ни одна метка не равна ownId", 0, equalToOwn)
+        assertEquals("mint executed for each new deviceAddr", n, mintCalls)
+        assertEquals("N distinct deviceAddr values give N distinct labels", n, distinct.size)
+        assertEquals("no label equals ownId", 0, equalToOwn)
         assertTrue(
-            "ширина метки == AddressWidth.BYTES",
+            "label width == AddressWidth.BYTES",
             labels.all { it.size == AddressWidth.BYTES },
         )
     }
@@ -468,7 +468,7 @@ class BleIdentityLeakTest {
                 ByteArray(BleChallengeStateMachine.NONCE_LEN) { (i and 0xFF).toByte() },
             )
             check(outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) {
-                "предусловие сцены: challenge принят, получено $outcome"
+                "scene precondition: challenge accepted, got $outcome"
             }
             signCalls += probe.sign
             val payload = outcome.payload
@@ -486,9 +486,9 @@ class BleIdentityLeakTest {
             "[LEAK-B] соединений=$n, различных хвостов=${distinct.size}, " +
                 "равных долгоживущим ключам=$equalToOwnLongLived, probe.sign=$signCalls",
         )
-        assertEquals("probe.sign исполнен по разу на соединение", n, signCalls)
-        assertEquals("N=$n соединений дают N различных 64-байтовых хвостов", n, distinct.size)
-        assertEquals("ни один хвост не равен долгоживущим ключам узла", 0, equalToOwnLongLived)
+        assertEquals("probe.sign executed once per connection", n, signCalls)
+        assertEquals("N=$n connections give N distinct 64-byte tails", n, distinct.size)
+        assertEquals("no tail equals the node's long-lived keys", 0, equalToOwnLongLived)
     }
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }

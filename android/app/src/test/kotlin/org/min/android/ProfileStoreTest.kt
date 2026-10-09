@@ -68,7 +68,7 @@ class ProfileStoreTest {
         val prefs = FakeProfilePrefs()
         val s = ProfileStore(prefs)
         prefs.map["profile.id.avatar_uri"] = "content://media/picker/1"
-        assertNull("URI больше не считается фото", s.avatarPhoto("id"))
+        assertNull("a URI is no longer counted as a photo", s.avatarPhoto("id"))
         s.clear("id")
         assertNull(prefs.map["profile.id.avatar_uri"])
     }

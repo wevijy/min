@@ -26,9 +26,9 @@ class ConfigFallbackPolicyTest {
     fun every_kind_rust_can_send_gets_its_own_reason() {
         val mapped = fromRust.map { configFallbackReason(it) }
         // Execution proof: the whole list was walked, not just the first element.
-        assertEquals("рассмотрено веток", 3, mapped.size)
+        assertEquals("branches examined", 3, mapped.size)
         assertEquals(
-            "две ветки схлопнулись в одну формулировку",
+            "two branches collapsed into one wording",
             3,
             mapped.toSet().size,
         )

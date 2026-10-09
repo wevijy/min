@@ -92,14 +92,14 @@ EOF
 
 run_scenario() {  # $1 = label, $2 = ifac|noifac, $3 = expect found|absent
     local label="$1" mode="$2" expect="$3"
-    echo "==> [$label] Min IFAC=$mode, rnsd IFAC=on  (ожидаем announce: $expect)"
+    echo "==> [$label] Min IFAC=$mode, rnsd IFAC=on  (expecting announce: $expect)"
     : > "$RNSD_LOG"; : > "$MIN_LOG"
     write_rnsd_cfg
     PYTHONUNBUFFERED=1 "$RNS_BIN" --config "$RNSD_CFG" >"$RNSD_LOG" 2>&1 &
     RNSD_PID=$!
     sleep 3
     if ! kill -0 "$RNSD_PID" 2>/dev/null; then
-        echo "FAIL: rnsd не стартанул"; tail -20 "$RNSD_LOG"; exit 1
+        echo "FAIL: rnsd did not start"; tail -20 "$RNSD_LOG"; exit 1
     fi
 
     write_min_cfg "$mode"
@@ -114,21 +114,21 @@ run_scenario() {  # $1 = label, $2 = ifac|noifac, $3 = expect found|absent
     else
         local got="absent"
     fi
-    echo "    rnsd 'Valid announce for' → $got (ожидалось $expect)"
+    echo "    rnsd 'Valid announce for' → $got (expected $expect)"
     if [[ "$got" == "$expect" ]]; then
         echo "    ✓ $label PASS"
         return 0
     else
         echo "    ✗ $label FAIL"
-        echo "    --- rnsd.log (IFAC/announce/interface строки) ---"
+        echo "    --- rnsd.log (IFAC/announce/interface lines) ---"
         grep -E "IFAC|nnounce|Interface|nitialised|started" "$RNSD_LOG" | tail -15 || true
         echo "    --- min.log tail ---"; tail -10 "$MIN_LOG" || true
         return 1
     fi
 }
 
-[[ -x "$MIN_BIN" ]] || { echo "нет $MIN_BIN — cargo build -p min-cli"; exit 1; }
-[[ -x "$RNS_BIN" ]] || { echo "нет rnsd: $RNS_BIN"; exit 1; }
+[[ -x "$MIN_BIN" ]] || { echo "no $MIN_BIN — cargo build -p min-cli"; exit 1; }
+[[ -x "$RNS_BIN" ]] || { echo "no rnsd: $RNS_BIN"; exit 1; }
 
 echo "IFAC interop differential — net='$NET_NAME' size=${IFAC_BITS}b port=$PORT"
 echo "min=$MIN_BIN  rnsd=$RNS_BIN"
@@ -141,6 +141,6 @@ echo
 if [[ $rc -eq 0 ]]; then
     echo "✓✓ IFAC interop verified: matching ⇒ accepted, mismatch ⇒ silently dropped"
 else
-    echo "✗ IFAC interop FAILED — см. вывод выше"
+    echo "✗ IFAC interop FAILED — see the output above"
 fi
 exit $rc

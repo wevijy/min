@@ -39,7 +39,7 @@ echo "==> [1/4] starting rnsd (logs → $RNSD_LOG)"
 RNSD_PID=$!
 sleep 3
 if ! kill -0 "$RNSD_PID" 2>/dev/null; then
-    echo "FAIL: rnsd не стартанул"; tail -30 "$RNSD_LOG"; exit 1
+    echo "FAIL: rnsd did not start"; tail -30 "$RNSD_LOG"; exit 1
 fi
 
 echo "==> [2/4] starting Alice (logs → $ALICE_LOG)"
@@ -73,10 +73,10 @@ grep -E "lxmf verified|path-response|announce|received|peer" "$ALICE_LOG" || tru
 
 echo
 if grep -q "lxmf verified" "$ALICE_LOG"; then
-    echo "✓ SUCCESS — LXMF delivered Bob → Alice через path-request"
+    echo "✓ SUCCESS — LXMF delivered Bob → Alice via path-request"
     exit 0
 else
-    echo "✗ FAIL — Alice не зарегистрировала [lxmf verified]"
+    echo "✗ FAIL — Alice did not register [lxmf verified]"
     echo "Alice tail:"; tail -25 "$ALICE_LOG"
     exit 1
 fi

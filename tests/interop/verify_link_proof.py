@@ -129,7 +129,7 @@ def main() -> int:
     print(f"derived_key    : {rust_derived_key.hex()} ({len(rust_derived_key)} bytes)")
     print(f"signature_len  : {len(rust_signature)} bytes, Ed25519 verify OK: {ed25519_ok}")
     print(f"lp_bytes_len   : {len(rust_lp_bytes)} bytes")
-    print("OK: link_id, derived_key (HKDF), signed_data, Ed25519 signature, lp_bytes — все совпадают с reference RNS 1.2.5")
+    print("OK: link_id, derived_key (HKDF), signed_data, Ed25519 signature, lp_bytes — all match reference RNS 1.2.5")
     return 0
 
 

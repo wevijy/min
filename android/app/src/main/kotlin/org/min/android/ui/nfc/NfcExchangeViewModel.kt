@@ -163,7 +163,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { app.nodeRepository.introCardExport(identity, identity) }
         }
         return card.getOrElse { e ->
-            Timber.w(e, "визитка не собралась")
+            Timber.w(e, "card could not be assembled")
             _state.value = _state.value.copy(
                 notice = NfcNotice.ExportFailed(e.message ?: "export"),
             )
@@ -289,7 +289,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                 )
             },
             onFailure = { e ->
-                Timber.w(e, "nfc: визитка отвергнута")
+                Timber.w(e, "nfc: card rejected")
                 _state.value = _state.value.copy(notice = importFailureNotice(e), progress = null)
             },
         )

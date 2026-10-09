@@ -128,11 +128,11 @@ class BleServerDeviceMapEvictionTest {
      * [evictionSucceedsForEveryAttackerLinkExamined].
      */
     @Ignore(
-        "До-фиксовый сценарий: peripheralOnChallenge больше не ведёт к " +
-            "Authed за один раунд (SEC-BLE-SYMMETRIC-AUTH). Числа этого " +
-            "замера: вытеснение на 5 из 5 линков атакующего. После-фиксовая версия " +
-            "той же сцены удалена 2026-09-08 вместе с binding-оракулом " +
-            "(BLE-IDENTITY-CHAR-WORLD-READABLE) — см. шапку файла.",
+        "Pre-fix scenario: peripheralOnChallenge no longer leads to " +
+            "Authed in one round (SEC-BLE-SYMMETRIC-AUTH). The numbers of this " +
+            "measurement: eviction on 5 of 5 attacker links. The post-fix version of " +
+            "the same scene was removed on 2026-09-08 together with the binding oracle " +
+            "(BLE-IDENTITY-CHAR-WORLD-READABLE). See the file header.",
     )
     @Test
     fun aStrangerClaimingAKnownPeersIdEvictsItsRoutingEntry() {
@@ -146,11 +146,11 @@ class BleServerDeviceMapEvictionTest {
         val evictedByReal = registerAuthedServerPeer(realPeerHex, "device-of-the-real-peer", serverDeviceById)
 
         println(
-            "[EVICT] шаг1: real дошёл до Authed=$realReached, put вернул(было пусто)=$evictedByReal, " +
-                "карта=${serverDeviceById.toMap()}",
+            "[EVICT] step1: real reached Authed=$realReached, put returned (was empty)=$evictedByReal, " +
+                "map=${serverDeviceById.toMap()}",
         )
-        assertTrue("предусловие: настоящий пир Authed", realReached)
-        assertNull("предусловие: карта была пуста", evictedByReal)
+        assertTrue("precondition: real peer Authed", realReached)
+        assertNull("precondition: map was empty", evictedByReal)
         assertEquals("device-of-the-real-peer", serverDeviceById[realPeerHex])
 
         // Step 2: the attacker on a DIFFERENT link claims the SAME id. It knows none
@@ -161,7 +161,7 @@ class BleServerDeviceMapEvictionTest {
         val attackerLink = "AA:BB:CC:00:00:99"
         val attackerReached = reachPeripheralAuthed(attackerAuth, attackerLink, realPeerId)
         assertTrue(
-            "атакующий тоже доходит до Authed — тот же гейт, что мерил BleIdentityLeakTest",
+            "the attacker also reaches Authed, through the same gate that BleIdentityLeakTest measured",
             attackerReached,
         )
 
@@ -169,23 +169,23 @@ class BleServerDeviceMapEvictionTest {
             registerAuthedServerPeer(realPeerHex, "device-of-the-attacker", serverDeviceById)
 
         println(
-            "[EVICT] шаг2: attacker дошёл до Authed=$attackerReached, put вытеснил=$evictedByAttacker, " +
-                "карта после=${serverDeviceById.toMap()}",
+            "[EVICT] step2: attacker reached Authed=$attackerReached, put evicted=$evictedByAttacker, " +
+                "map after=${serverDeviceById.toMap()}",
         )
 
         // Proof of execution: put really PERFORMED the eviction, and did not merely
         // "not fail" — the returned value is the transition itself.
         assertEquals(
-            "put вернул СНЕСЁННУЮ запись настоящего пира — переход исполнен, не просто не упал",
+            "put returned the REMOVED entry of the real peer: the transition was performed, not merely not failed",
             "device-of-the-real-peer",
             evictedByAttacker,
         )
         assertEquals(
-            "под ключом настоящего пира теперь устройство атакующего",
+            "under the real peer's key is now the attacker's device",
             "device-of-the-attacker",
             serverDeviceById[realPeerHex],
         )
-        assertEquals("карта не растёт — один ключ, одна запись", 1, serverDeviceById.size)
+        assertEquals("the map does not grow: one key, one entry", 1, serverDeviceById.size)
     }
 
     /**
@@ -226,9 +226,9 @@ class BleServerDeviceMapEvictionTest {
             // attack starts from the same scene (do not accumulate the effect).
             registerAuthedServerPeer(realPeerHex, "device-of-the-real-peer", serverDeviceById)
         }
-        println("[EVICT] линков атакующего рассмотрено=$examined, вытеснений=$evicted")
-        assertEquals("рассмотрены все 5", 5, examined)
-        assertEquals("вытеснение сработало на каждом", 5, evicted)
+        println("[EVICT] attacker links examined=$examined, evictions=$evicted")
+        assertEquals("all 5 examined", 5, examined)
+        assertEquals("eviction happened on each", 5, evicted)
     }
 
     /**
