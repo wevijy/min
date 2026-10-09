@@ -214,9 +214,9 @@ other people. This is the milestone that gates publication.*
 ### After 1.0
 
 Linked devices (`MSGR-MULTIDEV`), an incognito privacy framework
-(`MSGR-INCOGNITO`), anonymous admission and rate limiting for public
-communities (`META-SPAM-MVP`), social recovery of an identity
-(`IDEXPORT #2`), and public channel discovery. Codecs that buy bytes with
+(`MSGR-INCOGNITO`) and social recovery of an identity (`IDEXPORT #2`).
+Public channel discovery and its anti-spam measures (`META-SPAM-MVP`) are
+no longer here: both are done before 1.0. Codecs that buy bytes with
 computation belong here too, and they arrive with a rule: a decoder may lose
 detail, but it may never invent it. Each is a design question before it is a
 coding one.

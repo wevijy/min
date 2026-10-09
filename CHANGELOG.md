@@ -55,5 +55,3 @@ packager would care about.
 ### Known issues
 - Group traffic is distinguishable from one-to-one traffic by the frame class
   in byte `[0]`, not by length (`GROUP-META-SIZE-CLASS-VISIBLE`).
-- An add-member burst reveals which recipient is the new member
-  (`GROUP-BURST-SORTS-RECIPIENTS`).
