@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `BLE-HANDLE-PEER-MAP-UNCAPPED`: карта `peers` в `BleTransportHandle` росла
-//! на каждый `PeerConnected` без потолка и без вытеснения, а ключом ей служит
-//! **заявленный** соседом identity-hash.
+//! `BLE-HANDLE-PEER-MAP-UNCAPPED`: the `peers` map in `BleTransportHandle` grew
+//! on every `PeerConnected` with no ceiling and no eviction, and its key is the
+//! **declared** identity hash of the neighbour.
 //!
-//! ⚠️ Посылка про доказательство владения ЧАСТИЧНО отменена 2026-09-01
-//! (`SEC-BLE-SYMMETRIC-AUTH` закрыта): peripheral теперь верифицирует
-//! id-binding central'а вторым раундом до `Authed`, поэтому под ИЗВЕСТНЫМ
-//! id чужак сюда больше не попадает. Для НЕЗНАКОМОГО пира (`UNKNOWN_PEER`,
-//! принятый компромисс «права визитки») ключ по-прежнему всего лишь
-//! заявленный — то есть потолок ниже остаётся нужен, но заполнять карту
-//! фиктивными пирами теперь можно только не выдавая себя за знакомого.
+//! ⚠️ The premise about proof of ownership was PARTLY withdrawn on 2026-09-01
+//! (`SEC-BLE-SYMMETRIC-AUTH` closed): the peripheral now verifies the central's
+//! id-binding in a second round before `Authed`, so under a KNOWN id an impostor no
+//! longer gets in here. For an UNKNOWN peer (`UNKNOWN_PEER`, the accepted compromise
+//! "business-card rights") the key is still merely the declared one — so the ceiling below
+//! stays needed, but filling the map with fictitious peers is now possible only without
+//! posing as a known one.
 //!
-//! Последствие не сводится к памяти (~48 Б на запись): `broadcast` обходит
-//! снимок карты целиком и на каждого зовёт `try_send_chunks_to`, который
-//! отказывает, как только свободных мест меньше, чем фрагментов. Мест в общей
-//! очереди 64, порядок обхода `HashMap` рандомизирован ⇒ при N фиктивных пирах
-//! announce перестаёт доходить до настоящего соседа.
+//! The consequence is not limited to memory (~48 B per record): `broadcast` walks the whole
+//! snapshot of the map and calls `try_send_chunks_to` on each, which refuses as soon as there
+//! are fewer free slots than fragments. The shared queue has 64 slots, the `HashMap` walk order
+//! is randomized ⇒ with N fictitious peers an announce stops reaching the genuine
+//! neighbour.
 //!
-//! Сиблинг-класс на соседнем транспорте уже закрыт потолком
-//! (`AUTOIFACE-PEER-TABLE-UNCAPPED`); Rust-плечо BLE было последним местом, где
-//! потолок ещё мог бы стоять.
+//! The sibling class on the neighbouring transport is already closed by the ceiling
+//! (`AUTOIFACE-PEER-TABLE-UNCAPPED`); the Rust side of BLE was the last place where
+//! a ceiling could still have been missing.
 
 use min_identity::ADDRESS_LEN;
 use min_transport::{
@@ -27,7 +27,7 @@ use min_transport::{
 };
 use std::time::Duration;
 
-/// Насколько сосед перебирает потолок.
+/// How far the neighbour goes past the ceiling.
 const OVERSHOOT: usize = 8;
 
 fn claimed_id(n: usize) -> [u8; ADDRESS_LEN] {
@@ -36,7 +36,7 @@ fn claimed_id(n: usize) -> [u8; ADDRESS_LEN] {
     id
 }
 
-/// Считать `PeerConnected`-события, пока они идут.
+/// Count the `PeerConnected` events while they are passing.
 async fn drain_connected(handle: &mut min_transport::BleTransportHandle) -> usize {
     let mut seen = 0usize;
     while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(200), handle.recv()).await {
@@ -62,7 +62,7 @@ async fn claimed_peer_ids_cannot_grow_the_map_past_the_cap() {
             .expect("inbound-канал обязан принять событие");
     }
 
-    // Справка об исполнении: считаем именно ПРОШЕДШИЕ события, а не «не упало».
+    // Execution evidence: we count the events that actually PASSED, not "did not crash".
     let connected = drain_connected(&mut handle).await;
     assert_eq!(
         connected, MAX_BLE_PEERS,
@@ -74,7 +74,7 @@ async fn claimed_peer_ids_cannot_grow_the_map_past_the_cap() {
         "карта пиров выросла за потолок"
     );
 
-    // Уже известный пир потолком не отсекается: он переобъявляет MTU.
+    // An already known peer is not cut off by the ceiling: it re-declares its MTU.
     port.inbound_tx
         .send(BleInbound::PeerConnected {
             peer: claimed_id(0),
@@ -89,7 +89,7 @@ async fn claimed_peer_ids_cannot_grow_the_map_past_the_cap() {
     );
     assert_eq!(handle.peer_count().await, MAX_BLE_PEERS);
 
-    // Освободившееся место занимает следующий: потолок — не «навсегда закрыто».
+    // The freed slot is taken by the next one: the ceiling is not "closed for good".
     port.inbound_tx
         .send(BleInbound::PeerDisconnected {
             peer: claimed_id(0),

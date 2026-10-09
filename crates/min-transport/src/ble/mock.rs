@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `mock_ble_pair` — два связанных [`BleTransportHandle`] поверх
-//! tokio-mpsc, имитирующих GATT-чанк-трубу (Шаг 6 S2, D8).
+//! `mock_ble_pair` — two linked [`BleTransportHandle`] over tokio mpsc,
+//! imitating a GATT chunk pipe (Step 6 S2, D8).
 //!
-//! CI-«почти-e2e» слой: эмулятор не имеет BLE-радио (honest-boundary),
-//! но фрагмент-codec + Transport-контракт + node_loop-драйв над BLE
-//! проверяемы in-process. Зеркало `attachment_e2e.rs` two-node-
-//! loopback, только «провод» = mpsc вместо TCP. Реальная радио-
-//! интеграция = S6 (2 физ-устройства).
+//! CI "almost-e2e" layer: the emulator has no BLE radio (honest boundary), but the
+//! fragment codec + Transport contract + node_loop driver over BLE can be checked
+//! in-process. Mirror of `attachment_e2e.rs` two-node-
+//! loopback, only the "wire" is mpsc instead of TCP. A real radio
+//! integration is S6 (2 physical devices).
 //!
-//! `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: модуль собирается только под
-//! `cfg(any(test, feature = "test-support"))`. Прежняя редакция этого докблока
-//! называла «не gate'им фичей» осознанным решением — и это оставляло в
-//! релизной библиотеке публичную функцию, которая одним вызовом поднимает пару
-//! handle'ов, эмитит обеим сторонам `PeerConnected` с фиксированными
-//! identity-хешами и держит релей от их имени. Прод-вызовов не было (греп на
-//! вызывающих — все в `tests/`), то есть достижимость была ошибкой
-//! разработчика, а не атакой; поверхность убрана потому, что это дешевле, чем
-//! её сторожить. Фичу включают dev-зависимости потребителей (`min-node`).
+//! `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: the module is compiled only under
+//! `cfg(any(test, feature = "test-support"))`. The previous revision of this doc block
+//! described "not gating it by a feature" as a deliberate decision — and that left a
+//! public function in the release library that, in one call, raises a pair of
+//! handles, emits `PeerConnected` to both sides with fixed identity hashes and keeps
+//! the relay on their behalf. There were no production calls (grep of callers: all in
+//! `tests/`), i.e. reachability was a developer error, not an attack; the surface was
+//! removed because that is cheaper than guarding it. The feature is enabled by
+//! consumers' dev-dependencies (`min-node`).
 
 use min_identity::ADDRESS_LEN;
 use tokio::task::JoinHandle;
@@ -25,22 +25,22 @@ use crate::ble::transport_handle::{
     start_ble_transport, BleInbound, BleTransportHandle, DEFAULT_BLE_MTU,
 };
 
-/// Идентичности сторон мок-пары (identity-hash, D2).
+/// Identities of the sides of the mock pair (identity hash, D2).
 pub const MOCK_PEER_A: [u8; ADDRESS_LEN] = [0xAA; ADDRESS_LEN];
 pub const MOCK_PEER_B: [u8; ADDRESS_LEN] = [0xBB; ADDRESS_LEN];
 
-/// Связанная мок-BLE-пара: A↔B. Каждая сторона видит другую как
-/// подключённого пира; outbound одной = inbound-чанки другой
-/// (`from` = identity отправителя). Релейная task держится в
-/// возвращаемом handle, чтобы не дропнуться.
+/// Linked mock BLE pair: A↔B. Each side sees the other as a
+/// connected peer; outbound of one = inbound chunks of the other
+/// (`from` = identity of the sender). The relay task is held by the
+/// returned handle so that it is not dropped.
 pub struct MockBlePair {
     pub a: BleTransportHandle,
     pub b: BleTransportHandle,
     _relay: JoinHandle<()>,
 }
 
-/// Поднять мок-пару с заданным MTU (фрагментация реально работает при
-/// малом MTU). Сразу эмитит `PeerConnected` обеим сторонам.
+/// Raise a mock pair with the given MTU (fragmentation really works at a
+/// small MTU). Immediately emits `PeerConnected` to both sides.
 pub fn mock_ble_pair_with_mtu(mtu: u16) -> MockBlePair {
     let (a, port_a) = start_ble_transport();
     let (b, port_b) = start_ble_transport();
@@ -53,7 +53,7 @@ pub fn mock_ble_pair_with_mtu(mtu: u16) -> MockBlePair {
     let b_in_relay = port_b.inbound_tx;
 
     let relay = tokio::spawn(async move {
-        // handshake: каждая сторона «видит» другую.
+        // handshake: each side "sees" the other.
         let _ = a_in
             .send(BleInbound::PeerConnected {
                 peer: MOCK_PEER_B,
@@ -69,7 +69,7 @@ pub fn mock_ble_pair_with_mtu(mtu: u16) -> MockBlePair {
         loop {
             tokio::select! {
                 Some(o) = a_out.recv() => {
-                    // A послал пиру B → B принимает чанк «от A».
+                    // A sent to peer B → B accepts the chunk "from A".
                     if b_in_relay
                         .send(BleInbound::Chunk { from: MOCK_PEER_A, chunk: o.chunk })
                         .await
@@ -99,7 +99,7 @@ pub fn mock_ble_pair_with_mtu(mtu: u16) -> MockBlePair {
     }
 }
 
-/// Мок-пара с дефолтным GATT MTU (185).
+/// Mock pair with the default GATT MTU (185).
 pub fn mock_ble_pair() -> MockBlePair {
     mock_ble_pair_with_mtu(DEFAULT_BLE_MTU)
 }

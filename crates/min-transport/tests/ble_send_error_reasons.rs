@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `BLE-SEND-ERROR-REASON-LOST`: три разные причины отказа отправки
-//! возвращались вызывающему одним `ErrorKind::BrokenPipe` с текстом
-//! «BLE outbound закрыт».
+//! `BLE-SEND-ERROR-REASON-LOST`: three different reasons for a send refusal were
+//! returned to the caller as one `ErrorKind::BrokenPipe` with the text
+//! "BLE outbound closed".
 //!
-//! Цена не косметическая. Причины лечатся по-разному, и по ошибке это должно
-//! быть видно БЕЗ чтения логов:
-//!   * очередь не сливается — затор временный, повтор осмыслен;
-//!   * радио отвалилось — до реконнекта повторять нечего;
-//!   * пакет длиннее всей очереди — не влезет никогда, повтор бессмыслен.
+//! The cost is not cosmetic. The reasons are cured differently, and on an error this must be
+//! visible WITHOUT reading the logs:
+//!   * the queue does not drain — the congestion is temporary, a retry makes sense;
+//!   * the radio dropped off — there is nothing to retry until a reconnect;
+//!   * the packet is longer than the whole queue — it will never fit, a retry is pointless.
 //!
-//! Класс — «инструмент есть, а показания ничего не значат»: отказ был виден,
-//! но неотличим, поэтому вызывающий не мог выбрать поведение.
+//! Class — "the instrument exists, but its readings mean nothing": the refusal was visible,
+//! but indistinguishable, so the caller could not choose the behaviour.
 //!
-//! Различитель — `ErrorKind`, а не текст: на текст никто не программирует.
+//! The discriminator is `ErrorKind`, not the text: nobody programs against the text.
 
 use min_identity::ADDRESS_LEN;
 use min_transport::ble::transport_handle::BLE_OUTBOUND_QUEUE_DEPTH;
@@ -45,9 +45,9 @@ async fn connected(peer: [u8; ADDRESS_LEN]) -> (BleTransportHandle, BleRadioPort
     (h, port)
 }
 
-/// Пакет длиннее всей очереди: мест больше, чем есть всего, не освободится
-/// никогда. Отказ обязан быть немедленным и постоянным — `InvalidInput`,
-/// а не «повторяй позже».
+/// A packet longer than the whole queue: there are more slots than exist in total, which will
+/// never be freed. The refusal must be immediate and permanent — `InvalidInput`,
+/// not "retry later".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn packet_longer_than_the_whole_queue_is_permanent_refusal() {
     let peer = [0x51; ADDRESS_LEN];
@@ -66,15 +66,15 @@ async fn packet_longer_than_the_whole_queue_is_permanent_refusal() {
     );
 }
 
-/// Радио отвалилось (outbound-приёмник закрыт) ⇒ `BrokenPipe`. Повторять
-/// нечего до реконнекта.
+/// The radio dropped off (the outbound receiver is closed) ⇒ `BrokenPipe`. There is nothing
+/// to retry until a reconnect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dead_radio_is_broken_pipe() {
     let peer = [0x52; ADDRESS_LEN];
     let (h, port) = connected(peer).await;
 
-    // Приёмник outbound'а закрыт, inbound держим — иначе пир «отключится» сам
-    // и мы померяем NotConnected вместо причины отказа отправки.
+    // The outbound receiver is closed, the inbound is held — otherwise the peer would "disconnect"
+    // itself and we would measure NotConnected instead of the cause of the send refusal.
     let _keep = port.inbound_tx;
     drop(port.outbound_rx);
 
@@ -90,8 +90,8 @@ async fn dead_radio_is_broken_pipe() {
     );
 }
 
-/// Очередь набита и не сливается ⇒ `TimedOut`: затор ВРЕМЕННЫЙ, и это
-/// единственная из трёх причин, при которой повтор имеет смысл.
+/// The queue is full and does not drain ⇒ `TimedOut`: the congestion is TEMPORARY, so
+/// this is the only one of the three reasons for which a retry makes sense.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalled_queue_is_timed_out_not_broken_pipe() {
     let peer = [0x53; ADDRESS_LEN];
@@ -115,9 +115,9 @@ async fn stalled_queue_is_timed_out_not_broken_pipe() {
     );
 }
 
-/// Собственно свойство, ради которого правка делалась: три причины дают три
-/// РАЗНЫХ `ErrorKind`. Без этой руки каждый тест по отдельности прошёл бы и
-/// на старом коде, если бы кто-то выбрал для всех один и тот же вариант.
+/// The property itself, for which the change was made: the three reasons give three
+/// DIFFERENT `ErrorKind`s. Without this arm each test separately would pass even
+/// on the old code, if someone had chosen the same variant for all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_three_reasons_are_pairwise_distinguishable() {
     let (h1, _p1) = connected([0x61; ADDRESS_LEN]).await;
