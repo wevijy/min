@@ -618,12 +618,12 @@ private fun BubbleConversationPreview() {
             modifier = Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Bubble(ChatMsg("1", mine = false, text = "Привет! Ты рядом?", timeMs = PREVIEW_TIME_MS))
+            Bubble(ChatMsg("1", mine = false, text = "Hi! Are you nearby?", timeMs = PREVIEW_TIME_MS))
             Bubble(
                 ChatMsg(
                     "2",
                     mine = true,
-                    text = "Да, в соседнем подъезде. Сообщение дойдёт даже без интернета — через соседние телефоны.",
+                    text = "Yes, next building over. The message gets through even without internet — via nearby phones.",
                     timeMs = PREVIEW_TIME_MS,
                     status = MsgStatus.DELIVERED,
                 ),
@@ -632,10 +632,10 @@ private fun BubbleConversationPreview() {
                 ChatMsg(
                     "3",
                     mine = true,
-                    text = "Ок",
+                    text = "OK",
                     timeMs = PREVIEW_TIME_MS,
                     status = MsgStatus.SENDING,
-                    replyQuote = "Привет! Ты рядом?",
+                    replyQuote = "Hi! Are you nearby?",
                 ),
             )
         }
@@ -648,7 +648,7 @@ private fun BubbleFailedPreview() {
     MinPreviewSurface {
         Column(modifier = Modifier.padding(8.dp)) {
             Bubble(
-                ChatMsg("4", mine = true, text = "Не дошло", timeMs = PREVIEW_TIME_MS, status = MsgStatus.FAILED),
+                ChatMsg("4", mine = true, text = "Not delivered", timeMs = PREVIEW_TIME_MS, status = MsgStatus.FAILED),
                 onRetry = {},
             )
         }

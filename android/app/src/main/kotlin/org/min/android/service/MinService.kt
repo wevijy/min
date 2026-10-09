@@ -317,9 +317,10 @@ class MinService : Service() {
     /**
      * NET-RENDEZVOUS item 3: a wrapper over [applyTransport] for both
      * launch sites (`ACTION_SET_TRANSPORT` and the actionless reapply) — on
-     * an exception it publishes its text to [transportErrorFanout] (the UI-visible
-     * reason, for example "node not confirmed: dest_hash … did not answer within …"
-     * from `start_combined`), then rethrows the exception —
+     * an exception it publishes its text to [transportErrorFanout] (the reason
+     * for the log, for example "node not confirmed: dest_hash … did not answer
+     * within …" from `start_combined`; the UI shows the localized
+     * `R.string.err_node_connect` instead), then rethrows the exception —
      * the `try/finally` blocks of `launchFfi`/`reapplyTransport` work as before.
      * we do not catch `CancellationException`: it is a coroutine cancellation
      * (shutdown/scope.cancel), not a refusal to apply the transport.
@@ -336,7 +337,7 @@ class MinService : Service() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            transportErrorFanout.emit(e.message ?: "подключение к узлу не удалось")
+            transportErrorFanout.emit(e.message ?: "connecting to the node failed")
             throw e
         }
     }

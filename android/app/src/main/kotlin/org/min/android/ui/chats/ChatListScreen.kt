@@ -872,8 +872,8 @@ private fun DirectRowPreview() {
             DirectRow(
                 item = FeedItem.Direct(
                     peerHashHex = "a1b2c3d4",
-                    title = "Анна",
-                    subtitle = "Увидимся у метро",
+                    title = "Anna",
+                    subtitle = "See you at the metro",
                     lastActivityMs = 0L,
                     unread = 2,
                     pinned = true,
@@ -884,8 +884,8 @@ private fun DirectRowPreview() {
             DirectRow(
                 item = FeedItem.Direct(
                     peerHashHex = "e5f6a7b8",
-                    title = "Константин Константинопольский из соседнего двора",
-                    subtitle = "Очень длинное последнее сообщение, которое не помещается в одну строку списка",
+                    title = "Konstantin Konstantinopolsky from the courtyard next door",
+                    subtitle = "A very long last message that does not fit on a single line of the list",
                     lastActivityMs = 0L,
                     unread = 0,
                 ),
