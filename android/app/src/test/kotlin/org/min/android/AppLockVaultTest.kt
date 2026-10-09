@@ -70,7 +70,7 @@ class AppLockVaultTest {
         assertFalse(v.isEnabled())
         assertFalse(v.hasCredential())
         assertFalse(v.isBiometricEnabled())
-        assertFalse("нет PIN → verify всегда false", v.verify("1234"))
+        assertFalse("no PIN → verify always false", v.verify("1234"))
     }
 
     @Test
@@ -78,7 +78,7 @@ class AppLockVaultTest {
         val (s, _, v) = vault()
         v.setPin("2580")
         assertEquals(
-            "setPin = РОВНО один write (атомарно: cred+enabled+failed=0)",
+            "setPin = EXACTLY one write (atomic: cred+enabled+failed=0)",
             1,
             s.writes,
         )
@@ -102,7 +102,7 @@ class AppLockVaultTest {
         assertFalse(v.hasCredential())
         assertFalse(v.isBiometricEnabled())
         assertFalse(v.verify("4815"))
-        assertEquals("disable обнуляет счётчик failed-attempts", 0, v.failedAttempts())
+        assertEquals("disable resets the failed-attempts counter", 0, v.failedAttempts())
     }
 
     @Test
@@ -110,8 +110,8 @@ class AppLockVaultTest {
         val (_, _, v) = vault()
         // Constructing and attempting biometrics WITHOUT a PIN do not enable the lock.
         assertFalse(v.enableBiometric("1111"))
-        assertFalse("enabled НЕ истинно без PIN", v.isEnabled())
-        assertFalse("биометрия требует заданного PIN", v.isBiometricEnabled())
+        assertFalse("enabled is NOT true without a PIN", v.isEnabled())
+        assertFalse("biometrics require a set PIN", v.isBiometricEnabled())
         v.setPin("1111")
         assertTrue(v.isEnabled())
     }
@@ -155,7 +155,7 @@ class AppLockVaultTest {
         val (s, _, v) = vault()
         assertThrows(IllegalArgumentException::class.java) { v.setPin("12") }
         assertThrows(IllegalArgumentException::class.java) { v.setPin("12ab") }
-        assertEquals("ни один write при невалидном PIN", 0, s.writes)
+        assertEquals("no write on an invalid PIN", 0, s.writes)
         assertFalse(v.isEnabled())
     }
 
@@ -180,7 +180,7 @@ class AppLockVaultTest {
         val v1 = AppLockVault(store, FakeSealer(), d1.sleeper)
         v1.setPin("5566")
         repeat(3) { assertFalse(v1.verify("0000")) }
-        assertEquals("после 3 промахов счётчик в prefs = 3", 3, store.ints[AppLockVault.KEY_FAILED])
+        assertEquals("after 3 misses the counter in prefs = 3", 3, store.ints[AppLockVault.KEY_FAILED])
 
         // Pre-spawn delays: 0 (prior=0), 1s (prior=1), 5s (prior=2).
         assertEquals(listOf(0L, 1_000L, 5_000L), d1.calls)
@@ -189,7 +189,7 @@ class AppLockVaultTest {
         val d2 = DelayRecorder()
         val v2 = AppLockVault(store, FakeSealer(), d2.sleeper)
         assertEquals(
-            "счётчик переживает рестарт (persistent)",
+            "the counter survives a restart (persistent)",
             3,
             v2.failedAttempts(),
         )
@@ -197,7 +197,7 @@ class AppLockVaultTest {
         // Pre-verify sleep = throttleDelayMs(3) = 30s. The recorder captures it.
         assertEquals(listOf(30_000L), d2.calls)
         assertEquals(
-            "после ещё одной неудачи счётчик = 4",
+            "after one more failure the counter = 4",
             4,
             store.ints[AppLockVault.KEY_FAILED],
         )
@@ -223,12 +223,12 @@ class AppLockVaultTest {
         store.ints[AppLockVault.KEY_FAILED] = 1
         try {
             v.verify("0000")
-            error("ожидался throw из sleeper'а")
+            error("expected a throw from the sleeper")
         } catch (_: RuntimeException) {
             // ok — this simulates a force-stop
         }
         assertEquals(
-            "increment произошёл ДО sleep'а (ADB-loop bypass закрыт)",
+            "increment happened BEFORE sleep (ADB-loop bypass closed)",
             2,
             store.ints[AppLockVault.KEY_FAILED],
         )
@@ -242,7 +242,7 @@ class AppLockVaultTest {
         assertFalse(v.verify("0001"))
         assertEquals(2, s.ints[AppLockVault.KEY_FAILED])
         assertTrue(v.verify("3344"))
-        assertEquals("успех сбрасывает счётчик в 0", 0, s.ints[AppLockVault.KEY_FAILED])
+        assertEquals("success resets the counter to 0", 0, s.ints[AppLockVault.KEY_FAILED])
     }
 
     @Test
@@ -253,7 +253,7 @@ class AppLockVaultTest {
         assertEquals(2, s.ints[AppLockVault.KEY_FAILED])
         v.setPin("2222")
         assertEquals(
-            "смена PIN'а сбрасывает счётчик (новый PIN = новая история)",
+            "changing the PIN resets the counter (new PIN = new history)",
             0,
             s.ints[AppLockVault.KEY_FAILED],
         )
@@ -265,20 +265,20 @@ class AppLockVaultTest {
     fun forgot_pin_reset_closes_the_mnemonic_gate_forever() = runTest {
         val (s, _, v) = vault()
         assertEquals(
-            "чистая установка: замка нет — фраза показывается сразу",
+            "clean install: no lock — the phrase is shown right away",
             AppLockVault.SecretAccess.OPEN,
             v.secretAccess(),
         )
         v.setPin("1379")
         assertEquals(
-            "замок включён — свежая проверка PIN'а",
+            "lock is on — a fresh PIN check",
             AppLockVault.SecretAccess.GATED,
             v.secretAccess(),
         )
 
         val before = s.writes
         v.forgotPinReset()
-        assertEquals("forgotPinReset = один write (как disable)", before + 1, s.writes)
+        assertEquals("forgotPinReset = one write (like disable)", before + 1, s.writes)
         // The lock is lifted exactly like disable — the escape from the app remains.
         assertFalse(v.isEnabled())
         assertFalse(v.hasCredential())
@@ -286,7 +286,7 @@ class AppLockVaultTest {
         assertEquals(0, v.failedAttempts())
         // …but the mnemonic gate is closed: that is exactly what was bypassed with one tap.
         assertEquals(
-            "сброс без доказанного владения ⇒ фраза не показывается",
+            "reset without proven ownership ⇒ the phrase is not shown",
             AppLockVault.SecretAccess.DENIED,
             v.secretAccess(),
         )
@@ -297,7 +297,7 @@ class AppLockVaultTest {
         assertEquals(AppLockVault.SecretAccess.GATED, v.secretAccess())
         assertTrue(v.disable("2468"))
         assertEquals(
-            "метка переживает и повторный disable из Settings",
+            "the mark survives a repeated disable from Settings",
             AppLockVault.SecretAccess.DENIED,
             v.secretAccess(),
         )
@@ -330,12 +330,12 @@ class AppLockVaultTest {
     @Test
     fun no_credential_verify_does_not_increment() = runTest {
         val (s, d, v) = vault()
-        assertFalse("нет PIN → verify false", v.verify("0000"))
+        assertFalse("no PIN → verify false", v.verify("0000"))
         assertEquals(
-            "не было credential'а → не было «попытки» → счётчик не растёт",
+            "no credential → no 'attempt' → the counter does not grow",
             0,
             s.ints[AppLockVault.KEY_FAILED] ?: 0,
         )
-        assertTrue("sleep НЕ вызывался без credential'а", d.calls.isEmpty())
+        assertTrue("sleep was NOT called without a credential", d.calls.isEmpty())
     }
 }

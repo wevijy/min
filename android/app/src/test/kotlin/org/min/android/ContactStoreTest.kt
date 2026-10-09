@@ -297,7 +297,7 @@ class ContactStoreTest {
         val prefs = FakePrefs()
         val s = ContactStore(prefs)
         repeat(10) { s.setCachedName("h", "Alice") }
-        assertEquals("десять одинаковых announce — одна запись", 1, prefs.puts.size)
+        assertEquals("ten identical announces — one record", 1, prefs.puts.size)
         assertEquals("Alice", s.cachedName("h"))
 
         // A change of value must be written.
@@ -324,7 +324,7 @@ class ContactStoreTest {
         repeat(5) { s.setCachedStatus("h", "") }
         repeat(5) { s.setCachedName("h", null) }
         assertEquals(0, prefs.puts.size)
-        assertEquals("снимать было нечего — ни одного remove", 0, prefs.removes.size)
+        assertEquals("nothing to remove — not a single remove", 0, prefs.removes.size)
     }
 
     @Test
@@ -334,7 +334,7 @@ class ContactStoreTest {
         s.setCachedName("h", "Alice")
         prefs.puts.clear()
         repeat(4) { s.setCachedName("h", "  ") }
-        assertEquals("первое снятие сработало, остальные — no-op", 1, prefs.removes.size)
+        assertEquals("the first removal worked, the rest are no-ops", 1, prefs.removes.size)
         assertNull(s.cachedName("h"))
         assertEquals(0, prefs.puts.size)
     }

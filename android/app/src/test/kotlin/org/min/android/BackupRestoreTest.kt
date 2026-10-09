@@ -51,7 +51,7 @@ class BackupRestoreTest {
 
         BackupRestore.clearForRestore(s)
 
-        assertEquals("ровно один atomic commit", 1, s.writes)
+        assertEquals("exactly one atomic commit", 1, s.writes)
         assertEquals(
             setOf(MinApp.KEY_ACTIVE_ID, RecoverySession.KEY_RECOVERY_BLOB),
             s.lastStrings.keys,
@@ -112,7 +112,7 @@ class BackupRestoreTest {
         assertFalse(File(dir, "alice.identity").exists())
         assertFalse(File(dir, "alice.seed").exists())
         assertFalse(File(dir, "alice").exists())
-        assertTrue("неотносящиеся файлы целы", File(dir, "config.toml").exists())
+        assertTrue("unrelated files intact", File(dir, "config.toml").exists())
         assertTrue(File(dir, "keep.txt").exists())
         dir.deleteRecursively()
     }
@@ -143,10 +143,10 @@ class BackupRestoreTest {
         assertFalse(File(dir, "alice.identity").exists())
         assertFalse(File(dir, "alice.seed").exists())
         assertFalse(File(dir, "alice").exists())
-        assertTrue("посторонний файл не трогаем", File(dir, "config.toml").exists())
+        assertTrue("do not touch a foreign file", File(dir, "config.toml").exists())
         // …but not into nowhere: three records lie in staging.
-        assertEquals("перенесено записей", 3, point.staged)
-        assertEquals("перенос не удался для", emptyList<String>(), point.failed)
+        assertEquals("records transferred", 3, point.staged)
+        assertEquals("transfer failed for", emptyList<String>(), point.failed)
         assertEquals("id-alice", File(point.staging, "alice.identity").readText())
         assertEquals("db-alice", File(point.staging, "alice/messages.db").readText())
         // B′ is still before B: the pointers are cleared.
@@ -164,12 +164,12 @@ class BackupRestoreTest {
         File(dir, "bob.seed").writeText("seed-bob")
         File(dir, "alice").apply { mkdirs() }.let { File(it, "messages.db").writeText("db-bob") }
 
-        assertTrue("откат обязан быть полным", BackupRestore.rollbackRestore(dir, store, point))
+        assertTrue("rollback must be complete", BackupRestore.rollbackRestore(dir, store, point))
 
         assertEquals("id-alice", File(dir, "alice.identity").readText())
         assertEquals("seed-alice", File(dir, "alice.seed").readText())
         assertEquals(
-            "полу-записанный чужой store обязан уступить прежнему",
+            "a half-written foreign store must yield to the previous one",
             "db-alice",
             File(dir, "alice/messages.db").readText(),
         )
@@ -178,7 +178,7 @@ class BackupRestoreTest {
         assertTrue(store.bool(MinApp.KEY_ONBOARDED))
         assertTrue(store.bool(RecoverySession.KEY_RECOVERY_SET))
         assertTrue(store.bool(RecoverySession.KEY_REQUIRES_PASSPHRASE))
-        assertFalse("staging обязан исчезнуть после полного отката", point.staging.exists())
+        assertFalse("staging must disappear after a full rollback", point.staging.exists())
         dir.deleteRecursively()
     }
 
@@ -190,9 +190,9 @@ class BackupRestoreTest {
 
         BackupRestore.rollbackRestore(dir, store, point)
 
-        assertEquals("откат указателей — ровно один commit", writesAfterStaging + 1, store.writes)
+        assertEquals("pointer rollback — exactly one commit", writesAfterStaging + 1, store.writes)
         assertEquals(
-            "ключи отката обязаны совпадать с ключами clearForRestore",
+            "rollback keys must match the clearForRestore keys",
             setOf(MinApp.KEY_ACTIVE_ID, RecoverySession.KEY_RECOVERY_BLOB),
             store.lastStrings.keys,
         )
@@ -213,7 +213,7 @@ class BackupRestoreTest {
         val point = BackupRestore.stageForRestore(dir, store)
         BackupRestore.discardRestorePoint(point)
         assertFalse(point.staging.exists())
-        assertEquals("боевой каталог не должен нести следов", 1, dir.listFiles()!!.size)
+        assertEquals("the live directory must carry no traces", 1, dir.listFiles()!!.size)
         dir.deleteRecursively()
     }
 
@@ -231,7 +231,7 @@ class BackupRestoreTest {
         assertFalse(File(point.staging, "mallory.identity").exists())
         assertEquals(3, point.staged)
         BackupRestore.rollbackRestore(dir, store, point)
-        assertFalse("чужой identity не имеет права воскреснуть", File(dir, "mallory.identity").exists())
+        assertFalse("a foreign identity must not get to resurrect", File(dir, "mallory.identity").exists())
         dir.deleteRecursively()
     }
 
@@ -242,7 +242,7 @@ class BackupRestoreTest {
         val (dir, store) = sceneWithAccount()
         val point = BackupRestore.stageForRestore(dir, store)
         val again = BackupRestore.stageForRestore(dir, store)
-        assertEquals("во втором заходе уносить уже нечего", 0, again.staged)
+        assertEquals("on the second pass there is nothing left to remove", 0, again.staged)
         assertEquals(point.staging.absolutePath, again.staging.absolutePath)
         dir.deleteRecursively()
     }

@@ -36,16 +36,16 @@ class GroupLeaveWarningTest {
         val candidates =
             listOf(File("src/main/res"), File("app/src/main/res"), File("android/app/src/main/res"))
         val root = candidates.firstOrNull { it.isDirectory }
-        assertTrue("не найдено src/main/res (cwd=${File(".").absolutePath}) — прибор сломан", root != null)
+        assertTrue("src/main/res not found (cwd=${File(".").absolutePath}) — the probe is broken", root != null)
         return root!!
     }
 
     private fun leaveBody(locale: String): String {
         val xml = File(resRoot(), "$locale/strings.xml")
-        assertTrue("нет ${xml.path}", xml.isFile)
+        assertTrue("missing ${xml.path}", xml.isFile)
         val m = Regex("""<string name="group_leave_body">(.*?)</string>""", RegexOption.DOT_MATCHES_ALL)
             .find(xml.readText())
-        assertTrue("в $locale нет group_leave_body — прибор смотрит не туда", m != null)
+        assertTrue("no group_leave_body in $locale — the probe is looking in the wrong place", m != null)
         return m!!.groupValues[1]
     }
 
@@ -61,7 +61,7 @@ class GroupLeaveWarningTest {
             if (!body.contains(owner)) offenders += "$locale: не сказано, что окончательно удаляет владелец"
             if (!body.contains(key)) offenders += "$locale: не сказано, что ключ остаётся в группе"
         }
-        assertEquals("рассмотрено локалей", locales.size, checked)
-        assertEquals("предупреждение при выходе неполное: $offenders", emptyList<String>(), offenders)
+        assertEquals("locales examined", locales.size, checked)
+        assertEquals("leave warning is incomplete: $offenders", emptyList<String>(), offenders)
     }
 }
