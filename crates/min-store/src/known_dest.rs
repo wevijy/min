@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Disk-backed snapshot для `PathTable` (G16 из gap-analysis).
+//! Disk-backed snapshot for `PathTable` (G16 from gap-analysis).
 //!
-//! При старте: загрузить весь снепшот в in-RAM `PathTable`.
-//! Периодически (или на announce-receive): upsert одной записи.
-//! GC по TTL делает сам `PathTable::gc` в RAM; на диске следующий snapshot перепишет.
+//! On startup: load the whole snapshot into the in-RAM `PathTable`.
+//! Periodically (or on announce receipt): upsert of a single record.
+//! TTL GC is done in RAM by `PathTable::gc`; on disk the next snapshot rewrites it.
 
 use min_identity::{ADDRESS_LEN, CORE_PUBLIC_LEN, HYBRID_PUBLIC_LEN};
 use rusqlite::{params, OptionalExtension};
@@ -13,9 +13,9 @@ use crate::{Result, Store, StoreError};
 #[derive(Debug, Clone)]
 pub struct KnownDest {
     pub dest_hash: [u8; ADDRESS_LEN],
-    /// Публичная identity пира в persist-представлении: [`HYBRID_PUBLIC_LEN`]
-    /// байт, если PQ-ключ получен, либо [`CORE_PUBLIC_LEN`] (core-only), если
-    /// ещё нет. Разбирать — только через `PublicIdentity::from_stored_bytes`.
+    /// The peer's public identity in persist form: [`HYBRID_PUBLIC_LEN`]
+    /// bytes if the PQ key was received, or [`CORE_PUBLIC_LEN`] (core-only) if
+    /// not yet. Parse only via `PublicIdentity::from_stored_bytes`.
     pub identity_pub: Vec<u8>,
     pub next_hop: Option<[u8; ADDRESS_LEN]>,
     pub hops: u8,
@@ -68,32 +68,32 @@ fn prekey_from_columns(
 }
 
 impl KnownDest {
-    /// ANNOUNCE-A2: получен ли PQ-ключ пира. `false` — запись core-only,
-    /// то есть «путь знаем, PQ-бандл ещё не подтянут» (A3/A4).
+    /// ANNOUNCE-A2: whether the peer's PQ key was received. `false` means a core-only record,
+    /// i.e. "path known, PQ bundle not yet fetched" (A3/A4).
     pub fn is_pq_bound(&self) -> bool {
         self.identity_pub.len() == HYBRID_PUBLIC_LEN
     }
 }
 
 impl Store {
-    /// Upsert одну запись по `dest_hash`.
+    /// Upsert one record by `dest_hash`.
     ///
-    /// ANNOUNCE-A2: семантика зависит от того, несёт ли `entry` PQ-ключ.
+    /// ANNOUNCE-A2: the semantics depend on whether `entry` carries a PQ key.
     ///
-    /// - **hybrid** (`is_pq_bound`) — полная замена строки. Такая запись
-    ///   проверяема против адреса (S8c: `dest_hash` коммитит к ML-DSA pub),
-    ///   поэтому она вправе перезаписать всё, включая пре-ключ.
-    /// - **core-only** — обновляются ТОЛЬКО путевые поля (`next_hop`, `hops`,
-    ///   `last_seen_ms`); `identity_pub` и `prekey` существующей строки
-    ///   остаются нетронутыми.
+    /// - **hybrid** (`is_pq_bound`) — full row replacement. Such a record is
+    ///   verifiable against the address (S8c: `dest_hash` commits to the ML-DSA pub),
+    ///   so it may overwrite everything, including the prekey.
+    /// - **core-only** — ONLY path fields are updated (`next_hop`, `hops`,
+    ///   `last_seen_ms`); the existing row's `identity_pub` and `prekey`
+    ///   stay untouched.
     ///
-    /// Второе правило — не оптимизация, а условие работоспособности слим-
-    /// announce (A5): после слима КАЖДЫЙ announce станет частичным, и
-    /// `INSERT OR REPLACE` стирал бы 6.9 КБ PQ-бандла, добытые A3, при каждом
-    /// приёме визитки — бандл перезапрашивался бы вечно. Побочно core-only
-    /// announce не может переписать уже известные ключи пира: слим-визитку
-    /// нельзя пересчитать в адрес, значит доверять ей замену ключей нельзя
-    /// (TOFU остаётся за первой проверяемой записью, ср. SEC-15).
+    /// The second rule is not an optimization but a working condition of slim-
+    /// announce (A5): after slimming, EVERY announce becomes partial, and
+    /// `INSERT OR REPLACE` would wipe the 6.9 KB PQ bundle obtained by A3 on every
+    /// announce receipt, so the bundle would be re-requested forever. Side effect: core-only
+    /// announce cannot overwrite a peer's known keys: a slim announce cannot be
+    /// recomputed into an address, so it cannot be trusted to replace keys
+    /// (TOFU stays with the first verifiable record, cf. SEC-15).
     pub fn known_dest_upsert(&self, entry: &KnownDest) -> Result<()> {
         let len = entry.identity_pub.len();
         if len != CORE_PUBLIC_LEN && len != HYBRID_PUBLIC_LEN {
@@ -136,37 +136,37 @@ impl Store {
         Ok(())
     }
 
-    /// ANNOUNCE-A6 S5 (`ANNOUNCE-A5-COREONLY-TOFU`): забыть **непроверенную**
-    /// запись об адресе. Возвращает `true`, если строка была удалена.
+    /// ANNOUNCE-A6 S5 (`ANNOUNCE-A5-COREONLY-TOFU`): forget an **unverified**
+    /// record about the address. Returns `true` if the row was deleted.
     ///
-    /// # Зачем понадобилось
+    /// # Why it was needed
     ///
-    /// Правило A2 («core-only upsert не трогает ключи») защищает проверенную
-    /// запись — и заодно делает НЕПРОВЕРЕННУЮ несменяемой. После слима (A5)
-    /// визитка адрес не доказывает, поэтому любой узел вправе назвать чужой
-    /// адрес со своими core-ключами; первая такая визитка занимала слот, а
-    /// заменить её было нечем — бандл у неё не сходится по адресу, и каждая
-    /// отправка упиралась в `PqBundleFailed` до истечения TTL пути. Правило A2
-    /// при этом верное, менять его нельзя: лечение — не в кодеке, а в политике
-    /// TOFU среди непроверенных.
+    /// The A2 rule ("core-only upsert does not touch keys") protects a verified
+    /// record — and also makes an UNVERIFIED one immutable. After slimming (A5),
+    /// an announce does not prove the address, so any node may claim someone else's
+    /// address with its own core keys; the first such announce took the slot, and
+    /// there was nothing to replace it with — its bundle does not match the address, and each
+    /// send hit `PqBundleFailed` until the path TTL expired. The A2 rule
+    /// is correct and must not change: the cure is not in the codec but in the
+    /// TOFU policy among unverified records.
     ///
-    /// # Почему безопасно
+    /// # Why it is safe
     ///
-    /// Условие `length(identity_pub) = CORE_PUBLIC_LEN` стоит **в самом SQL**,
-    /// а не у вызывающего: проверенную (hybrid) запись этот метод не удалит
-    /// никогда, чей бы код его ни позвал. Значит TOFU-«первопроходец»
-    /// сменяем, а доказанная бандлом личность — нет.
+    /// The condition `length(identity_pub) = CORE_PUBLIC_LEN` is **in the SQL itself**,
+    /// not in the caller: a verified (hybrid) record is never deleted by this method,
+    /// whoever calls it. So a TOFU "first mover" can be replaced, but an identity
+    /// proven by the bundle cannot.
     ///
-    /// # Честная цена
+    /// # Honest cost
     ///
-    /// Вызывать это следует только по ДОКАЗАТЕЛЬСТВУ ошибочности записи —
-    /// `PqBundleError::AddressMismatch`, то есть «бандл приехал и не сошёлся с
-    /// адресом». Атакующий НА ПУТИ может вызвать такой отказ и для верной
-    /// core-only записи, то есть заставить её переучиваться с ближайшей
-    /// визитки. Это осознанный размен: он и так может ронять пакеты, зато
-    /// сеть теперь СХОДИТСЯ (честная визитка, выиграв один раунд, замыкается
-    /// бандлом и становится неприкосновенной), а не залипает на первом
-    /// подделавшем.
+    /// This may only be called on PROOF that the record is wrong —
+    /// `PqBundleError::AddressMismatch`, i.e. "the bundle arrived but did not match the
+    /// address". An attacker ON THE PATH can trigger this refusal even for a valid
+    /// core-only record, i.e. force it to re-learn from the nearest announce.
+    /// This is a deliberate trade-off: it could already drop packets, but now
+    /// the network CONVERGES (an honest announce, after winning one round, is locked in
+    /// by its bundle and becomes immutable), rather than sticking to the first
+    /// forger.
     pub fn known_dest_forget_unverified(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
         let removed = self.conn.execute(
             "DELETE FROM known_destinations \
@@ -176,30 +176,30 @@ impl Store {
         Ok(removed > 0)
     }
 
-    /// Загрузить все записи.
+    /// Load all records.
     ///
-    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: для warm-up'а PathTable звать НЕ
-    /// это, а [`Self::known_dest_load_recent`] — здесь нет ни `ORDER BY`, ни
-    /// `LIMIT`, поэтому при таблице больше RAM-потолка выбор «какие пути
-    /// переживут старт» доставался порядку обхода SQLite.
+    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: for PathTable warm-up, call NOT
+    /// this, but [`Self::known_dest_load_recent`] — there is no `ORDER BY` nor
+    /// `LIMIT` here, so with a table larger than the RAM cap, the choice of "which paths
+    /// survive startup" was left to SQLite's scan order.
     pub fn known_dest_load_all(&self) -> Result<Vec<KnownDest>> {
         self.known_dest_load_recent(usize::MAX)
     }
 
-    /// Загрузить не больше `limit` САМЫХ СВЕЖИХ записей (warm-up для PathTable
-    /// на старте).
+    /// Load at most `limit` MOST RECENT records (warm-up for PathTable
+    /// at startup).
     ///
-    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: порядок и потолок здесь — не
-    /// оптимизация. У PathTable свой потолок ([`min_path::MAX_KNOWN_
-    /// DESTINATIONS`] у вызывающего), и когда строк на диске больше, лишние
-    /// всё равно будут вытеснены — вопрос лишь в том, какие. Без `ORDER BY`
-    /// это решал порядок обхода `HashMap`, то есть контактов пользователя
-    /// среди переживших старт могло не оказаться. Плюс весь набор грузился в
-    /// `Vec` до всякой фильтрации.
+    /// `PATH-WARMUP-UNORDERED-OVER-CAP`: the order and the cap here are not an
+    /// optimization. PathTable has its own cap ([`min_path::MAX_KNOWN_
+    /// DESTINATIONS`] at the caller), and when there are more rows on disk, the extras
+    /// will be evicted anyway — the question is only which. Without `ORDER BY`,
+    /// the `HashMap` scan order decided, i.e. the user's contacts might not be among
+    /// the survivors of startup. Plus the whole set was loaded into a
+    /// `Vec` before any filtering.
     ///
-    /// Потолок приходит параметром, а не константой: число живёт у PathTable,
-    /// а `min-path` в зависимостях `min-store` не числится — вторая копия
-    /// 4096 разъехалась бы молча.
+    /// The cap comes in as a parameter, not a constant: the number lives in PathTable,
+    /// and `min-path` is not a dependency of `min-store` — a second copy of
+    /// 4096 would drift apart silently.
     pub fn known_dest_load_recent(&self, limit: usize) -> Result<Vec<KnownDest>> {
         let limit: i64 = limit.try_into().unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
@@ -241,26 +241,26 @@ impl Store {
         Ok(rows)
     }
 
-    /// `KNOWN-DEST-NEVER-PURGED`: снять с диска то, что таблица уже не имеет
-    /// права хранить — просроченные строки и всё сверх потолка.
+    /// `KNOWN-DEST-NEVER-PURGED`: remove from disk what the table no longer has
+    /// the right to store — expired rows and everything above the cap.
     ///
-    /// Возвращает число удалённых строк.
+    /// Returns the number of deleted rows.
     ///
-    /// # Зачем
+    /// # Why
     ///
-    /// `known_destinations` была единственной персистентной таблицей без TTL и
-    /// без потолка: все `DELETE` по ней точечные, а TTL применялся лишь как
-    /// фильтр НА ЧТЕНИИ при warm-up'е. Пишется она безусловно на каждую
-    /// прошедшую verify визитку, причём **до** того, как сработает RAM-потолок
-    /// (`MAX_KNOWN_DESTINATIONS`), — то есть диск рос даже когда память уже
-    /// вытесняла. При потолке скорости 128 визиток за 60 с с одного соседа это
-    /// 184 320 строк в сутки.
+    /// `known_destinations` was the only persistent table without TTL and
+    /// without a cap: all its `DELETE`s are point deletes, and TTL was applied only as a
+    /// filter ON READ during warm-up. It is written unconditionally for every
+    /// announce that passed verify, and **before** the RAM cap kicks in —
+    /// (`MAX_KNOWN_DESTINATIONS`), i.e. the disk grew even when memory was already evicting.
+    /// At a rate of 128 announces per 60 s from one neighbour, that is
+    /// 184 320 rows per day.
     ///
-    /// # Границы
+    /// # Bounds
     ///
-    /// Оба числа приходят параметрами по той же причине, что у
-    /// [`Self::known_dest_load_recent`]: их владелец — PathTable, а не эта
-    /// таблица. Порядок вытеснения — `last_seen_ms`, тот же, что у RAM-LRU.
+    /// Both numbers come in as parameters for the same reason as in
+    /// [`Self::known_dest_load_recent`]: their owner is PathTable, not this
+    /// table. The eviction order is `last_seen_ms`, the same as the RAM-LRU.
     pub fn known_dest_prune(&self, max_rows: usize, ttl_ms: i64, now_ms: i64) -> Result<usize> {
         let expired = self.conn.execute(
             "DELETE FROM known_destinations WHERE ?1 - last_seen_ms > ?2",
@@ -289,17 +289,17 @@ impl Store {
                 |row| Ok(prekey_from_columns(row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        // `optional()` снимает «нет строки» → внешний None; внутренний None —
-        // строка есть, но пре-ключа нет. Оба схлопываем в единый None.
+        // `optional()` strips "no row" → outer None; inner None —
+        // the row exists, but there is no prekey. Both are collapsed into one None.
         Ok(prekey.flatten())
     }
 
-    /// `BUNDLE-B-LAZY-PULL`: отметить, что офлайн пре-ключ этого пира нам
-    /// понадобится, — то есть мы собираемся ему писать. Идемпотентно: повторная
-    /// отметка обновляет только время.
+    /// `BUNDLE-B-LAZY-PULL`: mark that this peer's offline prekey will be needed by us,
+    /// i.e. we intend to write to it. Idempotent: a repeat mark
+    /// only refreshes the time.
     ///
-    /// Отметка живёт отдельно от строки о пире намеренно (см. миграцию 0023):
-    /// её ставят в момент, когда о пире может быть не известно ещё ничего.
+    /// The mark lives apart from the peer's row on purpose (see migration 0023):
+    /// it is set at a moment when nothing may yet be known about the peer.
     pub fn prekey_wanted_mark(&self, dest_hash: [u8; ADDRESS_LEN], now_ms: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO prekey_wanted (dest_hash, marked_at_ms) VALUES (?1, ?2) \
@@ -309,20 +309,20 @@ impl Store {
         Ok(())
     }
 
-    /// `BUNDLE-B-LAZY-PULL`: стоит ли на этом пире **непротухшая** отметка
-    /// «нужен офлайн пре-ключ». Единственный гейт, пропускающий запрос части Б
-    /// в эфир.
+    /// `BUNDLE-B-LAZY-PULL`: whether this peer has a **non-expired** mark
+    /// "needs an offline prekey". The only gate that lets a part-B request
+    /// onto the air.
     ///
-    /// `PREKEY-WANTED-NEVER-EXPIRES`: отметка обновляется только новым
-    /// осознанным действием (`note_prekey_intent`), поэтому бессрочная отметка
-    /// означала бы, что пир, которому написали однажды, возит часть Б при
-    /// КАЖДОЙ новой привязке бандла — годы спустя. Срок годности задаёт
-    /// вызывающий: `ttl_ms` — политика узла, а не store'а (то же разделение,
-    /// что у [`Store::propagation_gc`]).
+    /// `PREKEY-WANTED-NEVER-EXPIRES`: the mark is refreshed only by a new
+    /// deliberate action (`note_prekey_intent`), so an unlimited mark would mean that a peer
+    /// we once wrote to keeps carrying part B with every new bundle binding — years later.
+    /// The expiry is set by the caller: `ttl_ms` is node policy, not the store's
+    /// (the same split as
+    /// [`Store::propagation_gc`]).
     ///
-    /// Граница включающая: отметка ровно возраста `ttl_ms` ещё считается
-    /// намерением — иначе она и [`Store::prekey_wanted_gc`] разошлись бы на
-    /// одну миллисекунду.
+    /// The boundary is inclusive: a mark exactly `ttl_ms` old still counts as an
+    /// intent — otherwise it and [`Store::prekey_wanted_gc`] would diverge by
+    /// one millisecond.
     pub fn prekey_wanted_is_set(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -341,16 +341,16 @@ impl Store {
         Ok(found.is_some())
     }
 
-    /// `PREKEY-WANTED-NEVER-EXPIRES`: удалить отметки старше `ttl_ms`
-    /// относительно `now_ms`. Возвращает число удалённых строк.
+    /// `PREKEY-WANTED-NEVER-EXPIRES`: delete marks older than `ttl_ms`
+    /// relative to `now_ms`. Returns the number of deleted rows.
     ///
-    /// Решение гейт принимает и без GC ([`Store::prekey_wanted_is_set`] сам
-    /// смотрит на возраст) — эта уборка нужна ради строки, а не ради решения:
-    /// «я собирался написать по этому адресу» есть per-peer метаданные, и
-    /// хранить их дольше срока годности незачем.
+    /// The gate decides without GC too ([`Store::prekey_wanted_is_set`] checks the age
+    /// itself) — this cleanup is for the row's sake, not for the decision:
+    /// "I intended to write to this address" is per-peer metadata, and
+    /// there is no reason to keep it beyond its expiry.
     ///
-    /// Снятие отметки при удалении контакта живёт НЕ здесь: `forget_contact`
-    /// стирает её своим SQL внутри общей транзакции wipe'а (`contact.rs`).
+    /// Removing the mark when a contact is deleted does NOT live here: `forget_contact`
+    /// erases it with its own SQL inside the common wipe transaction (`contact.rs`).
     pub fn prekey_wanted_gc(&self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
         let cutoff = now_ms.saturating_sub(ttl_ms);
         let removed = self.conn.execute(
@@ -360,10 +360,10 @@ impl Store {
         Ok(removed)
     }
 
-    /// ANNOUNCE-A3b: одна запись по `dest_hash`. Нужна там, где адрес уже
-    /// известен и грузить всю таблицу (`known_dest_load_all`) незачем: привязка
-    /// PQ-бандла случается на каждый новый контакт и должна сохранить путевые
-    /// поля существующей строки (hybrid-upsert заменяет строку целиком).
+    /// ANNOUNCE-A3b: one record by `dest_hash`. Needed where the address is already
+    /// known and loading the whole table (`known_dest_load_all`) is pointless: binding a
+    /// PQ bundle happens for each new contact and must preserve the path
+    /// fields of the existing row (hybrid upsert replaces the row whole).
     pub fn known_dest_get(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<Option<KnownDest>> {
         let row = self
             .conn
@@ -411,7 +411,7 @@ impl Store {
 mod tests {
     use super::*;
 
-    /// Core-only запись (PQ-ключ ещё не получен).
+    /// Core-only record (PQ key not yet received).
     fn entry(h: u8, hops: u8, last_seen: i64, next: Option<u8>) -> KnownDest {
         KnownDest {
             dest_hash: [h; ADDRESS_LEN],
@@ -432,8 +432,8 @@ mod tests {
         }
     }
 
-    /// Bound-запись: тот же пир, но с PQ-ключом. Содержимое блоба store не
-    /// разбирает — здесь важна только его длина.
+    /// Bound record: the same peer, but with a PQ key. The store does not
+    /// parse the blob — only its length matters here.
     fn hybrid_entry(h: u8, hops: u8, last_seen: i64, next: Option<u8>) -> KnownDest {
         KnownDest {
             identity_pub: vec![h; HYBRID_PUBLIC_LEN],
@@ -441,8 +441,8 @@ mod tests {
         }
     }
 
-    /// A6 S5: непроверенная запись сменяема — иначе визитка-«первопроходец»
-    /// на чужой адрес запирала пира до истечения TTL пути.
+    /// A6 S5: an unverified record is replaceable — otherwise an announce "first mover"
+    /// for someone else's address would lock the peer until the path TTL expired.
     #[test]
     fn forget_unverified_removes_core_only_row() {
         let store = Store::open_in_memory().unwrap();
@@ -451,15 +451,15 @@ mod tests {
             .known_dest_forget_unverified([1; ADDRESS_LEN])
             .unwrap());
         assert!(store.known_dest_get([1; ADDRESS_LEN]).unwrap().is_none());
-        // Слот свободен: следующая визитка занимает его как новая запись.
+        // The slot is free: the next announce takes it as a new record.
         store.known_dest_upsert(&entry(1, 1, 200, Some(3))).unwrap();
         let back = store.known_dest_get([1; ADDRESS_LEN]).unwrap().unwrap();
         assert_eq!(back.hops, 1);
     }
 
-    /// **Главное свойство**: доказанную бандлом личность не удаляет никто.
-    /// Условие живёт в SQL, поэтому свойство держится независимо от того,
-    /// какой код позовёт метод.
+    /// **Key property**: nobody deletes an identity proven by the bundle.
+    /// The condition lives in SQL, so the property holds regardless of
+    /// which code calls the method.
     #[test]
     fn forget_unverified_never_touches_a_bound_row() {
         let store = Store::open_in_memory().unwrap();
@@ -483,16 +483,16 @@ mod tests {
 
     // ─── KNOWN-DEST-NEVER-PURGED ────────────────────────────────────────────
 
-    /// Таблица была единственной персистентной без TTL и без потолка: TTL
-    /// применялся лишь как фильтр НА ЧТЕНИИ, а строки оставались на диске
-    /// навсегда. Прибор — счёт строк после уборки, и он же справка об
-    /// исполнении: до уборки строк ровно столько, сколько положено.
+    /// The table was the only persistent one without TTL and without a cap: TTL
+    /// was applied only as a filter ON READ, and rows stayed on disk
+    /// forever. The instrument is the row count after cleanup, and it is also the execution
+    /// proof: before cleanup there are exactly as many rows as expected.
     #[test]
     fn prune_drops_expired_rows() {
         let store = Store::open_in_memory().unwrap();
         let ttl_ms = 1_000i64;
         let now_ms = 10_000i64;
-        // 1 свежая, 2 просроченные.
+        // 1 fresh, 2 expired.
         store.known_dest_upsert(&entry(1, 0, now_ms, None)).unwrap();
         store.known_dest_upsert(&entry(2, 0, 8_000, None)).unwrap();
         store.known_dest_upsert(&entry(3, 0, 100, None)).unwrap();
@@ -505,8 +505,8 @@ mod tests {
         assert_eq!(left[0].dest_hash, [1; ADDRESS_LEN]);
     }
 
-    /// Вторая половина уборки: потолок. Без него поток визиток растил таблицу
-    /// на диске даже тогда, когда RAM-потолок уже вытеснял.
+    /// The second half of the cleanup: the cap. Without it, a stream of announces grew the table
+    /// on disk even when the RAM cap was already evicting.
     #[test]
     fn prune_enforces_the_row_cap_keeping_the_freshest() {
         let store = Store::open_in_memory().unwrap();
@@ -517,7 +517,7 @@ mod tests {
         }
         assert_eq!(store.known_dest_load_all().unwrap().len(), 10);
 
-        // TTL заведомо не срабатывает — режет только потолок.
+        // TTL deliberately does not fire here — only the cap cuts.
         let pruned = store.known_dest_prune(4, i64::MAX / 4, 2_000).unwrap();
         assert_eq!(pruned, 6);
         let mut left = store.known_dest_load_all().unwrap();
@@ -540,9 +540,9 @@ mod tests {
 
     // ─── PATH-WARMUP-UNORDERED-OVER-CAP ─────────────────────────────────────
 
-    /// Warm-up обязан получать САМЫЕ СВЕЖИЕ строки, а не произвольные: у
-    /// PathTable свой потолок, и лишние всё равно будут вытеснены — вопрос,
-    /// какие. Без `ORDER BY` это решал порядок обхода SQLite.
+    /// Warm-up must get the MOST RECENT rows, not arbitrary ones: PathTable has its own cap,
+    /// and the extras will be evicted anyway — the question is
+    /// which. Without `ORDER BY` SQLite's scan order decided it.
     #[test]
     fn load_recent_returns_the_freshest_in_order() {
         let store = Store::open_in_memory().unwrap();
@@ -557,8 +557,8 @@ mod tests {
             vec![6, 5, 4],
             "по убыванию last_seen_ms, ровно limit строк"
         );
-        // Справка об исполнении: без потолка видно все шесть — то есть
-        // усечение сделал `LIMIT`, а не пустая таблица.
+        // Execution proof: without the cap all six are visible — that is, the truncation
+        // was done by `LIMIT`, not by an empty table.
         assert_eq!(store.known_dest_load_all().unwrap().len(), 6);
     }
 
@@ -589,8 +589,8 @@ mod tests {
         assert_eq!(loaded[0].next_hop, Some([9; ADDRESS_LEN]));
     }
 
-    /// A3b: точечное чтение видит ту же строку, что и `load_all`, и честно
-    /// отдаёт `None` для незнакомого адреса.
+    /// A3b: a point read sees the same row as `load_all`, and honestly
+    /// returns `None` for an unknown address.
     #[test]
     fn get_single_row() {
         let store = Store::open_in_memory().unwrap();
@@ -623,12 +623,12 @@ mod tests {
     #[test]
     fn prekey_roundtrip_and_lookup() {
         let store = Store::open_in_memory().unwrap();
-        // Пир БЕЗ пре-ключа: и load_all, и точечный lookup дают None.
+        // A peer WITHOUT a prekey: both load_all and the point lookup give None.
         store.known_dest_upsert(&entry(1, 0, 100, None)).unwrap();
         assert!(store.known_dest_load_all().unwrap()[0].prekey.is_none());
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_none());
 
-        // Пир С пре-ключом: значение переживает round-trip и достаётся точечно.
+        // A peer WITH a prekey: the value survives the round-trip and is fetched point-wise.
         let pk = test_prekey(0xAB);
         let mut e = entry(2, 0, 200, None);
         e.prekey = Some(pk.clone());
@@ -645,21 +645,21 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.prekey, Some(pk));
 
-        // Неизвестный dest_hash — тоже None (нет строки).
+        // Unknown dest_hash — also None (no row).
         assert!(store.known_dest_prekey([9; ADDRESS_LEN]).unwrap().is_none());
     }
 
-    /// TTL, на котором проверяется срок годности отметки. Значение
-    /// произвольное и маленькое: политика узла (`PREKEY_WANTED_TTL_MS`) здесь
-    /// ни при чём — store обязан считать по тому числу, которое ему дали.
+    /// TTL against which the mark's expiry is checked. The value is
+    /// arbitrary and small: the node policy (`PREKEY_WANTED_TTL_MS`) has nothing to do with it —
+    /// the store must compute with the number it was given.
     const TEST_TTL_MS: i64 = 1_000;
 
     #[test]
     fn prekey_wanted_survives_the_bundle_binding_that_replaces_the_row() {
-        // `BUNDLE-B-LAZY-PULL`: отметка ставится ДО того, как о пире хоть что-то
-        // известно (QR несёт один dest_hash), и обязана пережить hybrid-upsert —
-        // тот заменяет строку `known_destinations` целиком. Колонка в этой
-        // таблице обнулялась бы на каждой привязке бандла.
+        // `BUNDLE-B-LAZY-PULL`: the mark is set BEFORE anything is known about the peer
+        // (the QR carries one dest_hash), and must survive the hybrid upsert —
+        // which replaces the `known_destinations` row whole. The column in this
+        // table would be zeroed on every bundle binding.
         let store = Store::open_in_memory().unwrap();
         let dest = [1u8; ADDRESS_LEN];
         assert!(!store
@@ -670,10 +670,10 @@ mod tests {
         assert!(store
             .prekey_wanted_is_set(dest, 1_000, TEST_TTL_MS)
             .unwrap());
-        // Строки о пире всё ещё нет — намерение от неё не зависит.
+        // The peer's row still does not exist — the intent does not depend on it.
         assert!(store.known_dest_get(dest).unwrap().is_none());
 
-        // Пир познакомился: часть А привязана, строка заменена целиком.
+        // The peer became known: part A is bound, the row replaced whole.
         store
             .known_dest_upsert(&hybrid_entry(1, 0, 100, None))
             .unwrap();
@@ -685,32 +685,32 @@ mod tests {
         );
     }
 
-    /// `PREKEY-WANTED-NEVER-EXPIRES`: гейт смотрит на ВОЗРАСТ отметки, и
-    /// граница проверяется точным числом — «примерно через TTL» не отличило бы
-    /// работающий срок годности от съехавшего на порядок.
+    /// `PREKEY-WANTED-NEVER-EXPIRES`: the gate looks at the AGE of the mark, and
+    /// the boundary is checked by an exact number — "roughly one TTL" would not tell a
+    /// working expiry from one drifted by an order of magnitude.
     #[test]
     fn prekey_wanted_expires_exactly_at_the_ttl_edge() {
         let store = Store::open_in_memory().unwrap();
         let dest = [1u8; ADDRESS_LEN];
         store.prekey_wanted_mark(dest, 5_000).unwrap();
 
-        // Ровно возраст TTL — ещё намерение (граница включающая).
+        // Exactly TTL old — still an intent (the boundary is inclusive).
         assert!(store
             .prekey_wanted_is_set(dest, 5_000 + TEST_TTL_MS, TEST_TTL_MS)
             .unwrap());
-        // Одной миллисекундой позже — уже нет.
+        // One millisecond later — no longer.
         assert!(!store
             .prekey_wanted_is_set(dest, 5_001 + TEST_TTL_MS, TEST_TTL_MS)
             .unwrap());
 
-        // Новое осознанное действие возвращает отметку: TTL меряет время с
-        // ПОСЛЕДНЕГО обращения к пиру, а не с первого.
+        // A new deliberate action renews the mark: the TTL measures time since the
+        // LAST contact with the peer, not since the first.
         store.prekey_wanted_mark(dest, 9_000).unwrap();
         assert!(store
             .prekey_wanted_is_set(dest, 9_000 + TEST_TTL_MS, TEST_TTL_MS)
             .unwrap());
-        // И это ОБНОВЛЕНИЕ, а не вторая строка: иначе «свежая» и «протухшая»
-        // отметки одного пира сосуществовали бы, и GC чистил бы половину.
+        // And this is an UPDATE, not a second row: otherwise a "fresh" and an "expired"
+        // mark of one peer would coexist, and GC would clear half of them.
         let rows: i64 = store
             .conn
             .query_row("SELECT COUNT(*) FROM prekey_wanted", [], |r| r.get(0))
@@ -718,9 +718,9 @@ mod tests {
         assert_eq!(rows, 1);
     }
 
-    /// GC удаляет РОВНО протухшие строки. Контрольная рука внутри сцены —
-    /// свежая отметка соседнего пира: без неё «удалил протухшую» неотличимо от
-    /// «вычистил таблицу целиком».
+    /// GC deletes EXACTLY the expired rows. The control arm inside the scene is
+    /// a fresh mark of a neighbouring peer: without it, "deleted the expired one" is
+    /// indistinguishable from "wiped the table entirely".
     #[test]
     fn prekey_wanted_gc_removes_exactly_the_stale_marks() {
         let store = Store::open_in_memory().unwrap();
@@ -739,15 +739,15 @@ mod tests {
         assert!(store.prekey_wanted_is_set(edge, now, TEST_TTL_MS).unwrap());
         assert!(store.prekey_wanted_is_set(fresh, now, TEST_TTL_MS).unwrap());
 
-        // Идемпотентность: протухших больше нет, вторая уборка ничего не берёт.
+        // Idempotence: no expired ones remain, a second cleanup takes nothing.
         assert_eq!(store.prekey_wanted_gc(now, TEST_TTL_MS).unwrap(), 0);
     }
 
     #[test]
     fn hybrid_upsert_clears_prekey_when_absent() {
-        // Пир, ранее объявивший пре-ключ, затем прислал ПРОВЕРЯЕМУЮ (hybrid)
-        // запись без него — даунгрейд/ротация ключа. Полная замена строки,
-        // lookup честно возвращает None вместо устаревшего ключа.
+        // A peer that earlier announced a prekey, then sent a VERIFIABLE (hybrid)
+        // record without one — a downgrade/key rotation. Full row replacement,
+        // lookup honestly returns None instead of the stale key.
         let store = Store::open_in_memory().unwrap();
         let mut e = hybrid_entry(1, 0, 100, None);
         e.prekey = Some(test_prekey(0x11));
@@ -760,9 +760,9 @@ mod tests {
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_none());
     }
 
-    /// ANNOUNCE-A2, главный инвариант: core-only upsert обновляет путь и НЕ
-    /// трогает PQ-материал. Без этого слим-announce (A5) стирал бы бандл,
-    /// добытый A3, при каждом приёме визитки — и бандл качался бы вечно.
+    /// ANNOUNCE-A2, the main invariant: a core-only upsert updates the path and does NOT
+    /// touch the PQ material. Without this, the slim announce (A5) would wipe the bundle
+    /// obtained by A3 on every announce receipt — and the bundle would be fetched forever.
     #[test]
     fn core_only_upsert_refreshes_path_but_keeps_pq_material() {
         let store = Store::open_in_memory().unwrap();
@@ -770,17 +770,17 @@ mod tests {
         bound.prekey = Some(test_prekey(0x11));
         store.known_dest_upsert(&bound).unwrap();
 
-        // Пришла слим-визитка того же пира: другой путь, PQ-ключа нет.
+        // A slim announce from the same peer arrived: another path, no PQ key.
         store.known_dest_upsert(&entry(1, 2, 200, Some(9))).unwrap();
 
         let loaded = store.known_dest_load_all().unwrap();
         assert_eq!(loaded.len(), 1);
         let row = &loaded[0];
-        // Путевые поля обновились…
+        // The path fields updated…
         assert_eq!(row.hops, 2);
         assert_eq!(row.last_seen_ms, 200);
         assert_eq!(row.next_hop, Some([9; ADDRESS_LEN]));
-        // …а PQ-материал на месте.
+        // …and the PQ material is in place.
         assert!(row.is_pq_bound(), "identity_pub осталась hybrid");
         assert_eq!(row.identity_pub, vec![1u8; HYBRID_PUBLIC_LEN]);
         assert_eq!(
@@ -789,8 +789,8 @@ mod tests {
         );
     }
 
-    /// Первая встреча с пиром по слим-визитке: строки нет — core-only
-    /// вставляется как есть и честно помечена «PQ не получен».
+    /// The first meeting with a peer via a slim announce: there is no row — core-only
+    /// is inserted as is and honestly marked "PQ not received".
     #[test]
     fn core_only_insert_creates_unbound_row() {
         let store = Store::open_in_memory().unwrap();
@@ -802,8 +802,8 @@ mod tests {
         assert_eq!(loaded[0].hops, 3);
     }
 
-    /// Bound-запись поверх core-only — штатное завершение A3: бандл получен,
-    /// проверен против адреса, строка становится полной.
+    /// A bound record over a core-only one is the normal completion of A3: the bundle is received,
+    /// verified against the address, the row becomes full.
     #[test]
     fn hybrid_upsert_upgrades_core_only_row() {
         let store = Store::open_in_memory().unwrap();
@@ -819,8 +819,8 @@ mod tests {
         assert!(store.known_dest_prekey([1; ADDRESS_LEN]).unwrap().is_some());
     }
 
-    /// Блоб иной длины отвергается на записи: warm-up пропустил бы такую
-    /// строку молча, и путь к пиру исчез бы без следа.
+    /// A blob of another length is rejected at write time: warm-up would silently skip such a
+    /// row, and the path to the peer would vanish without a trace.
     #[test]
     fn upsert_rejects_identity_pub_of_other_length() {
         let store = Store::open_in_memory().unwrap();

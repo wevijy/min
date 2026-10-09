@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Contact-delete S1-Store: атомарный hard-wipe всех per-peer-1:1
-//! записей по `peer_hash` (`ADDRESS_LEN` = 24B dest_hash).
+//! Contact-delete S1-Store: atomic hard-wipe of all per-peer 1:1
+//! records by `peer_hash` (`ADDRESS_LEN` = 24B dest_hash).
 //!
 //! Scope (design-locked 2026-05-28):
-//! - `inbox` rows WHERE from_hash = peer_hash (входящие)
-//! - `outbox` rows WHERE dest_hash = peer_hash (исходящие)
-//! - `proof_index` rows автоматически каскадно через FK ON DELETE CASCADE
-//!   (`PRAGMA foreign_keys = ON` стоит в `Store::open`)
+//! - `inbox` rows WHERE from_hash = peer_hash (incoming)
+//! - `outbox` rows WHERE dest_hash = peer_hash (outgoing)
+//! - `proof_index` rows cascade automatically via FK ON DELETE CASCADE
+//!   (`PRAGMA foreign_keys = ON` is set in `Store::open`)
 //! - `known_destinations` row WHERE dest_hash = peer_hash (path metadata)
 //!
-//! НЕ в scope этого метода (separate concern):
-//! - `mls_state` — keyed by `credential_pk` (Ed25519 pubkey 32B), не
-//!   peer_hash (24B). Reset делается отдельной командой
+//! NOT in scope of this method (separate concern):
+//! - `mls_state`: keyed by `credential_pk` (Ed25519 pubkey 32B), not
+//!   peer_hash (24B). Reset is done by a separate command
 //!   `ResetRatchet { peer_credential_pk }` (A-S1 S4a).
-//! - `nonce_journal` — глобальный replay-protection, не per-peer.
+//! - `nonce_journal`: global replay protection, not per-peer.
 //! - rosters/groups — group-level concern.
 //! - Android `ContactStore` (alias/QR/verified) — Kotlin Keystore-sealed,
-//!   wipe'ится UI-стороной.
+//!   wiped by the UI side.
 //! - PathTable in-memory + RatchetRegistry sessions — running-node state;
-//!   S2 сделан, их чистит `NodeCommand::ForgetContact` в node.rs
-//!   (`path_table.remove` + `ratchet_registry.remove` сразу за этим вызовом).
+//!   S2 is done; they are cleared by `NodeCommand::ForgetContact` in node.rs
+//!   (`path_table.remove` + `ratchet_registry.remove` right after this call).
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{Result, Store, StoreError};
 
-/// Подсчёт затронутых строк для UX-телеметрии / debug-log.
+/// Count of affected rows, for UX telemetry / debug log.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ForgetContactStats {
     pub inbox_deleted: usize,
@@ -35,12 +35,12 @@ pub struct ForgetContactStats {
 }
 
 impl Store {
-    /// Атомарно стереть все per-peer-1:1 строки по `peer_hash`. Транзакция:
-    /// если любая часть фейлится → rollback (никакого partial-wipe). `locked`
-    /// Store → `Err(Locked)`. Idempotent: нет строк → `Stats{0,0,0}`.
+    /// Atomically wipe all per-peer 1:1 rows for `peer_hash`. Transaction:
+    /// if any part fails → rollback (no partial wipe). `locked`
+    /// Store → `Err(Locked)`. Idempotent: no rows → `Stats{0,0,0}`.
     ///
-    /// `proof_index` каскадирует через FK от `outbox.id`. `mls_state` НЕ
-    /// удаляется (separate command, см. модуль-doc).
+    /// `proof_index` cascades via FK from `outbox.id`. `mls_state` is NOT
+    /// deleted (separate command, see the module doc).
     pub fn forget_contact(&mut self, peer_hash: &[u8; ADDRESS_LEN]) -> Result<ForgetContactStats> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -58,12 +58,12 @@ impl Store {
             "DELETE FROM known_destinations WHERE dest_hash = ?",
             params![peer_hash.as_slice()],
         )?;
-        // `BUNDLE-B-LAZY-PULL`: намерение «мне понадобится его офлайн пре-ключ»
-        // — тоже per-peer состояние, и пережить удаление контакта оно не должно.
-        // SQL здесь инлайновый, а не через метод `Store`, намеренно: транзакция
-        // держит `&mut self.conn`, и `&self`-метод внутрь неё не позовёшь, а
-        // wipe обязан быть атомарным. Отдельного `prekey_wanted_forget` не
-        // существует — единственная другая дорога к этой таблице — TTL-уборка
+        // `BUNDLE-B-LAZY-PULL`: the intent "we will need the peer's offline prekey"
+        // is also per-peer state, and it must not survive deleting the contact.
+        // The SQL is inline here, not a `Store` method, deliberately: the transaction holds
+        // `&mut self.conn`, so a `&self` method cannot be called inside it, and the wipe must
+        // be atomic. There is no `prekey_wanted_forget`; the only other route to this table is
+        // the TTL cleanup
         // `prekey_wanted_gc`.
         tx.execute(
             "DELETE FROM prekey_wanted WHERE dest_hash = ?",
@@ -126,7 +126,7 @@ mod tests {
         seed_inbox(&s, PEER, 3);
         seed_outbox(&s, PEER, 2);
         seed_known_dest(&s, &PEER);
-        // Контрольный «другой» контакт — не должен пострадать.
+        // Control: the "other" contact must not be affected.
         seed_inbox(&s, OTHER, 1);
         seed_outbox(&s, OTHER, 1);
         seed_known_dest(&s, &OTHER);
@@ -143,17 +143,17 @@ mod tests {
         assert_eq!(count(&s, "inbox", "from_hash", &PEER), 0);
         assert_eq!(count(&s, "outbox", "dest_hash", &PEER), 0);
         assert_eq!(count(&s, "known_destinations", "dest_hash", &PEER), 0);
-        // Другой контакт нетронут.
+        // The other contact is untouched.
         assert_eq!(count(&s, "inbox", "from_hash", &OTHER), 1);
         assert_eq!(count(&s, "outbox", "dest_hash", &OTHER), 1);
         assert_eq!(count(&s, "known_destinations", "dest_hash", &OTHER), 1);
     }
 
-    /// Отметка «нужен его офлайн пре-ключ» — единственная строка wipe'а, у
-    /// которой нет своего счётчика в `ForgetContactStats`, поэтому её стирание
-    /// не видно из возвращаемого значения. Проверяем таблицей; контрольный
-    /// «другой» контакт держит утверждение честным (иначе `DELETE FROM
-    /// prekey_wanted` без `WHERE` прошёл бы этот тест).
+    /// The "we need the peer's offline prekey" mark is the only row of the wipe that has
+    /// no counter of its own in `ForgetContactStats`, so its deletion is not visible in the
+    /// return value. We check it with a table; the "other" control contact keeps the
+    /// assertion honest (otherwise `DELETE FROM prekey_wanted` without `WHERE` would pass
+    /// this test).
     #[test]
     fn forget_contact_wipes_the_prekey_intent_of_that_peer_only() {
         let mut s = Store::open_in_memory().unwrap();
@@ -177,7 +177,7 @@ mod tests {
     fn forget_contact_cascades_proof_index() {
         let mut s = Store::open_in_memory().unwrap();
         seed_outbox(&s, PEER, 1);
-        // Outbox id=1 (AUTOINCREMENT starts at 1). Привяжем proof.
+        // Outbox id=1 (AUTOINCREMENT starts at 1). Bind a proof to it.
         let packet_hash = [0xAAu8; 16];
         s.conn
             .execute(

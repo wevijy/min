@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MSGR-EDITDEL (Batch A / B1) — Edit + Delete сообщений с LWW семантикой.
+//! MSGR-EDITDEL (Batch A / B1): Edit + Delete of messages with LWW semantics.
 //!
-//! Author редактирует/удаляет своё сообщение → meta-msg к получателю → recipient
-//! применяет к своей копии в inbox; author параллельно применяет к своему
-//! outbox-row (зеркало). Direction-relative: одинаковая логика на inbox+outbox.
+//! The author edits/deletes its own message → meta-msg to the recipient → the recipient
+//! applies it to its copy in the inbox; the author in parallel applies it to its own
+//! outbox row (mirror). Direction-relative: the same logic applies to inbox and outbox.
 //!
-//! Цель колонок (schema v12):
-//!   - `edit_at_ms`   wallclock когда apply — LWW tie-breaker; NULL ⇒ оригинал
-//!   - `edit_content` UTF-8 после edit (sealed Tier-2); NULL ⇒ оригинал
-//!   - `deleted_at_ms` NOT NULL ⇒ удалено (placeholder в UI)
+//! Column purpose (schema v12):
+//!   - `edit_at_ms`   wallclock when applied: LWW tie-breaker; NULL ⇒ original
+//!   - `edit_content` UTF-8 after edit (sealed Tier-2); NULL ⇒ original
+//!   - `deleted_at_ms` NOT NULL ⇒ deleted (placeholder in UI)
 //!
-//! Инварианты:
-//!   - LWW: setter принимает только новый ts >= существующего (запоздалая
-//!     ретрансмиссия = no-op).
-//!   - Delete final: edit на deleted-row = no-op (deleted_at_ms IS NULL guard).
-//!   - target row resolved по (peer, lxmf_timestamp_f64) — тот же primary
-//!     primitive что MSGR-REACT/READ.
+//! Invariants:
+//!   - LWW: the setter accepts only a new ts >= the existing one (a late
+//!     retransmission = no-op).
+//!   - Delete is final: an edit on a deleted row = no-op (deleted_at_ms IS NULL guard).
+//!   - The target row is resolved by (peer, lxmf_timestamp_f64): the same primary
+//!     primitive as MSGR-REACT/READ.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
@@ -23,9 +23,9 @@ use rusqlite::params;
 use crate::{cells, seal_with, Result, Store, StoreError};
 
 impl Store {
-    /// Применить edit к нашему inbox-row (peer-author редактирует своё
-    /// сообщение, мы получили meta-msg). Возвращает число обновлённых строк
-    /// (0 = target не найден / LWW отсек / deleted state).
+    /// Apply an edit to our inbox row (the peer-author edits its message and we
+    /// received the meta-msg). Returns the number of updated rows
+    /// (0 = target not found / cut by LWW / deleted state).
     pub fn inbox_set_edit(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -48,8 +48,8 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Применить delete к нашему inbox-row. Final: дальнейший edit no-op.
-    /// `content` НЕ затирается (carry — tombstone-wipe возможен позже).
+    /// Apply a delete to our inbox row. Final: any later edit is a no-op.
+    /// `content` is NOT wiped (the carry allows a tombstone-wipe later).
     pub fn inbox_set_deleted(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -69,8 +69,8 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Применить edit к нашему outbox-row (наше же сообщение, наш self-apply
-    /// или ретрансляция от другого устройства). Зеркало `inbox_set_edit`.
+    /// Apply an edit to our outbox row (our own message, our own self-apply
+    /// or a relay from another device). Mirror of `inbox_set_edit`.
     pub fn outbox_set_edit(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -93,7 +93,7 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Применить delete к outbox-row.
+    /// Apply a delete to an outbox row.
     pub fn outbox_set_deleted(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -163,11 +163,11 @@ mod tests {
         assert_eq!(ec.as_deref(), Some(b"edited".as_ref()));
         assert_eq!(eat, Some(200));
 
-        // Earlier ts → LWW отсекает, no-op.
+        // Earlier ts → LWW cuts it off, no-op.
         let n2 = s.inbox_set_edit(peer, ts, b"older", 150).unwrap();
         assert_eq!(n2, 0, "earlier edit_at_ms должно отсечься");
 
-        // Later ts → апдейтит.
+        // Later ts → updates.
         let n3 = s.inbox_set_edit(peer, ts, b"newest", 300).unwrap();
         assert_eq!(n3, 1);
         let (ec3, eat3, _) = read_edit(&s, "inbox");
@@ -187,7 +187,7 @@ mod tests {
         let (_, _, dat) = read_edit(&s, "inbox");
         assert_eq!(dat, Some(500));
 
-        // Edit после delete = no-op (deleted final).
+        // Edit after delete = no-op (deleted is final).
         let n2 = s.inbox_set_edit(peer, ts, b"too late", 600).unwrap();
         assert_eq!(n2, 0, "edit на deleted-row должно быть no-op");
         let (ec, _, _) = read_edit(&s, "inbox");
@@ -205,9 +205,9 @@ mod tests {
         let (_, _, dat1) = read_edit(&s, "inbox");
         assert_eq!(dat1, Some(100));
 
-        // Старее → no-op.
+        // Older → no-op.
         assert_eq!(s.inbox_set_deleted(peer, ts, 50).unwrap(), 0);
-        // Свежее → перезаписывает (idempotent для same-target).
+        // Newer → overwrites (idempotent for the same target).
         assert_eq!(s.inbox_set_deleted(peer, ts, 200).unwrap(), 1);
         let (_, _, dat3) = read_edit(&s, "inbox");
         assert_eq!(dat3, Some(200));
@@ -233,7 +233,7 @@ mod tests {
     fn no_target_row_returns_zero_no_error() {
         let s = Store::open_in_memory().unwrap();
         let peer = [0x55u8; ADDRESS_LEN];
-        // Никаких строк не seed'или.
+        // No rows seeded.
         assert_eq!(s.inbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);
         assert_eq!(s.inbox_set_deleted(peer, 1.0, 1).unwrap(), 0);
         assert_eq!(s.outbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);

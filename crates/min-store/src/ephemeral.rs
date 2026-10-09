@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MSGR-EPHEMERAL — sweep «исчезающих» сообщений (slice E1a).
+//! MSGR-EPHEMERAL: sweep of "disappearing" messages (slice E1a).
 //!
-//! `expires_at_ms` (schema v5, миграция 0005) — абсолютный unix-ms;
-//! строка подлежит удалению, когда задан И прошёл. NULL = не истекает.
-//! Заполнение колонки (send-path from-send / LXMF-wire from-received) —
-//! последующие слайсы E1b/E2; здесь — только примитив зачистки.
+//! `expires_at_ms` (schema v5, migration 0005) is an absolute unix-ms;
+//! a row is deleted once it is set AND has passed. NULL = never expires.
+//! The column is populated by the send path (from-send) / LXMF wire (from-received);
+//! later slices E1b/E2; here there is only the cleanup primitive.
 //!
-//! `DELETE` без `VACUUM` намеренно: SEC-1 Tier-2 запечатал `content`/
-//! `title` под Keystore-DEK, поэтому остаточный free-page-шифротекст
-//! нечитаем без ключа (модель угроз закрыта); `VACUUM` — частый
-//! ANR-источник, не нужен. FK `proof_index → outbox ON DELETE CASCADE`
-//! сам убирает осиротевший proof удалённого сообщения.
+//! `DELETE` without `VACUUM` is deliberate: SEC-1 Tier-2 sealed `content`/
+//! `title` under the Keystore DEK, so leftover free-page ciphertext is
+//! unreadable without the key (the threat model is closed); `VACUUM` is a frequent
+//! source of ANR, so it is not needed. The FK `proof_index → outbox ON DELETE CASCADE`
+//! itself removes the orphaned proof of a deleted message.
 
 use rusqlite::params;
 
 use crate::{Result, Store};
 
 impl Store {
-    /// Удалить истёкшие строки (`expires_at_ms` задан и `< now_ms`) из
-    /// `outbox` и `inbox`. Возвращает суммарное число удалённых строк.
-    /// Идемпотентно; `NULL`-TTL строки не трогаются.
+    /// Delete expired rows (`expires_at_ms` set and `< now_ms`) from
+    /// `outbox` and `inbox`. Returns the total number of deleted rows.
+    /// Idempotent; `NULL`-TTL rows are left untouched.
     pub fn purge_expired(&self, now_ms: i64) -> Result<u64> {
         let outbox = self.conn.execute(
             "DELETE FROM outbox WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1",
@@ -37,8 +37,8 @@ impl Store {
 mod tests {
     use super::*;
 
-    /// Сырая вставка с явным `expires_at_ms` (send-path появится в E1b —
-    /// тут проверяем сам sweep-примитив).
+    /// Raw insert with an explicit `expires_at_ms` (the send path arrives in E1b;
+    /// here we check the sweep primitive itself).
     fn seed_outbox(store: &Store, created: i64, expires: Option<i64>) {
         store
             .conn
@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn purges_only_expired_keeps_null_and_future() {
         let s = Store::open_in_memory().unwrap();
-        // past (истёк), NULL (вечный), future — в обеих таблицах.
+        // past (expired), NULL (permanent), future: in both tables.
         seed_outbox(&s, 10, Some(100));
         seed_outbox(&s, 10, None);
         seed_outbox(&s, 10, Some(5_000));
@@ -101,10 +101,10 @@ mod tests {
     fn boundary_is_strictly_less_than_now() {
         let s = Store::open_in_memory().unwrap();
         seed_outbox(&s, 10, Some(1_000));
-        // expires == now → НЕ истёк (строгое <).
+        // expires == now → NOT expired (strict <).
         assert_eq!(s.purge_expired(1_000).unwrap(), 0);
         assert_eq!(count(&s, "outbox"), 1);
-        // now на 1 мс позже → истёк.
+        // now is 1 ms later → expired.
         assert_eq!(s.purge_expired(1_001).unwrap(), 1);
         assert_eq!(count(&s, "outbox"), 0);
     }

@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GROUP-FS F0.5: per-group MLS-state persistence.
 //!
-//! API параллельный [`crate::mls_state`] (1↔1 per-identity), но ключ — `group_id`,
-//! плюс хранятся `epoch` (денормализован) и `previous_membership`-флаг
-//! (UX-различение fresh-join vs rejoin при приёме Welcome, F11).
+//! API parallel to [`crate::mls_state`] (1↔1 per-identity), but the key is `group_id`,
+//! plus `epoch` (denormalized) and a `previous_membership` flag are stored
+//! (UX distinction between a fresh join and a rejoin when a Welcome is received, F11).
 //!
-//! Sealing: `dek=Some` → blob sealed через `min_crypto::at_rest::seal` с
-//! HKDF domain `cells::MLS_GROUPS_BLOB` (отделён от `mls_state`
-//! доменом — компрометация одного blob'а не даёт unseal другого даже на
-//! одном DEK; unit-proven `at_rest::domain_separation_*`).
+//! Sealing: `dek=Some` → the blob is sealed via `min_crypto::at_rest::seal` with the
+//! HKDF domain `cells::MLS_GROUPS_BLOB` (separated from `mls_state` by domain:
+//! compromising one blob does not allow unsealing another, even under the same DEK;
+//! unit-proven by `at_rest::domain_separation_*`).
 //!
 //! CAS save: rollback-protection — security-critical. `expected_version`
-//! сверяется атомарно с stored.version; несовпадение → `RollbackDetected`.
+//! is checked atomically against the stored version; a mismatch → `RollbackDetected`.
 
 use rusqlite::params;
 
 use crate::{cells, now_ms, Result, Store, StoreError};
 
-/// Промежуточный row для query → разбираем поля в [`MlsGroupRow`] после
-/// unseal. Существует чтоб не таскать сложный кортеж (clippy::type_complexity).
+/// Intermediate row for the query → the fields are parsed into [`MlsGroupRow`] after
+/// unsealing. It exists so that a complex tuple is not carried around (clippy::type_complexity).
 struct LoadedRow {
     credential_pk: Vec<u8>,
     stored: Vec<u8>,
@@ -29,7 +29,7 @@ struct LoadedRow {
 
 #[derive(Debug, Clone)]
 pub struct MlsGroupRow {
-    /// Расшифрованный `Session::snapshot()` bytes.
+    /// Decrypted `Session::snapshot()` bytes.
     pub blob: Vec<u8>,
     pub credential_pk: Vec<u8>,
     pub version: u64,
@@ -38,8 +38,8 @@ pub struct MlsGroupRow {
 }
 
 impl Store {
-    /// Сохранить group-state snapshot. Atomic: читает current version →
-    /// пишет new=curr+1. Сохраняет epoch и `previous_membership` как переданы.
+    /// Save a group-state snapshot. Atomic: reads the current version →
+    /// writes new = curr + 1. Saves epoch and `previous_membership` as passed.
     pub fn mls_group_save(
         &mut self,
         group_id: &[u8],
@@ -86,8 +86,8 @@ impl Store {
         Ok(new)
     }
 
-    /// CAS-стиль save. Пишет только если на диске `version == expected_version`.
-    /// `expected_version=0` означает «нет prior row». При несовпадении →
+    /// CAS-style save. Writes only if `version == expected_version` on disk.
+    /// `expected_version=0` means "no prior row". On a mismatch →
     /// [`StoreError::RollbackDetected`].
     pub fn mls_group_save_cas(
         &mut self,
@@ -142,7 +142,7 @@ impl Store {
         Ok(new)
     }
 
-    /// Загрузить group-state. `None` если нет row для этого group_id.
+    /// Load group state. `None` if there is no row for this group_id.
     pub fn mls_group_load(&self, group_id: &[u8]) -> Result<Option<MlsGroupRow>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -179,8 +179,8 @@ impl Store {
         }
     }
 
-    /// Удалить group-state. Используется на полный leave/wipe группы.
-    /// Idempotent — отсутствие row не ошибка.
+    /// Delete group state. Used on a full leave/wipe of the group.
+    /// Idempotent: a missing row is not an error.
     pub fn mls_group_delete(&mut self, group_id: &[u8]) -> Result<()> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -192,8 +192,8 @@ impl Store {
         Ok(())
     }
 
-    /// Список group_id, в которых эта identity состоит. Возвращает в порядке
-    /// `updated_at_ms` DESC (свежие первыми).
+    /// List the group_ids this identity is a member of. Returns them in
+    /// `updated_at_ms` DESC order (most recent first).
     pub fn mls_group_list_by_cred(&self, credential_pk: &[u8]) -> Result<Vec<Vec<u8>>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -209,8 +209,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Установить `previous_membership=1` для группы (вызывается на leave/remove).
-    /// Не трогает blob/version/epoch — это сигнал UI, не state-change.
+    /// Set `previous_membership=1` for a group (called on leave/remove).
+    /// Does not touch blob/version/epoch: this is a UI signal, not a state change.
     pub fn mls_group_mark_previous_membership(&mut self, group_id: &[u8]) -> Result<()> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -308,7 +308,7 @@ mod tests {
         assert!(s.mls_group_load(GID).unwrap().is_some());
         s.mls_group_delete(GID).unwrap();
         assert!(s.mls_group_load(GID).unwrap().is_none());
-        // Idempotent: повторный delete не ошибка.
+        // Idempotent: a repeated delete is not an error.
         s.mls_group_delete(GID).unwrap();
     }
 
@@ -342,7 +342,7 @@ mod tests {
         s.mls_group_mark_previous_membership(GID).unwrap();
         let row2 = s.mls_group_load(GID).unwrap().unwrap();
         assert!(row2.previous_membership);
-        // Не меняет blob/version/epoch — это UI-сигнал.
+        // Does not change blob/version/epoch: this is a UI signal.
         assert_eq!(row2.blob, b"a");
         assert_eq!(row2.version, row1.version);
         assert_eq!(row2.epoch, row1.epoch);
@@ -357,14 +357,14 @@ mod tests {
             s.mls_group_save(GID, PK, b"sealed snapshot", 5, false)
                 .unwrap();
         }
-        // Reopen и убеждаемся, что unseal работает.
+        // Reopen and make sure that unseal works.
         {
             let s = Store::open(&tmp, Some(dek)).unwrap();
             let row = s.mls_group_load(GID).unwrap().unwrap();
             assert_eq!(row.blob, b"sealed snapshot");
             assert_eq!(row.epoch, 5);
         }
-        // Sealed-at-rest: байты в БД должны отличаться от plaintext.
+        // Sealed at rest: the bytes in the DB must differ from the plaintext.
         let s2 = Store::open(&tmp, Some(dek)).unwrap();
         let raw: Vec<u8> = s2
             .conn

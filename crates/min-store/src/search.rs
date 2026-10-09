@@ -1,65 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MSGR-SEARCH — локальный полнотекстовый поиск по расшифрованным телам
-//! сообщений (decode-on-query над Tier-2 sealed inbox/outbox).
+//! MSGR-SEARCH: local full-text search over decrypted message bodies
+//! (decode-on-query over the Tier-2 sealed inbox/outbox).
 //!
-//! Поиск работает поверх существующих `inbox_list_lite`/`outbox_list_lite`:
-//! они расшифровывают content/title (но НЕ грузят blob-вложения в RAM), а мы
-//! фильтруем по подстроке. Никаких новых crypto-примитивов и SQL —
-//! переиспользуем decrypt-путь. При locked-Store (`SEC-9`) list-функции вернут
-//! `Err(Locked)` ⇒ поиск тоже честно отклоняется (без plaintext-результатов).
+//! The search works on top of the existing `inbox_list_lite`/`outbox_list_lite`:
+//! they decrypt content/title (but do NOT load blob attachments into RAM), and we
+//! filter by substring. No new crypto primitives or SQL: the decrypt path is reused.
+//! On a locked Store (`SEC-9`) the list functions return
+//! `Err(Locked)` ⇒ the search is rejected honestly too (no plaintext results).
 
 use crate::{Result, Store};
 use min_identity::ADDRESS_LEN;
 
-/// Одно совпадение поиска: достаточно для навигации к чату + превью.
+/// One search match: enough to navigate to the chat and show a preview.
 #[derive(Debug, Clone)]
 pub struct SearchHit {
-    /// `from_hash` (входящее) / `dest_hash` (исходящее) — ключ чата (raw
-    /// `ADDRESS_LEN` байт; hex-кодирование делает FFI-слой, как в `history()`).
+    /// `from_hash` (incoming) / `dest_hash` (outgoing): the chat key (raw
+    /// `ADDRESS_LEN` bytes; hex encoding is done by the FFI layer, as in `history()`).
     pub peer_hash: [u8; ADDRESS_LEN],
-    /// `false` = входящее (inbox), `true` = исходящее (outbox).
+    /// `false` = incoming (inbox), `true` = outgoing (outbox).
     pub mine: bool,
-    /// Расшифрованный текст совпавшего сообщения (для превью). При
-    /// редактировании — актуальная (edit) версия.
+    /// Decrypted text of the matched message (for the preview). For an
+    /// edited message, the current (edit) version.
     pub text: Vec<u8>,
-    /// `received_at_ms` / `created_at_ms` — для сортировки и отображения.
+    /// `received_at_ms` / `created_at_ms`: for sorting and display.
     pub timestamp_ms: i64,
-    /// Идентификатор строки в чате (`MSGR-READ/REACT`), для перехода к
-    /// конкретному сообщению. `None` для legacy-строк без wire-ts.
+    /// Identifier of the row in the chat (`MSGR-READ/REACT`), for jumping to a
+    /// specific message. `None` for legacy rows without a wire ts.
     pub lxmf_timestamp_f64: Option<f64>,
 }
 
-/// Сколько строк каждой таблицы (inbox/outbox) просматривать. Полный history
-/// у пользователя — единицы тысяч; cap защищает от деградации на огромной БД.
-/// Достаточно велик, чтобы покрыть реальный объём.
+/// How many rows of each table (inbox/outbox) to scan. A user's full history
+/// is in the thousands; the cap protects against degradation on a huge DB.
+/// It is large enough to cover the real volume.
 ///
-/// Кап режет таблицы в РАЗНЫЕ стороны, и это измерено (единица 13, зонд с
-/// капом 1): `inbox_list_lite` отдаёт новейшие (`ORDER BY received_at_ms
-/// DESC`), `outbox_list_lite` — старейшие (`created_at_ms ASC`). То есть за
-/// капом невидимы старые входящие, но СВЕЖИЕ исходящие. Кап здесь общий на
-/// все чаты, поэтому и поиск по одному чату его наследует. Отдельная строка
-/// бэклога `HISTORY-OUTBOX-CAP-KEEPS-OLDEST` — там же живёт та же асимметрия
-/// у `history()`, где кап 500 достижим обычным пользователем.
+/// The cap cuts the tables in OPPOSITE directions, measured (unit 13, a probe with
+/// a cap of 1): `inbox_list_lite` returns the newest (`ORDER BY received_at_ms
+/// DESC`), `outbox_list_lite` the oldest (`created_at_ms ASC`). So beyond the cap, old
+/// incoming messages are invisible, but FRESH outgoing ones are not. The cap is shared by
+/// all chats, so a search within one chat inherits it too. The separate backlog item
+/// `HISTORY-OUTBOX-CAP-KEEPS-OLDEST` covers the same asymmetry in `history()`, where a cap
+/// of 500 is reachable by an ordinary user.
 const SCAN_CAP: usize = 5_000;
 
 impl Store {
-    /// MSGR-SEARCH: подстроковый (case-insensitive) поиск по телам входящих и
-    /// исходящих сообщений ВСЕХ чатов. Возвращает совпадения, отсортированные по
-    /// времени (сначала свежие), не более `limit`. Удалённые сообщения
-    /// (`deleted_at_ms`) исключаются — их контент не должен всплывать в поиске.
+    /// MSGR-SEARCH: substring (case-insensitive) search over the bodies of incoming and
+    /// outgoing messages of ALL chats. Returns matches sorted by time (freshest first), at most
+    /// `limit`. Deleted messages (`deleted_at_ms`) are excluded: their content must not
+    /// surface in search.
     ///
-    /// `query` нормализуется trim+lowercase; пустой запрос → пустая выдача.
-    /// Decode-on-query: тела расшифровываются Tier-2 DEK в момент поиска
-    /// (переиспользует `*_list_lite`, blob-вложения в RAM не грузятся). На
-    /// locked-Store вернёт `Err(Locked)` (anti-downgrade, SEC-9).
+    /// `query` is normalised by trim+lowercase; an empty query → empty result.
+    /// Decode-on-query: bodies are decrypted with the Tier-2 DEK at search time
+    /// (reuses `*_list_lite`; blob attachments are not loaded into RAM). On a
+    /// locked Store it returns `Err(Locked)` (anti-downgrade, SEC-9).
     pub fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         self.search_impl(None, query, limit)
     }
 
-    /// Единица 13: то же самое, но по ОДНОМУ чату. Сужение обязано жить здесь,
-    /// а не у вызывающего: `limit` отсекает выдачу ПОСЛЕ сортировки по времени,
-    /// поэтому фильтрация снаружи теряет совпадения нужного чата, как только
-    /// свежих совпадений в соседних чатах набралось на весь `limit` (замер:
+    /// Unit 13: the same, but over ONE chat. The narrowing must live here, not in the
+    /// caller: `limit` cuts the results AFTER sorting by time, so filtering outside loses
+    /// the wanted chat's matches as soon as fresh matches in neighbouring chats fill the
+    /// whole `limit` (measured:
     /// `arm_before_narrowing_outside_loses_the_chat`).
     pub fn search_messages_in_chat(
         &self,
@@ -70,8 +70,8 @@ impl Store {
         self.search_impl(Some(peer), query, limit)
     }
 
-    /// `peer = None` — все чаты, `Some(p)` — только чат `p`. Единственная
-    /// разница между двумя публичными путями; отбор по чату идёт ДО `truncate`.
+    /// `peer = None` means all chats, `Some(p)` only chat `p`. The only
+    /// difference between the two public paths; the chat filter runs BEFORE `truncate`.
     fn search_impl(
         &self,
         peer: Option<[u8; ADDRESS_LEN]>,
@@ -85,7 +85,7 @@ impl Store {
 
         let mut hits: Vec<SearchHit> = Vec::new();
 
-        // Входящие. edit перекрывает оригинал (ищем актуальный текст).
+        // Incoming. An edit overrides the original (we look for the current text).
         for e in self.inbox_list_lite(SCAN_CAP)? {
             if e.deleted_at_ms.is_some() {
                 continue;
@@ -105,7 +105,7 @@ impl Store {
             }
         }
 
-        // Исходящие. content=None ⇒ legacy <v3 (текст не восстановить) — пропуск.
+        // Outgoing. content=None ⇒ legacy <v3 (text cannot be restored): skip.
         for e in self.outbox_list_lite(SCAN_CAP)? {
             if e.deleted_at_ms.is_some() {
                 continue;
@@ -134,9 +134,9 @@ impl Store {
     }
 }
 
-/// Подстроковое (case-insensitive) совпадение по телу или заголовку. Тело —
-/// произвольные байты (UTF-8 текст сообщения); сверяем lossy-строку, чтобы не
-/// падать на невалидном UTF-8.
+/// Case-insensitive substring match against the body or the title. The body is
+/// arbitrary bytes (UTF-8 message text); we compare a lossy string so as not to
+/// panic on invalid UTF-8.
 fn matches(body: &[u8], title: Option<&[u8]>, needle: &str) -> bool {
     if String::from_utf8_lossy(body)
         .to_lowercase()
@@ -161,8 +161,8 @@ mod tests {
         [b; ADDRESS_LEN]
     }
 
-    /// Входящее сообщение + установка `lxmf_timestamp_f64` (нужен для
-    /// delete-теста по ключу `(peer, ts)`).
+    /// An incoming message + setting `lxmf_timestamp_f64` (needed for the
+    /// delete test keyed by `(peer, ts)`).
     fn add_inbox(store: &Store, from: [u8; ADDRESS_LEN], text: &str, ts_ms: i64, lxmf: f64) {
         let id = store
             .inbox_insert(from, None, text.as_bytes(), ts_ms)
@@ -170,8 +170,8 @@ mod tests {
         store.inbox_set_lxmf_timestamp(id, lxmf).unwrap();
     }
 
-    /// Исходящее сообщение с заполненным `content` (через `_with_send_id` —
-    /// обычный `outbox_insert` оставляет content=NULL ⇒ не индексируется).
+    /// An outgoing message with `content` filled in (via `_with_send_id`:
+    /// a plain `outbox_insert` leaves content=NULL ⇒ it is not indexed).
     fn add_outbox(store: &Store, dest: [u8; ADDRESS_LEN], text: &str, ts_ms: i64) {
         store
             .outbox_insert_with_send_id(
@@ -246,13 +246,13 @@ mod tests {
         ));
     }
 
-    /// Сколько совпадений отдаёт приложение за один запрос (`SEARCH_LIMIT`
-    /// в `NodeViewModel`). Замер единицы 13 меряет ту же сцену, что видит
-    /// пользователь, а не абстрактный лимит.
+    /// How many matches the app returns for one query (`SEARCH_LIMIT`
+    /// in `NodeViewModel`). The unit-13 measurement uses the same scene the user
+    /// sees, not an abstract limit.
     const APP_SEARCH_LIMIT: usize = 200;
 
-    /// Сцена замера: в соседнем чате `peer(2)` ровно `APP_SEARCH_LIMIT` свежих
-    /// совпадений, в нужном чате `peer(1)` — одно, но старое.
+    /// Measurement scene: neighbouring chat `peer(2)` has exactly `APP_SEARCH_LIMIT` fresh
+    /// matches; the wanted chat `peer(1)` has one, but an old one.
     fn scene_busy_neighbour() -> Store {
         let store = Store::open_in_memory().unwrap();
         add_inbox(&store, peer(1), "встреча в четверг", 1_000, 1.0);
@@ -268,9 +268,9 @@ mod tests {
         store
     }
 
-    /// РУКА «ДО»: сузить снаружи — взять глобальную выдачу и отфильтровать по
-    /// чату. Ровно то, что предлагала запись очереди («сузить существующий
-    /// searchMessages до одного чата») и что доступно UI сегодня.
+    /// ARM "BEFORE": narrow from the outside: take the global results and filter by
+    /// chat. Exactly what the queue entry proposed ("narrow the existing
+    /// searchMessages to one chat") and what the UI offers today.
     #[test]
     fn arm_before_narrowing_outside_loses_the_chat() {
         let store = scene_busy_neighbour();
@@ -284,7 +284,7 @@ mod tests {
         );
     }
 
-    /// РУКА «ПОСЛЕ»: та же сцена, тот же лимит, сужение внутри.
+    /// ARM "AFTER": the same scene, the same limit, narrowing done inside.
     #[test]
     fn arm_after_narrowing_inside_finds_it() {
         let store = scene_busy_neighbour();
@@ -299,7 +299,7 @@ mod tests {
         );
     }
 
-    /// КОНТРОЛЬ: глобальный поиск на той же сцене не изменился.
+    /// CONTROL: the global search on the same scene has not changed.
     #[test]
     fn control_global_search_unchanged() {
         let store = scene_busy_neighbour();

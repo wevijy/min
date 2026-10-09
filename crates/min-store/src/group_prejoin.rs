@@ -1,38 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `F4-PREJOIN-STATE-NOT-PERSISTED`: снимок pre-join состояния `GroupRegistry`
-//! (sealed под Tier-2 DEK + отдельный HKDF-домен) с monotonic version.
+//! `F4-PREJOIN-STATE-NOT-PERSISTED`: snapshot of the pre-join state of `GroupRegistry`
+//! (sealed under the Tier-2 DEK + a separate HKDF domain) with a monotonic version.
 //!
-//! API зеркалит [`crate::mls_state`] — [`Store::group_prejoin_save`] /
-//! [`Store::group_prejoin_load`]. Отличия ровно два, и оба намеренные:
+//! The API mirrors [`crate::mls_state`]: [`Store::group_prejoin_save`] /
+//! [`Store::group_prejoin_load`]. There are exactly two differences, both intentional:
 //!
-//! - **CAS-варианта нет.** У `mls_state` rollback-detection защищает MLS-epoch:
-//!   перезапись более свежего состояния более старым сломала бы forward
-//!   secrecy. Здесь снимок — RAM-производная одного владельца (`GroupRegistry`
-//!   в `node_loop`), конкурентных писателей нет, а «более старый» снимок в
-//!   худшем случае теряет пару выданных KeyPackage'ей, которые приглашающий
-//!   всё равно перезапросит по `KP_REQ_RETRY_INTERVAL`. `version` тем не менее
-//!   ведётся: он различает «строка не писалась» и «писалась, но пуста».
-//! - **Один row на identity**, а не на пира: pre-join состояние узла — одно.
+//! - **No CAS variant.** In `mls_state`, rollback detection protects the MLS epoch:
+//!   overwriting a newer state with an older one would break forward
+//!   secrecy. Here the snapshot is a RAM-derived copy with a single owner (`GroupRegistry`
+//!   in `node_loop`). There are no concurrent writers, and an older snapshot at worst loses a
+//!   pair of issued KeyPackages, which the inviter will re-request anyway via
+//!   `KP_REQ_RETRY_INTERVAL`. `version` is still kept, since it tells a row that was never
+//!   written apart from one that was written but is empty.
+//! - **One row per identity**, not per peer: the node's pre-join state is a single one.
 //!
-//! Запертый DEK (`SEC-9`) на записи даёт `Err(Locked)`. Вызывающий обязан
-//! трактовать это как «не сохранили», а не как «операция не удалась»: RAM
-//! остаётся авторитетным (см. `GroupRegistry::persist_prejoin`).
+//! A locked DEK (`SEC-9`) makes a write return `Err(Locked)`. The caller must
+//! treat this as "not saved", not as "operation failed": RAM
+//! remains authoritative (see `GroupRegistry::persist_prejoin`).
 
 use rusqlite::params;
 
 use crate::{cells, now_ms, Result, Store, StoreError};
 
-/// Snapshot, как он живёт на диске.
+/// Snapshot as it lives on disk.
 #[derive(Debug, Clone)]
 pub struct GroupPrejoinRow {
-    /// Расшифрованный снимок (кодек — на стороне `min-node`).
+    /// Decrypted snapshot (the codec lives on the `min-node` side).
     pub blob: Vec<u8>,
     /// Monotonic version counter.
     pub version: u64,
 }
 
 impl Store {
-    /// Сохранить снимок. Atomic: читает текущую version → пишет `curr + 1`.
+    /// Save a snapshot. Atomic: reads the current version, then writes `curr + 1`.
     /// `locked=true` → `Err(Locked)` (SEC-9).
     pub fn group_prejoin_save(&mut self, credential_pk: &[u8], state_bytes: &[u8]) -> Result<u64> {
         if self.locked {
@@ -60,9 +60,9 @@ impl Store {
         Ok(new)
     }
 
-    /// Загрузить снимок. `None` если строки нет (свежая установка — обычный
-    /// случай, а не ошибка). `locked=true` → `Err(Locked)`; sealed blob с
-    /// битым DEK → `Err(Decrypt)`.
+    /// Load a snapshot. `None` if there is no row (a fresh install is the usual
+    /// case, not an error). `locked=true` → `Err(Locked)`; a sealed blob with a
+    /// broken DEK → `Err(Decrypt)`.
     pub fn group_prejoin_load(&self, credential_pk: &[u8]) -> Result<Option<GroupPrejoinRow>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -129,8 +129,8 @@ mod tests {
         );
     }
 
-    /// SEC-9: запертый Store не пишет и не читает снимок. Именно на записи это
-    /// и важно — она происходит на горячем пути `handle_kp_request`.
+    /// SEC-9: a locked Store neither writes nor reads the snapshot. It matters precisely on
+    /// write: that happens on the hot path of `handle_kp_request`.
     #[test]
     fn locked_store_refuses_both_directions() {
         let mut s = Store::open_in_memory().unwrap();
@@ -143,10 +143,10 @@ mod tests {
         assert!(matches!(s.group_prejoin_load(PK), Err(StoreError::Locked)));
     }
 
-    /// Домен отделён от `mls_state`: тот же DEK, тот же blob, но снимок
-    /// pre-join не читается как MLS-state и наоборот. Проверяем на sealed
-    /// Store'е — на `open_in_memory` (dek=None) seal — passthrough, и тест
-    /// доказывал бы обратное.
+    /// The domain is separated from `mls_state`: the same DEK and blob, but a pre-join snapshot
+    /// is not read as MLS state and vice versa. We check it on a sealed Store, because
+    /// `open_in_memory` (dek=None) makes seal a passthrough, and the test would prove the
+    /// opposite.
     #[test]
     fn domain_is_separated_from_mls_state() {
         let mut p = std::env::temp_dir();

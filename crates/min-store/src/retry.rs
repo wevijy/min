@@ -1,47 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Adaptive retry policy для Outbox.
+//! Adaptive retry policy for Outbox.
 //!
-//! Pure-функция: на вход — счётчик неуспешных попыток, на выход — Duration до
-//! следующей попытки (или None = exhausted, mark as dead).
+//! Pure function: the input is the number of failed attempts, the output is the Duration until
+//! the next attempt (or None = exhausted, mark as dead).
 //!
-//! Wiring: при mark_failed caller считает `next_attempt_at_ms = now_ms + backoff_ms`
-//! и передаёт в `outbox_mark_failed(Some(...))`. None → `outbox_mark_failed(None)`.
+//! Wiring: on mark_failed the caller computes `next_attempt_at_ms = now_ms + backoff_ms`
+//! and passes it to `outbox_mark_failed(Some(...))`. None → `outbox_mark_failed(None)`.
 //!
 //! `next_backoff(attempt)`: `attempt >= MAX_ATTEMPTS` → `None` (mark dead);
-//! иначе exponential `BASE * 2^(attempt-1)` clamped at `MAX`, плюс jitter
-//! (против thundering-herd после рестарта). Тесты ниже валидируют все 4 свойства.
+//! otherwise exponential `BASE * 2^(attempt-1)` clamped at `MAX`, plus jitter
+//! (against a thundering herd after a restart). The tests below validate all 4 properties.
 
 use std::time::Duration;
 
 use rand::RngExt;
 
-/// Базовый интервал — первый retry через ~BASE после первого fail.
+/// Base interval: the first retry comes ~BASE after the first failure.
 pub const BASE: Duration = Duration::from_secs(30);
 
-/// Потолок интервала.
+/// Upper bound of the interval.
 pub const MAX: Duration = Duration::from_secs(60 * 60);
 
-/// Размах jitter.
+/// Jitter span.
 pub const JITTER: Duration = Duration::from_secs(10);
 
-/// Сколько попыток сделать до сдачи (включая первую). После `MAX_ATTEMPTS`
-/// неуспехов — mark dead, ручной resurrect.
+/// Number of attempts made before giving up (including the first). After `MAX_ATTEMPTS`
+/// failures the item is marked dead and has to be resurrected manually.
 pub const MAX_ATTEMPTS: u32 = 10;
 
-/// Backoff до следующей попытки.
+/// Backoff until the next attempt.
 ///
-/// `attempt` — число уже случившихся неуспешных попыток (1 = первый fail).
+/// `attempt` is the number of failed attempts so far (1 = first failure).
 pub fn next_backoff(attempt: u32) -> Option<Duration> {
     if attempt >= MAX_ATTEMPTS {
         return None;
     }
-    // Exponential: BASE * 2^(attempt-1), clamped at MAX. saturating_sub защищает
-    // от attempt=0 (контрактом не предусмотрено, но не падаем). .min(20) — потолок
-    // shift'а: 2^20 ≈ 1M, дальше всё равно clamp на MAX.
+    // Exponential: BASE * 2^(attempt-1), clamped at MAX. saturating_sub guards
+    // against attempt=0 (not part of the contract, but we do not panic). .min(20) caps the
+    // shift at 2^20 ≈ 1M; beyond that the clamp to MAX applies anyway.
     let shift = attempt.saturating_sub(1).min(20);
     let exp = BASE.saturating_mul(1u32 << shift);
     let capped = exp.min(MAX);
-    // Симметричный jitter: capped ± JITTER/2.
+    // Symmetric jitter: capped ± JITTER/2.
     let span_ms = JITTER.as_millis() as u64;
     let offset_ms = rand::rng().random_range(0..span_ms);
     let final_ms = capped.as_millis() as u64 + offset_ms - span_ms / 2;
@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn grows_exponentially_on_average() {
-        // Усреднение по 50 прогонам, чтобы jitter не дал false positive.
+        // Average over 50 runs so that jitter does not produce a false positive.
         fn avg(attempt: u32) -> u64 {
             (0..50)
                 .map(|_| next_backoff(attempt).unwrap().as_millis() as u64)
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn has_jitter() {
-        // Same attempt должен давать разные значения (с большой вероятностью).
+        // The same attempt must yield different values (with high probability).
         let samples: Vec<u64> = (0..20)
             .map(|_| next_backoff(3).unwrap().as_millis() as u64)
             .collect();
