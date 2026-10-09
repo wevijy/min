@@ -446,7 +446,7 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
         "the probe must find no path to the node: {tally:?}"
     );
     assert!(
-        tally.no_node[0].contains("путь"),
+        tally.no_node[0].contains("path"),
         "NoNode for a reason other than a missing path: {tally:?}"
     );
     assert_eq!(

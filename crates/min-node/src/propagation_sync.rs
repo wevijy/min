@@ -223,21 +223,21 @@ impl SyncStatus {
     /// only the human-readable field changes.
     pub fn reason(self) -> &'static str {
         match self {
-            SyncStatus::Ok => "нода запрос обслужила",
+            SyncStatus::Ok => "node served the request",
             SyncStatus::NoIdentity => {
-                "нода не приняла LINKIDENTIFY: назваться не удалось — повторите синк"
+                "node did not accept LINKIDENTIFY: identification failed — retry the sync"
             }
             SyncStatus::NoAccess => {
-                "этот адрес нода знает с другими ключами — заявленный адрес не ваш"
+                "the node knows this address with other keys — the claimed address is not yours"
             }
             SyncStatus::InvalidData => {
-                "нода не разобрала запрос — вероятно, у неё другая версия протокола"
+                "node could not parse the request — it probably runs another protocol version"
             }
             SyncStatus::NotFound => {
-                "нода не знает вашего адреса: анонсируйтесь (announce) и повторите синк"
+                "node does not know your address: announce yourself and retry the sync"
             }
             SyncStatus::Throttled => {
-                "нода временно ограничила вас за частые отказы — подождите и повторите"
+                "node temporarily throttled you for repeated refusals — wait and retry"
             }
         }
     }
@@ -600,7 +600,7 @@ mod tests {
     fn notfound_tells_the_user_to_announce() {
         assert_eq!(
             SyncStatus::NotFound.reason(),
-            "нода не знает вашего адреса: анонсируйтесь (announce) и повторите синк"
+            "node does not know your address: announce yourself and retry the sync"
         );
         // Four refusals — four DIFFERENT texts: if they matched, the UI would stop
         // distinguishing the causes, which is what all this was for.
