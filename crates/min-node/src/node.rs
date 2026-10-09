@@ -7329,7 +7329,7 @@ fn load_queued_message(store: &min_store::Store, outbox_id: i64) -> Option<Queue
 
 /// MSGR-DELIVERY: the reason goes into `last_error` and into the `Failed` event on TTL expiry.
 /// A user-facing wording, not a technical one: the row travels to the UI.
-const DELIVERY_EXPIRED_REASON: &str = "не доставлено: истёк срок ожидания";
+const DELIVERY_EXPIRED_REASON: &str = "not delivered: wait period expired";
 
 /// MSGR-DELIVERY: the pause until the next attempt. Reuses the existing curve of
 /// `min_store::retry::next_backoff` (30 s → 1 h + jitter). There is one difference from its
@@ -7977,7 +7977,7 @@ async fn transmit_secure_lxmf<T: Transport>(
         } else {
             SendStatus::Failed {
                 reason: format!(
-                    "link {} session не активна (teardown?)",
+                    "link {} session is not active (teardown?)",
                     hex::encode(link_id)
                 ),
             }
@@ -8363,11 +8363,11 @@ impl OfflineDecline {
     /// without parsing the structure.
     fn as_str(self) -> &'static str {
         match self {
-            Self::NoNode => "propagation-нода не настроена",
-            Self::NodeUnreachable => "пути к propagation-ноде нет",
-            Self::NodeDeclines => "нода объявила propagation выключенным",
-            Self::RecipientUnknown => "об адресате не известно ключей",
-            Self::NoPrekey => "офлайн пре-ключа адресата нет (часть Б не тянули)",
+            Self::NoNode => "propagation node not configured",
+            Self::NodeUnreachable => "no path to the propagation node",
+            Self::NodeDeclines => "node announced propagation as disabled",
+            Self::RecipientUnknown => "no keys known for the addressee",
+            Self::NoPrekey => "no offline prekey for the addressee (part B not fetched)",
         }
     }
 }
@@ -9037,7 +9037,7 @@ async fn begin_propagation_sync<T: Transport>(
         );
     };
     let Some(node_dest) = propagation_cfg.node_dest() else {
-        no_node("propagation.node_dest_hex не задан");
+        no_node("propagation.node_dest_hex not set");
         return;
     };
     // There is no path to the node: its announce has not been heard yet. We do NOT send a
@@ -9046,13 +9046,13 @@ async fn begin_propagation_sync<T: Transport>(
     // to it means spending air on a certain refusal.
     let node_known = match state.path_table.get(&node_dest) {
         None => {
-            no_node("путь к propagation-ноде неизвестен (нет её визитки)");
+            no_node("path to the propagation node unknown (no card for it)");
             return;
         }
         Some(entry) => crate::pn_announce::decode(&entry.app_data).map(|pn| pn.enabled),
     };
     if node_known == Some(false) {
-        no_node("нода объявила, что почту не хранит (PN app_data enabled=false)");
+        no_node("node announced it does not store mail (PN app_data enabled=false)");
         return;
     }
     // `LINK-PQ-ALL-LEGS` (decision 2026-09-19): fail-closed. Collecting mail is the
@@ -9104,7 +9104,7 @@ async fn begin_propagation_sync<T: Transport>(
         }
         // A node whose address is not bound to its ML-DSA key does not hand over its mail at
         // all: `PROP-NODE-KEY-TOFU` is a refusal here, not a bundle fetch.
-        Err(reason) => no_node(&format!("PQ-апгрейд до ноды невозможен: {reason:?}")),
+        Err(reason) => no_node(&format!("PQ upgrade to the node impossible: {reason:?}")),
     }
 }
 
@@ -12892,9 +12892,9 @@ fn enforce_secure_send_caps(
 /// this same slice, and `AutoInterface` declared its zero explicitly.
 fn explain_zero_sent(dropped_delta: u64) -> &'static str {
     if dropped_delta > 0 {
-        "очереди линков переполнены — кадр отброшен транспортом"
+        "link queues full — frame dropped by the transport"
     } else {
-        "ни одного живого соседа (транспорт ничего не отбрасывал)"
+        "no live neighbour (the transport dropped nothing)"
     }
 }
 

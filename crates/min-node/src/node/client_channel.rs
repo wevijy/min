@@ -210,7 +210,7 @@ pub(super) fn note_failure(
                 outbox_id,
                 send_id,
                 "pq upgrade failed",
-                "PQ-канал до ноды не поднялся",
+                "PQ channel to the node did not come up",
             );
         }
         ClientLeg::Deliver {
@@ -643,7 +643,7 @@ async fn send_upload<T: Transport>(
             outbox_id,
             send_id,
             "link gone after upgrade",
-            "Link исчез сразу после апгрейда",
+            "Link vanished right after upgrade",
         );
         return;
     };
