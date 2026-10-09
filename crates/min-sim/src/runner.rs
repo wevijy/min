@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-2 P2 S1: прогон одного сценария «под ключ» — от [`LoadedScenario`] до
+//! SIM-2 P2 S1: run one scenario end-to-end, from [`LoadedScenario`] to
 //! [`SummaryJson`].
 //!
-//! Вынесено из `examples/run_scenario.rs` потому, что прогонов теперь два
-//! вида: одиночный (артефакты на диск) и многосидовая кампания
-//! ([`crate::campaign`]). Раздвоение этой логики означало бы, что кампания
-//! меряет чуть-чуть не то же, что одиночный прогон, и расхождение всплыло бы
-//! на сравнении «до/после».
+//! Moved out of `examples/run_scenario.rs` because there are now two kinds of run
+//! kinds: a single run (artifacts to disk) and a multi-seed campaign
+//! ([`crate::campaign`]). Forking this logic would mean that the campaign
+//! measures slightly not the same thing as a single run, and the divergence would surface
+//! in the before/after comparison.
 //!
-//! **Рантайм остаётся за вызывающим:** [`run_once`] асинхронна, а свежий
-//! `current_thread` + `start_paused` рантайм на каждый прогон строит раннер
-//! (виртуальные часы обязаны стартовать с нуля). Так сделано намеренно —
-//! `start_paused` живёт за фичей tokio `test-util`, которая есть у примеров и
-//! тестов, но не у самой библиотеки; строй библиотека рантайм сама, `cargo
-//! build -p min-sim` перестал бы собираться.
+//! **The runtime stays with the caller:** [`run_once`] is async, and a fresh
+//! `current_thread` + `start_paused` runtime per run is built by the runner
+//! (the virtual clock must start from zero). This is done on purpose:
+//! `start_paused` lives behind the tokio `test-util` feature, which examples and
+//! tests have but the library itself does not; if the library built its own runtime, `cargo
+//! build -p min-sim` would stop compiling.
 
 use crate::harness::{spawn_scenario, SpawnArgs};
 use crate::net::NodeId;
@@ -23,8 +23,8 @@ use crate::trace::{
 };
 use min_node::config::{Config, TransportMode};
 
-/// Уровень трейса прогона: `Off` — только `summary.json`; `Events` —
-/// app-события; `Packets` — плюс каждая транспортная передача.
+/// /// Trace level of the run: `Off` — only `summary.json`; `Events` —
+/// /// app events; `Packets` — plus every transport transmission.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TraceLevel {
     Off,
@@ -34,7 +34,7 @@ pub enum TraceLevel {
 }
 
 impl TraceLevel {
-    /// Разбор значения флага `--trace`.
+    /// /// Parse the value of the `--trace` flag.
     pub fn from_str_opt(s: &str) -> Option<Self> {
         match s {
             "off" => Some(Self::Off),
@@ -45,22 +45,22 @@ impl TraceLevel {
     }
 }
 
-/// Аргументы [`run_once`] (RORO).
+/// /// Arguments of [`run_once`] (RORO).
 pub struct RunOnceArgs<'a> {
     pub loaded: &'a LoadedScenario,
     pub trace: TraceLevel,
 }
 
-/// Результат прогона: артефакт `summary.json` + собранные trace-записи
-/// (пустые при [`TraceLevel::Off`]).
+/// /// Result of the run: the `summary.json` artifact + the collected trace records
+/// /// (empty at [`TraceLevel::Off`]).
 pub struct RunOnce {
     pub summary: SummaryJson,
     pub trace: Vec<TraceRecord>,
 }
 
-/// Конфиг узла по подсказкам сценария: relay-режим и интервал self-announce.
-/// Публичный, потому что это и есть трактовка секции `[node_config]` —
-/// у ручных харнес-тестов она должна быть той же, что у раннера.
+/// /// Node config from the scenario hints: relay mode and the self-announce interval.
+/// /// Public, because this is the interpretation of the `[node_config]` section —
+/// /// the hand-written harness tests must use the same one as the runner.
 pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     let mut config = Config::default();
     if let Some(secs) = loaded.announce_interval_secs {
@@ -69,53 +69,53 @@ pub fn node_config(loaded: &LoadedScenario, id: NodeId) -> Config {
     if loaded.relays.contains(&id.0) {
         config.transport.mode = TransportMode::On;
     }
-    // PKT-F1: контрфакт-рука — `--set node_config.resource_proof_knocks=0`
-    // выключает починку одноразового `RESOURCE_PRF` тем же бинарём.
+    // // PKT-F1: counterfactual arm — `--set node_config.resource_proof_knocks=0`
+    // // disables the fix of the one-shot `RESOURCE_PRF` with the same binary.
     if let Some(knocks) = loaded.resource_proof_knocks {
         config.resource.proof_knocks = knocks;
     }
-    // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: контрфакт-рука —
-    // `--set node_config.offline_handoff_after_attempts=1000` поднимает порог
-    // выше любого достижимого в сцене числа попыток, то есть выключает
-    // передачу молчащей строки на propagation-ноду тем же бинарём.
+    // // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: counterfactual arm —
+    // // `--set node_config.offline_handoff_after_attempts=1000` raises the threshold
+    // // above any attempt count reachable in the scene, i.e. disables
+    // // the handoff of a silent line to the propagation node, with the same binary.
     if let Some(after) = loaded.offline_handoff_after_attempts {
         config.outbox.offline_handoff_after_attempts = after;
     }
-    // `PROP-DELIVERY-FANOUT-UNCAPPED`: контрфактная рука —
-    // `--set node_config.prop_max_concurrent_deliveries=0` снимает потолок,
-    // возвращая пуш «Link на каждый конверт разом», тем же бинарём.
+    // // `PROP-DELIVERY-FANOUT-UNCAPPED`: counterfactual arm —
+    // // `--set node_config.prop_max_concurrent_deliveries=0` lifts the cap,
+    // // restoring the push "a Link per envelope at once", with the same binary.
     if let Some(cap) = loaded.prop_max_concurrent_deliveries {
         config.propagation.max_concurrent_deliveries = cap;
     }
-    // `DELIVERY-REDRIVE-POLICY`: три руки одной политики —
+    // // `DELIVERY-REDRIVE-POLICY`: three arms of one policy —
     // `--set node_config.redrive_on_announce=all|retried|off`.
     if let Some(policy) = loaded.redrive_on_announce {
         config.outbox.redrive_on_announce = policy;
     }
-    // `COLD-START-STALL-UNDER-LOSS`: контрфактная рука —
-    // `--set node_config.handshake_fail_fast=false` возвращает прежнее
-    // поведение (стадия сдалась за 7 с, запись живёт до 30 с).
+    // // `COLD-START-STALL-UNDER-LOSS`: counterfactual arm —
+    // // `--set node_config.handshake_fail_fast=false` restores the previous
+    // // behaviour (the stage gave up after 7 s, the record lives up to 30 s).
     if let Some(fail_fast) = loaded.handshake_fail_fast {
         config.ratchet.handshake_fail_fast = fail_fast;
     }
-    // Фиктивная рука: `--set node_config.handshake_stage_grace_secs=18` сносит
-    // запись примерно тогда же, когда её снял бы TTL, — тот же лишний снос и
-    // рестарт, но без выигрыша по разблокировке очереди. Отделяет механизм от
-    // простой пересдачи жребия потерь.
+    // // Dummy arm: `--set node_config.handshake_stage_grace_secs=18` removes
+    // // the record at about the same time its TTL would have, — the same extra removal and
+    // // restart, but with no gain in unblocking the queue. It separates the mechanism from
+    // // a plain re-draw of the loss lottery.
     if let Some(grace) = loaded.handshake_stage_grace_secs {
         config.ratchet.handshake_stage_grace_secs = grace;
     }
-    // TASK-170 (е): the serve limits a scene shrinks to its scale.
+    // // TASK-170 (e): the serve limits a scene shrinks to its scale.
     if let Some(limits) = loaded.bundle_serve {
         config.bundle_serve = limits;
     }
     config
 }
 
-/// Прогнать сценарий: спавн узлов → workload → отчёт.
+/// /// Run a scenario: spawn nodes → workload → report.
 ///
-/// Требует `current_thread` + `start_paused` рантайм вызывающего (см.
-/// модульные доки и crate-level инвариант виртуального времени).
+/// /// Requires the caller's `current_thread` + `start_paused` runtime (see
+/// /// the module docs and the crate-level virtual-time invariant).
 pub async fn run_once(args: RunOnceArgs<'_>) -> anyhow::Result<RunOnce> {
     let RunOnceArgs { loaded, trace } = args;
 
@@ -149,8 +149,8 @@ pub async fn run_once(args: RunOnceArgs<'_>) -> anyhow::Result<RunOnce> {
     run.run().await?;
     let report = run.shutdown().await;
 
-    // Трейс собираем после прогона: канал unbounded уже содержит все записи,
-    // отправители сброшены shutdown'ом.
+    // // We collect the trace after the run: the unbounded channel already holds all records,
+    // // the senders are dropped by the shutdown.
     let mut records = Vec::new();
     if let Some(mut rx) = trace_rx {
         while let Ok(record) = rx.try_recv() {
@@ -252,8 +252,8 @@ self_announce_interval_secs = 1
         );
     }
 
-    /// Прогон обязан отдавать заполненный summary без записи на диск —
-    /// именно на этом стоит кампания.
+    /// /// A run must return a filled summary without writing to disk —
+    /// /// the campaign relies on exactly this.
     #[tokio::test(start_paused = true)]
     async fn run_once_produces_summary_without_disk() {
         let loaded = load_scenario_str(TWO_NODE).unwrap();
@@ -275,7 +275,7 @@ self_announce_interval_secs = 1
             )),
             "события трейса обязаны собираться в память"
         );
-        // Pkt-события отфильтрованы на уровне Events.
+        // // Pkt events are filtered at the Events level.
         assert!(!out
             .trace
             .iter()

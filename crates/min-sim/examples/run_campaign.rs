@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SIM-2 P2 S1: многосидовая кампания — тот же сценарий на K seed'ах и,
-//! опционально, с развёрткой одного параметра.
+//! SIM-2 P2 S1: multi-seed campaign: the same scenario on K seeds and,
+//! optionally, with a sweep of one parameter.
 //!
 //! ```text
 //! cargo run -p min-sim --release --example run_campaign -- \
@@ -8,17 +8,17 @@
 //!     --seeds 5 --sweep nodes=5,10,20,40 --out target/sim-out/crowd-curve
 //! ```
 //!
-//! Зачем не `run_scenario` в цикле: одиночный прогон не отличает эффект
-//! правки от собственного шума модели (`OsRng` в крипто-слое — red-line,
-//! `SIM-DET-RNG`). Кампания печатает медиану И разброс, поэтому утверждение
-//! «стало лучше» становится проверяемым.
+//! Why not `run_scenario` in a loop: a single run does not separate the effect
+//! of an edit from the model's own noise (`OsRng` in the crypto layer: red line,
+//! `SIM-DET-RNG`). The campaign prints the median AND the spread, so the claim
+//! "got better" becomes checkable.
 //!
-//! Прогоны независимы (свой рантайм, свой store, свои узлы), поэтому идут
-//! параллельно — `--jobs`.
+//! Runs are independent (own runtime, own store, own nodes), so they run
+//! in parallel: `--jobs`.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// // Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// // debug trace. The rule "only tracing in the library" (workspace lint
+// // print_stdout) does not apply to it, so it is lifted by address, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::fs;
@@ -31,7 +31,7 @@ use min_sim::campaign::{
 };
 use min_sim::{load_scenario_value, run_once, set_toml_path, RunOnceArgs, TraceLevel};
 
-/// Метрики шапки таблицы: что печатаем в консоль (полный набор — в
+/// /// Header metrics of the table: what we print to the console (the full set is in
 /// `campaign.json`).
 const HEADLINE: &[(&str, &str)] = &[
     ("доставка", "e2e.delivery_ratio"),
@@ -123,7 +123,7 @@ fn parse_args() -> anyhow::Result<Args> {
     })
 }
 
-/// Один прогон кампании: точка развёртки × seed.
+/// /// One campaign run: sweep point × seed.
 struct Job {
     point: usize,
     seed: u64,
@@ -157,8 +157,8 @@ fn main() -> anyhow::Result<()> {
         args.jobs
     );
 
-    // Результаты по индексу job'а — порядок вывода не зависит от того, кто
-    // финишировал первым.
+    // // Results are indexed by job: the output order does not depend on who
+    // // finished first.
     let results: Vec<Mutex<Option<SeedRun>>> = (0..total).map(|_| Mutex::new(None)).collect();
     let cursor = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
@@ -247,7 +247,7 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Собрать сценарий для конкретной точки и seed'а и прогнать его.
+/// /// Build the scenario for a specific point and seed and run it.
 fn run_job(
     toml_text: &str,
     sets: &[(String, String)],
@@ -265,8 +265,8 @@ fn run_job(
     set_toml_path(&mut value, "seed", &seed.to_string())?;
     let loaded = load_scenario_value(value)?;
 
-    // Свежий paused-рантайм на каждый прогон: виртуальные часы обязаны
-    // стартовать с нуля, иначе точки кампании меряют разное время.
+    // // A fresh paused runtime per run: the virtual clock must
+    // // start from zero, otherwise the campaign points measure different times.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -278,8 +278,8 @@ fn run_job(
     Ok(metrics_of(&out.summary))
 }
 
-/// Таблица «медиана [min..max]» по точкам развёртки. Разброс печатается
-/// всегда: без него медиана выглядит точнее, чем она есть.
+/// /// Table "median [min..max]" by sweep points. The spread is always printed:
+/// /// without it the median looks more precise than it is.
 fn print_table(sweep_key: Option<&str>, points: &[CampaignPoint]) {
     let label = sweep_key.unwrap_or("прогон");
     println!();

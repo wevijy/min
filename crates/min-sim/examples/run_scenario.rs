@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S4 scenario-runner: TOML-сценарий → прогон в виртуальном времени →
-//! `summary.json` + `trace.ndjson` (контракт `min_sim::trace`).
+//! S4 scenario runner: TOML scenario → run in virtual time →
+//! `summary.json` + `trace.ndjson` (the contract of `min_sim::trace`).
 //!
 //! ```text
 //! cargo run -p min-sim --release --example run_scenario -- \
@@ -8,17 +8,17 @@
 //!     --out target/sim-out [--trace off|events|packets] [--set link.loss_p=0.2]...
 //! ```
 //!
-//! `--set key.path=value` переопределяет любое TOML-поле (sweep'ы без
-//! копирования файлов). Прогон детерминирован по seed в пределах
-//! ограничений S1b (см. crate-docs min-sim).
+//! `--set key.path=value` overrides any TOML field (sweeps without
+//! copying files). A run is deterministic by seed within the
+//! limits of S1b (see the crate docs of min-sim).
 //!
-//! Один прогон = одна точка и один seed. Для выводов вида «стало лучше»
-//! нужен `run_campaign` (медиана + разброс по seed'ам): собственный шум
-//! модели того же порядка, что и типичная дельта правки.
+//! One run = one point and one seed. For conclusions of the form "got better"
+//! needs `run_campaign` (median + spread across seeds): the model's own noise
+//! is of the same order as a typical delta of an edit.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// // Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// // debug trace. The rule "only tracing in the library" (workspace lint
+// // print_stdout) does not apply to it, so it is lifted by address, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::fs;
@@ -83,10 +83,11 @@ fn parse_args() -> anyhow::Result<Args> {
 }
 
 fn main() -> anyhow::Result<()> {
-    // Диагностика узловых слоёв: `RUST_LOG=min_node=debug cargo run ...`.
-    // Без переменной — тишина (прежнее поведение), поэтому на замеры не влияет.
-    // Нужно, когда summary показывает «доставлено меньше отправленного», а по
-    // каким слоям теряется — из агрегатов не видно.
+    // // Diagnostics of the node layers: `RUST_LOG=min_node=debug cargo run ...`.
+    // // Without the variable it is silent (the previous behaviour), so it does not affect
+    // measurements.
+    // // Needed when the summary shows "delivered less than sent", and it is not
+    // // visible from the aggregates which layers lose it.
     if std::env::var_os("RUST_LOG").is_some() {
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -104,8 +105,8 @@ fn main() -> anyhow::Result<()> {
 
     fs::create_dir_all(&args.out_dir)?;
 
-    // Тот же paused current-thread runtime, что и в тестах: виртуальное
-    // время — часовой сценарий прогоняется за секунды CPU.
+    // // The same paused current-thread runtime as in the tests: virtual
+    // // time — an hour-long scenario runs in seconds of CPU.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -136,8 +137,8 @@ fn main() -> anyhow::Result<()> {
         summary.transport.delivered, summary.transport.lost, summary.transport.bytes_on_wire
     );
     if let Some(e2e) = &summary.e2e {
-        // P0: `silent` = ни доставки, ни признанного узлом отказа. Это та
-        // категория, о которой пользователь не узнаёт (SIM-FIND-8).
+        // // P0: `silent` = neither delivery nor a failure acknowledged by the node. This is the
+        // // category the user never learns about (SIM-FIND-8).
         let silent = e2e
             .sent
             .saturating_sub(e2e.delivered)
@@ -185,12 +186,12 @@ fn main() -> anyhow::Result<()> {
                 m.offered_frames,
             );
             if m.contention_below_clock_tick {
-                // `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: печатаем НА
-                // stdout, рядом с самим числом. Тот же урок, что и у
-                // `SIM-RADIO-WITHOUT-MEDIUM`, где предупреждение уходило в
-                // stderr и не было прочитано ни разу за трек. Основной
-                // носитель недостоверности при этом не печать, а поле
-                // `contention_below_clock_tick` в `summary.json`.
+                // // `SIM-COLLISIONS-ARE-A-CLOCK-TICK-ARTIFACT`: we print ON
+                // // stdout, next to the number itself. The same lesson as in
+                // // `SIM-RADIO-WITHOUT-MEDIUM`, where the warning went to
+                // // stderr and was never read during the track. The primary
+                // // carrier of unreliability here is not the print but the field
+                // // `contention_below_clock_tick` in `summary.json`.
                 println!(
                     "ВНИМАНИЕ: окно конкуренции модели ({} мкс) меньше тика \
                      виртуальных часов ({VIRTUAL_CLOCK_TICK_US} мкс) — \
@@ -208,10 +209,10 @@ fn main() -> anyhow::Result<()> {
                 .map(|(class, pct)| format!("{class:?}={pct:.1}%"))
                 .collect();
             println!("эфир по классам: {}", shares.join(" · "));
-            // Разбор мешка `Data` по механизму — на КОНСОЛИ, а не только в
-            // артефакте: одиночный прогон и есть тот инструмент, которым
-            // разбирают сцену, и отправлять его за той же цифрой в
-            // `--trace packets` значит не завести инструмент.
+            // // Breakdown of the `Data` bag by mechanism: on the CONSOLE, not only in the
+            // // artifact: a single run is exactly the tool with which the scene is
+            // // analysed, and sending it for the same figure to
+            // // `--trace packets` means not having the tool at hand.
             let by_ctx: Vec<String> = m
                 .airtime_share_by_ctx_pct
                 .iter()
@@ -221,9 +222,9 @@ fn main() -> anyhow::Result<()> {
             println!("эфир по механизмам (≥0.05%): {}", by_ctx.join(" · "));
         }
         None => {
-            // Молчаливая недостоверность — худший исход: цифры выглядят так
-            // же, как честные. Предупреждаем ровно там, где это важно —
-            // на радио-пресете без модели среды.
+            // // Silent unreliability is the worst outcome: the figures look the
+            // // same as honest ones. We warn exactly where it matters:
+            // // on a radio preset without a medium model.
             if loaded.is_radio_scene() {
                 eprintln!(
                     "ВНИМАНИЕ: радио-пресет без секции [medium] — эфир в модели \
