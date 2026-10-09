@@ -1,57 +1,56 @@
 // SPDX-License-Identifier: Apache-2.0
-//! IDEXPORT трек **#3** — зашифрованный backup-конверт с **AND-gate**:
-//! распаковка требует И backup-**пароль**, И **мнемонику** identity.
-//! Решение автора 2026-08-12: утёкший файл обязан быть бесполезен без
-//! пароля, который знает только владелец. Цена названа явно — потеря
-//! пароля убивает копию даже при целой мнемонике, обратной двери по
-//! замыслу нет.
+//! IDEXPORT track **#3** — an encrypted backup envelope with an **AND gate**:
+//! unpacking requires BOTH the backup **password** AND the identity **mnemonic**.
+//! Decision 2026-08-12: a leaked file must be useless without the password,
+//! which only the owner knows. The cost is stated explicitly: losing the
+//! password destroys the copy even when the mnemonic is intact; there is no back door
+//! by design.
 //!
-//! **Чисто симметричный (ml-kem УБРАН 2026-05-19, advisor-чекпоинт):**
-//! обмена ключами здесь нет, ML-KEM дал бы ноль дельты = PQ-театр по
-//! red-line проекта. Шифр везде — [`crate::at_rest`] (XChaCha20-Poly1305,
-//! заголовок и место под тегом); Argon2id/HKDF выводят ТОЛЬКО
-//! key-encryption-key. Копия, записанная до версии 2 конверта (Token,
-//! AES-256-CBC + HMAC-SHA256), открывается при импорте: файл живёт вне
-//! устройства, и перезапечатать его на месте нечем.
+//! **Purely symmetric (ml-kem REMOVED 2026-05-19, advisor checkpoint):**
+//! there is no key exchange here; ML-KEM would give zero delta = PQ theatre under the
+//! project's red line. The cipher is everywhere [`crate::at_rest`] (XChaCha20-Poly1305,
+//! header and the slot under the tag); Argon2id/HKDF derive ONLY the
+//! key-encryption key. A copy written before envelope version 2 (Token,
+//! AES-256-CBC + HMAC-SHA256) is opened on import: the file lives outside the
+//! device, and there is nothing to reseal it in place with.
 //!
-//! Конструкция KEM-DEM: случайный 32-байтовый **CEK** запечатывает
-//! содержимое один раз; CEK обёрнут единственным плечом под ключом
-//! `HKDF(Argon2id(пароль, salt) || entropy)`.
+//! KEM-DEM construction: a random 32-byte **CEK** seals the content once;
+//! the CEK is wrapped by a single arm under the key
+//! `HKDF(Argon2id(password, salt) || entropy)`.
 //!
-//! **Почему KDF именно такой.** Пароль идёт через Argon2id (медленный
-//! фактор), entropy подмешивается HKDF'ом. Атакующий, у которого есть И
-//! файл, И мнемоника, платит ОДИН Argon2id за догадку пароля — это и есть
-//! вся стойкость в том сценарии, ради которого построен AND-gate,
-//! поэтому политика пароля выбрана замером, а не на глаз
-//! (`ensure_strong_backup_passphrase` в `min-ffi`). Обратное направление
-//! (есть файл и пароль, нет мнемоники) упирается в 2^128 и недостижимо.
+//! **Why this KDF.** The password goes through Argon2id (the slow factor),
+//! the entropy is mixed in by HKDF. An attacker who has BOTH the file AND the
+//! mnemonic pays ONE Argon2id per password guess — and that is the whole strength
+//! in the scenario the AND gate is built for, so the password policy was chosen by
+//! measurement, not by eye
+//! (`ensure_strong_backup_passphrase` in `min-ffi`). The reverse direction
+//! (file and password, no mnemonic) runs into 2^128 and is unreachable.
 //!
-//! Формат blob'а:
+//! Blob format:
 //! ```text
 //! MAGIC(4)=b"MNB1" || VERSION(1) || salt(16) || arm_len(u16 BE)
 //!   || arm[arm_len] || sealed_content[rest]
 //! ```
-//! `arm_len` — явное поле (плечо запечатывает ровно 32-байтовый CEK).
-//! Девиация vs ранней план-заметки «length-поля не нужны»: 2 байта
-//! декаплят фрейминг от внутренностей `at_rest` (урок SEC-12:
-//! явный фрейминг > вывод длины из формата шифра).
+//! `arm_len` — an explicit field (the arm seals exactly a 32-byte CEK).
+//! A deviation from the early plan note "length fields are not needed": 2 bytes
+//! decouple the framing from the `at_rest` internals (lesson SEC-12:
+//! explicit framing > deriving the length from the cipher format).
 //!
-//! **Целостность само-аутентифицирована HMAC'ом содержимого.** Arm-swap
-//! (подмена плеча так, чтобы распечатался другой CEK) → тег `at_rest`
-//! на содержимом не сойдётся ⇒ [`BackupError::Corrupt`]. Плечо
-//! само-валидируется trial-decrypt'ом своего тега — внешний MAC не нужен.
+//! **Integrity is self-authenticated by the content's HMAC.** Arm swap
+//! (substituting the arm so that a different CEK unpacks) → the `at_rest` tag
+//! on the content will not match ⇒ [`BackupError::Corrupt`]. The arm
+//! self-validates by trial-decrypting its own tag — no external MAC is needed.
 //!
-//! **Про версию.** До 2026-08-18 существовал OR-gate-формат (`VERSION`=1,
-//! два плеча, хватало любого). Он **не дожил до релиза** — пользовательских
-//! копий в этом формате физически не существует (decided 2026-08-18), поэтому
-//! путь чтения V1 удалён целиком, а не оставлен «на всякий случай». Байт
-//! `VERSION` при этом сохранён: он и отличает будущие раскладки, и даёт
-//! случайному до-релизному файлу внятный отказ [`BackupError::UnsupportedVersion`]
-//! вместо загадочной ошибки HMAC. Тюнинг параметров Argon2id ⇒ bump MAGIC
-//! `MNB1`→`MNB2`; смена конструкции плеча ⇒ bump `VERSION`.
+//! **About the version.** Until 2026-08-18 an OR-gate format existed (`VERSION`=1,
+//! two arms, either one sufficed). It **did not survive to release** — there are no
+//! user copies in that format (decided 2026-08-18), so the V1 read path was removed
+//! entirely, not kept "just in case". The `VERSION` byte is kept, though: it tells
+//! future layouts apart and gives a stray pre-release file a clear refusal
+//! [`BackupError::UnsupportedVersion`] instead of an obscure HMAC error. Tuning the
+//! Argon2id parameters ⇒ bump MAGIC `MNB1`→`MNB2`; changing the arm construction ⇒ bump `VERSION`.
 //!
-//! Параметры Argon2id ОБЯЗАНЫ совпадать с [`crate::recovery`] (OWASP
-//! Password Storage Cheat Sheet, mobile-минимум): `m=19456 KiB, t=2, p=1`.
+//! The Argon2id parameters MUST match [`crate::recovery`] (OWASP
+//! Password Storage Cheat Sheet, mobile minimum): `m=19456 KiB, t=2, p=1`.
 
 use rand::rand_core::UnwrapErr;
 use rand::rngs::SysRng;
@@ -62,24 +61,24 @@ use zeroize::Zeroizing;
 use crate::at_rest::{self, DEK_LEN};
 use crate::hkdf_kdf;
 
-/// Маркер backup-blob'а: `MNB1` (Min Backup). Несёт версию параметров
-/// Argon2id (см. модуль-док).
+/// Marker of the backup blob: `MNB1` (Min Backup). Carries the parameter version of
+/// Argon2id (see the module doc).
 const MAGIC: [u8; 4] = *b"MNB1";
-/// Единственная поддерживаемая раскладка: одно плечо, ключ от обоих
-/// факторов. `1` навсегда занят до-релизным OR-gate и не переиспользуется.
+/// The only supported layout: one arm, the key derived from both
+/// factors. `1` is permanently taken by the pre-release OR gate and is not reused.
 const VERSION: u8 = 2;
 use crate::pwkdf::SALT_LEN;
 /// MAGIC(4) + VERSION(1) + salt(16) + arm_len(u16) = 23.
 const HEADER_LEN: usize = 4 + 1 + SALT_LEN + 2;
 
-/// HKDF-домены внутренних `at_rest`-конвертов. Изолируют содержимое и
-/// плечо друг от друга и от identity/store/recovery-доменов.
+/// HKDF domains of the internal `at_rest` envelopes. They isolate the content and
+/// the arm from each other and from the identity/store/recovery domains.
 const BACKUP_CONTENT_DOMAIN: &[u8] = b"min-backup-content-v1";
 const BACKUP_WRAP_DOMAIN: &[u8] = b"min-backup-wrap-and-v2";
 /// Places of the two sealed parts inside a backup blob.
 const BACKUP_CONTENT_PLACE: &[u8] = b"backup.content";
 const BACKUP_ARM_PLACE: &[u8] = b"backup.arm";
-/// HKDF-info, под которым Argon2id-выход смешивается с entropy.
+/// HKDF info under which the Argon2id output is mixed with the entropy.
 const AND_KEK_INFO: &[u8] = b"min-backup-and-kek-v2";
 
 #[derive(Debug, Error)]
@@ -96,14 +95,14 @@ pub enum BackupError {
     Kdf(String),
 }
 
-/// Argon2id(пароль, соль) → 32-байтовый промежуточный ключ. Тонкий делегат
-/// к [`crate::pwkdf`] — параметры и реализация общие с [`crate::recovery`].
+/// Argon2id(password, salt) → 32-byte intermediate key. A thin delegate
+/// to [`crate::pwkdf`] — the parameters and implementation are shared with [`crate::recovery`].
 fn argon2id_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, BackupError> {
     crate::pwkdf::argon2id_kek(password, salt).map_err(BackupError::Kdf)
 }
 
-/// KEK плеча: **оба** фактора обязательны. Знание одного не сокращает
-/// работу по второму.
+/// The arm's KEK: **both** factors are required. Knowing one does not reduce
+/// the work for the other.
 fn wrap_kek(
     passphrase: &str,
     mnemonic_entropy: &[u8],
@@ -120,9 +119,9 @@ fn wrap_kek(
     ))
 }
 
-/// Запечатать `content` под AND-gate. Свежие криптослучайные CEK и соль
-/// на КАЖДЫЙ вызов. SEC-17: `mnemonic_entropy` — slice (16 или 32 байт);
-/// HKDF работает с любой длиной IKM.
+/// Seal `content` under the AND gate. A fresh cryptographic CEK and salt on
+/// EVERY call. SEC-17: `mnemonic_entropy` is a slice (16 or 32 bytes);
+/// HKDF works with any IKM length.
 pub fn wrap(
     content: &[u8],
     passphrase: &str,
@@ -152,7 +151,7 @@ pub fn wrap(
     Ok(out)
 }
 
-/// Разобранный blob: соль + плечо + содержимое.
+/// A parsed blob: salt + arm + content.
 struct Parsed<'a> {
     salt: &'a [u8],
     arm: &'a [u8],
@@ -184,9 +183,9 @@ fn parse(blob: &[u8]) -> Result<Parsed<'_>, BackupError> {
     })
 }
 
-/// Восстановить содержимое по ОБОИМ факторам. Неверен любой из них —
-/// [`BackupError::WrongSecrets`]: который именно, blob не знает и знать
-/// не должен (одно плечо, один HMAC).
+/// Restore the content from BOTH factors. If any one of them is wrong —
+/// [`BackupError::WrongSecrets`]: which one it is, the blob does not know and must not
+/// know (one arm, one HMAC).
 pub fn unwrap(
     blob: &[u8],
     passphrase: &str,
@@ -209,7 +208,7 @@ pub fn unwrap(
 mod tests {
     use super::*;
 
-    /// 128-бит тест-entropy (12-слов identity).
+    /// 128-bit test entropy (identity 12-word).
     fn entropy() -> [u8; 16] {
         let mut e = [0u8; 16];
         for (i, b) in e.iter_mut().enumerate() {
@@ -218,7 +217,7 @@ mod tests {
         e
     }
 
-    /// SEC-17: 256-бит тест-entropy (24-слов high-security plug).
+    /// SEC-17: 256-bit test entropy (24-word high-security plug).
     fn entropy_hs() -> [u8; 32] {
         let mut e = [0u8; 32];
         for (i, b) in e.iter_mut().enumerate() {
@@ -230,7 +229,7 @@ mod tests {
     const PASS: &str = "correct-horse-battery-staple-14+";
     const CONTENT: &[u8] = b"sealed identity || DEK || messages.db bytes || meta";
 
-    // ── рука = какой набор факторов предъявлен ───────────────────────
+    // ── arm = which set of factors is presented ───────────────────────
 
     #[test]
     fn opens_with_both_factors() {
@@ -240,8 +239,8 @@ mod tests {
 
     #[test]
     fn refuses_right_mnemonic_with_wrong_passphrase() {
-        // Ровно сценарий, ради которого построен AND-gate: файл утёк
-        // вместе со знанием мнемоники — без пароля он всё равно закрыт.
+        // Exactly the scenario the AND gate is built for: the file leaked
+        // together with knowledge of the mnemonic — without the password it is still locked.
         let blob = wrap(CONTENT, PASS, &entropy()).unwrap();
         assert!(matches!(
             unwrap(&blob, "not-the-password", &entropy()).unwrap_err(),
@@ -262,8 +261,8 @@ mod tests {
 
     #[test]
     fn refuses_empty_passphrase_even_with_right_mnemonic() {
-        // Пустой пароль — не «нет второго фактора», а неверный пароль:
-        // KDF всё равно считается от обоих, обхода нет.
+        // An empty password — not "no second factor" but a wrong password:
+        // the KDF is still computed from both, there is no bypass.
         let blob = wrap(CONTENT, PASS, &entropy()).unwrap();
         assert!(matches!(
             unwrap(&blob, "", &entropy()).unwrap_err(),
@@ -280,7 +279,7 @@ mod tests {
         ));
     }
 
-    // ── свойства конверта ────────────────────────────────────────────
+    // ── envelope properties ────────────────────────────────────────────
 
     #[test]
     fn blob_shape_is_single_arm_v2() {
@@ -328,7 +327,7 @@ mod tests {
 
     #[test]
     fn pre_release_or_gate_version_is_refused_by_name() {
-        // До-релизный V1 не читается, но и не падает загадочно.
+        // A pre-release V1 is not read, but it does not fail mysteriously either.
         let mut blob = wrap(CONTENT, PASS, &entropy()).unwrap();
         blob[MAGIC.len()] = 1;
         assert!(matches!(
@@ -356,7 +355,7 @@ mod tests {
 
     #[test]
     fn tampered_salt_rejected() {
-        // Соль входит И в Argon2id, И в HKDF ⇒ подмена ломает KEK целиком.
+        // The salt goes into BOTH Argon2id and HKDF ⇒ substitution breaks the KEK entirely.
         let mut blob = wrap(CONTENT, PASS, &entropy()).unwrap();
         blob[MAGIC.len() + 1] ^= 0xFF;
         assert!(matches!(
@@ -367,10 +366,10 @@ mod tests {
 
     #[test]
     fn cross_blob_arm_paste_caught_by_content_hmac() {
-        // Arm-swap-backstop: вставляем (salt_b, arm_b) из ДРУГОГО blob'а.
-        // Плечо B распечатается под kek(PASS, entropy, salt_b) — HMAC
-        // сойдётся → ВАЛИДНЫЙ, но ЧУЖОЙ CEK_b; содержимое A запечатано
-        // CEK_a ⇒ его HMAC падает. Внешний MAC не нужен.
+        // Arm-swap backstop: insert (salt_b, arm_b) from ANOTHER blob.
+        // Arm B unpacks under kek(PASS, entropy, salt_b) — the HMAC
+        // matches → VALID, but a FOREIGN CEK_b; content A is sealed under
+        // CEK_a ⇒ its HMAC fails. No external MAC is needed.
         let e = entropy();
         let blob_a = wrap(CONTENT, PASS, &e).unwrap();
         let blob_b = wrap(b"attacker-other-content", PASS, &e).unwrap();

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S1-persistence-shim · кодек snapshot'а MLS-state.
+//! A-S1-persistence-shim · codec for the MLS-state snapshot.
 //!
-//! Сериализует/десериализует `openmls_memory_storage::MemoryStorage::values`
-//! (`HashMap<Vec<u8>, Vec<u8>>`) + credential-label + Ed25519-pubkey. Этого
-//! достаточно для восстановления `Identity` и последующего `MlsGroup::load`.
+//! Serializes/deserializes `openmls_memory_storage::MemoryStorage::values`
+//! (`HashMap<Vec<u8>, Vec<u8>>`) + credential-label + Ed25519-pubkey. This is
+//! enough to restore an `Identity` and then `MlsGroup::load`.
 //!
-//! Формат (`b"mls-snap-v1\0"` + BE u32 длины):
+//! Format (`b"mls-snap-v1\0"` + BE u32 lengths):
 //! ```text
 //! magic        12 bytes  = b"mls-snap-v1\0"
 //! label_len    u32 BE
@@ -20,8 +20,8 @@
 //!   v          v_len bytes
 //! ```
 //!
-//! Rollback-protection (monotonic version counter) живёт на min-store слое,
-//! не здесь — кодек оперирует только raw bytes (advisor-санкц. границы).
+//! Rollback protection (a monotonic version counter) lives in the min-store layer,
+//! not here — the codec operates only on raw bytes (advisor-sanctioned boundary).
 
 use std::collections::HashMap;
 
@@ -29,25 +29,25 @@ use crate::{codec_err, RatchetError};
 
 pub(crate) const MAGIC: &[u8; 12] = b"mls-snap-v1\0";
 
-/// `WITH-CAPACITY-UNTRUSTED-N`: нижняя оценка размера одной записи карты —
-/// два `u32`-префикса длины (ключ и значение), обе нулевой длины.
+/// `WITH-CAPACITY-UNTRUSTED-N`: lower bound on the size of one map entry —
+/// two `u32` length prefixes (key and value), both of zero length.
 ///
-/// Служит границей для `with_capacity` при декодировании: `map_count` берётся
-/// из blob'а и до цикла ничем не проверен, а больше `len / 8` записей в буфер
-/// физически не влезает.
+/// Serves as the bound for `with_capacity` during decoding: `map_count` is taken
+/// from the blob and is not checked in any way before the loop, and more than `len / 8`
+/// entries physically cannot fit into the buffer.
 const MAP_REC_MIN_LEN: usize = 8;
 
-/// Magic для self-contained Session snapshot (включает group_id + identity-state).
+/// Magic for a self-contained Session snapshot (includes group_id + identity state).
 pub(crate) const SESSION_MAGIC: &[u8; 12] = b"mls-sess-v1\0";
 
-/// Структура snapshot'а — внутренний контейнер между Identity и codec'ом.
+/// Structure of the snapshot: an internal container between Identity and the codec.
 pub(crate) struct Snapshot {
     pub label: Vec<u8>,
     pub pub_key: Vec<u8>,
     pub map: HashMap<Vec<u8>, Vec<u8>>,
 }
 
-/// Сериализация в bytes.
+/// Serialization into bytes.
 pub(crate) fn encode(snap: &Snapshot) -> Result<Vec<u8>, RatchetError> {
     let mut out = Vec::with_capacity(
         MAGIC.len()
@@ -67,8 +67,8 @@ pub(crate) fn encode(snap: &Snapshot) -> Result<Vec<u8>, RatchetError> {
     push_len_prefixed(&mut out, &snap.pub_key)?;
     push_u32(&mut out, u32_from(snap.map.len())?);
 
-    // Сортируем по ключу — детерминизм round-trip (тест требует byte-equal
-    // при двойной сериализации).
+    // Sort by key — round-trip determinism (a test requires byte-equal output
+    // under double serialization).
     let mut entries: Vec<(&Vec<u8>, &Vec<u8>)> = snap.map.iter().collect();
     entries.sort_by(|a, b| a.0.cmp(b.0));
     for (k, v) in entries {
@@ -78,7 +78,7 @@ pub(crate) fn encode(snap: &Snapshot) -> Result<Vec<u8>, RatchetError> {
     Ok(out)
 }
 
-/// Десериализация из bytes — все проверки строгие (truncated/magic → Err).
+/// Deserialization from bytes — all checks are strict (truncated/magic → Err).
 pub(crate) fn decode(bytes: &[u8]) -> Result<Snapshot, RatchetError> {
     let mut cur = Cursor::new(bytes);
     let magic = cur.take(MAGIC.len())?;
@@ -88,15 +88,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Snapshot, RatchetError> {
     let label = read_len_prefixed(&mut cur)?;
     let pub_key = read_len_prefixed(&mut cur)?;
     let map_count = cur.read_u32()? as usize;
-    // `WITH-CAPACITY-UNTRUSTED-N`: `map_count` приезжает из blob'а и до цикла
-    // ничем не проверен. Без нижней оценки размера записи `u32::MAX` резервирует
-    // сотни гигабайт под `HashMap<Vec<u8>, Vec<u8>>` — процесс падает по OOM
-    // РАНЬШЕ, чем цикл упрётся в усечение и вернёт честный `Err`.
+    // `WITH-CAPACITY-UNTRUSTED-N`: `map_count` comes from the blob and is not
+    // checked in any way before the loop. Without a lower bound on entry size, `u32::MAX` reserves
+    // hundreds of gigabytes for `HashMap<Vec<u8>, Vec<u8>>`: the process dies of OOM
+    // BEFORE the loop reaches truncation and returns an honest `Err`.
     //
-    // Тот же приём и тот же класс, что уже исправленный `d33085b`
-    // (`ENTRY_MAP_REC_MIN_LEN` в `min-node/src/group_session.rs`): минимальная
-    // запись — два `u32`-префикса нулевой длины, то есть 8 байт, и больше
-    // `bytes.len() / 8` записей в буфере не помещается физически.
+    // The same technique and the same class as the already-fixed `d33085b`
+    // (`ENTRY_MAP_REC_MIN_LEN` in `min-node/src/group_session.rs`): the minimal
+    // entry is two `u32` zero-length prefixes, that is 8 bytes, and more than
+    // `bytes.len() / 8` entries physically cannot fit into the buffer.
     let mut map = HashMap::with_capacity(map_count.min(bytes.len() / MAP_REC_MIN_LEN));
     for _ in 0..map_count {
         let k = read_len_prefixed(&mut cur)?;
@@ -167,23 +167,23 @@ mod tests {
     use super::{decode, encode, Snapshot, MAGIC};
     use std::collections::HashMap;
 
-    /// `WITH-CAPACITY-UNTRUSTED-N`: `map_count` берётся из blob'а, а blob —
-    /// это at-rest снимок, то есть та же граница доверия, что у уже
-    /// исправленного `d33085b`.
+    /// `WITH-CAPACITY-UNTRUSTED-N`: `map_count` is taken from the blob, and the blob
+    /// is an at-rest snapshot, i.e. the same trust boundary as the already
+    /// fixed `d33085b`.
     ///
-    /// Без границы `HashMap::with_capacity(u32::MAX)` резервирует под
-    /// `(Vec<u8>, Vec<u8>)` сотни гигабайт и роняет процесс по OOM РАНЬШЕ,
-    /// чем цикл дойдёт до усечения и вернёт честный `Err`. Поэтому тест
-    /// проверяет не «вернулся Err» саму по себе, а что до `Err` вообще
-    /// удалось дожить.
+    /// Without the bound, `HashMap::with_capacity(u32::MAX)` reserves hundreds of
+    /// gigabytes for `(Vec<u8>, Vec<u8>)` and brings the process down by OOM BEFORE
+    /// the loop reaches truncation and returns an honest `Err`. Therefore the test
+    /// checks not just that "an Err was returned", but that the process got as far as the
+    /// `Err` at all (it survived).
     #[test]
     fn decode_rejects_inflated_map_count_without_reserving_for_it() {
         let mut forged = Vec::new();
         forged.extend_from_slice(MAGIC);
-        forged.extend_from_slice(&0u32.to_be_bytes()); // label: пусто
-        forged.extend_from_slice(&0u32.to_be_bytes()); // pub_key: пусто
-        forged.extend_from_slice(&u32::MAX.to_be_bytes()); // map_count: ложь
-                                                           // Ни одной настоящей записи следом.
+        forged.extend_from_slice(&0u32.to_be_bytes()); // label: empty
+        forged.extend_from_slice(&0u32.to_be_bytes()); // pub_key: empty
+        forged.extend_from_slice(&u32::MAX.to_be_bytes()); // map_count: forged
+                                                           // Not a single real entry follows.
 
         assert!(
             decode(&forged).is_err(),
@@ -192,8 +192,8 @@ mod tests {
         );
     }
 
-    /// Контрольная рука. Без неё «граница» неотличима от «отвергаю всё
-    /// большое»: честный снимок с сотнями записей обязан проходить.
+    /// Control arm. Without it the "bound" is indistinguishable from "reject everything
+    /// large": an honest snapshot with hundreds of entries must pass.
     #[test]
     fn decode_accepts_an_honest_snapshot_with_many_records() {
         let mut map = HashMap::new();

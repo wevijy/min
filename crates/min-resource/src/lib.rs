@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min-resource` — передача произвольного объёма данных поверх Link
+//! `min-resource` — transfer of an arbitrary amount of data over a Link
 //! (RNS `Resource`: chunked transfer, hashmap, advertisement, proof,
-//! сегментация). Reference: `python-rns/RNS/Resource.py` (1.2.5).
+//! segmentation). Reference: `python-rns/RNS/Resource.py` (1.2.5).
 //!
-//! **Архитектура — sans-io** (как `min-channel`): ядро НЕ делает I/O и
-//! не знает про async/threading; принимает байты/события, отдаёт
-//! решения + дедлайны. `threading.Thread`/`Lock` в `Resource.py` —
-//! артефакт Python, НЕ копируется.
+//! **Architecture — sans-io** (like `min-channel`): the core does NOT do I/O and
+//! knows nothing about async/threading; it accepts bytes/events and returns
+//! decisions + deadlines. `threading.Thread`/`Lock` in `Resource.py` are
+//! a Python artifact, NOT copied.
 //!
-//! **Слой-разделение** (зеркало `channel`↔`min-channel`): wire-codec
-//! (`ResourceAdvertisement`, REQ/HMU/PRF/ICL/RCL framing, context-байты,
-//! `MAPHASH_LEN`/`OVERHEAD`/flag-биты) — слоем ниже в
-//! [`min_packet::resource`]; здесь — state-machine (sender/receiver,
-//! window-adapt, watchdog, segmentation) поверх него.
+//! **Layer split** (mirrors `channel`↔`min-channel`): wire codec
+//! (`ResourceAdvertisement`, REQ/HMU/PRF/ICL/RCL framing, context bytes,
+//! `MAPHASH_LEN`/`OVERHEAD`/flag bits) — the layer below, in
+//! [`min_packet::resource`]; here — the state machine (sender/receiver,
+//! window-adapt, watchdog, segmentation) on top of it.
 //!
 //! Wire red-line (R1): `ResourceAdvertisement::{pack,unpack}` +
-//! 5 малых payload byte-exact golden vs РЕАЛЬНОГО python-rns 1.2.5.
-//! Композиция (R2/R3 close): internal round-trip 1 MB (паттерн
-//! Buffer 60 KB) — sender-pipeline → receiver-assemble → байт-равенство.
+//! 5 small payloads byte-exact golden vs REAL python-rns 1.2.5.
+//! Composition (R2/R3 close): internal round-trip 1 MB (Buffer pattern
+//! 60 KB) — sender pipeline → receiver assemble → byte equality.
 //!
 //! State-machine constants live in [`consts`] (SDU, window and timeout
 //! derivations written once, against drift).

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! LRRTT payload cross-test — byte-exact против golden из РЕАЛЬНОГО
-//! python-rns 1.2.5. RNS-Шаг S3a.
+//! LRRTT payload cross-test — byte-exact against golden vectors from a REAL
+//! python-rns 1.2.5. RNS step S3a.
 //!
-//! Источник: `tests/interop/lrrtt_vectors.json`, сгенерирован
+//! Source: `tests/interop/lrrtt_vectors.json`, generated
 //! `tests/interop/gen_lrrtt_vectors.py` (`RNS.vendor.umsgpack.packb(rtt)`
-//! = ровно то, что эмитит `Link.py:440`). Проектный wire red-line:
-//! авторитет = реальный python-rns, не self-consistent Rust (урок SEC-2).
+//! = exactly what `Link.py:440` emits). Project wire red line:
+//! authority = the real python-rns, not a self-consistent Rust (SEC-2 lesson).
 
 use min_packet::lrrtt::{decode_rtt, encode_rtt, LRRTT_CONTEXT};
 use serde_json::Value;
@@ -16,7 +16,7 @@ const VECTORS: &str = include_str!("../../../tests/interop/lrrtt_vectors.json");
 fn lrrtt_golden_vectors_byte_exact() {
     let root: Value = serde_json::from_str(VECTORS).expect("parse lrrtt_vectors.json");
 
-    // Контекст-байт залочен против python `RNS.Packet.LRRTT`.
+    // Context byte locked against python `RNS.Packet.LRRTT`.
     assert_eq!(
         root["lrrtt_context"].as_u64().expect("lrrtt_context"),
         LRRTT_CONTEXT as u64,
@@ -37,7 +37,7 @@ fn lrrtt_golden_vectors_byte_exact() {
             "vec[{idx}] encode_rtt({rtt}) mismatch vs python-rns"
         );
 
-        // (2) decode восстанавливает RTT бит-в-бит.
+        // (2) decode restores the RTT bit for bit.
         let decoded = decode_rtt(&expected).expect("decode golden");
         assert_eq!(
             decoded.to_bits(),

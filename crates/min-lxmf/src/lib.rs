@@ -8,22 +8,22 @@
 //!
 //! `msgpack_payload = msgpack.packb([timestamp_f64, title_bin, content_bin, fields_map])`.
 //!
-//! Подпись: `signature = Ed25519.sign(source.priv, signed_part)` где
+//! Signature: `signature = Ed25519.sign(source.priv, signed_part)`, where
 //! ```text
 //! hashed_part = destination_hash || source_hash || msgpack_payload
 //! message_hash = SHA-256(hashed_part)             # 32 bytes
 //! signed_part  = hashed_part || message_hash
 //! ```
 //!
-//! `msgpack_payload` в `hashed_part` — **4-элементный**. Отправитель может
-//! приложить message-stamp пятым элементом уже ПОСЛЕ подписи, поэтому на
-//! проводе payload бывает 5-элементным; перед проверкой подписи stamp
-//! отрезается — см. [`signed_payload`] (PKT-F11).
+//! `msgpack_payload` in `hashed_part` is **4-element**. The sender may
+//! attach a message-stamp as the fifth element AFTER signing, so on the
+//! wire the payload can be 5-element; before the signature check the stamp
+//! is cut off: see [`signed_payload`] (PKT-F11).
 //!
-//! Ширина `destination_hash`/`source_hash` у Min — [`DESTINATION_LEN`] (24),
-//! а не 16 как в RNS/LXMF (осознанное расхождение, see `min_identity::ADDRESS_LEN`).
-//! Байтовая семантика payload'а от этого не зависит и сверяется с
-//! реальным python-LXMF (`tests/interop/lxmf_message_stamp_vectors.json`).
+//! Min's width of `destination_hash`/`source_hash` is [`DESTINATION_LEN`] (24),
+//! not 16 as in RNS/LXMF (a deliberate divergence, see `min_identity::ADDRESS_LEN`).
+//! The byte semantics of the payload do not depend on this and are checked against the
+//! real python-LXMF (`tests/interop/lxmf_message_stamp_vectors.json`).
 
 use min_identity::ADDRESS_LEN;
 

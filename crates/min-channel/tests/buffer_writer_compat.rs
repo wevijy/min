@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S4b wire red-line: Rust `RawChannelWriter::write_chunk` в петле
-//! `BufferedWriter` обязан эмитить байт-в-байт те же `StreamData
-//! Message` (через S1-golden `.to_bytes()`) и тот же `processed`,
-//! что РЕАЛЬНЫЙ python-rns `RawChannelWriter` (`Buffer.py:231-279`).
+//! S4b wire red line: Rust `RawChannelWriter::write_chunk` in a loop like
+//! `BufferedWriter` must emit byte-for-byte the same `StreamData
+//! Message`s (via the S1 golden `.to_bytes()`) and the same `processed`
+//! as the REAL python-rns `RawChannelWriter` (`Buffer.py:231-279`).
 //!
-//! Источник — committed `tests/interop/buffer_writer_vectors.json`
-//! (драйв реального python-rns; паттерн как `buffer_compat`/
-//! `channel_compat`, 6-е применение wire red-line). Покрывает все
-//! ветки write(): raw, comp_try=1, comp_try-ретраи, MAX_CHUNK_LEN-
-//! клемп, multi-call петли, EOF-сентинел.
+//! Source — the committed `tests/interop/buffer_writer_vectors.json`
+//! (driven by the real python-rns; the pattern of `buffer_compat`/
+//! `channel_compat`, the 6th application of the wire red line). Covers all
+//! branches of write(): raw, comp_try=1, comp_try retries, the MAX_CHUNK_LEN
+//! clamp, multi-call loops, the EOF sentinel.
 
 use min_channel::buffer::RawChannelWriter;
 use serde_json::Value;
@@ -34,7 +34,7 @@ fn buffer_writer_golden_byte_exact() {
         let mut cursor = 0usize;
         let mut step = 0usize;
 
-        // Петля как python BufferedWriter: write(остаток), сдвиг cursor.
+        // The loop like python's BufferedWriter: write(remainder), advance the cursor.
         while cursor < input.len() {
             let exp = &expected[step];
             let (msg, processed) = w
@@ -64,7 +64,7 @@ fn buffer_writer_golden_byte_exact() {
             step += 1;
         }
 
-        // EOF-сентинел = последнее сообщение в golden.
+        // The EOF sentinel = the last message in the golden.
         let eof_exp = &expected[step];
         let eof = w.finish();
         let eof_got = eof.to_bytes().expect("eof to_bytes");

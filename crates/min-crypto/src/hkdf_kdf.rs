@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! HKDF-SHA256, эквивалентный `RNS/Cryptography/HKDF.py` по семантике.
+//! HKDF-SHA256, equivalent to `RNS/Cryptography/HKDF.py` in semantics.
 //!
-//! - `salt = None | empty` → 32 байта нулей.
-//! - `context = None` → пустой info, RNS hkdf трактует одинаково с `b""`
-//!   (проверено round-trip-тестом None vs b"" → identical output).
+//! - `salt = None | empty` → 32 zero bytes.
+//! - `context = None` → empty info; RNS hkdf treats it the same as `b""`
+//!   (checked by a round-trip test: None vs b"" → identical output).
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -15,7 +15,7 @@ pub fn derive(
     info: &[u8],
     length: usize,
 ) -> Vec<u8> {
-    // Эмулируем семантику RNS hkdf: пустой salt → 32 нулевых байта.
+    // Emulate the RNS hkdf semantics: an empty salt → 32 zero bytes.
     let zero_salt = [0u8; 32];
     let salt_slice: &[u8] = match salt {
         Some(s) if !s.is_empty() => s,
@@ -27,12 +27,12 @@ pub fn derive(
     out
 }
 
-/// [`derive`] с длиной, известной на этапе компиляции: результат сразу
-/// фиксированным массивом в [`Zeroizing`], без промежуточного `Vec`.
+/// [`derive`] with a length known at compile time: the result goes immediately
+/// into a fixed array in [`Zeroizing`], without an intermediate `Vec`.
 ///
-/// До этого шесть сайтов повторяли танец «derive → Vec → copy_from_slice →
-/// (иногда) zeroize», и зануление держалось вниманием автора на каждом
-/// сайте. Здесь оно — свойство типа.
+/// Before this, six call sites repeated the dance "derive → Vec → copy_from_slice →
+/// (sometimes) zeroize", and wiping depended on the author's attention at every
+/// site. Here it is a property of the type.
 pub fn derive_array<const N: usize>(
     input_keying_material: &[u8],
     salt: Option<&[u8]>,

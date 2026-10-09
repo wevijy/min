@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S1: in-process round-trip двух участников + (заглушка) persistence-
-//! reload через in-memory provider.
+//! A-S1: in-process round-trip of two participants + (stub) persistence-
+//! reload through the in-memory provider.
 //!
-//! Полноценная reload-инвариантность будет добавлена в A-S3/A-S4, когда
-//! провайдер станет сериализуем в `min-store` (sealed at-rest). Сейчас
+//! A full reload-invariance will be added in A-S3/A-S4, when the provider
+//! becomes serializable into `min-store` (sealed at-rest). Right now the
 //! `OpenMlsRustCrypto` — in-memory by design ⇒ «reload» = drop+recreate
-//! state ⇒ нельзя протестировать. См. acceptance criterion A-S1 п. 5
+//! state ⇒ it cannot be tested. See acceptance criterion A-S1 item 5
 //! («persistence binding deferred to A-S3»).
 
 use min_ratchet::{Identity, Session};
@@ -34,8 +34,8 @@ fn two_party_round_trip() {
 
 #[test]
 fn ratchet_advances_each_message() {
-    // Forward-secrecy smoke: байт-идентичный plaintext должен
-    // шифроваться в РАЗНЫЕ ciphertext'ы (epoch/key ratchet'ятся).
+    // Forward-secrecy smoke: a byte-identical plaintext must
+    // encrypt into DIFFERENT ciphertexts (epoch/key ratchet forward).
     let alice_id = Identity::new(b"alice").expect("alice");
     let bob_id = Identity::new(b"bob").expect("bob");
     let bob_kp = bob_id.keypackage().expect("bob kp");
@@ -55,10 +55,10 @@ fn ratchet_advances_each_message() {
 
 #[test]
 fn corrupted_envelope_rejected() {
-    // Carry: openmls 0.8.1 `private_message_in.rs:136` использует assert!()
-    // для AEAD-fail вместо Result — tampering хвоста ciphertext'а паникует
-    // вместо graceful-reject. Здесь ломаем TLS-header'ный байт — это даёт
-    // codec-error на decode (а не AEAD-fail), что корректно ловится.
+    // Carry: openmls 0.8.1 `private_message_in.rs:136` uses assert!()
+    // for AEAD-fail instead of Result: tampering with the ciphertext tail panics
+    // instead of a graceful reject. Here we break a TLS-header byte: this gives a
+    // codec error on decode (not an AEAD fail), which is caught correctly.
     let alice_id = Identity::new(b"alice").expect("alice");
     let bob_id = Identity::new(b"bob").expect("bob");
     let bob_kp = bob_id.keypackage().expect("bob kp");

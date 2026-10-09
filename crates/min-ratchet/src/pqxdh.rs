@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A-S2: PQXDH hybrid handshake (X25519 + ML-KEM-1024).
 //!
-//! Производит общий 32-байтный секрет, который инжектится в MLS как ExternalPsk
-//! (см. `Identity::register_external_psk`). Это hybrid PQ-resistant key
-//! agreement: атакующему нужно сломать И X25519 (classical), И ML-KEM-1024
-//! (post-quantum, Cat-5 ≈AES-256) одновременно, чтобы восстановить итоговый секрет.
+//! Produces the shared 32-byte secret that is injected into MLS as an ExternalPsk
+//! (see `Identity::register_external_psk`). This is a hybrid PQ-resistant key
+//! agreement: an attacker must break BOTH X25519 (classical) AND ML-KEM-1024
+//! (post-quantum, Cat-5 ≈AES-256) at the same time to recover the resulting secret.
 //!
-//! **Почему ml-kem здесь, но не в IDEXPORT #3.** Backup-конверт #3 с
-//! 2026-08-12 тоже AND-gate (пароль И мнемоника), но там обе половины
-//! симметричны и уже PQ-стойки, а ML-KEM-ключ деривировался бы из той же
-//! мнемоники — ноль прироста, PQ-театр. (В прежнем OR-gate довод был иным:
-//! слабое звено = passphrase-плечо, злоумышленник шёл через него. Вывод
-//! пережил смену конструкции, обоснование — нет.) Здесь же ikm — конкатенация секретов
-//! `X25519_ss ‖ MLKEM_ss` под одним HKDF (S6-A3/R3: публичный `context` ушёл в
-//! HKDF-**info**, NIST SP800-56C): компрометация любого одного KEM/DH секрета
-//! сама по себе НЕ раскрывает hybrid_secret (другая половина остаётся в ikm и
-//! пропускается через HKDF-Extract). Это стандартная конструкция Signal/IETF
-//! (см. PQXDH whitepaper).
+//! **Why ml-kem here but not in IDEXPORT #3.** Backup envelope #3 since
+//! 2026-08-12 is also an AND-gate (password AND mnemonic), but there both halves are
+//! symmetric and already PQ-resistant, while an ML-KEM key would be derived from the same
+//! mnemonic — zero gain, PQ theatre. (In the former OR-gate the argument was different:
+//! the weak link was the passphrase arm, which the attacker went through. The conclusion
+//! survived the change of construction, the justification did not.) Here ikm is the
+//! `X25519_ss ‖ MLKEM_ss` concatenation under one HKDF (S6-A3/R3: the public `context` moved to
+//! HKDF-**info**, NIST SP800-56C): compromise of any single KEM/DH secret
+//! does NOT by itself reveal hybrid_secret (the other half remains in ikm and
+//! passes through HKDF-Extract). This is the standard Signal/IETF construction
+//! (see the PQXDH whitepaper).
 //!
-//! Wire-transport механизм для bundle/response (отдельный pre-MLS обмен или
-//! KeyPackage-extension) — design choice; A-S2 scaffold реализует чистую
-//! crypto-сторону без wire-кодеков. Привязка к LXMF/Link-arm = A-S3/A-S4.
+//! Wire transport mechanism for bundle/response (a separate pre-MLS exchange or
+//! a KeyPackage extension) — a design choice; the A-S2 scaffold implements the pure
+//! crypto side without wire codecs. Binding to the LXMF/Link arm = A-S3/A-S4.
 
 use hkdf::Hkdf;
 use ml_kem::array::Array;
@@ -37,31 +37,31 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::RatchetError;
 
-/// Длина итогового hybrid-секрета (в байтах). 32B = достаточно для ChaCha20-
-/// Poly1305 / AES-256, соответствует MLS PSK-секрету.
+/// Length of the final hybrid secret (in bytes). 32B = enough for ChaCha20-
+/// Poly1305 / AES-256, matches the MLS PSK secret.
 pub const PQXDH_HYBRID_SECRET_LEN: usize = 32;
 
-/// HKDF `info` domain-separator для PQXDH (`min-pqxdh-v1`).
+/// HKDF `info` domain separator for PQXDH (`min-pqxdh-v1`).
 pub const PQXDH_INFO: &[u8] = b"min-pqxdh-v1";
 
-/// Длина public-байтов ML-KEM-1024 encapsulation-key.
+/// Length of the public bytes of an ML-KEM-1024 encapsulation key.
 pub const MLKEM1024_EK_LEN: usize = 1568;
-/// Длина ciphertext'а ML-KEM-1024.
+/// Length of an ML-KEM-1024 ciphertext.
 pub const MLKEM1024_CT_LEN: usize = 1568;
 
-/// A-S4b: wire-версия codec'а. `0x01` = ML-KEM-768 (legacy, pre-cutover);
-/// `0x02` = ML-KEM-1024 (WIRE-CRYPTO-2 max-security). Неизвестная версия = отвергаем.
+/// A-S4b: wire version of the codec. `0x01` = ML-KEM-768 (legacy, pre-cutover);
+/// `0x02` = ML-KEM-1024 (WIRE-CRYPTO-2 max-security). An unknown version = reject.
 pub const PQXDH_WIRE_VERSION: u8 = 0x02;
-/// Длина сериализованного `InitiatorBundle`: 1B version + 32B X25519 + 1568B MLKEM EK.
+/// Length of the serialized `InitiatorBundle`: 1B version + 32B X25519 + 1568B MLKEM EK.
 pub const PQXDH_BUNDLE_WIRE_LEN: usize = 1 + 32 + MLKEM1024_EK_LEN;
-/// Длина сериализованного `ResponderResponse`: 1B version + 32B X25519 + 1568B MLKEM CT.
+/// Length of the serialized `ResponderResponse`: 1B version + 32B X25519 + 1568B MLKEM CT.
 pub const PQXDH_RESPONSE_WIRE_LEN: usize = 1 + 32 + MLKEM1024_CT_LEN;
 
 type MlkemDk = mlk::DecapsulationKey;
 type MlkemEk = mlk::EncapsulationKey;
 type MlkemCt = Ciphertext<MlKem1024>;
 
-/// Эфемерное состояние инициатора PQXDH. Уничтожается после `complete`.
+/// Ephemeral state of the PQXDH initiator. Destroyed after `complete`.
 ///
 /// Zeroize approach: both fields implement `ZeroizeOnDrop` (x25519-dalek 3
 /// `StaticSecret`, ml-kem `DecapsulationKey`), so each wipes itself when the
@@ -71,16 +71,16 @@ pub struct InitiatorEphemeral {
     mlkem_dk: MlkemDk,
 }
 
-/// Public-bundle инициатора, передаётся ответчику.
+/// Public bundle of the initiator, passed to the responder.
 pub struct InitiatorBundle {
     pub x25519_pub: [u8; 32],
     pub mlkem_ek: [u8; MLKEM1024_EK_LEN],
 }
 
 impl InitiatorBundle {
-    /// A-S4b: сериализация в фиксированный wire-формат
-    /// `[version(1) | x25519_pub(32) | mlkem_ek(1568)]`. Размер всегда
-    /// `PQXDH_BUNDLE_WIRE_LEN`, никаких length-полей.
+    /// A-S4b: serialization into the fixed wire format
+    /// `[version(1) | x25519_pub(32) | mlkem_ek(1568)]`. The size is always
+    /// `PQXDH_BUNDLE_WIRE_LEN`, no length fields.
     pub fn to_wire_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQXDH_BUNDLE_WIRE_LEN);
         out.push(PQXDH_WIRE_VERSION);
@@ -89,8 +89,8 @@ impl InitiatorBundle {
         out
     }
 
-    /// A-S4b: десериализация. Отвергает неизвестную версию и любую длину
-    /// не равную `PQXDH_BUNDLE_WIRE_LEN`.
+    /// A-S4b: deserialization. Rejects an unknown version and any length
+    /// not equal to `PQXDH_BUNDLE_WIRE_LEN`.
     pub fn from_wire_bytes(buf: &[u8]) -> Result<Self, RatchetError> {
         if buf.len() != PQXDH_BUNDLE_WIRE_LEN {
             return Err(RatchetError::Codec(format!(
@@ -116,14 +116,14 @@ impl InitiatorBundle {
     }
 }
 
-/// Ответ responder'а, передаётся обратно инициатору.
+/// The responder's response, passed back to the initiator.
 pub struct ResponderResponse {
     pub x25519_pub: [u8; 32],
     pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
 }
 
 impl ResponderResponse {
-    /// A-S4b: сериализация в фиксированный wire-формат
+    /// A-S4b: serialization into the fixed wire format
     /// `[version(1) | x25519_pub(32) | mlkem_ct(1568)]`.
     pub fn to_wire_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQXDH_RESPONSE_WIRE_LEN);
@@ -133,7 +133,7 @@ impl ResponderResponse {
         out
     }
 
-    /// A-S4b: десериализация. Отвергает неизвестную версию и неподходящую длину.
+    /// A-S4b: deserialization. Rejects an unknown version and an unsuitable length.
     pub fn from_wire_bytes(buf: &[u8]) -> Result<Self, RatchetError> {
         if buf.len() != PQXDH_RESPONSE_WIRE_LEN {
             return Err(RatchetError::Codec(format!(
@@ -159,14 +159,14 @@ impl ResponderResponse {
     }
 }
 
-/// Шаг 1 (инициатор): генерирует эфемерные X25519/ML-KEM пары и публичные
-/// материалы для отправки responder'у.
+/// Step 1 (initiator): generates the ephemeral X25519/ML-KEM pairs and public
+/// material to send to the responder.
 pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
     let mut rng = UnwrapErr(SysRng);
     let (dk, ek) = MlKem1024::generate_keypair_from_rng(&mut rng);
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
-    // SEC-zeroize: X25519Secret::from копирует Copy-массив; занулить local seed.
+    // SEC-zeroize: X25519Secret::from copies a Copy array; zero the local seed.
     let x_priv = X25519Secret::from(x_seed);
     x_seed.zeroize();
     let x_pub = X25519Pub::from(&x_priv).to_bytes();
@@ -185,11 +185,11 @@ pub fn initiator_start() -> (InitiatorEphemeral, InitiatorBundle) {
     )
 }
 
-/// Шаг 2 (responder): парсит bundle инициатора, выполняет X25519-DH и
-/// ML-KEM-encapsulation, возвращает hybrid-секрет и материалы для отправки
-/// инициатору. `context` примешивается в ikm как domain-separator для конкретной
-/// сессии (group_id, transcript hash и т.п.) — обе стороны должны передавать
-/// идентичный context.
+/// Step 2 (responder): parses the initiator's bundle, performs the X25519 DH and
+/// ML-KEM encapsulation, returns the hybrid secret and the material to send to
+/// the initiator. `context` is mixed into the ikm as a domain separator for a specific
+/// session (group_id, transcript hash, etc.) — both sides must pass an
+/// identical context.
 pub fn responder_complete(
     bundle: &InitiatorBundle,
     context: &[u8],
@@ -203,13 +203,13 @@ pub fn responder_complete(
 
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
-    // SEC-zeroize: X25519Secret::from копирует Copy-массив; занулить local seed.
+    // SEC-zeroize: X25519Secret::from copies a Copy array; zero the local seed.
     let x_priv = X25519Secret::from(x_seed);
     x_seed.zeroize();
     let x_pub = X25519Pub::from(&x_priv).to_bytes();
     let init_x_pub = X25519Pub::from(bundle.x25519_pub);
     let x_ss = x_priv.diffie_hellman(&init_x_pub);
-    // `X25519-LOW-ORDER-UNCHECKED`: точка инициатора пришла в бандле с провода.
+    // `X25519-LOW-ORDER-UNCHECKED`: the initiator's point came in the bundle from the wire.
     if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
         return Err(RatchetError::DegenerateX25519);
     }
@@ -227,9 +227,9 @@ pub fn responder_complete(
     ))
 }
 
-/// Шаг 3 (инициатор): получает ответ responder'а, выполняет X25519-DH и
-/// ML-KEM-decapsulation, восстанавливает тот же hybrid-секрет. `context`
-/// обязан совпадать с тем, что responder подавал в `responder_complete`.
+/// Step 3 (initiator): receives the responder's response, performs the X25519 DH and
+/// ML-KEM decapsulation, restores the same hybrid secret. `context`
+/// must match what the responder supplied to `responder_complete`.
 pub fn initiator_finish(
     eph: InitiatorEphemeral,
     response: &ResponderResponse,
@@ -242,7 +242,8 @@ pub fn initiator_finish(
 
     let resp_x_pub = X25519Pub::from(response.x25519_pub);
     let x_ss = eph.x25519_priv.diffie_hellman(&resp_x_pub);
-    // `X25519-LOW-ORDER-UNCHECKED`: точка responder'а пришла в ответе с провода.
+    // `X25519-LOW-ORDER-UNCHECKED`: the responder's point came in the response from the
+    // wire.
     if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
         return Err(RatchetError::DegenerateX25519);
     }
@@ -255,17 +256,17 @@ pub fn initiator_finish(
     ))
 }
 
-/// Длина transcript-привязанного context'а PQ-Link-handshake:
+/// Length of the transcript-bound context of the PQ-Link handshake:
 /// `link_id(16) ‖ suite_tag(1) ‖ sha256(lr_wire)(32)`.
 pub const LINK_HANDSHAKE_CONTEXT_LEN: usize = 16 + 1 + 32;
 
-/// S6-A3/R4 transcript-binding: строит `context` для PQ-Link-handshake,
-/// крипто-привязывая KEM-обмен к ЭТОМУ Link (нет splice KEM-обмена на чужой
-/// Link). `lr_wire` — байт-точный wire-образ LinkRequest (X25519-eph ‖
-/// ML-KEM EK ‖ link-поля); хэшируется SHA256. Целостность ОТВЕТНОГО CT
-/// закрывает Ed25519-подпись LinkProof над CT (A4), поэтому CT в context не
-/// входит — он выход `responder_complete` (chicken-egg). Обе стороны подают
-/// идентичный результат в `responder_complete`/`initiator_finish`.
+/// S6-A3/R4 transcript binding: builds the `context` for the PQ-Link handshake,
+/// cryptographically binding the KEM exchange to THIS Link (no splicing onto a foreign
+/// Link). `lr_wire` — the byte-exact wire image of the LinkRequest (X25519-eph ‖
+/// ML-KEM EK ‖ link fields); it is hashed with SHA256. Integrity of the RESPONSE CT
+/// is covered by the Ed25519 signature of the LinkProof over the CT (A4), so the CT is not
+/// part of the context — it is the output of `responder_complete` (chicken-egg). Both sides
+/// pass an identical result into `responder_complete`/`initiator_finish`.
 pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8]) -> Vec<u8> {
     let lr_hash = <Sha256 as sha2::Digest>::digest(lr_wire);
     let mut ctx = Vec::with_capacity(LINK_HANDSHAKE_CONTEXT_LEN);
@@ -276,51 +277,51 @@ pub fn link_handshake_context(link_id: &[u8; 16], suite_tag: u8, lr_wire: &[u8])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PQ-BODY-1 P3-A: one-shot offline-seal (sealed-sender без round-trip).
+// PQ-BODY-1 P3-A: one-shot offline seal (sealed sender without round-trip).
 //
-// Инвертированный PQXDH: получатель публикует СТАТИЧЕСКИЙ ML-KEM ek (+ статич.
-// X25519 pub) как пре-ключ; отправитель инкапсулирует к нему без ответного
-// сообщения (получатель офлайн). Даёт 32-байтный hybrid-ключ для AEAD-обёртки
-// офлайн-конверта (обёртку строит P3-B в min-crypto/min-node — этот слой чисто
-// KEM+HKDF, без AEAD, чтобы не тянуть новое ребро крейтов).
+// Inverted PQXDH: the recipient publishes a STATIC ML-KEM ek (+ static
+// X25519 pub) as a pre-key; the sender encapsulates to it without a reply
+// message (the recipient is offline). It yields a 32-byte hybrid key for the AEAD wrapper
+// of the offline envelope (the wrapper is built by P3-B in min-crypto/min-node; this layer is
+// purely KEM+HKDF, no AEAD, so as not to add a new crate edge).
 //
-// Threat-model (см. plan §Threat-model):
-//  #2 отдельный ключ: пре-ключ СТАТИЧЕСКИЙ и отдельный от ЭФЕМЕРНОГО ML-KEM
-//     Link-handshake ⇒ приватные ключи протоколов не пересекаются.
-//  #3 domain-sep: OFFLINE_SEAL_INFO ≠ PQXDH_INFO ⇒ тот же ct под Link-контекстом
-//     даёт другой ключ (defense-in-depth поверх #2).
-//  Целостность ct: tamper ⇒ ML-KEM FO implicit-reject ⇒ другой mlkem_ss ⇒
-//     другой ключ ⇒ AEAD-open (P3-B) не сойдётся.
+// Threat model (see plan §Threat-model):
+// #2 separate key: the pre-key is STATIC and separate from the EPHEMERAL ML-KEM
+// Link handshake ⇒ the private keys of the protocols do not intersect.
+// #3 domain sep: OFFLINE_SEAL_INFO ≠ PQXDH_INFO ⇒ the same ct under the Link context
+// gives a different key (defense-in-depth on top of #2).
+// Integrity of ct: tamper ⇒ ML-KEM FO implicit-reject ⇒ a different mlkem_ss ⇒
+// a different key ⇒ AEAD-open (P3-B) does not match.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// HKDF `info` domain-separator для offline-seal (`min-offline-seal-v1`).
-/// ОБЯЗАН отличаться от [`PQXDH_INFO`] (изоляция от Link-handshake).
+/// HKDF `info` domain separator for the offline seal (`min-offline-seal-v1`).
+/// MUST differ from [`PQXDH_INFO`] (isolation from the Link handshake).
 pub const OFFLINE_SEAL_INFO: &[u8] = b"min-offline-seal-v1";
 
-/// Статический ML-KEM-1024 decapsulation-ключ получателя (приватный, at-rest).
+/// The recipient's static ML-KEM-1024 decapsulation key (private, at rest).
 pub type OfflineDecapKey = MlkemDk;
 
-/// Результат отправительской стороны offline-seal: производный AEAD-ключ +
-/// wire-материал, который получатель кладёт в конверт для восстановления ключа.
+/// Result of the sender's side of the offline seal: the derived AEAD key +
+/// wire material that the recipient puts into the envelope to restore the key.
 pub struct OfflineSealSender {
-    /// 32-байтный hybrid-ключ (X25519∧ML-KEM) для AEAD офлайн-конверта.
+    /// 32-byte hybrid key (X25519∧ML-KEM) for the AEAD of the offline envelope.
     pub key: Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>,
-    /// Эфемерный X25519 pub отправителя (в конверт).
+    /// The sender's ephemeral X25519 pub (into the envelope).
     pub eph_x25519_pub: [u8; 32],
-    /// ML-KEM ciphertext к статич. ek получателя (в конверт, 1568B).
+    /// ML-KEM ciphertext to the recipient's static ek (into the envelope, 1568B).
     pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
 }
 
-/// Domain-context для offline-seal: `dest_hash` получателя (привязка к адресату,
-/// зеркалит salt=dest_hash классического конверта). Совмещается с trailing-tag
-/// [`OFFLINE_SEAL_INFO`] внутри HKDF.
+/// Domain context for the offline seal: the recipient's `dest_hash` (binding to the addressee,
+/// mirrors salt=dest_hash of the classic envelope). Combined with the trailing tag
+/// [`OFFLINE_SEAL_INFO`] inside HKDF.
 pub fn offline_seal_context(dest_hash: &[u8; min_identity::ADDRESS_LEN]) -> Vec<u8> {
     dest_hash.to_vec()
 }
 
-/// Отправитель: запечатать к статическим пре-ключам получателя (без round-trip).
-/// `recipient_mlkem_ek` — 1568B публичный ek из пре-ключа; `recipient_x25519_pub`
-/// — 32B статич. X25519 pub. `context` = [`offline_seal_context`].
+/// Sender: seal to the recipient's static pre-keys (no round-trip).
+/// `recipient_mlkem_ek` — the 1568B public ek from the pre-key; `recipient_x25519_pub`
+/// — the 32B static X25519 pub. `context` = [`offline_seal_context`].
 pub fn offline_seal_derive(
     recipient_x25519_pub: &[u8; 32],
     recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
@@ -335,13 +336,14 @@ pub fn offline_seal_derive(
 
     let mut x_seed = [0u8; 32];
     rng.try_fill_bytes(&mut x_seed).expect("OsRng не падает");
-    // SEC-zeroize: local seed-копия зануляется после consume.
+    // SEC-zeroize: the local seed copy is zeroed after consume.
     let eph_priv = X25519Secret::from(x_seed);
     x_seed.zeroize();
     let eph_pub = X25519Pub::from(&eph_priv).to_bytes();
     let peer = X25519Pub::from(*recipient_x25519_pub);
     let x_ss = eph_priv.diffie_hellman(&peer);
-    // `X25519-LOW-ORDER-UNCHECKED`: ключ получателя подан сырыми байтами, мимо `PublicIdentity`.
+    // `X25519-LOW-ORDER-UNCHECKED`: the recipient key comes as raw bytes, not via
+    // `PublicIdentity`.
     if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
         return Err(RatchetError::DegenerateX25519);
     }
@@ -361,10 +363,10 @@ pub fn offline_seal_derive(
     })
 }
 
-/// Получатель: восстановить тот же 32-байтный ключ из wire-материала конверта,
-/// используя СТАТИЧЕСКИЕ приватные ключи (`mlkem_dk` + `x25519_priv`). `context`
-/// обязан совпадать с отправительским. Tamper `mlkem_ct` ⇒ FO implicit-reject ⇒
-/// другой ключ (не паника).
+/// Recipient: restore the same 32-byte key from the envelope's wire material,
+/// using the STATIC private keys (`mlkem_dk` + `x25519_priv`). `context`
+/// must match the sender's. Tamper of `mlkem_ct` ⇒ FO implicit-reject ⇒
+/// a different key (not a panic).
 pub fn offline_seal_recover(
     recipient_mlkem_dk: &OfflineDecapKey,
     recipient_x25519_priv: &X25519Secret,
@@ -374,19 +376,19 @@ pub fn offline_seal_recover(
 ) -> Result<Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]>, RatchetError> {
     let eph = X25519Pub::from(*eph_x25519_pub);
     let x_ss = recipient_x25519_priv.diffie_hellman(&eph);
-    // `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка отправителя пришла с провода.
+    // `X25519-LOW-ORDER-UNCHECKED`: the sender's ephemeral point came from the wire.
     if !min_identity::x25519_shared_is_contributory(x_ss.as_bytes()) {
         return Err(RatchetError::DegenerateX25519);
     }
     offline_seal_recover_from_dh(recipient_mlkem_dk, x_ss.as_bytes(), mlkem_ct, context)
 }
 
-/// Как [`offline_seal_recover`], но X25519-half подаётся уже вычисленным
-/// shared-secret'ом `x_ss` (`X25519(recipient_static, eph_pub)`). Нужно, когда
-/// приватный X25519 живёт внутри `min_identity::PrivateIdentity` и доступен
-/// только через `diffie_hellman()` (долговременный enc-ключ получателя), а не
-/// как сырой `StaticSecret` — так офлайн-конверт переиспользует ту же X25519-
-/// identity, что и офлайн-конверт (`crate::offline_envelope`).
+/// Like [`offline_seal_recover`], but the X25519 half is supplied already computed as the
+/// shared secret `x_ss` (`X25519(recipient_static, eph_pub)`). Needed when the
+/// private X25519 lives inside `min_identity::PrivateIdentity` and is reachable only
+/// via `diffie_hellman()` (the recipient's long-term enc key), not as a raw
+/// `StaticSecret` — so the offline envelope reuses the same X25519
+/// identity as the offline envelope (`crate::offline_envelope`).
 pub fn offline_seal_recover_from_dh(
     recipient_mlkem_dk: &OfflineDecapKey,
     x_ss: &[u8; 32],
@@ -404,26 +406,26 @@ pub fn offline_seal_recover_from_dh(
     ))
 }
 
-/// HKDF `info` для детерминированной деривации d‖z ML-KEM keygen-seed из
-/// 32-байтного identity-seed. Отличается от [`OFFLINE_SEAL_INFO`] (это KDF
-/// материала ключа, а не keygen) и от identity-слоя `MLKEM_SEED_INFO`.
+/// HKDF `info` for the deterministic derivation of the d‖z ML-KEM keygen seed from a
+/// 32-byte identity seed. It differs from [`OFFLINE_SEAL_INFO`] (this is the KDF of
+/// key material, not keygen) and from the identity-layer `MLKEM_SEED_INFO`.
 pub const OFFLINE_MLKEM_KEYGEN_INFO: &[u8] = b"min/mlkem1024/keygen/v1";
 
-/// PQ-BODY-1 P3-B.1: детерминированно деривировать СТАТИЧЕСКИЙ ML-KEM-1024
-/// keypair из 32-байтного identity-seed. Тот же seed ⇒ тот же keypair, поэтому
-/// офлайн пре-ключ воссоздаётся после рестарта БЕЗ хранения нового key-material
-/// (zero blast-radius по identity-at-rest/recovery — зеркалит ML-DSA-деривацию
-/// в `min-identity`).
+/// PQ-BODY-1 P3-B.1: deterministically derive a STATIC ML-KEM-1024
+/// keypair from a 32-byte identity seed. The same seed ⇒ the same keypair, so
+/// the offline pre-key is recreated after a restart WITHOUT storing new key material
+/// (zero blast radius for identity-at-rest/recovery — mirrors the ML-DSA derivation
+/// in `min-identity`).
 ///
-/// FIPS-203 keygen принимает 64-байтный seed `d ‖ z`. Расширяем `seed` через
-/// `HKDF-SHA256-Expand(prk=seed, info=OFFLINE_MLKEM_KEYGEN_INFO, L=64)` и
-/// отдаём ml-kem'у через публичный `FromSeed` (`from_seed` внутри делает
-/// `seed.split()` → `d=[..32]`, `z=[32..]`). Итог детерминирован, RNG не
-/// участвует.
+/// FIPS-203 keygen takes a 64-byte seed `d ‖ z`. We expand `seed` via
+/// `HKDF-SHA256-Expand(prk=seed, info=OFFLINE_MLKEM_KEYGEN_INFO, L=64)` and
+/// hand it to ml-kem through the public `FromSeed` (`from_seed` internally does
+/// `seed.split()` → `d=[..32]`, `z=[32..]`). The result is deterministic, RNG does not
+/// take part.
 ///
-/// Возвращает `(decap_key, ek_bytes)`: `decap_key` — приватный (at-rest, threat-
-/// model #2: отдельный от эфемерного Link-ML-KEM), `ek_bytes` (1568B) —
-/// публичный пре-ключ для распространения (announce app_data).
+/// Returns `(decap_key, ek_bytes)`: `decap_key` is private (at rest, threat
+/// model #2: separate from the ephemeral Link ML-KEM), `ek_bytes` (1568B) —
+/// the public pre-key for distribution (announce app_data).
 pub fn derive_static_mlkem_from_seed(seed: &[u8; 32]) -> (OfflineDecapKey, [u8; MLKEM1024_EK_LEN]) {
     let mut seed64 = Zeroizing::new([0u8; 64]);
     Hkdf::<Sha256>::new(None, seed)
@@ -442,23 +444,23 @@ fn hkdf_combine(
     context: &[u8],
     info_tag: &[u8],
 ) -> Zeroizing<[u8; PQXDH_HYBRID_SECRET_LEN]> {
-    // WIRE-CRYPTO-2 S6-A3/R3: `context` (публичные transcript/binding-данные)
-    // идёт в HKDF **info**, НЕ в ikm. ikm = ТОЛЬКО секреты `x_ss ‖ mlkem_ss`
-    // (оба фикс-32B ⇒ граница неоднозначной быть не может). Это и есть
-    // NIST SP800-56C two-step (FixedInfo в Expand-info, не в IKM); прежняя
-    // схема (context-в-ikm, salt=None) цитату не выполняла. AND-composition
-    // секретов сохранена: компрометация одной половины не раскрывает output.
+    // WIRE-CRYPTO-2 S6-A3/R3: `context` (public transcript/binding data)
+    // goes into HKDF **info**, NOT into ikm. ikm = ONLY the secrets `x_ss ‖ mlkem_ss`
+    // (both fixed 32B ⇒ the boundary cannot be ambiguous). This is exactly
+    // NIST SP800-56C two-step (FixedInfo in Expand-info, not in IKM); the former
+    // scheme (context-in-ikm, salt=None) did not fulfil the citation. AND composition
+    // of the secrets is preserved: compromise of one half does not reveal the output.
     let mut ikm = Vec::with_capacity(x_ss.len() + mlkem_ss.len());
     ikm.extend_from_slice(x_ss);
     ikm.extend_from_slice(mlkem_ss);
     let h = Hkdf::<Sha256>::new(None, &ikm);
-    // SEC-zeroize: ikm аккумулирует X25519/ML-KEM секреты; занулить после
-    // HKDF-Extract (PRK уже внутри `h`). Output не меняется.
+    // SEC-zeroize: ikm accumulates the X25519/ML-KEM secrets; zero it after
+    // HKDF-Extract (the PRK is already inside `h`). The output does not change.
     ikm.zeroize();
-    // info = context ‖ info_tag (domain-sep константа в конце). `info_tag`
-    // разводит протоколы: Link-handshake → PQXDH_INFO, offline-seal →
-    // OFFLINE_SEAL_INFO ⇒ один и тот же KEM-ct под разными протоколами даёт
-    // разные ключи (threat-model #3 defense-in-depth поверх раздельных ключей).
+    // info = context ‖ info_tag (a domain-separation constant at the end). `info_tag`
+    // separates protocols: Link handshake → PQXDH_INFO, offline seal →
+    // OFFLINE_SEAL_INFO ⇒ the same KEM ct under different protocols gives
+    // different keys (threat model #3, defense in depth on top of separate keys).
     let mut info = Vec::with_capacity(context.len() + info_tag.len());
     info.extend_from_slice(context);
     info.extend_from_slice(info_tag);
@@ -521,13 +523,13 @@ mod tests {
         let (eph, bundle) = initiator_start();
         let (resp_secret, response) = responder_complete(&bundle, b"context-A").expect("responder");
         let init_secret = initiator_finish(eph, &response, b"context-B").expect("initiator finish");
-        // Contexts mismatch ⇒ обе стороны получили разные HKDF-OKM.
+        // Contexts mismatch ⇒ both sides got different HKDF-OKM.
         assert_ne!(resp_secret, init_secret);
     }
 
     #[test]
     fn bundle_wire_roundtrip() {
-        // A-S4b: сериализация → десериализация → байт-в-байт.
+        // A-S4b: serialization → deserialization → byte for byte.
         let (_eph, bundle) = initiator_start();
         let wire = bundle.to_wire_bytes();
         assert_eq!(wire.len(), PQXDH_BUNDLE_WIRE_LEN);
@@ -567,19 +569,19 @@ mod tests {
 
     #[test]
     fn full_handshake_via_wire_bytes() {
-        // Эмпирическое доказательство: handshake-стороны
-        // могут обмениваться только wire-байтами и всё равно получают
-        // совпадающий 32-байтный hybrid-secret.
+        // Empirical proof: the handshake sides
+        // can exchange only wire bytes and still obtain
+        // the same 32-byte hybrid secret.
         let (eph, bundle) = initiator_start();
         let bundle_wire = bundle.to_wire_bytes();
 
-        // Передаём только байты — responder восстанавливает структуру и работает.
+        // Pass only bytes — the responder reconstructs the structure and works.
         let bundle_decoded = InitiatorBundle::from_wire_bytes(&bundle_wire).expect("decode");
         let (resp_secret, response) =
             responder_complete(&bundle_decoded, b"wire-ctx").expect("responder");
         let response_wire = response.to_wire_bytes();
 
-        // Инициатор получает только байты ответа.
+        // The initiator gets only the bytes of the response.
         let response_decoded = ResponderResponse::from_wire_bytes(&response_wire).expect("decode");
         let init_secret =
             initiator_finish(eph, &response_decoded, b"wire-ctx").expect("initiator finish");
@@ -598,7 +600,7 @@ mod tests {
         let c2 = link_handshake_context(&link_id, 0x02, lr);
         assert_eq!(c1, c2);
         assert_eq!(c1.len(), LINK_HANDSHAKE_CONTEXT_LEN);
-        // префикс = link_id ‖ suite_tag (transcript-hash в хвосте).
+        // prefix = link_id ‖ suite_tag (transcript hash in the tail).
         assert_eq!(&c1[..16], &link_id);
         assert_eq!(c1[16], 0x02);
     }
@@ -607,18 +609,19 @@ mod tests {
     fn link_context_differs_on_binding_change() {
         let lr = b"lr";
         let base = link_handshake_context(&[0x11; 16], 0x02, lr);
-        // другой link_id
+        // a different link_id
         assert_ne!(base, link_handshake_context(&[0x22; 16], 0x02, lr));
-        // другой suite_tag (anti-downgrade)
+        // a different suite_tag (anti-downgrade)
         assert_ne!(base, link_handshake_context(&[0x11; 16], 0x01, lr));
-        // другой transcript
+        // a different transcript
         assert_ne!(base, link_handshake_context(&[0x11; 16], 0x02, b"lr2"));
     }
 
     #[test]
     fn spliced_link_context_breaks_handshake() {
-        // KEM-обмен под context Link-A нельзя «приклеить» к Link-B: разный
-        // context ⇒ разный hybrid-секрет ⇒ MLS-PSK не сойдётся.
+        // The KEM exchange under the Link-A context cannot be «glued» onto Link-B: a
+        // different
+        // context ⇒ a different hybrid secret ⇒ the MLS-PSK does not match.
         let (eph, bundle) = initiator_start();
         let ctx_a = link_handshake_context(&[0xAA; 16], 0x02, b"lr-A");
         let ctx_b = link_handshake_context(&[0xBB; 16], 0x02, b"lr-B");
@@ -629,11 +632,14 @@ mod tests {
 
     #[test]
     fn corrupted_mlkem_ciphertext_changes_secret() {
-        // Tamper в ciphertext'е ML-KEM не падает на decapsulate (FO-transform
-        // даёт implicit rejection — derived "shared" под бракованный ct ≠
-        // оригинал), но инициатор получит ДРУГОЙ secret ⇒ MLS-PSK не сойдётся
-        // ⇒ join из welcome завалится. Это honest-boundary: integrity у нас на
-        // уровне внешнего Token-wrapper'а (HMAC), а не KEM-FO.
+        // Tampering with the ML-KEM ciphertext does not fail in decapsulate (the FO
+        // transform
+        // gives implicit rejection — the derived "shared" under a spoiled ct ≠
+        // the original), but the initiator gets a DIFFERENT secret ⇒ the MLS-PSK does
+        // not match
+        // ⇒ the join from the welcome fails. This is an honest boundary: integrity for
+        // us is at
+        // the level of the external Token wrapper (HMAC), not the KEM-FO.
         let (eph, bundle) = initiator_start();
         let context = b"corrupt-test";
         let (resp_secret, mut response) = responder_complete(&bundle, context).expect("responder");
@@ -644,7 +650,7 @@ mod tests {
 
     // ─── PQ-BODY-1 P3-A: offline-seal (sealed-sender) ───
 
-    /// Статический получатель: (dk, ek-bytes, x25519-priv, x25519-pub).
+    /// Static recipient: (dk, ek-bytes, x25519-priv, x25519-pub).
     fn static_recipient() -> (
         OfflineDecapKey,
         [u8; MLKEM1024_EK_LEN],
@@ -678,7 +684,7 @@ mod tests {
 
     #[test]
     fn offline_seal_cross_context_reject() {
-        // Тот же ct/eph, но другой context (другой dest_hash) ⇒ другой ключ.
+        // The same ct/eph, but another context (another dest_hash) ⇒ another key.
         let (dk, ek, x_priv, x_pub) = static_recipient();
         let sender = offline_seal_derive(&x_pub, &ek, &offline_seal_context(&[0x11; ADDRESS_LEN]))
             .expect("derive");
@@ -695,8 +701,8 @@ mod tests {
 
     #[test]
     fn offline_seal_tampered_ct_changes_key() {
-        // FO implicit-reject: порча ct не паникует, но даёт другой mlkem_ss ⇒
-        // другой ключ ⇒ AEAD-open (P3-B) завалится.
+        // FO implicit reject: spoiling ct does not panic, but gives another mlkem_ss ⇒
+        // another key ⇒ AEAD-open (P3-B) fails.
         let (dk, ek, x_priv, x_pub) = static_recipient();
         let ctx = offline_seal_context(&[0x33; ADDRESS_LEN]);
         let sender = offline_seal_derive(&x_pub, &ek, &ctx).expect("derive");
@@ -709,7 +715,7 @@ mod tests {
 
     #[test]
     fn offline_seal_wrong_recipient_key_differs() {
-        // Чужой получатель (другой dk/x_priv) не восстановит ключ отправителя.
+        // A foreign recipient (another dk/x_priv) will not restore the sender's key.
         let (_dk, ek, _x_priv, x_pub) = static_recipient();
         let (other_dk, _ek2, other_x_priv, _x_pub2) = static_recipient();
         let ctx = offline_seal_context(&[0x44; ADDRESS_LEN]);
@@ -727,8 +733,8 @@ mod tests {
 
     #[test]
     fn offline_seal_info_domain_separated_from_pqxdh() {
-        // Threat-model #3: тот же (x_ss, mlkem_ss, context), но offline-tag ≠
-        // Link-tag ⇒ разные ключи. Прямой вызов приватного hkdf_combine.
+        // Threat model #3: the same (x_ss, mlkem_ss, context), but offline tag ≠
+        // Link tag ⇒ different keys. A direct call to the private hkdf_combine.
         let x = [7u8; 32];
         let m = [9u8; 32];
         let ctx = b"same-context";
@@ -740,7 +746,7 @@ mod tests {
         );
     }
 
-    // ─── PQ-BODY-1 P3-B.1: детерминированная статическая ML-KEM-деривация ───
+    // ─── PQ-BODY-1 P3-B.1: deterministic static ML-KEM derivation ───
 
     #[test]
     fn static_mlkem_derivation_is_deterministic() {
@@ -749,15 +755,15 @@ mod tests {
         let (_dk2, ek2) = derive_static_mlkem_from_seed(&seed);
         assert_eq!(ek1.len(), MLKEM1024_EK_LEN);
         assert_eq!(ek1, ek2, "тот же seed ⇒ тот же ek (детерминизм)");
-        // Другой seed ⇒ другой пре-ключ.
+        // Another seed ⇒ another pre-key.
         let (_dk3, ek3) = derive_static_mlkem_from_seed(&[0x5Bu8; 32]);
         assert_ne!(ek1, ek3, "другой seed ⇒ другой ek");
     }
 
     #[test]
     fn derived_static_keypair_is_valid_for_offline_seal() {
-        // Деривованный (dk, ek) — валидная пара: seal под ek ⇒ recover через dk
-        // даёт совпадающий ключ. Доказывает, что HKDF→from_seed keygen корректен.
+        // The derived (dk, ek) is a valid pair: seal under ek ⇒ recover via dk
+        // gives a matching key. Proves that the HKDF→from_seed keygen is correct.
         let (dk, ek) = derive_static_mlkem_from_seed(&[0x77u8; 32]);
         let x_priv = X25519Secret::from([0x11u8; 32]);
         let x_pub = X25519Pub::from(&x_priv).to_bytes();
@@ -771,29 +777,30 @@ mod tests {
             "деривованный keypair замыкает seal"
         );
     }
-    /// Каноническая малопорядковая точка Curve25519 (порядок 8) — тот же
-    /// список, что у libsodium. X25519 с ней даёт 32 нуля при ЛЮБОМ секрете.
+    /// The canonical low-order point of Curve25519 (order 8) — the same
+    /// list as in libsodium. X25519 with it gives 32 zeros for ANY secret.
     const LOW_ORDER_X25519: [u8; 32] = [
         0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
         0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
         0xb8, 0x00,
     ];
 
-    /// `X25519-LOW-ORDER-UNCHECKED` (responder): бандл инициатора приходит с
-    /// провода, и его X25519-половину никто, кроме этого гейта, не проверяет.
-    /// Молча приняв её, responder свёл бы гибрид к ML-KEM-only.
+    /// `X25519-LOW-ORDER-UNCHECKED` (responder): the initiator's bundle comes from the
+    /// wire,
+    /// and its X25519 half is checked by no one but this gate.
+    /// Silently accepting it would reduce the hybrid to ML-KEM-only in the responder.
     #[test]
     fn responder_refuses_a_degenerate_initiator_point() {
         let (_eph, mut bundle) = initiator_start();
-        // Контрольная рука на той же сцене: честный бандл проходит.
+        // A control arm in the same scene: an honest bundle passes.
         assert!(
             responder_complete(&bundle, b"ctx").is_ok(),
             "честный бандл обязан проходить"
         );
 
         bundle.x25519_pub = LOW_ORDER_X25519;
-        // `ResponderResponse` не Debug ⇒ `unwrap_err` неприменим; разбираем
-        // руками.
+        // `ResponderResponse` is not Debug ⇒ `unwrap_err` does not apply; parse
+        // by hand.
         match responder_complete(&bundle, b"ctx") {
             Err(RatchetError::DegenerateX25519) => {}
             Err(other) => panic!("ожидался DegenerateX25519, получено {other:?}"),
@@ -801,7 +808,8 @@ mod tests {
         }
     }
 
-    /// Тот же гейт с другой стороны: ответ responder'а тоже приходит с провода.
+    /// The same gate from the other side: the responder's response also comes from the
+    /// wire.
     #[test]
     fn initiator_refuses_a_degenerate_responder_point() {
         let (eph, bundle) = initiator_start();
@@ -814,7 +822,7 @@ mod tests {
         );
     }
 
-    /// `offline_seal_recover`: эфемерная точка отправителя — с провода.
+    /// `offline_seal_recover`: the sender's ephemeral point — from the wire.
     #[test]
     fn offline_seal_recover_refuses_a_degenerate_ephemeral() {
         let id = min_identity::PrivateIdentity::from_seeds([0x31u8; 32], [0x32u8; 32]);

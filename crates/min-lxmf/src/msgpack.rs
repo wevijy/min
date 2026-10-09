@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! msgpack-примитивы: пропуск значения, толерантное чтение f64/bin/str.
+//! msgpack primitives: skipping a value, tolerant reading of f64/bin/str.
 
 use std::io::Cursor;
 
 #[allow(unused_imports)]
 use crate::*;
 
-/// Промотать ровно одно msgpack-значение (forward-compat). `Err(())` —
-/// малформенно/слишком глубоко (caller трактует как `None`). Рекурсия
-/// ограничена [`MAX_SKIP_DEPTH`] (DoS-резист на adversarial вложенность).
+/// Skip exactly one msgpack value (forward-compat). `Err(())` means
+/// malformed or too deep (the caller treats it as `None`). Recursion is
+/// bounded by [`MAX_SKIP_DEPTH`] (DoS resistance against adversarial nesting).
 pub(crate) fn skip_value(cursor: &mut Cursor<&[u8]>, depth: u32) -> Result<(), ()> {
     use rmp::Marker;
     if depth > MAX_SKIP_DEPTH {
@@ -124,10 +124,10 @@ pub(crate) fn read_f64_flexible(cursor: &mut Cursor<&[u8]>) -> Result<f64, LxmfE
     }
 }
 
-/// Прочитать `bin` или `str` msgpack тип. Reference LXMF кодирует bytes как `bin`.
-/// `max_bytes` — hard cap на declared-len; превышение ⇒ `BadPayloadShape`.
-/// Передайте `MAX_BIN_OR_STR_BYTES` для общих полей или более жёсткий cap
-/// для title/content.
+/// Read a `bin` or `str` msgpack type. The reference LXMF encodes bytes as `bin`.
+/// `max_bytes` is a hard cap on the declared length; exceeding it ⇒ `BadPayloadShape`.
+/// Pass `MAX_BIN_OR_STR_BYTES` for common fields, or a stricter cap
+/// for title/content.
 pub(crate) fn read_bin_or_str(
     cursor: &mut Cursor<&[u8]>,
     max_bytes: u32,

@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Разбор payload'а и извлечение Min-расширений из `fields[0xFD]`.
+//! Parse the payload and extract Min extensions from `fields[0xFD]`.
 
 use std::io::Cursor;
 
 #[allow(unused_imports)]
 use crate::*;
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: какие потолки этот разбор предлагает двум
-/// MLS-полям управления.
+/// `GROUP-SIZE-CEILING-IS-SILENT`: which ceilings this parser offers to two
+/// MLS control fields.
 ///
-/// Не константа, потому что потолок зависит от НОСИТЕЛЯ, а не от поля:
-/// одиночный пакет стоит отправителю один `encrypt`, склейка фрагментов и
-/// Resource поверх Link'а — заметно дороже и ограничены собственными
-/// приёмными потолками. Остальные поля потолок не меняют: у них нет
-/// носителя, который платил бы за вход.
+/// Not a constant, because the ceiling depends on the CARRIER, not on the field:
+/// a single packet costs the sender one `encrypt`; fragment assembly and a
+/// Resource over a Link are noticeably more expensive and are bounded by their own
+/// receive ceilings. The other fields do not change the ceiling: they have no
+/// carrier that pays for the entry.
 #[derive(Clone, Copy)]
 pub(crate) struct GroupMetaCaps {
     pub(crate) welcome: u64,
@@ -21,29 +21,29 @@ pub(crate) struct GroupMetaCaps {
 }
 
 impl GroupMetaCaps {
-    /// Сообщение пришло одним обычным пакетом — потолки DoS-резиста.
+    /// The message arrived as one ordinary packet — the DoS-resistance ceilings.
     pub(crate) const SINGLE_PACKET: Self = Self {
         welcome: MAX_WELCOME_BYTES,
         commit: MAX_COMMIT_BYTES,
     };
-    /// Сообщение собрано носителем: склейка `min:group_meta_frag` либо
-    /// Resource поверх поднятого Link'а.
+    /// The message was assembled by a carrier: fragment assembly `min:group_meta_frag` or
+    /// a Resource over an established Link.
     pub(crate) const CARRIED: Self = Self {
         welcome: MAX_WELCOME_CARRIED_BYTES,
         commit: MAX_COMMIT_CARRIED_BYTES,
     };
 }
 
-/// Min-расширения из `fields[0xFD]` (RORO, толерантный forward-compat).
+/// Min extensions from `fields[0xFD]` (RORO, tolerant forward-compat).
 #[derive(Default)]
 pub(crate) struct MinFields {
     pub(crate) ttl_secs: Option<u32>,
     pub(crate) reply_quote: Option<String>,
     pub(crate) image: Option<(String, Vec<u8>)>,
     pub(crate) files: Vec<(String, Vec<u8>)>,
-    /// Сколько вложений отправитель приложил, а разбор не отдал.
+    /// How many attachments the sender attached but the parser did not return.
     pub(crate) attachments_dropped: u32,
-    /// MSGR-DELIVERY: хэш подтверждаемого сообщения (`min:ack`).
+    /// MSGR-DELIVERY: the hash of the message being confirmed (`min:ack`).
     pub(crate) delivery_ack: Option<[u8; DELIVERY_ACK_LEN]>,
     pub(crate) read_to: Option<f64>,
     pub(crate) reaction: Option<ReactionRef>,
@@ -54,7 +54,7 @@ pub(crate) struct MinFields {
     pub(crate) typing: bool,
     pub(crate) roster_leave: Option<String>,
     pub(crate) roster_remove: Option<RosterRemoveRef>,
-    /// `ONBOARD-3`: подпись владельца из invite-blob (`min:rost_join`).
+    /// `ONBOARD-3`: the owner's signature from the invite blob (`min:rost_join`).
     pub(crate) roster_join_sig: Option<[u8; ROSTER_JOIN_SIG_LEN]>,
     pub(crate) kp_request: bool,
     pub(crate) kp_response: Option<Vec<u8>>,
@@ -70,7 +70,7 @@ pub(crate) struct MinFields {
     pub(crate) avatar: Option<Vec<u8>>,
     pub(crate) ss_taken: bool,
     pub(crate) member_block: Option<MemberBlockRef>,
-    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: один фрагмент нарезки
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: one fragment of a split
     /// (`min:group_meta_frag`).
     pub(crate) group_meta_frag: Option<GroupMetaFragRef>,
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invite blob pushed by a roster
@@ -85,7 +85,7 @@ pub(crate) struct MinFields {
     pub(crate) group_nack: Option<GroupNack>,
 }
 
-/// Разобранный payload (RORO — вместо «очень сложного» tuple).
+/// Parsed payload (RORO — instead of a "very complex" tuple).
 pub(crate) struct DecodedPayload {
     pub(crate) timestamp: f64,
     pub(crate) title: Vec<u8>,
@@ -93,12 +93,12 @@ pub(crate) struct DecodedPayload {
     pub(crate) fields: MinFields,
 }
 
-/// Декодирование msgpack-payload `[timestamp, title, content, fields, …]`.
-/// `fields` парсится **толерантно** (E2/MSGR-REPLY): извлекаем только
-/// `0xFD → {"min:ttl_s":uint, "min:reply":str}`; чужие поля/типы/битьё
-/// ⇒ соответствующее поле `None`, но НЕ ошибка (forward-compat: чужой
-/// LXMF-клиент с FIELD_TELEMETRY и т.п. рядом не должен ронять приём).
-/// Опциональный stamp (`[4]`) игнор.
+/// Decoding of the msgpack payload `[timestamp, title, content, fields, …]`.
+/// `fields` is parsed **tolerantly** (E2/MSGR-REPLY): we extract only
+/// `0xFD → {"min:ttl_s":uint, "min:reply":str}`; foreign fields/types/bytes
+/// ⇒ the corresponding field is `None`, but NOT an error (forward-compat: a foreign
+/// LXMF client with FIELD_TELEMETRY and the like next to it must not break receipt).
+/// The optional stamp (`[4]`) is ignored.
 pub(crate) fn decode_payload(
     payload: &[u8],
     caps: GroupMetaCaps,
@@ -114,8 +114,8 @@ pub(crate) fn decode_payload(
     let timestamp = read_f64_flexible(&mut cursor)?;
     let title = read_bin_or_str(&mut cursor, MAX_TITLE_BYTES)?;
     let content = read_bin_or_str(&mut cursor, MAX_CONTENT_BYTES)?;
-    // fields[0xFD] — Min-extensions; всё прочее толерантно пропускаем.
-    // stamp ([4]) не читаем (нам нужен только [3]).
+    // fields[0xFD] — Min extensions; everything else is skipped tolerantly.
+    // stamp ([4]) is not read (we need only [3]).
     let fields = decode_min_fields(&mut cursor, caps);
     Ok(DecodedPayload {
         timestamp,
@@ -125,18 +125,18 @@ pub(crate) fn decode_payload(
     })
 }
 
-/// Толерантно извлечь Min-поля из `fields[0xFD]` (элемент `[3]`). НИКОГДА
-/// не ошибка — любое отклонение ⇒ соответствующее поле `None`. Внешний
-/// цикл не десинкается: значение каждого entry проматывается
-/// `skip_value` по байтовому span'у; разбор `0xFD` изолирован
-/// (малформенный `0xFD` ⇒ пустые поля, а не сбой parse).
+/// Tolerantly extract Min fields from `fields[0xFD]` (element `[3]`). NEVER
+/// an error — any deviation ⇒ the corresponding field is `None`. The outer
+/// loop does not desync: the value of each entry is skipped by `skip_value`
+/// over its byte span; parsing of `0xFD` is isolated
+/// (a malformed `0xFD` ⇒ empty fields, not a parse failure).
 pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps) -> MinFields {
     let mut out = MinFields::default();
     let Some(n) = peek_map_len(cursor) else {
         return out; // не map ⇒ fields отсутствуют (LXMF всегда map)
     };
     for _ in 0..n {
-        // FIELD-ключи = int; десинк недопустим → возвращаем что есть.
+        // FIELD keys = int; a desync is unacceptable → return what we have.
         let Ok(key) = rmp::decode::read_int::<u64, _>(cursor) else {
             return out;
         };
@@ -148,15 +148,15 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps)
         let Some(slice) = cursor.get_ref().get(start..end) else {
             continue;
         };
-        // Merge (НЕ replace — порядок 0x05<0x06<0xFD, иначе 0xFD
-        // затёр бы image/files). Каждый field изолирован по span'у,
-        // малформ ⇒ это поле default, parse НЕ падает (forward-compat).
+        // Merge (NOT replace — the order 0x05<0x06<0xFD, otherwise 0xFD
+        // would overwrite image/files). Each field is isolated by span,
+        // malformed ⇒ that field is default, parse does NOT fail (forward-compat).
         if key == u64::from(FIELD_CUSTOM_META) {
-            // Functional record update вместо 29 строк `out.X = m.X`:
-            // `extract_min_fields` не трогает image/files (они ставятся только
-            // в ветках 0x06/0x05 ниже), поэтому перенос всех остальных полей
-            // разом эквивалентен — и пропуск поля перестаёт быть возможным
-            // молча, его ловит компилятор.
+            // Functional record update instead of 29 lines `out.X = m.X`:
+            // `extract_min_fields` does not touch image/files (they are set only
+            // in the 0x06/0x05 branches below), so transferring all the other fields
+            // at once is equivalent — and dropping a field stops being possible
+            // silently; the compiler catches it.
             out = MinFields {
                 image: out.image,
                 files: out.files,
@@ -164,8 +164,8 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps)
                 ..extract_min_fields(slice, caps)
             };
         } else if key == u64::from(FIELD_IMAGE) {
-            // Поле 0x06 на проводе было; ничего не отдали ⇒ это потеря, а не
-            // «картинки не приложили». См. `MinFields::attachments_dropped`.
+            // Field 0x06 was on the wire; nothing was returned ⇒ this is a loss, not
+            // "the pictures were not attached". See `MinFields::attachments_dropped`.
             match parse_image_field(slice) {
                 Some(image) => out.image = Some(image),
                 None => out.attachments_dropped += 1,
@@ -179,8 +179,8 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps)
     out
 }
 
-/// `fields[0x06]` = `[type:str, bytes]` → `(type, bytes)`. Любой
-/// структурный сбой ⇒ `None` (parse НЕ падает; forward-compat).
+/// `fields[0x06]` = `[type:str, bytes]` → `(type, bytes)`. Any
+/// structural failure ⇒ `None` (parse does NOT fail; forward-compat).
 pub(crate) fn parse_image_field(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     let mut c = Cursor::new(bytes);
     if rmp::decode::read_array_len(&mut c).ok()? != 2 {
@@ -191,29 +191,29 @@ pub(crate) fn parse_image_field(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     Some((String::from_utf8(itype).ok()?, idata))
 }
 
-/// Разбор `fields[0x05]` (RORO): что доехало и сколько записей **не**
-/// доехало. Второе поле существует затем, чтобы отказ был выразим —
-/// см. [`LxmfMessage::attachments_dropped`].
+/// Parse `fields[0x05]` (RORO): what arrived and how many entries did **not**
+/// arrive. The second field exists so that a refusal can be expressed —
+/// see [`LxmfMessage::attachments_dropped`].
 pub(crate) struct ParsedFiles {
     pub(crate) files: Vec<(String, Vec<u8>)>,
     pub(crate) dropped: u32,
 }
 
 /// `fields[0x05]` = `[[fname:str, bytes], …]` → `Vec<(fname, bytes)>`.
-/// Толерантно: битый элемент прерывает разбор (возвращаем собранное).
-/// Прерванный хвост при этом **сосчитан**: раньше вложение за капом
-/// [`MAX_BIN_OR_STR_BYTES`] исчезало без единого следа.
+/// Tolerant: a broken element aborts the parse (the collected part is returned).
+/// The aborted tail is **counted**: earlier an attachment beyond the cap
+/// [`MAX_BIN_OR_STR_BYTES`] disappeared without a trace.
 pub(crate) fn parse_files_field(bytes: &[u8]) -> ParsedFiles {
     let mut files = Vec::new();
     let mut c = Cursor::new(bytes);
     let Ok(n) = rmp::decode::read_array_len(&mut c) else {
-        // Заголовок массива не читается ⇒ сколько записей приложил
-        // отправитель, неизвестно; но поле 0x05 на проводе было, то есть
-        // приложил хотя бы одну.
+        // The array header is not read ⇒ how many entries the sender attached
+        // the sender is unknown; but field 0x05 was on the wire, that is, the sender attached
+        // at least one.
         return ParsedFiles { files, dropped: 1 };
     };
-    // `files.len() <= n` по построению (не более одного push за итерацию),
-    // поэтому разность — это ровно объявленный, но не отданный хвост.
+    // `files.len() <= n` by construction (at most one push per iteration),
+    // so the difference is exactly the declared but not returned tail.
     let give_up = |files: Vec<(String, Vec<u8>)>| {
         let dropped = n - files.len() as u32;
         ParsedFiles { files, dropped }
@@ -236,17 +236,17 @@ pub(crate) fn parse_files_field(bytes: &[u8]) -> ParsedFiles {
     ParsedFiles { files, dropped: 0 }
 }
 
-/// Прочитать длину map-маркера (`fixmap`/`map16`/`map32`), продвинув
-/// курсор. Если следующий тип НЕ map — `None`.
+/// Read the length of a map marker (`fixmap`/`map16`/`map32`), advancing the
+/// cursor. If the next type is NOT a map — `None`.
 pub(crate) fn peek_map_len(cursor: &mut Cursor<&[u8]>) -> Option<u32> {
     rmp::decode::read_map_len(cursor).ok()
 }
 
-/// Изолированный толерантный разбор `{ "min:ttl_s":uint,
-/// "min:reply":str, … }` (порядок-независим). Любой структурный сбой
-/// конкретного значения ⇒ это поле `None` (остальные сохраняются;
-/// каждое значение изолировано по span'у — десинк-безопасно).
-/// `ttl == 0` ⇒ `None` (выкл, E1b-UI: `received_at+0`=мгнов. истечение).
+/// An isolated tolerant parse of `{ "min:ttl_s":uint,
+/// "min:reply":str, … }` (order-independent). Any structural failure
+/// of a specific value ⇒ that field is `None` (the rest are kept;
+/// each value is isolated by span — desync-safe).
+/// `ttl == 0` ⇒ `None` (off, E1b-UI: `received_at+0` = immediate expiry).
 pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields {
     let mut out = MinFields::default();
     let mut react_ts: Option<f64> = None;
@@ -272,11 +272,11 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             return out;
         };
         if key == MIN_PAD_KEY.as_bytes() {
-            // `META-PADDING-POLICY`: набивка — добор длины кадра, а не поле;
-            // читать в ней нечего. Ветка стоит ЯВНО, чтобы «ключ не
-            // разбирается» было решением, а не пропуском: пропуск здесь
-            // молчалив по построению (сообщение разберётся, поля просто не
-            // будет), и ровно на это стоит
+            // `META-PADDING-POLICY`: padding is a fill of the frame length, not a field;
+            // there is nothing to read in it. The branch is written EXPLICITLY so that
+            // "the key is not parsed" is a decision, not an omission: an omission here is
+            // silent by construction (the message parses, the field is simply
+            // absent), and exactly that is guarded by
             // `every_min_key_is_both_written_and_read`.
             continue;
         }
@@ -291,7 +291,7 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
         } else if key == MIN_ACK_KEY.as_bytes() {
             out.delivery_ack = parse_delivery_ack_slice(val);
         } else if key == MIN_REACT_TS_KEY.as_bytes() {
-            // f64 + finite-guard (NaN/Inf ⇒ None — несравнимы с cursor)
+            // f64 + finite guard (NaN/Inf ⇒ None — incomparable with the cursor)
             react_ts = parse_f64_slice(val).filter(|f| f.is_finite());
         } else if key == MIN_REACT_EMOJI_KEY.as_bytes() {
             react_emoji = parse_capped_emoji(val);
@@ -306,9 +306,9 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
         } else if key == MIN_REL_FROM_KEY.as_bytes() {
             out.relayed_from = parse_rel_from_slice(val);
         } else if key == MIN_TYPING_KEY.as_bytes() {
-            // MSGR-TYPING: ожидаем boolean true. Любой другой тип/значение
-            // ⇒ typing=false (forward-compat: чужой клиент с min:typing=str
-            // не считается typing-marker'ом).
+            // MSGR-TYPING: we expect boolean true. Any other type/value
+            // ⇒ typing=false (forward-compat: a foreign client with min:typing=str
+            // is not counted as a typing marker).
             out.typing = parse_bool_slice(val).unwrap_or(false);
         } else if key == MIN_ROST_LEAVE_KEY.as_bytes() {
             out.roster_leave = parse_roster_id_hex_slice(val);
@@ -319,8 +319,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
         } else if key == MIN_ROST_JOIN_KEY.as_bytes() {
             out.roster_join_sig = parse_roster_join_sig_slice(val);
         } else if key == MIN_KP_REQ_KEY.as_bytes() {
-            // GROUP-FS F3: ожидаем boolean true (mirror min:typing).
-            // Любой другой тип/значение ⇒ kp_request=false (forward-compat).
+            // GROUP-FS F3: we expect boolean true (mirror of min:typing).
+            // Any other type/value ⇒ kp_request=false (forward-compat).
             out.kp_request = parse_bool_slice(val).unwrap_or(false);
         } else if key == MIN_KP_RESP_KEY.as_bytes() {
             out.kp_response = parse_kp_response_slice(val);
@@ -339,19 +339,20 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
         } else if key == MIN_QR_INVITE_KEY.as_bytes() {
             out.qr_invite_token = parse_qr_invite_slice(val);
         } else if key == MIN_NOSS_KEY.as_bytes() {
-            // SCRSEC-2 A: bool политики (true/false). Не bool ⇒ None
-            // (forward-compat: чужой клиент с min:noss=str игнорируется).
+            // SCRSEC-2 A: a bool policy (true/false). Not a bool ⇒ None
+            // (forward-compat: a foreign client with min:noss=str is ignored).
             out.noss = parse_bool_slice(val);
         } else if key == MIN_NOFWD_KEY.as_bytes() {
-            // FWD-POLICY: bool политики. Не bool ⇒ None (forward-compat).
+            // FWD-POLICY: a bool policy. Not a bool ⇒ None (forward-compat).
             out.nofwd = parse_bool_slice(val);
         } else if key == MIN_AVATAR_KEY.as_bytes() {
-            // MSGR-PROFILE: ПРИЁМНЫЙ кап. Чужой клиент волен прислать что
-            // угодно — длиннее потолка не берём вовсе, а не обрезаем: аватар
-            // либо целый, либо его нет.
+            // MSGR-PROFILE: RECEIVE ceiling. A foreign client may send anything at
+            // all — longer than the ceiling we do not take at all, rather than truncating: the
+            // avatar
+            // is either whole or absent.
             out.avatar = parse_avatar_slice(val);
         } else if key == MIN_SS_TAKEN_KEY.as_bytes() {
-            // SCRSEC-2 уведомление: ожидаем bool true (mirror min:typing).
+            // SCRSEC-2 notification: we expect bool true (mirror of min:typing).
             out.ss_taken = parse_bool_slice(val).unwrap_or(false);
         } else if key == MIN_MEMBER_BLOCK_KEY.as_bytes() {
             out.member_block = parse_member_block_slice(val);
@@ -367,8 +368,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.group_nack = parse_group_nack_slice(val);
         }
     }
-    // Атомарная сборка: оба ключа обязательны (forward-compat —
-    // одиночный ключ ⇒ малформ ⇒ молча игнор).
+    // Atomic assembly: both keys are mandatory (forward-compat —
+    // a single key ⇒ malformed ⇒ silently ignored).
     if let (Some(t), Some(e)) = (react_ts, react_emoji) {
         out.reaction = Some(ReactionRef {
             target_ts: t,

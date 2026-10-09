@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Не-круговая сверка накладных из `min_packet::mtu` с настоящими конвертами
+//! Non-circular check of the overheads from `min_packet::mtu` against real envelopes
 //! `min-crypto` (`PKT-F12`).
 //!
-//! Константы бюджета живут в `min-packet`, а криптография — слоем выше по
-//! графу зависимостей (`min-crypto` здесь только dev-dep), поэтому внутри
-//! модуля они неизбежно литералы. Литерал, который никто не сверяет, — ровно
-//! тот механизм, которым `440` пережил миграцию `ADDRESS_LEN` 16 → 24. Здесь
-//! он сверяется не с формулой, а с длиной РЕАЛЬНО собранного конверта.
+//! The budget constants live in `min-packet`, while cryptography is a layer above it in
+//! the dependency graph (`min-crypto` is only a dev-dep here), so inside the
+//! module they are inevitably literals. A literal nobody checks is exactly
+//! the mechanism by which `440` survived the `ADDRESS_LEN` 16 → 24 migration. Here
+//! it is checked not against a formula but against the length of an ACTUALLY built envelope.
 
 use min_crypto::aead::AEAD_MIN_WIRE_LEN;
 use min_crypto::{pair_envelope, seal_link, LINK_DIR_INITIATOR};

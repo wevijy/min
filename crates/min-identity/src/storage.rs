@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сохранение и загрузка `PrivateIdentity` в файл.
+//! Saving and loading a `PrivateIdentity` to/from a file.
 //!
-//! Формат файла — 64 байта `X25519_priv (32) || Ed25519_priv (32)`, идентичен
+//! File format — 64 bytes `X25519_priv (32) || Ed25519_priv (32)`, identical to
 //! `RNS.Identity.load_private_key`. This module writes them in the clear: the
 //! app seals the same bytes under the device DEK (`min-ffi`, `write_identity`)
 //! and falls back here only without one; the CLI stores them as is.
 //!
-//! Решения по security/UX:
-//! - **Права файла 0600** — личный ключ, не виден другим пользователям.
-//! - **fsync** до возвращения — гарантия что после `save_identity` ключ на диске
-//!   даже при немедленном kill -9 / power-loss.
-//! - **Конфликт без `force`** — возвращаем `StorageError::Exists`, потому что
-//!   тихая перезапись private-key файла — это потерянный ключ. `force = true`
-//!   разрешает overwrite (используется в `--force` CLI).
-//! - **Parent directory** создаётся автоматически (mkdir -p), также с 0700.
+//! Security/UX decisions:
+//! - **File permissions 0600** — a private key, not visible to other users.
+//! - **fsync** before returning — guarantees the key is on disk after `save_identity`,
+//!   even on an immediate kill -9 / power loss.
+//! - **Conflict without `force`** — we return `StorageError::Exists`, because
+//!   a silent overwrite of a private-key file means a lost key. `force = true`
+//!   allows an overwrite (used by the `--force` CLI flag).
+//! - **Parent directory** is created automatically (mkdir -p), also with 0700.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -39,7 +39,7 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
 }
 
-/// Сохранить identity в файл с правами 0600 и fsync. Создаёт parent dir при необходимости.
+/// Save the identity to a file with 0600 permissions and fsync. Creates the parent dir if needed.
 pub fn save_identity(
     path: &Path,
     identity: &PrivateIdentity,
@@ -65,22 +65,22 @@ pub fn save_identity(
         .mode(IDENTITY_FILE_MODE);
     let mut file = opts.open(path)?;
 
-    // SEC-4: private_bytes теперь возвращает Zeroizing<[u8;64]> — буфер
-    // зануляется по выходу из функции (после write_all/sync_all).
+    // SEC-4: private_bytes now returns Zeroizing<[u8;64]> — the buffer
+    // is wiped on exit from the function (after write_all/sync_all).
     let bytes = identity.private_bytes();
     file.write_all(&bytes[..])?;
     file.sync_all()?;
     Ok(())
 }
 
-/// Загрузить identity из файла. Проверяет размер; права файла не валидирует
-/// (чтобы можно было импортировать identity из других источников).
+/// Load an identity from a file. Checks the size; does not validate the file permissions
+/// (so that an identity can be imported from other sources).
 pub fn load_identity(path: &Path) -> Result<PrivateIdentity, StorageError> {
     let mut file = fs::File::open(path)?;
-    // SEC-4 follow-up: read_to_end в Vec на файле другого размера вызвал
-    // бы realloc — старый backing free'ится БЕЗ zeroize (heap-residue
-    // секретов в failure-path). Размер проверяем до read через metadata,
-    // потом read_exact в fixed-size Zeroizing-буфер.
+    // SEC-4 follow-up: read_to_end into a Vec on a file of a different size would
+    // realloc — the old backing is freed WITHOUT zeroize (heap residue
+    // of secrets on the failure path). We check the size before reading via metadata,
+    // then read_exact into a fixed-size Zeroizing buffer.
     let file_len = file.metadata()?.len();
     if file_len != IDENTITY_FILE_LEN as u64 {
         return Err(StorageError::InvalidSize {

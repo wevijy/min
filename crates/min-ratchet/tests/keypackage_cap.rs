@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `KP-MINT-UNBOUNDED` gate: чеканка KeyPackage'ей ограничена сверху, и
-//! ограничение это настоящее — вытесненный KeyPackage перестаёт работать.
+//! `KP-MINT-UNBOUNDED` gate: minting of KeyPackages is bounded from above, and
+//! the bound is real: an evicted KeyPackage stops working.
 //!
-//! Механизм (до фикса): каждый входящий `min:kp_req` вызывает
-//! [`Identity::keypackage`], и приватный init-key выданного KeyPackage'а
-//! оседает в storage'е pre-join identity. Ни капа, ни GC. Замерено на
-//! родителе: **1996 Б на выдачу** сериализованного состояния, строго линейно
-//! (`base 603 Б → 10 KP: 20 831 Б → 200 KP: 404 517 Б`). Фильтров на входе два
-//! — «есть path» и «не заблокирован» — то есть любой анонсировавшийся пир
-//! растит память узла запросами.
+//! Mechanism (before the fix): each incoming `min:kp_req` calls
+//! [`Identity::keypackage`], and the private init-key of the issued KeyPackage
+//! sits in the storage of the pre-join identity. No cap, no GC. Measured on the
+//! parent: **1996 B per issue** of serialized state, strictly linear
+//! (`base 603 B → 10 KP: 20 831 B → 200 KP: 404 517 B`). The input has two filters,
+//! "a path exists" and "not blocked", so any peer that announced itself
+//! grows the node's memory with requests.
 //!
-//! Почему строка выстрелила именно сейчас: до `4e8e8bb` singleton-`Identity`
-//! уносился `take()` на каждом успешном вступлении и пересоздавался пустым,
-//! то есть работал случайным сборщиком мусора. Копия вместо `take()` этот
-//! побочный GC убрала, и рост стал по-настоящему безграничным.
+//! Why the hole showed up exactly now: before `4e8e8bb` the singleton `Identity`
+//! was carried off by `take()` on every successful join and recreated empty,
+//! so it worked as an accidental garbage collector. The copy instead of `take()` removed
+//! that side-effect GC, and the growth became truly unbounded.
 //!
-//! Тесты здесь измеряют РАЗМЕР, а не только счётчики: счётчики появились
-//! вместе с фиксом, а `serialize_state()` был и до него — [`minting_is_bounded`]
-//! падает на неисправленном коде без единой правки.
+//! The tests here measure the SIZE, not only the counters: the counters appeared
+//! together with the fix, while `serialize_state()` existed before it: [`minting_is_bounded`]
+//! fails on the unfixed code without a single edit.
 
 use min_ratchet::{Identity, Session, MAX_PENDING_KEY_PACKAGES};
 
-/// Верхняя оценка одной storage-записи KeyPackage'а. Замер даёт 1996-2030 Б;
-/// берём с запасом, чтобы тест ловил ОТСУТСТВИЕ капа, а не дрейф сериализации
-/// openmls на десяток байт.
+/// Upper estimate of one storage record of a KeyPackage. Measurement gives 1996-2030 B;
+/// we take it with a margin so the test catches the ABSENCE of the cap, not drift of openmls
+/// serialization by a dozen bytes.
 const KEYPACKAGE_BYTES_CEILING: usize = 2500;
 
 #[test]
@@ -32,7 +32,7 @@ fn minting_is_bounded() {
     let identity = Identity::from_min_identity(&me).expect("identity");
     let base = identity.serialize_state().expect("base state").len();
 
-    // Спам: втрое больше капа.
+    // Spam: three times the cap.
     let mint_count = MAX_PENDING_KEY_PACKAGES * 3 + 8;
     for _ in 0..mint_count {
         identity.keypackage().expect("kp");
@@ -47,7 +47,7 @@ fn minting_is_bounded() {
         base + mint_count * 2019,
     );
 
-    // И то же самое счётчиками — они говорят, ЧТО именно удержало рост.
+    // The same with counters: they say WHAT exactly held the growth back.
     assert_eq!(
         identity.pending_keypackage_count(),
         MAX_PENDING_KEY_PACKAGES,
@@ -62,13 +62,13 @@ fn minting_is_bounded() {
 
 #[test]
 fn eviction_actually_drops_the_oldest_keypackage() {
-    // Нулевой рост и зелёный счётчик ничего не доказывают: вытеснение должно
-    // быть наблюдаемо СНАРУЖИ. Наблюдаемое следствие ровно одно — по
-    // вытесненному KeyPackage'у больше не вступить.
+    // Zero growth and a green counter prove nothing: the eviction must be
+    // observable FROM OUTSIDE. The one observable consequence is this: the evicted
+    // KeyPackage can no longer be joined.
     //
-    // Две руки на одной сцене, различаются ТОЛЬКО числом последующих выдач.
+    // Two arms on one scene, differing ONLY in the number of subsequent issues.
 
-    // Рука A: после первой выдачи чеканим ровно столько, чтобы вытолкнуть её.
+    // Arm A: after the first issue we mint exactly enough to push it out.
     let bob_id = min_identity::PrivateIdentity::generate();
     let bob = Identity::from_min_identity(&bob_id).expect("bob");
     let evicted_kp = bob.keypackage().expect("первый kp");
@@ -90,9 +90,9 @@ fn eviction_actually_drops_the_oldest_keypackage() {
          вытеснения не произошло"
     );
 
-    // Рука B (контроль): та же сцена, но выдач на одну меньше — кап не
-    // достигнут, и вступление обязано СОСТОЯТЬСЯ. Без этой руки отказ выше
-    // не отличим от «сцена сломана по любой другой причине».
+    // Arm B (control): the same scene, but one issue fewer: the cap is not
+    // reached, and the join must SUCCEED. Without this arm the refusal above
+    // is indistinguishable from "the scene is broken for some other reason".
     let bob2_id = min_identity::PrivateIdentity::generate();
     let bob2 = Identity::from_min_identity(&bob2_id).expect("bob2");
     let surviving_kp = bob2.keypackage().expect("первый kp");
@@ -116,11 +116,11 @@ fn eviction_actually_drops_the_oldest_keypackage() {
 
 #[test]
 fn join_frees_the_keypackage_it_consumed() {
-    // GC-половина. openmls удаляет востребованный KeyPackage сам
-    // (`keys_for_welcome` → `delete_key_package`), но в том провайдере,
-    // который получил join — а получает его КОПИЯ. В singleton'е потраченный
-    // init-key поэтому остаётся, занимая слот капа и переживая своё
-    // назначение.
+    // The GC half. openmls deletes the claimed KeyPackage itself
+    // (`keys_for_welcome` → `delete_key_package`), but in the provider that
+    // received the join, and the join gets a COPY. In the singleton the consumed
+    // init-key therefore stays, occupying a cap slot and surviving its
+    // purpose.
     let bob_id = min_identity::PrivateIdentity::generate();
     let bob = Identity::from_min_identity(&bob_id).expect("bob");
     let kp = bob.keypackage().expect("kp");
@@ -148,16 +148,16 @@ fn join_frees_the_keypackage_it_consumed() {
         "потраченный init-key не имеет права занимать слот"
     );
 
-    // Идемпотентность: повторный вызов не должен ни падать, ни «освобождать»
-    // ещё раз (replay Welcome'а приходит регулярно — дедуп ловит его позже).
+    // Idempotence: a repeated call must neither fail nor "free" anything
+    // once more (a Welcome replay arrives regularly; dedup catches it later).
     assert_eq!(bob.forget_welcome_keypackages(&welcome).expect("повтор"), 0);
 }
 
 #[test]
 fn cloned_identity_carries_the_cap_state() {
-    // `try_clone` идёт через snapshot, а snapshot очереди не хранит. Если бы
-    // копия заводила очередь пустой при непустой карте, кап на ней считал бы
-    // ноль — то есть отключался бы там, где storage уже полон.
+    // `try_clone` goes through the snapshot, and the snapshot does not store the queue. If the
+    // copy started the queue empty while the map is non-empty, the cap on it would count
+    // zero, i.e. it would switch off exactly where the storage is already full.
     let me = min_identity::PrivateIdentity::generate();
     let identity = Identity::from_min_identity(&me).expect("identity");
     for _ in 0..7 {

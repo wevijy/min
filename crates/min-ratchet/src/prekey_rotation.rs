@@ -1,58 +1,62 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PREKEY-ROTATION` S1: собственный офлайн-ключевой материал перестаёт
-//! выводиться из identity-seed'а.
+//! `PREKEY-ROTATION` S1: our own offline key material no longer derives
+//! from the identity seed.
 //!
 //! Design decisions (decided 2026-08-06) this module must conform to:
 //!
-//! 1. **`T = 7 дней`, grace `G = 14 дней`** ([`PREKEY_ROTATION_PERIOD_SECS`],
+//! 1. **`T = 7 days`, grace `G = 14 days`** ([`PREKEY_ROTATION_PERIOD_SECS`],
 //!    [`PREKEY_GRACE_SECS`]).
-//! 2. **`N = 0`**: пачка одноразовых ключей не отгружается, но счётчик `N`
-//!    заложен в формат сразу ([`OfflinePrekeyStore::opk_count`]) — поднять его
-//!    потом должно быть настройкой, а не сменой формата.
-//! 3. **Ноде ключи не отдавать** — ни одноразовые, ни средний SPK. Поэтому
-//!    здесь нет ни выгрузки, ни сериализации «для чужого»: [`OfflinePrekeyStore::to_bytes`]
-//!    несёт ПРИВАТНЫЕ seed'ы и предназначен ровно для локального Tier-1.
-//! 4. **Слоты в бэкап не класть** — по той же причине формат локальный и в
-//!    backup-конверт (`min-ffi`, `VACUUM INTO` над `messages.db`) не попадает.
+//! 2. **`N = 0`**: a batch of one-time keys is not shipped, but the counter `N`
+//!    is built into the format right away ([`OfflinePrekeyStore::opk_count`]); raising it
+//!    later must be a configuration change, not a format change.
+//! 3. **Do not hand keys to the node**: neither one-time keys nor the middle SPK. Hence
+//!    there is no export or serialization "for someone else": [`OfflinePrekeyStore::to_bytes`]
+//!    carries PRIVATE seeds and is meant strictly for the local Tier-1.
+//! 4. **Slots do not go into the backup**: for the same reason the format is local and does not
+//!    reach the backup envelope (`min-ffi`, `VACUUM INTO` over `messages.db`).
 //!
-//! ## Почему это вообще чинит прямую секретность
+//! ## Why this fixes forward secrecy at all
 //!
-//! Сегодняшний офлайн пре-ключ детерминирован из identity-seed'а
-//! ([`crate::pqxdh::derive_static_mlkem_from_seed`] над
-//! `PrivateIdentity::mlkem_derivation_seed()`). Это записано как свойство
-//! («пре-ключ воссоздаётся из recovery-мнемоники»), и следствие у свойства
-//! ровно одно: **утечка мнемоники раскрывает все когда-либо записанные
-//! офлайн-конверты**. Стереть такой ключ невозможно — seed его вернёт.
+//! Today's offline pre-key is derived deterministically from the identity seed
+//! ([`crate::pqxdh::derive_static_mlkem_from_seed`] over
+//! `PrivateIdentity::mlkem_derivation_seed()`). This is recorded as a property
+//! ("the pre-key is recreated from the recovery mnemonic"), and the property has
+//! exactly one consequence: **a leak of the mnemonic reveals every offline envelope ever
+//! written**.
+//! Such a key cannot be erased: the seed would return it.
 //!
-//! Слоты этого модуля рождаются из `getrandom`, а не из identity, и умирают
-//! вместе со своим seed'ом. После выхода эпохи за grace-окно материал, которым
-//! конверт открывался, физически отсутствует.
+//! The slots of this module are born from `getrandom`, not from the identity, and die
+//! together with their own seed. After the epoch leaves the grace window, the material with
+//! which
+//! the envelope was opened is physically absent.
 //!
-//! ## Обе половины, а не одна
+//! ## Both halves, not one
 //!
-//! Слот несёт И ML-KEM-1024 ek, И **отдельный** X25519 pub — не долговременный
-//! ключ шифрования личности. Иначе после ротации вся прямая секретность
-//! опиралась бы исключительно на ML-KEM: X25519-половину выдала бы та же
-//! утечка seed'а. AND-композиция в [`crate::pqxdh`] требует ОБЕИХ половин, и
-//! ротировать надо тоже обе. Цена — 32 Б на слот (2% от 1568).
+//! A slot carries BOTH an ML-KEM-1024 ek AND a **separate** X25519 pub, not the long-term
+//! identity encryption key. Otherwise after rotation all forward secrecy
+//! would rest solely on ML-KEM: the X25519 half would be handed over by the same
+//! seed leak. The AND composition in [`crate::pqxdh`] requires BOTH halves, and both must be
+//! rotated
+//! too. The price is 32 B per slot (2% of 1568).
 //!
-//! Адреса это не касается: `identity_hash` коммитит к долговременному X25519
-//! личности, а слот — отдельный ключ, к которому адрес не коммитит (как не
-//! коммитит и к ML-KEM пре-ключу). Жёсткая рамка «уравнение адреса не трогаем»
-//! соблюдена.
+//! The address is not affected: `identity_hash` commits to the long-term X25519
+//! of the identity, while a slot is a separate key that the address does not commit to (just as
+//! it does not
+//! commit to the ML-KEM pre-key). The hard constraint "do not touch the address equation"
+//! is respected.
 //!
-//! ## Эпоха 0 — decrypt-only
+//! ## Epoch 0: decrypt-only
 //!
-//! Ключ, выведенный из identity-seed'а, остаётся **открывающим** и перестаёт
-//! быть **объявляемым**. Он ничего не стоит (выводится, а не хранится), и его
-//! сохранение делает переход бесплатным для почты, уже лежащей на ноде. Тот же
-//! паттерн, что «AES-128 — decrypt-only fallback» в `min_crypto::token`.
+//! The key derived from the identity seed remains **opening** and stops being
+//! **announced**. It costs nothing (it is derived, not stored), and keeping it makes
+//! the transition free for mail already sitting on the node. The same pattern as
+//! "AES-128 is a decrypt-only fallback" in `min_crypto::token`.
 //!
 //! ## Sans-io
 //!
-//! Ни часов, ни хранилища: `now_unix_secs` подаётся вызывающим, как
-//! `freshness` в [`crate::pq_bundle`]. Ротация — чистая функция от времени,
-//! поэтому её переход **исполняется в тесте**, а не имитируется сном.
+//! No clock and no storage: `now_unix_secs` is supplied by the caller, like
+//! `freshness` in [`crate::pq_bundle`]. Rotation is a pure function of time,
+//! so its transition is **executed in a test**, not simulated with a sleep.
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -67,55 +71,56 @@ use crate::pair_secret::PAIR_CLOCK_SKEW_SECS;
 use crate::pqxdh::{derive_static_mlkem_from_seed, OfflineDecapKey, MLKEM1024_EK_LEN};
 use crate::RatchetError;
 
-// ─────────────────────────── пороги и сроки ───────────────────────────
+// ─────────────────────────── thresholds and periods ───────────────────────────
 //
-// Единственный модуль-владелец: `T` и `G` — продуктовое решение автора
-// 2026-08-06, и литералами по сайтам они разъедутся молча.
+// The single owning module: `T` and `G` are a product decision of
+// 2026-08-06, and literals scattered across call sites would silently drift apart.
 
-/// `T` — период ротации SPK. Решение автора 2026-08-06: **7 дней**.
-/// За неделю почти любой пир хоть раз появляется, поэтому доля «печатаем
-/// стухшим» остаётся низкой.
+/// `T` — SPK rotation period. Decision 2026-08-06: **7 days**.
+/// A week is long enough that almost any peer appears at least once, so the share of
+/// "printing a stale key" stays low.
 pub const PREKEY_ROTATION_PERIOD_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// `G` — grace-окно: сколько эпоха ещё **открывает** после того, как перестала
-/// быть текущей. Решение автора 2026-08-06: **14 дней**. Прямой размен
-/// «прямая секретность ↔ не потерять сообщение»: пока окно не закрылось, FS
-/// для этих конвертов не наступила, и величину надо называть, а не прятать.
+/// `G` — grace window: how long the epoch still **opens** after it stopped
+/// being current. Decision 2026-08-06: **14 days**. A direct trade-off
+/// "forward secrecy ↔ not losing a message": until the window closes, FS
+/// for these envelopes has not yet taken effect, and the value must be named, not hidden.
 pub const PREKEY_GRACE_SECS: u64 = 14 * 24 * 60 * 60;
 
-/// `N` — сколько одноразовых пре-ключей (OPK) отгружается в пачке.
-/// Решение автора 2026-08-06: **0**. Слот стоил бы 1600 Б, пачка `N=8` —
-/// 16 200 Б на каждое знакомство, то есть втрое больше того, что сняла
-/// `BUNDLE-B-LAZY-PULL`. Счётчик тем не менее живёт в формате
-/// ([`OfflinePrekeyStore::opk_count`]), чтобы поднять `N` было настройкой.
+/// `N` — how many one-time pre-keys (OPK) are shipped in a batch.
+/// Decision 2026-08-06: **0**. A slot would cost 1600 B; a batch of `N=8` would be
+/// 16 200 B per acquaintance, which is three times what `BUNDLE-B-LAZY-PULL` saved.
+/// The counter nevertheless lives in the format
+/// ([`OfflinePrekeyStore::opk_count`]) so that raising `N` is a configuration change.
 pub const PREKEY_OPK_COUNT: u8 = 0;
 
-/// Длина seed'а слота. Слот хранится **seed'ом**, а не парой ключей: 32 Б
-/// против 3168 Б у одного только ML-KEM dk, и стирание слота = стирание
-/// seed'а, одно движение.
+/// Seed length of a slot. A slot is stored as a **seed**, not as a pair of keys: 32 B
+/// versus 3168 B for the ML-KEM dk alone, and erasing the slot = erasing
+/// the seed, one step.
 pub const PREKEY_SLOT_SEED_LEN: usize = 32;
 
-/// Номер эпохи SPK. Растёт на 1 за ротацию.
+/// SPK epoch number. Increases by 1 per rotation.
 pub type PrekeyEpoch = u32;
 
-/// Эпоха `0` зарезервирована за ключом, выведенным из identity-seed'а.
-/// Слоты этого модуля начинаются с [`PREKEY_EPOCH_FIRST`]; пересечься они не
-/// могут, и «эпоха 0» в отчёте об открытии читается однозначно: сработал
-/// decrypt-only фолбэк, а не живой слот.
+/// Epoch `0` is reserved for the key derived from the identity seed.
+/// Slots of this module start at [`PREKEY_EPOCH_FIRST`]; they cannot overlap with it, and
+/// "epoch 0" in an
+/// opening report reads unambiguously: the decrypt-only fallback fired,
+/// not a live slot.
 pub const PREKEY_EPOCH_LEGACY: PrekeyEpoch = 0;
 
-/// Первая эпоха собственного (не выводимого из identity) материала.
+/// First epoch of our own (not identity-derived) material.
 pub const PREKEY_EPOCH_FIRST: PrekeyEpoch = 1;
 
-// HKDF `info` для двух половин слота. Разные домены обязательны: из одного
-// seed'а выводятся ДВА независимых примитива, и совпадение доменов сделало бы
-// их коррелированными.
+// HKDF `info` for the two halves of a slot. Distinct domains are mandatory: two
+// independent primitives are derived from one seed, and matching domains would make
+// them correlated.
 const SLOT_MLKEM_INFO: &[u8] = b"min/prekey-slot/mlkem1024/v1";
 const SLOT_X25519_INFO: &[u8] = b"min/prekey-slot/x25519/v1";
 
-// ─────────────────────────── формат at-rest ───────────────────────────
+// ─────────────────────────── at-rest format ───────────────────────────
 
-/// Версия локального формата хранилища слотов.
+/// Version of the local slot storage format.
 pub const PREKEY_STORE_FORMAT_VER: u8 = 1;
 
 /// `epoch(4 BE) ‖ issued_at(8 BE) ‖ seed(32)`.
@@ -124,9 +129,9 @@ const SLOT_RECORD_LEN: usize = 4 + 8 + PREKEY_SLOT_SEED_LEN;
 /// `ver(1) ‖ opk_count(1) ‖ slot_count(2 BE)`.
 const STORE_HEADER_LEN: usize = 1 + 1 + 2;
 
-/// Разбор локального хранилища слотов. Отдельный тип, а не вариант
-/// [`RatchetError`]: «битый файл слотов» и «конверт не открылся» — разные
-/// события, и в логе они обязаны читаться по-разному.
+/// Parser for the local slot storage. A separate type, not a variant of
+/// [`RatchetError`]: "a broken slot file" and "an envelope did not open" are different
+/// events, and the log must read them differently.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PrekeyStoreError {
     #[error(
@@ -139,10 +144,10 @@ pub enum PrekeyStoreError {
     Empty,
 }
 
-// ─────────────────────────── слот ───────────────────────────
+// ─────────────────────────── slot ───────────────────────────
 
-/// Один слот: эпоха, момент выпуска и 32-байтный seed, из которого выводятся
-/// обе приватные половины.
+/// One slot: epoch, issue moment and a 32-byte seed from which both
+/// private halves are derived.
 struct PrekeySlot {
     epoch: PrekeyEpoch,
     issued_at: u64,
@@ -160,20 +165,20 @@ impl PrekeySlot {
         }
     }
 
-    /// Момент, после которого слот перестаёт быть **текущим** (`issued_at + T`).
-    /// Это же значение поедет на провод как `valid_until` части Б1, когда та
-    /// появится: отправитель обязан считать SPK стухшим ровно отсюда.
+    /// The moment after which the slot stops being **current** (`issued_at + T`).
+    /// This same value goes on the wire as `valid_until` of part B1 when it
+    /// appears: the sender must consider the SPK stale exactly from here.
     fn retire_at(&self) -> u64 {
         self.issued_at.saturating_add(PREKEY_ROTATION_PERIOD_SECS)
     }
 
-    /// Момент, после которого слот перестаёт **открывать** (`issued_at + T + G`).
+    /// The moment after which the slot stops **opening** (`issued_at + T + G`).
     fn accept_until(&self) -> u64 {
         self.retire_at().saturating_add(PREKEY_GRACE_SECS)
     }
 
-    /// Приватные половины. Выводятся из seed'а по требованию — в структуре
-    /// живёт только seed.
+    /// Private halves. Derived from the seed on demand; the struct
+    /// holds only the seed.
     fn secrets(&self) -> (OfflineDecapKey, X25519Secret) {
         let (dk, _ek) = derive_static_mlkem_from_seed(&expand32(&self.seed, SLOT_MLKEM_INFO));
         let x_priv = X25519Secret::from(*expand32(&self.seed, SLOT_X25519_INFO));
@@ -192,7 +197,7 @@ impl PrekeySlot {
     }
 }
 
-/// HKDF-Expand seed'а в 32 байта под заданным доменом.
+/// HKDF-Expand of the seed into 32 bytes under the given domain.
 fn expand32(seed: &[u8; PREKEY_SLOT_SEED_LEN], info: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, seed)
@@ -201,18 +206,18 @@ fn expand32(seed: &[u8; PREKEY_SLOT_SEED_LEN], info: &[u8]) -> Zeroizing<[u8; 32
     out
 }
 
-/// Публичная половина слота — ровно то, что отправитель кладёт в
-/// [`crate::offline_envelope::seal_offline_envelope`], плюс эпоха и срок.
+/// The public half of a slot is exactly what the sender puts into
+/// [`crate::offline_envelope::seal_offline_envelope`], plus the epoch and the deadline.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PrekeyPublic {
-    /// Номер эпохи (≥ [`PREKEY_EPOCH_FIRST`]).
+    /// Epoch number (≥ [`PREKEY_EPOCH_FIRST`]).
     pub epoch: PrekeyEpoch,
-    /// `issued_at + T` — момент, с которого отправитель обязан считать ключ
-    /// стухшим и перетянуть свежий.
+    /// `issued_at + T`: the moment from which the sender must treat the key
+    /// as stale and fetch a fresh one.
     pub valid_until: u64,
-    /// Среднесрочный X25519 pub слота (НЕ ключ шифрования личности).
+    /// Medium-term X25519 pub of the slot (NOT the identity's encryption key).
     pub x25519_pub: [u8; 32],
-    /// ML-KEM-1024 encapsulation-key слота.
+    /// ML-KEM-1024 encapsulation key of the slot.
     pub mlkem_ek: [u8; MLKEM1024_EK_LEN],
 }
 
@@ -225,32 +230,32 @@ impl std::fmt::Debug for PrekeyPublic {
     }
 }
 
-// ─────────────────────────── хранилище ───────────────────────────
+// ─────────────────────────── storage ───────────────────────────
 
-/// Что сделала [`OfflinePrekeyStore::rotate_if_due`]. Возвращается объектом, а
-/// не `bool`, потому что вызывающему нужны обе половины исхода — и «выпущена
-/// эпоха N», и «умерли эпохи [..]», — а тесту они нужны как **справка об
-/// исполнении**: переход состоялся, а не «не упало».
+/// What [`OfflinePrekeyStore::rotate_if_due`] did. Returned as an object, not as a
+/// `bool`, because the caller needs both halves of the outcome: "epoch N issued" and
+/// "epochs [..] died", and the test needs them as a **proof of
+/// execution**: the transition happened, rather than "did not fail".
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RotationOutcome {
-    /// Номер новой эпохи, если срок вышел и она выпущена.
+    /// Number of the new epoch, if the deadline passed and it was issued.
     pub rotated_to: Option<PrekeyEpoch>,
-    /// Эпохи, у которых закончилось grace-окно; их seed'ы уже занулены.
+    /// Epochs whose grace window has ended; their seeds are already zeroed.
     pub pruned: Vec<PrekeyEpoch>,
 }
 
 impl RotationOutcome {
-    /// Ротация состоялась (в отличие от «вызвали, но срок не вышел»).
+    /// Rotation happened (as opposed to "called, but the deadline has not passed").
     pub fn rotated(&self) -> bool {
         self.rotated_to.is_some()
     }
 }
 
-/// Результат открытия офлайн-конверта с ротацией.
+/// Result of opening an offline envelope together with rotation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenedOfflineEnvelope {
-    /// Какой эпохой открылось. [`PREKEY_EPOCH_LEGACY`] ⇒ сработал decrypt-only
-    /// фолбэк на ключ из identity-seed'а.
+    /// Which epoch opened it. [`PREKEY_EPOCH_LEGACY`] means the decrypt-only
+    /// fallback to the key derived from the identity seed fired.
     pub epoch: PrekeyEpoch,
     pub dest_hash: [u8; ADDRESS_LEN],
     pub body: Vec<u8>,
@@ -264,32 +269,33 @@ pub struct OpenedOfflineEnvelope {
     pub x25519_pub: [u8; 32],
 }
 
-/// Ключ эпохи 0 — тот, что выводится из identity-seed'а. Decrypt-only: им
-/// открывают уже отправленное, но его больше не объявляют.
+/// The epoch-0 key is the one derived from the identity seed. Decrypt-only: it is used
+/// to open what was already sent, but it is no longer announced.
 pub struct LegacyEpochZero<'a> {
     pub me: &'a PrivateIdentity,
     pub mlkem_dk: &'a OfflineDecapKey,
 }
 
-/// Собственные офлайн-слоты (Tier-1).
+/// Our own offline slots (Tier-1).
 ///
-/// **Почему Tier-1, а не `messages.db`.** Приватная половина нужна для приёма
-/// почты при ЗАЛОЧЕННОМ DEK: входящее расшифровывается в RAM и спулится,
-/// потому что писать в Store нельзя. Слот, уехавший в DEK-запечатанное
-/// хранилище, ломает доставку в фоне — а она обязана работать
-/// (принятая политика: лок DEK не роняет входящие). Поэтому здесь только байты
-/// ([`OfflinePrekeyStore::to_bytes`]), а куда их положить, решает вызывающий.
+/// **Why Tier-1 and not `messages.db`.** The private half is needed to receive
+/// mail while the DEK is LOCKED: incoming messages are decrypted in RAM and spooled,
+/// because writing to the Store is not allowed. A slot that ended up in the DEK-sealed
+/// storage would break delivery in the background, and delivery must keep working
+/// (accepted policy: locking the DEK does not drop incoming messages). Hence only bytes live
+/// here
+/// ([`OfflinePrekeyStore::to_bytes`]), and the caller decides where to put them.
 pub struct OfflinePrekeyStore {
-    /// Эпохи по возрастанию; последняя — текущая.
+    /// Epochs in ascending order; the last one is the current one.
     slots: Vec<PrekeySlot>,
-    /// `N` из решения 2. Сегодня всегда [`PREKEY_OPK_COUNT`] = 0; лежит в
-    /// формате, чтобы поднятие `N` не было сменой формата.
+    /// `N` from decision 2. Today always [`PREKEY_OPK_COUNT`] = 0; it lives in the
+    /// format so that raising `N` is not a format change.
     opk_count: u8,
 }
 
 impl OfflinePrekeyStore {
-    /// Завести хранилище с первой эпохой. Seed — из `getrandom`, НЕ из
-    /// identity: в этом вся задача.
+    /// Create the storage with its first epoch. The seed comes from `getrandom`, NOT from
+    /// the identity: that is the whole point.
     pub fn new(now_unix_secs: u64) -> Self {
         Self {
             slots: vec![PrekeySlot::new_random(PREKEY_EPOCH_FIRST, now_unix_secs)],
@@ -297,12 +303,12 @@ impl OfflinePrekeyStore {
         }
     }
 
-    /// `N` — сколько одноразовых пре-ключей отгружается. Сегодня 0.
+    /// `N`: how many one-time pre-keys are shipped. Today 0.
     pub fn opk_count(&self) -> u8 {
         self.opk_count
     }
 
-    /// Текущая эпоха — та, которую объявляют пирам.
+    /// The current epoch is the one announced to peers.
     pub fn current(&self) -> PrekeyPublic {
         self.slots
             .last()
@@ -318,19 +324,19 @@ impl OfflinePrekeyStore {
             .epoch
     }
 
-    /// Сколько эпох сейчас способны открывать (текущая + те, что в grace).
+    /// How many epochs are currently able to open (the current one plus those in grace).
     pub fn live_epoch_count(&self) -> usize {
         self.slots.len()
     }
 
-    /// Эпохи, которые сейчас открывают, по возрастанию. Счётчик рассмотренного
-    /// для отчётов: «ноль открытий» без него значит «не видно», а не «нечем».
+    /// Epochs that currently open, in ascending order. An examined-count
+    /// for reports: "zero openings" without it means "not visible", not "nothing to try".
     pub fn live_epochs(&self) -> Vec<PrekeyEpoch> {
         self.slots.iter().map(|s| s.epoch).collect()
     }
 
-    /// Срок вышел ⇒ выпустить новую эпоху; у кого закончилось grace-окно ⇒
-    /// стереть. Идемпотентна: второй вызов с тем же `now` ротации не делает.
+    /// Deadline passed ⇒ issue a new epoch; whose grace window has ended ⇒
+    /// erase. Idempotent: a second call with the same `now` does not rotate again.
     ///
     /// The current slot issued more than [`PAIR_CLOCK_SKEW_SECS`] ahead of
     /// `now` is due as well (`plans/pq-pair-envelope.md` §3.0, the owner's
@@ -339,9 +345,9 @@ impl OfflinePrekeyStore {
     /// future. The old slot opens until its own `accept_until`, so forward
     /// secrecy is put off by the drift — named, not cured.
     ///
-    /// Порядок «сначала выпустить, потом стереть» существенен: prune щадит
-    /// текущую эпоху, и при обратном порядке единственная эпоха с давно
-    /// истёкшим grace унесла бы хранилище в пустое состояние.
+    /// The order "issue first, then erase" matters: prune spares
+    /// the current epoch, and in the reverse order the only epoch with a long-expired
+    /// grace would take the storage down to an empty state.
     pub fn rotate_if_due(&mut self, now_unix_secs: u64) -> RotationOutcome {
         let mut outcome = RotationOutcome::default();
 
@@ -363,14 +369,14 @@ impl OfflinePrekeyStore {
             outcome.rotated_to = Some(next);
         }
 
-        // Текущую (последнюю) не трогаем никогда: её grace ещё не начинался.
+        // The current (last) one is never touched: its grace has not started yet.
         let keep_from = self.slots.len().saturating_sub(1);
         let mut kept = Vec::with_capacity(self.slots.len());
         for (idx, slot) in std::mem::take(&mut self.slots).into_iter().enumerate() {
             if idx < keep_from && now_unix_secs >= slot.accept_until() {
                 outcome.pruned.push(slot.epoch);
-                // seed зануляется Drop'ом `Zeroizing` ровно здесь — это и есть
-                // момент, в который прямая секретность наступает.
+                // the seed is zeroed by the `Zeroizing` Drop right here: this is
+                // the moment at which forward secrecy takes effect.
                 drop(slot);
             } else {
                 kept.push(slot);
@@ -383,7 +389,7 @@ impl OfflinePrekeyStore {
 
     /// These slots, issued in memory while the store was locked, laid over
     /// `disk`, the slots the store held: `disk`'s first, then these as the
-    /// newest, numbered on from `disk`'s current epoch (step 4г, §7.3 "dead
+    /// newest, numbered on from `disk`'s current epoch (step 4g, §7.3 "dead
     /// SPK"). Replacing `disk` instead would drop the slots that envelopes
     /// already in flight were sealed to. The renumbered epoch changes part B
     /// but not the key in it. A slot `disk` already holds — these were
@@ -409,13 +415,13 @@ impl OfflinePrekeyStore {
         }
     }
 
-    /// Trial-open по живым слотам, затем — ключ эпохи 0 (decrypt-only).
+    /// Trial-open over the live slots, then the epoch-0 key (decrypt-only).
     ///
-    /// Перебор идёт от новых эпох к старым: свежий конверт открывается первой
-    /// же попыткой, а стоимость перебора несёт только запоздавший.
+    /// The search goes from newer epochs to older ones: a fresh envelope opens on the
+    /// first attempt, and the cost of the search is borne only by a late one.
     ///
-    /// Ошибка несёт **счётчик рассмотренного** (сколько эпох перебрано): без
-    /// него «не открылось» неотличимо от «нечем было пробовать».
+    /// The error carries an **examined count** (how many epochs were tried): without it
+    /// "did not open" is indistinguishable from "there was nothing to try".
     pub fn open_offline_envelope(
         &self,
         legacy: LegacyEpochZero<'_>,
@@ -436,8 +442,8 @@ impl OfflinePrekeyStore {
             }
         }
 
-        // Эпоха 0: не объявляется, но открывает. Снимает потерю почты,
-        // повисшей на ноде до перехода.
+        // Epoch 0: not announced, but it opens. It removes the loss of mail
+        // left hanging on the node before the transition.
         match open_offline_envelope(legacy.me, legacy.mlkem_dk, bytes) {
             Ok((dest_hash, body)) => Ok(OpenedOfflineEnvelope {
                 epoch: PREKEY_EPOCH_LEGACY,
@@ -452,9 +458,9 @@ impl OfflinePrekeyStore {
         }
     }
 
-    /// Сериализовать для Tier-1-хранения. **Несёт приватные seed'ы** — писать
-    /// только туда, где живут identity-ключи, и никогда не отдавать ни ноде
-    /// (решение 3), ни в backup-конверт (решение 4).
+    /// Serialize for Tier-1 storage. **Carries the private seeds**: write
+    /// only to where identity keys live, and never hand it to the node
+    /// (decision 3) or to the backup envelope (decision 4).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(STORE_HEADER_LEN + self.slots.len() * SLOT_RECORD_LEN);
         out.push(PREKEY_STORE_FORMAT_VER);
@@ -469,8 +475,8 @@ impl OfflinePrekeyStore {
         out
     }
 
-    /// Разобрать обратно. Fail-closed: версия/длина не сошлись ⇒ `Err`, а не
-    /// «сколько разобралось».
+    /// Parse it back. Fail-closed: version or length mismatch ⇒ `Err`, not
+    /// "as much as could be parsed".
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PrekeyStoreError> {
         if bytes.len() < STORE_HEADER_LEN {
             return Err(PrekeyStoreError::BadLength {

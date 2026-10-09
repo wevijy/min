@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Тесты крейта — вынесены при разбиении `lib.rs` на модули.
+//! Crate tests — moved out when `lib.rs` was split into modules.
 
 use super::*;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
@@ -19,7 +19,7 @@ fn build_then_parse_then_verify_roundtrip() {
     let wire = build(&alice, bob_dest, 1_700_000_000.5, b"hello, bob");
     let msg = parse(&wire).unwrap();
     assert_eq!(msg.destination_hash, bob_dest);
-    // source_hash = LXMF delivery-dest отправителя (как python-LXMF), не identity-hash.
+    // source_hash = the sender's LXMF delivery dest (as in python-LXMF), not the identity hash.
     assert_eq!(msg.source_hash, make_dest(&alice.public()));
     assert_eq!(msg.content, b"hello, bob");
     assert_eq!(msg.title, b"");
@@ -28,9 +28,9 @@ fn build_then_parse_then_verify_roundtrip() {
     verify(&msg, &alice.public(), &wire).unwrap();
 }
 
-/// PROD-WIRE-TS-GUARD: NaN/±Inf wire-timestamp нормализуется в 0.0 на parse
-/// (иначе `(ts*1000.0) as i64` дал бы 0/i64::MAX и сломал сортировку). verify
-/// проходит — guard трогает лишь поле, не подписанные байты.
+/// PROD-WIRE-TS-GUARD: a NaN/±Inf wire timestamp is normalized to 0.0 on parse
+/// (otherwise `(ts*1000.0) as i64` would give 0/i64::MAX and break sorting). verify
+/// passes — the guard touches only the field, not the signed bytes.
 #[test]
 fn parse_sanitizes_nonfinite_timestamp() {
     let alice = PrivateIdentity::generate();
@@ -40,10 +40,10 @@ fn parse_sanitizes_nonfinite_timestamp() {
         let wire = build(&alice, bob_dest, bad, b"x");
         let msg = parse(&wire).unwrap();
         assert_eq!(msg.timestamp, 0.0, "non-finite ts {bad} → 0.0");
-        // Подпись охватывает сырой payload (с NaN-байтами) ⇒ verify цел.
+        // The signature covers the raw payload (with the NaN bytes) ⇒ verify holds.
         verify(&msg, &alice.public(), &wire).unwrap();
     }
-    // Конечные значения (включая «будущие») проходят нетронутыми.
+    // Finite values (including "future" ones) pass through untouched.
     let wire = build(&alice, bob_dest, 4_000_000_000.0, b"x");
     assert_eq!(parse(&wire).unwrap().timestamp, 4_000_000_000.0);
 }
@@ -82,7 +82,7 @@ fn transient_id_is_full_sha256_and_stable() {
     let t2 = transient_id(&wire);
     assert_eq!(t1, t2, "детерминирован");
     assert_eq!(t1.len(), 32, "полный SHA-256, не truncated");
-    // Чувствителен к содержимому.
+    // Sensitive to the content.
     let mut tampered = wire.clone();
     let n = tampered.len();
     tampered[n - 1] ^= 0x01;
@@ -103,14 +103,14 @@ fn propagation_batch_roundtrip() {
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0], m1);
     assert_eq!(msgs[1], m2);
-    // Распарсенное сообщение всё ещё валидный LXMF.
+    // The parsed message is still a valid LXMF.
     let parsed = parse(&msgs[0]).unwrap();
     assert_eq!(parsed.content, b"first");
 }
 
 #[test]
 fn parse_propagation_batch_rejects_bad_shape() {
-    // 3-элементный outer вместо 2 → BadPayloadShape.
+    // A 3-element outer instead of 2 → BadPayloadShape.
     let mut buf = Vec::new();
     rmp::encode::write_array_len(&mut buf, 3).unwrap();
     rmp::encode::write_f64(&mut buf, 1.0).unwrap();
@@ -147,12 +147,12 @@ fn build_with_ttl_roundtrips_and_build_is_none() {
 
     let w = build_with_ttl(&alice, bob_dest, 1.0, b"eph", Some(3600));
     assert_eq!(parse(&w).unwrap().ttl_secs, Some(3600));
-    // verify покрывает signed_part (поля под подписью).
+    // verify covers signed_part (the fields under the signature).
     let m = parse(&w).unwrap();
     verify(&m, &alice.public(), &w).unwrap();
 
-    // build() (без ttl) и build_with_ttl(None)/Some(0) ⇒ None и
-    // байт-идентичны (regression: signed_part==wire, пустой fields).
+    // build() (without ttl) and build_with_ttl(None)/Some(0) ⇒ None and
+    // byte-identical (regression: signed_part==wire, empty fields).
     let plain = build(&alice, bob_dest, 1.0, b"eph");
     assert_eq!(parse(&plain).unwrap().ttl_secs, None);
     assert_eq!(build_with_ttl(&alice, bob_dest, 1.0, b"eph", None), plain);
@@ -162,8 +162,8 @@ fn build_with_ttl_roundtrips_and_build_is_none() {
     );
 }
 
-/// Хелпер: собрать payload `[ts,"",content,fields]` и завернуть в
-/// dummy header (parse не верифицирует подпись).
+/// Helper: assemble the payload `[ts,"",content,fields]` and wrap it in a
+/// dummy header (parse does not verify the signature).
 fn wire_with_fields(content: &[u8], fields: &[u8]) -> Vec<u8> {
     let mut payload = Vec::new();
     rmp::encode::write_array_len(&mut payload, 4).unwrap();
@@ -178,7 +178,7 @@ fn wire_with_fields(content: &[u8], fields: &[u8]) -> Vec<u8> {
 
 #[test]
 fn decode_ttl_zero_is_none() {
-    // fields = {0xFD: {"min:ttl_s": 0}} → 0 трактуется как выкл.
+    // fields = {0xFD: {"min:ttl_s": 0}} → 0 is treated as off.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -190,7 +190,7 @@ fn decode_ttl_zero_is_none() {
 
 #[test]
 fn decode_forward_compat_malformed_0xfd_and_unknown_keys() {
-    // (a) 0xFD-значение не map (битьё/чужой клиент) → ttl None, parse OK.
+    // (a) the 0xFD value is not a map (garbage / a foreign client) → ttl None, parse OK.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -199,14 +199,14 @@ fn decode_forward_compat_malformed_0xfd_and_unknown_keys() {
     assert_eq!(m.ttl_secs, None);
     assert_eq!(m.content, b"x"); // payload по-прежнему распарсен
 
-    // (b) только чужие поля (FIELD_TELEMETRY=0x02 с bin) → None, не падает.
+    // (b) only foreign fields (FIELD_TELEMETRY=0x02 with bin) → None, does not fail.
     let mut g = Vec::new();
     rmp::encode::write_map_len(&mut g, 1).unwrap();
     rmp::encode::write_uint(&mut g, 0x02).unwrap();
     rmp::encode::write_bin(&mut g, b"\x00\x01foreign").unwrap();
     assert_eq!(parse(&wire_with_fields(b"y", &g)).unwrap().ttl_secs, None);
 
-    // (c) 0xFD map без "min:ttl_s" (другой min:-ключ) → None.
+    // (c) 0xFD map without "min:ttl_s" (another min: key) → None.
     let mut h = Vec::new();
     rmp::encode::write_map_len(&mut h, 1).unwrap();
     rmp::encode::write_uint(&mut h, 0xFD).unwrap();
@@ -223,14 +223,14 @@ fn reply_roundtrip_cap_and_combo() {
     let a = PrivateIdentity::generate();
     let d = make_dest(&PrivateIdentity::generate().public());
 
-    // reply-only roundtrip + signature покрывает поле.
+    // reply-only roundtrip + the signature covers the field.
     let w = build_with_fields(&a, d, 1.0, b"body", None, Some("quoted bit"));
     let m = parse(&w).unwrap();
     assert_eq!(m.reply_quote.as_deref(), Some("quoted bit"));
     assert_eq!(m.ttl_secs, None);
     verify(&m, &a.public(), &w).unwrap();
 
-    // ttl + reply вместе.
+    // ttl + reply together.
     let w2 = build_with_fields(&a, d, 1.0, b"b", Some(3600), Some("q"));
     let m2 = parse(&w2).unwrap();
     assert_eq!(
@@ -238,14 +238,14 @@ fn reply_roundtrip_cap_and_combo() {
         (Some(3600), Some("q"))
     );
 
-    // char-safe cap: >120 символов → ровно 120 (не байт-срез UTF-8).
+    // char-safe cap: >120 characters → exactly 120 (not a byte slice of UTF-8).
     let long: String = "д".repeat(300); // 2-байтные кодпоинты
     let wl = build_with_fields(&a, d, 1.0, b"b", None, Some(&long));
     let got = parse(&wl).unwrap().reply_quote.unwrap();
     assert_eq!(got.chars().count(), MAX_REPLY_CHARS);
     assert!(got.chars().all(|c| c == 'д')); // не порвали кодпоинт
 
-    // None/пусто ⇒ байт-идентично build() (regression-safe).
+    // None/empty ⇒ byte-identical to build() (regression-safe).
     let plain = build(&a, d, 1.0, b"b");
     assert_eq!(build_with_fields(&a, d, 1.0, b"b", None, None), plain);
     assert_eq!(build_with_fields(&a, d, 1.0, b"b", None, Some("")), plain);
@@ -254,9 +254,9 @@ fn reply_roundtrip_cap_and_combo() {
 
 #[test]
 fn decode_reply_oversized_ignored_keeps_ttl() {
-    // 0xFD = { "min:ttl_s": 7, "min:reply": <600-байтная строка> }.
-    // Порядок-независимый decode: ttl извлекается, reply отвергается
-    // (> MAX_REPLY_BYTES) — parse НЕ падает (forward-compat/DoS).
+    // 0xFD = { "min:ttl_s": 7, "min:reply": <600-byte string> }.
+    // Order-independent decode: ttl is extracted, reply is rejected
+    // (> MAX_REPLY_BYTES) — parse does NOT fail (forward-compat/DoS).
     let huge = "a".repeat(600);
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
@@ -270,7 +270,7 @@ fn decode_reply_oversized_ignored_keeps_ttl() {
     assert_eq!(m.ttl_secs, Some(7), "ttl извлечён несмотря на битый reply");
     assert_eq!(m.reply_quote, None, "oversized reply отвергнут");
 
-    // reply рядом с чужим inner-ключом → reply всё равно извлекается.
+    // reply next to a foreign inner key → reply is still extracted.
     let mut g = Vec::new();
     rmp::encode::write_map_len(&mut g, 1).unwrap();
     rmp::encode::write_uint(&mut g, 0xFD).unwrap();
@@ -290,7 +290,7 @@ fn decode_reply_oversized_ignored_keeps_ttl() {
 
 #[test]
 fn build_read_receipt_roundtrip_and_signed() {
-    // MSGR-READ S1: read_to f64 → wire → parse → ts матчится; верифицируется.
+    // MSGR-READ S1: read_to f64 → wire → parse → ts matches; verified.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest = make_dest(&bob.public());
@@ -309,7 +309,7 @@ fn build_read_receipt_roundtrip_and_signed() {
 #[test]
 fn read_to_decoded_alongside_ttl_and_reply_any_order() {
     // 0xFD = { min:read_to: f64, min:ttl_s: 3, min:reply: "hi" }
-    // в произвольном порядке — все три извлекаются (forward-compat).
+    // in arbitrary order — all three are extracted (forward-compat).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -328,8 +328,8 @@ fn read_to_decoded_alongside_ttl_and_reply_any_order() {
 
 #[test]
 fn read_to_wrong_type_ignored_does_not_break_parse() {
-    // min:read_to с не-f64 значением (str) ⇒ read_to=None, parse не падает
-    // (forward-compat). Соседний ttl всё ещё извлечён.
+    // min:read_to with a non-f64 value (str) ⇒ read_to=None, parse does not fail
+    // (forward-compat). The neighbouring ttl is still extracted.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -345,8 +345,8 @@ fn read_to_wrong_type_ignored_does_not_break_parse() {
 
 #[test]
 fn build_without_read_to_is_byte_identical_to_pre_read_to() {
-    // Regression: read_to=None путь — bytes без MIN_READ_TO_KEY
-    // (build/build_with_ttl/reply остаются байт-идентичны прежним).
+    // Regression: the read_to=None path — bytes without MIN_READ_TO_KEY
+    // (build/build_with_ttl/reply stay byte-identical to before).
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest = make_dest(&bob.public());
@@ -356,11 +356,11 @@ fn build_without_read_to_is_byte_identical_to_pre_read_to() {
     assert!(!with_ttl.windows(11).any(|w| w == b"min:read_to"));
 }
 
-// --- MSGR-REACT S1: emoji-реакции через парные min:react_t/_e ---
+// --- MSGR-REACT S1: emoji reactions via the paired min:react_t/_e ---
 
 #[test]
 fn build_reaction_roundtrip_and_signed() {
-    // Roundtrip + Ed25519-verify: target_ts И emoji дошли в reaction.
+    // Roundtrip + Ed25519 verify: target_ts AND emoji reached the reaction.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest = make_dest(&bob.public());
@@ -372,7 +372,7 @@ fn build_reaction_roundtrip_and_signed() {
     assert!((r.target_ts - target_ts).abs() < 1e-9, "ts матчится");
     assert_eq!(r.emoji, "👍");
     assert!(m.content.is_empty() && m.title.is_empty());
-    // Не задевает другие поля.
+    // Does not touch the other fields.
     assert_eq!(m.ttl_secs, None);
     assert_eq!(m.reply_quote, None);
     assert_eq!(m.read_to, None);
@@ -380,9 +380,9 @@ fn build_reaction_roundtrip_and_signed() {
 
 #[test]
 fn build_reaction_unreact_preserves_empty_emoji() {
-    // emoji="" = семантический unreact (явно снято) — пара ключей
-    // всё равно отправлена; reaction.emoji=="" различает «нет»
-    // (reaction=None) от «снято» (reaction=Some{e:""}).
+    // emoji="" = a semantic unreact (explicitly removed) — the key pair
+    // is still sent; reaction.emoji=="" distinguishes "none"
+    // (reaction=None) from "removed" (reaction=Some{e:""}).
     let alice = PrivateIdentity::generate();
     let bob_dest = make_dest(&PrivateIdentity::generate().public());
     let w = build_reaction(&alice, bob_dest, 1.0, 42.5, "");
@@ -396,8 +396,8 @@ fn build_reaction_unreact_preserves_empty_emoji() {
 
 #[test]
 fn reaction_decoded_alongside_other_min_fields_any_order() {
-    // 0xFD с произвольным порядком ttl/reply/read_to/react_t/react_e —
-    // forward-compat: все поля извлекаются.
+    // 0xFD with arbitrary order of ttl/reply/read_to/react_t/react_e —
+    // forward-compat: all fields are extracted.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -423,9 +423,9 @@ fn reaction_decoded_alongside_other_min_fields_any_order() {
 
 #[test]
 fn reaction_atomic_pair_partial_keys_ignored() {
-    // Только react_t (без react_e) ⇒ reaction=None (атомарность пары).
-    // Только react_e (без react_t) ⇒ тоже None.
-    // Любой невалидный тип у одного ⇒ оба ⇒ None.
+    // Only react_t (without react_e) ⇒ reaction=None (atomicity of the pair).
+    // Only react_e (without react_t) ⇒ also None.
+    // An invalid type for either one ⇒ both ⇒ None.
     let mk = |single_key: &str, encode: &dyn Fn(&mut Vec<u8>)| {
         let mut f = Vec::new();
         rmp::encode::write_map_len(&mut f, 1).unwrap();
@@ -444,7 +444,7 @@ fn reaction_atomic_pair_partial_keys_ignored() {
     });
     assert!(parse(&only_e).unwrap().reaction.is_none(), "e без ts");
 
-    // wrong-type react_t (str вместо f64) — пара невалидна.
+    // wrong-type react_t (str instead of f64) — the pair is invalid.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -461,8 +461,8 @@ fn reaction_atomic_pair_partial_keys_ignored() {
 
 #[test]
 fn reaction_emoji_oversized_dropped_pair_invalid() {
-    // emoji-строка длиннее MAX_REACT_EMOJI_BYTES (declared span gate) ⇒
-    // emoji=None ⇒ пара невалидна ⇒ reaction=None. Adversarial-DoS-резист.
+    // emoji string longer than MAX_REACT_EMOJI_BYTES (declared span gate) ⇒
+    // emoji=None ⇒ the pair is invalid ⇒ reaction=None. Adversarial-DoS resistance.
     let huge = "x".repeat(1024);
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
@@ -480,8 +480,8 @@ fn reaction_emoji_oversized_dropped_pair_invalid() {
 
 #[test]
 fn reaction_non_finite_ts_dropped() {
-    // NaN/Inf target_ts ⇒ reaction=None (несравнимо с lxmf_timestamp_f64
-    // cursor; explicit finite-guard в extract).
+    // NaN/Inf target_ts ⇒ reaction=None (incomparable with lxmf_timestamp_f64
+    // cursor; an explicit finite guard in extract).
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut f = Vec::new();
         rmp::encode::write_map_len(&mut f, 1).unwrap();
@@ -500,8 +500,8 @@ fn reaction_non_finite_ts_dropped() {
 
 #[test]
 fn build_without_reaction_is_byte_identical_to_pre_react() {
-    // Regression: react=None путь — bytes без react-ключей. build/
-    // build_with_ttl/reply/read_receipt остаются байт-идентичны прежним.
+    // Regression: the react=None path — bytes without react keys. build/
+    // build_with_ttl/reply/read_receipt stay byte-identical to before.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest = make_dest(&bob.public());
@@ -519,7 +519,7 @@ fn build_without_reaction_is_byte_identical_to_pre_react() {
         .any(|w| w == b"min:react_t" || w == b"min:react_e"));
 }
 
-// --- MSGR-CHANNEL C-S1: min:channel wire-extension ---
+// --- MSGR-CHANNEL C-S1: min:channel wire extension ---
 
 #[test]
 fn build_channel_post_roundtrips_and_signed() {
@@ -531,7 +531,7 @@ fn build_channel_post_roundtrips_and_signed() {
     assert!(verify(&m, &alice.public(), &w).is_ok());
     assert_eq!(m.channel_id.as_deref(), Some(roster_id_hex));
     assert_eq!(m.content, b"hello channel");
-    // Не задевает другие поля.
+    // Does not touch the other fields.
     assert_eq!(m.ttl_secs, None);
     assert_eq!(m.reply_quote, None);
     assert_eq!(m.read_to, None);
@@ -540,7 +540,7 @@ fn build_channel_post_roundtrips_and_signed() {
 
 #[test]
 fn build_without_channel_id_is_byte_identical_to_pre_channel() {
-    // Regression: channel=None путь — bytes без min:channel ключа.
+    // Regression: the channel=None path — bytes without the min:channel key.
     let alice = PrivateIdentity::generate();
     let bob_dest = make_dest(&PrivateIdentity::generate().public());
     let plain = build(&alice, bob_dest, 1.0, b"hi");
@@ -555,7 +555,7 @@ fn build_without_channel_id_is_byte_identical_to_pre_channel() {
 
 #[test]
 fn channel_id_invalid_length_dropped_at_decode() {
-    // Слишком короткий hex — decoder возвращает channel_id=None.
+    // Too short a hex — the decoder returns channel_id=None.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -578,7 +578,7 @@ fn channel_id_non_hex_chars_dropped_at_decode() {
 
 #[test]
 fn channel_id_invalid_input_to_encode_drops_silently() {
-    // sender передал bad hex → encoder dropнул поле (НЕ panic'нет).
+    // The sender passed bad hex → the encoder dropped the field (does NOT panic).
     let alice = PrivateIdentity::generate();
     let bob_dest = make_dest(&PrivateIdentity::generate().public());
     let bad = "not-hex-at-all-1234567890123456"; // 32 char но не hex
@@ -588,7 +588,7 @@ fn channel_id_invalid_input_to_encode_drops_silently() {
         m.channel_id, None,
         "невалидный hex отбрасывается encoder'ом"
     );
-    // Wire НЕ содержит min:channel (поле полностью отсутствует).
+    // The wire does NOT contain min:channel (the field is absent entirely).
     assert!(!w.windows(11).any(|w| w == b"min:channel"));
 }
 
@@ -607,7 +607,7 @@ fn build_edit_message_roundtrips_and_signed() {
     assert_eq!(e.new_content, "исправлено");
     assert!(m.content.is_empty() && m.title.is_empty(), "meta-msg");
     assert!(m.delete_target_ts.is_none(), "edit ≠ delete");
-    // Не задевает другие поля.
+    // Does not touch the other fields.
     assert_eq!(m.ttl_secs, None);
     assert_eq!(m.reply_quote, None);
     assert_eq!(m.read_to, None);
@@ -630,7 +630,7 @@ fn build_delete_message_roundtrips_and_signed() {
 
 #[test]
 fn build_without_edit_delete_is_byte_identical_to_pre_editdel() {
-    // Regression: edit_ref+delete_target=None → bytes без новых ключей.
+    // Regression: edit_ref+delete_target=None → bytes without the new keys.
     let alice = PrivateIdentity::generate();
     let bob_dest = make_dest(&PrivateIdentity::generate().public());
     let plain = build(&alice, bob_dest, 1.0, b"hi");
@@ -645,7 +645,7 @@ fn build_without_edit_delete_is_byte_identical_to_pre_editdel() {
 
 #[test]
 fn edit_pair_partial_keys_dropped_atomic() {
-    // Только min:edit_t без min:edit_c ⇒ edit_ref=None.
+    // Only min:edit_t without min:edit_c ⇒ edit_ref=None.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -657,7 +657,7 @@ fn edit_pair_partial_keys_dropped_atomic() {
         .edit_ref
         .is_none());
 
-    // Только min:edit_c — тоже невалидно.
+    // Only min:edit_c — also invalid.
     let mut g = Vec::new();
     rmp::encode::write_map_len(&mut g, 1).unwrap();
     rmp::encode::write_uint(&mut g, 0xFD).unwrap();
@@ -672,7 +672,7 @@ fn edit_pair_partial_keys_dropped_atomic() {
 
 #[test]
 fn edit_oversized_content_dropped_at_decode() {
-    // 8193 байт > MAX_EDIT_CONTENT_BYTES=8192 ⇒ content=None ⇒ pair invalid.
+    // 8193 bytes > MAX_EDIT_CONTENT_BYTES=8192 ⇒ content=None ⇒ the pair is invalid.
     let huge = "a".repeat((MAX_EDIT_CONTENT_BYTES + 1) as usize);
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
@@ -711,7 +711,7 @@ fn channel_id_decoded_alongside_other_min_fields_any_order() {
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 3).unwrap();
-    // Произвольный порядок: channel перед ttl и reply.
+    // Arbitrary order: channel before ttl and reply.
     rmp::encode::write_str(&mut f, "min:channel").unwrap();
     rmp::encode::write_str(&mut f, rid).unwrap();
     rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
@@ -730,7 +730,7 @@ fn roster_id_hex() -> String {
     "0123456789abcdef0123456789abcdef".to_string()
 }
 fn member_identity_hex() -> String {
-    // 128 char hex.
+    // 128 hex chars.
     "00112233445566778899aabbccddeeff\
      00112233445566778899aabbccddeeff\
      00112233445566778899aabbccddeeff\
@@ -747,7 +747,7 @@ fn build_roster_leave_roundtrip_and_signed() {
     let m = parse(&w).expect("parse leave");
     assert_eq!(m.roster_leave.as_deref(), Some(rid.as_str()));
     assert!(m.title.is_empty() && m.content.is_empty());
-    // SEC-5 surface: meta-only.
+    // SEC-5 surface: meta only.
     assert!(m.roster_remove.is_none());
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
@@ -770,12 +770,12 @@ fn build_roster_remove_roundtrip_and_signed() {
 
 #[test]
 fn no_roster_keys_byte_identical_to_pre_carry() {
-    // Regression: build_with_ttl без rost_* должен оставить wire
-    // байт-идентичным к билду до carry.
+    // Regression: build_with_ttl without rost_* must leave the wire
+    // byte-identical to the build before carry.
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let wire_with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
-    // Wire НЕ содержит min:rost_leave / min:rost_rem_r/_m.
+    // The wire does NOT contain min:rost_leave / min:rost_rem_r/_m.
     assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_leave"));
     assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_rem_r"));
     assert!(!wire_with_ttl.windows(14).any(|w| w == b"min:rost_rem_m"));
@@ -785,17 +785,17 @@ fn no_roster_keys_byte_identical_to_pre_carry() {
 fn roster_remove_atomic_pair_missing_one_key_ignored() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
-    // Сконструируем wire с ОДНИМ rost_rem_r без rost_rem_m.
+    // Build a wire with ONE rost_rem_r and without rost_rem_m.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_str(&mut f, "min:rost_rem_r").unwrap();
     rmp::encode::write_str(&mut f, &roster_id_hex()).unwrap();
-    // Используем существующий wire-helper из tests-mod.
+    // Use the existing wire helper from the tests module.
     let wire = wire_with_fields(b"", &f);
     let m = parse(&wire).expect("parse");
-    // Atomic pair: одного ключа недостаточно — поле игнорируется.
+    // Atomic pair: one key is not enough — the field is ignored.
     assert!(m.roster_remove.is_none());
     let _ = alice;
     let _ = bob_dest;
@@ -810,14 +810,14 @@ fn roster_leave_invalid_hex_length_ignored() {
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_str(&mut f, "min:rost_leave").unwrap();
-    // Кривая длина (4 hex вместо 32).
+    // Wrong length (4 hex instead of 32).
     rmp::encode::write_str(&mut f, "abcd").unwrap();
     let wire = wire_with_fields(b"", &f);
     let m = parse(&wire).expect("parse");
     assert!(m.roster_leave.is_none());
 }
 
-// --- ONBOARD-3 join-wire: min:rost_join (+ парный min:channel) ---
+// --- ONBOARD-3 join-wire: min:rost_join (+ paired min:channel) ---
 
 #[test]
 fn build_roster_join_roundtrip_and_signed() {
@@ -834,15 +834,15 @@ fn build_roster_join_roundtrip_and_signed() {
         "roster_id едет парным min:channel — на нём же держится скип inbox'а",
     );
     assert!(m.title.is_empty() && m.content.is_empty());
-    // SEC-5 surface: соседние roster-поля не выписаны.
+    // SEC-5 surface: the neighbouring roster fields are not written.
     assert!(m.roster_leave.is_none());
     assert!(m.roster_remove.is_none());
     assert!(m.relayed_from.is_none());
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
-/// Контроль к предыдущей руке: сборщик БЕЗ join-подписи не выписывает ключ
-/// вовсе. Без него «поле пришло» не отличить от «поле выписывается всегда».
+/// A control for the previous arm: a builder WITHOUT a join signature does not write the key
+/// at all. Without it, "the field arrived" cannot be told from "the field is always written".
 #[test]
 fn channel_post_carries_no_join_key() {
     let alice = PrivateIdentity::generate();
@@ -855,16 +855,16 @@ fn channel_post_carries_no_join_key() {
     assert!(!w.windows(13).any(|c| c == b"min:rost_join"));
 }
 
-/// Одинокая подпись без channel-метки адресует ноль roster'ов. Encode такую
-/// пару не выписывает вовсе — проверяем по БАЙТАМ провода, а не по разбору:
-/// разбор молчаливо игнорирует и то, что всё-таки уехало.
+/// A lone signature without a channel label addresses zero rosters. Encode does not write such a
+/// pair at all — checked by the BYTES of the wire, not by parsing: the parse silently ignores
+/// what did get through as well.
 #[test]
 fn join_sig_without_channel_tag_is_not_written() {
     let alice = PrivateIdentity::generate();
     let owner_dest = [3u8; DESTINATION_LEN];
     let sig = [0x5Au8; ROSTER_JOIN_SIG_LEN];
-    // Тот же сборщик, но с заведомо невалидной channel-меткой: encode её
-    // отфильтрует, и подпись обязана уйти следом.
+    // The same builder, but with a deliberately invalid channel label: encode will
+    // filter it out, and the signature must go out along with it.
     let w = build_roster_join(&alice, owner_dest, 1.0, "не-hex", &sig);
     assert!(
         !w.windows(13).any(|c| c == b"min:rost_join"),
@@ -875,8 +875,8 @@ fn join_sig_without_channel_tag_is_not_written() {
     assert!(m.channel_id.is_none());
 }
 
-/// Forward-compat: чужая длина подписи ⇒ поле игнорируется, parse не падает.
-/// Одновременно это страж паники на несовпадающей длине.
+/// Forward-compat: a foreign signature length ⇒ the field is ignored, parse does not fail.
+/// It is also a guard against a panic on a mismatched length.
 #[test]
 fn join_sig_of_wrong_length_ignored() {
     for len in [0usize, 32, 63, 65, 128] {
@@ -894,7 +894,7 @@ fn join_sig_of_wrong_length_ignored() {
             m.roster_join_sig.is_none(),
             "длина {len} принята, а должна быть отвергнута",
         );
-        // Парная channel-метка при этом уцелела — игнорируется ровно поле.
+        // The paired channel label survives meanwhile — exactly the field is ignored.
         assert!(
             m.channel_id.is_some(),
             "длина {len}: channel-метка потеряна"
@@ -913,7 +913,7 @@ fn build_kp_request_roundtrip_and_signed() {
     assert!(m.kp_request, "kp_request marker должен быть true");
     assert!(m.kp_response.is_none(), "kp_response не выписан");
     assert!(m.title.is_empty() && m.content.is_empty());
-    // SEC-5 surface: ни одно из меток ttl/reply/typing/etc. не set.
+    // SEC-5 surface: none of the ttl/reply/typing/etc. marks is set.
     assert_eq!(m.ttl_secs, None);
     assert!(!m.typing);
     assert!(m.roster_leave.is_none());
@@ -924,8 +924,8 @@ fn build_kp_request_roundtrip_and_signed() {
 fn build_kp_response_roundtrip_and_signed() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
-    // Opaque KP-bytes (proxy for tls_codec(KeyPackage)). Реальный KP
-    // ~500B; здесь используем неmagic-bytes 256B + sentinels.
+    // Opaque KP bytes (a proxy for tls_codec(KeyPackage)). A real KP is
+    // ~500 B; here we use non-magic 256 B bytes + sentinels.
     let kp: Vec<u8> = (0..256u32).map(|i| (i ^ 0xA5) as u8).collect();
     let w = build_kp_response(&alice, bob_dest, 2.0, &kp);
     let m = parse(&w).expect("parse kp_resp");
@@ -937,8 +937,8 @@ fn build_kp_response_roundtrip_and_signed() {
 
 #[test]
 fn kp_response_oversize_dropped_at_encode() {
-    // Sender путь: KP длиннее MAX_KP_RESP_BYTES молча НЕ выписывается
-    // в wire (force-Resource-path semantic). Receiver видит «нет поля».
+    // Sender path: a KP longer than MAX_KP_RESP_BYTES is silently NOT written
+    // to the wire (force-Resource-path semantic). The receiver sees "no field".
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let huge: Vec<u8> = vec![0u8; (MAX_KP_RESP_BYTES as usize) + 1];
@@ -948,20 +948,20 @@ fn kp_response_oversize_dropped_at_encode() {
         m.kp_response.is_none(),
         "oversize KP не должен попадать в wire"
     );
-    // Wire НЕ содержит ключ — meta_count=0 ⇒ всё ещё валидная LXMF.
+    // The wire does NOT contain the key — meta_count=0 ⇒ still a valid LXMF.
     assert!(!w.windows(11).any(|w| w == b"min:kp_resp"));
 }
 
 #[test]
 fn kp_response_oversize_dropped_at_decode() {
-    // Receiver: даже если злонамеренный sender проигнорировал cap и
-    // выписал больший blob — receiver его игнорирует (DoS-резист).
+    // Receiver: even if a malicious sender ignored the cap and wrote a larger
+    // blob — the receiver ignores it (DoS resistance).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
-    // Превышение cap'а ровно на 1 байт.
+    // The cap exceeded by exactly 1 byte.
     let huge: Vec<u8> = vec![0u8; (MAX_KP_RESP_BYTES as usize) + 1];
     rmp::encode::write_bin(&mut f, &huge).unwrap();
     let wire = wire_with_fields(b"", &f);
@@ -971,8 +971,8 @@ fn kp_response_oversize_dropped_at_decode() {
 
 #[test]
 fn kp_response_at_cap_accepted() {
-    // Boundary: ровно MAX_KP_RESP_BYTES — принимается. Это запинивает
-    // cap'у в decode-инварианте.
+    // Boundary: exactly MAX_KP_RESP_BYTES — accepted. This pins the cap
+    // in the decode invariant.
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let kp: Vec<u8> = vec![0x42; MAX_KP_RESP_BYTES as usize];
@@ -983,8 +983,8 @@ fn kp_response_at_cap_accepted() {
 
 #[test]
 fn no_kp_keys_byte_identical_to_pre_f3() {
-    // Regression: все прежние builders без kp_* должны оставлять wire
-    // байт-идентичным к билду до F3. Проверяем 4 ключевых: build,
+    // Regression: all former builders without kp_* must leave the wire
+    // byte-identical to the build before F3. We check 4 key ones: build,
     // build_with_ttl, build_with_fields, build_typing.
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
@@ -1001,7 +1001,7 @@ fn no_kp_keys_byte_identical_to_pre_f3() {
     }
 }
 
-// --- SCRSEC-2: min:noss (screen-policy A) + min:ss_taken (уведомление) ---
+// --- SCRSEC-2: min:noss (screen policy A) + min:ss_taken (notification) ---
 
 #[test]
 fn build_screen_policy_roundtrip_and_signed() {
@@ -1012,15 +1012,15 @@ fn build_screen_policy_roundtrip_and_signed() {
         let m = parse(&w).expect("parse screen_policy");
         assert_eq!(m.noss, Some(want));
         assert!(m.title.is_empty() && m.content.is_empty());
-        // SEC-5 surface: meta-only, не задеваем соседние маркеры.
+        // SEC-5 surface: meta only, the neighbouring markers are not touched.
         assert!(!m.ss_taken && !m.typing);
         verify(&m, &alice.public(), &w).expect("verify signature");
     }
 }
 
-// --- MSGR-PROFILE (единица 16): min:avatar, микро-аватар по сети ---
+// --- MSGR-PROFILE (unit 16): min:avatar, the micro-avatar over the network ---
 
-/// РУКА «ПОСЛЕ»: аватар в пределах потолка доезжает байт-в-байт.
+/// THE "AFTER" ARM: an avatar within the ceiling arrives byte for byte.
 #[test]
 fn avatar_roundtrip_within_cap() {
     let alice = PrivateIdentity::generate();
@@ -1033,8 +1033,9 @@ fn avatar_roundtrip_within_cap() {
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
-/// ПРИЁМНЫЙ КАП: на байт длиннее потолка — аватара нет вовсе. Не обрезаем:
-/// обрезанный WebP это битая картинка, а не маленькая.
+/// THE RECEIVE CAP: one byte longer than the ceiling — there is no avatar at all. We do not
+/// truncate:
+/// a truncated WebP is a broken picture, not a small one.
 #[test]
 fn avatar_over_the_cap_is_dropped_not_truncated() {
     let alice = PrivateIdentity::generate();
@@ -1049,9 +1050,9 @@ fn avatar_over_the_cap_is_dropped_not_truncated() {
     );
 }
 
-/// КОНТРОЛЬ: ключ не протекает в соседние пакеты, а пустой аватар — не
-/// аватар (иначе «фото есть, но нулевой длины» стало бы отдельным
-/// состоянием, которое нечем отличить от «фото нет»).
+/// CONTROL: the key does not leak into neighbouring packets, and an empty avatar is not
+/// an avatar (otherwise "there is a photo, but of zero length" would become a separate
+/// state that cannot be told apart from "there is no photo").
 #[test]
 fn control_avatar_key_absent_elsewhere_and_empty_is_none() {
     let alice = PrivateIdentity::generate();
@@ -1068,10 +1069,10 @@ fn control_avatar_key_absent_elsewhere_and_empty_is_none() {
     assert_eq!(parse(&empty).expect("parse").avatar, None);
 }
 
-// --- FWD-POLICY (единица 15): min:nofwd в том же policy-сообщении ---
+// --- FWD-POLICY (unit 15): min:nofwd in the same policy message ---
 
-/// РУКА «ПОСЛЕ»: оба флага политики доезжают независимо друг от друга.
-/// Четыре комбинации, чтобы «доехало» не спуталось с «совпало».
+/// THE "AFTER" ARM: both policy flags arrive independently of each other.
+/// Four combinations, so that "arrived" is not confused with "matched".
 #[test]
 fn policy_carries_both_flags_independently() {
     let alice = PrivateIdentity::generate();
@@ -1088,9 +1089,9 @@ fn policy_carries_both_flags_independently() {
     }
 }
 
-/// РУКА «ДО»: пакет старого клиента — тот же policy БЕЗ ключа `min:nofwd`
-/// (ровно то, что собирал прежний builder: `nofwd` по умолчанию `None`).
-/// Читается как «не просил», а не как «просил false» и не как ошибка.
+/// THE "BEFORE" ARM: a packet from an old client — the same policy WITHOUT the `min:nofwd` key
+/// (exactly what the former builder collected: `nofwd` defaults to `None`).
+/// It is read as "did not ask", not as "asked false" and not as an error.
 #[test]
 fn arm_before_policy_without_the_key_reads_as_not_asked() {
     let alice = PrivateIdentity::generate();
@@ -1110,9 +1111,9 @@ fn arm_before_policy_without_the_key_reads_as_not_asked() {
     assert_eq!(m.nofwd, None, "нового ключа не было ⇒ None");
 }
 
-/// КОНТРОЛЬ: новый ключ не появляется в пакетах, которые его не несут —
-/// обычное сообщение, typing и уведомление о скриншоте остаются прежними
-/// (mirror `no_kp_keys_byte_identical_to_pre_f3`).
+/// CONTROL: the new key does not appear in packets that do not carry it:
+/// an ordinary message, typing and the screenshot notification stay as before
+/// (mirror of `no_kp_keys_byte_identical_to_pre_f3`).
 #[test]
 fn control_nofwd_key_absent_from_other_builders() {
     let alice = PrivateIdentity::generate();
@@ -1143,8 +1144,8 @@ fn build_screenshot_taken_roundtrip_and_signed() {
 
 #[test]
 fn no_scrsec_keys_byte_identical() {
-    // Regression: builders без scrsec не содержат min:noss / min:ss_taken
-    // ⇒ wire байт-идентичен прежнему (append-в-конце meta-map).
+    // Regression: builders without scrsec do not contain min:noss / min:ss_taken
+    // ⇒ the wire is byte-identical to before (append-at-end of the meta map).
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, bob_dest, 1.0, b"hi");
@@ -1158,8 +1159,8 @@ fn no_scrsec_keys_byte_identical() {
 
 #[test]
 fn scrsec_forward_compat_non_bool_ignored() {
-    // Чужой клиент с min:noss=str / min:ss_taken=str ⇒ noss=None,
-    // ss_taken=false (parse не падает, forward-compat).
+    // A foreign client with min:noss=str / min:ss_taken=str ⇒ noss=None,
+    // ss_taken=false (parse does not fail, forward-compat).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1175,8 +1176,8 @@ fn scrsec_forward_compat_non_bool_ignored() {
 
 #[test]
 fn scrsec_coexists_with_other_min_fields_any_order() {
-    // Адверсариальный wire: min:ttl_s + min:noss(false) в произвольном
-    // порядке (parse порядок-независим). Оба извлекаются.
+    // Adversarial wire: min:ttl_s + min:noss(false) in arbitrary
+    // order (parse is order-independent). Both are extracted.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1192,14 +1193,14 @@ fn scrsec_coexists_with_other_min_fields_any_order() {
 
 #[test]
 fn kp_keys_coexist_with_other_min_fields_any_order() {
-    // Адверсариальный wire: 0xFD с min:ttl_s + min:kp_req + min:kp_resp
-    // в произвольном порядке (parse порядок-независим). Все три
-    // должны быть извлечены.
+    // Adversarial wire: 0xFD with min:ttl_s + min:kp_req + min:kp_resp
+    // in arbitrary order (parse is order-independent). All three
+    // must be extracted.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 3).unwrap();
-    // Намеренно «неправильный» порядок: kp_resp → ttl → kp_req.
+    // Deliberately "wrong" order: kp_resp → ttl → kp_req.
     let kp_bytes = b"opaque-keypackage-bytes-here";
     rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
     rmp::encode::write_bin(&mut f, kp_bytes).unwrap();
@@ -1216,7 +1217,7 @@ fn kp_keys_coexist_with_other_min_fields_any_order() {
 
 #[test]
 fn kp_request_wrong_type_ignored() {
-    // Forward-compat: чужой клиент с min:kp_req=str ⇒ kp_request=false.
+    // Forward-compat: a foreign client with min:kp_req=str ⇒ kp_request=false.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1230,15 +1231,15 @@ fn kp_request_wrong_type_ignored() {
 
 #[test]
 fn kp_response_wrong_type_ignored() {
-    // min:kp_resp = str (а не bin) ⇒ parse не падает, поле дропается.
-    // (read_bin_or_str технически принимает str, но это OK — главное
-    // что parse не падает на adversarial типе).
+    // min:kp_resp = str (not bin) ⇒ parse does not fail, the field is dropped.
+    // (read_bin_or_str technically accepts str, but that is OK — the point
+    // is that parse does not fail on an adversarial type).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_str(&mut f, "min:kp_resp").unwrap();
-    // Целое вместо bin ⇒ форвард-компат drop.
+    // An integer instead of bin ⇒ a forward-compat drop.
     rmp::encode::write_uint(&mut f, 42).unwrap();
     let wire = wire_with_fields(b"", &f);
     let m = parse(&wire).expect("parse");
@@ -1251,8 +1252,8 @@ fn kp_response_wrong_type_ignored() {
 fn build_mls_welcome_roundtrip_and_signed() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
-    // Proxy для tls_codec Welcome bytes; реальный размер ~1.5-2.5KB
-    // тестируется golden в min-node/tests/group_first_welcome_e2e.rs.
+    // A proxy for tls_codec Welcome bytes; a real size of ~1.5-2.5 KB is
+    // tested by the golden in min-node/tests/group_first_welcome_e2e.rs.
     let welcome: Vec<u8> = (0..1024u32).map(|i| (i ^ 0xC3) as u8).collect();
     let w = build_mls_welcome(&alice, bob_dest, 3.0, &welcome).expect("fits the cap");
     let m = parse(&w).expect("parse welcome");
@@ -1263,11 +1264,11 @@ fn build_mls_welcome_roundtrip_and_signed() {
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: этот тест ПЕРЕВЁРНУТ. До 2026-09-21 он
-/// звался `welcome_oversize_dropped_at_encode` и требовал, чтобы Welcome за
-/// cap'ом молча не попадал в wire — то есть фиксировал как ожидаемое ровно то
-/// поведение, из-за которого группа переставала принимать людей, никому об
-/// этом не сказав. Требование теперь другое: **названный отказ**.
+/// `GROUP-SIZE-CEILING-IS-SILENT`: this test is REVERSED. Until 2026-09-21 it
+/// was called `welcome_oversize_dropped_at_encode` and required that a Welcome past
+/// the cap silently NOT reach the wire — that is, it pinned as expected exactly the
+/// behaviour that made the group stop admitting people without telling anyone
+/// about it. The requirement is now different: **a named refusal**.
 #[test]
 fn welcome_oversize_is_refused_at_build() {
     let alice = PrivateIdentity::generate();
@@ -1282,14 +1283,14 @@ fn welcome_oversize_is_refused_at_build() {
         },
         "отказ обязан называть и длину, и cap: без них отправителю нечего показать"
     );
-    // Ровно на потолке — проходит: граница названа, а не «где-то там».
+    // Exactly at the ceiling — passes: the boundary is named, not "somewhere there".
     build_mls_welcome(&alice, bob_dest, 1.0, &huge[..huge.len() - 1])
         .expect("ровно на потолке сборщик обязан выписывать");
 }
 
 #[test]
 fn welcome_oversize_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap ⇒ receiver всё равно дропает.
+    // Adversarial: the sender ignored the cap ⇒ the receiver drops it anyway.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1314,7 +1315,7 @@ fn welcome_at_cap_accepted() {
 
 #[test]
 fn no_welcome_key_byte_identical_to_pre_f4() {
-    // Regression: все прежние builders без mls_welcome остаются byte-id.
+    // Regression: all former builders without mls_welcome remain byte-identical.
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, bob_dest, 1.0, b"hi");
@@ -1331,8 +1332,8 @@ fn no_welcome_key_byte_identical_to_pre_f4() {
 
 #[test]
 fn welcome_coexists_with_kp_resp() {
-    // Адверсариально: 0xFD с min:kp_resp + min:mls_welcome одновременно
-    // (нелогичный, но wire-валидный сценарий). Parser извлекает оба.
+    // Adversarially: 0xFD with min:kp_resp + min:mls_welcome at the same time
+    // (an illogical but wire-valid scenario). The parser extracts both.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1355,7 +1356,7 @@ fn welcome_coexists_with_kp_resp() {
 fn build_mls_commit_roundtrip_and_signed() {
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
-    // Proxy для tls_codec Commit bytes; real-MLS golden — в
+    // A proxy for tls_codec Commit bytes; the real-MLS golden is in
     // min-node/tests/commit_lxmf_golden.rs.
     let commit: Vec<u8> = (0..768u32).map(|i| (i ^ 0xA5) as u8).collect();
     let w = build_mls_commit(&alice, bob_dest, 5.0, &commit).expect("fits the cap");
@@ -1367,8 +1368,8 @@ fn build_mls_commit_roundtrip_and_signed() {
     verify(&m, &alice.public(), &w).expect("verify signature");
 }
 
-/// Зеркало [`welcome_oversize_is_refused_at_build`] для Commit'а; тот же
-/// переворот требования (`commit_oversize_dropped_at_encode` до 2026-09-21).
+/// A mirror of [`welcome_oversize_is_refused_at_build`] for the Commit; the same
+/// reversal of the requirement (`commit_oversize_dropped_at_encode` until 2026-09-21).
 #[test]
 fn commit_oversize_is_refused_at_build() {
     let alice = PrivateIdentity::generate();
@@ -1388,7 +1389,7 @@ fn commit_oversize_is_refused_at_build() {
 
 #[test]
 fn commit_oversize_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap ⇒ receiver всё равно дропает.
+    // Adversarial: the sender ignored the cap ⇒ the receiver drops it anyway.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1403,8 +1404,8 @@ fn commit_oversize_dropped_at_decode() {
 
 #[test]
 fn no_commit_key_byte_identical_to_pre_f6() {
-    // Regression: все прежние builders без mls_commit остаются byte-id —
-    // ключ НЕ появляется на wire когда поле не запрошено.
+    // Regression: all former builders without mls_commit remain byte-identical —
+    // the key does NOT appear on the wire when the field is not requested.
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, bob_dest, 1.0, b"hi");
@@ -1419,7 +1420,7 @@ fn no_commit_key_byte_identical_to_pre_f6() {
     }
 }
 
-// --- GROUP-FS F6 S4: Welcome-relay (min:mls_welcome_relay) ---
+// --- GROUP-FS F6 S4: Welcome relay (min:mls_welcome_relay) ---
 
 #[test]
 fn build_mls_welcome_relay_roundtrip_and_signed() {
@@ -1479,14 +1480,14 @@ fn legacy_welcome_owner_sig_key_is_ignored_on_decode() {
     assert!(m.welcome_relay.is_none() && m.mls_commit.is_none());
 }
 
-/// Прямой Welcome (owner → новичок) — GROUP-BURST-ANCHOR-FROM-RATCHET-TREE:
+/// A direct Welcome (owner → newcomer) — GROUP-BURST-ANCHOR-FROM-RATCHET-TREE:
 /// the same plain form every carrier sends, with no owner field.
 ///
-/// Byte-golden, а не только round-trip: сцена детерминирована целиком
-/// (`from_seeds` + фиксированный welcome + Ed25519 детерминистичен по
-/// RFC 8032), поэтому пинится SHA-256 всего wire'а. Любая правка порядка
-/// ключей, кодирования timestamp'а или состава meta-map ломает пин здесь, а
-/// не у получателя.
+/// A byte golden, not just a round-trip: the scene is deterministic as a whole
+/// (`from_seeds` + a fixed welcome + Ed25519 is deterministic per
+/// RFC 8032), so the SHA-256 of the whole wire is pinned. Any change of the key order,
+/// the timestamp encoding or the composition of the meta map breaks the pin here, and
+/// not at the recipient.
 #[test]
 fn build_mls_welcome_golden_bytes() {
     use sha2::{Digest, Sha256};
@@ -1497,7 +1498,7 @@ fn build_mls_welcome_golden_bytes() {
     let wire = build_mls_welcome(&owner(), [0x11u8; DESTINATION_LEN], 42.0, &welcome)
         .expect("fits the cap");
 
-    // Замер 2026-09-13; SHA-256 wire'а — целочисленными литералами.
+    // Measurement 2026-09-13; the SHA-256 of the wire — as integer literals.
     const GOLDEN_WIRE_LEN: usize = 449;
     const GOLDEN_WIRE_SHA256: [u8; 32] = [
         0x62, 0x3A, 0x1A, 0xDC, 0xC9, 0xCB, 0x32, 0x1C, 0x4D, 0x12, 0x71, 0x3F, 0xA0, 0xFB, 0x59,
@@ -1511,7 +1512,7 @@ fn build_mls_welcome_golden_bytes() {
         "байты welcome'а сменились — это wire-формат, пересчитай пин глазами"
     );
 
-    // Что именно запинено: один welcome и ничего больше.
+    // What exactly is pinned: one welcome and nothing else.
     let m = parse(&wire).expect("parse welcome");
     assert_eq!(m.mls_welcome.as_deref(), Some(welcome.as_slice()));
     assert!(m.welcome_relay.is_none() && m.mls_commit.is_none());
@@ -1526,14 +1527,14 @@ fn build_mls_welcome_golden_bytes() {
     verify(&m, &owner().public(), &wire).expect("verify");
 }
 
-/// `GROUP-BURST-SORTS-RECIPIENTS`: единый пакет залпа add-member.
+/// `GROUP-BURST-SORTS-RECIPIENTS`: the single packet of an add-member burst.
 ///
-/// Новых ключей на проводе он не заводит — новая здесь КОМБИНАЦИЯ двух
-/// уже существующих (`min:mls_commit`, `min:mls_welcome_relay`) в одном
-/// сообщении; owner-anchor с него снят (GROUP-BURST-ANCHOR-FROM-RATCHET-TREE).
-/// Комбинация — тоже wire-формат: порядок ключей в meta-map фиксирован
-/// порядком записи, и перестановка сломает byte-exact у получателя. Поэтому
-/// пин байтовый.
+/// It introduces no new keys on the wire — what is new here is a COMBINATION of two
+/// existing ones (`min:mls_commit`, `min:mls_welcome_relay`) in one
+/// message; the owner anchor has been removed from it (GROUP-BURST-ANCHOR-FROM-RATCHET-TREE).
+/// A combination is also a wire format: the key order in the meta map is fixed by the
+/// order of writing, and a permutation would break byte-exactness at the recipient. Hence the
+/// pin is byte-level.
 #[test]
 fn build_mls_add_burst_golden_bytes() {
     use sha2::{Digest, Sha256};
@@ -1556,8 +1557,8 @@ fn build_mls_add_burst_golden_bytes() {
     )
     .expect("fits the cap");
 
-    // Замер 2026-10-05 (TASK-234: +3·24 Б адресов и 2 Б заголовка bin к
-    // 717 Б замера 2026-09-13); SHA-256 wire'а — целочисленными литералами.
+    // Measurement 2026-10-05 (TASK-234: +3·24 B of addresses and 2 B of bin header to the
+    // 717 B measurement of 2026-09-13); the SHA-256 of the wire — as integer literals.
     const GOLDEN_WIRE_LEN: usize = 791;
     const GOLDEN_WIRE_SHA256: [u8; 32] = [
         0xC6, 0x42, 0xB8, 0x15, 0x95, 0xAF, 0x24, 0x3F, 0xFB, 0xBF, 0x23, 0xB4, 0xDF, 0xBF, 0x0C,
@@ -1571,7 +1572,7 @@ fn build_mls_add_burst_golden_bytes() {
         "байты пакета залпа сменились — это wire-формат, пересчитай пин глазами"
     );
 
-    // Что именно запинено: два поля в одном сообщении и ничего больше.
+    // What exactly is pinned: two fields in one message and nothing else.
     let m = parse(&wire).expect("parse add-burst");
     assert_eq!(m.mls_commit.as_deref(), Some(commit.as_slice()));
     let relay = m.welcome_relay.clone().expect("relay present");
@@ -1585,8 +1586,8 @@ fn build_mls_add_burst_golden_bytes() {
     assert!(m.title.is_empty() && m.content.is_empty());
     verify(&m, &owner().public(), &wire).expect("verify");
 
-    // Порядок ключей в meta-map — red-line: commit, затем relay.
-    // Проверяется позициями на проводе, а не глазами по коду.
+    // The key order in the meta map is a red line: commit, then relay.
+    // It is checked by the positions on the wire, not by eye through the code.
     let pos = |k: &str| {
         wire.windows(k.len())
             .position(|w| w == k.as_bytes())
@@ -1598,16 +1599,16 @@ fn build_mls_add_burst_golden_bytes() {
     );
 }
 
-/// Независимый читатель msgpack: ровно столько спецификации, сколько нужно,
-/// чтобы пройти кадр, и **ни одного вызова наших декодеров**.
+/// An independent msgpack reader: exactly as much of the specification as is needed
+/// to walk the frame, and **not one call to our decoders**.
 ///
-/// Зачем он есть. Golden-тест выше пинит длину и SHA-256 wire'а, а форму
-/// проверяет через `parse` — то есть наш же `extract_min_fields` оказывается
-/// одновременно и проверяемым, и проверяющим. Такой тест ловит регрессию
-/// («байты не те, что вчера»), но не ловит согласованную ошибку: если бы
-/// кодер и декодер разошлись с msgpack одинаково, оба молчали бы. Кросс-теста
-/// против python-LXMF тут быть не может — ключей `min:*` в upstream нет по
-/// построению, — поэтому круг размыкается вторым, независимым чтением.
+/// Why it exists. The golden test above pins the length and SHA-256 of the wire, and checks the
+/// shape through `parse` — that is, our own `extract_min_fields` is at once both the thing checked
+/// and the checker. Such a test catches a regression ("the bytes are not what they were
+/// yesterday"), but does not catch a consistent error: if the encoder and the decoder diverged from
+/// msgpack in the same way, both would stay silent. A cross-test against python-LXMF cannot exist
+/// here — there are no `min:*` keys upstream by construction — so the loop is closed by a second,
+/// independent reading.
 struct RawMsgpack<'a> {
     b: &'a [u8],
     i: usize,
@@ -1730,9 +1731,9 @@ impl<'a> RawMsgpack<'a> {
     }
 }
 
-/// `GROUP-BURST-SORTS-RECIPIENTS`: форма кадра залпа, прочитанная **не нашим**
-/// парсером. Дополняет `build_mls_add_burst_golden_bytes`: тот пинит
-/// байты, этот — что байты означают именно то, что мы думаем.
+/// `GROUP-BURST-SORTS-RECIPIENTS`: the shape of the burst frame, read by **not our**
+/// parser. It complements `build_mls_add_burst_golden_bytes`: that one pins
+/// the bytes, this one — that the bytes mean exactly what we think.
 #[test]
 fn add_burst_wire_shape_read_independently() {
     let owner = || min_identity::PrivateIdentity::from_seeds([7u8; 32], [9u8; 32]);
@@ -1753,7 +1754,7 @@ fn add_burst_wire_shape_read_independently() {
     )
     .expect("fits the cap");
 
-    // Шапка — фиксированной длины: dest ‖ src ‖ signature. Дальше payload.
+    // The header is of fixed length: dest ‖ src ‖ signature. Then the payload.
     let mut r = RawMsgpack {
         b: &wire,
         i: DESTINATION_LEN * 2 + SIGNATURE_LEN,
@@ -1768,12 +1769,12 @@ fn add_burst_wire_shape_read_independently() {
     r.skip(); // title
     r.skip(); // content
 
-    // fields: единственный ключ 0xFD, значение — meta-map.
+    // fields: the single key 0xFD, the value is a meta map.
     assert_eq!(r.map_len(), 1, "у залпа нет ни вложений, ни картинки");
     assert_eq!(r.uint(), 0xFD, "field-id пользовательской меты");
 
-    // Два ключа и их порядок — тот же red-line, что пинится байтами выше,
-    // но прочитанный из структуры, а не поиском подстроки по проводу.
+    // Two keys and their order — the same red line pinned by the bytes above,
+    // but read from the structure, not by a substring search over the wire.
     assert_eq!(r.map_len(), 2, "ровно два поля и ничего больше");
 
     assert_eq!(r.str(), MIN_MLS_COMMIT_KEY);
@@ -1801,7 +1802,7 @@ fn add_burst_wire_shape_read_independently() {
     );
 }
 
-/// MSGR-DELIVERY: ACK round-trip — хэш доезжает целым и подпись сходится.
+/// MSGR-DELIVERY: an ACK round-trip — the hash arrives whole and the signature matches.
 #[test]
 fn delivery_ack_roundtrip_and_signed() {
     let alice = PrivateIdentity::generate();
@@ -1814,8 +1815,8 @@ fn delivery_ack_roundtrip_and_signed() {
     verify(&m, &alice.public(), &w).expect("verify");
 }
 
-/// Обычное сообщение не несёт `min:ack` — иначе получатель принял бы
-/// тело за подтверждение и молча выбросил его вместо показа в чате.
+/// An ordinary message does not carry `min:ack` — otherwise the recipient would take
+/// the body for a confirmation and silently drop it instead of showing it in the chat.
 #[test]
 fn ordinary_message_has_no_delivery_ack() {
     let alice = PrivateIdentity::generate();
@@ -1826,8 +1827,8 @@ fn ordinary_message_has_no_delivery_ack() {
     assert!(!w.windows(7).any(|s| s == b"min:ack"));
 }
 
-/// Forward-compat/fuzz: значение не 16 байт ⇒ поле молча игнорируется,
-/// parse не падает (общий контракт `min:`-полей).
+/// Forward-compat/fuzz: a value that is not 16 bytes ⇒ the field is silently ignored,
+/// parse does not fail (the general contract of the `min:` fields).
 #[test]
 fn delivery_ack_wrong_length_ignored() {
     for bad in [0usize, 8, 15, 17, 32] {
@@ -1838,7 +1839,7 @@ fn delivery_ack_wrong_length_ignored() {
             "длина {bad} должна отвергаться",
         );
     }
-    // Ровно 16 — принимается (контроль, что тест не всегда-None).
+    // Exactly 16 — accepted (a control, so that the test is not always None).
     let mut ok = Vec::new();
     rmp::encode::write_bin(&mut ok, &[0xEEu8; DELIVERY_ACK_LEN]).unwrap();
     assert_eq!(
@@ -1847,8 +1848,8 @@ fn delivery_ack_wrong_length_ignored() {
     );
 }
 
-/// Тот же переворот на relay-тройке и на залпе: обе несут Welcome, и обе
-/// раньше молча теряли его вместе со всем полем.
+/// The same reversal on the relay triple and on the burst: both carry a Welcome, and both
+/// used to lose it silently together with the whole field.
 #[test]
 fn relay_and_burst_oversize_are_refused_at_build() {
     let alice = PrivateIdentity::generate();
@@ -1890,9 +1891,9 @@ fn relay_and_burst_oversize_are_refused_at_build() {
             cap: MAX_WELCOME_CARRIED_BYTES,
         },
     );
-    // Вторая половина залпа проверяется отдельно: пакет без Commit'а — это
-    // снова два разных пакета, а не один, и терять его молча нельзя тем же
-    // порядком.
+    // The second half of the burst is checked separately: a packet without a Commit is
+    // again two different packets, not one, and it must not be lost silently in the same
+    // way.
     assert_eq!(
         build_mls_add_burst(
             &alice,
@@ -1912,13 +1913,13 @@ fn relay_and_burst_oversize_are_refused_at_build() {
     );
 }
 
-/// `GROUP-SIZE-CEILING-IS-SILENT` шаг 2: одно и то же поле читается двумя
-/// потолками, и выбирает потолок НОСИТЕЛЬ.
+/// `GROUP-SIZE-CEILING-IS-SILENT` step 2: the same field is read by two
+/// ceilings, and the CARRIER chooses the ceiling.
 ///
-/// Артефакт берётся между двумя cap'ами: строгий разбор (одиночный пакет)
-/// обязан его потерять — ровно вчерашнее поведение и сегодняшний DoS-резист,
-/// — а разбор носителя обязан отдать те же байты. Форма провода при этом не
-/// меняется ни на байт: ключи, порядок и содержимое те же.
+/// The artifact is taken between the two caps: the strict parse (a single packet) must
+/// lose it — exactly yesterday's behaviour and today's DoS resistance —
+/// while the carrier's parse must return the same bytes. The wire form does not
+/// change by a single byte: the keys, the order and the content are the same.
 #[test]
 fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
     let alice = PrivateIdentity::generate();
@@ -1952,8 +1953,8 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
         Some(c.as_slice()),
     );
 
-    // Залп — та же пара в одном сообщении, и тройка relay'я живёт по тому же
-    // правилу (её declared-span гейт тоже двигается вместе с потолком).
+    // The burst — the same pair in one message, and the relay triple lives by the same
+    // rule (its declared-span gate also moves together with the ceiling).
     let burst = build_mls_add_burst(
         &alice,
         bob_dest,
@@ -1977,8 +1978,8 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
     );
     assert_eq!(carried.mls_commit.as_deref(), Some(c.as_slice()));
 
-    // Adversarial-половина цела: даже носитель не отдаёт то, что за ЕГО
-    // потолком. Иначе «относительный потолок» означал бы «потолка нет».
+    // The adversarial half is intact: even a carrier does not return what is past ITS
+    // ceiling. Otherwise a "relative ceiling" would mean "there is no ceiling".
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -1995,7 +1996,7 @@ fn between_the_two_caps_only_the_carried_parse_sees_the_field() {
 
 #[test]
 fn relay_oversize_welcome_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap.
+    // Adversarial: the sender ignored the cap.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2013,7 +2014,7 @@ fn relay_oversize_welcome_dropped_at_decode() {
 
 #[test]
 fn relay_bad_target_length_dropped() {
-    // target=8 байт вместо 16 ⇒ малформ ⇒ None.
+    // target=8 bytes instead of 16 ⇒ malformed ⇒ None.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2030,7 +2031,7 @@ fn relay_bad_target_length_dropped() {
 
 #[test]
 fn relay_missing_group_id_dropped() {
-    // 2-elem array (без gid) ⇒ малформ ⇒ None (S4 wire post-fix).
+    // A 2-element array (without gid) ⇒ malformed ⇒ None (S4 wire post-fix).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2046,8 +2047,8 @@ fn relay_missing_group_id_dropped() {
 
 #[test]
 fn no_relay_key_byte_identical_to_pre_s4() {
-    // Regression: 17-й min:-key добавляется ТОЛЬКО когда set; прежние
-    // builders без relay → byte-identical (relay-key не появляется).
+    // Regression: a 17th min:-key is added ONLY when set; former
+    // builders without the relay → byte-identical (the relay key does not appear).
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
@@ -2097,7 +2098,7 @@ fn build_mls_left_empty_dropped_at_encode() {
 
 #[test]
 fn mls_left_oversize_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap.
+    // Adversarial: the sender ignored the cap.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2112,8 +2113,8 @@ fn mls_left_oversize_dropped_at_decode() {
 
 #[test]
 fn no_mls_left_key_byte_identical_to_pre_f8() {
-    // Regression: 18-й min:-key добавляется ТОЛЬКО когда set; прежние
-    // builders без mls_left → wire НЕ содержит min:mls_left ключа.
+    // Regression: an 18th min:-key is added ONLY when set; former
+    // builders without mls_left → the wire does NOT contain the min:mls_left key.
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
@@ -2167,7 +2168,7 @@ fn build_mls_kicked_empty_dropped_at_encode() {
 
 #[test]
 fn mls_kicked_oversize_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap.
+    // Adversarial: the sender ignored the cap.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2182,8 +2183,8 @@ fn mls_kicked_oversize_dropped_at_decode() {
 
 #[test]
 fn no_mls_kicked_key_byte_identical_to_pre_f9() {
-    // Regression: 19-й min:-key добавляется ТОЛЬКО когда set; прежние
-    // builders без mls_kicked → wire НЕ содержит min:mls_kicked ключа.
+    // Regression: a 19th min:-key is added ONLY when set; former
+    // builders without mls_kicked → the wire does NOT contain the min:mls_kicked key.
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
@@ -2215,7 +2216,7 @@ fn build_member_block_roundtrip_and_signed() {
     assert!(mb.blocked);
     assert!(m.title.is_empty() && m.content.is_empty());
     verify(&m, &alice.public(), &w).expect("signature verifies");
-    // unblock=false тоже round-trip'ит (один ключ выражает оба).
+    // unblock=false also round-trips (one key expresses both).
     let w2 = build_member_block(&alice, dest, 8.0, &gid, &target, false);
     let m2 = parse(&w2).expect("parse");
     assert!(
@@ -2226,14 +2227,14 @@ fn build_member_block_roundtrip_and_signed() {
 
 #[test]
 fn member_block_golden_bytes() {
-    // Golden: байт-точная форма meta-фрагмента member_block. Пинит
-    // fixstr-ключ, array(3), bin8-framing и — главное — blocked как
-    // msgpack bool 0xC3 (true), НЕ строку/uint. Литерал, non-circular.
+    // Golden: the byte-exact form of the member_block meta fragment. It pins
+    // the fixstr key, array(3), the bin8 framing and — most importantly — blocked as
+    // a msgpack bool 0xC3 (true), NOT a string/uint. A literal, non-circular.
     let alice = PrivateIdentity::generate();
     let dest = [5u8; DESTINATION_LEN];
     let target = [0xABu8; DESTINATION_LEN];
     let w = build_member_block(&alice, dest, 1.0, b"gid8", &target, true);
-    // "min:member_block" = 16 символов ⇒ fixstr 0xB0 (0xA0|16).
+    // "min:member_block" = 16 characters ⇒ fixstr 0xB0 (0xA0|16).
     let mut expected = vec![
         0xB0, // fixstr len 16
         b'm',
@@ -2292,7 +2293,7 @@ fn build_member_block_empty_gid_dropped_at_encode() {
 
 #[test]
 fn member_block_bad_target_length_dropped_at_decode() {
-    // target=8 байт вместо 16 ⇒ малформ ⇒ None.
+    // target=8 bytes instead of 16 ⇒ malformed ⇒ None.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2309,7 +2310,7 @@ fn member_block_bad_target_length_dropped_at_decode() {
 
 #[test]
 fn member_block_oversize_gid_dropped_at_decode() {
-    // Adversarial: sender проигнорировал cap.
+    // Adversarial: the sender ignored the cap.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2327,7 +2328,7 @@ fn member_block_oversize_gid_dropped_at_decode() {
 
 #[test]
 fn member_block_non_bool_dropped_at_decode() {
-    // blocked-поле не bool (uint) ⇒ малформ ⇒ None (forward-compat).
+    // The blocked field is not a bool (uint) ⇒ malformed ⇒ None (forward-compat).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2344,8 +2345,8 @@ fn member_block_non_bool_dropped_at_decode() {
 
 #[test]
 fn no_member_block_key_byte_identical() {
-    // Regression: member_block-ключ добавляется ТОЛЬКО когда set; прежние
-    // builders без member_block → wire НЕ содержит min:member_block.
+    // Regression: the member_block key is added ONLY when set; former
+    // builders without member_block → the wire does NOT contain min:member_block.
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, dest, 1.0, b"hi");
@@ -2376,7 +2377,7 @@ fn build_qr_invite_roundtrip_and_signed() {
 fn build_qr_invite_wrong_length_dropped_at_encode() {
     let scanner = PrivateIdentity::generate();
     let inviter_dest = [9u8; DESTINATION_LEN];
-    // Слишком короткий (31B).
+    // Too short (31 B).
     let short: [u8; 31] = [1u8; 31];
     let w = build_qr_invite(&scanner, inviter_dest, 1.0, &short);
     let m = parse(&w).expect("parse");
@@ -2386,7 +2387,7 @@ fn build_qr_invite_wrong_length_dropped_at_encode() {
 
 #[test]
 fn qr_invite_wrong_length_dropped_at_decode() {
-    // Adversarial: sender проигнорировал length-cap.
+    // Adversarial: the sender ignored the length cap.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2416,9 +2417,9 @@ fn no_qr_invite_key_byte_identical_to_pre_f10() {
 
 #[test]
 fn commit_coexists_with_welcome() {
-    // Адверсариально: 0xFD с min:mls_welcome + min:mls_commit одновременно
-    // (на practice — разные LXMF-сообщения; но parser должен быть
-    // безопасен на смешанном payload'е).
+    // Adversarially: 0xFD with min:mls_welcome + min:mls_commit at the same time
+    // (in practice they are different LXMF messages; but the parser must be
+    // safe on a mixed payload).
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2435,9 +2436,9 @@ fn commit_coexists_with_welcome() {
     assert_eq!(m.mls_commit.as_deref(), Some(commit_bytes.as_slice()));
 }
 
-// ─────────── гейт симметрии `min:`-расширений ───────────
+// ───────────── symmetry gate for the `min:` extensions ─────────────
 
-/// Собрать имена `MIN_*_KEY`, встречающиеся в КОДЕ файла (без комментариев).
+/// Collect the names of the `MIN_*_KEY` that occur in the CODE of the file (without comments).
 fn min_keys_in_code(src: &str) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     for line in src.lines() {
@@ -2469,15 +2470,15 @@ fn min_keys_in_code(src: &str) -> std::collections::BTreeSet<String> {
     out
 }
 
-/// Каждый объявленный `min:`-ключ обязан и писаться, и читаться.
+/// Every declared `min:` key must be both written and read.
 ///
-/// Добавление расширения требует правок в нескольких местах, и компилятор
-/// ловит не все: забытая ветка в `extract_min_fields` даёт **молчаливую**
-/// потерю поля на приёме — сообщение разберётся, поля просто не будет, и
-/// ни один тип не поссорится. Здесь симметрия проверяется по исходникам.
+/// Adding an extension requires edits in several places, and the compiler
+/// does not catch them all: a forgotten branch in `extract_min_fields` gives a **silent**
+/// loss of the field on receipt — the message parses, the field is simply absent, and
+/// no type complains. Here the symmetry is checked against the sources.
 ///
-/// Гейт умышленно грубый: он не знает, ПРАВИЛЬНО ли ключ обработан, только
-/// что он упомянут в коде обеих сторон. Это ловит пропуск, а не ошибку.
+/// The gate is deliberately crude: it does not know WHETHER the key is handled correctly, only
+/// that it is mentioned in the code of both sides. This catches an omission, not an error.
 #[test]
 fn every_min_key_is_both_written_and_read() {
     let declared = min_keys_in_code(include_str!("consts.rs"));
@@ -2504,12 +2505,12 @@ fn every_min_key_is_both_written_and_read() {
     );
 }
 
-/// Вложение на байт за приёмным капом **не исчезает молча**. `parse`
-/// по-прежнему `Ok` (forward-compat-контракт крейта), но потеря выражена
-/// числом: на границе `files=1, dropped=0`, за границей `files=0,
-/// dropped=1`. Замер ДО лечения давал `files=1` → `files=0` при
-/// `dropped`, которого не существовало, — слой выше не отличал потерю от
-/// «вложений не было».
+/// An attachment one byte past the receive cap does **not vanish silently**. `parse`
+/// is still `Ok` (the crate's forward-compat contract), but the loss is expressed
+/// as a number: at the boundary `files=1, dropped=0`, past it `files=0,
+/// dropped=1`. A measurement BEFORE the fix gave `files=1` → `files=0` with
+/// a `dropped` that did not exist — the layer above could not tell the loss from
+/// "there were no attachments".
 #[test]
 fn oversize_attachment_loss_is_expressible_not_silent() {
     let alice = PrivateIdentity::generate();
@@ -2541,8 +2542,8 @@ fn oversize_attachment_loss_is_expressible_not_silent() {
     assert_eq!(probed, 2, "справка об исполнении: сняты обе точки");
 }
 
-/// Второй сайт того же класса: картинка (`fields[0x06]`) за капом тоже
-/// уходила в `None` без следа. Один и тот же счётчик отвечает за оба поля.
+/// A second site of the same class: the picture (`fields[0x06]`) past the cap also went to
+/// `None` without a trace. One and the same counter answers for both fields.
 #[test]
 fn oversize_image_loss_is_expressible_not_silent() {
     let alice = PrivateIdentity::generate();
@@ -2575,8 +2576,8 @@ fn oversize_image_loss_is_expressible_not_silent() {
     assert_eq!(probed, 2, "справка об исполнении: сняты обе точки");
 }
 
-/// Потери нет — счётчик ноль. Без этой руки `attachments_dropped` мог бы
-/// быть константой «1» и обе руки выше остались бы зелёными наполовину.
+/// No loss — the counter is zero. Without this arm `attachments_dropped` could be
+/// a constant "1" and both arms above would stay half-green.
 #[test]
 fn intact_attachments_report_zero_dropped() {
     let alice = PrivateIdentity::generate();
@@ -2599,15 +2600,15 @@ fn intact_attachments_report_zero_dropped() {
     assert_eq!(m.files.len(), 2);
     assert_eq!(m.attachments_dropped, 0);
 
-    // Сообщение вовсе без вложений — тоже ноль, а не «поле отсутствует».
+    // A message with no attachments at all — also zero, not "the field is absent".
     let m = parse(&build(&alice, bob_dest, 1700.0, b"hi")).unwrap();
     assert!(m.files.is_empty());
     assert_eq!(m.attachments_dropped, 0);
 }
 
-/// Отправитель приложил три файла, второй за капом: доезжает первый,
-/// а два оставшихся объявлены потерянными. Счётчик считает объявленное
-/// отправителем, а не «одну потерю на сообщение».
+/// The sender attached three files, the second past the cap: the first arrives,
+/// and the two remaining ones are declared lost. The counter counts what the sender declared,
+/// not "one loss per message".
 #[test]
 fn dropped_counts_announced_but_undelivered_entries() {
     let alice = PrivateIdentity::generate();
@@ -2637,8 +2638,8 @@ fn dropped_counts_announced_but_undelivered_entries() {
 
 // ───────────────────── META-PADDING-POLICY ─────────────────────
 
-/// Маркер msgpack-`bin`, которым записана набивка в этом wire'е.
-/// `None` — ключа `min:pad` в кадре нет вовсе.
+/// The msgpack `bin` marker with which the padding is written in this wire.
+/// `None` — the `min:pad` key is absent from the frame altogether.
 fn pad_marker(wire: &[u8]) -> Option<u8> {
     let key = MIN_PAD_KEY.as_bytes();
     wire.windows(key.len())
@@ -2646,13 +2647,13 @@ fn pad_marker(wire: &[u8]) -> Option<u8> {
         .map(|i| wire[i + key.len()])
 }
 
-/// Набивка попадает в бакет по **итоговой длине кадра**, а не по длине поля.
+/// Padding hits the bucket by the **total length of the frame**, not by the length of the field.
 ///
-/// Это названная в `pad_len_for_bucket` ловушка: msgpack
-/// пишет длину `bin` префиксом переменного размера, поэтому «добавить N
-/// байт» меняет итог не на N. Справка об исполнении — счёт маркеров: сцена
-/// обязана пройти И через `bin8`, И через `bin16`, иначе она ловушку не
-/// трогала и зеленела бы у любой реализации.
+/// This is the trap named in `pad_len_for_bucket`: msgpack
+/// writes the length of a `bin` as a prefix of variable size, so "adding N
+/// bytes" changes the total not by N. Proof of execution — the count of markers: the scene
+/// must pass through BOTH `bin8` AND `bin16`, otherwise it did not touch
+/// the trap and would be green for any implementation.
 #[test]
 fn padding_hits_the_bucket_on_total_wire_length() {
     let alice = PrivateIdentity::generate();
@@ -2661,10 +2662,10 @@ fn padding_hits_the_bucket_on_total_wire_length() {
     let mut probed = 0usize;
     let mut bin8 = 0usize;
     let mut bin16 = 0usize;
-    // 375/414 — рабочие бакеты (`ENCRYPTED_MDU`/`LINK_MDU`); 64/128 стоят
-    // затем, чтобы набивка попадала и в `bin8`: при рабочих бакетах она
-    // всегда за 255 Б, и переход `bin8 → bin16` сцена бы не трогала. Это
-    // не догадка — первая редакция сетки дала `bin8=0, bin16=1198`.
+    // 375/414 — the working buckets (`ENCRYPTED_MDU`/`LINK_MDU`); 64/128 are placed
+    // so that padding also lands in `bin8`: with the working buckets it is
+    // always above 255 B, and the `bin8 → bin16` transition the scene would not touch. This
+    // is not a guess — the first revision of the grid gave `bin8=0, bin16=1198`.
     for bucket in [64usize, 128, 375, 414] {
         for n in 0..600usize {
             let content = vec![b'x'; n];
@@ -2704,8 +2705,8 @@ fn padding_hits_the_bucket_on_total_wire_length() {
     );
 }
 
-/// `bucket = 0` — выключенная набивка, кадр байт-идентичен небитому.
-/// Без этой руки любой golden поехал бы молча.
+/// `bucket = 0` — padding is off; the frame is byte-identical to the unpadded one.
+/// Without this arm any golden would shift silently.
 #[test]
 fn padding_disabled_is_byte_identical() {
     let alice = PrivateIdentity::generate();
@@ -2741,8 +2742,8 @@ fn padding_disabled_is_byte_identical() {
     );
 }
 
-/// Набивка невидима приёмнику: она добор длины, а не поле. Кадр
-/// разбирается, подпись сходится, все пользовательские поля целы.
+/// Padding is invisible to the receiver: it is a fill of length, not a field. The frame
+/// is parsed, the signature matches, all user fields are intact.
 #[test]
 fn padding_is_invisible_to_the_receiver() {
     let alice = PrivateIdentity::generate();
@@ -2774,8 +2775,8 @@ fn padding_is_invisible_to_the_receiver() {
     assert_eq!(m.attachments_dropped, 0);
 }
 
-/// Крупная набивка (bin32-префикс) — та же кратность. Границы 65536 сетка
-/// выше не достигает: там бакеты 375/414.
+/// Large padding (bin32 prefix) — the same multiple. The grid above does not reach the
+/// 65536 boundary: there the buckets are 375/414.
 #[test]
 fn padding_crosses_the_bin32_boundary() {
     let alice = PrivateIdentity::generate();
@@ -2817,7 +2818,7 @@ fn group_meta_frag_roundtrips() {
     assert_eq!(frag.index, 1);
     assert_eq!(frag.total, 3);
     assert_eq!(frag.chunk, b"chunk-bytes");
-    // Mirror остальных meta-msg: title/content пустые.
+    // Mirror of the other meta msgs: title/content are empty.
     assert!(m.title.is_empty());
     assert!(m.content.is_empty());
 }
@@ -2839,8 +2840,8 @@ fn group_meta_frag_oversize_chunk_dropped_at_encode() {
 
 #[test]
 fn group_meta_frag_index_ge_total_dropped_at_decode() {
-    // Adversarial: index>=total на проводе — приёмник не может ни собрать
-    // нарезку, ни отличить дубликат от последнего чанка, поэтому дропает.
+    // Adversarial: index>=total on the wire — the receiver can neither assemble
+    // the split nor tell a duplicate from the last chunk, so it drops it.
     let mut f = Vec::new();
     rmp::encode::write_map_len(&mut f, 1).unwrap();
     rmp::encode::write_uint(&mut f, 0xFD).unwrap();
@@ -2924,8 +2925,8 @@ fn group_meta_frag_total_past_the_part_cap_dropped_at_encode() {
 
 #[test]
 fn no_group_meta_frag_key_byte_identical_to_pre_fragmentation() {
-    // Regression: builders без group_meta_frag остаются byte-id — ключ НЕ
-    // появляется на wire когда поле не запрошено.
+    // Regression: builders without group_meta_frag stay byte-identical — the key does NOT
+    // appear on the wire when the field is not requested.
     let alice = PrivateIdentity::generate();
     let bob_dest = [3u8; DESTINATION_LEN];
     let plain = build(&alice, bob_dest, 1.0, b"hi");

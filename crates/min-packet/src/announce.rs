@@ -1,55 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Announce-пакет Reticulum.
+//! Reticulum announce packet.
 //!
-//! ANNOUNCE-A5 (слим-announce): периодическая визитка несёт только то, что
-//! нужно, чтобы **узнать о существовании пути**. PQ-материал (ML-DSA-65 pub
-//! 1952 Б + подпись 3309 Б) с провода убран — он едет адресно, по запросу, один
-//! раз за жизнь контакта (`min_ratchet::pq_bundle`, слайсы A3a/A3b/A4).
-//! Wire-формат (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, без ratchet):
+//! ANNOUNCE-A5 (slim announce): the periodic business card carries only what is
+//! needed to **learn that a path exists**. PQ material (ML-DSA-65 pub
+//! 1952 B + signature 3309 B) is removed from the wire — it travels addressed, on request,
+//! once per contact lifetime (`min_ratchet::pq_bundle`, slices A3a/A3b/A4).
+//! Wire format (HEADER_1, BROADCAST, SINGLE, ANNOUNCE, without ratchet):
 //!
 //! ```text
 //! flags (1)            = 0x01
 //! hops (1)             = 0
-//! destination_hash (24)  = ADDRESS_LEN (A1: было 16)
+//! destination_hash (24)  = ADDRESS_LEN (A1: was 16)
 //! context (1)          = 0x00 (NONE)
 //! public_key (64)      = X25519_pub || Ed25519_pub
 //! name_hash (10)
 //! random_hash (10)     = 5 random + 5 timestamp BE seconds
 //! signature (64)       = Ed25519(signed_data)
-//! app_data (variable)  = профиль v2 БЕЗ пре-ключа (`prekey_len = 0`)
+//! app_data (variable)  = profile v2 WITHOUT a prekey (`prekey_len = 0`)
 //! ```
-//! где `signed_data = destination_hash || public_key || name_hash ||
-//! random_hash || app_data`. Итого **175 Б** без app_data (было 5428) —
-//! паритет с Reticulum. На проводе с профилем это 187 Б (замер
-//! `line_convergence`, 2026-07-29) = **2 BLE-фрагмента вместо 39**.
+//! where `signed_data = destination_hash || public_key || name_hash ||
+//! random_hash || app_data`. In total **175 B** without app_data (was 5428) —
+//! parity with Reticulum. On the wire with the profile it is 187 B (measurement
+//! `line_convergence`, 2026-07-29) = **2 BLE fragments instead of 39**.
 //!
-//! # Что даёт подпись, а что нет
+//! # What the signature gives, and what it does not
 //!
-//! Ed25519 покрывает `destination_hash` (anti-replay, привязка к конкретной
-//! визитке) и доказывает владение `public_key`. Но **пересчитать адрес из
-//! слим-визитки нельзя**: адрес = `H(name_hash ‖ H(X25519 ‖ Ed25519 ‖
-//! ML-DSA_pub))[:ADDRESS_LEN]` (S8c), а ML-DSA-ключа в ней больше нет.
-//! Поэтому кто угодно вправе назвать в визитке ЛЮБОЙ адрес и честно подписать
-//! её своим ключом — announce от незнакомого адреса это **непроверенная
-//! подсказка «путь туда лежит через меня»**, а не утверждение о личности.
+//! Ed25519 covers `destination_hash` (anti-replay, binding to the specific
+//! card) and proves ownership of `public_key`. But **the address cannot be recomputed from
+//! the slim card**: address = `H(name_hash ‖ H(X25519 ‖ Ed25519 ‖
+//! ML-DSA_pub))[:ADDRESS_LEN]` (S8c), and the ML-DSA key is no longer in it.
+//! Therefore anyone may name ANY address in a card and honestly sign
+//! it with their own key — an announce for an unknown address is an **unverified
+//! hint "the path there runs through me"**, not a statement about identity.
 //!
-//! Отсюда сигнатура [`AnnouncePacket::verify`]: она требует явно сказать,
-//! знаем ли мы уже ML-DSA-ключ этого адреса.
+//! Hence the signature of [`AnnouncePacket::verify`]: it requires an explicit statement of
+//! whether we already know this address's ML-DSA key.
 //!
-//! - `known_mldsa = None` — адрес не проверяется, возвращается **core-only**
-//!   identity. Годится, чтобы запомнить путь; хранилище такую запись не даёт
-//!   выдать за проверенную (A2: core-only upsert не трогает ключи).
-//! - `known_mldsa = Some(k)` — адрес пересчитывается и обязан совпасть. Это
-//!   S8c в полном объёме: путь **уже известного** пира перехватить нельзя,
-//!   потому что чужие core-ключи с его ML-DSA-ключом дают другой адрес.
+//! - `known_mldsa = None` — the address is not checked, a **core-only** identity is
+//!   returned. Good for remembering a path; storage does not let such a record
+//!   pass as verified (A2: a core-only upsert does not touch the keys).
+//! - `known_mldsa = Some(k)` — the address is recomputed and must match. This is
+//!   S8c in full: the path of an **already known** peer cannot be hijacked,
+//!   because foreign core keys with its ML-DSA key give a different address.
 //!
-//! Разница между двумя ветками и есть цена слима: под квантовым противником
-//! не защищены маршрут к новому адресу и
-//! отображаемый текст профиля — но не подлинность личности и не содержимое
-//! переписки, которые держит PQ-бандл и MLS поверх него.
+//! The difference between the two branches is the price of the slim: under a quantum adversary
+//! the route to a new address is not protected, and
+//! the displayed profile text — but not the authenticity of the identity, nor the content of
+//! the correspondence, which the PQ bundle and MLS on top of it hold.
 //!
-//! Hard-cutover: формат НЕ совместим ни с python-rns, ни с предыдущим
-//! гибридным announce (ноль пользователей).
+//! Hard cutover: the format is NOT compatible with python-rns, nor with the previous
+//! hybrid announce (zero users).
 
 use min_identity::{
     Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN, ML_DSA_65_PUB_LEN, NAME_HASH_LEN,
@@ -62,45 +62,45 @@ pub const PUBLIC_KEY_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 pub const RANDOM_HASH_LEN: usize = 10;
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 pub const CONTEXT_NONE: u8 = 0x00;
-/// `Packet.PATH_RESPONSE = 0x0B` — announce, отправленный в ответ на path-request.
-/// Wire-формат идентичен обычному announce; различается только байт context.
+/// `Packet.PATH_RESPONSE = 0x0B` — an announce sent in reply to a path request.
+/// The wire format is identical to a regular announce; only the context byte differs.
 pub const CONTEXT_PATH_RESPONSE: u8 = 0x0B;
-/// Минимальный размер announce-пакета HEADER_1 без app_data — **175 байт**
-/// (A5: было 5428, из них 5261 — ML-DSA pubkey + подпись). Байтовая раскладка
-/// закреплена `golden_vector_slim_announce_layout`.
+/// Minimum size of a HEADER_1 announce packet without app_data — **175 bytes**
+/// (A5: was 5428, of which 5261 — the ML-DSA pubkey + signature). The byte layout
+/// is pinned by `golden_vector_slim_announce_layout`.
 pub const MIN_ANNOUNCE_LEN_HEADER1: usize =
     1 + 1 + ADDRESS_LEN + 1 + PUBLIC_KEY_LEN + NAME_HASH_LEN + RANDOM_HASH_LEN + SIGNATURE_LEN;
-/// Минимальный размер announce-пакета HEADER_2 (с transport_id) без app_data:
-/// HEADER_1 минимум + `ADDRESS_LEN` байт transport_id.
+/// Minimum size of a HEADER_2 announce packet (with transport_id) without app_data:
+/// the HEADER_1 minimum + `ADDRESS_LEN` bytes of transport_id.
 pub const MIN_ANNOUNCE_LEN_HEADER2: usize = MIN_ANNOUNCE_LEN_HEADER1 + ADDRESS_LEN;
-/// Алиас для обратной совместимости — равен HEADER_1 минимуму.
+/// An alias for backward compatibility — equal to the HEADER_1 minimum.
 pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 
-/// Потолок `app_data` на ПРИЁМЕ — **512 байт**.
+/// Ceiling of `app_data` on RECEIVE — **512 bytes**.
 ///
-/// До этой константы верхней границы не было вовсе: [`AnnouncePacket::from_bytes`]
-/// брал весь хвост буфера, а единственной границей оказывался read-буфер
-/// транспорта — 64 КиБ у TCP (`tcp_client::MAX_PENDING_FRAME`,
-/// `tcp_server::MAX_PENDING_FRAME`), столько же у UDP-датаграммы AutoInterface и
-/// у BLE-реассемблера (`ble::fragment::MAX_REASSEMBLY_BYTES`), а у HDLC потолка
-/// кадра нет совсем. То есть чужая визитка могла принести ≈65 КиБ, которые мы
-/// скопируем в `Vec`, прогоним через Ed25519-verify (подпись покрывает
-/// `app_data`) и разложим по `PathTable`/`known_destinations`. Это remote-DoS от
-/// НЕЗНАКОМОГО узла, а не кривой ввод своего пользователя: на отправке имя и
-/// статус давно обрезаны (`min_node::profile`, 128 + 256 Б).
+/// Before this constant there was no upper bound at all: [`AnnouncePacket::from_bytes`]
+/// took the entire buffer tail, and the only bound was the transport read buffer —
+/// 64 KiB for TCP (`tcp_client::MAX_PENDING_FRAME`,
+/// `tcp_server::MAX_PENDING_FRAME`), the same for the UDP datagram of AutoInterface and
+/// for the BLE reassembler (`ble::fragment::MAX_REASSEMBLY_BYTES`), while HDLC has no frame
+/// ceiling at all. So a foreign card could bring ≈65 KiB, which we would
+/// copy into a `Vec`, run through Ed25519 verify (the signature covers
+/// `app_data`) and lay out in `PathTable`/`known_destinations`. This is a remote DoS from an
+/// UNKNOWN node, not malformed input from our own user: on sending, the name and
+/// status are cut long ago (`min_node::profile`, 128 + 256 B).
 ///
-/// Почему 512, а не MTU-производное число. Наш собственный отправитель вправе
-/// выпустить `app_data` до **391 Б** (profile v2: тег + 2+128 имени + 2+256
-/// статуса + 2+0 пре-ключа). Потолок ниже 391 глушил бы визитки собственных
-/// пользователей с длинным именем и статусом — фикс DoS'а выключил бы сеть.
-/// 512 — ближайшая степень двойки выше 391: запас 121 Б под будущее поле
-/// профиля и при этом в 128 раз ниже прежней фактической границы в 64 КиБ
-/// (announce целиком: ≤ 711 Б против 65 536 Б). Связь с числом 391 проверяется
-/// не глазами, а тестом `min_node::profile::worst_case_profile_fits_announce_app_data_cap`
-/// — тем же приёмом, что `mtu::AEAD_WIRE_OVERHEAD` (крейт ниже по зависимостям
-/// не может сослаться на константу крейта выше).
+/// Why 512 and not an MTU-derived number. Our own sender is entitled to
+/// emit `app_data` up to **391 B** (profile v2: tag + 2+128 name + 2+256
+/// status + 2+0 prekey). A ceiling below 391 would silence the cards of our own
+/// users with a long name and status — the DoS fix would switch the network off.
+/// 512 — the nearest power of two above 391: a margin of 121 B for a future profile field,
+/// and at the same time 128 times below the former actual limit of 64 KiB
+/// (the whole announce: ≤ 711 B against 65,536 B). The link to the number 391 is checked
+/// not by eye but by the test `min_node::profile::worst_case_profile_fits_announce_app_data_cap`
+/// — by the same technique as `mtu::AEAD_WIRE_OVERHEAD` (a crate lower in the dependencies
+/// cannot reference a constant of a crate higher up).
 ///
-/// Чего этот потолок НЕ обещает: что принятый announce влезет в бюджет провода.
+/// What this ceiling does NOT promise: that an accepted announce fits the wire budget.
 /// A card at this cap is past [`crate::mtu::ORIGINATOR_WIRE_MAX`], and the cap
 /// is not narrowed for it: receiving must be wider than sending. The two other
 /// halves hold the wire: our own sender trims the status to the relay budget
@@ -116,13 +116,13 @@ pub struct AnnouncePacket {
     pub random_hash: [u8; RANDOM_HASH_LEN],
     pub signature: [u8; SIGNATURE_LEN],
     pub app_data: Vec<u8>,
-    /// Hop count при получении (увеличивается каждым релеем).
+    /// Hop count on receipt (incremented by each relay).
     pub hops: u8,
-    /// Transport id релея — присутствует только если пакет пришёл с HEADER_2.
-    /// При сериализации через `to_bytes()` мы всегда выдаём HEADER_1 (исходящий announce без relay).
+    /// Transport id of the relay — present only if the packet arrived with HEADER_2.
+    /// `to_bytes()` always emits HEADER_1 (an outgoing announce without relay).
     pub transport_id: Option<[u8; ADDRESS_LEN]>,
-    /// `true`, если announce был получен с `context = PATH_RESPONSE (0x0B)` —
-    /// это ответ узла-relay на path-request от нас. Wire-format идентичен обычному announce.
+    /// `true` if the announce was received with `context = PATH_RESPONSE (0x0B)` —
+    /// a relay node's reply to our path request; the wire format matches a regular announce.
     pub is_path_response: bool,
 }
 
@@ -141,11 +141,11 @@ pub enum AnnounceParseError {
 }
 
 impl AnnouncePacket {
-    /// Собрать и подписать announce. `random_hash` задаётся снаружи (тестируемость и
-    /// возможность зафиксировать timestamp в `[5..10]` для golden test).
+    /// Build and sign an announce. `random_hash` is supplied from outside (testability and
+    /// the ability to fix the timestamp in `[5..10]` for the golden test).
     ///
-    /// Для эфирного использования `random_hash` строится как
-    /// `5 случайных байт || 5 байт UNIX-time-seconds big-endian` — это формат reference RNS.
+    /// For over-the-air use `random_hash` is built as
+    /// `5 random bytes || 5 bytes UNIX-time-seconds big-endian` — the format of reference RNS.
     pub fn build(
         identity: &PrivateIdentity,
         destination: &Destination,
@@ -179,13 +179,13 @@ impl AnnouncePacket {
         }
     }
 
-    /// Сериализовать в wire-байты (без HDLC framing).
+    /// Serialize to wire bytes (without HDLC framing).
     ///
-    /// Если `transport_id` = `None` → HEADER_1 BROADCAST (originator).
-    /// Если `transport_id` = `Some(_)` → HEADER_2 TRANSPORT (relay): между `hops` и
-    /// `destination_hash` пишется `ADDRESS_LEN`-байтовый (24) transport_id
-    /// (= hash промежуточного узла).
-    /// Это что reference RNS делает в `Transport.transport_outgoing`.
+    /// If `transport_id` = `None` → HEADER_1 BROADCAST (originator).
+    /// If `transport_id` = `Some(_)` → HEADER_2 TRANSPORT (relay): between `hops` and
+    /// `destination_hash` the `ADDRESS_LEN`-byte (24) transport_id is written
+    /// (= the hash of the intermediate node).
+    /// This is what reference RNS does in `Transport.transport_outgoing`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (header_type, transport_type, extra) =
             crate::header::relay_header_parts(self.transport_id.is_some());
@@ -217,8 +217,8 @@ impl AnnouncePacket {
         out
     }
 
-    /// Парсить wire-байты в `AnnouncePacket`. Поддерживаются HEADER_1 (originator)
-    /// и HEADER_2 (через transport-relay), оба без ratchet.
+    /// Parse wire bytes into an `AnnouncePacket`. HEADER_1 (originator) and
+    /// HEADER_2 (via transport relay) are supported, both without ratchet.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, AnnounceParseError> {
         if buf.len() < MIN_ANNOUNCE_LEN_HEADER1 {
             return Err(AnnounceParseError::TooShort {
@@ -281,11 +281,11 @@ impl AnnouncePacket {
         signature.copy_from_slice(&buf[cursor..cursor + SIGNATURE_LEN]);
         cursor += SIGNATURE_LEN;
 
-        // Единственное поле announce переменной длины — и до сих пор
-        // единственное без верхней границы (см. [`MAX_APP_DATA_LEN`]). Меряем
-        // хвост ПОСЛЕ курсора, а не длину всего буфера: у HEADER_2 впереди
-        // лишние `ADDRESS_LEN` байт transport_id, и потолок «по буферу» резал бы
-        // отрелеенные визитки на 24 Б раньше своих.
+        // The only variable-length announce field — and so far the only one without an
+        // upper bound (see [`MAX_APP_DATA_LEN`]). We measure the tail AFTER the cursor,
+        // not the length of the whole buffer: HEADER_2 has an extra `ADDRESS_LEN` bytes of
+        // transport_id in front, and a buffer-based ceiling would cut relayed cards by 24 B
+        // before its own.
         let app_data_len = buf.len() - cursor;
         if app_data_len > MAX_APP_DATA_LEN {
             return Err(AnnounceParseError::AppDataTooLong {
@@ -308,25 +308,25 @@ impl AnnouncePacket {
         })
     }
 
-    /// Проверить Ed25519-подпись и — если ML-DSA-ключ этого адреса уже известен
-    /// — пересчитать адрес (S8c). Возвращает **core-only** [`PublicIdentity`]:
-    /// слим-визитка PQ-ключа не несёт, поэтому и добавить к знанию о ключах
-    /// пира ей нечего (см. `Store::known_dest_upsert` — core-only запись не
-    /// вправе переписать проверенную).
+    /// Verify the Ed25519 signature and — if the ML-DSA key of this address is already known —
+    /// recompute the address (S8c). Returns a **core-only** [`PublicIdentity`]:
+    /// the slim card does not carry a PQ key, so there is nothing to add to the knowledge about
+    /// the peer's keys (see `Store::known_dest_upsert` — a core-only record must not
+    /// overwrite a verified one).
     ///
-    /// `known_mldsa` — параметр, а не поиск внутри, потому что решение
-    /// «проверяем адрес или принимаем подсказку» обязано приниматься явно на
-    /// каждом call-сайте:
+    /// `known_mldsa` is a parameter, not a lookup inside, because the decision
+    /// "we check the address or accept the hint" must be made explicitly at
+    /// each call site:
     ///
-    /// - `None` — о таком адресе мы ещё ничего не знаем. Адрес НЕ проверяется:
-    ///   любой узел вправе назвать любой адрес. Годится только чтобы запомнить
-    ///   путь; TOFU-решение о личности принимает человек (SEC-15), а ключи
-    ///   приезжают PQ-бандлом (A3b/A4).
-    /// - `Some(k)` — пир уже проверен (бандл подтянут). Тогда адрес
-    ///   пересчитывается из `public_key` визитки И `k`, и обязан совпасть.
-    ///   Именно эта ветка не даёт **перехватить путь известного пира**: с
-    ///   чужими core-ключами адрес не сойдётся, а подобрать core-ключи под
-    ///   готовый адрес = сломать SHA-256.
+    /// - `None` — we know nothing about such an address yet. The address is NOT checked:
+    ///   any node may name any address. Good only for remembering the path;
+    ///   the TOFU decision about identity is made by a human (SEC-15), and the keys
+    ///   arrive via the PQ bundle (A3b/A4).
+    /// - `Some(k)` — the peer is already verified (the bundle has been pulled). Then the address
+    ///   is recomputed from the card's `public_key` AND `k`, and must match.
+    ///   This very branch prevents **hijacking the path of a known peer**: with
+    ///   foreign core keys the address will not match, and picking core keys to fit a
+    ///   ready address = breaking SHA-256.
     pub fn verify(
         &self,
         known_mldsa: Option<&[u8; ML_DSA_65_PUB_LEN]>,
@@ -346,8 +346,8 @@ impl AnnouncePacket {
             return Err(AnnounceVerifyError::BadSignature);
         }
 
-        // S8c в объёме, доступном после слима: адрес коммитит к ML-DSA-ключу,
-        // значит проверить его можно ровно тогда, когда этот ключ у нас есть.
+        // S8c in the scope available after the slim: the address commits to the ML-DSA key,
+        // so it can be checked exactly when we have that key.
         if let Some(mldsa_public) = known_mldsa {
             let bound = PublicIdentity::from_core_and_mldsa(&self.public_key, mldsa_public)
                 .map_err(|_| AnnounceVerifyError::InvalidPublicKey)?;
@@ -374,12 +374,12 @@ pub enum AnnounceVerifyError {
     DestinationMismatch,
 }
 
-/// Общий `signed_data` announce (DRY между `build` и `verify`):
+/// The shared `signed_data` of an announce (DRY between `build` and `verify`):
 /// `dest_hash || pubkey || name_hash || random_hash || app_data`.
 ///
-/// A5: `mldsa_public` из подписываемого материала ушёл вместе с проводом.
-/// Привязка к PQ-ключу не потеряна, а стала транзитивной — подпись покрывает
-/// `destination_hash`, а он коммитит к ML-DSA-ключу (S8c).
+/// A5: `mldsa_public` left the signed material together with the wire.
+/// The binding to the PQ key was not lost, it became transitive — the signature covers
+/// `destination_hash`, and that commits to the ML-DSA key (S8c).
 fn build_signed_data(
     destination_hash: &[u8; ADDRESS_LEN],
     public_key: &[u8; PUBLIC_KEY_LEN],
@@ -438,13 +438,13 @@ mod tests {
         assert_eq!(parsed.app_data, app);
     }
 
-    /// A5-гейт: слим-визитка = **175 байт** и вот в таком порядке полей.
+    /// A5 gate: a slim card = **175 bytes** and in exactly this field order.
     ///
-    /// Golden-vector здесь не байт-к-байту (подпись зависит от ключа), а
-    /// раскладочный: длина + позиции полей + то, что каждое поле лежит там,
-    /// где его ждёт `from_bytes`. Ловит ровно то, ради чего затевался слайс —
-    /// молчаливое возвращение PQ-материала на провод (любое поле обратно = не
-    /// 175) и сдвиг раскладки при смене ширины адреса.
+    /// The golden vector here is not byte-for-byte (the signature depends on the key), but a
+    /// layout one: the length + the field positions + the check that each field lies where
+    /// `from_bytes` expects it. It catches exactly what the slice was for —
+    /// a silent return of PQ material to the wire (any field back = not
+    /// 175) and a layout shift when the address width changes.
     #[test]
     fn golden_vector_slim_announce_layout() {
         let id = PrivateIdentity::generate();
@@ -480,13 +480,13 @@ mod tests {
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let announce = AnnouncePacket::build(&id, &dest, make_random_hash(1), b"meta");
 
-        // Незнакомый пир: подпись сходится, identity приходит core-only —
-        // адрес по ней не вычисляется, и это видно в типе.
+        // An unknown peer: the signature checks out, the identity comes back core-only —
+        // no address is computed from it, and this is visible in the type.
         let verified = announce.verify(None).expect("должен валидироваться");
         assert!(!verified.is_pq_bound());
         assert_eq!(verified.to_bytes(), id.public().to_bytes());
 
-        // Знакомый пир: адрес пересчитывается и сходится.
+        // A known peer: the address is recomputed and matches.
         let bound = announce
             .verify(Some(&id.mldsa_public_bytes()))
             .expect("адрес обязан сойтись у известного пира");
@@ -510,35 +510,35 @@ mod tests {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(3), b"");
-        // Поменяем dest_hash на чужой, но оставим signature от исходного.
+        // We change dest_hash to a foreign one, but keep the signature from the original.
         announce.destination_hash[0] ^= 0xFF;
         let err = announce.verify(None).unwrap_err();
-        // Падает подпись (она содержит dest_hash) — до адресной проверки не доходит.
+        // The signature fails (it contains dest_hash) — the address check is never reached.
         assert!(matches!(err, AnnounceVerifyError::BadSignature));
     }
 
-    /// A5, **несущая линия обороны слим-announce**: путь уже известного пира
-    /// перехватить нельзя.
+    /// A5, **the load-bearing line of defence of the slim announce**: the path of an already
+    /// known peer cannot be hijacked.
     ///
-    /// Противник генерирует свои core-ключи, называет в визитке ЧУЖОЙ адрес и
-    /// честно подписывает её своим Ed25519 — подпись безупречна, потому что
-    /// подписывает он своё же. Отличить подделку может только пересчёт адреса,
-    /// а он возможен ровно потому, что ML-DSA-ключ жертвы у нас уже есть
-    /// (PQ-бандл подтянут, A3b/A4).
+    /// The adversary generates their own core keys, names a FOREIGN address in the card and
+    /// honestly signs it with their own Ed25519 — the signature is flawless, because
+    /// they sign their own. Only recomputing the address can expose the forgery,
+    /// and that is possible exactly because the victim's ML-DSA key is already known to us
+    /// (the PQ bundle was pulled, A3b/A4).
     ///
-    /// Обратная сторона того же теста — первая половина: без известного ключа
-    /// (`None`) та же подделка проходит. Это не дефект, а зафиксированная цена
-    /// слима (see the module doc): визитка от незнакомца =
-    /// подсказка о пути, не утверждение о личности. Если первая половина
-    /// когда-нибудь начнёт падать — кто-то вернул проверку, которой нечем
-    /// работать; если вторая — слим-announce перестал защищать известные пути.
+    /// The other side of the same test — the first half: without a known key
+    /// (`None`) the same forgery passes. This is not a defect, but the recorded price of
+    /// the slim (see the module doc): a card from a stranger =
+    /// a hint about the path, not a statement about identity. If the first half
+    /// ever starts failing — someone restored a check that has nothing to work with;
+    /// if the second — the slim announce has stopped protecting known paths.
     #[test]
     fn a5_known_peer_path_cannot_be_hijacked_unknown_peer_is_only_a_hint() {
         let victim = PrivateIdentity::generate();
         let attacker = PrivateIdentity::generate();
         let victim_dest = Destination::single_input(&victim.public(), "min", &["chat"]).unwrap();
 
-        // Визитка противника, но с адресом жертвы; подпись — его собственная.
+        // The adversary's card, but with the victim's address; the signature is their own.
         let mut forged = AnnouncePacket::build(&attacker, &victim_dest, make_random_hash(7), b"");
         forged.name_hash = victim_dest.name_hash;
         forged.destination_hash = victim_dest.hash;
@@ -551,19 +551,19 @@ mod tests {
         );
         forged.signature = attacker.sign(&signed);
 
-        // Жертва нам неизвестна ⇒ проверять нечем, подделка выглядит валидной.
+        // The victim is unknown to us ⇒ there is nothing to check against; the forgery looks valid.
         assert!(forged.verify(None).is_ok());
 
-        // Жертва известна (её ML-DSA-ключ у нас есть) ⇒ адрес не сходится.
+        // The victim is known (we have their ML-DSA key) ⇒ the address does not match.
         assert!(matches!(
             forged.verify(Some(&victim.mldsa_public_bytes())),
             Err(AnnounceVerifyError::DestinationMismatch)
         ));
     }
 
-    /// Проверка адреса действительно ЗАВИСИТ от переданного ML-DSA-ключа:
-    /// подлинная визитка с чужим ключом обязана быть отвергнута. Иначе
-    /// `known_mldsa` был бы декоративным параметром.
+    /// The address check really DEPENDS on the ML-DSA key passed in:
+    /// a genuine card with a foreign key must be rejected. Otherwise
+    /// `known_mldsa` would be a decorative parameter.
     #[test]
     fn verify_with_wrong_known_mldsa_rejects_genuine_announce() {
         let id = PrivateIdentity::generate();
@@ -595,26 +595,26 @@ mod tests {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let mut announce = AnnouncePacket::build(&id, &dest, make_random_hash(9), b"");
-        // Симулируем path-response: помечаем флаг → to_bytes выдаёт context=0x0B.
+        // Simulate a path response: set the flag → to_bytes emits context=0x0B.
         announce.is_path_response = true;
         let bytes = announce.to_bytes();
-        // context-байт после flags(1) + hops(1) + dest_hash.
+        // the context byte after flags(1) + hops(1) + dest_hash.
         assert_eq!(bytes[1 + 1 + ADDRESS_LEN], CONTEXT_PATH_RESPONSE);
 
         let parsed = AnnouncePacket::from_bytes(&bytes).unwrap();
         assert!(parsed.is_path_response);
-        // Подпись остаётся валидной — она не покрывает context.
+        // The signature stays valid — it does not cover the context.
         let verified = parsed
             .verify(Some(&id.mldsa_public_bytes()))
             .expect("path-response announce должен валидироваться");
         assert_eq!(verified.to_bytes(), id.public().to_bytes());
     }
 
-    /// Граница потолка `app_data` на приёме, снятая с обеих сторон одним
-    /// тестом: 512 Б проходят, 513 отвергаются, и отказ НАЗВАН — с точными
-    /// числами, а не «какой-то ошибкой». Точные числа тут не украшение: на
-    /// `AppDataTooLong` завязан warn-лог в `try_parse_packet`, и если потолок
-    /// однажды поедет, упадёт именно этот assert, а не сеть.
+    /// The boundary of the `app_data` ceiling on receive, pinned from both sides by one
+    /// test: 512 B pass, 513 are rejected, and the rejection is NAMED — with exact
+    /// numbers, not "some error". The exact numbers are no decoration here: the
+    /// warn log in `try_parse_packet` is tied to `AppDataTooLong`, and if the ceiling
+    /// ever moves, exactly this assert fails, not the network.
     #[test]
     fn from_bytes_accepts_app_data_at_cap_and_rejects_one_byte_over() {
         assert_eq!(
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(at_cap.len(), 687, "175 Б визитки + 512 Б app_data");
         let parsed = AnnouncePacket::from_bytes(&at_cap).expect("ровно потолок обязан пройти");
         assert_eq!(parsed.app_data.len(), MAX_APP_DATA_LEN);
-        // Подпись покрывает app_data — принятая визитка обязана остаться валидной.
+        // The signature covers app_data — an accepted card must remain valid.
         assert!(parsed.verify(Some(&id.mldsa_public_bytes())).is_ok());
 
         let over = AnnouncePacket::build(
@@ -653,11 +653,11 @@ mod tests {
         assert_eq!(max, 512);
     }
 
-    /// Потолок меряется по `app_data`, а не по длине буфера. У HEADER_2 впереди
-    /// ещё `ADDRESS_LEN` (24) байт transport_id, поэтому проверка вида
-    /// `buf.len() > MIN_ANNOUNCE_LEN_HEADER1 + MAX_APP_DATA_LEN` тихо съедала бы
-    /// 24 Б у КАЖДОЙ отрелеенной визитки — то есть ровно у тех, что пришли
-    /// издалека и нужнее всего.
+    /// The ceiling is measured by `app_data`, not by the buffer length. HEADER_2 has
+    /// `ADDRESS_LEN` (24) bytes of transport_id in front, so a check of the form
+    /// `buf.len() > MIN_ANNOUNCE_LEN_HEADER1 + MAX_APP_DATA_LEN` would silently eat
+    /// 24 B of EVERY relayed card — that is, exactly of those that came
+    /// from afar and need it most.
     #[test]
     fn app_data_cap_is_measured_past_the_header2_transport_id() {
         let id = PrivateIdentity::generate();
@@ -678,11 +678,11 @@ mod tests {
         assert_eq!(parsed.transport_id, Some([0x33; ADDRESS_LEN]));
     }
 
-    /// Свидетель самого дефекта `ANNOUNCE-APP-DATA-NO-RX-CAP`: визитка от
-    /// незнакомца на 64 КиБ — столько пропускали read-буферы всех транспортов
-    /// (TCP/UDP/BLE по 64 КиБ, HDLC вообще без потолка кадра), и ровно столько
-    /// мы прежде копировали в `Vec` и гнали через Ed25519-verify. Число 65 361 =
-    /// 64 КиБ минус 175 Б самой визитки — то, что физически доезжало.
+    /// The witness of the defect `ANNOUNCE-APP-DATA-NO-RX-CAP` itself: a card from a
+    /// stranger at 64 KiB — that is how much all the transport read buffers passed
+    /// (TCP/UDP/BLE at 64 KiB each, HDLC with no frame ceiling at all), and exactly that much
+    /// we used to copy into a `Vec` and run through Ed25519 verify. The number 65,361 =
+    /// 64 KiB minus 175 B of the card itself — what physically arrived.
     #[test]
     fn a_sixty_four_kib_announce_from_a_stranger_is_rejected_by_name() {
         const TRANSPORT_DE_FACTO_APP_DATA: usize = 64 * 1024 - MIN_ANNOUNCE_LEN_HEADER1;
@@ -707,13 +707,13 @@ mod tests {
         assert_eq!(max, MAX_APP_DATA_LEN);
     }
 
-    /// Контрольная рука к трём тестам выше: наша СОБСТВЕННАЯ сегодняшняя
-    /// визитка (187 Б на проводе, `app_data` = 12 Б — замер `line_convergence`)
-    /// проходит потолок с запасом ×42. Если фикс когда-нибудь начнёт резать
-    /// свой же трафик, упадёт этот тест, а не полевая сеть.
+    /// A control arm to the three tests above: our OWN current card
+    /// (187 B on the wire, `app_data` = 12 B — the `line_convergence` measurement)
+    /// passes the ceiling with a ×42 margin. If the fix ever starts cutting
+    /// its own traffic, this test fails, not the field network.
     #[test]
     fn our_own_wire_announce_passes_the_cap_with_measured_margin() {
-        // 12 Б — profile v2 c 5-байтовым именем: тег + (2+5) + (2+0) + (2+0).
+        // 12 B — profile v2 with a 5-byte name: tag + (2+5) + (2+0) + (2+0).
         const OUR_APP_DATA_LEN: usize = 12;
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
@@ -737,7 +737,7 @@ mod tests {
         let dest = Destination::single_input(&id.public(), "min", &["chat"]).unwrap();
         let announce = AnnouncePacket::build(&id, &dest, make_random_hash(10), b"");
         let mut bytes = announce.to_bytes();
-        bytes[1 + 1 + ADDRESS_LEN] = 0x42; // неизвестный context
+        bytes[1 + 1 + ADDRESS_LEN] = 0x42; // unknown context
         assert!(matches!(
             AnnouncePacket::from_bytes(&bytes),
             Err(AnnounceParseError::UnexpectedContext(0x42))

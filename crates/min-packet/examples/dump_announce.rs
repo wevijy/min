@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сгенерировать announce-пакет детерминированно по seed'ам, вывести в stdout как KEY=VALUE.
+//! Generate an announce packet deterministically from seeds, output to stdout as KEY=VALUE.
 //!
-//! Запуск:
+//! Run:
 //! ```sh
 //! cargo run -p min-packet --example dump_announce -- \
 //!     --sign-seed <hex32> --enc-seed <hex32> \
@@ -9,12 +9,12 @@
 //!     --random-hash <hex10> [--app-data <hex>]
 //! ```
 //!
-//! Используется в interop golden-test против reference python-rns
-//! (`tests/interop/verify_announce.py`). seeds в hex по 64 символа = 32 байта каждый.
+//! Used in the interop golden test against the reference python-rns
+//! (`tests/interop/verify_announce.py`). Seeds in hex, 64 characters = 32 bytes each.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in the library" (workspace lint
+// print_stdout) does not apply to it, so it is allowed locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::{Destination, PrivateIdentity};

@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PQ-BODY-1 P3-B.4: офлайн пост-квантовый конверт (ver=3) для store-and-forward
-//! доставки приватного 1-1 тела, когда получатель офлайн (нет живого secure-Link).
+//! PQ-BODY-1 P3-B.4: post-quantum offline envelope (ver=3) for store-and-forward
+//! delivery of a private 1-1 body when the recipient is offline (no live secure Link).
 //!
-//! Строится поверх P3-A one-shot offline-seal (гибрид X25519∧ML-KEM-1024,
+//! Built on top of the P3-A one-shot offline seal (hybrid X25519∧ML-KEM-1024,
 //! [`crate::pqxdh::offline_seal_derive`]) + wire-AEAD (XChaCha20-Poly1305,
-//! `min_crypto::aead`). **Anti-harvest-now-decrypt-later**: атакующему нужно
-//! сломать И X25519, И ML-KEM-1024, чтобы восстановить ключ. Это единственный
-//! живой офлайн-конверт — классический X25519-only `ver=2` удалён (`PKT-F18`).
+//! `min_crypto::aead`). **Anti-harvest-now-decrypt-later**: an attacker must
+//! break BOTH X25519 AND ML-KEM-1024 to recover the key. This is the only
+//! live offline envelope — the classical X25519-only `ver=2` was removed (`PKT-F18`).
 //!
-//! Wire-формат:
+//! Wire format:
 //! ```text
 //! 0xC0 || ver=3 || dest_hash(ADDRESS_LEN) || eph_x25519_pub(32) || mlkem_ct(1568) || aead_wire
 //! ```
-//! где `aead_wire = aead::seal(XChaChaPqHybrid, key32, aad = eph_pub ‖ mlkem_ct, body)`
-//! (`suite_tag(1) ‖ nonce(24) ‖ ct ‖ poly1305_tag(16)`), а
+//! where `aead_wire = aead::seal(XChaChaPqHybrid, key32, aad = eph_pub ‖ mlkem_ct, body)`
+//! (`suite_tag(1) ‖ nonce(24) ‖ ct ‖ poly1305_tag(16)`), and
 //! `key32 = HKDF(X25519(eph, static_x) ‖ ML-KEM.decap, info = dest_hash ‖ "min-offline-seal-v1")`.
 //!
-//! **Prefix и версия — single-source `min_crypto::propagation`**: propagation-
-//! нода роутит по outer-заголовку (`parse_envelope_outer`), конверт остаётся
-//! для неё непрозрачным (нет ни X25519-priv, ни ML-KEM-dk).
-//! `mlkem_ct` и `eph_pub` вплетены в AEAD-AAD ⇒ подмена любого ломает тег.
+//! **Prefix and version — single source `min_crypto::propagation`**: the propagation
+//! node routes by the outer header (`parse_envelope_outer`); the envelope stays
+//! opaque to it (it has neither the X25519 priv nor the ML-KEM dk).
+//! `mlkem_ct` and `eph_pub` are woven into the AEAD AAD ⇒ tampering with either breaks the tag.
 
 use min_crypto::aead::{self, AeadError, AEAD_MIN_WIRE_LEN};
 use min_crypto::propagation::{
@@ -36,36 +36,36 @@ use crate::pqxdh::{
 use crate::RatchetError;
 use x25519_dalek::StaticSecret as X25519Secret;
 
-/// Версия офлайн PQ-конверта = версия propagation-конверта на wire
-/// (single-source `min_crypto::propagation`, чтобы номер жил в одном месте).
+/// Version of the offline PQ envelope = the version of the propagation envelope on the wire
+/// (single source `min_crypto::propagation`, so the number lives in one place).
 pub const OFFLINE_ENVELOPE_VER: u8 = PROPAGATION_ENVELOPE_VER_PQ;
-/// То же тело + 32-байтный штамп-PoW в хвосте (`PKT-F10b`).
+/// The same body + a 32-byte stamp PoW in the tail (`PKT-F10b`).
 pub const OFFLINE_ENVELOPE_VER_STAMPED: u8 = PROPAGATION_ENVELOPE_VER_PQ_STAMPED;
 
-/// Байт версии принадлежит живому офлайн-конверту (`3` без штампа либо `4`
-/// со штампом). Дешёвая проверка ДО [`open_offline_envelope`] — держится
-/// здесь, чтобы «какие версии живы» не размножалось по call-сайтам: ровно
-/// на этом сломался `PKT-F18` (сожжённые `1`/`2` жили в трёх местах).
+/// The version byte belongs to the live offline envelope (`3` without a stamp or `4`
+/// with a stamp). A cheap check BEFORE [`open_offline_envelope`] — it lives
+/// here so that "which versions are alive" does not multiply across call sites: exactly
+/// this is where `PKT-F18` broke (burnt `1`/`2` lived in three places).
 pub fn is_offline_envelope_version(ver: u8) -> bool {
     ver == OFFLINE_ENVELOPE_VER || ver == OFFLINE_ENVELOPE_VER_STAMPED
 }
 
-/// Ширина `dest_hash` в offline-конверте = ширина адреса
+/// Width of `dest_hash` in the offline envelope = the width of the address
 /// ([`min_identity::ADDRESS_LEN`]).
 const DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
 const EPH_PUB_LEN: usize = 32;
-/// Длина фикс-заголовка: prefix(1) + ver(1) + dest_hash(ADDRESS_LEN = 24) + eph_pub(32).
+/// Length of the fixed header: prefix(1) + ver(1) + dest_hash(ADDRESS_LEN = 24) + eph_pub(32).
 pub const OFFLINE_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
-/// Минимальная длина валидного конверта: заголовок + ML-KEM ct + минимум AEAD-wire.
+/// Minimum length of a valid envelope: header + ML-KEM ct + minimum AEAD wire.
 pub const OFFLINE_ENVELOPE_MIN_LEN: usize =
     OFFLINE_ENVELOPE_HEADER_LEN + MLKEM1024_CT_LEN + AEAD_MIN_WIRE_LEN;
 
-/// suite офлайн-конверта (max-security cutover, тот же что весь wire после S3).
+/// Suite of the offline envelope (max-security cutover, the same as all wire after S3).
 const SUITE: CryptoSuite = CryptoSuite::XChaChaPqHybrid;
 
-/// AAD офлайн-AEAD: `eph_x25519_pub(32) ‖ mlkem_ct(1568)`. Вплетает оба KEM-
-/// материала в Poly1305-тег ⇒ их подмена делает open неуспешным (tamper-evidence
-/// поверх FO implicit-reject самого ML-KEM).
+/// AAD of the offline AEAD: `eph_x25519_pub(32) ‖ mlkem_ct(1568)`. It weaves both KEM
+/// materials into the Poly1305 tag ⇒ substituting either makes open fail
+/// on top of the FO implicit-reject of ML-KEM itself.
 fn build_aad(eph_pub: &[u8; EPH_PUB_LEN], mlkem_ct: &[u8; MLKEM1024_CT_LEN]) -> Vec<u8> {
     let mut aad = Vec::with_capacity(EPH_PUB_LEN + MLKEM1024_CT_LEN);
     aad.extend_from_slice(eph_pub);
@@ -73,11 +73,11 @@ fn build_aad(eph_pub: &[u8; EPH_PUB_LEN], mlkem_ct: &[u8; MLKEM1024_CT_LEN]) -> 
     aad
 }
 
-/// Запечатать `body` для офлайн-получателя по его СТАТИЧЕСКИМ пре-ключам
-/// (`recipient_x25519_pub` + `recipient_mlkem_ek`, из его announce). `body` —
-/// уже сериализованное и подписанное отправителем LXMF-тело (sender-auth =
-/// подпись внутри body, не задача этого слоя). Round-trip не требуется —
-/// получатель офлайн.
+/// Seal `body` for an offline recipient under his STATIC pre-keys
+/// (`recipient_x25519_pub` + `recipient_mlkem_ek`, from his announce). `body` is
+/// the already serialized and sender-signed LXMF body (sender auth =
+/// the signature inside the body, not this layer's job). A round trip is not required —
+/// the recipient is offline.
 pub fn seal_offline_envelope(
     recipient_dest_hash: &[u8; DEST_HASH_LEN],
     recipient_x25519_pub: &[u8; EPH_PUB_LEN],
@@ -93,12 +93,12 @@ pub fn seal_offline_envelope(
     )
 }
 
-/// `PKT-F10b`: **тело** штампованного конверта (`ver=4`) — всё, кроме
-/// 32-байтного штампа. Собирается отдельным вызовом, потому что штамп
-/// считается ПО ЭТИМ байтам (`material = SHA-256(тело)`, см.
-/// `min_node::stamp::envelope_stamp_material`): сначала тело, потом работа,
-/// потом дописать хвост. Версия внутри тела уже `4` ⇒ штамп коммитит и к ней,
-/// и его нельзя переставить на неоплаченный `ver=3`.
+/// `PKT-F10b`: the **body** of a stamped envelope (`ver=4`) — everything except the
+/// 32-byte stamp. It is assembled by a separate call, because the stamp
+/// is computed OVER THESE BYTES (`material = SHA-256(body)`, see
+/// `min_node::stamp::envelope_stamp_material`): first the body, then the work,
+/// then append the tail. The body's version is `4` ⇒ the stamp commits to it too, and
+/// it cannot be moved onto an unpaid `ver=3`.
 pub fn seal_offline_envelope_stamped_body(
     recipient_dest_hash: &[u8; DEST_HASH_LEN],
     recipient_x25519_pub: &[u8; EPH_PUB_LEN],
@@ -138,8 +138,8 @@ fn seal_with_version(
     recipient_mlkem_ek: &[u8; MLKEM1024_EK_LEN],
     body: &[u8],
 ) -> Result<Vec<u8>, RatchetError> {
-    // context = dest_hash (привязка к адресату; domain-tag "min-offline-seal-v1"
-    // добавляется внутри offline_seal_derive).
+    // context = dest_hash (binding to the addressee; domain tag "min-offline-seal-v1"
+    // is added inside offline_seal_derive).
     let ctx = offline_seal_context(recipient_dest_hash);
     let sender = offline_seal_derive(recipient_x25519_pub, recipient_mlkem_ek, &ctx)?;
 
@@ -157,7 +157,7 @@ fn seal_with_version(
     Ok(out)
 }
 
-/// Разобранный outer-слой конверта (borrow исходных байт). Node-side роутит по
+/// Parsed outer layer of the envelope (borrowed from the source bytes). Node-side routes by
 /// `dest_hash`; `mlkem_ct`/`aead_wire` — recipient-side.
 pub struct OfflineEnvelopeOuter<'a> {
     pub dest_hash: [u8; DEST_HASH_LEN],
@@ -166,12 +166,12 @@ pub struct OfflineEnvelopeOuter<'a> {
     pub aead_wire: &'a [u8],
 }
 
-/// Разобрать конверт БЕЗ криптографии (валидация prefix/ver/длины + нарезка
-/// полей). Fail-closed: неизвестный prefix/version или короткий буфер ⇒ Err.
+/// Parse the envelope WITHOUT cryptography (validation of prefix/ver/length +
+/// splitting of fields). Fail-closed: unknown prefix/version or a short buffer ⇒ Err.
 ///
-/// `ver=4` разбирается так же, как `ver=3`, только `aead_wire` НЕ включает
-/// хвостовые 32 байта штампа: получателю штамп не нужен (его проверила нода),
-/// но съесть его в AEAD-хвост нельзя — тег не сойдётся.
+/// `ver=4` is parsed the same as `ver=3`, except that `aead_wire` does NOT include the
+/// trailing 32 bytes of the stamp: the recipient does not need the stamp (the node checked it),
+/// but it cannot be eaten into the AEAD tail — the tag would not match.
 pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, RatchetError> {
     let stamped = bytes.get(1) == Some(&OFFLINE_ENVELOPE_VER_STAMPED);
     let stamp_tail = if stamped { ENVELOPE_STAMP_LEN } else { 0 };
@@ -211,13 +211,13 @@ pub fn parse_offline_envelope(bytes: &[u8]) -> Result<OfflineEnvelopeOuter<'_>, 
     })
 }
 
-/// Recipient-side: восстановить ключ и расшифровать. X25519-half берётся из
-/// долговременного enc-ключа `me` (`PrivateIdentity::diffie_hellman`, тот же
-/// ключ, что published в announce `public_key`);
-/// ML-KEM-half — из статического `recipient_mlkem_dk`
-/// ([`crate::pqxdh::derive_static_mlkem_from_seed`] над `me.mlkem_derivation_seed()`).
-/// Возвращает `(dest_hash, body)`. AEAD-tag не сошёлся (tamper / чужой ключ /
-/// неверный пре-ключ) ⇒ `Err(OfflineEnvelope)`.
+/// Recipient side: restore the key and decrypt. The X25519 half is taken from the
+/// long-term enc key of `me` (`PrivateIdentity::diffie_hellman`, the same
+/// key that is published in the announce `public_key`);
+/// the ML-KEM half — from the static `recipient_mlkem_dk`
+/// ([`crate::pqxdh::derive_static_mlkem_from_seed`] over `me.mlkem_derivation_seed()`).
+/// Returns `(dest_hash, body)`. AEAD tag mismatch (tamper / wrong key /
+/// wrong pre-key) ⇒ `Err(OfflineEnvelope)`.
 pub fn open_offline_envelope(
     me: &PrivateIdentity,
     recipient_mlkem_dk: &OfflineDecapKey,
@@ -226,8 +226,8 @@ pub fn open_offline_envelope(
     let outer = parse_offline_envelope(bytes)?;
     let ctx = offline_seal_context(&outer.dest_hash);
     let x_ss = me.diffie_hellman(&outer.eph_x25519_pub);
-    // `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка отправителя пришла с
-    // провода вместе с конвертом.
+    // `X25519-LOW-ORDER-UNCHECKED`: the sender's ephemeral point came from
+    // the wire together with the envelope.
     if !min_identity::x25519_shared_is_contributory(&x_ss) {
         return Err(RatchetError::DegenerateX25519);
     }
@@ -238,18 +238,18 @@ pub fn open_offline_envelope(
     Ok((outer.dest_hash, body))
 }
 
-/// `PREKEY-ROTATION` S1: то же открытие, но ОБЕ приватные половины подаются
-/// явно — из ротируемого слота ([`crate::prekey_rotation`]), а не из личности.
+/// `PREKEY-ROTATION` S1: the same opening, but BOTH private halves are passed
+/// explicitly — from the rotated slot ([`crate::prekey_rotation`]), not from the identity.
 ///
-/// Отличие от [`open_offline_envelope`] ровно одно и оно принципиальное: там
-/// X25519-половина берётся у `PrivateIdentity` (долговременный enc-ключ, тот
-/// же, что в уравнении адреса), и ротироваться она поэтому не может. Здесь
-/// X25519 — ключ слота, и после стирания слота обе половины гибрида исчезают
-/// вместе. Ротация одной только ML-KEM-половины оставила бы прямую секретность
-/// висеть на единственном примитиве.
+/// The difference from [`open_offline_envelope`] is exactly one and it is principled: there the
+/// X25519 half is taken from `PrivateIdentity` (the long-term enc key, the same
+/// as in the address equation), so it cannot rotate. Here
+/// X25519 is the slot's key, and after the slot is erased both halves of the hybrid disappear
+/// together. Rotating only the ML-KEM half would have left forward secrecy
+/// hanging on a single primitive.
 ///
-/// Функция **пробная**: вызывающий перебирает живые слоты, и «не тот слот»
-/// здесь штатный исход, а не происшествие.
+/// The function is **a probe**: the caller iterates over the live slots, and "not this slot"
+/// here is the normal outcome, not an incident.
 pub fn open_offline_envelope_with_keys(
     recipient_x25519_priv: &X25519Secret,
     recipient_mlkem_dk: &OfflineDecapKey,
@@ -257,7 +257,7 @@ pub fn open_offline_envelope_with_keys(
 ) -> Result<([u8; DEST_HASH_LEN], Vec<u8>), RatchetError> {
     let outer = parse_offline_envelope(bytes)?;
     let ctx = offline_seal_context(&outer.dest_hash);
-    // Low-order-проверка эфемерной точки живёт внутри `offline_seal_recover`.
+    // The low-order check of the ephemeral point lives inside `offline_seal_recover`.
     let key = offline_seal_recover(
         recipient_mlkem_dk,
         recipient_x25519_priv,
@@ -277,8 +277,8 @@ mod tests {
     use crate::pqxdh::derive_static_mlkem_from_seed;
     use min_identity::ADDRESS_LEN;
 
-    /// Реальный получатель: одна `PrivateIdentity` даёт и долговременный X25519
-    /// (enc-ключ), и детерминированный статический ML-KEM пре-ключ.
+    /// The real recipient: one `PrivateIdentity` gives both the long-term X25519
+    /// (enc key) and the deterministic static ML-KEM pre-key.
     fn recipient() -> (
         PrivateIdentity,
         OfflineDecapKey,
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(env[0], PROPAGATION_ENVELOPE_PREFIX);
         assert_eq!(env[1], OFFLINE_ENVELOPE_VER);
         assert_eq!(&env[2..2 + DEST_HASH_LEN], &dh);
-        // eph_pub сразу за dest_hash, затем mlkem_ct, затем aead_wire.
+        // eph_pub right after dest_hash, then mlkem_ct, then aead_wire.
         let ct_at = OFFLINE_ENVELOPE_HEADER_LEN;
         assert_eq!(env[ct_at..ct_at + MLKEM1024_CT_LEN].len(), MLKEM1024_CT_LEN);
         assert_eq!(
@@ -344,7 +344,7 @@ mod tests {
     fn wrong_recipient_cannot_open() {
         let (_id, _dk, ek, x_pub, dh) = recipient();
         let env = seal_offline_envelope(&dh, &x_pub, &ek, b"secret").expect("seal");
-        // Чужой получатель (другой identity ⇒ другой X25519 И другой ML-KEM dk).
+        // A foreign recipient (another identity ⇒ another X25519 AND another ML-KEM dk).
         let other = PrivateIdentity::from_seeds([0x99u8; 32], [0x88u8; 32]);
         let (other_dk, _ek2) = derive_static_mlkem_from_seed(&other.mlkem_derivation_seed());
         let err = open_offline_envelope(&other, &other_dk, &env).unwrap_err();
@@ -355,7 +355,7 @@ mod tests {
     fn tampered_mlkem_ct_breaks_open() {
         let (id, dk, ek, x_pub, dh) = recipient();
         let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"binding").expect("seal");
-        // Порча первого байта ML-KEM ct (offset 50).
+        // Corrupting the first byte of the ML-KEM ct (offset 50).
         env[50] ^= 0xFF;
         let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
         assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
@@ -365,7 +365,7 @@ mod tests {
     fn tampered_eph_pub_breaks_open() {
         let (id, dk, ek, x_pub, dh) = recipient();
         let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"eph").expect("seal");
-        env[18] ^= 0x01; // первый байт eph_pub
+        env[18] ^= 0x01; //         env[18] ^= 0x01; // the first byte of eph_pub
         let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
         assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
     }
@@ -375,14 +375,14 @@ mod tests {
         let (id, dk, ek, x_pub, dh) = recipient();
         let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"aead").expect("seal");
         let n = env.len();
-        env[n - 1] ^= 0x01; // последний байт poly1305-тега
+        env[n - 1] ^= 0x01; //         env[n - 1] ^= 0x01; // the last byte of the poly1305 tag
         let err = open_offline_envelope(&id, &dk, &env).unwrap_err();
         assert!(matches!(err, RatchetError::OfflineEnvelope(_)));
     }
 
     #[test]
     fn tampered_dest_hash_breaks_open() {
-        // dest_hash входит в HKDF-context ⇒ подмена даёт другой ключ ⇒ AEAD fail.
+        // dest_hash is part of the HKDF context ⇒ a substitution gives another key ⇒ AEAD fail.
         let (id, dk, ek, x_pub, dh) = recipient();
         let mut env = seal_offline_envelope(&dh, &x_pub, &ek, b"ctx-bind").expect("seal");
         env[2] ^= 0x01;
@@ -400,7 +400,7 @@ mod tests {
             parse_offline_envelope(&bad_prefix),
             Err(RatchetError::OfflineEnvelope(_))
         ));
-        env[1] = 2; // сожжённый ver=2 (`PKT-F18`) — не принимаем
+        env[1] = 2; //         env[1] = 2; // burnt ver=2 (`PKT-F18`) — not accepted
         assert!(matches!(
             parse_offline_envelope(&env),
             Err(RatchetError::OfflineEnvelope(_))
@@ -414,29 +414,29 @@ mod tests {
             Err(RatchetError::OfflineEnvelope(_))
         ));
     }
-    /// Каноническая малопорядковая точка Curve25519 (порядок 8) — тот же
-    /// список, что у libsodium. X25519 с ней даёт 32 нуля при ЛЮБОМ секрете.
+    /// The canonical low-order point of Curve25519 (order 8) — the same
+    /// list as in libsodium. X25519 with it gives 32 zeros for ANY secret.
     const LOW_ORDER_X25519: [u8; 32] = [
         0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
         0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
         0xb8, 0x00,
     ];
 
-    /// `X25519-LOW-ORDER-UNCHECKED`: эфемерная точка конверта подменена на
-    /// малопорядковую ⇒ X25519-половина гибрида вырождается в нули, и её
-    /// вклад в ключ исчезает. Отвергаем ДО вывода ключа — отдельной ошибкой,
-    /// а не «tag не сошёлся»: причина здесь другая, и различать их нужно.
+    /// `X25519-LOW-ORDER-UNCHECKED`: the ephemeral point of the envelope is replaced with a
+    /// low-order one ⇒ the X25519 half of the hybrid degenerates to zeros, and its
+    /// contribution vanishes. We reject BEFORE key derivation, with its own error,
+    /// not as a "tag mismatch": the cause is different, and the two must be told apart.
     #[test]
     fn degenerate_ephemeral_point_is_refused() {
         let (id, dk, ek, x_pub, dh) = recipient();
         let env = seal_offline_envelope(&dh, &x_pub, &ek, b"secret").expect("seal");
-        // Контрольная рука: нетронутый конверт на этой же сцене открывается.
+        // Control arm: an untouched envelope in this same scene opens.
         open_offline_envelope(&id, &dk, &env).expect("честный конверт обязан открываться");
 
         let mut forged = env.clone();
         let eph_at = OFFLINE_ENVELOPE_HEADER_LEN - 32;
         forged[eph_at..eph_at + 32].copy_from_slice(&LOW_ORDER_X25519);
-        // Справка об исполнении: сцена та — DH получателя действительно нулевой.
+        // Evidence of execution: the scene is that one — the recipient's DH really is zero.
         assert_eq!(
             id.diffie_hellman(&LOW_ORDER_X25519),
             [0u8; 32],

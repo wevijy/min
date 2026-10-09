@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Password-based KDF — Argon2id с параметрами OWASP mobile-минимума.
+//! Password-based KDF — Argon2id with the OWASP mobile minimum parameters.
 //!
-//! Единственное объявление параметров и единственная реализация деривации.
-//! До этого блок был скопирован в [`crate::backup`] и [`crate::recovery`]
-//! побайтово, а инвариант «параметры обязаны совпадать» держался
-//! комментарием. Смена параметров ⇒ новая версия blob-формата (`MNR2`/`MNB2`),
-//! см. док соответствующего модуля.
+//! The single declaration of the parameters and the single implementation of the derivation.
+//! Before this, the block was copied into [`crate::backup`] and [`crate::recovery`]
+//! byte for byte, and the invariant "the parameters must match" was held
+//! by a comment. Changing the parameters ⇒ a new blob format version (`MNR2`/`MNB2`),
+//! see the doc of the corresponding module.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use zeroize::Zeroizing;
 
 use crate::at_rest::DEK_LEN;
 
-/// OWASP Password Storage Cheat Sheet — Argon2id mobile-минимум:
+/// OWASP Password Storage Cheat Sheet — Argon2id mobile minimum:
 /// m=19456 KiB (~19 MiB), t=2, p=1.
 const ARGON2_M_COST: u32 = 19_456;
 const ARGON2_T_COST: u32 = 2;
 const ARGON2_P_COST: u32 = 1;
 
-/// Длина криптослучайной соли, свежей на каждый вызов `wrap`.
+/// Length of the cryptographic salt, fresh for each `wrap` call.
 pub(crate) const SALT_LEN: usize = 16;
 
-/// `Argon2id(password, salt)` → 32-байтовый KEK в [`Zeroizing`] (зануляется
-/// при выходе из области видимости).
+/// `Argon2id(password, salt)` → a 32-byte KEK in [`Zeroizing`] (wiped
+/// when it goes out of scope).
 ///
-/// Ошибка возвращается строкой: вызывающий заворачивает её в собственный
-/// вариант (`BackupError::Kdf` / `RecoveryError::Kdf`).
+/// The error is returned as a string: the caller wraps it in its own
+/// variant (`BackupError::Kdf` / `RecoveryError::Kdf`).
 pub(crate) fn argon2id_kek(
     password: &[u8],
     salt: &[u8],

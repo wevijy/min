@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Link layer packets: `LINK_REQUEST` (initiator → responder) и `LINK_PROOF` /
-//! `LRPROOF` (responder → initiator). Подробный wire-format и crypto-derivation
-//! — см. `docs/rns-diff/link.md`.
+//! Link layer packets: `LINK_REQUEST` (initiator → responder) and `LINK_PROOF` /
+//! `LRPROOF` (responder → initiator). For the detailed wire format and crypto derivation
+//! see `docs/rns-diff/link.md`.
 //!
-//! Reference: `python-rns/RNS/Link.py` (читается как описание формата).
+//! Reference: `python-rns/RNS/Link.py` (read as a description of the format).
 
 use min_identity::{ADDRESS_LEN, ML_DSA_65_SIG_LEN};
 use sha2::{Digest, Sha256};
@@ -11,60 +11,61 @@ use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType, TransportType};
 
-/// Reticulum MTU (`RNS.Reticulum.MTU`). Идёт в signalling_bytes.
+/// Reticulum MTU (`RNS.Reticulum.MTU`). Goes into signalling_bytes.
 pub const RNS_MTU: u32 = 500;
 /// The mode field of `signalling_bytes`: RNS's `Link.MODE_AES256_CBC` value,
 /// sent only to fill the field. No receiver reads it (`docs/rns-diff/link.md`
 /// G7); the Link is sealed with XChaCha20-Poly1305 under suite `0x02`
 /// whatever the field says.
 pub const SIGNALLING_MODE: u8 = 0x01;
-/// Context-байт LR-пакета: NONE.
+/// Context byte of the LR packet: NONE.
 pub const LR_CONTEXT_NONE: u8 = 0x00;
-/// Context-байт LP-пакета: LRPROOF (`Packet.LRPROOF = 0xFF`).
+/// Context byte of the LP packet: LRPROOF (`Packet.LRPROOF = 0xFF`).
 pub const LRPROOF_CONTEXT: u8 = 0xFF;
 
 const ECPUB_LEN: usize = min_identity::X25519_PUB_LEN;
-/// `signalling_bytes` всегда 3 байта.
+/// `signalling_bytes` is always 3 bytes.
 pub const SIGNALLING_LEN: usize = 3;
 const SIG_LEN: usize = min_identity::ED25519_SIG_LEN;
-/// S6-A4: длина ML-KEM-1024 encapsulation-key в PQ-LinkRequest.
+/// S6-A4: length of the ML-KEM-1024 encapsulation key in the PQ LinkRequest.
 pub const MLKEM_EK_LEN: usize = 1568;
-/// S6-A4: длина ML-KEM-1024 ciphertext в PQ-LinkProof.
+/// S6-A4: length of the ML-KEM-1024 ciphertext in the PQ LinkProof.
 pub const MLKEM_CT_LEN: usize = 1568;
-/// S8c-6: длина ML-DSA-65 подписи в PQ-LinkProof (hybrid Ed25519+ML-DSA proof).
+/// S8c-6: length of the ML-DSA-65 signature in the PQ LinkProof (hybrid Ed25519+ML-DSA).
 pub const MLDSA_SIG_LEN: usize = ML_DSA_65_SIG_LEN; // 3309
 
-/// Ширина `link_id` — 16 байт, и это **не** ширина адреса.
+/// The `link_id` width is 16 bytes, and this is **not** the width of the address.
 ///
-/// `link_id` живёт ровно столько, сколько живёт линк, и уникален лишь среди
-/// одновременно открытых линков узла; подмена чужого линка защищена не им, а
-/// session-ключом (пакет с чужим link_id не пройдёт AEAD). Поэтому при
-/// расширении адреса (A1) `link_id` остаётся 16-байтовым — иначе каждый
-/// link-адресованный data-пакет, самый частый пакет в разговоре, вырос бы
-/// на 8 байт без выигрыша в стойкости.
+/// `link_id` lives exactly as long as the link does, and is unique only among
+/// the links open at the same time on the node; the substitution of someone else's link is
+/// protected by the session key, not by it (a packet with a foreign link_id fails AEAD). Therefore
+/// when the address is widened (A1), `link_id` stays 16 bytes — otherwise every
+/// link-addressed data packet, the most frequent packet in a conversation, would grow
+/// by 8 bytes without any gain in strength.
 ///
-/// Держится отдельной константой именно для того, чтобы `link_id` не поехал
-/// за адресом при следующем изменении ширины.
+/// It is kept as a separate constant precisely so that `link_id` does not drift
+/// with the address at the next width change.
 pub const LINK_ID_LEN: usize = 16;
 
 const LR_HEADER_LEN: usize = crate::mtu::HEADER_MINSIZE_SINGLE; // 27
 const LR_PAYLOAD_MIN: usize = ECPUB_LEN * 2; // 64
 const LR_PAYLOAD_MAX: usize = ECPUB_LEN * 2 + SIGNALLING_LEN; // 67
-/// A-S1-persist-startup-wiring S2 + RESTORE-MARKER-UNLINKABLE (волна 4, рука
-/// N): размер restore-marker'а в LR-payload = 8B epoch (u64 BE) + 16B salt +
-/// 16B blinded-fingerprint = 40B. До правки маркер нёс голый 16B
-/// `fingerprint` (mirror `min_ratchet::StateFingerprint`) неизменным между
-/// реконнектами одной пары — пассивный наблюдатель коррелировал сессии по
-/// нему (замер волны 3). `salt` свежий на каждой попытке ⇒ `blinded =
-/// SHA-256(fingerprint‖salt)[:16]` меняется каждый реконнект.
+/// A-S1-persist-startup-wiring S2 + RESTORE-MARKER-UNLINKABLE (wave 4, arm
+/// N): the size of the restore marker in the LR payload = 8B epoch (u64 BE) + 16B salt +
+/// 16B blinded fingerprint = 40B. Before the fix the marker carried a bare 16B
+/// `fingerprint` (mirror of `min_ratchet::StateFingerprint`), unchanged between
+/// reconnects of one pair — a passive observer correlated sessions by
+/// it (wave-3 measurement). `salt` is fresh on each attempt ⇒ `blinded =
+/// SHA-256(fingerprint‖salt)[:16]` changes on every reconnect.
 pub const RESTORE_MARKER_LEN: usize = 8 + 16 + 16; // 40
-/// LR-payload без signalling + с restore-marker'ом.
+/// LR payload without signalling + with the restore marker.
 const LR_PAYLOAD_RESTORE_MIN: usize = LR_PAYLOAD_MIN + RESTORE_MARKER_LEN; // 104
-/// LR-payload с signalling + с restore-marker'ом.
+/// LR payload with signalling + with the restore marker.
 const LR_PAYLOAD_RESTORE_MAX: usize = LR_PAYLOAD_MAX + RESTORE_MARKER_LEN; // 107
-                                                                           // S6-A4: greedy-декодер больше не матчит фикс-размеры, но size-консты
-                                                                           // остаются документацией wire-ладдера; compile-time проверка связности
-                                                                           // (заодно потребляет LR_PAYLOAD_RESTORE_MIN в lib-сборке).
+
+// S6-A4: the greedy decoder no longer matches fixed sizes, but the size consts
+// remain documentation of the wire ladder; a compile-time connectivity check
+// (it also consumes LR_PAYLOAD_RESTORE_MIN in the lib build).
 const _: () = assert!(
     LR_PAYLOAD_RESTORE_MIN == LR_PAYLOAD_MIN + RESTORE_MARKER_LEN
         && LR_PAYLOAD_RESTORE_MAX == LR_PAYLOAD_MAX + RESTORE_MARKER_LEN,
@@ -74,15 +75,15 @@ const LP_HEADER_LEN: usize = crate::mtu::HEADER_MINSIZE_LINK; // 19
 const LP_PAYLOAD_MIN: usize = SIG_LEN + ECPUB_LEN; // 96
 const LP_PAYLOAD_MAX: usize = SIG_LEN + ECPUB_LEN + SIGNALLING_LEN; // 99
 
-/// Закодировать `signalling_bytes` для MTU и mode (`Link.signalling_bytes`).
-/// `struct.pack(">I", value)[1:]` — 3 байта big-endian, value занимает 21+3 битов.
+/// Encode `signalling_bytes` for the MTU and mode (`Link.signalling_bytes`).
+/// `struct.pack(">I", value)[1:]` — 3 bytes big-endian, value takes 21+3 bits.
 pub fn signalling_bytes(mtu: u32, mode: u8) -> [u8; SIGNALLING_LEN] {
     let value = (mtu & 0x1F_FFFF) | (((mode as u32) << 5) << 16);
-    let be = value.to_be_bytes(); // 4 байта
+    let be = value.to_be_bytes(); // 4 bytes
     [be[1], be[2], be[3]]
 }
 
-/// Декодировать `signalling_bytes` обратно в `(mtu, mode)`.
+/// Decode `signalling_bytes` back into `(mtu, mode)`.
 pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
     let value = ((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | (bytes[2] as u32);
     let mtu = value & 0x1F_FFFF;
@@ -90,47 +91,44 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
     (mtu, mode as u8)
 }
 
-/// A-S1-persist-startup-wiring S2: marker, который initiator кладёт в LR,
-/// если у него есть persisted MLS-state для целевого `destination_hash`.
-/// Responder сравнивает с собственным `min_ratchet::Session::state_fingerprint` —
-/// match → resume без handshake; mismatch (epoch ИЛИ blinded-значение) →
-/// reject → initiator fallback'ится regular-LR (без marker'а).
+/// A-S1-persist-startup-wiring S2: the marker that the initiator puts into the LR
+/// if it has persisted MLS state for the target `destination_hash`.
+/// The responder compares it with its own `min_ratchet::Session::state_fingerprint` —
+/// match → resume without handshake; mismatch (epoch OR blinded value) →
+/// reject → the initiator falls back to a regular LR (without the marker).
 ///
-/// Wire-layout (40 байт): `epoch [u8; 8] BE ‖ salt [u8; 16] ‖ blinded [u8;
-/// 16]`. **Min-extension** (не существует в python-RNS) — vanilla RNS-peer
-/// отвергнет LR из-за `BadPayloadLen` (104/107 не в его таблице). Это
-/// ожидаемое поведение fallback'а.
+/// Wire layout (40 bytes): `epoch [u8; 8] BE ‖ salt [u8; 16] ‖ blinded [u8;
+/// 16]`. **Min extension** (does not exist in python-RNS) — a vanilla RNS peer
+/// will reject the LR because of `BadPayloadLen` (104/107 are not in its table). This is
+/// the expected fallback behaviour.
 ///
-/// ## RESTORE-MARKER-UNLINKABLE (волна 4, рука N)
+/// ## RESTORE-MARKER-UNLINKABLE (wave 4, arm N)
 ///
-/// До этой правки маркер нёс голый `fingerprint` — 16 байт, неизменных на
-/// каждом реконнекте одной и той же пары на одном и том же MLS-epoch'е.
-/// LR уходит `broadcast`'ом и не шифруется (парсер читает сырые pubkey'и с
-/// нулевого смещения), а инициатор при этом каждый раз генерит свежую
-/// эфемерную identity (`link_initiator.rs:101`) — то есть ВСЁ в LR не
-/// слинкуемо между реконнектами, КРОМЕ этих 16 байт. Пассивный наблюдатель
-/// на любом плече коррелировал реконнекты одной пары по неизменному
-/// значению (замер волны 3: `LR len=118 marker_at=Some(94) needle_len=24`,
-/// из 118 байт между реконнектами меняются 64 — обе pubkey — маркер нет).
+/// Before this fix the marker carried a bare `fingerprint` — 16 bytes, unchanged on
+/// each reconnect of the same pair at the same MLS epoch.
+/// The LR goes out as a `broadcast` and is not encrypted (the parser reads the raw pubkeys
+/// from offset zero), and the initiator generates a fresh ephemeral identity each time
+/// (`link_initiator.rs:101`) — that is, EVERYTHING in the LR is not linkable between
+/// reconnects, EXCEPT these 16 bytes. A passive observer on any hop correlated reconnects
+/// of one pair by the unchanged value (wave-3 measurement: `LR len=118 marker_at=Some(94)
+/// needle_len=24`: of 118 bytes, between reconnects 64 change (both pubkeys); the marker does not.
 ///
-/// Лечение: `salt` — свежие 16 байт на КАЖДОЙ попытке, `blinded =
+/// The cure: `salt` — 16 fresh bytes on EACH attempt, `blinded =
 /// SHA-256(fingerprint ‖ salt)[:16]` — [`blind_restore_fingerprint`].
-/// `epoch` остаётся открытым текстом намеренно (leak «счётчик активности»
-/// принимается — это ведущая колонка индекса `idx_mls_state_marker` на
-/// стороне ответчика, `min-store/src/mls_state.rs`); снимается только
-/// коррелятор, не сам факт восстановления. Ответчик, вместо точного
-/// `WHERE epoch = ? AND fingerprint = ?`, перебирает кандидатов на этом
-/// `epoch`'е (обычно 0-1-N чужих 1:1-сессий на одном epoch'е у узла, не
-/// размер таблицы целиком) и сравнивает блиндированные значения — БЕЗ
-/// unseal ни одного blob'а на этом пути (unseal — только на попадании,
-/// ровно как раньше).
+/// `epoch` stays in plaintext deliberately (the leak of an "activity counter" is accepted —
+/// it is the leading column of the index `idx_mls_state_marker` on the responder side,
+/// `min-store/src/mls_state.rs`); only the correlator is removed, not the fact of restoration.
+/// The responder, instead of the exact `WHERE epoch = ? AND fingerprint = ?`, iterates over
+/// the candidates at this `epoch` (usually 0-1-N foreign 1:1 sessions at one epoch on a node,
+/// not the whole table size) and compares the blinded values — WITHOUT unsealing any blob on
+/// this path (unseal — only on a hit, exactly as before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestoreMarker {
     pub epoch: u64,
-    /// Свежие 16 байт на каждой попытке — то, что не даёт `blinded`
-    /// повторяться между реконнектами.
+    /// Fresh 16 bytes on each attempt — what prevents `blinded`
+    /// from repeating between reconnects.
     pub salt: [u8; 16],
-    /// `SHA-256(fingerprint ‖ salt)[:16]` — см. [`blind_restore_fingerprint`].
+    /// `SHA-256(fingerprint ‖ salt)[:16]` — see [`blind_restore_fingerprint`].
     pub blinded: [u8; 16],
 }
 
@@ -158,17 +156,17 @@ impl RestoreMarker {
     }
 }
 
-/// Вычислить blinded-значение restore-маркера: `SHA-256(fingerprint ‖
-/// salt)[:16]`. Секрет — `fingerprint` (производная общего MLS-секрета
-/// пары); свежий `salt` на каждой попытке не даёт значению повторяться
-/// между реконнектами (см. докблок [`RestoreMarker`]).
+/// Compute the blinded value of the restore marker: `SHA-256(fingerprint ‖
+/// salt)[:16]`. The secret is `fingerprint` (a derivative of the pair's shared MLS
+/// secret); a fresh `salt` on each attempt keeps the value from repeating
+/// between reconnects (see the doc block of [`RestoreMarker`]).
 ///
-/// **Инвариант:** это единственное определение формулы для стороны
-/// инициатора (`min-node/src/link_initiator.rs`, `pq_link.rs`). Сторона
-/// ответчика (`min-store/src/mls_state.rs`) не может зависеть от
-/// `min-packet` (layering: min-store — низкий слой) и держит байт-идентичную
-/// копию формулы под тем же обоснованием, что и `MLS_FINGERPRINT_LEN` там же
-/// — изменение одной стороны без другой ломает matching молча, не компиляцией.
+/// **Invariant:** this is the single definition of the formula for the initiator side
+/// (`min-node/src/link_initiator.rs`, `pq_link.rs`). The responder side
+/// (`min-store/src/mls_state.rs`) cannot depend on `min-packet` (layering: min-store is a
+/// low layer) and keeps a byte-identical copy of the formula under the same justification
+/// as `MLS_FINGERPRINT_LEN` there — a change on one side without the other breaks matching
+/// silently, not at compile time.
 pub fn blind_restore_fingerprint(fingerprint: &[u8; 16], salt: &[u8; 16]) -> [u8; 16] {
     let mut hasher = Sha256::new();
     hasher.update(fingerprint);
@@ -185,20 +183,20 @@ pub struct LinkRequest {
     pub hops: u8,
     pub initiator_x25519_pub: [u8; ECPUB_LEN],
     pub initiator_ed25519_pub: [u8; ECPUB_LEN],
-    /// `signalling_bytes` (MTU+mode hint). Наш отправитель **всегда** включает их;
-    /// парсер принимает оба варианта (присутствуют / отсутствуют).
+    /// `signalling_bytes` (MTU+mode hint). Our sender ALWAYS includes them;
+    /// the parser accepts both variants (present / absent).
     pub signalling: Option<[u8; SIGNALLING_LEN]>,
     /// A-S1-persist-startup-wiring S2: opt-in restore-marker. `Some(_)` →
-    /// initiator имеет persisted state и просит receiver'а resume'ить (S3
+    /// the initiator has persisted state and asks the receiver to resume (S3
     /// dispatch). `None` → vanilla regular-LR (default, backward-compat).
-    /// **НЕ contributes** в `compute_link_id` (mirror signalling) — initiator
-    /// и responder получают идентичный link_id независимо от marker'а.
+    /// **Does NOT contribute** to `compute_link_id` (mirrors signalling) — the initiator
+    /// and the responder get an identical link_id regardless of the marker.
     pub restore_marker: Option<RestoreMarker>,
-    /// S6-A4: ML-KEM-1024 encapsulation-key для PQ-Link-handshake (1568B).
+    /// S6-A4: ML-KEM-1024 encapsulation key for the PQ link handshake (1568 B).
     /// `Some(_)` → PQ-LR (hard cutover); `None` → classical (pre-cutover /
-    /// тесты). Box — чтобы не раздувать struct на стеке. **НЕ contributes** в
-    /// `compute_link_id` (как signalling/marker), но ВХОДИТ в transcript-
-    /// binding (`min_ratchet::link_handshake_context` хэширует полный wire).
+    /// tests). Box — to avoid bloating the struct on the stack. **Does NOT contribute** to
+    /// `compute_link_id` (like signalling/marker), but IS part of the transcript
+    /// binding (`min_ratchet::link_handshake_context` hashes the full wire).
     pub initiator_mlkem_ek: Option<Box<[u8; MLKEM_EK_LEN]>>,
 }
 
@@ -209,16 +207,16 @@ pub struct LinkProof {
     pub signature: [u8; SIG_LEN],
     pub responder_x25519_pub: [u8; ECPUB_LEN],
     pub signalling: Option<[u8; SIGNALLING_LEN]>,
-    /// S6-A4: ML-KEM-1024 ciphertext для PQ-Link-handshake (1568B). `Some(_)`
-    /// → PQ-LP; `None` → classical. Подписан через
-    /// [`signed_data_for_proof_pq`] (R4: целостность CT — Ed25519, не link_id).
+    /// S6-A4: ML-KEM-1024 ciphertext for the PQ link handshake (1568 B). `Some(_)`
+    /// → PQ-LP; `None` → classical. Signed via
+    /// [`signed_data_for_proof_pq`] (R4: integrity of the CT — Ed25519, not link_id).
     pub responder_mlkem_ct: Option<Box<[u8; MLKEM_CT_LEN]>>,
-    /// S8c-6: ML-DSA-65 подпись responder'а над тем же `signed_data_for_proof_pq`
-    /// transcript'ом, что и Ed25519 [`Self::signature`]. `Some(_)` → PQ-LP с PQ-proof
-    /// (responder всегда подписывает); `None` → classical LP. Инициатор verify'ит
-    /// её против **bound** ML-DSA pub пира (вшит в dest_hash через S8c) — не
-    /// против ключа в самом LP (anti-PQ-театр: квантовый forge Ed25519 без
-    /// валидной ML-DSA подписи против привязанного адреса не проходит).
+    /// S8c-6: the ML-DSA-65 signature of the responder over the same `signed_data_for_proof_pq`
+    /// transcript as the Ed25519 [`Self::signature`]. `Some(_)` → PQ-LP with a PQ proof
+    /// (the responder always signs); `None` → classical LP. The initiator verifies
+    /// it against the **bound** ML-DSA pub of the peer (embedded in dest_hash via S8c) — not
+    /// against a key in the LP itself (anti-PQ-theatre: a quantum forgery of Ed25519 without
+    /// a valid ML-DSA signature against the bound address does not pass).
     pub responder_mldsa_sig: Option<Box<[u8; MLDSA_SIG_LEN]>>,
 }
 
@@ -239,7 +237,7 @@ pub enum LinkParseError {
 }
 
 impl LinkRequest {
-    /// Сериализовать LR в wire-байты (HEADER_1).
+    /// Serialize the LR into wire bytes (HEADER_1).
     pub fn to_bytes(&self) -> Vec<u8> {
         let flags = PacketFlags {
             header_type: HeaderType::Header1,
@@ -271,7 +269,7 @@ impl LinkRequest {
         out
     }
 
-    /// Распарсить wire-байты в `LinkRequest`. The payload is the two 32-byte
+    /// Parse wire bytes into `LinkRequest`. The payload is the two 32-byte
     /// keys followed by any of the optional parts: the ML-KEM key, the restore
     /// marker, the signalling bytes.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, LinkParseError> {
@@ -301,11 +299,11 @@ impl LinkRequest {
             });
         }
         let payload = &buf[ctx_pos + 1..];
-        // S6-A4: greedy size-декомпозиция опциональных компонентов
-        // {pq:1568, marker:40, signalling:3} — попарно well-separated
-        // (1568 > 40+3, 40 > 3) ⇒ каждая комбинация даёт уникальный размер,
-        // greedy с `>=` декодирует однозначно. leftover ≠ 0 ⇒ невалидный LR.
-        // (vanilla RNS-peer на 88/91/PQ-LR получит BadPayloadLen и dropнет.)
+        // S6-A4: greedy size decomposition of the optional components
+        // {pq:1568, marker:40, signalling:3} — pairwise well-separated
+        // (1568 > 40+3, 40 > 3) ⇒ every combination gives a unique size,
+        // greedy with `>=` decodes unambiguously. leftover ≠ 0 ⇒ an invalid LR.
+        // (a vanilla RNS peer on 88/91/PQ-LR will get BadPayloadLen and drop it.)
         let bad_len = || LinkParseError::BadPayloadLen {
             expected_min: LR_PAYLOAD_MIN,
             expected_max: LR_PAYLOAD_RESTORE_MAX + MLKEM_EK_LEN,
@@ -334,7 +332,7 @@ impl LinkRequest {
         initiator_x25519_pub.copy_from_slice(&payload[..ECPUB_LEN]);
         let mut initiator_ed25519_pub = [0u8; ECPUB_LEN];
         initiator_ed25519_pub.copy_from_slice(&payload[ECPUB_LEN..ECPUB_LEN * 2]);
-        // wire-порядок: signalling, marker, mlkem_ek (mirror to_bytes).
+        // wire order: signalling, marker, mlkem_ek (mirror to_bytes).
         let mut off = ECPUB_LEN * 2;
         let signalling = if has_signalling {
             let mut s = [0u8; SIGNALLING_LEN];
@@ -372,8 +370,8 @@ impl LinkRequest {
 
 impl LinkProof {
     pub fn to_bytes(&self) -> Vec<u8> {
-        // Особый flags-byte: при context==LRPROOF Packet.get_packed_flags принудительно
-        // ставит destination_type=LINK (Packet.py:171). Здесь же он LINK, и packet_type=PROOF.
+        // A special flags byte: when context==LRPROOF, Packet.get_packed_flags forcibly
+        // sets destination_type=LINK (Packet.py:171). Here it is LINK too, and packet_type=PROOF.
         let flags = PacketFlags {
             header_type: HeaderType::Header1,
             context_flag: false,
@@ -392,7 +390,7 @@ impl LinkProof {
         let mut out = Vec::with_capacity(LP_HEADER_LEN + payload_len);
         out.push(flags.pack());
         out.push(self.hops);
-        out.extend_from_slice(&self.link_id); // вместо destination_hash
+        out.extend_from_slice(&self.link_id); // instead of destination_hash
         out.push(LRPROOF_CONTEXT);
         out.extend_from_slice(&self.signature);
         out.extend_from_slice(&self.responder_x25519_pub);
@@ -435,9 +433,9 @@ impl LinkProof {
             });
         }
         let payload = &buf[ctx_pos + 1..];
-        // S8c-6: greedy декомпозиция {mldsa_sig:3309, mlkem_ct:1568, signalling:3}
-        // над базой 96. Superincreasing сверху (3309 > 1568+3, 1568 > 3) ⇒
-        // greedy-largest-first декодирует однозначно; leftover ≠ 0 ⇒ невалидный LP.
+        // S8c-6: greedy decomposition {mldsa_sig:3309, mlkem_ct:1568, signalling:3}
+        // over base 96. Superincreasing from above (3309 > 1568+3, 1568 > 3) ⇒
+        // greedy-largest-first decodes unambiguously; leftover ≠ 0 ⇒ an invalid LP.
         let bad_len = || LinkParseError::BadPayloadLen {
             expected_min: LP_PAYLOAD_MIN,
             expected_max: LP_PAYLOAD_MAX + MLKEM_CT_LEN + MLDSA_SIG_LEN,
@@ -466,7 +464,7 @@ impl LinkProof {
         signature.copy_from_slice(&payload[..SIG_LEN]);
         let mut responder_x25519_pub = [0u8; ECPUB_LEN];
         responder_x25519_pub.copy_from_slice(&payload[SIG_LEN..SIG_LEN + ECPUB_LEN]);
-        // wire-порядок: signalling, mlkem_ct, mldsa_sig (mirror to_bytes).
+        // wire order: signalling, mlkem_ct, mldsa_sig (mirror to_bytes).
         let mut off = SIG_LEN + ECPUB_LEN;
         let signalling = if has_signalling {
             let mut s = [0u8; SIGNALLING_LEN];
@@ -503,12 +501,12 @@ impl LinkProof {
     }
 }
 
-/// Вычислить `link_id` из LinkRequest (`Link.link_id_from_lr_packet`).
+/// Compute the `link_id` from a LinkRequest (`Link.link_id_from_lr_packet`).
 ///
 /// `link_id = SHA-256( masked_flags(1) || destination_hash(24) || context(1) || x25519_pub(32) || ed25519_pub(32) )[:16]`.
 ///
-/// **Без** signalling_bytes — даже если LR их включает, в hashable_part они отрезаются
-/// (`Link.py:344-345`). Обе стороны (initiator и responder) получают идентичный link_id.
+/// **Without** signalling_bytes — even if the LR includes them, they are cut off in hashable_part
+/// (`Link.py:344-345`). Both sides (initiator and responder) get an identical link_id.
 pub fn compute_link_id(lr: &LinkRequest) -> [u8; LINK_ID_LEN] {
     let flags_byte = PacketFlags {
         header_type: HeaderType::Header1,
@@ -532,12 +530,12 @@ pub fn compute_link_id(lr: &LinkRequest) -> [u8; LINK_ID_LEN] {
     out
 }
 
-/// Собрать `signed_data` для LRPROOF (`Link.prove`).
+/// Build the `signed_data` for LRPROOF (`Link.prove`).
 ///
 /// `signed_data = link_id(16) || responder_x25519_pub(32) || responder_ed25519_pub_LONG_TERM(32) [|| signalling_bytes(3)]`.
 ///
-/// `responder_ed25519_pub_long_term` — постоянный sig pub key Bob'а из destination identity
-/// (НЕ ephemeral, в отличие от Alice).
+/// `responder_ed25519_pub_long_term` — Bob's permanent sig pub key from the destination identity
+/// (NOT ephemeral, unlike Alice's).
 pub fn signed_data_for_proof(
     link_id: &[u8; LINK_ID_LEN],
     responder_x25519_pub: &[u8; ECPUB_LEN],
@@ -554,16 +552,16 @@ pub fn signed_data_for_proof(
     out
 }
 
-/// S6-A4/R4: `signed_data` для PQ-LRPROOF — расширяет
-/// [`signed_data_for_proof`] ML-KEM ciphertext'ом в конце.
+/// S6-A4/R4: `signed_data` for the PQ-LRPROOF — extends
+/// [`signed_data_for_proof`] with the ML-KEM ciphertext at the end.
 ///
 /// `signed_data = link_id(16) || responder_x25519_pub(32) ||
 /// responder_ed25519_pub_LT(32) [|| signalling_bytes(3)] || mlkem_ct(1568)`.
 ///
-/// Ed25519-подпись над этим аутентифицирует CT (целостность post-quantum
-/// половины): `compute_link_id` и сам link_id KEM-материал НЕ покрывают, без
-/// этого атакующий мог бы подменить CT (splice). Инициатор verify'ит подпись
-/// над ПОЛУЧЕННЫМ CT до доверия bundle'у.
+/// The Ed25519 signature over this authenticates the CT (integrity of the post-quantum
+/// half): `compute_link_id` and the link_id itself do NOT cover the KEM material, and without
+/// this an attacker could substitute the CT (splice). The initiator verifies the signature
+/// over the RECEIVED CT before trusting the bundle.
 pub fn signed_data_for_proof_pq(
     link_id: &[u8; LINK_ID_LEN],
     responder_x25519_pub: &[u8; ECPUB_LEN],
@@ -721,8 +719,8 @@ mod tests {
 
     #[test]
     fn marker_does_not_change_link_id() {
-        // КРИТ-инвариант: initiator (с marker'ом) и responder (без на стороне
-        // compute) должны получить одинаковый link_id.
+        // CRIT invariant: the initiator (with the marker) and the responder (without on the
+        // compute side) must get the same link_id.
         let mut lr_no_marker = fixed_lr();
         let lr_marker = LinkRequest {
             restore_marker: Some(fixed_marker()),
@@ -734,7 +732,7 @@ mod tests {
             id_no, id_marker,
             "restore_marker НЕ contributes в link_id (как и signalling)"
         );
-        // И через signalling=None комбо тоже.
+        // And through the signalling=None combination too.
         lr_no_marker.signalling = None;
         let id_no_sig = compute_link_id(&lr_no_marker);
         assert_eq!(id_no, id_no_sig, "regression-проверка signalling");
@@ -742,7 +740,7 @@ mod tests {
 
     #[test]
     fn marker_endianness_big_endian() {
-        // epoch 0x0102030405060708 — wire должен быть 01..08.
+        // epoch 0x0102030405060708 — the wire must be 01..08.
         let lr = LinkRequest {
             restore_marker: Some(RestoreMarker {
                 epoch: 0x0102030405060708,
@@ -762,13 +760,13 @@ mod tests {
 
     #[test]
     fn reject_invalid_payload_lengths() {
-        // Payload 70 (между MAX=67 и RESTORE_MIN=104) — ни в одном из 4 valid
-        // sizes → BadPayloadLen. fixed_lr().to_bytes() = 19+67=86, обрезаем
-        // до 19+70=89 НЕ работает (truncate only reduces); extending байтами
-        // даст 70-byte payload.
+        // Payload 70 (between MAX=67 and RESTORE_MIN=104) — in none of the 4 valid
+        // sizes → BadPayloadLen. fixed_lr().to_bytes() = 19+67=86, cutting it
+        // to 19+70=89 does NOT work (truncate only reduces); extending with bytes
+        // gives a 70-byte payload.
         let mut bytes = fixed_lr().to_bytes();
-        bytes.truncate(LR_HEADER_LEN); // 19 байт header
-        bytes.extend_from_slice(&[0u8; 70]); // +70 байт junk payload
+        bytes.truncate(LR_HEADER_LEN); // 19 bytes of header
+        bytes.extend_from_slice(&[0u8; 70]); // +70 bytes of junk payload
         let err = LinkRequest::from_bytes(&bytes).err();
         assert!(
             matches!(err, Some(LinkParseError::BadPayloadLen { .. })),
@@ -778,7 +776,7 @@ mod tests {
 
     #[test]
     fn vanilla_lr_decodes_with_marker_none() {
-        // Регрессия: 64/67-байтный legacy LR — restore_marker должен быть None.
+        // Regression: the 64/67-byte legacy LR — restore_marker must be None.
         let mut lr = fixed_lr();
         lr.restore_marker = None;
         let parsed = LinkRequest::from_bytes(&lr.to_bytes()).unwrap();
@@ -836,7 +834,7 @@ mod tests {
         sig
     }
 
-    /// PQ-LR round-trip во всех 4 комбо (signalling × marker), greedy decode.
+    /// PQ-LR round trip in all 4 combinations (signalling × marker), greedy decode.
     #[test]
     fn pq_link_request_roundtrip_all_combos() {
         for sig in [true, false] {
@@ -858,7 +856,7 @@ mod tests {
         }
     }
 
-    /// PQ-EK не меняет link_id (как signalling/marker).
+    /// The PQ-EK does not change link_id (like signalling/marker).
     #[test]
     fn pq_ek_does_not_change_link_id() {
         let base = fixed_lr();
@@ -867,7 +865,7 @@ mod tests {
         assert_eq!(compute_link_id(&base), compute_link_id(&pq));
     }
 
-    /// PQ-LP round-trip во всех комбо (signalling × CT × ML-DSA sig), greedy decode.
+    /// PQ-LP round trip in all combinations (signalling × CT × ML-DSA sig), greedy decode.
     #[test]
     fn pq_link_proof_roundtrip() {
         for sig in [true, false] {
@@ -909,7 +907,7 @@ mod tests {
         assert_eq!(&pq[classical.len()..], ct.as_slice());
     }
 
-    /// Greedy-декомпозиция отвергает leftover-байты (LR с +1B к PQ-размеру).
+    /// Greedy decomposition rejects leftover bytes (an LR with +1B to the PQ size).
     #[test]
     fn pq_lr_rejects_leftover_bytes() {
         let mut lr = fixed_lr();
@@ -917,7 +915,7 @@ mod tests {
         lr.restore_marker = None;
         lr.initiator_mlkem_ek = Some(fixed_ek());
         let mut bytes = lr.to_bytes();
-        bytes.push(0xFF); // лишний байт ⇒ rem != 0
+        bytes.push(0xFF); // an extra byte ⇒ rem != 0
         assert!(matches!(
             LinkRequest::from_bytes(&bytes),
             Err(LinkParseError::BadPayloadLen { .. })

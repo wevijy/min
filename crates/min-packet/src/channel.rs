@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Channel/Buffer wire-codec (RNS-Шаг C2, slice S1): framing `Envelope` +
-//! `StreamDataMessage`. Reliable-delivery state-machine (rings/window/retry)
-//! — slice S2, отдельный crate, НЕ здесь.
+//! Channel/Buffer wire codec (RNS step C2, slice S1): framing `Envelope` +
+//! `StreamDataMessage`. Reliable-delivery state machine (rings/window/retry)
+//! is slice S2, a separate crate, NOT here.
 //!
-//! Reference: `python-rns/RNS/Channel.py::Envelope.{pack,unpack}` — формат
-//! `struct.pack(">HHH", msgtype, sequence, len(data)) + data`; и
-//! `RNS/Buffer.py::StreamDataMessage.{pack,unpack}` — формат
+//! Reference: `python-rns/RNS/Channel.py::Envelope.{pack,unpack}` — format
+//! `struct.pack(">HHH", msgtype, sequence, len(data)) + data`; and
+//! `RNS/Buffer.py::StreamDataMessage.{pack,unpack}` — format
 //! `struct.pack(">H", stream_id&0x3fff | eof?0x8000 | compressed?0x4000) +
-//! data`. Channel-сообщение едет как `data` пакета `context=CHANNEL` 0x0E
-//! поверх Link (шифруется link-session-key — не здесь).
+//! data`. A Channel message travels as the `data` of a packet with
+//! `context=CHANNEL` 0x0E over a Link (encrypted with the link session key — not here).
 //!
-//! Cross-тест byte-exact: `tests/interop/channel_vectors.json` (golden из
-//! РЕАЛЬНОГО python-rns 1.2.5, `gen_channel_vectors.py`). Проектный wire
-//! red-line — self-consistent Rust-тестов недостаточно (урок SEC-2).
+//! Byte-exact cross test: `tests/interop/channel_vectors.json` (golden vectors from
+//! a REAL python-rns 1.2.5, `gen_channel_vectors.py`). Project wire red line:
+//! self-consistent Rust tests are not enough (SEC-2 lesson).
 //!
-//! **S1-граница (осознанная девиация, НЕ wire-фича):** bz2-(де)компрессия
-//! `StreamDataMessage` = Buffer-слой (slice S4). `StreamDataMessage.pack`
-//! в python сам НЕ жмёт (компрессия в `RawChannelWriter.write`), поэтому
-//! framing-codec корректен и так — флаг `compressed` пробрасывается наверх
-//! без обработки. Envelope `length`-поле кодируется/парсится для fidelity,
-//! но декодированный payload = `bytes[6..]` (mirror `Channel.py`: там
-//! `length` информационно, `raw = self.raw[6:]` — без усечения).
+//! **S1 boundary (deliberate deviation, NOT a wire feature):** bz2 (de)compression of
+//! `StreamDataMessage` is the Buffer layer (slice S4). Python's `StreamDataMessage.pack`
+//! does NOT compress by itself (compression happens in `RawChannelWriter.write`), so
+//! the framing codec is already correct: the `compressed` flag is passed up
+//! without processing. The Envelope `length` field is encoded/parsed for fidelity,
+//! but the decoded payload = `bytes[6..]` (mirror `Channel.py`: there `length` is
+//! informational, `raw = self.raw[6:]` — no truncation).
 
 use thiserror::Error;
 
-/// `Packet.CHANNEL` context-байт — Channel-сообщения поверх Link.
+/// `Packet.CHANNEL` context byte — Channel messages over a Link.
 pub const CHANNEL_CONTEXT: u8 = 0x0E;
-/// `SystemMessageTypes.SMT_STREAM_DATA` — MSGTYPE для `StreamDataMessage`.
+/// `SystemMessageTypes.SMT_STREAM_DATA` — MSGTYPE for `StreamDataMessage`.
 pub const SMT_STREAM_DATA: u16 = 0xFF00;
-/// MSGTYPE `>=` этого зарезервированы системой
+/// MSGTYPE values `>=` this are reserved by the system
 /// (`Channel._register_message_type`: `>= 0xf000 and not is_system_type`).
 pub const MSGTYPE_RESERVED: u16 = 0xF000;
-/// Максимальный `stream_id` — 14 бит (`StreamDataMessage.STREAM_ID_MAX`).
+/// Maximum `stream_id` — 14 bits (`StreamDataMessage.STREAM_ID_MAX`).
 pub const STREAM_ID_MAX: u16 = 0x3FFF;
 
 const STREAM_EOF_BIT: u16 = 0x8000;
@@ -49,7 +49,7 @@ pub enum ChannelCodecError {
     StreamIdTooLarge(u16),
 }
 
-/// Channel `Envelope` — framing вокруг одного Channel-сообщения.
+/// Channel `Envelope` — framing around one Channel message.
 ///
 /// Wire: `msgtype:u16-BE ‖ sequence:u16-BE ‖ length:u16-BE ‖ data`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,12 +60,12 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// Сериализовать в wire-байты (`Channel.py::Envelope.pack`).
+    /// Serialize to wire bytes (`Channel.py::Envelope.pack`).
     ///
-    /// `length` = `data.len()` усечённое до `u16` — повторяет
-    /// `struct.pack(">HHH", …, len(data))`. Инвариант `data.len() <=
-    /// 0xFFFF` гарантирует слой Channel (`Channel.mdu` cap 0xFFFF,
-    /// slice S2); здесь — `debug_assert` как honest-граница.
+    /// `length` = `data.len()` truncated to `u16` — repeats
+    /// `struct.pack(">HHH", …, len(data))`. The invariant `data.len() <=
+    /// 0xFFFF` is guaranteed by the Channel layer (`Channel.mdu` cap 0xFFFF,
+    /// slice S2); here it is a `debug_assert` as an honest boundary.
     pub fn to_bytes(&self) -> Vec<u8> {
         debug_assert!(
             self.data.len() <= u16::MAX as usize,
@@ -79,9 +79,9 @@ impl Envelope {
         out
     }
 
-    /// Распарсить wire-байты. `length`-поле читается для fidelity, но
+    /// Parse wire bytes. The `length` field is read for fidelity, but the
     /// payload = `buf[6..]` (mirror `Channel.py`: `raw = self.raw[6:]`,
-    /// без усечения до length).
+    /// without truncation to length).
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ChannelCodecError> {
         if buf.len() < ENVELOPE_HEADER_LEN {
             return Err(ChannelCodecError::EnvelopeTooShort(buf.len()));
@@ -94,10 +94,10 @@ impl Envelope {
     }
 }
 
-/// `StreamDataMessage` — байтовый чанк стрима поверх Channel (Buffer-слой).
+/// `StreamDataMessage` — a byte chunk of a stream over Channel (Buffer layer).
 ///
 /// Wire: `(stream_id&0x3FFF | eof?0x8000 | compressed?0x4000):u16-BE ‖ data`.
-/// S1: bz2 НЕ обрабатывается — `compressed` пробрасывается для Buffer (S4).
+/// S1: bz2 is NOT handled — `compressed` is passed through for Buffer (S4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamDataMessage {
     pub stream_id: u16,
@@ -107,8 +107,8 @@ pub struct StreamDataMessage {
 }
 
 impl StreamDataMessage {
-    /// Сериализовать в wire-байты (`Buffer.py::StreamDataMessage.pack`).
-    /// Ошибка `StreamIdTooLarge` зеркалит python `ValueError` в
+    /// Serialize to wire bytes (`Buffer.py::StreamDataMessage.pack`).
+    /// The `StreamIdTooLarge` error mirrors the python `ValueError` in
     /// `StreamDataMessage.__init__` (`stream_id > STREAM_ID_MAX`).
     pub fn to_bytes(&self) -> Result<Vec<u8>, ChannelCodecError> {
         if self.stream_id > STREAM_ID_MAX {
@@ -127,8 +127,8 @@ impl StreamDataMessage {
         Ok(out)
     }
 
-    /// Распарсить wire-байты (`Buffer.py::StreamDataMessage.unpack`,
-    /// БЕЗ bz2 — см. S1-границу в doc модуля).
+    /// Parse wire bytes (`Buffer.py::StreamDataMessage.unpack`,
+    /// WITHOUT bz2 — see the S1 boundary in the module doc).
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ChannelCodecError> {
         if buf.len() < STREAM_HEADER_LEN {
             return Err(ChannelCodecError::StreamDataTooShort(buf.len()));
@@ -175,8 +175,8 @@ mod tests {
 
     #[test]
     fn envelope_decode_ignores_length_uses_remainder() {
-        // length-поле = 0xFFFF, но реальных данных 2 байта — mirror
-        // Channel.py: payload = raw[6:], length НЕ усекает.
+        // length field = 0xFFFF, but there are only 2 bytes of real data — mirror
+        // Channel.py: payload = raw[6:], length does NOT truncate.
         let raw = hex::decode("1234abcdffffaabb").unwrap();
         let env = Envelope::from_bytes(&raw).unwrap();
         assert_eq!(env.msgtype, 0x1234);
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn integration_envelope_wrapping_stream_data() {
         // Buffer-over-Channel wire: Envelope(msgtype=SMT_STREAM_DATA)
-        // оборачивает StreamDataMessage.
+        // wraps a StreamDataMessage.
         let sdm = StreamDataMessage {
             stream_id: 9,
             eof: true,

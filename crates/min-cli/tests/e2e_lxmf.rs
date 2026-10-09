@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Integration test: полная цепочка Шага 2d **без сетевого слоя**.
+//! Integration test: the full chain of Step 2d **without the network layer**.
 //!
-//! Alice строит LXMF → запечатывает под парой с Bob'ом → DataPacket → wire bytes.
-//! Bob парсит wire bytes → DataPacket → вскрывает под парой → парсит LXMF →
+//! Alice builds LXMF → seals it under the pair with Bob → DataPacket → wire bytes.
+//! Bob parses the wire bytes → DataPacket → opens it under the pair → parses LXMF →
 //! verify Ed25519. Since TASK-170 §8 a single packet opens only under a pair;
 //! the pair itself is a fixture seed here.
 //!
-//! Это покрывает все криптографические и wire-format слои Шага 2 без зависимости
-//! от forwarding-поведения внешнего rnsd-relay (отдельная история для Шага 3).
+//! This covers all cryptographic and wire-format layers of Step 2 without depending
+//! on the forwarding behaviour of an external rnsd relay (a separate story for Step 3).
 
 use min_crypto::pair_envelope::{self, PairEnvelopeError, PAIR_SEED_LEN};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
@@ -55,7 +55,7 @@ fn alice_to_bob_full_stack() {
 
     let msg = lxmf_parse(&lxmf_bytes_decoded).expect("lxmf parse");
     assert_eq!(msg.destination_hash, bob_dest.hash);
-    // source_hash = delivery-dest отправителя (python-LXMF compat), не identity-hash.
+    // source_hash = the sender's delivery dest (python-LXMF compat), not the identity hash.
     assert_eq!(
         msg.source_hash,
         Destination::single_input(&alice.public(), LXMF_APP, &[LXMF_ASPECT])
@@ -65,8 +65,8 @@ fn alice_to_bob_full_stack() {
     assert_eq!(msg.content, content);
     assert!((msg.timestamp - timestamp).abs() < 1e-6);
 
-    // Verify требует знать source public — в реальной жизни Bob получил бы её
-    // из ранее принятого announce и сохранил в PathTable. Здесь передаём напрямую.
+    // Verify needs to know the source public key — in real life Bob would get it
+    // from an earlier accepted announce and store it in PathTable. Here we pass it directly.
     lxmf_verify(&msg, &alice.public(), &lxmf_bytes_decoded).expect("verify Ed25519");
 }
 

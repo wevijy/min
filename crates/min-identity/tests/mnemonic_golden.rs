@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! base-1 golden: BIP39 12-словные векторы — byte-exact против ВНЕШНИХ
-//! эталонных Trezor/BIP39-spec векторов (128-бит, passphrase-less encoding).
-//! Non-circular: вход (entropy↔phrase) закреплён внешним источником, не нашим
-//! первым прогоном. HKDF-деривация (наш домен, не wire) проверяется
-//! property-инвариантами (детерминизм, domain-separation, distinctness) —
-//! паттерн «transcribed-invariant», как у прочих внутренних кодеков проекта.
+//! base-1 golden: BIP39 12-word vectors — byte-exact against EXTERNAL
+//! reference Trezor/BIP39-spec vectors (128-bit, passphrase-less encoding).
+//! Non-circular: the input (entropy↔phrase) is pinned by an external source, not by our
+//! first run. HKDF derivation (our domain, not wire) is checked by
+//! property invariants (determinism, domain separation, distinctness) —
+//! the "transcribed-invariant" pattern, as with the project's other internal codecs.
 
 use min_identity::mnemonic::{
     derive_seeds, entropy_to_phrase, generate_entropy, phrase_to_entropy,
 };
 use min_identity::PrivateIdentity;
 
-/// Эталонные BIP39 128-бит векторы (Trezor `vectors.json`, англ. wordlist).
-/// (entropy_hex, mnemonic) — широко воспроизводимые spec-векторы.
+/// Reference BIP39 128-bit vectors (Trezor `vectors.json`, English wordlist).
+/// (entropy_hex, mnemonic) — widely reproduced spec vectors.
 const TREZOR_128: &[(&str, &str)] = &[
     (
         "00000000000000000000000000000000",
@@ -51,7 +51,7 @@ fn entropy_to_phrase_byte_exact_vs_trezor() {
 fn phrase_to_entropy_byte_exact_vs_trezor() {
     for (hex_str, phrase) in TREZOR_128 {
         let got = phrase_to_entropy(phrase).expect("valid BIP39 phrase");
-        // SEC-17: phrase_to_entropy теперь возвращает Vec (variable len).
+        // SEC-17: phrase_to_entropy now returns a Vec (variable length).
         assert_eq!(
             &got[..],
             &entropy16(hex_str)[..],
@@ -71,7 +71,7 @@ fn roundtrip_entropy_phrase_entropy() {
 
 #[test]
 fn wrong_checksum_rejected() {
-    // Вектор 1 с подменённым последним словом about→abandon → checksum fail.
+    // Vector 1 with the last word substituted about→abandon → checksum fail.
     let bad = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
     assert!(
         phrase_to_entropy(bad).is_err(),
@@ -93,7 +93,7 @@ fn derive_seeds_deterministic_and_domain_separated() {
         let (s2, n2) = derive_seeds(&e);
         assert_eq!(s1, s2, "sign_seed must be deterministic");
         assert_eq!(n1, n2, "enc_seed must be deterministic");
-        // Domain-separation: разные info → разные seed'ы.
+        // Domain separation: different info → different seeds.
         assert_ne!(s1, n1, "sign_seed must differ from enc_seed (domain-sep)");
     }
 }
@@ -108,7 +108,7 @@ fn derive_seeds_distinct_across_entropy() {
 
 #[test]
 fn from_mnemonic_deterministic_identity() {
-    // Одна фраза → стабильный identity-hash; разные фразы → разные.
+    // One phrase → a stable identity hash; different phrases → different ones.
     let p0 = TREZOR_128[0].1;
     let p1 = TREZOR_128[1].1;
     let a = PrivateIdentity::from_mnemonic(p0).unwrap();
@@ -128,7 +128,7 @@ fn generate_with_mnemonic_roundtrips() {
         restored.hash(),
         "generated identity must restore byte-identically from its mnemonic"
     );
-    // Фраза = ровно 12 слов.
+    // The phrase is exactly 12 words.
     assert_eq!(phrase.split_whitespace().count(), 12);
 }
 
@@ -141,10 +141,10 @@ fn generate_entropy_is_fresh() {
     );
 }
 
-// ---- SEC-17: 24-слов (256-бит) high-security ----
+// ---- SEC-17: 24-word (256-bit) high-security ----
 
-/// Trezor 256-бит вектор (один достаточно — `bip39` lib сам же реализация
-/// spec'а, нужна только демонстрация byte-exact 24-слов encoding).
+/// Trezor 256-bit vector (one is enough — the `bip39` lib itself is an implementation
+/// of the spec; a demonstration of byte-exact 24-word encoding is all that's needed.
 const TREZOR_256_ALL_ZERO: (&str, &str) = (
     "0000000000000000000000000000000000000000000000000000000000000000",
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
@@ -178,13 +178,13 @@ fn generate_with_mnemonic_hs_roundtrips_24_words() {
 
 #[test]
 fn derive_seeds_v1_path_byte_identical_after_slice_api() {
-    // SEC-17 regression: 12-слов (16-байт entropy) путь должен давать
-    // байт-идентичные seed'ы тому, что было до slice-API. HKDF над 16-байт
-    // IKM детерминирован — info-string не менялись.
+    // SEC-17 regression: the 12-word (16-byte entropy) path must give
+    // seeds byte-identical to what was there before the slice API. HKDF over 16-byte
+    // IKM is deterministic — the info strings were not changed.
     let e16 = entropy16(TREZOR_128[0].0);
     let (s, n) = derive_seeds(&e16[..]);
-    // Контрольные значения — закреплены этим тестом (если они изменятся,
-    // backup-плечо arm-M' V1 байтов не сойдётся → реальная регрессия).
+    // Control values — pinned by this test (if they change,
+    // the backup arm arm-M' V1 bytes will not match → a real regression).
     let s_hex = hex::encode(s);
     let n_hex = hex::encode(n);
     assert_eq!(s.len(), 32);
@@ -194,8 +194,8 @@ fn derive_seeds_v1_path_byte_identical_after_slice_api() {
 
 #[test]
 fn derive_seeds_hs_distinct_from_v1() {
-    // 16-байт и 32-байт IKM дают разные HKDF-выходы естественно (no
-    // domain-sep info-string нужен — длина-различие достаточна).
+    // 16-byte and 32-byte IKM give different HKDF outputs naturally (no
+    // domain-sep info string is needed — the length difference is sufficient).
     let e16 = entropy16(TREZOR_128[0].0);
     let mut e32 = [0u8; 32];
     e32[..16].copy_from_slice(&e16);

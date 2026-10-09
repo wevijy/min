@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min` — CLI для Min (privacy-first mesh-мессенджер).
+//! `min` — CLI for Min (privacy-first mesh messenger).
 //!
 //! Subcommands:
-//! - `identity-create` — сгенерировать persistent identity, сохранить в `~/.config/min/<name>.identity`.
-//! - `identity-show` — показать hash identity (по имени из файла или эфемерной).
-//! - `announce` — подключиться к серверу, отправить announce, закрыть.
-//! - `listen` — подключиться к серверу, печатать входящие announce.
-//! - `run` — длинноживущий процесс: announce + listen + decrypt incoming LXMF.
-//! - `send` — однократная отправка LXMF-сообщения к destination.
+//! - `identity-create` — generate a persistent identity, save to `~/.config/min/<name>.identity`.
+//! - `identity-show` — show the identity hash (by name from the file, or an ephemeral one).
+//! - `announce` — connect to a server, send an announce, close.
+//! - `listen` — connect to a server, print incoming announces.
+//! - `run` — long-lived process: announce + listen + decrypt incoming LXMF.
+//! - `send` — one-shot sending of an LXMF message to a destination.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in libraries" (workspace lint
+// print_stdout) does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::ADDRESS_LEN;
@@ -41,7 +41,7 @@ use min_transport::{
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-/// Канонический путь конфига на десктопе: `$XDG_CONFIG_HOME/min/config.toml`.
+/// Canonical config path on desktop: `$XDG_CONFIG_HOME/min/config.toml`.
 fn xdg_config_path() -> Result<PathBuf> {
     let base =
         dirs::config_dir().ok_or_else(|| anyhow::anyhow!("не удалось определить config dir"))?;
@@ -61,23 +61,23 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Сгенерировать новую persistent identity и сохранить в `~/.config/min/<name>.identity`.
+    /// Generate a new persistent identity and save it to `~/.config/min/<name>.identity`.
     IdentityCreate {
-        /// Имя identity (используется как имя файла).
+        /// Identity name (used as the file name).
         #[arg(long)]
         name: String,
-        /// Перезаписать существующий файл (по умолчанию операция падает).
+        /// Overwrite an existing file (by default the operation fails).
         #[arg(long, default_value_t = false)]
         force: bool,
-        /// Печатать мнемонику, даже когда stdout не терминал (CI/скрипт:
-        /// 12 слов уедут в лог вместе с выводом).
+        /// Print the mnemonic even when stdout is not a terminal (CI/script:
+        /// the 12 words would go to the log together with the output).
         #[arg(long, default_value_t = false)]
         allow_non_tty: bool,
     },
-    /// Показать hash identity и destination. Если задано `--name` — загрузить из файла,
-    /// иначе сгенерировать эфемерную (только для отладки).
+    /// Show the identity hash and destination. If `--name` is given, load it from the file,
+    /// otherwise generate an ephemeral one (for debugging only).
     IdentityShow {
-        /// Имя сохранённой identity. Если не задано — генерируется новая.
+        /// Name of the saved identity. If not set, a new one is generated.
         #[arg(long)]
         name: Option<String>,
         #[arg(long, default_value = "min")]
@@ -85,79 +85,79 @@ enum Command {
         #[arg(long)]
         aspect: Vec<String>,
     },
-    /// Отправить announce-пакет на TCP-сервер (например, reference rnsd).
+    /// Send an announce packet to a TCP server (for example, the reference rnsd).
     Announce {
-        /// Адрес сервера: host:port (например, 127.0.0.1:4242).
+        /// Server address: host:port (for example, 127.0.0.1:4242).
         #[arg(long)]
         server: String,
-        /// Имя приложения (без точки).
+        /// Application name (without a dot).
         #[arg(long, default_value = "min")]
         app: String,
-        /// Aspects (могут повторяться). Без точек.
+        /// Aspects (may be repeated). Without dots.
         #[arg(long)]
         aspect: Vec<String>,
-        /// Произвольный app_data (UTF-8 string). Пустой по умолчанию.
+        /// Arbitrary app_data (UTF-8 string). Empty by default.
         #[arg(long, default_value = "")]
         app_data: String,
     },
-    /// Подключиться к серверу и печатать входящие announce.
+    /// Connect to a server and print incoming announces.
     Listen {
         #[arg(long)]
         server: String,
-        /// Сколько секунд слушать. 0 = бесконечно (до Ctrl-C или закрытия peer).
+        /// How many seconds to listen. 0 = forever (until Ctrl-C or the peer closes).
         #[arg(long, default_value_t = 30)]
         seconds: u64,
     },
-    /// Длинноживущий процесс: announce себя, слушать входящие announce и LXMF-сообщения.
+    /// Long-lived process: announce self, listen for incoming announces and LXMF messages.
     ///
-    /// Один из `--server` (TCP-клиент к удалённому peer'у / rnsd), `--listen`
-    /// (поднять собственный TCP-сервер) или `--auto --device <ifname>` (AutoInterface
-    /// multicast peer-discovery + UDP data-plane) обязателен.
+    /// One of `--server` (TCP client to a remote peer / rnsd), `--listen`
+    /// (start our own TCP server) or `--auto --device <ifname>` (AutoInterface
+    /// multicast peer discovery + UDP data plane) is required.
     Run {
-        /// Имя persistent identity (`~/.config/min/<name>.identity`).
+        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
         #[arg(long)]
         identity: String,
-        /// Подключиться как клиент к удалённому peer'у/rnsd. Mutually exclusive c `--listen`/`--auto`.
+        /// Connect as a client to a remote peer/rnsd. Mutually exclusive with `--listen`/`--auto`.
         #[arg(long, conflicts_with_all = ["listen", "auto"])]
         server: Option<String>,
-        /// Поднять TCP-сервер и слушать входящих peer'ов. Mutually exclusive c `--server`/`--auto`.
+        /// Start a TCP server and accept incoming peers. Exclusive with `--server`/`--auto`.
         #[arg(long, conflicts_with_all = ["server", "auto"])]
         listen: Option<String>,
-        /// Запустить AutoInterface (multicast peer discovery). Every suitable
+        /// Start AutoInterface (multicast peer discovery). Every suitable
         /// interface is adopted; `--device` pins a single one.
-        /// Mutually exclusive c `--server` и `--listen`.
+        /// Mutually exclusive with `--server` and `--listen`.
         #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
         auto: bool,
-        /// Имя сетевого интерфейса для AutoInterface (например, `wlan0`).
-        /// `IFACE-AUTO-LIMITS` п.2: optional — without it every suitable
+        /// Network interface name for AutoInterface (for example, `wlan0`).
+        /// `IFACE-AUTO-LIMITS` item 2: optional — without it every suitable
         /// interface is adopted (`iface::select_all_auto_interfaces`).
         #[arg(long)]
         device: Option<String>,
-        /// Aspect destination для LXMF (по умолчанию "delivery", совместимо с Sideband/Columba).
+        /// Aspect destination for LXMF (default "delivery", compatible with Sideband/Columba).
         #[arg(long, default_value = DELIVERY_ASPECT)]
         aspect: String,
-        /// Сколько секунд работать. 0 = бесконечно (до Ctrl-C или закрытия peer).
+        /// How many seconds to run. 0 = forever (until Ctrl-C or the peer closes).
         #[arg(long, default_value_t = 0)]
         seconds: u64,
-        /// NET-RENDEZVOUS §3.8.4 п.6: dest-hash узла (`id=` из ссылки
-        /// `min://node?…`), если она была дана. Заявлен только вместе с
-        /// `--server` (клиентский режим — сверять "того, кто ответил" имеет
-        /// смысл только на стороне, которая подключается). После коннекта
-        /// запрашивается path к этому хешу тем же механизмом, что уже решает
-        /// `send --to` без `--to-pub` (`resolve_via_path_request_with_retries`):
-        /// адрес сверяется с частью А PQ-бандла по Link'у (TASK-207), так что
-        /// подменивший IP MITM без приватных ключей его не подделает. Не дождались за `--id-timeout` — узел
-        /// не подтверждён, `run` завершается ошибкой (fail-closed), а не
-        /// продолжает молча без проверки.
-        // `conflicts_with_all` рядом с `requires`, не вместо: сам по себе
-        // `requires = "server"` не отклоняет `--expect-id --listen …` без
-        // `--server` (проверено репродукцией на clap 4.6 — `requires` не
-        // срабатывает, когда рядом уже занят конфликтующий с `server` слот),
-        // а `--listen`/`--auto` с ожиданием id от ответившего не имеют
-        // смысла в принципе (сверяем того, к кому подключились МЫ).
+        /// NET-RENDEZVOUS §3.8.4 item 6: dest-hash of the node (`id=` from the link
+        /// `min://node?…`), if it was given. Declared only together with
+        /// `--server` (in client mode, checking that "the one who answered" is the expected node
+        /// makes sense only on the connecting side). After connecting,
+        /// a path to this hash is requested with the same mechanism that already handles
+        /// `send --to` without `--to-pub` (`resolve_via_path_request_with_retries`):
+        /// the address is checked against part A of the PQ bundle over the Link (TASK-207), so
+        /// a MITM that changes the IP without the private keys cannot forge it. If nothing answers
+        /// within `--id-timeout` — the node is not confirmed, `run` fails with an error
+        /// (fail-closed), rather than continuing silently without verification.
+        // `conflicts_with_all` next to `requires`, not instead of it: on its own
+        // `requires = "server"` does not reject `--expect-id --listen …` without
+        // `--server` (verified by reproduction on clap 4.6 — `requires` does not
+        // fire when a slot conflicting with `server` is already taken),
+        // and `--listen`/`--auto` with waiting for an id from the responder have no
+        // meaning at all (we check the one WE connected to).
         #[arg(long, requires = "server", conflicts_with_all = ["listen", "auto"])]
         expect_id: Option<String>,
-        /// Таймаут ожидания подтверждения `--expect-id` (path-response).
+        /// Timeout for waiting for confirmation of `--expect-id` (path response).
         #[arg(long, default_value_t = 15)]
         id_timeout: u64,
         /// Serve only through the `n1` wrapper, with the key and
@@ -184,20 +184,20 @@ enum Command {
         #[arg(long, requires = "listen")]
         public_endpoint: Option<std::net::SocketAddr>,
     },
-    /// NET-RENDEZVOUS item 1: печатает ссылку `min://node?h=&p=&id=&n=` (§3.8)
-    /// на текущий узел — для раздачи желающим подключиться.
+    /// NET-RENDEZVOUS item 1: prints a link `min://node?h=&p=&id=&n=` (§3.8)
+    /// for the current node — to hand out to those who want to connect.
     NodeLink {
-        /// Имя persistent identity (`~/.config/min/<name>.identity`).
+        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
         #[arg(long)]
         identity: String,
-        /// Публичный host, по которому узел слушает: IPv4, IPv6 или DNS-имя.
+        /// Public host the node listens on: IPv4, IPv6 or DNS name.
         #[arg(long)]
         host: String,
-        /// Порт. Обязателен — дефолта нет (§3.8.2 п.1): общий дефолт сам
-        /// стал бы сигнатурой, по которой Min можно было бы блокировать.
+        /// Port. Required — there is no default (§3.8.2 item 1): a common default would itself
+        /// become a signature by which Min could be blocked.
         #[arg(long)]
         port: u16,
-        /// Метка `n=` — подпись того, кто даёт ссылку, НЕ имя узла (§3.8.4 п.7).
+        /// The `n=` label: a signature of who gives the link, NOT the node name (§3.8.4 item 7).
         #[arg(long)]
         label: Option<String>,
         /// Add `w=` — the `n1` wrapper of this node. The key and
@@ -211,37 +211,37 @@ enum Command {
         #[arg(long, conflicts_with = "wrap")]
         tls: bool,
     },
-    /// Установить Link с responder'ом: LINKREQUEST → LRPROOF → verify подписи + derive session key.
-    /// Шаг 3b. Использует прямое TCP-подключение (без rnsd).
+    /// Establish a Link with the responder: LINKREQUEST → LRPROOF → verify the signature,
+    /// then derive the session key. Step 3b. Uses a direct TCP connection (without rnsd).
     Link {
-        /// Имя persistent identity initiator'а (наша identity).
+        /// Name of the initiator's persistent identity (our identity).
         #[arg(long)]
         identity: String,
-        /// Адрес responder'а: host:port (наш сервер или rnsd).
+        /// Responder address: host:port (our server or rnsd).
         #[arg(long)]
         server: String,
-        /// Hex destination_hash responder'а (16 байт = 32 hex chars). Из `min run` на той стороне.
+        /// Hex destination_hash of the responder (16 bytes = 32 hex chars), from `min run` there.
         #[arg(long)]
         to: String,
-        /// Long-term public key responder'а (64 байта = 128 hex chars) — нужен для verify подписи.
+        /// Responder's long-term public key (64 bytes = 128 hex chars), to verify the signature.
         #[arg(long)]
         to_pub: String,
-        /// Сколько секунд ждать LRPROOF.
+        /// How many seconds to wait for LRPROOF.
         #[arg(long, default_value_t = 10)]
         timeout: u64,
     },
-    /// Отправить одноразовое LXMF-сообщение к recipient destination.
+    /// Send a one-off LXMF message to a recipient destination.
     Send {
-        /// Имя persistent identity отправителя.
+        /// Name of the sender's persistent identity.
         #[arg(long)]
         identity: String,
         #[arg(long)]
         server: String,
-        /// Hex destination_hash получателя (16 байт = 32 hex chars). Берётся из `min run`
-        /// вывода на стороне получателя.
+        /// Hex destination_hash of the recipient (16 bytes = 32 hex chars). Taken from `min run`
+        /// output on the recipient's side.
         #[arg(long)]
         to: String,
-        /// Текст сообщения (UTF-8).
+        /// Message text (UTF-8).
         #[arg(long)]
         text: String,
         /// Seconds to wait for the delivery proof. The node finds the
@@ -250,14 +250,14 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
-    /// `PROP-NODE-STATS-ABSENT`: снимок propagation-очереди по запросу —
-    /// сколько строк лежит, сколько байт, скольким получателям, когда
-    /// пришла самая старая. Раньше единственный способ был читать
-    /// tracing-лог `"propagation queue"` (GC-тик, раз в цикл); здесь то же
-    /// число сразу. "Кто заливает" не отвечается — таблица `propagation_queue`
-    /// эту метадату не хранит по построению.
+    /// `PROP-NODE-STATS-ABSENT`: a snapshot of the propagation queue on request —
+    /// how many rows there are, how many bytes, for how many recipients, and when
+    /// the oldest arrived. Previously the only way was to read the
+    /// tracing log `"propagation queue"` (GC tick, once per cycle); here the same
+    /// number is available at once. "Who is flooding" is not answered — the
+    /// `propagation_queue` table does not store this metadata by construction.
     PropagationStats {
-        /// Имя persistent identity, чья БД читается
+        /// Name of the persistent identity whose DB is read
         /// (`~/.config/min/<name>/messages.db`).
         #[arg(long)]
         identity: String,
@@ -376,7 +376,7 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Путь к persistent identity-файлу по имени.
+/// Path to the persistent identity file by name.
 fn identity_path(name: &str) -> Result<PathBuf> {
     let base = dirs::config_dir()
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -522,7 +522,7 @@ fn load_or_create_tls_identity(name: &str, host: &str) -> Result<TlsIdentity> {
     Ok(identity)
 }
 
-/// Путь к per-identity SQLite-БД (`~/.config/min/<name>/messages.db`).
+/// Path to the per-identity SQLite DB (`~/.config/min/<name>/messages.db`).
 fn store_path(name: &str) -> Result<PathBuf> {
     let base = dirs::config_dir()
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -532,10 +532,10 @@ fn store_path(name: &str) -> Result<PathBuf> {
     Ok(dir.join("messages.db"))
 }
 
-/// Куда позволено печатать 12-словную мнемонику. Перенаправленный stdout
-/// неотличим от терминала для печатающего, а в CI или под супервизором он —
-/// файл лога. Решение принимается ДО генерации: фразу после неё не
-/// восстановить (sealed-entropy CLI не персистит).
+/// Where it is allowed to print the 12-word mnemonic. Redirected stdout
+/// is indistinguishable from a terminal for the printer, while in CI or under a supervisor it is
+/// a log file. The decision is made BEFORE generation: the phrase cannot be
+/// recovered after it (the sealed-entropy CLI does not persist it).
 fn check_mnemonic_sink(stdout_is_terminal: bool, allow_non_tty: bool) -> Result<()> {
     if stdout_is_terminal || allow_non_tty {
         return Ok(());
@@ -555,9 +555,9 @@ fn identity_create(name: String, force: bool, allow_non_tty: bool) -> Result<()>
         .with_context(|| format!("сохранение identity в {}", path.display()))?;
     println!("created identity: {}", id.public().hex_hash());
     println!("path: {}", path.display());
-    // CLI = dev-инструмент без device-DEK: sealed-entropy НЕ персистим
-    // (plaintext entropy at-rest недопустим). Мнемонику печатаем сейчас —
-    // единственный момент её получить через CLI.
+    // CLI = dev tool without a device DEK: sealed-entropy is NOT persisted
+    // (plaintext entropy at rest is not allowed). The mnemonic is printed now —
+    // the only moment to get it through the CLI.
     println!(
         "\nBACKUP MNEMONIC (12 words) — write it down now, it is the ONLY way\nto recover this identity (not stored by the CLI):\n  {phrase}"
     );
@@ -594,17 +594,17 @@ fn identity_show(name: Option<String>, app: String, aspect: Vec<String>) -> Resu
     Ok(())
 }
 
-/// NET-RENDEZVOUS item 1: печатает `min://node?h=&p=&id=&n=` (§3.8.1) для
-/// текущего узла.
+/// NET-RENDEZVOUS item 1: prints `min://node?h=&p=&id=&n=` (§3.8.1) for the
+/// current node.
 ///
 /// `w` (`--wrap` → `n1`, `--tls` → `t1`) and, for `t1`, the pin `k` come from
 /// the node's own state, so the printed link matches what `run` serves. The
 /// link goes to stdout, its QR (§3.8.8) to stderr, so `> file` keeps the link
 /// alone.
 ///
-/// `id` включается только при `propagation.enabled`: по формату (§3.8.1)
-/// поле означает "dest-hash узла для propagation", а без этой роли узлу
-/// нечего в нём сообщать.
+/// `id` is included only when `propagation.enabled`: by the format (§3.8.1)
+/// the field means "the dest-hash of the node for propagation", and without this role the node
+/// has nothing to report in it.
 fn node_link(
     identity_name: String,
     host: String,
@@ -655,8 +655,8 @@ fn node_link(
     println!("{link}");
     eprintln!("{}", render_link_qr(&link)?);
 
-    // §3.8.8: без transport=on узел path другим не отдаёт — та же настройка,
-    // на которой стенд А молча ничего не доставлял.
+    // §3.8.8: without transport=on the node does not hand out path to others — the same setting
+    // on which stand A silently delivered nothing.
     if cfg.transport.mode != min_node::config::TransportMode::On {
         eprintln!(
             "warning: transport.mode != \"on\" — узел не отдаёт path другим \
@@ -672,8 +672,8 @@ fn node_link(
     Ok(())
 }
 
-/// Собирает `min://node?h=&p=&id=&n=` (§3.8.1) из уже готовых частей — чистая
-/// функция, отделённая от [`node_link`] ради unit-тестов без identity/FS.
+/// Assembles `min://node?h=&p=&id=&n=` (§3.8.1) from ready parts — a pure
+/// function, separated from [`node_link`] for unit tests without identity/FS.
 fn format_node_link(
     host: &str,
     port: u16,
@@ -715,10 +715,10 @@ fn render_link_qr(link: &str) -> Result<String> {
         .build())
 }
 
-/// Percent-encode значения query-параметра ссылки `min://node?…`. Симметрично
-/// `URLDecoder.decode(_, "UTF-8")` на приёмнике (`NodeUri.kt`): тот трактует
-/// литеральный `+` как пробел, поэтому `+` экранируется наравне с прочими
-/// небезопасными байтами — не только зарезервированные символы RFC 3986.
+/// Percent-encode a query parameter value of the `min://node?…` link. Symmetric to
+/// `URLDecoder.decode(_, "UTF-8")` on the receiver (`NodeUri.kt`): that treats
+/// a literal `+` as a space, so `+` is escaped along with the other
+/// unsafe bytes — not only the RFC 3986 reserved characters.
 fn encode_query_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
@@ -732,9 +732,9 @@ fn encode_query_value(s: &str) -> String {
     out
 }
 
-/// `--expect-id` (NET-RENDEZVOUS item 2) → `[u8; ADDRESS_LEN]`. Та же ширина,
-/// что у `id=` в `NodeUri.kt` (`AddressWidth.HEX_CHARS`, не литерал — иначе
-/// проверка соврала бы зелёным после следующего расширения адреса).
+/// `--expect-id` (NET-RENDEZVOUS item 2) → `[u8; ADDRESS_LEN]`. The same width
+/// as `id=` in `NodeUri.kt` (`AddressWidth.HEX_CHARS`, not a literal — otherwise the
+/// check would falsely pass after the next address extension).
 fn parse_expect_id(raw: Option<String>) -> Result<Option<[u8; ADDRESS_LEN]>> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -780,7 +780,7 @@ async fn announce(
         .await
         .context("send announce")?;
 
-    // Дадим серверу время обработать перед закрытием.
+    // Give the server time to process before closing.
     tokio::time::sleep(Duration::from_millis(500)).await;
     client.close().await.ok();
 
@@ -814,10 +814,10 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
         };
 
         match client.recv_announce(recv_timeout).await {
-            // ANNOUNCE-A5: `min listen` — наблюдательный режим без store'а и
-            // path-table'а, проверять адрес нечем (`None`). Печатаемый
-            // `identity` — хеш core-ключей визитки, НЕ адрес: адрес рядом,
-            // в `destination`.
+            // ANNOUNCE-A5: `min listen` is an observation mode without a store and
+            // path table, there is nothing to check the address against (`None`). The printed
+            // `identity` is a hash of the announce's core keys, NOT the address: the address is
+            // in `destination`.
             Ok(Some(packet)) => match packet.verify(None) {
                 Ok(public_identity) => {
                     let relay = match packet.transport_id {
@@ -848,7 +848,7 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
                     info!("listen window elapsed");
                     return Ok(());
                 }
-                // Иначе продолжаем — таймаут на одном recv, не на всём окне.
+                // Otherwise continue — a timeout on one recv, not on the whole window.
             }
             Err(min_transport::ClientError::PeerClosed) => {
                 info!("peer closed connection");
@@ -859,7 +859,7 @@ async fn listen(server: String, seconds: u64) -> Result<()> {
     }
 }
 
-/// Длинноживущий процесс в режиме TCP-клиента (наш узел connect'ится к серверу).
+/// Long-lived process in TCP client mode (our node connects to a server).
 #[allow(clippy::too_many_arguments)]
 async fn run_client(
     identity_name: String,
@@ -880,14 +880,14 @@ async fn run_client(
 
     let ifac = cfg.resolve_ifac().context("resolve IFAC segment")?;
 
-    // NET-RENDEZVOUS item 2 (§3.8.4 п.6): `id` из ссылки задан — сверяем, что
-    // на проводе действительно тот узел. Тот же механизм, что у телефона
-    // (`connect_tcp_peer` в min-ffi): короткоживущий пробник ДО узла.
-    // Подпись announce'а доказывает только core-ключ, поэтому адрес затем
-    // сверяется с частью А PQ-бандла по Link'у (TASK-207) — подделать
-    // конкретный `id`, не имея его приватных ключей, MITM-узел не может. Не
-    // дождались за `id_timeout` — "узел не подтверждён", узел не стартует
-    // (fail-closed), а не продолжает молча без защиты.
+    // NET-RENDEZVOUS item 2 (§3.8.4 item 6): an `id` from the link is set — we check that
+    // the node on the wire really is that one. The same mechanism as on the phone
+    // (`connect_tcp_peer` in min-ffi): a short-lived probe BEFORE the node.
+    // The announce signature proves only the core key, so the address is then
+    // checked against part A of the PQ bundle over the Link (TASK-207) — a MITM node
+    // without the private keys of that specific `id` cannot forge it. If nothing answers
+    // within `id_timeout` — "node not confirmed", the node does not start
+    // (fail-closed), rather than continuing silently without protection.
     if let Some(expect) = expect_id {
         let mut probe = TcpAnnounceClient::connect_obfs(&server, ifac.clone(), wrapper.as_ref())
             .await
@@ -946,7 +946,7 @@ async fn run_client(
     .await?)
 }
 
-/// Длинноживущий процесс в режиме TCP-сервера (наш узел listen'ит, peer'ы connect'ятся к нам).
+/// Long-lived process in TCP server mode (our node listens, peers connect to us).
 async fn run_server(
     identity_name: String,
     listen_addr: String,
@@ -1001,14 +1001,14 @@ async fn run_server(
     .await?)
 }
 
-/// AutoInterface-режим: peer discovery через IPv6 link-local multicast + unicast UDP data plane.
+/// AutoInterface mode: peer discovery via IPv6 link-local multicast + unicast UDP data plane.
 ///
-/// Поведение зеркалит `run_server` (announce + listen + decrypt LXMF), но транспорт другой:
-/// нет TCP, есть mcast peer discovery + per-peer unicast UDP. Periodic self-announce шлётся
-/// `broadcast`'ом на всех известных пиров.
+/// Behaves like `run_server` (announce + listen + decrypt LXMF), but the transport differs:
+/// there is no TCP: there is multicast peer discovery + per-peer unicast UDP. The periodic
+/// self-announce is sent by `broadcast` to all known peers.
 ///
-/// Известные ограничения 3d MVP: LR/LP/PathRequest приходящие из AutoInterface не обрабатываются
-/// (Link layer и path-request resolver проектировались под TCP-флоу; адаптация под UDP — 3e+).
+/// Known limitations of the 3d MVP: LR/LP/PathRequest arriving from AutoInterface are not handled
+/// (the Link layer and path-request resolver were built for the TCP flow; UDP is 3e+).
 async fn run_auto(
     identity_name: String,
     device: Option<String>,
@@ -1029,11 +1029,11 @@ async fn run_auto(
 
     let store = open_node_store(&identity_name)?;
 
-    // `IFACE-AUTO-LIMITS` п.2 / `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: имя
-    // интерфейса больше не обязано приходить от человека, а без явного имени
-    // адаптируются ВСЕ пригодные, а не один. Явный `--device` остаётся и
-    // имеет приоритет — это эквивалент `allowed_interfaces` эталона, только
-    // сужающий список ровно до одного имени.
+    // `IFACE-AUTO-LIMITS` item 2 / `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: the interface name
+    // no longer has to come from a human, and without an explicit name
+    // ALL suitable ones are adapted, not just one. An explicit `--device` remains and
+    // takes priority — it is the equivalent of the reference `allowed_interfaces`, only
+    // narrowing the list to exactly one name.
     let adopted: Vec<(String, Ipv6Addr, u32)> = match device {
         Some(name) => {
             let (addr, idx) = find_link_local(&name)
@@ -1043,22 +1043,22 @@ async fn run_auto(
         None => find_all_auto_interfaces().context("подобрать интерфейсы для AutoInterface")?,
     };
 
-    // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: группа из `[auto_iface]`, а не
-    // из публичной константы RNS. Не задана — провод прежний.
+    // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: the group comes from `[auto_iface]`, not from
+    // the public RNS constant. If not set, the wire stays as before.
     let group_id = app_cfg.auto_iface_group_id();
     let cfgs: Vec<_> = adopted
         .iter()
         .map(|(name, addr, idx)| discovery_config_for(&group_id, name.clone(), *idx, *addr))
         .collect();
 
-    // Снимаем ДО передачи: `start_auto_interface` конфиги забирает, а в лог
-    // они нужны — по ним видно, на какой группе и каких интерфейсах стоит узел.
+    // Take them BEFORE the handover: `start_auto_interface` consumes the configs, and the log
+    // needs them — they show which group and which interfaces the node is on.
     let device_names: Vec<&str> = adopted.iter().map(|(name, _, _)| name.as_str()).collect();
     let mcast_addr = cfgs[0].mcast_addr;
 
-    // IFAC на data-плече Wi-Fi (`IFACE-AUTO-LIMITS` п.1) — тот же резолв из
-    // конфига, что у TCP-плеч (:422, :549). Без `[interface.*]` c network_name
-    // или passphrase это `None`, и провод не меняется.
+    // IFAC on the Wi-Fi data leg (`IFACE-AUTO-LIMITS` item 1) — the same resolution from
+    // the config as for the TCP legs (:422, :549). Without an `[interface.*]` with network_name
+    // or passphrase this is `None`, and the wire does not change.
     let ifac = app_cfg.resolve_ifac().context("resolve IFAC segment")?;
     let handle = start_auto_interface(cfgs, ifac)
         .with_context(|| format!("start AutoInterface on {device_names:?}"))?;
@@ -1095,10 +1095,10 @@ async fn run_auto(
     .await?)
 }
 
-/// `PROP-NODE-STATS-ABSENT`: человекочитаемый снимок propagation-очереди.
-/// Форматирование отделено от I/O (как [`link_established_report`]) — тест
-/// не открывает Store. "Кто заливает" сюда не входит и входить не может:
-/// таблица `propagation_queue` колонки загружающего не имеет (см. док
+/// `PROP-NODE-STATS-ABSENT`: a human-readable snapshot of the propagation queue.
+/// Formatting is separated from I/O (like [`link_established_report`]) — the test
+/// does not open a Store. "Who is flooding" does not belong here and cannot:
+/// the `propagation_queue` table has no column for the uploading party (see doc
 /// [`min_store::propagation::PropagationStats`]).
 fn format_propagation_stats(
     enabled: bool,
@@ -1120,10 +1120,10 @@ fn format_propagation_stats(
     )
 }
 
-/// `PROP-NODE-STATS-ABSENT`: прочитать propagation-очередь по запросу.
-/// Тот же путь Store, что у `run_server`/`send` (SQLite WAL + `busy_timeout`
-/// закрывают гонку с работающим узлом) — не нужен отдельный wire-протокол,
-/// снимок нужен оператору локально, на той же машине, где лежит БД.
+/// `PROP-NODE-STATS-ABSENT`: read the propagation queue on request.
+/// The same Store path as `run_server`/`send` (SQLite WAL + `busy_timeout`
+/// close the race with the running node) — no separate wire protocol is needed:
+/// the snapshot is needed by the operator locally, on the same machine where the DB lives.
 fn propagation_stats_cmd(identity_name: String, cfg: &Config) -> Result<()> {
     let store = open_node_store(&identity_name)?;
     let stats = store.propagation_stats().context("propagation_stats")?;
@@ -1138,10 +1138,10 @@ fn propagation_stats_cmd(identity_name: String, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Блок «link established» для stdout. Секретов не несёт: session key печатать
-/// нельзя — кто прочитал вывод, расшифровал трафик этого Link'а. Сверку сторон
-/// даёт само тестовое сообщение: оно запечатано этим же ключом, и разбор его
-/// на responder'е доказывает совпадение сильнее, чем печать hex'а.
+/// Block "link established" for stdout. Carries no secrets: the session key must not be printed —
+/// whoever read the output would decrypt this Link's traffic. The two sides are reconciled
+/// by the test message itself: it is sealed with this same key, and parsing it
+/// on the responder proves the match more strongly than printing hex does.
 fn link_established_report(link_id: &[u8], derived_key: &[u8], sig_len: usize) -> String {
     format!(
         "[link established]\nlink_id     : {}\nsession_key : <redacted, {} bytes>\nsignature   : verified ({sig_len} bytes)\n",
@@ -1201,8 +1201,8 @@ async fn link_initiator(
         .await
         .with_context(|| format!("connect {server}"))?;
 
-    // Сразу шлём свой identity announce — responder должен знать кто мы для будущего обмена.
-    // (Здесь не критично для самого handshake — proof валидируется через --to-pub, не наш.)
+    // Send our identity announce right away: the responder must know who we are for the exchange.
+    // (Not critical here for the handshake itself — the proof is validated via --to-pub, not ours.)
     let my_lxmf_dest = Destination::single_input(&me.public(), LXMF_APP_NAME, &[DELIVERY_ASPECT])?;
     let initial_announce = build_self_announce(
         &me,
@@ -1213,7 +1213,7 @@ async fn link_initiator(
     client.send_announce(&initial_announce).await.ok();
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // 3. Отправить LR и ждать LP.
+    // 3. Send LR and wait for LP.
     client.send_link_request(&lr).await.context("send LR")?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
@@ -1231,7 +1231,7 @@ async fn link_initiator(
                     "LP с чужим link_id, пропускаем (broadcast от responder'а на все peer'ы)"
                 );
             }
-            Some(_) => continue, // announce/data — игнорируем
+            Some(_) => continue, // announce/data — ignore
             None => continue,    // timeout slice
         }
     };
@@ -1254,9 +1254,9 @@ async fn link_initiator(
         "Link established (initiator side)"
     );
 
-    // 6. Отправить тестовое сообщение через established Link.
-    // S4 (WIRE-CRYPTO-2): `seal_link` (XChaCha20-Poly1305) вместо Token+WireToken.
-    // Мы — инициатор Link ⇒ dir=Initiator (anti-reflection); flags=0 (не ratchet).
+    // 6. Send a test message over the established Link.
+    // S4 (WIRE-CRYPTO-2): `seal_link` (XChaCha20-Poly1305) instead of Token+WireToken.
+    // We are the Link initiator ⇒ dir=Initiator (anti-reflection); flags=0 (not ratchet).
     let plaintext = format!(
         "hello over Link from {} ({}!)",
         identity_name,
@@ -1279,7 +1279,7 @@ async fn link_initiator(
         plaintext.len()
     );
 
-    // Дать responder'у время decrypt'ить и напечатать до закрытия соединения.
+    // Give the responder time to decrypt and print before the connection closes.
     tokio::time::sleep(Duration::from_millis(500)).await;
     client.close().await.ok();
     Ok(())
@@ -1478,16 +1478,16 @@ mod tests {
         assert!(endpoint_hint(None, Some(addr)).is_err());
     }
 
-    /// Отчёт об установленном Link не несёт session key: кто прочитал stdout
-    /// (редирект, tmux-скроллбек, `script`, journal под systemd) — расшифровал
-    /// трафик этого Link'а.
+    /// The link-established report carries no session key: whoever reads stdout
+    /// (redirect, tmux scrollback, `script`, journal under systemd) decrypts
+    /// the traffic of this Link.
     #[test]
     fn link_report_carries_no_session_key() {
         let link_id = [0xAAu8; 16];
         let key = [0x5Cu8; 64];
         let report = link_established_report(&link_id, &key, 64);
-        // Справка об исполнении: строка про session_key в отчёте ЕСТЬ,
-        // иначе тест зеленел бы на пустом отчёте мимо механизма.
+        // Evidence of execution: the session_key line IS in the report,
+        // otherwise the test would pass on an empty report, bypassing the mechanism.
         assert!(report.contains("session_key"), "report: {report}");
         assert!(report.contains(&hex::encode(link_id)), "link_id: {report}");
         assert!(
@@ -1500,8 +1500,8 @@ mod tests {
         );
     }
 
-    /// Перенаправленный stdout не отличается от терминала, поэтому решение
-    /// принимается до генерации: восстановить фразу после неё нечем.
+    /// Redirected stdout is indistinguishable from a terminal, so the decision
+    /// is made before generation: there is no way to recover the phrase after it.
     #[test]
     fn mnemonic_sink_refuses_non_tty() {
         assert!(check_mnemonic_sink(true, false).is_ok(), "терминал");
@@ -1513,8 +1513,8 @@ mod tests {
         );
     }
 
-    /// `PROP-NODE-STATS-ABSENT`: отчёт называет все четыре числа снимка
-    /// (перепутанные местами колонки видны, а не гасят друг друга).
+    /// `PROP-NODE-STATS-ABSENT`: the report names all four numbers of the snapshot
+    /// (swapped columns are visible, rather than cancelling each other out).
     #[test]
     fn propagation_stats_report_shows_queue_snapshot() {
         let stats = min_store::propagation::PropagationStats {
@@ -1530,9 +1530,9 @@ mod tests {
         assert!(report.contains("oldest_ms : 5000"), "{report}");
     }
 
-    /// Пустая очередь отличается от очереди с эпохой 0 — тот же инвариант,
-    /// что у `PropagationStats::oldest_received_at_ms` в `min-store`, здесь
-    /// проверен на уровне текста отчёта, а не только структуры.
+    /// An empty queue differs from a queue with epoch 0 — the same invariant
+    /// as `PropagationStats::oldest_received_at_ms` in `min-store`, here
+    /// checked at the level of the report text, not only the structure.
     #[test]
     fn propagation_stats_report_distinguishes_empty_from_epoch_zero() {
         let stats = min_store::propagation::PropagationStats {
@@ -1547,8 +1547,8 @@ mod tests {
 
     // NET-RENDEZVOUS item 1: `min-cli node-link`.
 
-    /// Минимальная ссылка — без `id` (propagation выключен) и без `n`
-    /// (метка не задана): §3.8.1 пример 1, "открытый TCP".
+    /// Minimal link — without `id` (propagation off) and without `n`
+    /// (label not set): §3.8.1 example 1, "open TCP".
     #[test]
     fn node_link_minimal_has_no_id_or_label() {
         let uri = format_node_link("203.0.113.7", 443, None, None, None, None);
@@ -1576,7 +1576,7 @@ mod tests {
         assert_eq!(rows.len(), width.div_ceil(2), "not square: {width} wide");
     }
 
-    /// `id` идёт сразу после `p`, до `n` — тот же порядок, что в §3.8.1.
+    /// `id` goes right after `p`, before `n` — the same order as in §3.8.1.
     #[test]
     fn node_link_carries_the_wrapper_verbatim() {
         let obfs = ServerObfs::new(StaticKey::generate(), ObfsParams::random()).unwrap();
@@ -1614,17 +1614,17 @@ mod tests {
         assert_eq!(uri, format!("min://node?h=203.0.113.7&p=443&id={id}"));
     }
 
-    /// Пустая метка — то же самое, что метки нет (`NodeUri.kt` тоже читает
-    /// отсутствие `n=` как `label = ""`, симметрия не должна нарушаться
-    /// лишним `&n=` без содержимого).
+    /// An empty label is the same as no label (`NodeUri.kt` also reads
+    /// the absence of `n=` as `label = ""`; symmetry must not break
+    /// with an extra `&n=` without content).
     #[test]
     fn node_link_omits_empty_label() {
         let uri = format_node_link("203.0.113.7", 443, None, None, None, Some(""));
         assert_eq!(uri, "min://node?h=203.0.113.7&p=443");
     }
 
-    /// Не-ASCII метка (кириллица, план §3.8.1 пример "Коля") — percent-encoded
-    /// UTF-8 байты, симметрично `URLDecoder.decode(_, "UTF-8")` на приёмнике.
+    /// Non-ASCII label (Cyrillic, plan §3.8.1 example "Коля") — percent-encoded
+    /// UTF-8 bytes, symmetric to `URLDecoder.decode(_, "UTF-8")` on the receiver.
     #[test]
     fn node_link_percent_encodes_non_ascii_label() {
         let uri = format_node_link("203.0.113.7", 443, None, None, None, Some("Коля"));
@@ -1634,25 +1634,25 @@ mod tests {
         );
     }
 
-    /// IPv6-хост в `%5B…%5D` (§3.8.1: "IPv6 в ссылке в `%5B…%5D`") —
-    /// `encode_query_value` не знает о хостах отдельно, но `[`/`:`/`]` не
-    /// входят в unreserved-набор и потому кодируются сами по себе.
+    /// IPv6 host in `%5B…%5D` (§3.8.1: "IPv6 in the link in `%5B…%5D`") —
+    /// `encode_query_value` does not know about hosts separately, but `[`/`:`/`]` are not
+    /// part of the unreserved set and therefore are encoded on their own.
     #[test]
     fn node_link_encodes_ipv6_brackets() {
         let uri = format_node_link("[2001:db8::1]", 4242, None, None, None, None);
         assert_eq!(uri, "min://node?h=%5B2001%3Adb8%3A%3A1%5D&p=4242");
     }
 
-    /// `+` — единственный "безопасный по RFC 3986, но опасный для
-    /// `URLDecoder`" символ: тот декодирует его как пробел
-    /// (`application/x-www-form-urlencoded`), поэтому буквальный `+` в метке
-    /// обязан уйти в `%2B`, а не остаться как есть.
+    /// `+` is the only character that is "safe per RFC 3986, but dangerous for
+    /// `URLDecoder`": that one decodes it as a space
+    /// (`application/x-www-form-urlencoded`), so a literal `+` in the label
+    /// must become `%2B`, not stay as it is.
     #[test]
     fn encode_query_value_escapes_plus() {
         assert_eq!(encode_query_value("a+b"), "a%2Bb");
     }
 
-    /// unreserved-набор (буквы/цифры/`-_.~`) проходит без изменений.
+    /// the unreserved set (letters/digits/`-_.~`) passes through unchanged.
     #[test]
     fn encode_query_value_passes_unreserved_through() {
         assert_eq!(encode_query_value("abc-XYZ_09.~"), "abc-XYZ_09.~");
@@ -1672,9 +1672,9 @@ mod tests {
         assert_eq!(parsed, [0xABu8; min_identity::ADDRESS_LEN]);
     }
 
-    /// Не `ADDRESS_LEN` (24 Б = 48 hex) — константа алгоритма адреса, не
-    /// литерал 48: ловится тем же приёмом, что уже используют
-    /// `ContactUriTest`/`NodeUriTest` на Kotlin-стороне.
+    /// Not `ADDRESS_LEN` (24 B = 48 hex) — the address algorithm constant, not
+    /// literal 48: it is caught by the same technique already used by
+    /// `ContactUriTest`/`NodeUriTest` on the Kotlin side.
     #[test]
     fn parse_expect_id_rejects_wrong_width() {
         assert!(parse_expect_id(Some("ab".repeat(min_identity::ADDRESS_LEN - 1))).is_err());

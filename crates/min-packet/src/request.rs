@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! G8 REQUEST/RESPONSE payload-codec (RNS Шаг 6.5).
+//! G8 REQUEST/RESPONSE payload codec (RNS step 6.5).
 //!
 //! Reference:
 //!   - REQUEST  `python-rns/RNS/Link.py:489-497`:
@@ -11,31 +11,30 @@
 //!     `packed    = umsgpack.packb(unpacked)`
 //!     `RNS.Packet(self, packed, context=RNS.Packet.RESPONSE=0x0A)`
 //!
-//! Контекст-байты (`Packet.py:81-82`): REQUEST=0x09, RESPONSE=0x0A.
+//! Context bytes (`Packet.py:81-82`): REQUEST=0x09, RESPONSE=0x0A.
 //!
 //! `request_path_hash` / `request_id` — `RNS.Identity.truncated_hash` =
 //! `SHA-256(data)[:16]` (`Identity.py:360-367`).
 //!
-//! Cross-тест byte-exact: `tests/interop/request_response_vectors.json`
-//! (golden из РЕАЛЬНОГО python-rns 1.2.5; проектный wire red-line).
+//! Byte-exact cross test: `tests/interop/request_response_vectors.json`
+//! (golden vectors from a REAL python-rns 1.2.5; project wire red line).
 //!
-//! Scope: `data`/`response` поддерживаются как `Option<Vec<u8>>` — nil
-//! (msgpack `0xC0`) или bin (`0xC4..0xC6`). Это охватывает все известные
-//! request-handler паттерны RNS (status-ping `data=None`, raw-blob
-//! `data=bytes`). Расширенные msgpack-типы (dict/list/int/str) НЕ в scope
-//! — honest-boundary: если callback-handler пошлёт `dict`, кодек upstream
-//! отвергнет с `Decode("array[2]: not bin/nil")`. Расширять при появлении
-//! реального потребителя.
+//! Scope: `data`/`response` are supported as `Option<Vec<u8>>` — nil
+//! (msgpack `0xC0`) or bin (`0xC4..0xC6`). This covers all known RNS request-handler
+//! patterns (status ping `data=None`, raw blob `data=bytes`). Extended msgpack types
+//! (dict/list/int/str) are NOT in scope — honest boundary: if a callback handler sends
+//! a `dict`, the upstream codec rejects it with `Decode("array[2]: not bin/nil")`.
+//! Extend when a real consumer appears.
 
 use thiserror::Error;
 
-/// `Packet.REQUEST` (`Packet.py:81`) — контекст-байт REQUEST-пакета.
+/// `Packet.REQUEST` (`Packet.py:81`) — context byte of the REQUEST packet.
 pub const REQUEST_CONTEXT: u8 = 0x09;
 
-/// `Packet.RESPONSE` (`Packet.py:82`) — контекст-байт RESPONSE-пакета.
+/// `Packet.RESPONSE` (`Packet.py:82`) — context byte of the RESPONSE packet.
 pub const RESPONSE_CONTEXT: u8 = 0x0A;
 
-/// `RNS.Reticulum.TRUNCATED_HASHLENGTH / 8` = 16 байт (`Identity.py:84`).
+/// `RNS.Reticulum.TRUNCATED_HASHLENGTH / 8` = 16 bytes (`Identity.py:84`).
 pub const TRUNCATED_HASH_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -44,18 +43,18 @@ pub enum RequestCodecError {
     Decode(String),
 }
 
-/// Усечённый SHA-256 (16 байт), mirror `RNS.Identity.truncated_hash`
-/// (`Identity.py:360-367`). Используется и для `request_path_hash`
-/// (`SHA-256(path.encode('utf-8'))[:16]`) и для `request_id`
+/// Truncated SHA-256 (16 bytes), mirror of `RNS.Identity.truncated_hash`
+/// (`Identity.py:360-367`). Used for both `request_path_hash`
+/// (`SHA-256(path.encode('utf-8'))[:16]`) and for `request_id`
 /// (`SHA-256(packed_request)[:16]`).
 pub fn truncated_hash(data: &[u8]) -> [u8; TRUNCATED_HASH_LEN] {
     min_identity::truncated_hash(data)
 }
 
-/// Распарсенный REQUEST-payload: `[time, path_hash16, data]`.
+/// Parsed REQUEST payload: `[time, path_hash16, data]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
-    /// Wall-clock `time.time()` отправителя (секунды), f64.
+    /// Sender's wall-clock `time.time()` (seconds), f64.
     pub time_s: f64,
     /// `request_path_hash` = `truncated_hash(path.encode('utf-8'))`.
     pub path_hash: [u8; TRUNCATED_HASH_LEN],
@@ -64,7 +63,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// Закодировать как umsgpack 3-element array (mirror `Link.py:490-491`).
+    /// Encode as an umsgpack 3-element array (mirror `Link.py:490-491`).
     /// Detereministic: `0x93 (array3) ‖ 0xCB+f64BE ‖ 0xC4..0xC6+len+path16 ‖
     ///                  (0xC0 | bin-prefix+data)`.
     pub fn pack(&self) -> Vec<u8> {
@@ -79,8 +78,8 @@ impl Request {
         out
     }
 
-    /// Распаковать. Требует 3-element fixarray; `time`=msgpack f64;
-    /// `path_hash`=msgpack bin 16B; `data`=msgpack nil/bin (любая длина).
+    /// Unpack. Requires a 3-element fixarray; `time`=msgpack f64;
+    /// `path_hash`=msgpack bin 16B; `data`=msgpack nil/bin (any length).
     pub fn unpack(buf: &[u8]) -> Result<Self, RequestCodecError> {
         let mut cur = Cursor::new(buf);
         cur.expect_array(3)?;
@@ -104,17 +103,17 @@ impl Request {
     }
 }
 
-/// Распарсенный RESPONSE-payload: `[request_id16, response]`.
+/// Parsed RESPONSE payload: `[request_id16, response]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Response {
-    /// `request_id` инициатора (тот же 16B truncated_hash `packed_request`).
+    /// The initiator's `request_id` (the same 16B truncated_hash of `packed_request`).
     pub request_id: [u8; TRUNCATED_HASH_LEN],
     /// `response` — `None` = msgpack-nil; `Some(_)` = msgpack-bin.
     pub response: Option<Vec<u8>>,
 }
 
 impl Response {
-    /// Закодировать как umsgpack 2-element array (mirror `Link.py:897`).
+    /// Encode as an umsgpack 2-element array (mirror `Link.py:897`).
     pub fn pack(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(24 + self.response.as_ref().map_or(0, |r| r.len() + 5));
         out.push(0x92); // fixarray n=2
@@ -126,7 +125,7 @@ impl Response {
         out
     }
 
-    /// Распаковать. Требует 2-element fixarray; `request_id` = bin 16B;
+    /// Unpack. Requires a 2-element fixarray; `request_id` = bin 16B;
     /// `response` = msgpack nil/bin.
     pub fn unpack(buf: &[u8]) -> Result<Self, RequestCodecError> {
         let mut cur = Cursor::new(buf);
@@ -150,9 +149,9 @@ impl Response {
 }
 
 // ──────────────────────────── msgpack primitives ──────────────────────────
-// Намеренно subset: ровно те ветки, которые шлёт `RNS.vendor.umsgpack` для
-// REQUEST/RESPONSE-payload. Никаких generic-types (str/int/list/dict) — см.
-// honest-boundary в module-doc.
+// Deliberately a subset: exactly the branches that `RNS.vendor.umsgpack` sends for
+// the REQUEST/RESPONSE payload. No generic types (str/int/list/dict) — see the
+// honest boundary in the module doc.
 
 fn write_f64(out: &mut Vec<u8>, v: f64) {
     out.push(0xCB);
@@ -204,7 +203,7 @@ impl<'a> Cursor<'a> {
 
     fn expect_array(&mut self, n: usize) -> Result<(), RequestCodecError> {
         let b = self.byte()?;
-        // umsgpack для N=2/3 шлёт fixarray (0x90+N).
+        // umsgpack for N=2/3 sends a fixarray (0x90+N).
         let expected = 0x90u8 | (n as u8);
         if b != expected {
             return Err(RequestCodecError::Decode(format!(
@@ -253,7 +252,7 @@ impl<'a> Cursor<'a> {
         if marker == 0xC0 {
             return Ok(None);
         }
-        // Откат на 1 байт — read_bin прочтёт marker сам.
+        // Roll back 1 byte — read_bin reads the marker itself.
         self.pos -= 1;
         Ok(Some(self.read_bin()?))
     }
@@ -309,7 +308,7 @@ mod tests {
 
     #[test]
     fn request_roundtrip_medium_bin() {
-        // 300B = bin16 ветка (> u8::MAX)
+        // 300B = bin16 branch (> u8::MAX)
         let req = Request {
             time_s: -1.5,
             path_hash: [0x77; TRUNCATED_HASH_LEN],

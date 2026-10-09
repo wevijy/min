@@ -1,51 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SEC-3 propagation envelope — **outer-слой (роутинг), без криптографии**.
+//! SEC-3 propagation envelope — **outer layer (routing), no cryptography**.
 //!
-//! Wire-формат (единственный живой — PQ-конверт `ver=3`, PQ-BODY-1 P3):
+//! Wire format (the only live one is the PQ envelope `ver=3`, PQ-BODY-1 P3):
 //! ```text
 //! 0xC0 || ver(3) || dest_hash(ADDRESS_LEN) || eph_pub(32) || opaque…
 //! ```
-//! Всё, что после `eph_pub`, для propagation-ноды непрозрачно
-//! ([`PropagationEnvelopeOuter::token_bytes`]): внутренний layout (ML-KEM ct +
-//! AEAD-wire) — recipient-side, его знает `min_ratchet::offline_envelope`,
-//! он же единственный, кто конверт запечатывает и открывает.
+//! Everything after `eph_pub` is opaque to the propagation node
+//! ([`PropagationEnvelopeOuter::token_bytes`]): the inner layout (ML-KEM ct +
+//! AEAD wire) is recipient-side; it is known to `min_ratchet::offline_envelope`,
+//! which is also the only one that seals and opens the envelope.
 //!
-//! **Privacy инвариант (advisor-discriminator):** propagation-нода без
-//! recipient-priv физически НЕ может decrypt — это закрывает SEC-3 (раньше
-//! Min ARCH-2 переоборачивал plaintext на ноде).
+//! **Privacy invariant (advisor-discriminator):** a propagation node without
+//! the recipient's private key PHYSICALLY cannot decrypt — this closes SEC-3 (previously
+//! Min ARCH-2 re-wrapped the plaintext on the node).
 //!
-//! **Классический X25519-конверт `ver=2` удалён (`PKT-F18`).** Он не был
-//! «legacy, который кто-то ещё шлёт» — он был недостижим С ОБЕИХ сторон:
-//! отправка 1-1 перехватывается secure-MLS до фолбэка, а доставленный
-//! Resource'ом `ver=2` получатель не открывал вовсе (delivery-путь открывает
-//! только `ver=3`). Здесь остался ровно роутинг, потому что только он и
-//! исполнялся.
+//! **The classic X25519 envelope `ver=2` is removed (`PKT-F18`).** It was not
+//! a "legacy that someone still sends" — it was unreachable from BOTH sides:
+//! a 1-1 send is intercepted by secure MLS before the fallback, and a delivered
+//! `ver=2` Resource the recipient did not open at all (the delivery path opens
+//! only `ver=3`). Only the routing remained here, because it was the only thing
+//! that actually ran.
 
 use thiserror::Error;
 
-/// Wire-prefix propagation-конверта (исторический «`0xC0`-batch» marker,
-/// см. `handlers.rs::handle_propagation_data`).
+/// Wire prefix of the propagation envelope (the historical "`0xC0`-batch" marker,
+/// see `handlers.rs::handle_propagation_data`).
 pub const PROPAGATION_ENVELOPE_PREFIX: u8 = 0xC0;
-/// Версия живого конверта: PQ-офлайн (X25519∧ML-KEM гибрид, тело в
-/// `min_ratchet::offline_envelope`). Нода роутит его по `dest_hash`,
-/// внутрь не смотрит. Номера `1` (legacy batch) и `2` (классический X25519)
-/// **сожжены и не переиспользуются**: `1` снят под CC-1, `2` — под `PKT-F18`.
+/// Version of the live envelope: PQ offline (X25519∧ML-KEM hybrid, body in
+/// `min_ratchet::offline_envelope`). The node routes it by `dest_hash` and
+/// does not look inside. Numbers `1` (legacy batch) and `2` (classic X25519) are
+/// **burned and not reused**: `1` was retired under CC-1, `2` under `PKT-F18`.
 pub const PROPAGATION_ENVELOPE_VER_PQ: u8 = 3;
-/// То же тело, но с 32-байтным **штампом-PoW в хвосте** (`PKT-F10b`).
-/// Отдельная версия, а не флаг: длина хвоста меняется, и разбирать конверт,
-/// не зная о штампе, нельзя. Обе версии живые — `3` шлют тому, кто нас
-/// пускает без оплаты, `4` — незнакомой ноде (см. `propagation.upload_auth`).
+/// The same body, but with a 32-byte **PoW stamp at the tail** (`PKT-F10b`).
+/// A separate version rather than a flag: the tail length changes, and an envelope
+/// cannot be parsed without knowing about the stamp. Both versions are live — `3` is sent to
+/// whoever admits us without payment, `4` to an unknown node (see `propagation.upload_auth`).
 pub const PROPAGATION_ENVELOPE_VER_PQ_STAMPED: u8 = 4;
-/// Ширина штампа = ширина SHA-256 (`LXStamper.STAMP_SIZE`).
+/// Stamp width = SHA-256 width (`LXStamper.STAMP_SIZE`).
 pub const ENVELOPE_STAMP_LEN: usize = 32;
 
-/// Ширина `dest_hash` в propagation-конверте = ширина адреса
-/// ([`min_identity::ADDRESS_LEN`]); держится локальной константой, чтобы
-/// wire-layout читался без прыжка в другой крейт.
+/// Width of `dest_hash` in the propagation envelope = the address width
+/// ([`min_identity::ADDRESS_LEN`]); kept as a local constant so that the
+/// wire layout can be read without a jump to another crate.
 const DEST_HASH_LEN: usize = min_identity::ADDRESS_LEN;
 const EPH_PUB_LEN: usize = min_identity::X25519_PUB_LEN;
-/// Минимальная длина wire-заголовка: prefix(1) + ver(1) + dest_hash + eph_pub(32).
-/// Дальше идёт opaque-хвост, его длину знает только recipient-side.
+/// Minimum length of the wire header: prefix(1) + ver(1) + dest_hash + eph_pub(32).
+/// After it comes an opaque tail; only the recipient side knows its length.
 pub const PROPAGATION_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
 
 #[derive(Debug, Error)]
@@ -58,27 +58,27 @@ pub enum PropagationEnvelopeError {
     WrongVersion { got: u8, expected: u8 },
 }
 
-/// Decoded outer layer (node-side: всё что нужно для роутинга, БЕЗ доступа к inner).
+/// Decoded outer layer (node side: what routing needs, WITHOUT access to the inner part).
 #[derive(Debug, Clone, Copy)]
 pub struct PropagationEnvelopeOuter<'a> {
     pub version: u8,
     pub dest_hash: [u8; DEST_HASH_LEN],
     pub eph_pub: [u8; EPH_PUB_LEN],
-    /// Хвост конверта (для `ver=3` — `mlkem_ct ‖ aead_wire`) БЕЗ штампа.
-    /// Node-side хранит opaque, recipient-side разбирает. Borrow от исходных
-    /// wire-байт.
+    /// The envelope tail (for `ver=3` — `mlkem_ct ‖ aead_wire`) WITHOUT the stamp.
+    /// The node stores it as opaque; the recipient side parses it. Borrows from the source
+    /// wire bytes.
     pub token_bytes: &'a [u8],
-    /// `ver=4`: 32-байтный штамп-PoW из хвоста. `None` для `ver=3`.
+    /// `ver=4`: the 32-byte PoW stamp from the tail. `None` for `ver=3`.
     pub stamp: Option<&'a [u8]>,
-    /// Байты, над которыми считается штамп: весь конверт БЕЗ хвостовых 32.
-    /// Для `ver=3` — конверт целиком (штампа нет, но материал определён
-    /// одинаково, чтобы проверяющий не собирал его по кускам сам).
+    /// The bytes over which the stamp is computed: the whole envelope WITHOUT the trailing 32.
+    /// For `ver=3` — the whole envelope (there is no stamp, but the material is defined
+    /// the same way, so that the verifier does not assemble it piece by piece itself).
     pub stamp_material: &'a [u8],
 }
 
-/// Распарсить outer-слой БЕЗ криптографии. Node-side: всё что нужно для
-/// `propagation_queue` routing. Privacy: node физически не имеет ключа,
-/// чтобы decrypt'ить `token_bytes`.
+/// Parse the outer layer WITHOUT cryptography. Node side: everything needed for
+/// `propagation_queue` routing. Privacy: the node physically has no key
+/// to decrypt `token_bytes`.
 pub fn parse_envelope_outer(
     bytes: &[u8],
 ) -> Result<PropagationEnvelopeOuter<'_>, PropagationEnvelopeError> {
@@ -102,8 +102,8 @@ pub fn parse_envelope_outer(
             })
         }
     };
-    // Штампованный конверт обязан быть длиннее заголовка НА штамп: иначе
-    // `stamp_material` уехал бы в заголовок и проверялась бы не та работа.
+    // A stamped envelope must be longer than the header BY the stamp: otherwise
+    // `stamp_material` would spill into the header and the wrong work would be checked.
     if stamped && bytes.len() < PROPAGATION_ENVELOPE_HEADER_LEN + ENVELOPE_STAMP_LEN {
         return Err(PropagationEnvelopeError::TooShort {
             got: bytes.len(),
@@ -134,9 +134,9 @@ mod tests {
         [b; ADDRESS_LEN]
     }
 
-    /// Синтетический конверт: только outer-заголовок + произвольный хвост.
-    /// Настоящий `ver=3` строит `min_ratchet::offline_envelope` (там же и
-    /// крипто-тесты) — роутингу содержимое хвоста безразлично.
+    /// A synthetic envelope: only the outer header + an arbitrary tail.
+    /// A real `ver=3` is built by `min_ratchet::offline_envelope` (where the crypto
+    /// tests are too) — routing does not care about the content of the tail.
     fn outer_bytes(ver: u8, dh: [u8; ADDRESS_LEN], tail: usize) -> Vec<u8> {
         let mut bytes = vec![0u8; PROPAGATION_ENVELOPE_HEADER_LEN + tail];
         bytes[0] = PROPAGATION_ENVELOPE_PREFIX;
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(outer.version, PROPAGATION_ENVELOPE_VER_PQ);
         assert_eq!(outer.dest_hash, dh);
         assert_eq!(outer.eph_pub.len(), 32);
-        // Token-bytes остаются opaque — outer-парсер их не интерпретирует.
+        // Token bytes stay opaque — the outer parser does not interpret them.
         assert_eq!(outer.token_bytes.len(), 48);
     }
 
@@ -168,8 +168,8 @@ mod tests {
         ));
     }
 
-    /// `PKT-F10b`: у `ver=4` хвостовые 32 байта — штамп, и материал работы =
-    /// всё, что до него. Границу режет парсер, а не каждый вызывающий.
+    /// `PKT-F10b`: for `ver=4` the trailing 32 bytes are the stamp, and the work material =
+    /// everything before it. The parser, not each caller, cuts the boundary.
     #[test]
     fn stamped_version_splits_tail_from_material() {
         let dh = dest_hash(0xC4);
@@ -183,8 +183,8 @@ mod tests {
         assert_eq!(outer.stamp, Some(&[0xEE; ENVELOPE_STAMP_LEN][..]));
         assert_eq!(outer.token_bytes.len(), 48, "хвост без штампа");
         assert_eq!(outer.stamp_material, &bytes[..n - ENVELOPE_STAMP_LEN]);
-        // Материал накрывает и prefix, и версию, и dest_hash ⇒ штамп нельзя
-        // переставить на другой конверт.
+        // The material covers the prefix, the version and dest_hash ⇒ the stamp cannot be
+        // moved to another envelope.
         assert_eq!(outer.stamp_material[1], PROPAGATION_ENVELOPE_VER_PQ_STAMPED);
     }
 
@@ -196,8 +196,8 @@ mod tests {
         assert_eq!(outer.stamp_material, &bytes[..]);
     }
 
-    /// Конверт, объявивший себя штампованным, но короче заголовка+штампа,
-    /// отвергается по длине: иначе `stamp_material` залез бы в заголовок.
+    /// An envelope that declares itself stamped but is shorter than header + stamp
+    /// is rejected by length: otherwise `stamp_material` would reach into the header.
     #[test]
     fn stamped_shorter_than_header_plus_stamp_rejected() {
         let bytes = outer_bytes(PROPAGATION_ENVELOPE_VER_PQ_STAMPED, dest_hash(0x04), 8);
@@ -205,8 +205,8 @@ mod tests {
         assert!(matches!(err, PropagationEnvelopeError::TooShort { .. }));
     }
 
-    /// `PKT-F18`: сожжённый `ver=2` роутится наравне с мусором — принять его
-    /// значило бы снова обещать плечо, которого нет.
+    /// `PKT-F18`: a burned `ver=2` is routed on a par with garbage — accepting it
+    /// would mean promising again a leg that does not exist.
     #[test]
     fn burned_and_unknown_versions_rejected() {
         for ver in [1u8, 2, 9] {

@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сгенерировать полный LRPROOF-пакет детерминированно из pinned ключей.
+//! Generate a full LRPROOF packet deterministically from pinned keys.
 //!
-//! Симулирует responder-side handshake:
-//! 1. Получили LinkRequest от initiator'а (его X25519+Ed25519 ephemeral pubs известны).
-//! 2. Сами генерируем responder ephemeral X25519 (хотя в этом примере подаём pinned seed).
+//! Simulates the responder-side handshake:
+//! 1. Received a LinkRequest from the initiator (its X25519+Ed25519 ephemeral pubs are known).
+//! 2. Generate the responder ephemeral X25519 ourselves (although this example
+//!    feeds a pinned seed).
 //! 3. DH: shared = X25519(responder_ephemeral_priv, initiator_x25519_pub).
 //! 4. HKDF: derived_key = HKDF-SHA256(shared, salt=link_id, info=b"", length=64).
 //! 5. signed_data = link_id || responder_x25519_pub || responder_LONG_TERM_Ed25519_pub || signalling.
 //! 6. signature = identity.sign(signed_data) — long-term Ed25519 identity key.
 //! 7. lp_bytes = LinkProof.to_bytes().
 //!
-//! Все промежуточные значения выводятся для cross-test'а с
+//! All intermediate values are printed for the cross-test with
 //! `tests/interop/verify_link_proof.py`.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in the library" (workspace lint
+// print_stdout) does not apply to it, so it is allowed locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_crypto::derive_session_key;
@@ -92,7 +93,7 @@ fn main() {
         "--responder-identity-seed",
     );
 
-    // 1. Восстановить LR и вычислить link_id (одинаково обеими сторонами).
+    // 1. Restore the LR and compute link_id (identically on both sides).
     let lr = LinkRequest {
         destination_hash: dest,
         hops: 0,
@@ -104,18 +105,19 @@ fn main() {
     };
     let link_id = compute_link_id(&lr);
 
-    // 2. Responder ephemeral keypair (используем PrivateIdentity как удобный X25519+Ed25519 контейнер,
-    //    хотя ephemeral Ed25519 нам не нужен для proof'а).
+    // 2. Responder ephemeral keypair (we use PrivateIdentity as a convenient
+    //    X25519+Ed25519 container, although the ephemeral Ed25519 is not needed
+    //    for the proof).
     let responder_ephemeral = PrivateIdentity::from_private_bytes(&resp_eph_seed);
     let responder_x25519_pub = responder_ephemeral.public().encryption_pub_bytes();
 
-    // 3. Responder long-term identity (для подписи proof'а через PrivateIdentity::sign).
+    // 3. Responder long-term identity (for signing the proof via PrivateIdentity::sign).
     let responder_identity = PrivateIdentity::from_private_bytes(&resp_id_seed);
     let responder_long_term_ed25519_pub = responder_identity.public().sign_pub_bytes();
 
     // 4. X25519 DH.
     let shared = responder_ephemeral.diffie_hellman(&init_xpub);
-    // 5. HKDF -> derived session key (64 байта для AES256_CBC mode).
+    // 5. HKDF -> derived session key (64 bytes for AES256_CBC mode).
     let derived_key = derive_session_key(&shared, &link_id);
 
     // 6. signed_data + signature (long-term identity sig key).
@@ -128,7 +130,7 @@ fn main() {
     );
     let signature = responder_identity.sign(&signed_data);
 
-    // 7. Сборка LP wire bytes.
+    // 7. Assemble the LP wire bytes.
     let lp = LinkProof {
         link_id,
         hops: 0,

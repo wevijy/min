@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Forward-secrecy ratchet (A-track, slice A-S1).
 //!
-//! Тонкий sans-io фасад над [`openmls`] 0.8: 1:1 (MLS-of-2) и групповые
-//! сессии с TreeKEM-ratchet'ом, прямой/обратной секретностью. Внешние API
-//! принимают только сериализованные байты — openmls-типы НЕ протекают из
-//! публичной поверхности (легче переехать на другую библиотеку при нужде).
+//! Thin sans-io facade over [`openmls`] 0.8: 1:1 (MLS-of-2) and group
+//! sessions with a TreeKEM ratchet, forward/backward secrecy. External APIs
+//! accept only serialized bytes: openmls types do NOT leak out of the
+//! public surface (easier to move to another library if needed).
 //!
 //! Baseline ciphersuite — [`BASELINE_CIPHERSUITE`]
-//! (`MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`). Выбор обусловлен:
-//! - X25519/Ed25519 совпадают с примитивами `min-identity` ⇒ identity-binding
-//!   через `BasicCredential` поверх raw Ed25519-pubkey (A-S4) без новых ключей;
-//! - ChaCha20-Poly1305 — 256-битный AEAD (TLS 1.3 / Signal / IETF), полностью
-//!   укладывается в принцип «симметрика не слабее AES-256»
-//!   на inner-уровне ratchet'а (the outer layer is XChaCha20-Poly1305 under
+//! (`MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`). The choice is motivated by:
+//! - X25519/Ed25519 match the primitives of `min-identity` ⇒ identity binding
+//!   via `BasicCredential` over the raw Ed25519 pubkey (A-S4), with no new keys;
+//! - ChaCha20-Poly1305 is a 256-bit AEAD (TLS 1.3 / Signal / IETF), fully
+//!   consistent with the principle "symmetric is no weaker than AES-256"
+//!   at the inner ratchet level (the outer layer is XChaCha20-Poly1305 under
 //!   suite `0x02`);
-//! - метка «128» в имени ciphersuite относится к классической security-strength
-//!   X25519/SHA-256, не к длине AEAD-ключа (см. RFC 9420 §17.1).
+//! - the "128" in the ciphersuite name refers to the classical security strength
+//!   of X25519/SHA-256, not to the AEAD key length (see RFC 9420 §17.1).
 //!
-//! Альтернатива `MLS_256_DHKEMX448_AES256GCM_SHA512_Ed448` потребовала бы новой
-//! identity-пары X448/Ed448 — ломает binding к существующему `min-identity`
-//! и не несёт выгоды (X25519 ≥128-bit classical security достаточно до PQ-S2).
+//! Alternative `MLS_256_DHKEMX448_AES256GCM_SHA512_Ed448` would require a new
+//! X448/Ed448 identity pair: it breaks the binding to the existing `min-identity`
+//! and brings no benefit (X25519 at ≥128-bit classical security is enough until PQ-S2).
 //!
 //! A-S1 scope (advisor-cap):
-//! - in-process round-trip (Alice/Bob, app-сообщение);
-//! - in-memory provider (тест-каркас; биндинг к `min-store` отложен до A-S3+);
-//! - НЕТ `min-node`-интеграции, НЕТ `ml-kem` (PQXDH = A-S2).
+//! - in-process round-trip (Alice/Bob, app message);
+//! - in-memory provider (test scaffold; binding to `min-store` deferred to A-S3+);
+//! - NO `min-node` integration, NO `ml-kem` (PQXDH = A-S2).
 
 pub mod handshake;
 pub mod link_upgrade;
@@ -66,51 +66,51 @@ use role_registry::{CommitFacts, GceFacts, Registry, Roles, SigningKey};
 use thiserror::Error;
 use tls_codec::{Deserialize as TlsDeserialize, Serialize as TlsSerialize};
 
-/// Базовый ciphersuite для A-S1: ChaCha20-Poly1305 + X25519 + Ed25519 + SHA-256.
-/// PQ-варианты (A-S2) добавляются как альтернативные ciphersuites.
+/// Base ciphersuite for A-S1: ChaCha20-Poly1305 + X25519 + Ed25519 + SHA-256.
+/// PQ variants (A-S2) are added as alternative ciphersuites.
 pub const BASELINE_CIPHERSUITE: Ciphersuite =
     Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
 
-/// `KP-MINT-UNBOUNDED`: сколько выданных и ещё не востребованных
-/// KeyPackage'ей узел держит в pre-join storage'е.
+/// `KP-MINT-UNBOUNDED`: how many issued but not yet claimed
+/// KeyPackages a node keeps in pre-join storage.
 ///
-/// Каждый входящий `min:kp_req` чеканит новый KeyPackage, и его приватный
-/// init-key оседает в storage'е до тех пор, пока не приедет Welcome. Замерено:
-/// **1996 Б на KeyPackage** в сериализованном виде (`KeyPackage`-запись
-/// провайдера, ровно одна на выдачу; ничего другого выдача не пишет — база
-/// identity 603 Б, `SignatureKeyPair`). Без предела это линейный рост от
-/// количества чужих запросов: 200 запросов = 404 КБ, миллион = ~2 ГБ.
+/// Every incoming `min:kp_req` mints a new KeyPackage, and its private
+/// init-key sits in storage until a Welcome arrives. Measured:
+/// **1996 B per KeyPackage** in serialized form (the `KeyPackage` record
+/// of the provider, exactly one per issue; the issue writes nothing else: base
+/// identity 603 B, `SignatureKeyPair`). Without a limit this grows linearly with the
+/// number of foreign requests: 200 requests = 404 KB, a million = ~2 GB.
 ///
-/// 64 — не «сколько влезет в память» (64 × 2 КБ = 128 КБ, влезло бы и на два
-/// порядка больше), а «сколько приглашений может честно висеть in-flight
-/// одновременно». Порядок величины у легитимного сценария — единицы:
-/// приглашение живёт `PENDING_INVITE_TTL_MS` и гасится Welcome'ом.
-/// Десятикратный запас берём затем, что вытеснение здесь **невосстановимо**:
-/// у вытесненного KeyPackage'а Welcome уже не расшифруется, а перезапросить
-/// его приглашающий не догадается.
+/// 64 is not "how much fits in memory" (64 × 2 KB = 128 KB; two orders of magnitude more
+/// would fit too), but "how many invitations can honestly be in flight
+/// at the same time". The order of magnitude in a legitimate scenario is single digits:
+/// an invitation lives for `PENDING_INVITE_TTL_MS` and is retired by its Welcome.
+/// The tenfold margin is taken because eviction here is **irrecoverable**:
+/// an evicted KeyPackage's Welcome can no longer be decrypted, and the inviter
+/// would not guess to re-request it.
 ///
-/// Оценка «единицы» верна с тех пор, как повтор от одного источника перестал
-/// чеканить новое (`KP-REQ-NO-RATE-LIMIT`, `GroupRegistry::handle_kp_request`).
-/// **До этого она была неверна**: приглашающий повторяет `kp_req` раз в 5 с,
-/// и один зависший инвайт прокручивал весь кап примерно за пять минут — сам,
-/// без чужого трафика.
+/// The estimate of "one unit" has been correct since a repeat from one source stopped
+/// minting a new one (`KP-REQ-NO-RATE-LIMIT`, `GroupRegistry::handle_kp_request`).
+/// **Before that it was wrong**: the inviter repeats `kp_req` every 5 s,
+/// and one stuck invite cycled through the whole cap in about five minutes, by itself,
+/// without foreign traffic.
 ///
-/// Остаточная цена, принятая осознанно: поток с 64+ РАЗНЫХ адресов, успевший
-/// уложиться в окно «выдали KeyPackage → приехал Welcome», всё ещё вытеснит
-/// приглашение. Per-source лимит здесь не помогает по построению — каждый
-/// источник под своим капом; бороться пришлось бы с числом источников.
+/// A residual cost accepted deliberately: a flood from 64+ DIFFERENT addresses that managed to fit
+/// into the window "KeyPackage issued → Welcome arrived" will still evict an invitation.
+/// A per-source limit does not help here by construction: each source sits under its own cap;
+/// one would have to fight the number of sources.
 pub const MAX_PENDING_KEY_PACKAGES: usize = 64;
 
-/// Storage-label, под которым `openmls_memory_storage` держит выданные
-/// KeyPackage-бандлы (`KEY_PACKAGE_LABEL` в провайдере — приватная
-/// константа, поэтому дублируется здесь).
+/// Storage label under which `openmls_memory_storage` holds the issued
+/// KeyPackage bundles (`KEY_PACKAGE_LABEL` in the provider is a private
+/// constant, so it is duplicated here).
 ///
-/// Значение не проверяет само себя, и проверка нужна: ошибись здесь буквой —
-/// фильтр перестанет находить записи, очередь останется пустой, вытеснять
-/// будет нечего, и cap отключится **молча**. Поэтому пин не на константу, а на
-/// наблюдаемое следствие: `minting_is_bounded`
-/// (`tests/keypackage_cap.rs`) чеканит 200 KeyPackage'ей и требует, чтобы
-/// storage не вырос сверх капа. Неверный label уронит его.
+/// The value does not verify itself, and a check is needed: a single wrong letter here and
+/// the filter stops finding records, the queue stays empty, there is nothing
+/// to evict, and the cap turns off **silently**. Therefore the pin is not on the constant but on
+/// the observable consequence: `minting_is_bounded`
+/// (`tests/keypackage_cap.rs`) mints 200 KeyPackages and requires that
+/// storage not grow beyond the cap. A wrong label will break it.
 const KEY_PACKAGE_STORAGE_LABEL: &[u8] = b"KeyPackage";
 
 #[derive(Debug, Error)]
@@ -123,20 +123,20 @@ pub enum RatchetError {
     UnexpectedBody { expected: &'static str },
     #[error("неподдерживаемый processed-content")]
     UnsupportedContent,
-    /// HUNT-C2: `authorize`-замыкание [`Session::apply_commit_gated`] отклонило
-    /// commit (автор не имеет прав на содержащееся Add/Remove-действие). Состояние
-    /// группы НЕ мутировано — staged-commit отброшен до merge.
+    /// HUNT-C2: the `authorize` closure of [`Session::apply_commit_gated`] rejected
+    /// the commit (the author has no rights to the Add/Remove action it contains). The group
+    /// state is NOT mutated: the staged commit is discarded before merge.
     #[error("commit не авторизован (актор не имеет прав на действие)")]
     Unauthorized,
-    /// `X25519-LOW-ORDER-UNCHECKED`: X25519-половина гибрида дала нулевой
-    /// общий секрет — точка пира малопорядковая (RFC 7748 §6.1). ML-KEM-половина
-    /// сама по себе устояла бы, но гибрид по определению требует ОБЕИХ, и
-    /// молчаливое вырождение до KEM-only — это тихое понижение класса.
+    /// `X25519-LOW-ORDER-UNCHECKED`: the X25519 half of the hybrid gave a zero
+    /// shared secret: the peer point is low-order (RFC 7748 §6.1). The ML-KEM half
+    /// would hold on its own, but a hybrid by definition requires BOTH, and
+    /// a silent degradation to KEM-only is a quiet downgrade of the class.
     #[error("X25519-половина гибрида вырождена (малопорядковая точка пира)")]
     DegenerateX25519,
-    /// PQ-BODY-1 P3-B.4: офлайн PQ-конверт (ver=3) не разобран / не открылся
-    /// (битый формат, неизвестный prefix/version, либо AEAD-tag не сошёлся —
-    /// tamper / чужой ключ / неверный пре-ключ).
+    /// PQ-BODY-1 P3-B.4: an offline PQ envelope (ver=3) was not parsed / not opened
+    /// (broken format, unknown prefix/version, or the AEAD tag did not match:
+    /// tamper / foreign key / wrong pre-key).
     #[error("offline envelope: {0}")]
     OfflineEnvelope(String),
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: the Welcome's GroupContext
@@ -198,29 +198,29 @@ pub enum DecryptFailure {
     Reused,
 }
 
-/// HUNT-C2: сводка того, ЧТО входящий commit сделает с составом группы, для
-/// app-layer authz ДО merge. Извлекается из `StagedCommit` после того, как
-/// openmls `process_message` уже проверил подпись/epoch/позицию коммиттера, но
-/// ПЕРЕД тем как изменение применено к дереву.
+/// HUNT-C2: a summary of WHAT the incoming commit will do to the group's membership, for
+/// app-layer authz BEFORE merge. Extracted from `StagedCommit` after
+/// openmls `process_message` has already checked the signature/epoch/committer position, but
+/// BEFORE the change is applied to the tree.
 ///
-/// Идентичности — `Credential::serialized_content()` (в нашей конвенции
-/// `from_min_identity` = raw Ed25519-pubkey члена). Caller мапит их в LXMF
-/// dest_hash / роли своим носителем (`GroupEntry`).
+/// Identities are `Credential::serialized_content()` (in our convention
+/// `from_min_identity` = the member's raw Ed25519 pubkey). The caller maps them to LXMF
+/// dest_hash / roles through its own storage (`GroupEntry`).
 pub struct CommitAuthInfo {
-    /// Коммиттер (кто подписал commit) — `serialized_content()` его credential.
+    /// The committer (who signed the commit): `serialized_content()` of its credential.
     pub committer: Vec<u8>,
-    /// Credentials добавляемых членов (Add-proposals). Непусто ⇒ нужен `Invite`.
+    /// Credentials of the added members (Add proposals). Non-empty ⇒ `Invite` is required.
     pub added: Vec<Vec<u8>>,
-    /// Credentials удаляемых членов (Remove-proposals), включая self-leave
-    /// (когда единственный removed == committer).
+    /// Credentials of the removed members (Remove proposals), including self-leave
+    /// (when the sole removed == committer).
     pub removed: Vec<Vec<u8>>,
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: подмножество [`Self::removed`] —
-    /// те, кого удаляет их СОБСТВЕННЫЙ Remove-proposal
-    /// ([`Session::propose_self_leave`]), а commit лишь накрывает выход.
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: a subset of [`Self::removed`]: those
+    /// whom their OWN Remove proposal removes
+    /// ([`Session::propose_self_leave`]), while the commit merely covers the exit.
     ///
-    /// Отдельно от «removed == committer» потому, что коммиттер здесь —
-    /// другой участник: без этого поля добровольный выход читался бы как
-    /// `Kick` и требовал бы прав, которых у накрывающего может не быть.
+    /// Kept separate from "removed == committer" because the committer here is
+    /// another participant: without this field a voluntary exit would be read as
+    /// a `Kick` and would require rights that the covering party may not have.
     pub self_removed: Vec<Vec<u8>>,
     /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE`: the committer's leaf signature
     /// key — what the owner binding and the role registry name.
@@ -250,15 +250,15 @@ pub struct CommitAuthInfo {
 }
 
 impl CommitAuthInfo {
-    /// Commit добавляет хотя бы одного члена ⇒ требует `Invite`-права.
+    /// A commit adds at least one member ⇒ requires `Invite` rights.
     pub fn has_add(&self) -> bool {
         !self.added.is_empty()
     }
 
-    /// Удаляемые члены, КРОМЕ ушедших по своей воле: самого коммиттера
-    /// (self-leave одним commit'ом) и тех, чей выход накрыт по их
-    /// собственному proposal'у ([`Self::self_removed`]). Каждый оставшийся
-    /// требует `can(actor, Kick, target_role)`.
+    /// Removed members, EXCEPT those who left of their own will: the committer itself
+    /// (self-leave in a single commit) and those whose exit is covered by
+    /// their own proposal ([`Self::self_removed`]). Each remaining one
+    /// requires `can(actor, Kick, target_role)`.
     pub fn removed_others(&self) -> impl Iterator<Item = &[u8]> {
         self.removed
             .iter()
@@ -295,16 +295,16 @@ fn decrypt_err<S: std::fmt::Display>(e: ProcessMessageError<S>, other_epoch: boo
     }
 }
 
-/// A-S1-persist-startup-wiring S1: shared-state fingerprint для restore-LR
-/// drift-detection. `epoch` идёт на wire как u64 BE; `fingerprint` — 16 байт
-/// (SHA-256 truncated от `epoch_authenticator` с domain-separator'ом — НЕ
-/// сырой secret). См. [`Session::state_fingerprint`].
+/// A-S1-persist-startup-wiring S1: shared-state fingerprint for restore-LR
+/// drift detection. `epoch` goes on the wire as u64 BE; `fingerprint` is 16 bytes
+/// (SHA-256 truncated from `epoch_authenticator` with a domain separator, NOT
+/// raw secret). See [`Session::state_fingerprint`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateFingerprint {
-    /// `MlsGroup::epoch().as_u64()` — increments на каждом Commit.
+    /// `MlsGroup::epoch().as_u64()`, incremented on every Commit.
     pub epoch: u64,
-    /// `SHA-256(domain-sep ‖ epoch_authenticator)[:16]`. Identical между
-    /// двумя пирами с синхронизированным state'ом, диверг при любом drift'е.
+    /// `SHA-256(domain-sep ‖ epoch_authenticator)[:16]`. Identical between
+    /// two peers with synchronized state; diverges on any drift.
     pub fingerprint: [u8; 16],
 }
 
@@ -312,62 +312,62 @@ pub(crate) fn codec_err<E: std::fmt::Display>(e: E) -> RatchetError {
     RatchetError::Codec(e.to_string())
 }
 
-/// Криптографическая identity участника ratchet'а.
+/// Cryptographic identity of a ratchet participant.
 ///
-/// Хранит provider (= storage для приватных частей), signer (Ed25519) и
-/// credential-with-key. Привязка к существующему `min-identity` (A-S4)
-/// будет через подмену signer'а на ключ из `PrivateIdentity` — сейчас
-/// scaffold генерит свежий Ed25519 для теста.
+/// Holds the provider (= storage for the private parts), the signer (Ed25519) and
+/// the credential-with-key. Binding to the existing `min-identity` (A-S4)
+/// goes through substituting the signer with the key from `PrivateIdentity`; right now the
+/// scaffold generates a fresh Ed25519 for the test.
 pub struct Identity {
     provider: OpenMlsRustCrypto,
     signer: SignatureKeyPair,
     credential_with_key: CredentialWithKey,
-    /// `KP-MINT-UNBOUNDED`: storage-ключи выданных KeyPackage'ей в порядке
-    /// выдачи. Переполнение [`MAX_PENDING_KEY_PACKAGES`] вытесняет с головы.
+    /// `KP-MINT-UNBOUNDED`: storage keys of the issued KeyPackages in issue
+    /// order. Overflow of [`MAX_PENDING_KEY_PACKAGES`] evicts from the head.
     ///
-    /// Порядок = порядок выдачи, и он же LRU: KeyPackage одноразовый, его
-    /// единственное «использование» — приезд Welcome'а, который запись
-    /// удаляет. Обращений, обновляющих давность, у записи не бывает.
+    /// Order = issue order, and it is also the LRU: a KeyPackage is one-shot, its
+    /// only "use" is the arrival of the Welcome, which removes the entry.
+    /// The entry never has accesses that refresh its age.
     ///
-    /// `Mutex`, а не `&mut self`: [`Identity::keypackage`] берёт `&self`
-    /// (так её зовут ~30 сайтов, включая крейты вне этой правки), а сам
-    /// storage провайдера и без того за `RwLock`.
+    /// `Mutex`, not `&mut self`: [`Identity::keypackage`] takes `&self`
+    /// (it is called from ~30 sites, including crates outside this change), and the
+    /// provider's storage is already behind an `RwLock` anyway.
     issued_keypackages: Mutex<KeyPackageLedger>,
 }
 
-/// Учёт выданных KeyPackage'ей: очередь storage-ключей + счётчик вытеснений.
+/// Accounting of issued KeyPackages: a queue of storage keys + an eviction counter.
 #[derive(Debug, Default)]
 struct KeyPackageLedger {
-    /// Storage-ключи живых KeyPackage-записей, голова = самая старая.
+    /// Storage keys of the live KeyPackage records, head = the oldest.
     queue: VecDeque<Vec<u8>>,
-    /// Сколько записей вытеснено капом за время жизни identity. Ненулевое
-    /// значение = узел получает `kp_req` быстрее, чем успевает вступать;
-    /// ключевой сигнал спама (зеркало `PathTable::evictions`).
+    /// How many records the cap has evicted over the identity's lifetime. A non-zero
+    /// value means the node receives `kp_req` faster than it can join;
+    /// a key spam signal (mirror of `PathTable::evictions`).
     evicted: u64,
 }
 
-/// Дескриптор external PSK, зарегистрированного в provider'е identity.
-/// Содержит сериализованный `PreSharedKeyId` (publishable) — передаётся
-/// второй стороне для регистрации тем же id (с тем же hybrid-секретом).
+/// Descriptor of an external PSK registered in the identity's provider.
+/// Contains the serialized `PreSharedKeyId` (publishable), which is passed
+/// to the other side to register under the same id (with the same hybrid secret).
 pub struct ExternalPskHandle {
     psk_id: PreSharedKeyId,
 }
 
 impl ExternalPskHandle {
-    /// Сериализует id (publishable). Secret-материал НЕ включён.
+    /// Serializes the id (publishable). Secret material is NOT included.
     pub fn id_bytes(&self) -> Result<Vec<u8>, RatchetError> {
         self.psk_id.tls_serialize_detached().map_err(codec_err)
     }
 }
 
 impl Identity {
-    /// Создаёт новую identity с произвольной меткой (попадёт в credential).
+    /// Creates a new identity with an arbitrary label (it ends up in the credential).
     ///
-    /// **TEST/SCAFFOLD only.** Генерит свежий Ed25519 ⇒ MLS-credential НЕ
-    /// привязан к существующему `min-identity`. Для production используйте
-    /// [`Identity::from_min_identity`] — иначе wire-MITM не детектируется
-    /// (атакующий подменяет KeyPackage своим свежим Ed25519, lock-иконка
-    /// горит, безопасность=0).
+    /// **TEST/SCAFFOLD only.** Generates a fresh Ed25519 ⇒ the MLS credential is NOT
+    /// bound to the existing `min-identity`. For production use
+    /// [`Identity::from_min_identity`]; otherwise a wire MITM is not detected
+    /// (the attacker replaces the KeyPackage with their own fresh Ed25519, the lock icon
+    /// stays lit, security = 0).
     pub fn new(label: &[u8]) -> Result<Self, RatchetError> {
         let provider = OpenMlsRustCrypto::default();
         let credential: Credential = BasicCredential::new(label.to_vec()).into();
@@ -385,16 +385,16 @@ impl Identity {
         })
     }
 
-    /// A-S4a: создаёт identity, переиспользуя Ed25519 из существующего
-    /// [`min_identity::PrivateIdentity`]. Это обязательная привязка для
-    /// production — без неё handshake MITM-able (см. docstring `new`).
+    /// A-S4a: creates an identity reusing the Ed25519 from an existing
+    /// [`min_identity::PrivateIdentity`]. This binding is mandatory for
+    /// production; without it the handshake is MITM-able (see the docstring of `new`).
     ///
-    /// Внутренний `BasicCredential` хранит **байты Ed25519-pubkey** в
-    /// `serialized_content()` — те же байты, что попадают в `min-identity::
-    /// PublicIdentity::sign_pub`. Это инвариант, на котором держится
-    /// identity-binding: получатель сверяет KeyPackage.signature_key с
-    /// известным Ed25519 пира (announce/contact-book) — несовпадение =
-    /// отвергаем handshake.
+    /// The internal `BasicCredential` stores the **bytes of the Ed25519 pubkey** in
+    /// `serialized_content()`, the same bytes that go into `min-identity::
+    /// PublicIdentity::sign_pub`. This is the invariant the identity binding rests on: the
+    /// recipient checks KeyPackage.signature_key
+    /// against the known Ed25519 of the peer (announce/contact book); a mismatch =
+    /// the handshake is rejected.
     pub fn from_min_identity(
         identity: &min_identity::PrivateIdentity,
     ) -> Result<Self, RatchetError> {
@@ -402,7 +402,7 @@ impl Identity {
         let pub_key_bytes = identity.public().sign_pub_bytes().to_vec();
 
         let provider = OpenMlsRustCrypto::default();
-        // BasicCredential = байты Ed25519-pubkey (инвариант идентификации).
+        // BasicCredential = Ed25519 pubkey bytes (the identification invariant).
         let credential: Credential = BasicCredential::new(pub_key_bytes.clone()).into();
         let signer = SignatureKeyPair::from_raw(
             SignatureScheme::ED25519,
@@ -422,36 +422,36 @@ impl Identity {
         })
     }
 
-    /// Возвращает байты Ed25519-pubkey, использованного в credential. Для
-    /// `from_min_identity` это совпадает с `PrivateIdentity::public().sign_pub`.
-    /// Используется для матчинга peer→session в A-S4c и для проверки
-    /// identity-binding на принимающей стороне.
+    /// Returns the Ed25519 pubkey bytes used in the credential. For
+    /// `from_min_identity` this coincides with `PrivateIdentity::public().sign_pub`.
+    /// Used for matching peer→session in A-S4c and for checking
+    /// identity binding on the receiving side.
     pub fn credential_pubkey(&self) -> Vec<u8> {
         self.signer.to_public_vec()
     }
 
-    /// Глубокая копия identity вместе со ВСЕМ приватным материалом в
-    /// storage'е (`F4-MULTI-GROUP-IDENTITY`).
+    /// Deep copy of the identity together with ALL the private material in the
+    /// storage (`F4-MULTI-GROUP-IDENTITY`).
     ///
-    /// Зачем нужно: [`Session::join_from_welcome`] берёт `Identity` **по
-    /// значению** — иначе openmls не может отдать провайдер группе во
-    /// владение. Пока pre-join identity одна на узел, первый же Welcome
-    /// уносил её целиком вместе с приватными init-key всех остальных
-    /// выданных KeyPackage'ей. Вызывающий отдаёт join'у копию и оставляет
-    /// оригинал себе.
+    /// Why it is needed: [`Session::join_from_welcome`] takes the `Identity` **by
+    /// value**; otherwise openmls cannot hand the provider over to the group as
+    /// its own. While the pre-join identity is one per node, the first Welcome
+    /// carried it off whole, together with the private init-keys of all the other
+    /// issued KeyPackages. The caller gives the join a copy and keeps
+    /// the original for itself.
     ///
-    /// `#[derive(Clone)]` тут не годится: `OpenMlsRustCrypto` реализует
-    /// `Clone` только под фичей `test-utils`, включать которую в
-    /// production-сборке нельзя. Копируем через уже существующий и
-    /// покрытый тестами round-trip snapshot'а — ноль новых зависимостей.
-    /// Отсюда и `try_`: сериализация fallible.
+    /// `#[derive(Clone)]` does not fit here: `OpenMlsRustCrypto` implements
+    /// `Clone` only under the `test-utils` feature, which must not be enabled in a
+    /// production build. We copy through the already existing and test-covered
+    /// snapshot round-trip: zero new dependencies.
+    /// Hence the `try_`: serialization is fallible.
     pub fn try_clone(&self) -> Result<Self, RatchetError> {
         Self::restore_state(&self.serialize_state()?)
     }
 
-    /// A-S1-persistence-shim: сериализует MLS-state (credential label +
-    /// signer pubkey + storage map) в opaque-bytes. Caller обязан передать
-    /// результат в Tier-2 sealed slot + monotonic version counter (см.
+    /// A-S1-persistence-shim: serializes the MLS state (credential label +
+    /// signer pubkey + storage map) into opaque bytes. The caller must pass
+    /// the result into a Tier-2 sealed slot + a monotonic version counter (see
     /// min-store `mls_state`). Magic = `b"mls-snap-v1\0"`.
     pub fn serialize_state(&self) -> Result<Vec<u8>, RatchetError> {
         let label = self
@@ -475,10 +475,10 @@ impl Identity {
         state::encode(&snap)
     }
 
-    /// A-S1-persistence-shim: восстанавливает Identity из snapshot-bytes.
+    /// A-S1-persistence-shim: restores an Identity from snapshot bytes.
     /// Magic mismatch / truncated / trailing bytes → `RatchetError::Codec`.
-    /// Signer читается из восстановленного storage по pubkey — приватный
-    /// материал НЕ хранится отдельно в snapshot.
+    /// The signer is read from the restored storage by pubkey; the private
+    /// material is NOT stored separately in the snapshot.
     pub fn restore_state(bytes: &[u8]) -> Result<Self, RatchetError> {
         let snap = state::decode(bytes)?;
         let provider = OpenMlsRustCrypto::default();
@@ -500,12 +500,12 @@ impl Identity {
             credential,
             signature_key: snap.pub_key.into(),
         };
-        // `KP-MINT-UNBOUNDED`: очередь восстанавливается из самого storage'а, а
-        // не заводится пустой. Иначе cap считал бы 0 при непустой карте —
-        // ровно та дыра, ради которой cap и вводится. Порядок выдачи snapshot
-        // не хранит, поэтому берём детерминированный (по ключу): для
-        // одноразовых записей это лишь выбор жертвы вытеснения, а не
-        // корректность.
+        // `KP-MINT-UNBOUNDED`: the queue is restored from the storage itself, and
+        // is not started empty. Otherwise the cap would count 0 with a non-empty map:
+        // exactly the hole the cap was introduced for. The snapshot does not store the
+        // issue order, so we take a deterministic one (by key): for
+        // one-shot records this only picks the eviction victim, not
+        // correctness.
         let issued = Self::keypackage_storage_keys(&provider)?;
         Ok(Self {
             provider,
@@ -518,8 +518,8 @@ impl Identity {
         })
     }
 
-    /// Storage-ключи всех живых KeyPackage-записей провайдера, отсортированные
-    /// (детерминизм — снимок берётся из `HashMap`).
+    /// Storage keys of all live KeyPackage records of the provider, sorted
+    /// (determinism: the snapshot is taken from a `HashMap`).
     fn keypackage_storage_keys(provider: &OpenMlsRustCrypto) -> Result<Vec<Vec<u8>>, RatchetError> {
         let values = provider
             .storage()
@@ -535,8 +535,8 @@ impl Identity {
         Ok(keys)
     }
 
-    /// Сколько выданных KeyPackage'ей ещё лежит в storage'е (тесты +
-    /// диагностика). Потолок — [`MAX_PENDING_KEY_PACKAGES`].
+    /// How many issued KeyPackages still sit in storage (tests +
+    /// diagnostics). The ceiling is [`MAX_PENDING_KEY_PACKAGES`].
     pub fn pending_keypackage_count(&self) -> usize {
         self.issued_keypackages
             .lock()
@@ -544,8 +544,8 @@ impl Identity {
             .unwrap_or(0)
     }
 
-    /// Сколько KeyPackage'ей вытеснено капом за время жизни identity.
-    /// `> 0` ⇒ входящих `kp_req` больше, чем узел способен держать.
+    /// How many KeyPackages the cap has evicted over the identity's lifetime.
+    /// `> 0` ⇒ more incoming `kp_req` than the node can hold.
     pub fn evicted_keypackage_count(&self) -> u64 {
         self.issued_keypackages
             .lock()
@@ -553,8 +553,8 @@ impl Identity {
             .unwrap_or(0)
     }
 
-    /// `KP-MINT-UNBOUNDED`: снять с головы очереди всё, что не помещается в
-    /// [`MAX_PENDING_KEY_PACKAGES`], удалив приватный материал из storage'а.
+    /// `KP-MINT-UNBOUNDED`: remove from the head of the queue everything that does not fit into
+    /// [`MAX_PENDING_KEY_PACKAGES`], deleting the private material from storage.
     fn evict_keypackages_over_cap(&self) -> Result<(), RatchetError> {
         let mut ledger = self
             .issued_keypackages
@@ -575,19 +575,19 @@ impl Identity {
         Ok(())
     }
 
-    /// `KP-MINT-UNBOUNDED`: выбросить из storage'а KeyPackage'и, которые
-    /// потратил этот Welcome, и подравнять по нему очередь.
+    /// `KP-MINT-UNBOUNDED`: drop from storage the KeyPackages that
+    /// this Welcome consumed, and align the queue with it.
     ///
-    /// openmls удаляет востребованный KeyPackage сам
-    /// (`keys_for_welcome` → `delete_key_package`) — но делает это в том
-    /// провайдере, который получил join, а join после `4e8e8bb` получает
-    /// **копию**. В singleton'е потраченный init-key поэтому остаётся жить, и
-    /// естественный GC, на который прежняя редакция бэклога неявно опиралась,
-    /// исчез вместе с `take()`. Возвращаем его явно.
+    /// openmls deletes the claimed KeyPackage itself
+    /// (`keys_for_welcome` → `delete_key_package`), but it does so in the
+    /// provider that received the join, and after `4e8e8bb` the join receives a
+    /// **copy**. In the singleton the consumed init-key therefore stays alive, and
+    /// the natural GC, which the previous revision of the backlog implicitly relied on, has
+    /// disappeared together with `take()`. We return it explicitly.
     ///
-    /// Возвращает число удалённых записей. Ошибка разбора Welcome'а — не
-    /// ошибка вызова: если Welcome не разобрался, то и join по нему не
-    /// состоялся, удалять нечего.
+    /// Returns the number of records deleted. A Welcome parse error is not an
+    /// error of the call: if the Welcome did not parse, the join on it did not
+    /// happen either, so there is nothing to delete.
     pub fn forget_welcome_keypackages(&self, welcome_bytes: &[u8]) -> Result<usize, RatchetError> {
         let msg_in = MlsMessageIn::tls_deserialize_exact(welcome_bytes).map_err(codec_err)?;
         let MlsMessageBodyIn::Welcome(welcome) = msg_in.extract() else {
@@ -601,9 +601,9 @@ impl Identity {
                 .delete_key_package(&secrets.new_member())
                 .map_err(lib_err)?;
         }
-        // Очередь держит storage-ключи, а удаляли мы по hash-ref'у ⇒
-        // сверяемся с картой, а не пересчитываем ключ руками (формат ключа —
-        // приватная деталь провайдера).
+        // The queue holds storage keys, but we delete by hash-ref ⇒
+        // we check against the map, instead of recomputing the key by hand (the key format is
+        // a private detail of the provider).
         let live: HashSet<Vec<u8>> = Self::keypackage_storage_keys(&self.provider)?
             .into_iter()
             .collect();
@@ -616,10 +616,10 @@ impl Identity {
         Ok(before - ledger.queue.len())
     }
 
-    /// Регистрирует новый external PSK (например, hybrid-секрет PQXDH) в
-    /// provider'е identity. `psk_id_bytes` — публичный идентификатор (попадёт
-    /// в wire); `psk_secret` — общий секретный материал, который ДОЛЖЕН быть
-    /// идентичен у второй стороны.
+    /// Registers a new external PSK (for example, the hybrid secret of PQXDH) in the
+    /// identity's provider. `psk_id_bytes` is a public identifier (it ends up
+    /// on the wire); `psk_secret` is shared secret material that MUST be
+    /// identical on the other side.
     pub fn register_new_external_psk(
         &self,
         psk_id_bytes: Vec<u8>,
@@ -632,9 +632,9 @@ impl Identity {
         Ok(ExternalPskHandle { psk_id })
     }
 
-    /// Регистрирует ту же external-PSK на второй стороне по сериализованному
-    /// id, полученному из [`ExternalPskHandle::id_bytes`]. `psk_secret`
-    /// обязан совпадать с зарегистрированным инициатором.
+    /// Registers the same external PSK on the other side under the serialized
+    /// id obtained from [`ExternalPskHandle::id_bytes`]. `psk_secret`
+    /// must match the one registered by the initiator.
     pub fn import_external_psk(
         &self,
         id_bytes: &[u8],
@@ -645,17 +645,18 @@ impl Identity {
         Ok(ExternalPskHandle { psk_id })
     }
 
-    /// Создаёт свежий KeyPackage и кладёт приватные части в собственный
-    /// storage. Возвращает сериализованную публичную часть для отправки.
+    /// Creates a fresh KeyPackage and puts its private parts into its own
+    /// storage. Returns the serialized public part for sending.
     ///
-    /// `KP-MINT-UNBOUNDED`: выдача учитывается в очереди, и при переполнении
-    /// [`MAX_PENDING_KEY_PACKAGES`] самая старая запись вытесняется вместе с
-    /// приватным init-key'ем. Без этого каждый входящий `min:kp_req` добавлял
-    /// в память ~2 КБ навсегда.
+    /// `KP-MINT-UNBOUNDED`: the issue is accounted in the queue, and on overflow of
+    /// [`MAX_PENDING_KEY_PACKAGES`] the oldest record is evicted together with its
+    /// private init-key. Without this every incoming `min:kp_req` added
+    /// ~2 KB to memory forever.
     pub fn keypackage(&self) -> Result<Vec<u8>, RatchetError> {
-        // Storage-ключ новой записи узнаём разностью «до/после», а не сборкой
-        // ключа по формуле: формат ключа — приватная деталь провайдера, и
-        // повторять её значило бы завести вторую точку правды.
+        // We learn the storage key of the new record by the before/after difference, not by
+        // building
+        // the key from the formula: the key format is a private detail of the provider, and
+        // repeating it would mean creating a second source of truth.
         let before: HashSet<Vec<u8>> = Self::keypackage_storage_keys(&self.provider)?
             .into_iter()
             .collect();
@@ -703,11 +704,11 @@ impl Identity {
     }
 }
 
-/// Артефакты приглашения нового участника.
+/// Artifacts of inviting a new member.
 pub struct WelcomeArtifacts {
-    /// `Welcome`-сообщение для приглашаемого (содержит ключи к группе).
+    /// `Welcome` message for the invitee (contains the keys to the group).
     pub welcome: Vec<u8>,
-    /// `Commit`-сообщение для уже существующих участников (fan-out).
+    /// `Commit` message for the already existing members (fan-out).
     pub commit: Vec<u8>,
 }
 
@@ -740,14 +741,14 @@ pub struct WelcomeProvenance {
     pub binding: owner_binding::OwnerBinding,
 }
 
-/// Активная ratchet-сессия (MLS-группа).
+/// Active ratchet session (MLS group).
 pub struct Session {
     identity: Identity,
     group: MlsGroup,
 }
 
 impl Session {
-    /// Создаёт пустую группу-инициатора.
+    /// Creates an empty group for the initiator.
     pub fn create_group(identity: Identity) -> Result<Self, RatchetError> {
         let cfg = MlsGroupCreateConfig::builder()
             .ciphersuite(BASELINE_CIPHERSUITE)
@@ -838,31 +839,31 @@ impl Session {
             .collect()
     }
 
-    /// A-S1-persistence-shim: байты `GroupId` (opaque). Передаются в S2
-    /// upsert рядом с blob — на restore caller знает, какую группу грузить
-    /// из восстановленного storage.
+    /// A-S1-persistence-shim: the bytes of the `GroupId` (opaque). Passed to S2
+    /// upsert next to the blob: on restore the caller knows which group to load
+    /// from the restored storage.
     pub fn group_id_bytes(&self) -> Vec<u8> {
         self.group.group_id().as_slice().to_vec()
     }
 
-    /// GROUP-FS F6: текущий MLS epoch группы (`GroupEpoch::as_u64`).
-    /// Owner после `add_member` инкрементируется до 1, после ещё одного
-    /// add — 2, и т.д. Receiver после `apply_commit` подтягивается к
-    /// той же epoch. Используется для event-эмита `GroupCommitApplied`.
+    /// GROUP-FS F6: the current MLS epoch of the group (`GroupEpoch::as_u64`).
+    /// The owner is incremented to 1 after `add_member`, to 2 after one more
+    /// add, and so on. The receiver catches up to the same epoch after `apply_commit`. Used for
+    /// the `GroupCommitApplied` event emission.
     pub fn current_epoch(&self) -> u64 {
         self.group.epoch().as_u64()
     }
 
-    /// A-S1-persist-startup-wiring S1: shared-state fingerprint для
-    /// restore-LR drift-detection. Identical для двух пиров с
-    /// синхронизированным MLS-state'ом (same epoch + same Commit-цепочка).
+    /// A-S1-persist-startup-wiring S1: shared-state fingerprint for
+    /// restore-LR drift detection. Identical for two peers with
+    /// synchronized MLS state (same epoch + same Commit chain).
     ///
-    /// Источник: `MlsGroup::epoch_authenticator()` (RFC 9420 §8.5.1 —
-    /// HKDF-derived secret из epoch_secret c label "authentication",
-    /// детерминистичен между members). Сырой authenticator НЕ кладём на
-    /// wire (privacy-leak — позволил бы eavesdropper'у подтвердить «эти
-    /// два узла в одной группе на этом epoch»): hashим SHA-256 с
-    /// domain-separator'ом, truncate до 16B.
+    /// Source: `MlsGroup::epoch_authenticator()` (RFC 9420 §8.5.1 —
+    /// an HKDF-derived secret from epoch_secret with the label "authentication",
+    /// deterministic across members). The raw authenticator is NOT put on the
+    /// wire (a privacy leak: it would let an eavesdropper confirm "these two nodes are in one
+    /// group at this epoch"): we hash with SHA-256 using
+    /// a domain separator and truncate to 16 B.
     pub fn state_fingerprint(&self) -> StateFingerprint {
         use sha2::{Digest, Sha256};
         const DOMAIN_SEP: &[u8] = b"min-a-s1-restore-fingerprint-v1";
@@ -879,16 +880,16 @@ impl Session {
         }
     }
 
-    /// A-S1-persistence-shim: snapshot identity-state. Прокси к
-    /// [`Identity::serialize_state`] — Session-API не выставляет Identity
-    /// наружу, поэтому caller получает snapshot через session.
+    /// A-S1-persistence-shim: snapshot of the identity state. A proxy to
+    /// [`Identity::serialize_state`]: the Session API does not expose Identity
+    /// outward, so the caller gets the snapshot through the session.
     pub fn identity_state(&self) -> Result<Vec<u8>, RatchetError> {
         self.identity.serialize_state()
     }
 
-    /// A-S1-persistence-shim: восстанавливает Session, грузя MlsGroup из
-    /// `identity.provider.storage` по `group_id_bytes`. `identity` обязан
-    /// быть восстановлен через [`Identity::restore_state`] до этого вызова.
+    /// A-S1-persistence-shim: restores a Session, loading the MlsGroup from
+    /// `identity.provider.storage` by `group_id_bytes`. `identity` must
+    /// be restored via [`Identity::restore_state`] before this call.
     pub fn reload(identity: Identity, group_id_bytes: &[u8]) -> Result<Self, RatchetError> {
         let gid = GroupId::from_slice(group_id_bytes);
         let group = MlsGroup::load(identity.provider.storage(), &gid)
@@ -897,9 +898,9 @@ impl Session {
         Ok(Self { identity, group })
     }
 
-    /// A-S1-persistence-shim: self-contained snapshot Session'а
-    /// (`identity_state` + `group_id` в одном blob'е). Caller передаёт
-    /// результат в Tier-2 sealed slot без знания внутреннего формата.
+    /// A-S1-persistence-shim: self-contained snapshot of a Session
+    /// (`identity_state` + `group_id` in one blob). The caller passes the
+    /// result into a Tier-2 sealed slot without knowing the internal format.
     /// Magic = `b"mls-sess-v1\0"`.
     pub fn snapshot(&self) -> Result<Vec<u8>, RatchetError> {
         let gid = self.group.group_id().as_slice();
@@ -914,8 +915,8 @@ impl Session {
         Ok(out)
     }
 
-    /// A-S1-persistence-shim: восстанавливает Session из self-contained
-    /// snapshot'а ([`Session::snapshot`]). Magic mismatch / truncated → Err.
+    /// A-S1-persistence-shim: restores a Session from a self-contained
+    /// snapshot ([`Session::snapshot`]). Magic mismatch / truncated → Err.
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self, RatchetError> {
         if bytes.len() < state::SESSION_MAGIC.len() + 4 {
             return Err(codec_err("session-snapshot: truncated header"));
@@ -939,7 +940,7 @@ impl Session {
         Session::reload(identity, group_id)
     }
 
-    /// Присоединяется к группе по полученному `Welcome`-сообщению.
+    /// Joins a group using the received `Welcome` message.
     pub fn join_from_welcome(
         identity: Identity,
         welcome_bytes: &[u8],
@@ -1076,9 +1077,9 @@ impl Session {
         Ok((Self { identity, group }, provenance))
     }
 
-    /// A-S2: добавляет PSK proposal в pending-список группы. При следующем
-    /// [`Session::add_member`] этот proposal войдёт в commit и `Welcome`-
-    /// сообщение, замешивая PSK-секрет в epoch-1 key-schedule.
+    /// A-S2: adds a PSK proposal to the group's pending list. On the next
+    /// [`Session::add_member`] this proposal enters the commit and the `Welcome`
+    /// message, mixing the PSK secret into the epoch-1 key schedule.
     pub fn propose_external_psk(&mut self, handle: &ExternalPskHandle) -> Result<(), RatchetError> {
         self.group
             .propose_pre_shared_key(
@@ -1090,8 +1091,8 @@ impl Session {
         Ok(())
     }
 
-    /// Добавляет участника по его сериализованному KeyPackage.
-    /// Локальный commit мерджится сразу (1:1 случай: единственный участник).
+    /// Adds a member by its serialized KeyPackage.
+    /// The local commit is merged at once (1:1 case: the sole member).
     pub fn add_member(
         &mut self,
         keypackage_bytes: &[u8],
@@ -1162,31 +1163,31 @@ impl Session {
             .map(Some)
     }
 
-    /// A-S3: применяет полученный commit (Add/Remove/Update) к локальной
-    /// группе и продвигает epoch. Существующие участники ОБЯЗАНЫ вызвать это
-    /// на каждый commit от других, иначе застрянут в старой эпохе и потеряют
-    /// ключи декодирования. Создатель commit'а уже мёрджит его внутри
-    /// `add_member`/`remove_member_by_identity` — повторно вызывать `apply_commit`
-    /// у себя НЕ нужно (и нельзя — own-commit не приходит через
+    /// A-S3: applies a received commit (Add/Remove/Update) to the local
+    /// group and advances the epoch. Existing members MUST call this
+    /// on every commit from others, otherwise they get stuck in the old epoch and lose
+    /// the decryption keys. The creator of a commit already merges it inside
+    /// `add_member`/`remove_member_by_identity`, so calling `apply_commit`
+    /// again on its own side is NOT needed (and not allowed: the own commit does not arrive via
     /// `process_message`).
     pub fn apply_commit(&mut self, commit_bytes: &[u8]) -> Result<(), RatchetError> {
-        // Ungated: применяет любой валидный commit (1:1-ratchet + тесты, где
-        // authz не нужна). Групповой receive-путь идёт через
+        // Ungated: applies any valid commit (1:1 ratchet + tests, where
+        // authz is not needed). The group receive path goes through
         // [`Session::apply_commit_gated`] (HUNT-C2 authz).
         self.apply_commit_gated(commit_bytes, |_| true)
     }
 
-    /// HUNT-C2: применяет commit, но лишь если `authorize(&CommitAuthInfo)` →
-    /// `true`. `process_message` уже проверил подпись/epoch/позицию коммиттера;
-    /// `authorize` добавляет app-layer проверку **авторитета** (роль автора
-    /// против Add/Remove-действия) — MLS сам ролей не несёт (RFC 9750),
-    /// поэтому без этого гейта ЛЮБОЙ член мог бы добавить/удалить кого угодно.
+    /// HUNT-C2: applies a commit, but only if `authorize(&CommitAuthInfo)` →
+    /// `true`. `process_message` has already checked the signature/epoch/committer position;
+    /// `authorize` adds the app-layer check of **authority** (the author's role
+    /// against the Add/Remove action): MLS itself carries no roles (RFC 9750),
+    /// so without this gate ANY member could add or remove anyone.
     ///
-    /// `authorize` вызывается ПОСЛЕ построения `StagedCommit`, но ДО merge:
-    /// при отказе состояние группы остаётся нетронутым и возвращается
-    /// [`RatchetError::Unauthorized`]. Self-действия (rotate own key = update-
-    /// only commit; self-leave = removed == committer) caller обязан всегда
-    /// пропускать — они не несут `added`/`removed_others`.
+    /// `authorize` is called AFTER `StagedCommit` is built, but BEFORE merge:
+    /// on refusal the group state stays untouched and
+    /// [`RatchetError::Unauthorized`] is returned. Self-actions (rotate own key = update-
+    /// only commit; self-leave = removed == committer) the caller must always
+    /// let through: they carry no `added`/`removed_others`.
     pub fn apply_commit_gated<F>(
         &mut self,
         commit_bytes: &[u8],
@@ -1205,14 +1206,14 @@ impl Session {
                 })
             }
         };
-        // SEC-1 P0: openmls 0.8.1 содержит `debug_assert!(false, ...)` в
-        // `private_message_in.rs:136` на путь AEAD-decrypt fail (crafted
-        // ciphertext с битым тегом панику­ет debug-сборку). Оборачиваем
-        // `process_message` в catch_unwind: panic → `RatchetError::Library`,
-        // caller (handler) тихо дропает событие через существующий `match`.
-        // `AssertUnwindSafe` нужен: `&mut MlsGroup` не реализует UnwindSafe.
-        // Безопасно: panic происходит ДО мутации MLS-state (внутри AEAD-
-        // verify), поэтому состояние группы остаётся консистентным.
+        // SEC-1 P0: openmls 0.8.1 contains `debug_assert!(false, ...)` in
+        // `private_message_in.rs:136` on the AEAD-decrypt-fail path (a crafted
+        // ciphertext with a broken tag panics the debug build). We wrap
+        // `process_message` in catch_unwind: panic → `RatchetError::Library`,
+        // and the caller (handler) quietly drops the event via the existing `match`.
+        // `AssertUnwindSafe` is needed: `&mut MlsGroup` does not implement UnwindSafe.
+        // Safe: the panic happens BEFORE any mutation of MLS state (inside the AEAD
+        // verify), so the group state stays consistent.
         let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.group
                 .process_message(&self.identity.provider, protocol_message)
@@ -1221,7 +1222,7 @@ impl Session {
             RatchetError::Library("openmls panic in process_message (apply_commit)".into())
         })?
         .map_err(lib_err)?;
-        // Коммиттер — до `into_content` (оно поглощает `processed`).
+        // The committer: before `into_content` (it consumes `processed`).
         let committer = processed.credential().serialized_content().to_vec();
         // The key that verified the commit: the sender's leaf before merge.
         let sender_index = match processed.sender() {
@@ -1258,7 +1259,7 @@ impl Session {
                     .queued_proposals()
                     .any(|p| matches!(p.proposal(), Proposal::GroupContextExtensions(_)));
                 let proposals_on_allow_list = proposals_on_allow_list(&staged);
-                // Add-цели: credential каждого добавляемого key-package.
+                // Add targets: the credential of each added key package.
                 let added: Vec<Vec<u8>> = staged
                     .add_proposals()
                     .map(|p| {
@@ -1270,10 +1271,10 @@ impl Session {
                             .to_vec()
                     })
                     .collect();
-                // Remove-цели: credential leaf'а по индексу (ещё в дереве до
-                // merge). `GROUP-SELF-REMOVE-NO-PROPOSAL`: отправитель
-                // Remove-proposal'а, совпадающий с удаляемым листом, —
-                // добровольный выход, а не Kick.
+                // Remove targets: the leaf's credential by index (still in the tree before
+                // merge). `GROUP-SELF-REMOVE-NO-PROPOSAL`: the sender of a
+                // Remove proposal matching the leaf being removed is a voluntary
+                // exit, not a Kick.
                 let mut removed: Vec<Vec<u8>> = Vec::new();
                 let mut self_removed: Vec<Vec<u8>> = Vec::new();
                 for p in staged.remove_proposals() {
@@ -1299,7 +1300,7 @@ impl Session {
                     facts,
                 };
                 if !authorize(&info) {
-                    // Отказ ДО merge ⇒ группа не мутирована.
+                    // Refusal BEFORE merge ⇒ the group is not mutated.
                     return Err(RatchetError::Unauthorized);
                 }
                 // C2: `V` (design §5.2). It decides on the bytes alone, so a
@@ -1514,15 +1515,15 @@ impl Session {
         serialize_out(&commit_out)
     }
 
-    /// A-S3: удаляет участника по байтам identity-label (то, что было
-    /// передано в `Identity::new`). Возвращает commit для рассылки оставшимся —
-    /// каждый из них обязан вызвать [`Session::apply_commit`]. Локальный
-    /// pending commit мёрджится сразу.
+    /// A-S3: removes a member by the bytes of its identity label (the one that was
+    /// passed to `Identity::new`). Returns the commit to send to the remaining members:
+    /// each of them must call [`Session::apply_commit`]. The local
+    /// pending commit is merged at once.
     ///
-    /// Forward-secrecy: после rotate epoch удалённый участник теряет
-    /// application-secret следующей эпохи (своих senders-keys у него нет в
-    /// новом TreeKEM-секрете) ⇒ сообщения после remove он расшифровать НЕ
-    /// сможет, даже если перехватит wire.
+    /// Forward secrecy: after the rotation the removed member loses the
+    /// application secret of the next epoch (it has no senders keys in the
+    /// new TreeKEM secret), so it CANNOT decrypt messages sent after the removal
+    /// even if it intercepts the wire.
     pub fn remove_member_by_identity(&mut self, label: &[u8]) -> Result<Vec<u8>, RatchetError> {
         let target_index = self.find_member_index(label)?;
         // C2, V3 and V4: taking a role holder out without cleaning the
@@ -1611,17 +1612,17 @@ impl Session {
         serialize_out(&commit_out)
     }
 
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: добровольный выход из группы —
-    /// Remove-proposal на СВОЙ собственный leaf (RFC 9420 §12.1.3).
-    /// Возвращает сериализованный `MlsMessageOut` для рассылки.
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: a voluntary exit from the group:
+    /// a Remove proposal for one's OWN leaf (RFC 9420 §12.1.3).
+    /// Returns the serialized `MlsMessageOut` for sending.
     ///
-    /// Epoch здесь НЕ продвигается: proposal обязан накрыть commit'ом
-    /// кто-то другой ([`Session::commit_pending_proposals`]), и до его
-    /// прихода группа у нас остаётся рабочей. Рассылать proposal нужно
-    /// **всем** оставшимся, а не только тому, кто будет коммитить:
-    /// принятый по сети proposal входит в commit по ссылке
-    /// (`ProposalOrRefType::Reference`), и член, не видевший оригинала,
-    /// такой commit не проверит.
+    /// The epoch is NOT advanced here: the proposal must be covered by a commit from
+    /// someone else ([`Session::commit_pending_proposals`]), and until that arrives the group
+    /// stays usable for us. The proposal must be sent to
+    /// **all** the remaining members, not only to the one who will commit:
+    /// a proposal received over the network enters a commit by reference
+    /// (`ProposalOrRefType::Reference`), and a member who did not see the original
+    /// will not verify such a commit.
     pub fn propose_self_leave(&mut self) -> Result<Vec<u8>, RatchetError> {
         let proposal_out = self
             .group
@@ -1630,18 +1631,18 @@ impl Session {
         serialize_out(&proposal_out)
     }
 
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: принимает standalone Remove-proposal
-    /// уходящего и ставит его в очередь pending-proposal'ов. Возвращает
-    /// `serialized_content()` credential'а уходящего (caller мапит его в
-    /// LXMF dest_hash своим носителем).
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: accepts the standalone Remove proposal
+    /// of the departing member and queues it as a pending proposal. Returns the
+    /// `serialized_content()` of the departing member's credential (the caller maps it to
+    /// an LXMF dest_hash through its own storage).
     ///
-    /// **Fail-closed**: принимается ТОЛЬКО self-remove — Remove, чей
-    /// отправитель совпадает с удаляемым листом. Любой другой proposal
-    /// (Add / Update / PSK / Remove чужого листа) отдаёт
-    /// [`RatchetError::Unauthorized`] и в очередь НЕ попадает. Иначе никак:
-    /// очередь коммитится целиком и вслепую
-    /// ([`Session::commit_pending_proposals`]), поэтому всё, что в неё
-    /// пустили, будет применено к дереву.
+    /// **Fail-closed**: ONLY a self-remove is accepted, i.e. a Remove whose
+    /// sender matches the leaf being removed. Any other proposal
+    /// (Add / Update / PSK / Remove of someone else's leaf) yields
+    /// [`RatchetError::Unauthorized`] and does NOT enter the queue. There is no other way:
+    /// the queue is committed as a whole and blindly
+    /// ([`Session::commit_pending_proposals`]), so everything let into it
+    /// will be applied to the tree.
     pub fn apply_self_leave_proposal(
         &mut self,
         proposal_bytes: &[u8],
@@ -1656,9 +1657,9 @@ impl Session {
                 })
             }
         };
-        // SEC-1 P0: тот же `debug_assert!(false, ...)` на AEAD-decrypt fail,
-        // что и в `apply_commit_gated` — proposal при дефолтной политике
-        // тоже едет PrivateMessage'ем.
+        // SEC-1 P0: the same `debug_assert!(false, ...)` on AEAD-decrypt fail
+        // as in `apply_commit_gated`: under the default policy a proposal
+        // also travels as a PrivateMessage.
         let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.group
                 .process_message(&self.identity.provider, protocol_message)
@@ -1679,8 +1680,8 @@ impl Session {
         }
     }
 
-    /// Credential уходящего, если `queued` — именно self-remove; иначе
-    /// [`RatchetError::Unauthorized`]. См. [`Session::apply_self_leave_proposal`].
+    /// The credential of the departing member, if `queued` is exactly a self-remove; otherwise
+    /// [`RatchetError::Unauthorized`]. See [`Session::apply_self_leave_proposal`].
     fn self_leave_credential(&self, queued: &QueuedProposal) -> Result<Vec<u8>, RatchetError> {
         let Proposal::Remove(remove) = queued.proposal() else {
             return Err(RatchetError::Unauthorized);
@@ -1698,12 +1699,12 @@ impl Session {
             .ok_or_else(|| lib_err("self-leave: удаляемый leaf не найден в дереве"))
     }
 
-    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: накрывает очередь pending-proposal'ов
-    /// одним commit'ом, мёрджит его локально и отдаёт байты для fan-out'а
-    /// оставшимся (каждый обязан вызвать [`Session::apply_commit`]).
+    /// `GROUP-SELF-REMOVE-NO-PROPOSAL`: covers the queue of pending proposals
+    /// with one commit, merges it locally and returns the bytes for fan-out to
+    /// the remaining members (each must call [`Session::apply_commit`]).
     ///
-    /// `None` ⇒ очередь пуста: пустой commit не создаём, он продвинул бы
-    /// epoch без причины и заставил всех перешифроваться зря.
+    /// `None` ⇒ the queue is empty: an empty commit is not created, because it would advance the
+    /// epoch for no reason and force everyone to re-encrypt for nothing.
     pub fn commit_pending_proposals(&mut self) -> Result<Option<Vec<u8>>, RatchetError> {
         if !self.group.has_pending_proposals() {
             return Ok(None);
@@ -1718,26 +1719,26 @@ impl Session {
         Ok(Some(serialize_out(&commit_out)?))
     }
 
-    /// A-S4c2: возвращает байты `serialized_content()` ЕДИНСТВЕННОГО другого
-    /// члена 1:1-группы (т.е. credential = Ed25519-pubkey пира в нашей
-    /// конвенции `from_min_identity`). Используется для identity-binding
-    /// после `on_response`/`on_welcome`: caller сравнивает результат с
-    /// long-term Ed25519 пира из path_table; несовпадение ⇒ MITM-reject.
+    /// A-S4c2: returns the bytes of `serialized_content()` of the ONLY other member
+    /// of the 1:1 group (i.e. the credential = the peer's Ed25519 pubkey in our
+    /// `from_min_identity` convention). Used for identity binding
+    /// after `on_response`/`on_welcome`: the caller compares the result with the
+    /// peer's long-term Ed25519 from the path_table; a mismatch ⇒ MITM reject.
     ///
-    /// GROUP-FS F5: список credential.serialized_content() всех членов
-    /// группы кроме себя. Используется для fan-out application-сообщений
-    /// (отправитель должен превратить каждый pub-key в LXMF dest_hash
-    /// и broadcast'нуть по одному ciphertext'у на члена). Pre-Welcome
-    /// группы (только owner) дают пустой Vec.
+    /// GROUP-FS F5: the list of credential.serialized_content() of all members of the
+    /// group except oneself. Used for fan-out of application messages
+    /// (the sender must turn each pub-key into an LXMF dest_hash
+    /// and broadcast one ciphertext per member). A pre-Welcome
+    /// group (owner only) gives an empty Vec.
     ///
-    /// `RATCHET-IDENTITY-NEW-SELF-IN-ROSTER`: «себя» определяет ИНДЕКС
-    /// собственного листа в дереве группы, а не сравнение credential'а с
-    /// [`Identity::credential_pubkey`]. Прежнее сравнение держалось на
-    /// конвенции `from_min_identity` («в credential лежат байты
-    /// Ed25519-pubkey») и молча ломалось у [`Identity::new`], который кладёт
-    /// туда произвольную метку: self-фильтр себя не узнавал и отдавал
-    /// собственную запись как чужую — то есть узел рассылал групповое
-    /// сообщение сам себе. Индекс листа этой конвенции не требует вовсе.
+    /// `RATCHET-IDENTITY-NEW-SELF-IN-ROSTER`: "self" is determined by the INDEX
+    /// of one's own leaf in the group's tree, not by comparing the credential with
+    /// [`Identity::credential_pubkey`]. The earlier comparison relied on the
+    /// `from_min_identity` convention ("the credential holds the Ed25519 pubkey bytes") and
+    /// silently broke for [`Identity::new`], which puts an arbitrary label there: the self filter
+    /// did not
+    /// recognize itself and returned its own record as someone else's, i.e. the node
+    /// sent a group message to itself. The leaf index does not require this convention at all.
     pub fn other_members_credentials(&self) -> Vec<Vec<u8>> {
         let me = self.group.own_leaf_index();
         self.group
@@ -1766,10 +1767,10 @@ impl Session {
         })
     }
 
-    /// 1:1 модель ⇒ ожидается ровно 2 члена (свой + чужой). Любое другое
-    /// число членов = ошибка контракта (group N>2 вне scope A-S4).
+    /// 1:1 model ⇒ exactly 2 members are expected (own + other). Any other
+    /// member count is a contract error (group N>2 is outside the scope of A-S4).
     ///
-    /// «Себя» определяет индекс листа — см. [`Session::other_members_credentials`].
+    /// "Self" is determined by the leaf index: see [`Session::other_members_credentials`].
     pub fn other_member_credential(&self) -> Result<Vec<u8>, RatchetError> {
         let me = self.group.own_leaf_index();
         let mut others = self.group.members().filter(|m| m.index != me);
@@ -1797,7 +1798,7 @@ impl Session {
             })
     }
 
-    /// Шифрует прикладное сообщение.
+    /// Encrypts an application message.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, RatchetError> {
         let out = self
             .group
@@ -1806,8 +1807,8 @@ impl Session {
         serialize_out(&out)
     }
 
-    /// Расшифровывает прикладное сообщение.
-    /// Поддерживает только `PrivateMessage` (app-сообщения).
+    /// Decrypts an application message.
+    /// Supports only `PrivateMessage` (application messages).
     pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, RatchetError> {
         self.decrypt_with_sender(ciphertext).map(|(pt, _)| pt)
     }
@@ -1833,18 +1834,18 @@ impl Session {
             }
         };
         let other_epoch = protocol_message.epoch() != self.group.epoch();
-        // SEC-1 P0: см. комментарий в `apply_commit` — тот же panic-point
-        // в `process_message` на crafted PrivateMessage с битым AEAD-тегом.
-        // catch_unwind конвертирует panic в Err; node-handler (group_session
-        // F5 path) ловит Err и буферизует ct для retry после следующего
-        // Commit'а (existing flow), поэтому каскадного эффекта нет.
+        // SEC-1 P0: see the comment in `apply_commit`: the same panic point
+        // in `process_message` for a crafted PrivateMessage with a broken AEAD tag.
+        // catch_unwind converts the panic into Err; the node handler (group_session
+        // F5 path) catches the Err and buffers the ct for retry after the next
+        // Commit (existing flow), so there is no cascading effect.
         let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.group
                 .process_message(&self.identity.provider, protocol_message)
         }))
         .map_err(|_| RatchetError::Library("openmls panic in process_message (decrypt)".into()))?
         .map_err(|e| decrypt_err(e, other_epoch))?;
-        // Отправитель — до `into_content` (оно поглощает `processed`), mirror
+        // The sender: before `into_content` (it consumes `processed`), mirror
         // `apply_commit_gated`'s `committer`.
         let sender_credential = processed.credential().serialized_content().to_vec();
         match processed.into_content() {
@@ -1979,16 +1980,16 @@ fn serialize_out(out: &MlsMessageOut) -> Result<Vec<u8>, RatchetError> {
     out.tls_serialize_detached().map_err(codec_err)
 }
 
-/// GROUP-FS F6: pre-parse `group_id` из commit/application MLS-сообщения
-/// **без** provider state. Используется receiver-side router'ом, чтобы
-/// направить incoming `min:mls_commit` в правильную `Session` среди
-/// нескольких групп. Provider-state требуется только для `process_message`/
-/// `apply_commit` — а `group_id` живёт в plaintext-headers (TLS-codec
-/// `FramedContent.group_id`) и достижим через простой `tls_deserialize`.
+/// GROUP-FS F6: pre-parse `group_id` from a commit/application MLS message
+/// **without** provider state. Used by the receiver-side router to
+/// direct an incoming `min:mls_commit` to the right `Session` among
+/// several groups. Provider state is required only for `process_message`/
+/// `apply_commit`, while `group_id` lives in the plaintext headers (TLS codec
+/// `FramedContent.group_id`) and is reachable through a plain `tls_deserialize`.
 ///
-/// Чистая функция: один parse шаг, ноль side-effects, ноль аллокаций
-/// (помимо возвращаемого `Vec<u8>`). Возвращает `RatchetError::Codec`
-/// для невалидных/неполных bytes — caller трактует как drop.
+/// A pure function: one parse step, zero side effects, zero allocations
+/// (besides the returned `Vec<u8>`). Returns `RatchetError::Codec`
+/// for invalid/incomplete bytes; the caller treats it as a drop.
 pub fn peek_group_id(commit_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
     let msg_in = MlsMessageIn::tls_deserialize_exact(commit_bytes).map_err(codec_err)?;
     let protocol_message: ProtocolMessage = match msg_in.extract() {
@@ -2003,21 +2004,21 @@ pub fn peek_group_id(commit_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
     Ok(protocol_message.group_id().as_slice().to_vec())
 }
 
-/// `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: credential из присланного
-/// KeyPackage'а — **без** добавления его в группу и без provider-state.
+/// `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: the credential from the received
+/// KeyPackage, **without** adding it to the group and without provider state.
 ///
-/// Нужен там, где решение «вклеивать этот лист или нет» принимается ДО
-/// [`Session::add_member`]: сам `add_member` проверяет лишь самоподпись KP,
-/// то есть «этот KeyPackage подлинный», а не «он принадлежит тому, кто его
-/// прислал». Байты, которые здесь возвращаются, — ровно те же, что потом
-/// отдадут [`Session::other_members_credentials`] и
+/// Needed where the decision "splice this leaf in or not" is made BEFORE
+/// [`Session::add_member`]: `add_member` itself checks only the KP's self-signature,
+/// that is "this KeyPackage is authentic", not "it belongs to whoever sent it".
+/// The bytes returned here are exactly the same that
+/// will return [`Session::other_members_credentials`] and
 /// [`Session::other_member_credential`] (`credential.serialized_content()`),
-/// и по конвенции [`Identity::from_min_identity`] это байты Ed25519-pubkey.
-/// Значит сверять их можно прямо с announce-проверенным `sign_pub` источника.
+/// and by the [`Identity::from_min_identity`] convention these are the Ed25519 pubkey bytes.
+/// So they can be checked directly against the source's announce-verified `sign_pub`.
 ///
-/// Валидация KP та же, что в `add_member` (`KeyPackageIn::validate`), поэтому
-/// мусор и просроченный KP отсеиваются здесь же. Зеркало [`peek_group_id`]:
-/// ноль side-effects, `Codec`/`Library` для непригодных байт.
+/// KP validation is the same as in `add_member` (`KeyPackageIn::validate`), so
+/// garbage and an expired KP are filtered out right here. A mirror of [`peek_group_id`]:
+/// zero side effects, `Codec`/`Library` for unusable bytes.
 pub fn peek_keypackage_credential(keypackage_bytes: &[u8]) -> Result<Vec<u8>, RatchetError> {
     let kp_in = KeyPackageIn::tls_deserialize_exact(keypackage_bytes).map_err(codec_err)?;
     let provider = OpenMlsRustCrypto::default();
@@ -2027,14 +2028,14 @@ pub fn peek_keypackage_credential(keypackage_bytes: &[u8]) -> Result<Vec<u8>, Ra
     Ok(kp.leaf_node().credential().serialized_content().to_vec())
 }
 
-/// `A-S1-DRIFT-AUTHENTICATED-PATH`: epoch из **публичной** шапки сообщения,
-/// без расшифровки и без доступа к состоянию группы.
+/// `A-S1-DRIFT-AUTHENTICATED-PATH`: the epoch from the **public** header of the message,
+/// without decryption and without access to the group state.
 ///
-/// Нужен ровно там, где расшифровка уже провалилась: назвать эпоху
-/// отправителя иначе нечем, а без неё расхождение «мы на N, он на M»
-/// неотличимо от «мы на N, он тоже на N, но состояние разъехалось» — а это
-/// разные диагнозы. Зеркало [`peek_group_id`]: один `tls_deserialize`, ноль
-/// side-effects, `Codec` для мусора (caller трактует как drop).
+/// Needed exactly where decryption has already failed: there is no other way to name the
+/// sender's epoch, and without it the discrepancy "we are at N, he is at M"
+/// is indistinguishable from "we are at N, he is also at N, but the state has diverged", and those
+/// are different diagnoses. A mirror of [`peek_group_id`]: one `tls_deserialize`, zero
+/// side effects, `Codec` for garbage (the caller treats it as a drop).
 pub fn peek_epoch(ciphertext: &[u8]) -> Result<u64, RatchetError> {
     let msg_in = MlsMessageIn::tls_deserialize_exact(ciphertext).map_err(codec_err)?;
     let protocol_message: ProtocolMessage = match msg_in.extract() {

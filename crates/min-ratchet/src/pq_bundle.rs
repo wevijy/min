@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ANNOUNCE-A3: PQ-бандл — тяжёлый ключевой материал личности, доставляемый
-//! адресно и по запросу вместо того, чтобы гонять его широковещанием.
+//! ANNOUNCE-A3: PQ bundle — heavy key material of an identity, delivered
+//! addressed and on request instead of being broadcast.
 //!
-//! Сегодня announce несёт ML-DSA-65 pubkey (1952 Б), ML-DSA-подпись (3309 Б) и
-//! статический ML-KEM-1024 пре-ключ (1568 Б) — 97% пакета в 7008 Б, то есть
-//! 39 BLE-фрагментов, из которых достаточно потерять один. Этот материал нужен
-//! РОВНО одному узлу и РОВНО один раз за жизнь контакта. Бандл вынимает его из
-//! broadcast'а: визитка остаётся однофрагментной (A5), а PQ-ключи едут по
-//! установленному Link'у через `min-resource` (чанки + ARQ).
+//! Today the announce carries an ML-DSA-65 pubkey (1952 B), an ML-DSA signature (3309 B) and a
+//! static ML-KEM-1024 pre-key (1568 B) — 97% of the packet at 7008 B, i.e.
+//! 39 BLE fragments, of which losing even one is enough to fail. This material is needed
+//! EXACTLY by one node and EXACTLY once in the life of a contact. The bundle takes it out of the
+//! broadcast: the card stays single-fragment (A5), and the PQ keys travel over the
+//! established Link via `min-resource` (chunks + ARQ).
 //!
-//! ## Wire-формат
+//! ## Wire format
 //!
 //! ```text
 //! prefix (1)             = 0xC1
@@ -22,36 +22,37 @@
 //! signature (64)         = Ed25519(bundle_signed)
 //! mldsa_signature (3309) = ML-DSA-65(bundle_signed)
 //! ```
-//! где `bundle_signed = ver ‖ destination_hash ‖ mldsa_public ‖ mlkem_prekey ‖
+//! where `bundle_signed = ver ‖ destination_hash ‖ mldsa_public ‖ mlkem_prekey ‖
 //! name_hash ‖ freshness`.
 //!
-//! `destination_hash` подписывается, но НЕ передаётся: проверяющий обязан
-//! назвать адрес, который он проверяет. Бандл, снятый с чужого обмена, к
-//! другому адресу не подойдёт, и API не даёт «принять бандл вообще» — только
-//! «принять бандл ДЛЯ вот этого адреса».
+//! `destination_hash` is signed but NOT transmitted: the verifier must
+//! name the address it verifies. A bundle taken from someone else's exchange will not fit
+//! another address, and the API does not offer "accept a bundle at all" — only
+//! "accept a bundle FOR this address".
 //!
-//! `ver` входит в подписанный материал: иначе будущую версию можно было бы
-//! склеить с подписью от старой.
+//! `ver` is part of the signed material: otherwise a future version could be glued
+//! onto a signature from an old one.
 //!
-//! ## Почему это безопасно: адрес коммитит к PQ-ключу (S8c)
+//! ## Why this is safe: the address commits to the PQ key (S8c)
 //!
 //! `identity_hash = SHA-256(X25519_pub ‖ Ed25519_pub ‖ ML-DSA_pub)[:ADDRESS_LEN]`,
 //! `destination_hash = SHA-256(name_hash ‖ identity_hash)[:ADDRESS_LEN]`.
-//! Значит **сам адрес и есть аутентификация ML-DSA-ключа**: подставить чужой
-//! `mldsa_public` и сохранить адрес нельзя, даже сломав Ed25519 — пересчёт
-//! разойдётся. Поэтому [`PqBundlePartB::verify`] сначала пересчитывает адрес, и
-//! только потом проверяет подписи.
+//! So **the address itself is the authentication of the ML-DSA key**: substituting someone else's
+//! `mldsa_public` and keeping the address is impossible, even after breaking Ed25519 — the
+//! recomputation
+//! will not match. Therefore [`PqBundlePartB::verify`] first recomputes the address, and
+//! only then checks the signatures.
 //!
-//! Подписи здесь не для ML-DSA-ключа, а для **пре-ключа**: `mlkem_prekey` в
-//! адрес не входит, и его подлинность держит тот же AND-gate (Ed25519 И
-//! ML-DSA), что и в announce. Стойкость пре-ключа не меняется — он просто
-//! переезжает с broadcast-пути на адресный.
+//! The signatures here are not for the ML-DSA key but for the **pre-key**: `mlkem_prekey` is not
+//! part of the address, and its authenticity is held by the same AND-gate (Ed25519 AND
+//! ML-DSA) as in the announce. The strength of the pre-key does not change — it simply
+//! moves from the broadcast path to the addressed one.
 //!
-//! `name_hash` лежит в бандле намеренно. Проверяющий знает адрес пира, но не
-//! знает, из какого `name_hash` тот собран (path-table хранит адрес, не имя),
-//! а без `name_hash` уравнение адреса не замыкается. Доверять присланному
-//! значению не нужно: оно проверяется тем же равенством — подставить чужое
-//! значит не сойтись с адресом.
+//! `name_hash` is in the bundle on purpose. The verifier knows the peer's address but does not
+//! know which `name_hash` it was built from (the path table stores the address, not the name),
+//! and without `name_hash` the address equation does not close. There is no need to trust the sent
+//! value: it is checked by the same equality — substituting someone else's
+//! value means not matching the address.
 
 use min_identity::{
     compute_destination_hash_from_name_hash, mldsa_verify, Destination, PrivateIdentity,
@@ -63,10 +64,10 @@ use thiserror::Error;
 use crate::pqxdh::MLKEM1024_EK_LEN;
 use crate::prekey_rotation::PrekeyPublic;
 
-/// Префикс ЗАПРОСА бандла (A3b). Отличается и от ответа (`0xC1`), и от
-/// офлайн-конверта (`0xC0`): запрос едет отдельным Link-контекстом
-/// (`min_packet::CONTEXT_PQ_BUNDLE_REQ`), а ответ — Resource'ом, и обе
-/// стороны должны различаться по ЯВНОМУ тегу, а не по длине.
+/// Prefix of the bundle REQUEST (A3b). It differs from both the response (`0xC1`) and
+/// the offline envelope (`0xC0`): the request travels in a separate Link context
+/// (`min_packet::CONTEXT_PQ_BUNDLE_REQ`), and the response is a Resource, and both
+/// sides must be told apart by an EXPLICIT tag, not by length.
 pub const PQ_BUNDLE_REQUEST_PREFIX: u8 = 0xC2;
 
 /// Length of the freshness field: random bytes, or the asker's challenge when
@@ -74,7 +75,7 @@ pub const PQ_BUNDLE_REQUEST_PREFIX: u8 = 0xC2;
 /// announce's `random_hash` (`min_packet::announce::RANDOM_HASH_LEN`).
 pub const FRESHNESS_LEN: usize = 10;
 
-/// Длина Ed25519-подписи.
+/// Length of the Ed25519 signature.
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -91,9 +92,9 @@ pub enum PqBundleError {
         "PQ-бандл: неподдерживаемая версия запроса {got} (поддерживается {PQ_BUNDLE_REQUEST_VER})"
     )]
     UnsupportedRequestVersion { got: u8 },
-    /// Пересчитанный из бандла адрес не совпал с запрошенным. **Основной
-    /// отказ**: именно он ловит подмену ML-DSA-ключа, подстановку чужого
-    /// `name_hash` и переигрывание бандла на другой адрес.
+    /// The address recomputed from the bundle did not match the requested one. **The main
+    /// refusal**: it is exactly this that catches a substitution of the ML-DSA key, the
+    /// substitution of someone else's `name_hash`, and replaying the bundle elsewhere.
     #[error("PQ-бандл: пересчитанный destination_hash не совпал с запрошенным")]
     AddressMismatch,
     #[error("PQ-бандл: core-ключи пира невалидны")]
@@ -102,9 +103,9 @@ pub enum PqBundleError {
     BadSignature,
     #[error("PQ-бандл: ML-DSA-65 подпись невалидна (AND-gate)")]
     BadMldsaSignature,
-    /// S4: длина части А. Отдельно от [`PqBundleError::BadLength`] намеренно —
-    /// «пришёл монолит вместо части» должно читаться в логе, а не выглядеть
-    /// как битый байт.
+    /// S4: the length of part A. Deliberately separate from [`PqBundleError::BadLength`] —
+    /// "a monolith arrived instead of a part" must be readable in the log, not look
+    /// like a broken byte.
     #[error(
         "PQ-бандл, часть А: неверная длина (ожидалось {PQ_BUNDLE_PART_A_WIRE_LEN}, получено {got})"
     )]
@@ -126,8 +127,8 @@ pub enum PqBundleError {
     BadCachedLength { got: usize },
     #[error("PQ-бандл: неизвестный код запрашиваемой части {got:#04x}")]
     UnknownWant { got: u8 },
-    /// S4: часть Б пришла для пира, у которого ещё нет ML-DSA-ключа. Проверять
-    /// подпись нечем — сперва часть А.
+    /// S4: part B arrived for a peer that does not yet have an ML-DSA key. There is nothing
+    /// to check the signature with — part A first.
     #[error("PQ-бандл, часть Б: пир ещё не привязан (нет ML-DSA-ключа) — сперва часть А")]
     PeerNotBound,
 }
@@ -136,27 +137,27 @@ fn hex_short(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// ─────────── SIM-FIND-13 S4: бандл делится на «проверить» и «пре-ключ» ───────────
+// ─────────── SIM-FIND-13 S4: the bundle is split into "verify" and "pre-key" ───────────
 //
-// Замер S3 (`min-sim/scenarios/ble_sparse.toml`): в плотной сцене две трети всего
-// радио — парты этого бандла, а рука без первых контактов даёт доставку 0.287
-// против 0.080 с ними. Делить его по назначению можно потому, что потребители
-// у половин РАЗНЫЕ и это проверено по коду, а не выведено:
+// The S3 measurement (`min-sim/scenarios/ble_sparse.toml`): in a dense scene two thirds of all
+// the radio are parts of this bundle, and an arm without the first contacts gives delivery 0.287
+// against 0.080 with them. It can be split by purpose because the consumers
+// of the halves are DIFFERENT and this is verified by the code, not inferred:
 //
-// - `is_pq_bound()` = `mldsa_public.is_some()` и только; пре-ключ в это условие
-//   не входит и лежит отдельной колонкой `known_destinations.mlkem_prekey`;
-// - онлайновый handshake несёт ML-KEM-материал в самих LR/LP (`pq_link.rs`), от
-//   бандла ему нужен ровно `mldsa_public`;
-// - единственный потребитель ХРАНИМОГО пре-ключа — офлайновый путь P3-C.2.
+// - `is_pq_bound()` = `mldsa_public.is_some()` and nothing else; the pre-key is not part of
+// this condition and lives in a separate column `known_destinations.mlkem_prekey`;
+// - the online handshake carries the ML-KEM material in LR/LP themselves (`pq_link.rs`);
+// from the bundle it needs exactly `mldsa_public`;
+// - the only consumer of the STORED pre-key is the offline path P3-C.2.
 //
-// **Порядок доставки задан этим, а не удобством.** Часть Б нужна ровно тогда,
-// когда адресат УЖЕ недостижим, а тянуть её можно только у ПРИСУТСТВУЮЩЕГО
-// пира — значит «Б по требованию» неисполнимо by construction, и правило
-// звучит «А сразу, Б в фоне, пока пир ещё здесь» (решение автора 2026-07-31).
+// **The delivery order is set by this, not by convenience.** Part B is needed exactly when
+// the addressee is ALREADY unreachable, and it can only be pulled from a PRESENT
+// peer — so "B on demand" is infeasible by construction, and the rule
+// reads "A at once, B in the background while the peer is still here" (decision 2026-07-31).
 //
 // ```text
-// часть А:  prefix (1) = 0xC3 ‖ ver (1) = 2 ‖ mldsa_public (1952) ‖ name_hash (10)
-// часть Б:  prefix (1) = 0xC4 ‖ ver (1) = 3 ‖ name_hash (10) ‖ freshness (10)
+// part A:  prefix (1) = 0xC3 ‖ ver (1) = 2 ‖ mldsa_public (1952) ‖ name_hash (10)
+// part B:  prefix (1) = 0xC4 ‖ ver (1) = 3 ‖ name_hash (10) ‖ freshness (10)
 //                              ‖ valid_until (8, BE unix-s) ‖ spk_x25519 (32)
 //                              ‖ spk_mlkem_ek (1568) ‖ signature (64) ‖ mldsa_signature (3309)
 // ```
@@ -166,33 +167,34 @@ fn hex_short(bytes: &[u8]) -> String {
 // halves, plus the moment it retires. `ver=2` (one static, seed-derived ML-KEM
 // key) is refused — hard cutover, no grandfathering.
 //
-// `name_hash` есть в ОБЕИХ частях, и это осознанные 10 байт: он входит в
-// подписанный материал, а хранить его нам негде (в `known_destinations` лежат
-// адрес и identity, имени там нет). Без дубля часть Б, приехавшая после
-// рестарта, стала бы непроверяемой — дефект найден при планировании проводки,
-// до кода узла.
+// `name_hash` is in BOTH parts, and these are deliberate 10 bytes: it enters the
+// signed material, and we have nowhere to store it (`known_destinations` holds only the
+// address and identity, no name). Without the duplicate, part B arriving after a
+// restart would become unverifiable — a defect found while planning the wiring,
+// before the node code.
 //
-// Части различаются ЯВНЫМ префиксом, а не длиной: длина — свойство ключей, и
-// при смене параметров PQ она перестанет различать (тот же довод, по которому
-// запрос `0xC2` отделён от ответа `0xC1`).
+// The parts are told apart by an EXPLICIT prefix, not by length: length is a property of the keys,
+// and
+// when the PQ parameters change it will stop telling them apart (the same argument by which
+// request `0xC2` is separated from response `0xC1`).
 //
-// **Подписей у части А нет и не должно быть** — её аутентифицирует уравнение
-// адреса (S8c). Часть Б подписана тем же AND-gate'ом, что и монолит, и её
-// подпись коммитит к `mldsa_public` и `name_hash` ИЗ ЧАСТИ А ⇒ переиграть Б на
-// другую личность нельзя, а проверить Б, не имея проверенной А, нельзя по
-// сигнатуре типа: [`PqBundlePartB::verify`] требует `&PqBundlePartA`.
+// **Part A has no signatures and must not have any** — it is authenticated by the address
+// equation (S8c). Part B is signed by the same AND-gate as the monolith, and its
+// signature commits to `mldsa_public` and `name_hash` FROM PART A ⇒ B cannot be replayed onto
+// another identity, and B cannot be verified without a verified A — by the type's
+// signature: [`PqBundlePartB::verify`] requires `&PqBundlePartA`.
 
-/// Версия разделённого бандла. Входит в подписанный материал части Б, поэтому
-/// подпись монолита (`ver = 1`) частью Б не является.
+/// Version of the split bundle. It enters the signed material of part B, so
+/// the signature of the monolith (`ver = 1`) is not part B.
 pub const PQ_BUNDLE_SPLIT_VER: u8 = 2;
 
-/// Префикс части А «проверить».
+/// Prefix of part A "verify".
 pub const PQ_BUNDLE_PART_A_PREFIX: u8 = 0xC3;
 
-/// Префикс части Б «пре-ключ для офлайна».
+/// Prefix of part B "pre-key for offline".
 pub const PQ_BUNDLE_PART_B_PREFIX: u8 = 0xC4;
 
-/// 1964 Б — то, что едет при ПЕРВОМ контакте (было 6915).
+/// 1964 B — what travels on FIRST contact (it was 6915).
 pub const PQ_BUNDLE_PART_A_WIRE_LEN: usize = 1 + 1 + ML_DSA_65_PUB_LEN + NAME_HASH_LEN;
 
 /// `PREKEY-ROTATION` S2: part B version. Separate from [`PQ_BUNDLE_SPLIT_VER`]
@@ -206,7 +208,7 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// The X25519 half of the SPK (the slot's own key, not the identity's).
 pub const SPK_X25519_LEN: usize = 32;
 
-/// 5003 Б — то, что едет в фоне, пока пир ещё на связи.
+/// 5003 B — what travels in the background while the peer is still online.
 pub const PQ_BUNDLE_PART_B_WIRE_LEN: usize = 1
     + 1
     + NAME_HASH_LEN
@@ -217,14 +219,14 @@ pub const PQ_BUNDLE_PART_B_WIRE_LEN: usize = 1
     + SIGNATURE_LEN
     + ML_DSA_65_SIG_LEN;
 
-/// Какую часть просит запрос. На проводе — один байт; кодируется явно, потому
-/// что «выведи из контекста» здесь означало бы «угадай по тому, что у тебя уже
-/// есть», а у отвечающего этого знания нет.
+/// Which part the request asks for. On the wire — one byte; it is encoded explicitly, because
+/// "derive it from the context" here would mean "guess from what you already
+/// have", and the responder does not have that knowledge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PqBundleWant {
-    /// Часть А — ML-DSA-ключ, которым адрес становится проверяемым.
+    /// Part A — the ML-DSA key that makes the address verifiable.
     Verify,
-    /// Часть Б — статический ML-KEM пре-ключ для офлайн-пути.
+    /// Part B — the static ML-KEM pre-key for the offline path.
     Prekey,
     /// TASK-170 §3.0: both parts plus the core key, answered by anyone who
     /// holds the bundle ([`PqBundleCached`]), the owner included.
@@ -273,8 +275,8 @@ pub struct PqBundleRequest {
     pub challenge: [u8; FRESHNESS_LEN],
 }
 
-/// Часть А: ML-DSA-ключ личности и её `name_hash`. Самопроверяема против
-/// адреса, подписей не несёт.
+/// Part A: the identity's ML-DSA key and its `name_hash`. Self-verifying against the
+/// address, carries no signatures.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PqBundlePartA {
     pub mldsa_public: [u8; ML_DSA_65_PUB_LEN],
@@ -327,9 +329,9 @@ impl PqBundlePartA {
         })
     }
 
-    /// Проверить против адреса, для которого часть запрашивалась. Проверка та
-    /// же, что первая в [`PqBundlePartB::verify`], и она же единственная нужная:
-    /// подставить чужой `mldsa_public` и сохранить адрес нельзя даже сломав
+    /// Verify against the address for which the part was requested. The check is the same
+    /// as the first one in [`PqBundlePartB::verify`], and it is also the only one needed:
+    /// substituting someone else's `mldsa_public` while keeping the address is impossible,
     /// Ed25519.
     pub fn verify(
         &self,
@@ -346,13 +348,13 @@ impl PqBundlePartA {
     }
 }
 
-/// Часть Б: текущий SPK (обе половины) под тем же AND-gate'ом, что и монолит.
+/// Part B: the current SPK (both halves) under the same AND-gate as the monolith.
 ///
-/// `name_hash` дублируется здесь намеренно, и это не забытая нормализация.
-/// Подписанный материал включает `name_hash`, а хранить его нам негде: в
-/// `known_destinations` лежит адрес и identity, имени там нет. Без этих 10 байт
-/// часть Б, приехавшая ПОСЛЕ рестарта (или просто позже, чем часть А), стала бы
-/// непроверяемой, и пришлось бы заново тянуть уже полученные 1964 Б.
+/// `name_hash` is duplicated here on purpose, and this is not a forgotten normalization.
+/// The signed material includes `name_hash`, and we have nowhere to store it: in
+/// `known_destinations` lies the address and identity, no name. Without these 10 bytes
+/// part B, arriving AFTER a restart (or simply later than part A), would become
+/// unverifiable, and the already received 1964 B would have to be pulled again.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PqBundlePartB {
     pub name_hash: [u8; NAME_HASH_LEN],
@@ -395,7 +397,7 @@ impl std::fmt::Debug for SignedPrekey {
 }
 
 impl PqBundlePartB {
-    /// `freshness` даёт вызывающий — крейт остаётся без часов и без RNG, как и
+    /// `freshness` is supplied by the caller: the crate has no clock and no RNG, as
     /// [`PqBundlePartA::build`]. `spk` is the CURRENT public half of the local
     /// rotating store ([`crate::prekey_rotation::OfflinePrekeyStore::current`]).
     pub fn build(
@@ -480,16 +482,16 @@ impl PqBundlePartB {
         })
     }
 
-    /// Проверить пре-ключ. Принимает **bound** identity пира — ту, что уже
-    /// получилась из части А и лежит в `known_destinations`.
+    /// Verify the pre-key. Accepts the **bound** identity of the peer — the one that already
+    /// came from part A and lies in `known_destinations`.
     ///
-    /// «Только после А» тут не соглашение, а тип: у core-only identity нет
-    /// ML-DSA-ключа, проверять подпись нечем, и это отдельный отказ
-    /// [`PqBundleError::PeerNotBound`], а не «плохая подпись».
+    /// "Only after A" here is not a convention but a type: a core-only identity has no
+    /// ML-DSA key, there is nothing to check the signature with, and this is a separate refusal
+    /// [`PqBundleError::PeerNotBound`], not a "bad signature".
     ///
-    /// Уравнение адреса пересчитывается здесь ЗАНОВО, из присланного
-    /// `name_hash` и хранимого ML-DSA-ключа: пришедшее имя не доверяется — не
-    /// сойдётся с адресом, значит часть Б не от этого пира.
+    /// The address equation is recomputed here ANEW, from the sent
+    /// `name_hash` and the stored ML-DSA key: the sent name is not trusted — it would not
+    /// match the address, which means part B is not from this peer.
     pub fn verify(
         &self,
         expected_dest_hash: &[u8; ADDRESS_LEN],
@@ -733,20 +735,20 @@ mod tests {
     }
 
     impl Peer {
-        /// То, что знает о пире получатель слим-announce: адрес + core-ключи.
+        /// What the recipient knows about the peer from a slim announce: the address + core keys.
         fn core(&self) -> PublicIdentity {
             PublicIdentity::from_bytes(&self.priv_id.public().to_bytes()).unwrap()
         }
     }
 
-    // ─────────── S4: деление на части А и Б ───────────
+    // ─────────── S4: split into parts A and B ───────────
 
     impl Peer {
         fn part_a(&self) -> PqBundlePartA {
             PqBundlePartA::build(&self.priv_id, &self.dest)
         }
-        /// То, что мы знаем о пире ПОСЛЕ части А: bound identity — ровно она и
-        /// ложится в `known_destinations`, и ровно её потом получает часть Б.
+        /// What we know about the peer AFTER part A: the bound identity — exactly it
+        /// goes into `known_destinations`, and exactly it is then received by part B.
         fn bound(&self) -> PublicIdentity {
             self.part_a().verify(&self.dest.hash, &self.core()).unwrap()
         }
@@ -755,7 +757,7 @@ mod tests {
         }
     }
 
-    /// Ради чего слайс: первый контакт весит 1964 Б вместо 6915 (×3.5).
+    /// The reason for the slice: first contact weighs 1964 B instead of 6915 (×3.5).
     #[test]
     fn split_sizes_are_the_point_of_the_slice() {
         let p = peer();
@@ -768,11 +770,11 @@ mod tests {
         // PREKEY-ROTATION S2: 4963 -> 5003 = +8 `valid_until` +32 `spk_x25519`.
         assert_eq!(PQ_BUNDLE_PART_B_WIRE_LEN, 5003);
 
-        // Первый контакт — то, ради чего слайс: 1964 Б вместо 6915 у прежнего
-        // монолита (×3.5). Цена деления названа, а не спрятана: сумма частей
-        // 6927 Б = 6915 + лишняя пара `prefix ‖ ver` (2 Б) + дублированный
-        // `name_hash` (10 Б), без которого часть Б после рестарта нечем
-        // проверить. S2 adds the 40 B of the rotating SPK on top: 6967.
+        // First contact — the reason for the slice: 1964 B instead of 6915 for the former
+        // monolith (×3.5). The price of the split is named, not hidden: the sum of the parts
+        // 6927 B = 6915 + an extra pair `prefix ‖ ver` (2 B) + the duplicated
+        // `name_hash` (10 B), without which part B after a restart cannot be
+        // verified. S2 adds the 40 B of the rotating SPK on top: 6967.
         assert_eq!(a.len() + b.len(), 6967);
     }
 
@@ -791,8 +793,8 @@ mod tests {
         );
     }
 
-    /// Подписей у части А нет — значит вся её защита держится на уравнении
-    /// адреса. Этот тест и есть проверка того, что она держится.
+    /// Part A has no signatures — so all its protection rests on the address
+    /// equation. This test is the check that it does rest on it.
     #[test]
     fn part_a_with_swapped_key_fails_on_address() {
         let p = peer();
@@ -852,8 +854,8 @@ mod tests {
         );
     }
 
-    /// Часть Б чужого пира не приклеивается к нашей записи: подпись коммитит к
-    /// ML-DSA-ключу, а он у нас хранимый — из части А.
+    /// Part B of a foreign peer is not glued to our record: its signature commits to the
+    /// ML-DSA key, and that one we store — from part A.
     #[test]
     fn part_b_of_another_peer_does_not_stick_to_our_record() {
         let p = peer();
@@ -865,9 +867,9 @@ mod tests {
         );
     }
 
-    /// «Сперва А, потом Б» — не соглашение, а тип: у core-only записи нет
-    /// ML-DSA-ключа, проверять подпись нечем, и это ОТДЕЛЬНЫЙ отказ, а не
-    /// «плохая подпись».
+    /// "A first, then B" is not a convention but a type: a core-only record has no
+    /// ML-DSA key, nothing to check the signature with, and this is a SEPARATE refusal
+    /// not a "bad signature".
     #[test]
     fn part_b_without_part_a_is_a_named_refusal() {
         let p = peer();
@@ -877,8 +879,8 @@ mod tests {
         );
     }
 
-    /// Присланное имя не доверяется: подменённый `name_hash` роняет уравнение
-    /// адреса раньше, чем дело дойдёт до подписей.
+    /// The sent name is not trusted: a substituted `name_hash` breaks the address
+    /// equation before the signatures are reached.
     #[test]
     fn tampered_name_hash_in_part_b_breaks_the_address() {
         let p = peer();
@@ -1001,8 +1003,8 @@ mod tests {
         assert_eq!(PqBundlePartB::from_bytes(&wire), Ok(b));
     }
 
-    /// Части различаются ЯВНЫМ тегом. Тест ловит и обратное: монолит, поданный
-    /// как часть, отвергается по длине, а не разбирается наполовину.
+    /// The parts are told apart by an EXPLICIT tag. The test also catches the reverse:
+    /// a monolith passed as a part is rejected by length, not parsed halfway.
     #[test]
     fn parts_are_told_apart_by_prefix_not_by_length() {
         let p = peer();
@@ -1018,8 +1020,8 @@ mod tests {
             }
         }
 
-        // Чужая длина (столько весил монолит `ver = 1`) отвергается ОБЕИМИ
-        // частями по длине, а не разбирается наполовину.
+        // A foreign length (what the monolith `ver = 1` weighed) is rejected by BOTH
+        // parts by length, not parsed halfway.
         let alien = vec![PQ_BUNDLE_PART_A_PREFIX; 6915];
         assert_eq!(
             PqBundlePartA::from_bytes(&alien),
@@ -1030,14 +1032,14 @@ mod tests {
             Err(PqBundleError::BadPartBLength { got: 6915 }),
         );
 
-        // Часть А, поданная как часть Б: длина не сойдётся раньше префикса.
+        // Part A given as part B: the length does not match before the prefix.
         let mut a_wire = p.part_a().to_bytes();
         assert!(matches!(
             PqBundlePartB::from_bytes(&a_wire),
             Err(PqBundleError::BadPartBLength { .. })
         ));
 
-        // А вот с верной длиной решает именно префикс.
+        // But with the right length it is the prefix that decides.
         a_wire[0] = PQ_BUNDLE_PART_B_PREFIX;
         assert_eq!(
             PqBundlePartA::from_bytes(&a_wire),
@@ -1078,7 +1080,7 @@ mod tests {
             Err(PqBundleError::UnknownWant { got: 0x09 }),
         );
 
-        // «Какая часть» — поле, а не догадка по длине; вызов идёт хвостом.
+        // "Which part" is a field, not a guess from the length; the call goes at the tail.
         assert_eq!(
             PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN,
             3 + ADDRESS_LEN + FRESHNESS_LEN
@@ -1103,10 +1105,10 @@ mod tests {
         );
     }
 
-    /// Golden: раскладка части А пинится дайджестом при фиксированных сидах.
-    /// Не-циркулярно: адрес считается независимо от кодека, через
-    /// `compute_destination_hash_from_name_hash`, и части А достаточно, чтобы
-    /// он сошёлся.
+    /// Golden: the layout of part A is pinned by a digest with fixed seeds.
+    /// Non-circular: the address is computed independently of the codec, via
+    /// `compute_destination_hash_from_name_hash`, and part A is enough for
+    /// it to match.
     #[test]
     fn golden_part_a_layout_is_pinned() {
         use sha2::{Digest, Sha256};
@@ -1130,9 +1132,9 @@ mod tests {
             "раскладка части А изменилась — это wire-break, а не рефактор",
         );
 
-        // Не-циркулярная половина: адрес считается МИМО кодека бандла, и части
-        // А хватает, чтобы он сошёлся. Если бы деление уносило из А что-то
-        // нужное для уравнения, ломалось бы именно здесь.
+        // The non-circular half: the address is computed AROUND the bundle codec, and part
+        // A is enough for it to match. If the split carried away from A something
+        // needed for the equation, it would break precisely here.
         assert_eq!(
             compute_destination_hash_from_name_hash(&dest.name_hash, &priv_id.public().hash()),
             dest.hash,
@@ -1265,9 +1267,9 @@ mod tests {
         );
     }
 
-    /// Пережившее удаление монолита покрытие №1: подмена CORE-ключей.
-    /// Уравнение адреса замыкается на всю тройку, поэтому чужой X25519/Ed25519
-    /// с верным ML-DSA не сходится так же, как и обратная подмена.
+    /// Coverage No. 1 that survived the monolith's removal: substitution of the CORE keys.
+    /// The address equation closes on the whole triple, so a foreign X25519/Ed25519
+    /// with a correct ML-DSA does not match, just as the reverse substitution does not.
     #[test]
     fn part_a_does_not_verify_against_another_peers_core_keys() {
         let p = peer();
@@ -1278,8 +1280,8 @@ mod tests {
         );
     }
 
-    /// Покрытие №2: часть А, снятая с чужого обмена, к другому адресу не
-    /// подходит — API не даёт «принять часть вообще».
+    /// Coverage No. 2: part A, taken from someone else's exchange, does not fit
+    /// another address — the API does not offer "accept a part at all".
     #[test]
     fn part_a_does_not_verify_against_another_address() {
         let p = peer();
@@ -1290,8 +1292,8 @@ mod tests {
         );
     }
 
-    /// Покрытие №3: `freshness` входит в подписанный материал, и подмена
-    /// ловится подписью (адрес к нему не коммитит).
+    /// Coverage No. 3: `freshness` is part of the signed material, and a substitution
+    /// is caught by the signature (the address does not commit to it).
     #[test]
     fn tampered_freshness_in_part_b_is_rejected() {
         let p = peer();

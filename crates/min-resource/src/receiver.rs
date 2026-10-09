@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Receiver state-machine Resource (sans-io). Транскрипт
-//! `python-rns/RNS/Resource.py` приёмной стороны:
+//! Receiver state-machine Resource (sans-io). Transcript of
+//! `python-rns/RNS/Resource.py`, the receiving side:
 //! `accept` (`:166-243`) → `hashmap_update` (`:492-503`) →
 //! `request_next` (`:931-979`) → `receive_part` (`:828-928`) →
 //! `assemble` (`:672-723`) → `prove` (`:752-757`).
 //!
-//! **Sans-io** (как `min-channel`): ядро не делает I/O, не знает про
-//! threading. `threading`/`Lock`/`sleep(receiving_part)` в python —
-//! артефакт многопоточности, в однопоточном sans-io не нужен.
-//! Driver зовёт `on_part`/`take_request`/`assemble`, шлёт пакеты,
-//! гоняет `decrypt`-шов.
+//! **Sans-io** (like `min-channel`): the core does no I/O and knows nothing about
+//! threading. `threading`/`Lock`/`sleep(receiving_part)` in Python are an artifact
+//! of multithreading; a single-threaded sans-io core does not need them.
+//! The driver calls `on_part`/`take_request`/`assemble`, sends packets,
+//! and runs the `decrypt` seam.
 //!
-//! **Осознанный scope R2 (честная граница, advisor-санкционирован):**
-//! функциональный путь успешного приёма + window-рост. RTT/EIFR/
-//! adaptive-rate-rounds/watchdog-таймауты (`:543-670,835-925`) =
-//! reliability-tuning, НЕ корректность успешного transfer → carry
-//! (как S2c adaptive). Wire уже залочен R1 byte-exact.
+//! **Deliberate scope of R2 (honest boundary, advisor-approved):**
+//! the functional path of a successful receipt + window growth. RTT/EIFR/
+//! adaptive-rate rounds/watchdog timeouts (`:543-670,835-925`) are
+//! reliability tuning, NOT correctness of a successful transfer → deferred
+//! (like S2c adaptive). The wire is already locked by R1 byte-exact.
 
 use crate::consts::retry_extra_wait;
 use crate::consts::{
@@ -32,137 +32,137 @@ use min_packet::{HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE};
 use std::io::Read;
 use thiserror::Error;
 
-/// `WINDOW_MAX_SLOW` стартовый потолок окна получателя
+/// `WINDOW_MAX_SLOW`, the starting ceiling of the receiver's window
 /// (`accept` `:192`: `window_max = Resource.WINDOW_MAX_SLOW`).
 use crate::consts::WINDOW_MAX_SLOW;
 
-/// Ошибки приёма Resource.
+/// Receive errors of a Resource.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ReceiverError {
-    /// Поле advertisement несовместимо (size/sdu/parts).
+    /// The advertisement field is incompatible (size/sdu/parts).
     #[error("invalid advertisement: {0}")]
     InvalidAdvertisement(&'static str),
-    /// `assemble` до завершения приёма всех part'ов.
+    /// `assemble` before all parts have been received.
     #[error("assemble called before all parts received")]
     NotComplete,
-    /// zstd-decompression-bomb (`Resource.py:688-692` — там bz2; S7 сменил
-    /// алгоритм, механизм тот же).
+    /// zstd decompression bomb (`Resource.py:688-692` uses bz2; S7 changed
+    /// the algorithm, the mechanism is the same).
     #[error("decompressed resource exceeded maximum size")]
     DecompressionBomb,
-    /// Битый zstd-поток.
+    /// Corrupt zstd stream.
     #[error("zstd decompress error: {0}")]
     Decompress(String),
 }
 
-/// Исход `on_part`.
+/// Outcome of `on_part`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartOutcome {
-    /// Этот part НЕ принадлежит данному приёмнику (map_hash не совпал ни в
-    /// одном слоте окна) — чистый no-op, состояние не менялось. Демукс
-    /// (min-node) использует это как явный сигнал «не мой», вместо того чтобы
-    /// выводить владельца из побочного роста `progress()`.
+    /// This part does NOT belong to this receiver (map_hash matched none
+    /// of the window slots) — a pure no-op, state unchanged. The demux
+    /// (min-node) uses this as an explicit "not mine" signal instead of
+    /// inferring the owner from the side effect of `progress()` growing.
     NoMatch,
-    /// Часть принята (совпала), окно ещё не исчерпано — ждать.
+    /// The part was accepted (matched), the window is not exhausted yet — wait.
     InFlight,
-    /// Окно исчерпано (`outstanding_parts==0`) — драйвер обязан
-    /// вызвать [`ResourceReceiver::take_request`] и отправить REQ.
+    /// The window is exhausted (`outstanding_parts==0`) — the driver must
+    /// call [`ResourceReceiver::take_request`] and send a REQ.
     NeedRequest,
-    /// Все part'ы получены — драйвер вызывает [`ResourceReceiver::assemble`].
+    /// All parts received — the driver calls [`ResourceReceiver::assemble`].
     ReadyToAssemble,
 }
 
-/// Исход `tick(now)` приёмника (driver-петля retry/timeout).
+/// Outcome of `tick(now)` of the receiver (driver retry/timeout loop).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RxTick {
-    /// Дедлайн не истёк либо был прогресс — ничего слать не нужно.
+    /// The deadline has not expired or there was progress — nothing to send.
     Idle,
-    /// Part-timeout без прогресса → переслать REQ на недополученные
-    /// part'ы в окне (драйвер шлёт `context=RESOURCE_REQ`).
+    /// Part timeout without progress → re-send REQ for the missing
+    /// parts in the window (the driver sends `context=RESOURCE_REQ`).
     Request(Vec<u8>),
-    /// `MAX_RETRIES` исчерпаны без прогресса → приём провален; драйвер
-    /// шлёт `RESOURCE_RCL` (hash) и удаляет приёмник.
+    /// `MAX_RETRIES` exhausted without progress → receive failed; the driver
+    /// sends `RESOURCE_RCL` (hash) and removes the receiver.
     Failed,
 }
 
-/// Успешная сборка ресурса.
+/// Successful assembly of the resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assembled {
-    /// Полезные данные (метаданные уже отделены).
+    /// Payload data (metadata already separated).
     pub data: Vec<u8>,
-    /// `umsgpack`-метаданные (если `has_metadata` ∧ `segment_index==1`).
+    /// `umsgpack` metadata (if `has_metadata` ∧ `segment_index==1`).
     pub metadata: Option<Vec<u8>>,
-    /// `RESOURCE_PRF` payload (`hash[32]+proof[32]`) — драйвер шлёт
-    /// пакетом `context=RESOURCE_PRF`, `packet_type=PROOF`.
+    /// `RESOURCE_PRF` payload (`hash[32]+proof[32]`) — the driver sends it
+    /// as a packet with `context=RESOURCE_PRF`, `packet_type=PROOF`.
     pub proof_payload: Vec<u8>,
 }
 
-/// Исход `assemble`.
+/// Outcome of `assemble`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssembleOutcome {
-    /// Хеш сошёлся — ресурс собран, нужно отправить proof.
+    /// The hash matched — the resource is assembled, a proof must be sent.
     Complete(Assembled),
     /// `calculated_hash != hash` (`Resource.py:715`) — CORRUPT.
     Corrupt,
 }
 
-/// `PKT-F1`: след собранного ресурса, живущий после смерти приёмника.
+/// `PKT-F1`: a trace of the assembled resource, living on after the receiver dies.
 ///
-/// **Зачем.** `RESOURCE_PRF` был одноразовым: приёмник формировал proof в
-/// [`ResourceReceiver::assemble`], драйвер его удалял, и потеря ЭТОГО пакета
-/// обходилась отправителю в полный retry-цикл — при том, что данные у
-/// получателя уже лежали. python-rns лечит клетку иначе (`Resource.py:639-658`:
-/// `Transport.cache_request(proof_hash)` — попросить сеть переиграть пакет по
-/// хешу), но пакетного кеша у нас нет вовсе (`PKT-F2`), и городить его ради
-/// одного контрольного пакета дороже, чем пережить его потерю здесь.
+/// **Why.** `RESOURCE_PRF` was one-shot: the receiver formed the proof in
+/// [`ResourceReceiver::assemble`], the driver deleted it, and losing THIS packet
+/// cost the sender a full retry cycle — even though the data was already with
+/// the receiver. python-rns handles this differently (`Resource.py:639-658`:
+/// `Transport.cache_request(proof_hash)` — ask the network to replay the packet by
+/// hash), but we have no packet cache at all (`PKT-F2`), and building one for
+/// a single control packet costs more than surviving its loss here.
 ///
-/// **Осознанная девиация vs RNS:** там приёмник по `resource_concluded`
-/// удаляется сразу (`Link.py:1281-1287`), у нас — переживает сборку на
-/// [`PROOF_ECHO_TIME_WAIT`] в этом урезанном виде.
+/// **Deliberate deviation from RNS:** there the receiver is deleted right away on
+/// `resource_concluded` (`Link.py:1281-1287`); ours survives the assembly for
+/// [`PROOF_ECHO_TIME_WAIT`] in this trimmed form.
 ///
-/// **Что храним и почему именно это.** part не несёт resource-hash, поэтому
-/// «чей стук» решается только пересчётом `map_hash(part, random_hash)`. Отсюда
-/// три поля вместо целого приёмника: `random_hash` (соль), `map_hash`
-/// ПОСЛЕДНЕГО part'а (сторона отправителя стучит именно им) и готовый
-/// `proof_payload`. Буфер part'ов (до 1 MiB) при этом уходит вместе с
-/// приёмником — TIME_WAIT не должен стоить памяти.
+/// **What we store and why exactly this.** A part carries no resource hash, so
+/// "whose knock is it" is decided only by recomputing `map_hash(part, random_hash)`. Hence
+/// three fields instead of the whole receiver: `random_hash` (salt), the `map_hash`
+/// of the LAST part (the sender side knocks with exactly it), and the ready
+/// `proof_payload`. The part buffer (up to 1 MiB) goes away together with the
+/// receiver — TIME_WAIT must not cost memory.
 #[derive(Debug, Clone)]
 pub struct ProofEcho {
     random_hash: Vec<u8>,
     knock_map_hash: [u8; MAPHASH_LEN],
     proof_payload: Vec<u8>,
-    /// Дедлайн TIME_WAIT (абсолют, с). `None` до первого [`Self::tick`] —
-    /// тот же ленивый паттерн, что у `tick_deadline` приёмника: sans-io ядро
-    /// узнаёт время только от драйвера.
+    /// TIME_WAIT deadline (absolute, s). `None` until the first [`Self::tick`] —
+    /// the same lazy pattern as the receiver's `tick_deadline`: the sans-io core
+    /// learns the time only from the driver.
     deadline: Option<f64>,
-    /// `PKT-F1b`: сколько ответов у следа осталось (см. [`Self::matches`]).
+    /// `PKT-F1b`: how many replies the trace has left (see [`Self::matches`]).
     ///
-    /// `Cell`, а не `&mut`, чтобы бюджет тратился ровно там, где принимается
-    /// решение ответить — в предикате, которым драйвер выбирает след из карты
-    /// по общей ссылке. Взамен `&mut`-варианта, где «выбрать» и «списать»
-    /// разъезжаются на две операции и списание можно забыть.
+    /// `Cell`, not `&mut`, so the budget is spent exactly where the reply is
+    /// decided — in the predicate by which the driver picks the trace from the map
+    /// via a shared reference. Unlike a `&mut` variant, where "choose" and "debit"
+    /// come apart into two operations and the debit can be forgotten.
     answers_left: std::cell::Cell<u32>,
 }
 
 impl ProofEcho {
-    /// Стук ли это — и **можно ли на него ещё отвечать**. Попадание тратит
-    /// один ответ из бюджета следа; исчерпав его, след молчит.
+    /// Whether this is a knock — and **whether it may still be answered**. A hit spends
+    /// one reply from the trace's budget; once exhausted, the trace stays silent.
     ///
-    /// Сверяем ровно ОДИН part, а не весь hashmap, намеренно: сопоставление с
-    /// любым part'ом превратило бы каждый запоздавший дубль (reorder/повтор
-    /// окна) в лишний `RESOURCE_PRF` — плату эфиром без причины.
+    /// We check exactly ONE part, not the whole hashmap, deliberately: matching against
+    /// any part would turn every late duplicate (reorder/window repeat) into an extra
+    /// `RESOURCE_PRF` — a waste of airtime for no reason.
     ///
-    /// **`PKT-F1b`.** Одной сверки с последним part'ом мало: `map_hash`
-    /// совпадает и у обычного ретрансмита того же part'а, а сверка была
-    /// чистой, поэтому КАЖДОЕ его прибытие за 30 с TIME_WAIT стоило ещё
-    /// одного proof'а. Замер на `ble_sparse` r=30: **372** стука против
-    /// **4081** эха — примерно одиннадцатикратная переплата в сцене,
-    /// ограниченной эфиром (вреда замер не показал только потому, что proof
-    /// мал).
+    /// **`PKT-F1b`.** Checking against the last part alone is not enough: `map_hash`
+    /// also matches a regular retransmission of the same part, and the check was
+    /// clean, so EVERY arrival of it within the 30 s TIME_WAIT cost yet another
+    /// proof. Measured on `ble_sparse` r=30: **372** knocks against
+    /// **4081** echoes — roughly an eleven-fold overpayment in a scene
+    /// bounded by airtime (the measurement showed no harm only because the proof
+    /// is small).
     ///
-    /// Бюджет выведен, а не выбран: отправитель стучит не более
-    /// [`MAX_PROOF_KNOCKS`](crate::consts::MAX_PROOF_KNOCKS) раз, после чего
-    /// либо получил proof, либо уже провалился. Ответ сверх этого числа
-    /// слушать НЕКОМУ по построению.
+    /// The budget is derived, not chosen: the sender knocks at most
+    /// [`MAX_PROOF_KNOCKS`](crate::consts::MAX_PROOF_KNOCKS) times, after which it
+    /// has either received the proof or already failed. A reply beyond that number
+    /// has by construction no one left to listen.
     pub fn matches(&self, part_data: &[u8]) -> bool {
         let left = self.answers_left.get();
         if left == 0 {
@@ -175,21 +175,21 @@ impl ProofEcho {
         true
     }
 
-    /// Сколько ответов у следа осталось (замер/интроспекция).
+    /// How many replies the trace has left (measurement/introspection).
     pub fn answers_left(&self) -> u32 {
         self.answers_left.get()
     }
 
-    /// `RESOURCE_PRF` payload для повторной отправки.
+    /// `RESOURCE_PRF` payload for re-sending.
     pub fn proof_payload(&self) -> &[u8] {
         &self.proof_payload
     }
 
-    /// Тик TIME_WAIT: `true` ⇒ след истёк, драйвер обязан его удалить.
+    /// TIME_WAIT tick: `true` ⇒ the trace expired, the driver must remove it.
     ///
-    /// `PKT-F1b`: исчерпанный бюджет ответов — тоже истечение. Держать след,
-    /// который по построению больше никому не ответит, значит платить за него
-    /// памятью и сверкой хеша на каждом входящем part'е до конца TIME_WAIT.
+    /// `PKT-F1b`: an exhausted reply budget is also an expiry. Keeping a trace
+    /// that by construction will answer no one costs memory and a hash check on every
+    /// incoming part until the end of TIME_WAIT.
     pub fn tick(&mut self, now: f64) -> bool {
         if self.answers_left.get() == 0 {
             return true;
@@ -204,32 +204,32 @@ impl ProofEcho {
     }
 }
 
-/// Sans-io приёмник одного Resource-сегмента.
+/// Sans-io receiver of one Resource segment.
 #[derive(Debug, Clone)]
 pub struct ResourceReceiver {
     encrypted: bool,
     compressed: bool,
     has_metadata: bool,
     segment_index: u64,
-    /// `resource.hash` (adv.h) — ожидаемый full_hash.
+    /// `resource.hash` (adv.h) — the expected full_hash.
     hash: Vec<u8>,
     /// `resource.random_hash` (adv.r, 4B).
     random_hash: Vec<u8>,
     total_parts: usize,
-    /// `RES-INCOMING-UNCAPPED`: `adv.t` как он приехал. Хранится ради бюджета
-    /// Link'а: потолок «сколько объявленных байт принимаем одновременно»
-    /// считается обходом живых приёмников, а не полем-счётчиком, — у поля
-    /// было бы четыре сайта обновления на четыре места удаления, и оно
-    /// разошлось бы с картой молча.
+    /// `RES-INCOMING-UNCAPPED`: `adv.t` as it arrived. Stored for the Link's
+    /// budget: the ceiling "how many declared bytes we accept at once"
+    /// is computed by walking the live receivers, not by a counter field — a field
+    /// would have four update sites for four deletion places, and would silently
+    /// drift from the map.
     declared_size: usize,
-    /// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: `adv.d` — объявленный
-    /// размер РАСПАКОВАННЫХ данных. Единственный потребитель —
-    /// [`crate::consts::decompress_ceiling`]: потолок распаковки обязан
-    /// считаться от того, что объявил отправитель, а не от отправительской
-    /// константы, которая про `d` ничего не знает.
+    /// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: `adv.d` — the declared
+    /// size of the UNPACKED data. The only consumer is
+    /// [`crate::consts::decompress_ceiling`]: the decompression ceiling must be
+    /// computed from what the sender declared, not from a sender-side constant
+    /// that knows nothing about `d`.
     declared_data_size: usize,
     received_count: usize,
-    /// python `int` (может уйти в минус при дубле) → i64.
+    /// Python `int` (can go negative on a duplicate) → i64.
     outstanding_parts: i64,
     parts: Vec<Option<Vec<u8>>>,
     hashmap: Vec<Option<[u8; MAPHASH_LEN]>>,
@@ -240,45 +240,45 @@ pub struct ResourceReceiver {
     window_min: usize,
     waiting_for_hmu: bool,
     failed: bool,
-    /// Дедлайн следующего `tick`-чека (с, абсолют `now`). `None` до
-    /// первого `tick` (драйвер задаёт точку отсчёта при первом вызове).
+    /// Deadline of the next `tick` check (s, absolute `now`). `None` until the
+    /// first `tick` (the driver sets the reference point on the first call).
     tick_deadline: Option<f64>,
-    /// Счётчик последовательных retry-окон без прогресса (cap
-    /// `MAX_RETRIES`). Сбрасывается при любом продвижении.
+    /// Counter of consecutive retry windows without progress (cap
+    /// `MAX_RETRIES`). Reset on any advance.
     tick_retries: u32,
-    /// Снимок `progress_marker` на момент установки `tick_deadline`.
-    /// Прогресс = маркер вырос ⇒ retry-счётчик сбросить.
+    /// Snapshot of `progress_marker` at the moment `tick_deadline` was set.
+    /// Progress = the marker grew ⇒ reset the retry counter.
     tick_marker: u64,
-    /// Монотонный маркер прогресса: +1 на каждый сохранённый part и на
-    /// каждый новый hashmap-хеш (HMU). Растёт ⇒ передача жива.
+    /// Monotonic progress marker: +1 for each stored part and each new
+    /// hashmap hash (HMU). Growing ⇒ the transfer is alive.
     progress_marker: u64,
-    /// RNS-C2-S3b: part-rtx-таймаут (с). Default [`PART_RTX_TIMEOUT`];
-    /// драйвер переопределяет из измеренного link-RTT через
+    /// RNS-C2-S3b: part-rtx timeout (s). Default [`PART_RTX_TIMEOUT`];
+    /// the driver overrides it from the measured link RTT via
     /// [`ResourceReceiver::set_part_rtx_timeout`].
     part_rtx_timeout: f64,
-    /// `req_sent` (`:971`) — когда драйвер забрал последний REQ, с. `None`
-    /// пока часы не поданы (см. [`ResourceReceiver::take_request_at`]).
+    /// `req_sent` (`:971`) — when the driver took the last REQ, s. `None`
+    /// until the clock is fed (see [`ResourceReceiver::take_request_at`]).
     req_sent: Option<f64>,
-    /// `rtt_rxd_bytes` (`:871`) — сколько байт part'ов принято всего.
+    /// `rtt_rxd_bytes` (`:871`) — how many part bytes have been received in total.
     rtt_rxd_bytes: usize,
-    /// `rtt_rxd_bytes_at_part_req` (`:973`) — снимок на момент REQ; разница
-    /// с текущим = объём, доставленный за раунд окна.
+    /// `rtt_rxd_bytes_at_part_req` (`:973`) — snapshot at the REQ; the difference
+    /// from the current value = volume delivered during the window round.
     rtt_rxd_bytes_at_part_req: usize,
-    /// `fast_rate_rounds` (`:914-918`) — раунды окна со скоростью выше
-    /// [`RATE_FAST`]; на [`FAST_RATE_THRESHOLD`] потолок → [`WINDOW_MAX_FAST`].
+    /// `fast_rate_rounds` (`:914-918`) — window rounds with speed above
+    /// [`RATE_FAST`]; at [`FAST_RATE_THRESHOLD`] the ceiling → [`WINDOW_MAX_FAST`].
     fast_rate_rounds: usize,
-    /// `very_slow_rate_rounds` (`:920-924`) — раунды ниже [`RATE_VERY_SLOW`];
-    /// на [`VERY_SLOW_RATE_THRESHOLD`] потолок → [`WINDOW_MAX_VERY_SLOW`].
+    /// `very_slow_rate_rounds` (`:920-924`) — rounds below [`RATE_VERY_SLOW`];
+    /// at [`VERY_SLOW_RATE_THRESHOLD`] the ceiling → [`WINDOW_MAX_VERY_SLOW`].
     very_slow_rate_rounds: usize,
 }
 
 impl ResourceReceiver {
-    /// `Resource.accept` (`:166-243`): инициализация из advertisement
-    /// плюс первичный `hashmap_update(0, adv.m)`. `sdu` = `link.mdu`
-    /// ([`crate::consts::SDU`] для Min↔Min; значение не дублируем — оно
-    /// производно от `min_packet::mtu::LINK_MDU`, а копия в комментарии
-    /// пересчитываться не будет: эта уже разошлась, обещая RNS-овский 431
-    /// при фактических 414).
+    /// `Resource.accept` (`:166-243`): initialization from the advertisement
+    /// plus the initial `hashmap_update(0, adv.m)`. `sdu` = `link.mdu`
+    /// ([`crate::consts::SDU`] for Min↔Min; the value is not duplicated — it is derived from
+    /// `min_packet::mtu::LINK_MDU`, and a copy in a comment would not be recalculated: this one
+    /// has already drifted, promising RNS's 431
+    /// while the actual is 414).
     pub fn accept(adv: &ResourceAdvertisement, sdu: usize) -> Result<Self, ReceiverError> {
         if sdu == 0 {
             return Err(ReceiverError::InvalidAdvertisement("sdu==0"));
@@ -286,21 +286,21 @@ impl ResourceReceiver {
         let (e, c, _s, _u, _p, x) = adv.flags();
         // total_parts = ceil(size / sdu); size = adv.t (transfer size).
         let size = adv.t as usize;
-        // `RES-INCOMING-UNCAPPED`: первичный потолок — на ОБЪЯВЛЕННЫЙ размер, и
-        // стоит он раньше любой арифметики. Честный отправитель больше
-        // `MAX_TRANSFER_SIZE` не производит (сегментация), а нечестный обязан
-        // получить отказ до того, как мы что-либо выделим.
+        // `RES-INCOMING-UNCAPPED`: the primary ceiling applies to the DECLARED size, and
+        // it comes before any arithmetic. An honest sender does not produce more than
+        // `MAX_TRANSFER_SIZE` (segmentation), and a dishonest one must be
+        // refused before we allocate anything.
         if size > MAX_TRANSFER_SIZE {
             return Err(ReceiverError::InvalidAdvertisement(
                 "transfer size exceeds maximum",
             ));
         }
         let total_parts = size.div_ceil(sdu);
-        // Вторичный потолок, и он про ДРУГОЕ. `t` уже ограничен, но нарезка
-        // считается от `sdu` вызывающего: при крошечном `sdu` ограниченный `t`
-        // всё равно даёт необъятный `vec![None; total_parts]`. Противник сюда
-        // не дотягивается (`sdu` — локальный Link MDU), а неправильное
-        // употребление sans-io API — дотягивается.
+        // Secondary ceiling, and it guards something ELSE. `t` is already bounded, but the slicing
+        // is computed from the caller's `sdu`: with a tiny `sdu` a bounded `t` still
+        // yields an enormous `vec![None; total_parts]`. An adversary cannot reach this
+        // (`sdu` is the local Link MDU): an adversary cannot reach it, but
+        // a misuse of the sans-io API can.
         if total_parts > MAX_PARTS {
             return Err(ReceiverError::InvalidAdvertisement(
                 "total_parts exceeds maximum",
@@ -343,26 +343,26 @@ impl ResourceReceiver {
         Ok(r)
     }
 
-    /// `RES-INCOMING-UNCAPPED`: объявленный размер этого Resource'а (`adv.t`).
+    /// `RES-INCOMING-UNCAPPED`: the declared size of this Resource (`adv.t`).
     pub fn declared_size(&self) -> usize {
         self.declared_size
     }
 
-    /// RNS-C2-S3b: переопределить part-rtx-таймаут (с) из измеренного link-RTT
-    /// (драйвер зовёт сразу после `accept`, см. [`crate::consts::
-    /// part_rtx_timeout_for_rtt`]). Без вызова — консервативный default.
+    /// RNS-C2-S3b: override the part-rtx timeout (s) from the measured link RTT
+    /// (the driver calls this right after `accept`, see [`crate::consts::
+    /// part_rtx_timeout_for_rtt`]). Without the call — the conservative default.
     ///
-    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: зажимается ЗДЕСЬ, а не
-    /// только в выводе из RTT. Раньше это было голое присваивание, поэтому
-    /// весь зажим обходился одним вызовом сеттера — а величина приезжает от
-    /// пира (`LRRTT`).
+    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: clamped HERE, not only in the
+    /// derivation from RTT. Previously this was a bare assignment, so the whole clamp
+    /// could be bypassed with one setter call — and the value comes from the peer
+    /// (`LRRTT`).
     pub fn set_part_rtx_timeout(&mut self, timeout: f64) {
         self.part_rtx_timeout = clamp_part_rtx_timeout(timeout);
     }
 
-    /// `hashmap_update(segment, hashmap)` (`:492-503`) — без
-    /// `request_next` (его инициирует драйвер через `take_request`).
-    /// HMU-пакет: драйвер декодит `unpack_resource_hmu`, зовёт это.
+    /// `hashmap_update(segment, hashmap)` (`:492-503`) — without
+    /// `request_next` (the driver initiates it via `take_request`).
+    /// HMU packet: the driver decodes it with `unpack_resource_hmu` and calls this.
     pub fn on_hashmap_update(&mut self, segment: u64, hashmap: &[u8]) {
         if self.failed {
             return;
@@ -379,12 +379,12 @@ impl ResourceReceiver {
             return;
         }
         let seg_len = HASHMAP_MAX_LEN;
-        // `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` приезжает С ПРОВОДА
-        // (`unpack_resource_hmu` отдаёт `u64` без потолка) и умножается на
-        // `seg_len` — в debug-сборке это паника переполнения от ОДНОГО
-        // HMU-пакета. База считается один раз и checked; непредставимое
-        // смещение читается ровно как «сегмент за пределами карты», то есть
-        // тем же исходом, что и `idx >= len` ниже.
+        // `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` comes FROM THE WIRE
+        // (`unpack_resource_hmu` yields a `u64` with no ceiling) and is multiplied by
+        // `seg_len` — in a debug build that is an overflow panic from ONE
+        // HMU packet. The base is computed once and checked; an unrepresentable
+        // offset is read exactly as "a segment outside the map", i.e. with the same
+        // outcome as `idx >= len` below.
         let Some(base) = segment.checked_mul(seg_len) else {
             return;
         };
@@ -393,8 +393,8 @@ impl ResourceReceiver {
         }
         let hashes = hashmap.len() / MAPHASH_LEN;
         for i in 0..hashes {
-            // `base < self.hashmap.len()` и `i < hashes <= len` ⇒ сумма
-            // представима без проверки.
+            // `base < self.hashmap.len()` and `i < hashes <= len` ⇒ the sum
+            // is representable without a check.
             let idx = i + base;
             if idx >= self.hashmap.len() {
                 break;
@@ -409,35 +409,35 @@ impl ResourceReceiver {
         }
     }
 
-    /// `request_next` (`:931-979`) — payload для `context=RESOURCE_REQ`
+    /// `request_next` (`:931-979`) — payload for `context=RESOURCE_REQ`
     /// (`[exhausted](+last_map_hash[4])+hash[32]+requested_hashes`).
-    /// `None` если failed либо `waiting_for_hmu` (нечего просить).
+    /// `None` if failed or `waiting_for_hmu` (nothing to ask for).
     ///
-    /// Без часов: скорость раунда не меряется, потолок окна остаётся
-    /// стартовым. Часы подаёт [`Self::take_request_at`].
+    /// No clock: the round speed is not measured, the window ceiling stays at its
+    /// starting value. The clock is supplied by [`Self::take_request_at`].
     pub fn take_request(&mut self) -> Option<Vec<u8>> {
         self.request_inner(None)
     }
 
-    /// `RES-WARM-WINDOW`: стартовать не с холодного [`WINDOW`], а с окна,
-    /// которым закончился предыдущий Resource этого же Link'а
+    /// `RES-WARM-WINDOW`: start not from the cold [`WINDOW`], but from the window
+    /// with which the previous Resource of the same Link ended
     /// (`Resource.py:216-219` ← `Link.last_resource_window`).
     ///
-    /// Без этого каждый ресурс заново платит рампу «+1 за раунд» от 4, и
-    /// многочастная передача первого контакта упирается в число REQ-раундов, а
-    /// не в потолок окна. Состояние живёт на Link'е, поэтому подаёт его
-    /// драйвер — ядро своего Link'а не знает.
+    /// Without this, every resource again pays the "+1 per round" ramp from 4, and a
+    /// multi-part first-contact transfer is limited by the number of REQ rounds rather
+    /// than by the window ceiling. The state lives on the Link, so the driver supplies
+    /// it — the core does not know its Link.
     ///
-    /// Зажимается в `[window_min, window_max]`: перенесённое окно не имеет
-    /// права оказаться выше потолка, с которым приёмник только что создан, —
-    /// иначе «тёплый старт» молча отменял бы тиринг вниз.
+    /// Clamped to `[window_min, window_max]`: a carried-over window has no right
+    /// to end up above the ceiling the receiver was just created with —
+    /// otherwise a "warm start" would silently cancel the downward tiering.
     pub fn set_start_window(&mut self, window: usize) {
         self.window = window.clamp(self.window_min, self.window_max);
     }
 
-    /// `request_next` с часами драйвера (`:971-973`: `req_sent`,
-    /// `rtt_rxd_bytes_at_part_req`) — открывает раунд окна, скорость
-    /// которого замерит [`Self::on_part_at`]. `now` — абсолютное время, с.
+    /// `request_next` with the driver's clock (`:971-973`: `req_sent`,
+    /// `rtt_rxd_bytes_at_part_req`) — opens a window round whose speed
+    /// [`Self::on_part_at`] will measure. `now` is the absolute time, s.
     pub fn take_request_at(&mut self, now: f64) -> Option<Vec<u8>> {
         self.request_inner(Some(now))
     }
@@ -446,7 +446,7 @@ impl ResourceReceiver {
         if self.failed || self.waiting_for_hmu {
             return None;
         }
-        // :971-973 — точка отсчёта раунда окна.
+        // :971-973 — the reference point of the window round.
         self.req_sent = now;
         self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes;
         self.outstanding_parts = 0;
@@ -485,13 +485,13 @@ impl ResourceReceiver {
         } else {
             None
         };
-        // `RES-EMPTY-HASHMAP-REQ-UNPARSEABLE`: флаг EXHAUSTED ОБЯЗЫВАЕТ парный
-        // декодер прочитать `last_map_hash` (`unpack_resource_req`:
-        // `pad = 1 + MAPHASH_LEN`). При пустой карте (`hashmap_height == 0`,
-        // достижимо от враждебного пира с `m = b""` и `t > 0`) якоря нет — и
-        // REQ уезжал с флагом, но БЕЗ якоря, то есть неразбираемым. Флаг
-        // ставится только вместе с якорем: без якоря просить продолжение
-        // нечем, и передача честно умирает по part-таймауту, а не бьёт wire.
+        // `RES-EMPTY-HASHMAP-REQ-UNPARSEABLE`: the EXHAUSTED flag REQUIRES the paired
+        // decoder to read `last_map_hash` (`unpack_resource_req`:
+        // `pad = 1 + MAPHASH_LEN`). With an empty map (`hashmap_height == 0`,
+        // reachable from a hostile peer with `m = b""` and `t > 0`) there is no anchor — and
+        // the REQ went out with the flag but WITHOUT an anchor, i.e. unparseable. The flag
+        // is set only together with the anchor: without one there is nothing to ask
+        // continuation with, so the transfer dies honestly on the part timeout.
         match last {
             Some(lmh) => {
                 payload.push(HASHMAP_IS_EXHAUSTED);
@@ -505,35 +505,35 @@ impl ResourceReceiver {
         Some(payload)
     }
 
-    /// `receive_part(packet)` (`:828-928`, функциональное ядро):
-    /// dedup в `parts[]`, продвижение `consecutive_completed_height`,
-    /// рост окна при `outstanding_parts==0`.
+    /// `receive_part(packet)` (`:828-928`, the functional core):
+    /// dedup in `parts[]`, advance of `consecutive_completed_height`,
+    /// window growth at `outstanding_parts==0`.
     ///
-    /// Без часов: раунд окна не тарифицируется, потолок остаётся стартовым
-    /// (в точности прежнее поведение). Часы подаёт [`Self::on_part_at`].
+    /// No clock: the window round is not priced, the ceiling stays at its starting
+    /// value (exactly the previous behavior). The clock is supplied by [`Self::on_part_at`].
     pub fn on_part(&mut self, part_data: &[u8]) -> PartOutcome {
         self.part_inner(part_data, None)
     }
 
-    /// `receive_part` с часами драйвера — включает тарификацию раунда окна
-    /// (`:905-924`) и, с ней, подъём/опускание ПОТОЛКА окна. `now` —
-    /// абсолютное время, с.
+    /// `receive_part` with the driver's clock — enables pricing of the window round
+    /// (`:905-924`) and, with it, raising/lowering of the window CEILING. `now` is the
+    /// absolute time, s.
     ///
-    /// **Почему часы отдельным входом.** Скорость раунда у RNS —
-    /// байты/секунду (`req_transferred/rtt`), то есть время здесь настоящий
-    /// вход операции, а не окружение. Sans-io ядро своих часов не имеет, а
-    /// брать их из `tick` (период драйвера — 1 с) нельзя: раунд окна на
-    /// быстром линке короче тика, и такой замер округлял бы скорость до
-    /// мусора. Поэтому не «неявный clock в состоянии», а явный аргумент —
-    /// и старая пара методов остаётся ровно с прежним поведением.
+    /// **Why the clock is a separate entry point.** The round speed in RNS is
+    /// bytes/second (`req_transferred/rtt`), so time here is a genuine input of the
+    /// operation, not the environment. The sans-io core has no clock of its own, and it
+    /// may not take it from `tick` (the driver period is 1 s): a window round on a fast link
+    /// is shorter than a tick, and such a measurement would round the speed to noise.
+    /// So it is not an implicit clock in the state, but an explicit argument —
+    /// and the old pair of methods stays exactly with the previous behavior.
     pub fn on_part_at(&mut self, part_data: &[u8], now: f64) -> PartOutcome {
         self.part_inner(part_data, Some(now))
     }
 
     fn part_inner(&mut self, part_data: &[u8], now: Option<f64>) -> PartOutcome {
         if self.failed {
-            // Failed-приёмник part'ы не принимает ⇒ для демукса это «не мой»
-            // (иначе outcome-based владелец ложно указал бы на него).
+            // Failed receiver takes no parts ⇒ for demux this is "not mine"
+            // (otherwise an outcome-based owner would wrongly point to it).
             return PartOutcome::NoMatch;
         }
         let part_hash = map_hash(part_data, &self.random_hash);
@@ -541,23 +541,22 @@ impl ResourceReceiver {
         let ci = self.consecutive_completed_height.max(0) as usize;
         let scan_end = (ci + self.window).min(self.hashmap.len());
         let mut idx = ci;
-        // C6: исход считаем ТОЛЬКО если этот part реально совпал в этом
-        // вызове. Демультиплексор (min-node) примеряет part на каждом
-        // приёмнике: у чужого нет совпадения ⇒ `matched=false` ⇒ настоящий
-        // no-op (InFlight). Иначе хвост ниже пересчитывал бы окно по
-        // текущему `outstanding_parts==0` (напр. `waiting_for_hmu`) и молча
-        // раздувал flow-control `window`/`window_min` без роста `progress`.
+        // C6: count the outcome ONLY if this part actually matched in this
+        // call. The demultiplexer (min-node) tries the part on each
+        // receiver: a foreign one has no match ⇒ `matched=false` ⇒ a genuine
+        // no-op (InFlight). Otherwise the tail below would recount the window by the
+        // current `outstanding_parts==0` (e.g. `waiting_for_hmu`) and silently
+        // inflate the flow control `window`/`window_min` without `progress` growing.
         //
-        // `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: петля выходит на ПЕРВОМ
-        // совпадении. Без выхода один пакет ложился во ВСЕ слоты окна, чьи
-        // `map_hash` совпали, — а карта с повторяющимися хэшами приходит от
-        // пира: замер бэклога 2533 слота на 634 пакетах, усиление 4.0×
-        // (контрфакт без дублей — 1.00×). Девиация от python-rns
-        // (`Resource.py:865-890` выхода не имеет) осознанная и безопасная:
-        // отправитель гарантирует уникальность `map_hash` в полосе
-        // `COLLISION_GUARD_SIZE` = 224, а окно приёмника не больше
-        // `WINDOW_MAX` = 75 ⇒ двух законных совпадений в одном окне быть
-        // не может.
+        // `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: the loop exits on the FIRST
+        // match. Without the exit one packet landed in ALL window slots whose
+        // `map_hash` matched — and a map with repeated hashes comes from the
+        // peer: backlog measurement 2533 slots on 634 packets, amplification 4.0×
+        // (control without duplicates — 1.00×). The deviation from python-rns
+        // (`Resource.py:865-890` has no exit) is deliberate and safe: the sender guarantees
+        // the uniqueness of `map_hash` within the band
+        // `COLLISION_GUARD_SIZE` = 224, and the receiver window is at most
+        // `WINDOW_MAX` = 75 ⇒ two legitimate matches cannot occur in one window.
         let mut matched = false;
         while idx < scan_end {
             if self.hashmap[idx] == Some(part_hash) && self.parts[idx].is_none() {
@@ -601,28 +600,28 @@ impl ResourceReceiver {
         }
     }
 
-    /// Тарификация закрытого раунда окна и тиринг ПОТОЛКА окна
-    /// (`Resource.py:905-924`). Зовётся ровно там же, где у RNS — сразу
-    /// после шага `window += 1`, когда `outstanding_parts` дошёл до нуля.
+    /// Closing of the window round and tiering of the window CEILING
+    /// (`Resource.py:905-924`). Called exactly where RNS calls it — right after the
+    /// step `window += 1`, when `outstanding_parts` reached zero.
     ///
-    /// `PKT-F3`. До этого `window_max` ставился в [`Self::accept`] равным
-    /// [`WINDOW_MAX_SLOW`] и не менялся НИКОГДА — ни вверх, ни вниз, — из-за
-    /// чего [`WINDOW_MAX_FAST`], [`WINDOW_MAX_VERY_SLOW`],
-    /// [`FAST_RATE_THRESHOLD`], [`VERY_SLOW_RATE_THRESHOLD`], [`RATE_FAST`] и
-    /// [`RATE_VERY_SLOW`] лежали в `consts.rs` неиспользованными.
+    /// `PKT-F3`. Before this, `window_max` was set in [`Self::accept`] to
+    /// [`WINDOW_MAX_SLOW`] and NEVER changed — neither up nor down — because of which
+    /// [`WINDOW_MAX_FAST`], [`WINDOW_MAX_VERY_SLOW`],
+    /// [`FAST_RATE_THRESHOLD`], [`VERY_SLOW_RATE_THRESHOLD`], [`RATE_FAST`] and
+    /// [`RATE_VERY_SLOW`] sat unused in `consts.rs`.
     ///
-    /// Обе ветки RNS сохранены дословно, включая условие `fast_rate_rounds
-    /// == 0` у медленной: линк, хоть раз показавший быструю скорость, вниз
-    /// уже не тирится. Это и есть предохранитель — окно опускается только на
-    /// линке, который БЫЛ медленным всё время.
+    /// Both RNS branches are kept verbatim, including the condition `fast_rate_rounds
+    /// == 0` for the slow one: a link that has once shown a fast speed is no longer tiered
+    /// down. That is the safeguard — the window goes down only on a link that WAS slow
+    /// all the time.
     fn rate_adapt_window_max(&mut self, now: Option<f64>) {
-        // :905 `if self.req_sent != 0` — часов нет ⇒ раунд не тарифицируем.
+        // `:905 `if self.req_sent != 0` — no clock ⇒ the round is not priced.
         let (Some(now), Some(req_sent)) = (now, self.req_sent) else {
             return;
         };
         let elapsed = now - req_sent;
         if elapsed <= 0.0 {
-            return; // :909 `if rtt != 0` (отрицательное время — не время).
+            return; // :909 `if rtt != 0` (a negative time is not a time).
         }
         let transferred = self.rtt_rxd_bytes - self.rtt_rxd_bytes_at_part_req;
         let rate = transferred as f64 / elapsed; // :910
@@ -641,29 +640,29 @@ impl ResourceReceiver {
             self.very_slow_rate_rounds += 1; // :921
             if self.very_slow_rate_rounds == VERY_SLOW_RATE_THRESHOLD {
                 self.window_max = WINDOW_MAX_VERY_SLOW; // :924
-                                                        // Окно уже могло уйти выше нового потолка — подтянуть, иначе
-                                                        // «опускание» осталось бы записью в поле без последствий.
+                                                        // clamp: window may exceed the new ceiling
+                                                        // else lowering is a dead write.
                 self.window = self.window.min(self.window_max);
                 self.window_min = self.window_min.min(self.window_max);
             }
         }
     }
 
-    /// Сжатие окна по потере (`Resource.py:613-620`), watchdog-ветка
+    /// Compression of the window on loss (`Resource.py:613-620`), the watchdog branch
     /// `retries_left > 0`.
     ///
-    /// `PKT-F17` G5. Окно умело только расти: `on_part` поднимал его на
-    /// закрытом раунде, а retry-путь не трогал ни `window`, ни `window_max`.
-    /// Пока потолок был намертво прибит к 10, цена была ограничена; после
-    /// `PKT-F3`, где потолок доходит до 75, отсутствие этой ветки означало
-    /// бы, что линк, начавший терять пакеты, продолжает запрашивать по 75
-    /// part'ов на раунд — то есть подъём потолка был бы снятием
-    /// предохранителя, а не адаптацией.
+    /// `PKT-F17` G5. The window could only grow: `on_part` raised it on a closed round,
+    /// but the retry path touched neither `window` nor `window_max`.
+    /// While the ceiling was pinned to 10 the cost was bounded; after
+    /// `PKT-F3`, where the ceiling reaches 75, the absence of this branch would mean
+    /// that a link which started losing packets keeps requesting 75
+    /// parts per round — that is, raising the ceiling would be removing the safeguard
+    /// rather than adapting.
     ///
-    /// Двойной шаг потолка у RNS не опечатка: первый возвращает потолок к
-    /// окну, второй дополнительно поджимает «люфт», если тот шире
-    /// [`WINDOW_FLEXIBILITY`]. Так потолок догоняет упавшее окно за разумное
-    /// число потерь, а не за 65.
+    /// The double step of the ceiling in RNS is not a typo: the first returns the ceiling to the
+    /// window, the second additionally tightens the "slack" if it is wider than
+    /// [`WINDOW_FLEXIBILITY`]. So the ceiling catches up with the fallen window within a reasonable
+    /// number of losses, not in 65.
     fn shrink_window_on_loss(&mut self) {
         if self.window <= self.window_min {
             return;
@@ -677,31 +676,31 @@ impl ResourceReceiver {
         }
     }
 
-    /// Текущее окно и его потолок — для замера и драйверной телеметрии.
-    /// Число, а не доля: раунды складываются, доли нет.
+    /// The current window and its ceiling — for measurement and driver telemetry.
+    /// A number, not a fraction: rounds add up, a fraction does not.
     pub fn window(&self) -> (usize, usize) {
         (self.window, self.window_max)
     }
 
-    /// `(fast_rate_rounds, very_slow_rate_rounds)` — сколько раундов окна
-    /// **тарифицировано** каждым тиром.
+    /// `(fast_rate_rounds, very_slow_rate_rounds)` — how many window rounds were
+    /// **priced** by each tier.
     ///
-    /// `RES-TICK-UNPRICED-ROUND`: [`Self::window`] отвечает на вопрос «где
-    /// потолок сейчас», но на теряющем линке потолок дёргает ещё и
-    /// [`Self::shrink_window_on_loss`], и по одному его значению нельзя
-    /// сказать, был раунд оплачен или пропущен. Различитель — вот эти два
-    /// счётчика: их двигает ровно [`Self::rate_adapt_window_max`] и ничто
-    /// больше. Без них замер «раунд теперь тарифицируется» читал бы тень.
+    /// `RES-TICK-UNPRICED-ROUND`: [`Self::window`] answers "where the ceiling is now",
+    /// but on a lossy link the ceiling is also moved by
+    /// [`Self::shrink_window_on_loss`], and from its value alone one cannot tell
+    /// whether a round was paid or skipped. The discriminator is these two counters: only
+    /// [`Self::rate_adapt_window_max`] moves them and nothing else. Without them a
+    /// measurement of "the round is now priced" would read a shadow.
     ///
-    /// Оба насыщаются на своём пороге ([`FAST_RATE_THRESHOLD`],
-    /// [`VERY_SLOW_RATE_THRESHOLD`]) — дословно как у RNS (`:914`, `:920`).
+    /// Both saturate at their threshold ([`FAST_RATE_THRESHOLD`],
+    /// [`VERY_SLOW_RATE_THRESHOLD`]) — verbatim as in RNS (`:914`, `:920`).
     pub fn rate_rounds(&self) -> (usize, usize) {
         (self.fast_rate_rounds, self.very_slow_rate_rounds)
     }
 
     /// `assemble` (`:672-723`) + `prove` (`:752-757`). `decrypt` —
-    /// шов link-decrypt (sans-io: XChaCha20 keystream в драйвере; `None`⇒ошибка
-    /// дешифровки ⇒ CORRUPT, как python-исключение).
+    /// the link-decrypt seam (sans-io: XChaCha20 keystream in the driver; `None` ⇒ decryption
+    /// error ⇒ CORRUPT, like a Python exception).
     pub fn assemble<F>(&mut self, decrypt: F) -> Result<AssembleOutcome, ReceiverError>
     where
         F: FnOnce(&[u8]) -> Option<Vec<u8>>,
@@ -710,8 +709,8 @@ impl ResourceReceiver {
             return Err(ReceiverError::NotComplete);
         }
         // stream = b"".join(self.parts)
-        // with_capacity: без него сборка 1 МиБ ресурса давала ~20 реаллокаций
-        // с копированием всего накопленного на каждой.
+        // with_capacity: without it, assembling a 1 MiB resource gave ~20 reallocations
+        // with a copy of everything accumulated on each.
         let mut stream = Vec::with_capacity(self.parts.iter().flatten().map(Vec::len).sum());
         for p in &self.parts {
             match p {
@@ -741,11 +740,11 @@ impl ResourceReceiver {
         let self_data = if !self.compressed {
             body.to_vec()
         } else {
-            // `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: потолок от
-            // ОБЪЯВЛЕННОГО размера этого ресурса, а не от отправительской
-            // константы `AUTO_COMPRESS_MAX_SIZE` (та в 64 раза шире
-            // собственного инварианта отправителя и не смотрит на `adv.d`
-            // вовсе).
+            // `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: the ceiling from the
+            // DECLARED size of this resource, not from the sender constant
+            // `AUTO_COMPRESS_MAX_SIZE` (that one is 64× wider than the sender's own
+            // invariant and does not look at `adv.d`
+            // at all).
             match decompress_bombguarded(body, decompress_ceiling(self.declared_data_size)) {
                 Ok(d) => d,
                 Err(ReceiverError::DecompressionBomb) => {
@@ -763,13 +762,13 @@ impl ResourceReceiver {
         }
 
         // prove: proof = full_hash(self.data + self.hash).
-        // Считается ДО разбора metadata, чтобы `self_data` можно было отдать
-        // движением ниже: иначе else-ветка клонировала весь payload целиком.
-        // Три ранних `return Corrupt` внутри разбора proof не используют —
-        // цена ошибки: один лишний SHA-256 на редком corrupt-пути.
+        // Computed BEFORE the metadata parse, so that `self_data` can be handed over
+        // by the move below: otherwise the else branch cloned the whole payload.
+        // The three early `return Corrupt` inside the proof parse do not use it —
+        // the cost of an error: one extra SHA-256 on a rare corrupt path.
         let proof = expected_proof(&self_data, &self.hash);
 
-        // metadata extract (`:696-706`): только seg 1 ∧ has_metadata.
+        // metadata extract (`:696-706`): only seg 1 ∧ has_metadata.
         let (metadata, data) = if self.has_metadata && self.segment_index == 1 {
             if self_data.len() < 3 {
                 return Ok(AssembleOutcome::Corrupt);
@@ -797,19 +796,19 @@ impl ResourceReceiver {
         }))
     }
 
-    /// Получено `RESOURCE_RCL`/ошибка → пометить failed (`cancel`).
+    /// Received `RESOURCE_RCL`/error → mark failed (`cancel`).
     pub fn cancel(&mut self) {
         self.failed = true;
     }
 
-    /// `PKT-F1`: превратить собранный приёмник в [`ProofEcho`] (TIME_WAIT).
+    /// `PKT-F1`: turn the assembled receiver into a [`ProofEcho`] (TIME_WAIT).
     ///
-    /// Потребляет приёмник — драйвер всё равно удаляет его сразу после
-    /// [`Self::assemble`], и потребление делает невозможным состояние «жив и
-    /// эхо одновременно» (двойной ответ на один part).
+    /// Consumes the receiver — the driver deletes it right after
+    /// [`Self::assemble`] anyway, and consumption makes impossible the state "alive and
+    /// echo at the same time" (a double reply to one part).
     ///
-    /// `None` — сборки не было (ресурс без part'ов либо неизвестный
-    /// `map_hash` последнего): стучать тогда не по чему, и след бесполезен.
+    /// `None` — there was no assembly (a resource without parts or an unknown
+    /// `map_hash` of the last one): there is nothing to knock with, and the trace is useless.
     pub fn into_proof_echo(self, proof_payload: Vec<u8>) -> Option<ProofEcho> {
         let knock_map_hash = (*self.hashmap.last()?)?;
         Some(ProofEcho {
@@ -821,49 +820,48 @@ impl ResourceReceiver {
         })
     }
 
-    /// Driver-петля retry/timeout (faithful-bounded port watchdog
-    /// `Resource.py:835-925`). Драйвер зовёт периодически (узловой
-    /// `watchdog_tick`, 1 с). `now` — абсолютное время, с.
+    /// Driver retry/timeout loop (faithful bounded port of the watchdog
+    /// `Resource.py:835-925`). The driver calls it periodically (node
+    /// `watchdog_tick`, 1 s). `now` is the absolute time, s.
     ///
-    /// Логика: при первом вызове ставим дедлайн `PART_RTX_TIMEOUT`.
-    /// На истечении — если был прогресс (`progress_marker` вырос),
-    /// продлеваем и сбрасываем retry-счётчик. Иначе тишина peer'а:
-    /// retry++, и пока `≤ MAX_RETRIES` — пере-запрос недополученных
-    /// part'ов окна ([`Self::take_request_at`]); сверх лимита — `Failed`.
+    /// Logic: on the first call we set the deadline `PART_RTX_TIMEOUT`.
+    /// On expiry — if there was progress (`progress_marker` grew),
+    /// we extend and reset the retry counter. Otherwise, silence from the peer:
+    /// retry++, and while `≤ MAX_RETRIES` — re-request the missing
+    /// parts of the window ([`Self::take_request_at`]); beyond the limit — `Failed`.
     ///
-    /// `RES-TICK-UNPRICED-ROUND`: пере-запрос берётся С ЧАСАМИ, потому что
-    /// `now` уже здесь, а у RNS `request_next` один на оба пути — и
-    /// нормальный (`:926`), и watchdog-овский (`:626`) — и он всегда ставит
-    /// `req_sent` (`:971`). Бесчасовой вариант оставлял `req_sent = None`,
-    /// из-за чего раунд, закрывшийся ПОСЛЕ таймаута, не тарифицировался
-    /// ([`Self::rate_adapt_window_max`] выходит по let-else). На линке,
-    /// который теряет part'ы, штатный путь `on_part → NeedRequest` вообще не
-    /// срабатывает — раунд закрывает только этот пере-запрос, — так что
-    /// тиринг потолка терял не «один раунд из многих», а ровно те раунды,
-    /// которые на лоссовом линке единственные и есть.
+    /// `RES-TICK-UNPRICED-ROUND`: the re-request is taken WITH THE CLOCK, because
+    /// `now` is already here, and in RNS `request_next` is one for both paths — the normal
+    /// (`:926`) and the watchdog one (`:626`) — and it always sets
+    /// `req_sent` (`:971`). The clockless variant left `req_sent = None`,
+    /// so a round that closed AFTER the timeout was not priced
+    /// ([`Self::rate_adapt_window_max`] exits via let-else). On a link
+    /// that loses parts, the normal path `on_part → NeedRequest` never fires; only this
+    /// re-request closes the round, so tiering was losing not one round among many,
+    /// but exactly the rounds that are the only ones on a lossy link.
     ///
-    /// **Что при этом сознательно принимается.** Пере-запрос везёт обычно
-    /// одну недостающую часть, а меряется она полным RTT, поэтому такой
-    /// раунд читается МЕДЛЕННЫМ и толкает потолок вниз (двух хватает:
-    /// [`VERY_SLOW_RATE_THRESHOLD`] = 2). Это не побочный эффект, а
-    /// осознанный выбор: линк, который раз за разом уходит в part-таймаут,
-    /// и правда отдаёт мало байт в секунду, и прижать ему окно — верная
-    /// реакция, а не наказание. Решение обратимо (`fast_rate_rounds`
-    /// поднимет потолок обратно, как только линк поедет) и дословно
-    /// RNS-овское: у референса `request_next` один на оба пути. Цена
-    /// замерена — `tests/window_scaling.rs`,
-    /// `a_lossy_slow_link_pays_for_the_fuse_in_rounds`: +11 раундов из 19 на
-    /// медленном линке с потерей каждой девятой передачи.
+    /// **What is deliberately accepted here.** The re-request usually carries
+    /// one missing part, and it is measured with the full RTT, so such a
+    /// round reads as SLOW and pushes the ceiling down (two are enough:
+    /// [`VERY_SLOW_RATE_THRESHOLD`] = 2). This is not a side effect but a
+    /// deliberate choice: a link that again and again goes into part timeout
+    /// really does deliver few bytes per second, and clamping its window is the right
+    /// reaction, not a punishment. The decision is reversible (`fast_rate_rounds`
+    /// raises the ceiling back as soon as the link speeds up) and verbatim
+    /// RNS: the reference's `request_next` is one for both paths. The cost
+    /// is measured — `tests/window_scaling.rs`,
+    /// `a_lossy_slow_link_pays_for_the_fuse_in_rounds`: +11 rounds out of 19 on a
+    /// slow link with the loss of every ninth transfer.
     ///
-    /// Закрывает hang: потеря part'а оставляет `outstanding_parts>0`
-    /// навсегда (нормальный путь `on_part` не даёт `NeedRequest`), а
-    /// этот tick принудительно пере-запрашивает дыру.
+    /// Closes the hang: the loss of a part leaves `outstanding_parts>0`
+    /// forever (the normal `on_part` path gives no `NeedRequest`), and
+    /// this tick forcibly re-requests the hole.
     pub fn tick(&mut self, now: f64) -> RxTick {
         if self.failed || self.received_count == self.total_parts {
             return RxTick::Idle;
         }
         let Some(deadline) = self.tick_deadline else {
-            // первый tick — задать точку отсчёта и снимок прогресса.
+            // first tick — set the reference point and progress snapshot.
             self.tick_deadline = Some(now + self.part_rtx_timeout);
             self.tick_marker = self.progress_marker;
             return RxTick::Idle;
@@ -872,39 +870,39 @@ impl ResourceReceiver {
             return RxTick::Idle;
         }
         if self.progress_marker > self.tick_marker {
-            // прогресс с прошлого дедлайна — передача жива.
+            // progress since the last deadline — the transfer is alive.
             self.tick_marker = self.progress_marker;
             self.tick_retries = 0;
             self.tick_deadline = Some(now + self.part_rtx_timeout);
             return RxTick::Idle;
         }
-        // тишина в окно part-timeout.
+        // silence in the part-timeout window.
         self.tick_retries += 1;
         if self.tick_retries > MAX_RETRIES {
             self.failed = true;
             return RxTick::Failed;
         }
-        // `RES-RETRY-NO-BACKOFF`: окно каждой следующей безответной попытки
-        // длиннее предыдущей на `PER_RETRY_DELAY` (`Resource.py:596-597`,
-        // `:604`). До правки окна были константны, и лёгший линк получал
-        // `MAX_RETRIES` пере-запросов ровным темпом.
+        // `RES-RETRY-NO-BACKOFF`: the window of each next unanswered attempt
+        // is longer than the previous one by `PER_RETRY_DELAY` (`Resource.py:596-597`,
+        // `:604`). Before the fix the windows were constant, and a dropped link got
+        // `MAX_RETRIES` re-requests at an even pace.
         self.tick_deadline =
             Some(now + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
         self.tick_marker = self.progress_marker;
         self.shrink_window_on_loss(); // :613-620
-                                      // карта могла быть исчерпана с потерянным HMU — снять флаг,
-                                      // чтобы re-request заново попросил continuation/недостающее.
+                                      // a lost HMU may exhaust the map: clear the flag,
+                                      // so the re-request asks for the continuation again.
         self.waiting_for_hmu = false;
-        // `:626` — тот же `request_next`, что и на штатном пути, значит с
-        // часами: раунд, который закроется этим пере-запросом, обязан быть
-        // тарифицирован (`RES-TICK-UNPRICED-ROUND`).
+        // `:626` — the same `request_next` as on the normal path, so with a
+        // clock: a round that closes with this re-request must be priced
+        // (`RES-TICK-UNPRICED-ROUND`).
         match self.take_request_at(now) {
             Some(req) => RxTick::Request(req),
             None => RxTick::Idle,
         }
     }
 
-    /// Прогресс приёма `[0.0,1.0]` (`get_segment_progress` `:1183-1192`).
+    /// Receive progress `[0.0,1.0]` (`get_segment_progress` `:1183-1192`).
     pub fn progress(&self) -> f64 {
         if self.total_parts == 0 {
             return 1.0;
@@ -912,21 +910,21 @@ impl ResourceReceiver {
         (self.received_count as f64 / self.total_parts as f64).min(1.0)
     }
 
-    /// `(принято, всего)` part'ов — сырые числа, не доля.
+    /// `(received, total)` parts — raw numbers, not a fraction.
     ///
-    /// [`Self::progress`] отвечает на вопрос UI («сколько нарисовать»), а этот
-    /// метод — на вопрос замера: сколько part'ов уже собрано в брошенной
-    /// передаче. Доля там не годится: суммировать доли разных передач нельзя,
-    /// а суммировать part'ы — можно.
+    /// [`Self::progress`] answers the UI question ("how much to draw"), and this
+    /// method answers the measurement question: how many parts an abandoned transfer has.
+    /// transfer. A fraction does not suit there: fractions of different transfers cannot be summed,
+    /// but parts can.
     pub fn parts(&self) -> (usize, usize) {
         (self.received_count, self.total_parts)
     }
 }
 
-/// zstd-распаковка с decompression-bomb guard (WIRE-CRYPTO-2 S7;
-/// сменён bz2→zstd симметрично [`crate::compress::auto_compress`]).
-/// Стриминговый декодер + лимит `AUTO_COMPRESS_MAX_SIZE` (64 MiB) на
-/// выходной размер — bomb-guard НЕ полагается на доверие к заголовку.
+/// zstd decompression with a decompression-bomb guard (WIRE-CRYPTO-2 S7;
+/// bz2→zstd switched symmetrically with [`crate::compress::auto_compress`]).
+/// A streaming decoder plus a limit of `AUTO_COMPRESS_MAX_SIZE` (64 MiB) on the
+/// output size — the bomb guard does NOT rely on trusting the header.
 fn decompress_bombguarded(data: &[u8], limit: usize) -> Result<Vec<u8>, ReceiverError> {
     let mut dec = match zstd::stream::read::Decoder::new(data) {
         Ok(d) => d,
@@ -955,15 +953,15 @@ mod tests {
     use crate::consts::AUTO_COMPRESS_MAX_SIZE;
     use min_packet::resource::compose_adv_flags;
 
-    /// Построить adv + part'ы для plaintext (identity-«шифрование»),
-    /// без сжатия. `sdu` мал → несколько part'ов.
+    /// Build adv + parts for plaintext (identity "encryption"),
+    /// without compression. A small `sdu` → several parts.
     fn make_plain(payload: &[u8], sdu: usize) -> (ResourceAdvertisement, Vec<Vec<u8>>) {
         let random_hash = vec![0x01, 0x02, 0x03, 0x04];
         // sender: data = random_hash[:4] + payload (no compress, no enc)
         let mut stream = random_hash.clone();
         stream.extend_from_slice(payload);
-        // resource.hash = full_hash(payload + random_hash)  (data перед
-        // random-префиксом/шифрованием = исходный payload; см. R3).
+        // resource.hash = full_hash(payload + random_hash)  (data before the
+        // random prefix/encryption = the original payload; see R3).
         let rhash = resource_hash(payload, &random_hash);
         let total_parts = stream.len().div_ceil(sdu);
         let mut parts = Vec::new();
@@ -996,11 +994,11 @@ mod tests {
         let (adv, parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
 
-        // hashmap влез в одно adv (n < HASHMAP_MAX_LEN) — REQ готов.
+        // the hashmap fits in one adv (n < HASHMAP_MAX_LEN) — REQ is ready.
         let req = rx.take_request().expect("first request");
         assert_eq!(req[0], HASHMAP_IS_NOT_EXHAUSTED);
 
-        // Фидим part'ы (в порядке), пока не ReadyToAssemble.
+        // Feed the parts (in order) until ReadyToAssemble.
         let mut outcome = PartOutcome::InFlight;
         for p in &parts {
             outcome = rx.on_part(p);
@@ -1024,7 +1022,7 @@ mod tests {
         let payload = b"corrupt me".to_vec();
         let sdu = 64;
         let (mut adv, parts) = make_plain(&payload, sdu);
-        adv.h = vec![0xFF; 32]; // подделанный hash
+        adv.h = vec![0xFF; 32]; //         adv.h = vec![0xFF; 32]; // a forged hash
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         for p in &parts {
             rx.on_part(p);
@@ -1077,8 +1075,8 @@ mod tests {
         }
     }
 
-    /// S7: sender-side `auto_compress` и receiver-side `decompress_bombguarded`
-    /// симметричны (один алгоритм zstd) — отправитель сжал, приёмник восстановил.
+    /// S7: sender-side `auto_compress` and receiver-side `decompress_bombguarded`
+    /// are symmetric (one zstd algorithm) — the sender compressed, the receiver restored.
     #[test]
     fn sender_compress_then_receiver_decompress_symmetric() {
         let payload: Vec<u8> = (0..5000u32).map(|x| (x % 13) as u8).collect();
@@ -1088,8 +1086,8 @@ mod tests {
         assert_eq!(restored, payload, "round-trip auto_compress→decompress");
     }
 
-    /// Собрать сцену «сжатый ресурс с ЛЖИВЫМ `adv.d`»: поток честно
-    /// распаковывается в `plain`, а объявлено `declared_d`.
+    /// Build a scene "compressed resource with a LYING `adv.d`": the stream honestly
+    /// decompresses into `plain`, but `declared_d` is declared.
     fn make_compressed_with_declared_d(
         plain: &[u8],
         declared_d: u64,
@@ -1124,15 +1122,15 @@ mod tests {
         (adv, parts)
     }
 
-    /// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: потолок распаковки
-    /// считается от ОБЪЯВЛЕННОГО размера, а не от отправительской константы.
+    /// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: the decompression ceiling
+    /// is computed from the DECLARED size, not from a sender-side constant.
     ///
-    /// Сцена обязана различать два потолка, иначе тест не сторожит ничего:
-    /// контрольная рука гоняет тот же поток на прежнем
-    /// [`AUTO_COMPRESS_MAX_SIZE`] и требует, чтобы он развернулся ЦЕЛИКОМ.
+    /// The scene must tell the two ceilings apart, otherwise the test guards nothing:
+    /// the control arm runs the same stream at the old
+    /// [`AUTO_COMPRESS_MAX_SIZE`] and requires that it unfolds IN FULL.
     #[test]
     fn the_declared_size_bounds_the_decompression_ceiling() {
-        // Величина из замера бэклога: объявлено 8 213 Б.
+        // A value from the backlog measurement: declared 8 213 B.
         const DECLARED: usize = 8_213;
         const BOMB_PLAIN: usize = 4 * 1024 * 1024;
         let bomb = zstd::encode_all(&vec![0u8; BOMB_PLAIN][..], 19).unwrap();
@@ -1141,14 +1139,14 @@ mod tests {
             "бомба обязана влезать в объявленные {DECLARED} Б, иначе сцена другая"
         );
 
-        // С фиксом: потолок = min(d, MAX_EFFICIENT_SIZE) + slack ⇒ страж бьёт.
+        // With the fix: ceiling = min(d, MAX_EFFICIENT_SIZE) + slack ⇒ the guard fires.
         assert_eq!(
             decompress_bombguarded(&bomb, decompress_ceiling(DECLARED)),
             Err(ReceiverError::DecompressionBomb),
             "потолок от объявленного размера обязан отвергнуть бомбу"
         );
 
-        // Контрольная рука — прежний потолок (отправительская константа).
+        // Control arm — the old ceiling (a sender-side constant).
         let unguarded = decompress_bombguarded(&bomb, AUTO_COMPRESS_MAX_SIZE)
             .expect("прежний потолок пропускал");
         assert_eq!(unguarded.len(), BOMB_PLAIN);
@@ -1158,16 +1156,16 @@ mod tests {
             unguarded.len()
         );
 
-        // Второе плечо потолка: `d` тоже от противника, и без зажима
-        // «потолок от объявленного» снова был бы безразмерным.
+        // The second arm of the ceiling: `d` is also from the adversary, and without a clamp
+        // "the ceiling from the declared size" would again be unbounded.
         assert_eq!(
             decompress_ceiling(usize::MAX),
             crate::consts::MAX_EFFICIENT_SIZE + crate::consts::DECOMPRESS_CEILING_SLACK
         );
     }
 
-    /// Тот же потолок, но через боевой путь `accept → on_part → assemble`:
-    /// доказывает, что он ВКЛЮЧЁН в сборку, а не только объявлен в `consts`.
+    /// The same ceiling, but via the production path `accept → on_part → assemble`:
+    /// proves it is ENABLED in the assembly, not merely declared in `consts`.
     #[test]
     fn a_bomb_declared_small_is_refused_by_assemble() {
         const DECLARED: u64 = 8_213;
@@ -1193,11 +1191,11 @@ mod tests {
             "лживое объявление обязано умереть на страже бомбы"
         );
 
-        // Контрольная рука: сжатый ресурс с ЧЕСТНЫМ `d` собирается.
-        // Без неё «Corrupt» был бы верен при любом потолке. Размер здесь
-        // другой намеренно: 4 МиБ одним сегментом честный отправитель не
-        // производит вовсе (`SenderError::NeedsSegmentation`), значит и
-        // контрольная рука обязана лежать под `MAX_EFFICIENT_SIZE`.
+        // Control arm: a compressed resource with an HONEST `d` is assembled.
+        // Without it, "Corrupt" would be right at any ceiling. The size here is
+        // deliberately different: an honest sender never produces 4 MiB in one
+        // segment (`SenderError::NeedsSegmentation`), so the control arm must
+        // stay under `MAX_EFFICIENT_SIZE`.
         let plain = vec![0u8; 512 * 1024];
         let (adv_ok, parts_ok) = make_compressed_with_declared_d(&plain, plain.len() as u64, sdu);
         let mut rx_ok = ResourceReceiver::accept(&adv_ok, sdu).unwrap();
@@ -1217,7 +1215,7 @@ mod tests {
         let (adv, parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx.take_request();
-        // Шлём каждую part дважды — received_count не должен переполнить.
+        // Send each part twice — received_count must not overflow.
         for p in &parts {
             rx.on_part(p);
             rx.on_part(p);
@@ -1229,13 +1227,13 @@ mod tests {
         }
     }
 
-    /// `RES-EMPTY-HASHMAP-REQ-UNPARSEABLE`: REQ, который парный декодер не
-    /// разбирает, не имеет права уехать на провод.
+    /// `RES-EMPTY-HASHMAP-REQ-UNPARSEABLE`: a REQ that the paired decoder
+    /// does not parse has no right to go out on the wire.
     ///
-    /// Пустая карта (`m = b""`, `t > 0`) достижима только от враждебного
-    /// пира, но исход был молчаливо-битый wire: флаг EXHAUSTED обязывает
-    /// `unpack_resource_req` прочитать `last_map_hash`, которого в пакете
-    /// нет, и разбор съезжал на 4 байта.
+    /// An empty map (`m = b""`, `t > 0`) is reachable only from a hostile
+    /// peer, but the outcome was a silently broken wire: the EXHAUSTED flag obliges
+    /// `unpack_resource_req` to read `last_map_hash`, which is not in the packet,
+    /// and the parse slid by 4 bytes.
     #[test]
     fn an_empty_hashmap_never_emits_an_unparseable_request() {
         use min_packet::resource::unpack_resource_req;
@@ -1243,7 +1241,7 @@ mod tests {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
         let sdu = 128;
         let (mut adv, _parts) = make_plain(&payload, sdu);
-        adv.m.clear(); // враждебная визитка: карты нет вовсе
+        adv.m.clear(); //         adv.m.clear(); // a hostile calling card: no map at all
 
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         assert_eq!(rx.hashmap_height, 0, "сцена: карта обязана быть пустой");
@@ -1256,8 +1254,8 @@ mod tests {
         assert_eq!(decoded.hash, adv.h, "hash обязан лечь на своё место");
         assert!(decoded.requested_hashes.is_empty());
 
-        // ── Контрольная рука: с НЕПУСТОЙ картой флаг по-прежнему ставится
-        // вместе с якорем, то есть механизм HMU не выключен заодно. ──
+        // ── Control arm: with a NON-empty map the flag is still set
+        // together with the anchor, so the HMU mechanism is not disabled too. ──
         let big: Vec<u8> = (0..12_000u32).map(|x| (x % 251) as u8).collect();
         let (mut adv2, parts2) = make_plain(&big, sdu);
         assert!(
@@ -1265,7 +1263,7 @@ mod tests {
             "сцена: part'ов {} обязано быть больше одного сегмента карты",
             adv2.n
         );
-        adv2.m.truncate(HASHMAP_MAX_LEN * MAPHASH_LEN); // как `pack(0)`
+        adv2.m.truncate(HASHMAP_MAX_LEN * MAPHASH_LEN); // as `pack(0)`
         let mut rx2 = ResourceReceiver::accept(&adv2, sdu).unwrap();
         rx2.take_request();
         let mut fed = 0usize;
@@ -1293,9 +1291,9 @@ mod tests {
         assert_eq!(decoded2.hash, adv2.h, "hash обязан лечь на своё место");
     }
 
-    /// `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` приезжает с провода `u64`'ом
-    /// без потолка, а `i + segment * seg_len` в debug-сборке паникует на
-    /// переполнении — то есть ОДИН HMU-пакет ронял любую debug-сборку.
+    /// `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` arrives from the wire as a `u64`
+    /// with no ceiling, and `i + segment * seg_len` panics in a debug build on
+    /// overflow — that is, ONE HMU packet brought down any debug build.
     #[test]
     fn one_hmu_packet_cannot_overflow_the_segment_offset() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1304,7 +1302,7 @@ mod tests {
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         let before = rx.hashmap_height;
 
-        // Смещения, при которых `segment * HASHMAP_MAX_LEN` непредставимо.
+        // Offsets at which `segment * HASHMAP_MAX_LEN` is unrepresentable.
         let mut applied = 0usize;
         for segment in [
             u64::MAX,
@@ -1320,8 +1318,8 @@ mod tests {
             "сегмент вне карты не имеет права её менять"
         );
 
-        // Контрольная рука: законный сегмент 0 карту МЕНЯЕТ — иначе тест
-        // проходил бы и при «`absorb_hashmap` не делает ничего никогда».
+        // Control arm: a legitimate segment 0 DOES change the map — otherwise the test
+        // would also pass if `absorb_hashmap` never did anything.
         let mut rx2 = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx2.hashmap[0] = None;
         rx2.hashmap_height = 0;
@@ -1329,18 +1327,18 @@ mod tests {
         assert_eq!(rx2.hashmap_height, 1, "сегмент 0 обязан примениться");
     }
 
-    /// `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: один пакет кладётся в ОДИН
-    /// слот, даже если карта пира повторяет один и тот же `map_hash`.
+    /// `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: one packet lands in ONE
+    /// slot, even if the peer's map repeats the same `map_hash`.
     ///
-    /// Замер бэклога: 2533 слота на 634 пакетах = 4.0×; контрфакт (карта без
-    /// дублей) — 1.00×. Здесь та же пара, только в масштабе окна.
+    /// Backlog measurement: 2533 slots on 634 packets = 4.0×; control (a map without
+    /// duplicates) — 1.00×. Here is the same pair, only at window scale.
     #[test]
     fn one_packet_fills_one_slot_not_the_whole_window() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
         let sdu = 128;
         let (mut adv, parts) = make_plain(&payload, sdu);
 
-        // Враждебная карта: ВСЕ слоты несут `map_hash` первого part'а.
+        // Hostile map: ALL slots carry the `map_hash` of the first part.
         let dup = map_hash(&parts[0], &adv.r);
         for slot in adv.m.chunks_exact_mut(MAPHASH_LEN) {
             slot.copy_from_slice(&dup);
@@ -1355,14 +1353,14 @@ mod tests {
             "один пакет обязан занять один слот из {total}, занял {filled}"
         );
 
-        // Различитель сцены: окно БОЛЬШЕ одного слота, иначе «1» вышла бы
-        // сама собой и ничего не значила.
+        // Scene discriminator: the window is LARGER than one slot, else "1" comes out
+        // by itself and mean nothing.
         assert!(
             rx.window > 1,
             "сцена обязана иметь окно > 1, иначе фанаут негде наблюдать"
         );
 
-        // Контрольная рука: честная карта — тот же пакет по-прежнему принят.
+        // Control arm: an honest map — the same packet is still accepted.
         let (adv_ok, parts_ok) = make_plain(&payload, sdu);
         let mut rx_ok = ResourceReceiver::accept(&adv_ok, sdu).unwrap();
         rx_ok.take_request();
@@ -1370,9 +1368,9 @@ mod tests {
         assert_eq!(rx_ok.parts().0, 1, "честный приём не пострадал");
     }
 
-    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: таймаут приезжает ОТ ПИРА
-    /// и раньше присваивался голым, без верхнего зажима — сколь угодно
-    /// большое значение клинило Resource-передачу по этому Link'у навсегда.
+    /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: the timeout comes FROM THE PEER
+    /// and used to be assigned bare, without an upper clamp — any arbitrarily
+    /// large value jammed the Resource transfer over this Link forever.
     #[test]
     fn a_peer_supplied_part_timeout_is_clamped_above() {
         use crate::consts::{
@@ -1380,7 +1378,7 @@ mod tests {
             MAX_PART_RTX_TIMEOUT, MIN_PART_RTX_TIMEOUT, WATCHDOG_MAX_SLEEP,
         };
 
-        // Арифметические плечи зажима.
+        // Arithmetic arms of the clamp.
         assert_eq!(clamp_part_rtx_timeout(f64::MAX), MAX_PART_RTX_TIMEOUT);
         assert_eq!(clamp_part_rtx_timeout(1e300), MAX_PART_RTX_TIMEOUT);
         assert_eq!(clamp_part_rtx_timeout(0.0), MIN_PART_RTX_TIMEOUT);
@@ -1388,19 +1386,19 @@ mod tests {
         assert_eq!(clamp_part_rtx_timeout(f64::NAN), PART_RTX_TIMEOUT);
         assert_eq!(clamp_part_rtx_timeout(f64::INFINITY), PART_RTX_TIMEOUT);
         assert_eq!(part_rtx_timeout_for_rtt(Some(1e300)), MAX_PART_RTX_TIMEOUT);
-        // Деривация потолка: цикл `MAX_RETRIES` укладывается в жизнь Link'а
-        // ВМЕСТЕ с откатом (`RES-RETRY-NO-BACKOFF`) — у RNS `max_extra_wait`
-        // тоже слагаемое `max_wait` (`Resource.py:631-632`), а не бесплатная
-        // добавка поверх бюджета.
+        // Ceiling derivation: the `MAX_RETRIES` cycle fits within the Link's lifetime
+        // TOGETHER WITH the back-off (`RES-RETRY-NO-BACKOFF`) — in RNS `max_extra_wait`
+        // is also a term of `max_wait` (`Resource.py:631-632`), not a free
+        // addition on top of the budget.
         assert!(
             (MAX_RETRIES as f64 + 1.0) * MAX_PART_RTX_TIMEOUT + MAX_EXTRA_WAIT
                 <= LINK_STALE_HORIZON,
             "потолок обязан быть выведен из горизонта Link'а с учётом отката"
         );
 
-        // Боевой путь: приёмник, которому пир назначил «жди вечно», обязан
-        // ДОЙТИ до Failed. Без зажима дедлайн уезжал за 1e308 с и `tick`
-        // возвращал Idle до конца времён.
+        // Production path: a receiver to which the peer assigned "wait forever" must
+        // REACH Failed. Without the clamp the deadline ran away to 1e308 s and `tick`
+        // returned Idle until the end of time.
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
         let sdu = 128;
         let (adv, parts) = make_plain(&payload, sdu);
@@ -1409,9 +1407,9 @@ mod tests {
         rx.take_request();
         rx.on_part(&parts[0]);
 
-        // Часы двигает НАСТОЯЩИЙ период драйвера (`Resource.py:137` = 1 с), а
-        // не «ровно на окно»: с откатом окна разной длины, и крупный шаг
-        // мерил бы не бюджет, а собственную грубость (`PKT-F7`).
+        // The clock is advanced by the REAL driver period (`Resource.py:137` = 1 s),
+        // not "exactly one window": windows vary with the back-off, and a large step would
+        // measure not the budget but its own coarseness (`PKT-F7`).
         let step = WATCHDOG_MAX_SLEEP;
         let mut now = 0.0f64;
         let mut ticks = 0usize;
@@ -1429,24 +1427,24 @@ mod tests {
             ticks >= MAX_RETRIES as usize,
             "справка об исполнении: тиков пройдено {ticks}"
         );
-        // Верхняя граница = сам бюджет плюс округление драйвера, по одному
-        // периоду на каждое из `MAX_RETRIES + 1` окон.
+        // The upper bound = the budget itself plus the driver's rounding, one
+        // period for each of the `MAX_RETRIES + 1` windows.
         let driver_rounding = (MAX_RETRIES as f64 + 1.0) * step;
         assert!(
             failed_at <= LINK_STALE_HORIZON + driver_rounding,
             "отказ обязан наступить в пределах жизни Link'а, а не на {failed_at} с"
         );
-        // И нижняя: бюджет обязан быть ИЗРАСХОДОВАН, иначе зажим ловил бы
-        // «сколь угодно большой таймаут» превращением его в мгновенный отказ.
+        // And the lower one: the budget must be SPENT, otherwise the clamp would catch
+        // "an arbitrarily large timeout" by turning it into an instant failure.
         assert!(
             failed_at >= LINK_STALE_HORIZON * 0.9,
             "зажатый цикл обязан выбрать почти весь горизонт, а не {failed_at} с"
         );
     }
 
-    /// RESOURCE-RETRY: потеря part'а оставляет `outstanding>0` и
-    /// нормальный путь застревает; `tick` после part-timeout без
-    /// прогресса обязан пере-запросить (RxTick::Request).
+    /// RESOURCE-RETRY: a loss of a part leaves `outstanding>0` and
+    /// the normal path gets stuck; `tick` after a part timeout without
+    /// progress must re-request (RxTick::Request).
     #[test]
     fn tick_rerequests_on_part_timeout() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1454,46 +1452,46 @@ mod tests {
         let (adv, parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx.take_request();
-        // Доставляем только первый part — остальное «потеряно».
+        // Deliver only the first part — the rest is "lost".
         assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
         assert!(rx.progress() < 1.0);
 
-        // Первый tick — ставит дедлайн (Idle).
+        // First tick — sets the deadline (Idle).
         assert_eq!(rx.tick(0.0), RxTick::Idle);
-        // Был прогресс ДО первого tick'а (part[0]) — снимок уже учёл его,
-        // поэтому следующее окно тишины ⇒ re-request.
+        // Progress happened BEFORE the first tick (part[0]): the snapshot counted it,
+        // so the next silence window ⇒ re-request.
         match rx.tick(crate::consts::PART_RTX_TIMEOUT + 0.5) {
             RxTick::Request(req) => assert!(!req.is_empty(), "re-request непустой"),
             other => panic!("ожидался Request, получено {other:?}"),
         }
     }
 
-    /// PKT-F7: цена грубого драйвера.
+    /// PKT-F7: the cost of a coarse driver.
     ///
-    /// Тесты вокруг двигают часы РОВНО на таймаут и поэтому видят идеальный
-    /// watchdog. Настоящий драйвер (`min_node::node_loop`) зовёт `tick` с
-    /// фиксированным периодом, и период РЕЖЕ таймаута не «немного
-    /// запаздывает» — он округляет окно ВВЕРХ до кратного себе. Именно на
-    /// этом 5-секундный `Link.WATCHDOG_MAX_SLEEP` прожил под 6-секундным
-    /// [`PART_RTX_TIMEOUT`], хотя `Resource.py:137` требует 1 с.
+    /// Tests around it move the clock EXACTLY by the timeout and therefore see an ideal
+    /// watchdog. The real driver (`min_node::node_loop`) calls `tick` with a
+    /// fixed period, and a period LONGER than the timeout does not "lag slightly" —
+    /// it rounds the window UP to a multiple of itself. It is precisely on
+    /// this that the 5-second `Link.WATCHDOG_MAX_SLEEP` lived under the 6-second
+    /// [`PART_RTX_TIMEOUT`], although `Resource.py:137` requires 1 s.
     #[test]
     fn driver_period_coarser_than_timeout_inflates_the_retry_window() {
-        /// `Link.py::WATCHDOG_MAX_SLEEP = 5` — период, на котором узловой цикл
-        /// тикал ВСЁ до PKT-F7. Литералом: `min-resource` не может зависеть от
-        /// `min-node`, где живёт оригинал константы.
+        /// `Link.py::WATCHDOG_MAX_SLEEP = 5` — the period at which the node loop
+        /// ticked UNTIL PKT-F7. A literal: `min-resource` cannot depend on
+        /// `min-node`, where the original constant lives.
         const LINK_WATCHDOG_MAX_SLEEP: f64 = 5.0;
-        /// Потолок обхода: окна заведомо больше, чем нужно обоим периодам.
+        /// Sweep ceiling: the windows are certainly longer than both periods need.
         const MAX_DRIVER_STEPS: usize = 64;
 
-        /// Секунда, на которой приёмник впервые пере-запросит потерянный part,
-        /// если драйвер зовёт `tick` каждые `period` секунд.
+        /// Second at which the receiver first re-requests a lost part,
+        /// if the driver calls `tick` every `period` seconds.
         fn first_rerequest_at(period: f64) -> f64 {
             let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
             let sdu = 128;
             let (adv, parts) = make_plain(&payload, sdu);
             let mut rx = ResourceReceiver::accept(&adv, sdu).expect("accept");
             rx.take_request();
-            // Первый part дошёл, остальные «потеряны» — дальше тишина.
+            // The first part arrived, the rest are "lost" — silence afterwards.
             assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
             for step in 0..MAX_DRIVER_STEPS {
                 let now = step as f64 * period;
@@ -1504,13 +1502,13 @@ mod tests {
             panic!("пере-запрос не случился за {MAX_DRIVER_STEPS} тиков по {period} с");
         }
 
-        // Тик из `Resource.py` разрешает окно точь-в-точь: цена нулевая.
+        // The tick from `Resource.py` resolves the window exactly: the cost is zero.
         assert_eq!(
             first_rerequest_at(crate::consts::WATCHDOG_MAX_SLEEP),
             PART_RTX_TIMEOUT,
             "тик 1 с обязан пере-запросить ровно на PART_RTX_TIMEOUT"
         );
-        // Тик из `Link.py` округляет то же окно вверх до 10 с.
+        // The tick from `Link.py` rounds the same window up to 10 s.
         let coarse = first_rerequest_at(LINK_WATCHDOG_MAX_SLEEP);
         assert!(
             coarse > PART_RTX_TIMEOUT,
@@ -1523,22 +1521,22 @@ mod tests {
         );
     }
 
-    /// `PKT-F17` G3: измеренный RTT обязан держаться и на retry-пути.
+    /// `PKT-F17` G3: the measured RTT must also hold on the retry path.
     ///
-    /// Дефект, который тест закрывает: продление дедлайна ПОСЛЕ тишины брало
-    /// константу [`PART_RTX_TIMEOUT`] (6 с), тогда как первичная установка и
-    /// продление-по-прогрессу брали адаптивный `self.part_rtx_timeout`. То
-    /// есть RTT-адаптация (`RNS-C2-S3b`) жила ровно одно окно и молча
-    /// испарялась там, где она нужнее всего — в ARQ по потере.
+    /// The defect the test closes: extending the deadline AFTER silence took the
+    /// constant [`PART_RTX_TIMEOUT`] (6 s), whereas the initial setting and the
+    /// extension-by-progress took the adaptive `self.part_rtx_timeout`. So
+    /// RTT adaptation (`RNS-C2-S3b`) lived exactly one window and silently
+    /// evaporated where it was most needed — in ARQ on loss.
     ///
-    /// Меряем интервалы между пере-запросами, а не «Request пришёл»: наличие
-    /// пере-запроса дефект не различает (он был и до фикса), различает его
-    /// только ПЕРИОД.
+    /// We measure the intervals between re-requests, not "a Request arrived": the presence
+    /// of a re-request does not distinguish the defect (it was there before the fix); only
+    /// its PERIOD distinguishes it.
     #[test]
     fn measured_rtt_survives_the_retry_path() {
-        /// Заведомо не равен [`PART_RTX_TIMEOUT`] и делится на шаг часов.
+        /// Certainly not equal to [`PART_RTX_TIMEOUT`] and divisible by the clock step.
         const FAST_RTX: f64 = 1.0;
-        /// Мелкий шаг драйвера, чтобы дедлайн не округлялся вверх (`PKT-F7`).
+        /// A small driver step, so that the deadline does not round up (`PKT-F7`).
         const STEP: f64 = 0.05;
 
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1547,10 +1545,10 @@ mod tests {
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx.set_part_rtx_timeout(FAST_RTX);
         rx.take_request();
-        // Один part дошёл, дальше тишина — дыру пере-просят по таймауту.
+        // One part arrived, then silence — the hole is re-requested on timeout.
         assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
 
-        // Собираем моменты первых трёх пере-запросов.
+        // Collecting the moments of the first three re-requests.
         let mut at: Vec<f64> = Vec::new();
         let mut now = 0.0f64;
         while at.len() < 3 && now < 100.0 {
@@ -1561,15 +1559,15 @@ mod tests {
         }
         assert_eq!(at.len(), 3, "ожидались три пере-запроса, получено {at:?}");
 
-        // Первый — от адаптивного окна (эта половина работала и до фикса).
+        // The first — from the adaptive window (this half worked before the fix).
         assert!(
             (at[0] - FAST_RTX).abs() < STEP * 1.5,
             "первый пере-запрос обязан прийти по измеренному RTT, а не по {PART_RTX_TIMEOUT}: {at:?}"
         );
-        // Второй и третий — тот самый retry-путь. ДО фикса интервал здесь
-        // прыгал на константные 6 с. База по-прежнему измеренная, но к ней
-        // добавляется откат `RES-RETRY-NO-BACKOFF`: окно n-й безответной
-        // попытки = `FAST_RTX + n * PER_RETRY_DELAY`.
+        // The second and third — the very retry path. BEFORE the fix the interval here
+        // jumped to the constant 6 s. The base is still measured, but to it
+        // the `RES-RETRY-NO-BACKOFF` back-off is added: the window of the n-th unanswered
+        // attempt = `FAST_RTX + n * PER_RETRY_DELAY`.
         for (n, w) in at.windows(2).enumerate() {
             let gap = w[1] - w[0];
             let expected = FAST_RTX + crate::consts::retry_extra_wait(n as u32 + 1);
@@ -1581,20 +1579,20 @@ mod tests {
         }
     }
 
-    /// `RES-RETRY-NO-BACKOFF`: окно каждой следующей безответной попытки
-    /// длиннее предыдущей на `PER_RETRY_DELAY` (`Resource.py:596-597`).
+    /// `RES-RETRY-NO-BACKOFF`: the window of each next unanswered attempt
+    /// is longer than the previous one by `PER_RETRY_DELAY` (`Resource.py:596-597`).
     ///
-    /// Меряем НЕ «пере-запрос пришёл» — он приходил и до правки, — а сами
-    /// интервалы и суммарный бюджет тишины до `Failed`. Контрфакт считается
-    /// на той же сцене из констант: без отката все `MAX_RETRIES + 1` окон
-    /// одинаковы, и разница обязана быть ровно [`MAX_EXTRA_WAIT`].
+    /// We measure NOT "the re-request arrived" — it did arrive before the fix — but the
+    /// intervals and the total silence budget until `Failed`. The control arm is computed
+    /// on the same scene from the constants: without back-off all `MAX_RETRIES + 1` windows
+    /// are equal, and the difference must be exactly [`MAX_EXTRA_WAIT`].
     #[test]
     fn retry_windows_grow_by_per_retry_delay() {
         use crate::consts::{MAX_EXTRA_WAIT, PER_RETRY_DELAY};
-        /// Делит нацело и `PART_RTX_TIMEOUT` (6 с), и `PER_RETRY_DELAY`
-        /// (0.5 с) — момент срабатывания попадает в сетку часов точно.
+        /// Divides evenly both `PART_RTX_TIMEOUT` (6 s) and `PER_RETRY_DELAY`
+        /// (0.5 s) — the firing moment lands exactly on the clock grid.
         const STEP: f64 = 0.25;
-        /// Потолок прогона: заведомо больше бюджета обеих рук.
+        /// Ceiling of the run: certainly more than the budget of both arms.
         const HORIZON: f64 = 600.0;
 
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1602,7 +1600,7 @@ mod tests {
         let (adv, parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx.take_request();
-        // Один part дошёл, дальше пир молчит навсегда.
+        // One part arrived, then the peer is silent forever.
         assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
 
         let (mut at, mut ticks, mut failed_at) = (Vec::new(), 0usize, None);
@@ -1620,7 +1618,7 @@ mod tests {
             now += STEP;
         }
         let failed_at = failed_at.expect("молчащий пир обязан довести до Failed");
-        // Справка об исполнении: путь пройден, а не «не упал».
+        // Production evidence: the path was traversed, not "did not crash."
         assert_eq!(
             at.len(),
             MAX_RETRIES as usize,
@@ -1628,7 +1626,7 @@ mod tests {
         );
         assert!(ticks > 600, "тиков прогнано: {ticks}");
 
-        // Каждое окно длиннее предыдущего ровно на PER_RETRY_DELAY.
+        // Each window is longer than the previous one by exactly PER_RETRY_DELAY.
         for (k, w) in at.windows(2).enumerate() {
             let gap = w[1] - w[0];
             let expected = PART_RTX_TIMEOUT + (k as f64 + 1.0) * PER_RETRY_DELAY;
@@ -1638,7 +1636,7 @@ mod tests {
             );
         }
 
-        // ЗАМЕР против контрфакта: сколько всего тишины оплачено до отказа.
+        // Against the control arm: how much silence was paid in total before the failure.
         let without_backoff = (MAX_RETRIES as f64 + 1.0) * PART_RTX_TIMEOUT;
         assert!(
             (without_backoff - 102.0).abs() < f64::EPSILON,
@@ -1656,9 +1654,9 @@ mod tests {
         );
     }
 
-    /// RESOURCE-RETRY: при полной тишине peer'а `tick` исчерпывает
-    /// `MAX_RETRIES` и помечает приём проваленным (`RxTick::Failed`) —
-    /// UI не виснет вечно.
+    /// RESOURCE-RETRY: under complete silence of the peer `tick` exhausts
+    /// `MAX_RETRIES` and marks the receive as failed (`RxTick::Failed`) —
+    /// the UI does not hang forever.
     #[test]
     fn tick_fails_after_max_retries() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1666,9 +1664,9 @@ mod tests {
         let (adv, _parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         rx.take_request();
-        // Никогда не доставляем part'ы; тикаем, продвигая часы. Шаг обязан
-        // покрывать САМОЕ длинное окно: после `RES-RETRY-NO-BACKOFF` окна
-        // растут, и шага в один `PART_RTX_TIMEOUT` уже не хватает.
+        // Never deliver the parts; tick, advancing the clock. The step must
+        // cover the LONGEST window: after `RES-RETRY-NO-BACKOFF` the windows
+        // grow, and a step of one `PART_RTX_TIMEOUT` is no longer enough.
         let step = PART_RTX_TIMEOUT + crate::consts::retry_extra_wait(MAX_RETRIES) + 0.5;
         let mut now = 0.0;
         let mut failed = false;
@@ -1682,13 +1680,13 @@ mod tests {
         assert!(failed, "приёмник обязан провалиться после MAX_RETRIES");
     }
 
-    /// `PKT-F1`: TIME_WAIT-след отвечает на СТУК и только на него.
+    /// `PKT-F1`: the TIME_WAIT trace answers a KNOCK and only it.
     ///
-    /// Три свойства, на которых стоит механизм: (1) стук — последний part —
-    /// узнаётся; (2) любой другой part, включая свой же первый, следом НЕ
-    /// считается (иначе каждый запоздавший дубль оплачивался бы лишним
-    /// `RESOURCE_PRF`); (3) след ограничен по времени, то есть память узла не
-    /// растёт с числом принятых Resource'ов.
+    /// Three properties the mechanism rests on: (1) the knock — the last part —
+    /// is recognized; (2) any other part, including its own first one, is NOT
+    /// counted as a knock (otherwise every late duplicate would be paid with an extra
+    /// `RESOURCE_PRF`); (3) the trace is time-bounded, i.e. node memory does not
+    /// grow with the number of received Resources.
     #[test]
     fn proof_echo_answers_only_the_knock_and_expires() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1715,7 +1713,7 @@ mod tests {
         );
         assert!(!echo.matches(b"chunk from another resource entirely"));
 
-        // TIME_WAIT: первый tick задаёт точку отсчёта (как у приёмника).
+        // TIME_WAIT: the first tick sets the reference point (as for the receiver).
         assert!(!echo.tick(100.0), "первый tick только ставит дедлайн");
         assert!(!echo.tick(100.0 + PROOF_ECHO_TIME_WAIT - 0.1), "ещё живой");
         assert!(
@@ -1724,23 +1722,23 @@ mod tests {
         );
     }
 
-    /// `PKT-F1b` ЗАМЕР: сколько эх стоит один собранный ресурс.
+    /// `PKT-F1b` MEASUREMENT: how many echoes one assembled resource costs.
     ///
-    /// Посылка бэклога («эхо отвечает на ЛЮБОЙ совпавший part») была НЕВЕРНА —
-    /// сверка всегда шла только с последним part'ом. Неверным был и
-    /// предложенный рецепт «различать стук и обычный ретрансмит по тому, что
-    /// у стука это последний part при собранном ресурсе»: ровно это и было
-    /// реализовано. Настоящий дефект — сверка была ЧИСТОЙ, то есть
-    /// неограниченной по числу срабатываний: обычный ретрансмит последнего
-    /// part'а неотличим от стука ПО СОДЕРЖИМОМУ, и каждое его прибытие за
-    /// 30 с TIME_WAIT оплачивалось лишним proof'ом.
+    /// The backlog premise ("the echo answers ANY matching part") was WRONG —
+    /// the check always went only against the last part. Also wrong was the
+    /// proposed recipe "tell a knock from a regular retransmission by the fact that"
+    /// the knock is the last part of an assembled resource": exactly this was
+    /// implemented. The real defect: the check was CLEAN, i.e.
+    /// unbounded in the number of firings: a regular retransmission of the last
+    /// part is indistinguishable from a knock BY CONTENT, and every arrival of it in the
+    /// 30 s TIME_WAIT was paid with an extra proof.
     ///
-    /// Меряем на одной сцене: 20 прибытий последнего part'а.
+    /// Measured on one scene: 20 arrivals of the last part.
     #[test]
     fn echo_budget_bounds_the_answers_to_the_knock_schedule() {
-        /// Прибытий последнего part'а в сцене (стуков среди них — не более
-        /// [`MAX_PROOF_KNOCKS`](crate::consts::MAX_PROOF_KNOCKS), остальное —
-        /// обычные ретрансмиты и mesh-дубли).
+        /// Arrivals of the last part in the scene (of which at most
+        /// [`MAX_PROOF_KNOCKS`](crate::consts::MAX_PROOF_KNOCKS) are knocks; the rest —
+        /// regular retransmissions and mesh duplicates).
         const ARRIVALS: usize = 20;
 
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1763,7 +1761,7 @@ mod tests {
             crate::consts::MAX_PROOF_KNOCKS as usize,
             "эхо обязано быть ограничено бюджетом стуков, а не числом прибытий"
         );
-        // Контрфакт «до»: сверка была чистой ⇒ отвечала бы на все 20.
+        // Control "before": the check was clean ⇒ it would answer all 20.
         assert!(
             echoes < ARRIVALS,
             "до правки эх было ровно столько же, сколько прибытий ({ARRIVALS})"
@@ -1771,9 +1769,9 @@ mod tests {
         assert_eq!(echo.answers_left(), 0, "бюджет израсходован");
     }
 
-    /// `PKT-F1b`: исчерпанный след обязан немедленно истечь — иначе он
-    /// дожил бы до конца TIME_WAIT, платя памятью и сверкой хеша на каждом
-    /// входящем part'е, и при этом заведомо никому не отвечая.
+    /// `PKT-F1b`: an exhausted trace must expire immediately — otherwise it
+    /// would survive to the end of TIME_WAIT, paying memory and a hash check on every
+    /// incoming part, while answering no one by construction.
     #[test]
     fn a_spent_echo_expires_without_waiting_out_time_wait() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1799,9 +1797,9 @@ mod tests {
         );
     }
 
-    /// `PKT-F1`: TIME_WAIT обязан перекрывать расписание стуков — иначе
-    /// приёмник умирает раньше последнего стука, и механизм чинит только
-    /// первые потери. Деривация в `consts.rs`, тест держит её от дрейфа.
+    /// `PKT-F1`: TIME_WAIT must overlap the knock schedule — otherwise the
+    /// receiver dies before the last knock, and the mechanism fixes only the
+    /// first losses. Derivation in `consts.rs`; a test holds it against drift.
     #[test]
     fn time_wait_outlives_the_knock_schedule() {
         let last_knock_at =
@@ -1812,10 +1810,10 @@ mod tests {
         );
     }
 
-    /// C6: демультиплексор (min-node) примеряет каждый входящий part на
-    /// всех приёмниках Link'а. Чужой part НЕ должен раздувать flow-control
-    /// приёмника-невладельца. Регрессия: при `outstanding_parts==0` хвост
-    /// `on_part` инкрементил `window`/`window_min` по несовпавшему part'у.
+    /// C6: the demultiplexer (min-node) tries each incoming part on
+    /// all receivers of the Link. A foreign part must NOT inflate the flow control
+    /// of a non-owner receiver. Regression: with `outstanding_parts==0` the tail of
+    /// `on_part` incremented `window`/`window_min` on a non-matching part.
     #[test]
     fn on_part_no_match_at_zero_outstanding_is_pure_noop() {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
@@ -1823,18 +1821,18 @@ mod tests {
         let (adv, _parts) = make_plain(&payload, sdu);
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
 
-        // Свежий приёмник: outstanding_parts==0, прогресса нет.
+        // Fresh receiver: outstanding_parts==0, no progress.
         assert_eq!(rx.outstanding_parts, 0);
         let window_before = rx.window;
         let window_min_before = rx.window_min;
         let progress_before = rx.progress_marker;
 
-        // Чужой part (не из этого ресурса) — совпадений в hashmap нет ⇒
-        // явный NoMatch (демукс использует его как «не мой»).
+        // A foreign part (not from this resource) — no matches in the hashmap ⇒
+        // an explicit NoMatch (the demux uses it as "not mine").
         let foreign = b"this chunk belongs to another resource entirely";
         assert_eq!(rx.on_part(foreign), PartOutcome::NoMatch);
 
-        // Настоящий no-op: окно и прогресс не сдвинулись.
+        // A genuine no-op: the window and progress did not move.
         assert_eq!(
             rx.window, window_before,
             "чужой part не должен растить window"
@@ -1847,10 +1845,10 @@ mod tests {
         assert_eq!(rx.received_count, 0);
     }
 
-    // ─────────────── RES-INCOMING-UNCAPPED: потолок на adv.t ───────────────
+    // ─────────────── RES-INCOMING-UNCAPPED: ceiling on adv.t ───────────────
 
-    /// Отправитель ровно на границе сегментации. Возвращает его
-    /// advertisement — тот самый, который приём обязан принять.
+    /// A sender exactly at the segmentation boundary. Returns its
+    /// advertisement — the very one that reception must accept.
     ///
     /// Built with the real `min_crypto::xor_resource_stream`, not a stub: the
     /// boundary is about how much the stream adds on top of the payload, and
@@ -1877,19 +1875,19 @@ mod tests {
         adv
     }
 
-    /// Страж потолка, и сторожит он ПАРУ величин, а не одну.
+    /// A ceiling guard, and it guards a PAIR of quantities, not one.
     ///
-    /// Наивное `adv.t <= MAX_EFFICIENT_SIZE` выглядит очевидно правильным и
-    /// отвергает наш собственный честный максимум: сегментация смотрит
-    /// `original.len()`, а в advertisement едет `t = stream.len()` — уже
-    /// зашифрованный поток. Разошлись бы они молча, а симптом был бы «крупные
-    /// вложения не доходят», и искали бы его в шифровании.
+    /// The naive `adv.t <= MAX_EFFICIENT_SIZE` looks obviously correct and
+    /// rejects our own honest maximum: segmentation looks at
+    /// `original.len()`, while the advertisement carries `t = stream.len()`, the
+    /// already-encrypted stream. If they diverged silently, the symptom would be
+    /// "large attachments do not arrive" and one would search for it in encryption.
     ///
-    /// Поэтому здесь два утверждения сразу: что граница ПРОХОДИТ и что она
-    /// проходит НЕ с запасом (`t` действительно больше `MAX_EFFICIENT_SIZE`).
-    /// Второе обязательно: без него юнит остался бы зелёным и в том случае,
-    /// если бы расширение потока однажды стало нулевым, — то есть перестал бы
-    /// сторожить ровно то, ради чего заведён.
+    /// Therefore two assertions at once: that the boundary PASSES and that it
+    /// passes NOT with a margin (`t` is indeed larger than `MAX_EFFICIENT_SIZE`).
+    /// The second is required: without it the unit would stay green even in the case
+    /// where the stream expansion once became zero — that is, it would stop
+    /// guarding exactly what it was created for.
     #[test]
     fn the_largest_honest_transfer_is_still_accepted() {
         let adv = advertisement_at_the_segmentation_boundary();
@@ -1911,9 +1909,9 @@ mod tests {
             .expect("честный максимум обязан приниматься");
     }
 
-    /// Один байт сверх потолка — отказ. Пара к руке выше: она держит нижнюю
-    /// границу окна допуска, эта — верхнюю, и порознь ни одна из них не
-    /// отличила бы «потолок на месте» от «потолка нет вовсе».
+    /// One byte over the ceiling — a refusal. A pair to the arm above: it holds the lower
+    /// bound of the admission window, this one the upper; neither alone would
+    /// distinguish "the ceiling in place" from "no ceiling at all".
     #[test]
     fn a_transfer_one_byte_over_the_cap_is_refused() {
         let mut adv = advertisement_at_the_segmentation_boundary();
@@ -1926,13 +1924,13 @@ mod tests {
         );
     }
 
-    /// Цена одного принятого приёмника ДО первого байта — числом, а не на
-    /// словах.
+    /// The cost of one accepted receiver BEFORE the first byte, as a number, not in
+    /// words.
     ///
-    /// Считается по размерам типов, а не замером RSS: аллокатор округляет, и
-    /// замер отвечал бы про него. Смысл руки — зафиксировать, что потолок на
-    /// `t` действительно СНИЖАЕТ цену, и назвать во сколько раз: пока это
-    /// число не названо, «кап завышен вшестеро» остаётся мнением.
+    /// Computed from type sizes, not by an RSS measurement: the allocator rounds, and
+    /// a measurement would answer for it. The point of the arm: to fix that the ceiling on
+    /// `t` really LOWERS the cost, and to name by how much: until this
+    /// number is named, "the cap is overstated sixfold" remains an opinion.
     #[test]
     fn the_cap_names_the_price_of_one_receiver_before_the_first_byte() {
         let per_part =

@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сгенерировать DataPacket к заданному recipient'у, вывести в stdout как KEY=VALUE.
+//! Generate a DataPacket for the given recipient, output to stdout as KEY=VALUE.
 //!
-//! Запуск:
+//! Run:
 //!   cargo run -p min-packet --example dump_data -- \
 //!     --recipient-priv-hex <128> --app min --aspect lxmf --aspect delivery \
 //!     --pair-seed-hex <64> --plaintext-hex <hex>
 //!
-//! Recipient identity создаётся из заданных priv-байт (для детерминизма).
-//! Destination — `app[.aspect…]` относительно recipient identity. The token
+//! The recipient identity is created from the given priv bytes (for determinism).
+//! Destination — `app[.aspect…]` relative to the recipient identity. The token
 //! is the single-packet envelope under the given pair (TASK-170 §8).
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in the library" (workspace lint
+// print_stdout) does not apply to it, so it is allowed locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_crypto::pair_envelope::{self, PAIR_SEED_LEN};

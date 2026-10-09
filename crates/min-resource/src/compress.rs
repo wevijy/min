@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Условное zstd-сжатие на стороне отправителя (WIRE-CRYPTO-2 S7, §4.3).
+//! Conditional zstd compression on the sender side (WIRE-CRYPTO-2 S7, §4.3).
 //!
-//! Эвристика RNS сохранена: сжимаем **только если** размер
-//! `≤ AUTO_COMPRESS_MAX_SIZE` И сжатое строго меньше сырого; иначе —
-//! сырьё (уже-сжатые jpg/png/mp4/zip остаются как есть, только разовая
-//! CPU-проба). Флаг `c` в advertisement по-прежнему «сжато/нет» — wire
-//! не форкается, меняется только алгоритм за флагом.
+//! The RNS heuristic is kept: we compress **only if** the size
+//! `≤ AUTO_COMPRESS_MAX_SIZE` AND the compressed output is strictly smaller than the raw one;
+//! otherwise — raw data (already-compressed jpg/png/mp4/zip stay as they are, only a one-off
+//! CPU probe). The `c` flag in the advertisement still means "compressed or not" — the wire
+//! is not forked; only the algorithm behind the flag changes.
 //!
-//! **S7 cutover:** алгоритм сменён bz2→zstd. Это НЕ byte-compatible с
-//! python-rns (тот ждёт bz2), но WIRE-CRYPTO-2 уже выполнил hard cutover
-//! на собственный suite (RNS-совместимость не держим, ноль пользователей).
-//! zstd даёт лучший ratio/скорость на mesh-нагрузке; уровень
-//! [`ZSTD_LEVEL`] = max-практичный (приоритет ratio над CPU — узкое место
-//! на BLE/LoRa = линк, не CPU; сжатие разовое на отправке).
+//! **S7 cutover:** the algorithm was switched bz2→zstd. This is NOT byte-compatible with
+//! python-rns (which expects bz2), but WIRE-CRYPTO-2 has already performed a hard cutover
+//! to our own suite (RNS compatibility is not kept; zero users).
+//! zstd gives the best ratio/speed on mesh load; the level
+//! [`ZSTD_LEVEL`] = max-practical (ratio is prioritized over CPU — the bottleneck
+//! on BLE/LoRa is the link, not the CPU; compression is one-off on send).
 
 use crate::consts::AUTO_COMPRESS_MAX_SIZE;
 
-/// Уровень zstd для авто-сжатия Resource. 19 = max-практичный ratio
-/// (22 — экстремум с непропорциональной ценой CPU). Slow-link rationale:
-/// линк дороже CPU, сжатие разовое.
+/// zstd level for Resource auto-compression. 19 = max-practical ratio
+/// (22 is the extreme, with a disproportionate CPU cost). Slow-link rationale:
+/// the link is more expensive than CPU; compression is one-off.
 const ZSTD_LEVEL: i32 = 19;
 
-/// Попытаться zstd-сжать `data`. Возвращает `(stream, compressed)`:
-/// что подавать в `ResourceSender::new` как `payload_stream` + флаг `c`.
-/// Сжатое возвращается ТОЛЬКО если строго короче сырого и размер
-/// исходных данных `≤ AUTO_COMPRESS_MAX_SIZE`; иначе — сырьё + `false`.
+/// Try zstd-compressing `data`. Returns `(stream, compressed)`:
+/// what to pass to `ResourceSender::new` as `payload_stream` + the `c` flag.
+/// The compressed output is returned ONLY if it is strictly shorter than the raw one and the
+/// size of the source data is `≤ AUTO_COMPRESS_MAX_SIZE`; otherwise — raw + `false`.
 pub fn auto_compress(data: &[u8]) -> (Vec<u8>, bool) {
     if data.len() > AUTO_COMPRESS_MAX_SIZE {
         return (data.to_vec(), false);
@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn compressible_payload_is_compressed() {
-        // Повторяющийся поток zstd ужмёт многократно.
+        // A repeating stream: zstd will shrink it many times over.
         let data = vec![0xABu8; 8000];
         let (stream, compressed) = auto_compress(&data);
         assert!(compressed, "повторяющиеся данные должны сжаться");
@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn incompressible_payload_stays_raw() {
-        // LCG-«случайный» поток zstd не ужмёт ⇒ остаётся сырым.
+        // An LCG "random" stream: zstd will not shrink it ⇒ it stays raw.
         let mut data = vec![0u8; 8000];
         let mut s: u32 = 0xDEADBEEF;
         for b in data.iter_mut() {

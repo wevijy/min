@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Крипто-примитивы Min. WIRE-CRYPTO-2 cutover: wire-конверты (identity /
-//! propagation / …) — XChaCha20-Poly1305 AEAD ([`aead`]) под suite-tag ([`suite`]);
-//! HKDF-SHA256 для derived keys. RNS-совместимость на wire НЕ держится (hard
+//! Min crypto primitives. WIRE-CRYPTO-2 cutover: wire envelopes (identity /
+//! propagation / …) — XChaCha20-Poly1305 AEAD ([`aead`]) under the suite tag ([`suite`]);
+//! HKDF-SHA256 for derived keys. RNS compatibility on the wire is NOT maintained (hard
 //! cutover). `Token` (AES-256-CBC+HMAC) survives only in at-rest sealing
 //! ([`at_rest`]).
 //!
@@ -9,10 +9,10 @@
 //! ```text
 //! ephemeral_pub_x25519 (32) || hint (8) || suite_tag (1) || nonce (24) || ciphertext || poly1305_tag (16)
 //! ```
-//! The classic identity envelope left the wire in step 6д; its module is gone.
+//! The classic identity envelope left the wire in step 6d; its module is gone.
 //!
-//! HKDF-семантика по `RNS/Cryptography/HKDF.py`; код не копируется — реализация
-//! по описанию.
+//! HKDF semantics follow `RNS/Cryptography/HKDF.py`; the code is not copied — the implementation
+//! is based on its description.
 
 pub mod aead;
 pub mod at_rest;

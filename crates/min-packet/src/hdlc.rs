@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! HDLC-кадрирование для байтовых потоков (TCP/serial).
+//! HDLC framing for byte streams (TCP/serial).
 //!
-//! Стандартный HDLC:
-//! - `FLAG = 0x7E` — разделитель кадров.
-//! - `ESC = 0x7D` — escape-байт.
-//! - `ESC_MASK = 0x20` — XOR-маска для escape.
+//! Standard HDLC:
+//! - `FLAG = 0x7E` — frame delimiter.
+//! - `ESC = 0x7D` — escape byte.
+//! - `ESC_MASK = 0x20` — XOR mask for the escape.
 //!
-//! Encode: `FLAG + escape(payload) + FLAG`. Decode: разделить по FLAG, развернуть escape.
+//! Encode: `FLAG + escape(payload) + FLAG`. Decode: split on FLAG, unescape.
 //!
-//! **Важно про порядок escape:** сначала экранируем `ESC`, потом `FLAG`.
-//! Если сделать наоборот, `0x7E` превратится в `0x7D 0x5E`, потом `0x7D` сам экранируется → коллапс.
-//! Reference `python-rns/Interfaces/TCPInterface.py::HDLC.escape` использует тот же порядок.
+//! **Important about the escape order:** escape `ESC` first, then `FLAG`.
+//! Reversed, `0x7E` becomes `0x7D 0x5E`, and then `0x7D` escapes itself → collapse.
+//! Reference `python-rns/Interfaces/TCPInterface.py::HDLC.escape` uses the same order.
 
 use thiserror::Error;
 
@@ -26,7 +26,7 @@ pub enum HdlcError {
     EmptyFrame,
 }
 
-/// Заэкранировать payload и обернуть в FLAG-границы.
+/// Escape the payload and wrap it in FLAG boundaries.
 pub fn hdlc_encode(payload: &[u8]) -> Vec<u8> {
     let escaped = escape(payload);
     let mut out = Vec::with_capacity(escaped.len() + 2);
@@ -36,7 +36,7 @@ pub fn hdlc_encode(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Развернуть escape внутри одного frame (без FLAG-границ).
+/// Unescape inside one frame (without FLAG boundaries).
 pub fn hdlc_decode_frame(frame_inner: &[u8]) -> Result<Vec<u8>, HdlcError> {
     if frame_inner.is_empty() {
         return Err(HdlcError::EmptyFrame);
@@ -56,12 +56,12 @@ pub fn hdlc_decode_frame(frame_inner: &[u8]) -> Result<Vec<u8>, HdlcError> {
     Ok(out)
 }
 
-/// Выделить все **полные** кадры из `rx_buf` и выбросить потреблённые байты.
+/// Extract all **complete** frames from `rx_buf` and drop the consumed bytes.
 ///
-/// Единственный правильный паттерн дренажа rx-буфера — единая точка для
-/// инварианта `consumed` (см. [`split_hdlc_frames_consumed`]): раньше три
-/// transport-call-сайта копипастили split+collect+drain, и рассинхронизация
-/// этого блока уже была причиной silent frame loss.
+/// The only correct pattern for draining the rx buffer — a single point for
+/// the `consumed` invariant (see [`split_hdlc_frames_consumed`]): previously three
+/// transport call sites copy-pasted split+collect+drain, and the desync of
+/// this block was already the cause of a silent frame loss.
 pub fn drain_hdlc_frames(rx_buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
     let (frame_slices, consumed) = split_hdlc_frames_consumed(rx_buf);
     let frames: Vec<Vec<u8>> = frame_slices.into_iter().map(|f| f.to_vec()).collect();
@@ -71,21 +71,21 @@ pub fn drain_hdlc_frames(rx_buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
     frames
 }
 
-/// Разделить байтовый поток на frame-payload'ы по FLAG-границам,
-/// дополнительно вернув `consumed` —
-/// сколько байт от начала потока можно безопасно выбросить из буфера.
+/// Split the byte stream into frame payloads on FLAG boundaries,
+/// additionally returning `consumed` —
+/// how many bytes from the start of the stream can safely be dropped from the buffer.
 ///
-/// `consumed` указывает СРАЗУ ЗА закрывающий FLAG последнего **полного**
-/// кадра (либо за FLAG, закрывший пустую keep-alive-пару). Байты после —
-/// частично принятый следующий кадр, **включая его открывающий FLAG** —
-/// остаются в буфере до следующего чтения.
+/// `consumed` points RIGHT AFTER the closing FLAG of the last **complete**
+/// frame (or after the FLAG that closed an empty keep-alive pair). The bytes after it are
+/// a partially received next frame, **including its opening FLAG** —
+/// they stay in the buffer until the next read.
 ///
-/// Дренаж «по последнему FLAG буфера» (старый паттерн caller'ов) терял
-/// кадр целиком: если открывающий FLAG следующего кадра уже пришёл, а
-/// тело — нет, drain съедал этот FLAG, и на доприёме байты кадра
-/// выглядели как мусор до первого FLAG → silent drop. Под нагрузкой
-/// (несколько кадров на один read) это давало стохастическую потерю
-/// пакетов на надёжном TCP.
+/// Draining "by the last FLAG of the buffer" (the old caller pattern) lost a
+/// frame entirely: if the opening FLAG of the next frame had already arrived, but
+/// the body had not, the drain ate that FLAG, and on the rest of reception the frame's bytes
+/// looked like garbage up to the first FLAG → a silent drop. Under load
+/// (several frames per read) this gave a stochastic loss of
+/// packets on reliable TCP.
 pub fn split_hdlc_frames_consumed(stream: &[u8]) -> (Vec<&[u8]>, usize) {
     let mut frames = Vec::new();
     let mut consumed = 0;
@@ -105,12 +105,12 @@ pub fn split_hdlc_frames_consumed(stream: &[u8]) -> (Vec<&[u8]>, usize) {
         }
         if i > start {
             frames.push(&stream[start..i]);
-            // Закрывающий FLAG полного кадра потреблён; следующий кадр
-            // принесёт свой открывающий FLAG.
+            // The closing FLAG of a complete frame is consumed; the next frame
+            // will bring its own opening FLAG.
             consumed = i + 1;
         } else {
-            // Пустая FLAG-пара (keep-alive): предыдущий FLAG потреблён,
-            // текущий (i) оставляем — он может открывать следующий кадр.
+            // An empty FLAG pair (keep-alive): the previous FLAG is consumed,
+            // the current one (i) is left — it may open the next frame.
             consumed = i;
         }
     }
@@ -118,7 +118,7 @@ pub fn split_hdlc_frames_consumed(stream: &[u8]) -> (Vec<&[u8]>, usize) {
 }
 
 fn escape(data: &[u8]) -> Vec<u8> {
-    // Порядок важен: сначала ESC, потом FLAG.
+    // The order matters: ESC first, then FLAG.
     let mut out = Vec::with_capacity(data.len() + data.len() / 16);
     for &b in data {
         if b == ESC {
@@ -160,11 +160,11 @@ mod tests {
 
     #[test]
     fn escape_byte_layout() {
-        // Точные байты для ESC: 0x7D → 0x7D 0x5D (0x7D ^ 0x20).
+        // Exact bytes for ESC: 0x7D → 0x7D 0x5D (0x7D ^ 0x20).
         assert_eq!(escape(&[0x7D]), vec![0x7D, 0x5D]);
         // 0x7E → 0x7D 0x5E.
         assert_eq!(escape(&[0x7E]), vec![0x7D, 0x5E]);
-        // Не-специальные байты без изменений.
+        // Non-special bytes unchanged.
         assert_eq!(escape(&[0x01, 0xAB]), vec![0x01, 0xAB]);
     }
 
@@ -175,22 +175,22 @@ mod tests {
         assert!(matches!(err, HdlcError::DanglingEsc));
     }
 
-    /// Регрессия silent frame loss: полный кадр + открывающий FLAG и
-    /// начало следующего кадра в одном батче. `consumed` обязан
-    /// остановиться ПЕРЕД открывающим FLAG частичного кадра — иначе
-    /// drain уничтожает границу и кадр теряется при доприёме.
+    /// Regression of silent frame loss: a complete frame + the opening FLAG and
+    /// the start of the next frame in one batch. `consumed` must
+    /// stop BEFORE the opening FLAG of the partial frame — otherwise
+    /// the drain destroys the boundary and the frame is lost on the rest of reception.
     #[test]
     fn consumed_stops_before_partial_frame_opening_flag() {
-        // F p1 F | F p2-нач…  (read оборвался посреди p2)
+        // F p1 F | F p2-start…  (the read broke off in the middle of p2)
         let mut stream = hdlc_encode(b"p1");
         let p2_full = hdlc_encode(b"payload-two");
-        stream.extend_from_slice(&p2_full[..5]); // FLAG + 4 байта p2
+        stream.extend_from_slice(&p2_full[..5]); // FLAG + 4 bytes of p2
         let (frames, consumed) = split_hdlc_frames_consumed(&stream);
         assert_eq!(frames, vec![b"p1".as_slice()]);
-        // Потреблён ровно первый кадр (FLAG p1 FLAG = 4 байта).
+        // Exactly the first frame was consumed (FLAG p1 FLAG = 4 bytes).
         assert_eq!(consumed, 4);
 
-        // Доприём остатка: буфер после drain(..consumed) + rest → p2 цел.
+        // The rest of reception: the buffer after drain(..consumed) + rest → p2 intact.
         let mut rest_buf = stream[consumed..].to_vec();
         rest_buf.extend_from_slice(&p2_full[5..]);
         let (frames2, consumed2) = split_hdlc_frames_consumed(&rest_buf);
@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(consumed2, rest_buf.len());
     }
 
-    /// Полный кадр без хвоста: consumed = вся длина (включая закрывающий FLAG).
+    /// A complete frame without a tail: consumed = the whole length (incl. the closing FLAG).
     #[test]
     fn consumed_covers_whole_complete_frame() {
         let stream = hdlc_encode(b"solo");
@@ -207,18 +207,18 @@ mod tests {
         assert_eq!(consumed, stream.len());
     }
 
-    /// Нет полного кадра (partial без закрывающего FLAG) — ничего не потребляем.
+    /// No complete frame (a partial without the closing FLAG) — nothing is consumed.
     #[test]
     fn consumed_zero_when_no_complete_frame() {
         let full = hdlc_encode(b"partial-me");
-        let stream = &full[..full.len() - 1]; // без закрывающего FLAG
+        let stream = &full[..full.len() - 1]; // without the closing FLAG
         let (frames, consumed) = split_hdlc_frames_consumed(stream);
         assert!(frames.is_empty());
         assert_eq!(consumed, 0);
     }
 
-    /// Keep-alive FLAG-флуд не растит буфер бесконечно: consumed двигается,
-    /// оставляя максимум один trailing FLAG (потенциальный opener).
+    /// A keep-alive FLAG flood does not grow the buffer indefinitely: consumed advances,
+    /// leaving at most one trailing FLAG (a potential opener).
     #[test]
     fn consumed_advances_on_keepalive_flags() {
         let stream = [FLAG, FLAG, FLAG, FLAG];
@@ -227,14 +227,14 @@ mod tests {
         assert_eq!(consumed, stream.len() - 1);
     }
 
-    /// drain_hdlc_frames: буферный сценарий регрессии frame-loss —
-    /// полный кадр + начало следующего в одном батче; после дренажа
-    /// доприём остатка возвращает второй кадр целым.
+    /// drain_hdlc_frames: the buffer scenario of the frame-loss regression —
+    /// a complete frame + the start of the next one in one batch; after the drain,
+    /// the rest of reception returns the second frame whole.
     #[test]
     fn drain_keeps_partial_frame_in_buffer() {
         let mut rx_buf = hdlc_encode(b"p1");
         let p2_full = hdlc_encode(b"payload-two");
-        rx_buf.extend_from_slice(&p2_full[..5]); // FLAG + 4 байта p2
+        rx_buf.extend_from_slice(&p2_full[..5]); // FLAG + 4 bytes of p2
 
         let frames = drain_hdlc_frames(&mut rx_buf);
         assert_eq!(frames, vec![b"p1".to_vec()]);
@@ -250,7 +250,7 @@ mod tests {
         assert!(rx_buf.is_empty());
     }
 
-    /// Back-to-back кадры: оба возвращаются, consumed = вся длина.
+    /// Back-to-back frames: both are returned, consumed = the whole length.
     #[test]
     fn consumed_back_to_back_frames() {
         let mut stream = hdlc_encode(b"one");

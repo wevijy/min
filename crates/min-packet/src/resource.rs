@@ -1,71 +1,71 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Resource wire-codec (RNS-Шаг RES). Reference: `python-rns/RNS/Resource.py`.
+//! Resource wire codec (RNS step RES). Reference: `python-rns/RNS/Resource.py`.
 //!
-//! `Resource` передаёт произвольный объём данных поверх Link: нарезка на
-//! part'ы (`context=RESOURCE` 0x01), `ResourceAdvertisement` (умsgpack-дикт,
-//! `context=RESOURCE_ADV` 0x02), запрос part'ов (`RESOURCE_REQ` 0x03),
-//! hashmap-update (`RESOURCE_HMU` 0x04), proof (`RESOURCE_PRF` 0x05), отмены
-//! инициатором/получателем (`RESOURCE_ICL` 0x06 / `RESOURCE_RCL` 0x07).
+//! `Resource` transfers an arbitrary amount of data over a Link: slicing into
+//! parts (`context=RESOURCE` 0x01), `ResourceAdvertisement` (umsgpack dict,
+//! `context=RESOURCE_ADV` 0x02), part requests (`RESOURCE_REQ` 0x03),
+//! hashmap update (`RESOURCE_HMU` 0x04), proof (`RESOURCE_PRF` 0x05), cancels
+//! by the initiator/receiver (`RESOURCE_ICL` 0x06 / `RESOURCE_RCL` 0x07).
 //!
-//! Слой-разделение (зеркало `channel`↔`min-channel`): здесь — **wire-codec
-//! константы и framing** (нижний слой, min-packet); state-machine
-//! (window/retry/watchdog/segmentation) — крейт `min-resource`.
+//! Layer split (mirrors `channel` ↔ `min-channel`): here are the **wire codec
+//! constants and framing** (the lower layer, min-packet); the state machine
+//! (window/retry/watchdog/segmentation) is the `min-resource` crate.
 //!
-//! Якоря выведены из `python-rns` константно (НЕ runtime — урок
-//! `MAX_DATA_LEN` Buffer S4b: детерминизм нарезки).
+//! The anchors are derived from `python-rns` as constants (NOT at runtime — the lesson
+//! of `MAX_DATA_LEN` in Buffer S4b: slicing determinism).
 //!
-//! R0 (context-байты + якоря) и R1 (кодек) оба поставлены — они ниже в этом
-//! же файле. `ResourceAdvertisement::{pack,unpack}` сверены byte-exact с
-//! РЕАЛЬНЫМ python-rns 1.2.5 (`tests/interop/resource_vectors.json`,
-//! тесты в `tests/resource_compat.rs`); golden'ы есть у ADV (wire + flags),
-//! REQ и HMU. У PRF/ICL/RCL кодек pack-only и без golden'а — payload там
-//! `hash ‖ proof` / голый `hash`, разбор делает получатель Link'а.
+//! R0 (context bytes + anchors) and R1 (codec) are both in place — they are below in
+//! this same file. `ResourceAdvertisement::{pack,unpack}` are checked byte-exact against
+//! a REAL python-rns 1.2.5 (`tests/interop/resource_vectors.json`, tests in
+//! `tests/resource_compat.rs`); golden vectors exist for ADV (wire + flags), REQ and
+//! HMU. PRF/ICL/RCL codecs are pack-only with no golden vector — their payload is
+//! `hash ‖ proof` / a bare `hash`; the Link receiver parses it.
 
-/// `Packet.RESOURCE` — part потока Resource. (`Resource.py` →
+/// `Packet.RESOURCE` — a part of a Resource stream. (`Resource.py` →
 /// `RNS.Packet(link, data, context=RNS.Packet.RESOURCE)`.)
 pub const RESOURCE_CONTEXT: u8 = 0x01;
-/// `Packet.RESOURCE_ADV` — `ResourceAdvertisement` (umsgpack-дикт).
+/// `Packet.RESOURCE_ADV` — `ResourceAdvertisement` (umsgpack dict).
 pub const RESOURCE_ADV_CONTEXT: u8 = 0x02;
-/// `Packet.RESOURCE_REQ` — запрос недостающих part'ов получателем.
+/// `Packet.RESOURCE_REQ` — request for missing parts by the receiver.
 pub const RESOURCE_REQ_CONTEXT: u8 = 0x03;
-/// `Packet.RESOURCE_HMU` — hashmap-update (продолжение карты хешей).
+/// `Packet.RESOURCE_HMU` — hashmap update (continuation of the hash map).
 pub const RESOURCE_HMU_CONTEXT: u8 = 0x04;
-/// `Packet.RESOURCE_PRF` — proof завершения (`packet_type=PROOF`).
+/// `Packet.RESOURCE_PRF` — completion proof (`packet_type=PROOF`).
 pub const RESOURCE_PRF_CONTEXT: u8 = 0x05;
-/// `Packet.RESOURCE_ICL` — отмена инициатором (initiator cancel).
+/// `Packet.RESOURCE_ICL` — cancel by the initiator (initiator cancel).
 pub const RESOURCE_ICL_CONTEXT: u8 = 0x06;
-/// `Packet.RESOURCE_RCL` — отмена/reject получателем (receiver cancel).
+/// `Packet.RESOURCE_RCL` — cancel/reject by the receiver (receiver cancel).
 pub const RESOURCE_RCL_CONTEXT: u8 = 0x07;
 
-/// `Resource.MAPHASH_LEN` — длина map-хеша part'а (`get_map_hash` =
+/// `Resource.MAPHASH_LEN` — length of a part's map hash (`get_map_hash` =
 /// `full_hash(data+random_hash)[:4]`).
 pub const MAPHASH_LEN: usize = 4;
 
-/// `Resource.HASHMAP_IS_NOT_EXHAUSTED` — сентинел-байт `request_data[0]`
-/// в `RESOURCE_REQ`: hashmap получателя ещё содержит хеши (`:139`).
+/// `Resource.HASHMAP_IS_NOT_EXHAUSTED` — sentinel byte `request_data[0]`
+/// in `RESOURCE_REQ`: the receiver's hashmap still contains hashes (`:139`).
 pub const HASHMAP_IS_NOT_EXHAUSTED: u8 = 0x00;
-/// `Resource.HASHMAP_IS_EXHAUSTED` — hashmap исчерпан, нужен HMU
-/// (`:140`); следом в payload идёт `last_map_hash[MAPHASH_LEN]`.
+/// `Resource.HASHMAP_IS_EXHAUSTED` — the hashmap is exhausted, HMU needed
+/// (`:140`); the payload then carries `last_map_hash[MAPHASH_LEN]`.
 pub const HASHMAP_IS_EXHAUSTED: u8 = 0xFF;
 
-/// `Resource.RANDOM_HASH_SIZE` — префикс случайного хеша перед телом
+/// `Resource.RANDOM_HASH_SIZE` — the random hash prefix before the body
 /// (`data = get_random_hash()[:4] + payload`).
 pub const RANDOM_HASH_SIZE: usize = 4;
 
-/// `ResourceAdvertisement.OVERHEAD` — резерв под не-`m` поля
-/// advertisement-дикта при расчёте `HASHMAP_MAX_LEN`.
+/// `ResourceAdvertisement.OVERHEAD` — reserve for the non-`m` fields of the
+/// advertisement dict when computing `HASHMAP_MAX_LEN`.
 pub const ADV_OVERHEAD: usize = 134;
 
 /// `ResourceAdvertisement.HASHMAP_MAX_LEN` =
 /// `floor((Link.MDU - OVERHEAD) / MAPHASH_LEN)`.
-/// Запинено константно: `floor((431 - 134) / 4) = 74`.
+/// Pinned as a constant: `floor((431 - 134) / 4) = 74`.
 ///
-/// **431 здесь — RNS-овский `Link.MDU`, и это НЕ опечатка.** Число живёт на
-/// проводе: `HASHMAP_MAX_LEN` определяет размер поля advertisement'а и
-/// запинено против python-rns (`resource_compat.rs`). Наш собственный
-/// `SDU` с `PKT-F12b` равен `mtu::LINK_MDU` = 414, но пересчитывать по нему
-/// ЭТУ константу нельзя — сломается interop. Связи между ними нет: тут
-/// литерал, деривация приведена как справка о происхождении.
+/// **431 here is RNS's `Link.MDU`, and this is NOT a typo.** The number lives on
+/// the wire: `HASHMAP_MAX_LEN` determines the size of the advertisement field and is
+/// pinned against python-rns (`resource_compat.rs`). Our own `SDU` with `PKT-F12b`
+/// equals `mtu::LINK_MDU` = 414, but THIS constant must not be recalculated from it —
+/// interop would break. There is no link between them: here it is a literal, and the
+/// derivation is given as a provenance note.
 pub const HASHMAP_MAX_LEN: usize = 74;
 
 /// `ResourceAdvertisement.COLLISION_GUARD_SIZE` =
@@ -75,56 +75,56 @@ pub const COLLISION_GUARD_SIZE: usize = 224;
 // --- ResourceAdvertisement flag-byte layout (`Resource.py:1307`) ---
 // `f = 0x00 | x<<5 | p<<4 | u<<3 | s<<2 | c<<1 | e`
 // e=encrypted, c=compressed, s=split, u=is_request, p=is_response,
-// x=has_metadata. Распаковка зеркальна (`unpack`: `(f>>n)&1`).
-/// Бит `e` — encrypted (позиция 0).
+// x=has_metadata. Unpacking is the mirror (`unpack`: `(f>>n)&1`).
+/// Bit `e` — encrypted (position 0).
 pub const ADV_FLAG_ENCRYPTED_SHIFT: u8 = 0;
-/// Бит `c` — compressed (позиция 1).
+/// Bit `c` — compressed (position 1).
 pub const ADV_FLAG_COMPRESSED_SHIFT: u8 = 1;
-/// Бит `s` — split (позиция 2).
+/// Bit `s` — split (position 2).
 pub const ADV_FLAG_SPLIT_SHIFT: u8 = 2;
-/// Бит `u` — is_request (позиция 3).
+/// Bit `u` — is_request (position 3).
 pub const ADV_FLAG_IS_REQUEST_SHIFT: u8 = 3;
-/// Бит `p` — is_response (позиция 4).
+/// Bit `p` — is_response (position 4).
 pub const ADV_FLAG_IS_RESPONSE_SHIFT: u8 = 4;
-/// Бит `x` — has_metadata (позиция 5).
+/// Bit `x` — has_metadata (position 5).
 pub const ADV_FLAG_HAS_METADATA_SHIFT: u8 = 5;
 
 use thiserror::Error;
 
-/// Лимит вложенности при `skip_value` (forward-compat) — DoS-резист
-/// (паттерн MSGR-EPHEMERAL E2 `MAX_SKIP_DEPTH`).
+/// Nesting limit for `skip_value` (forward-compat) — DoS resistance
+/// (the MSGR-EPHEMERAL E2 `MAX_SKIP_DEPTH` pattern).
 const MAX_SKIP_DEPTH: u32 = 32;
 
-/// Ошибка кодека Resource-advertisement (msgpack-subset).
+/// Error of the Resource advertisement codec (msgpack subset).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ResourceCodecError {
-    /// Усечённый/битый msgpack-буфер.
+    /// Truncated/broken msgpack buffer.
     #[error("truncated or malformed msgpack at offset {0}")]
     Truncated(usize),
-    /// Корневой объект advertisement — не map.
+    /// The root advertisement object is not a map.
     #[error("expected msgpack map, got prefix {0:#04x}")]
     NotAMap(u8),
-    /// Отсутствует обязательный ключ advertisement (`t/d/n/h/r/o/i/l/q/f/m`).
+    /// A required advertisement key is missing (`t/d/n/h/r/o/i/l/q/f/m`).
     #[error("missing required advertisement key '{0}'")]
     MissingKey(char),
-    /// Значение ключа имеет неверный msgpack-тип.
+    /// The key's value has the wrong msgpack type.
     #[error("wrong msgpack type for key '{0}'")]
     WrongType(char),
-    /// Целое не помещается в u64 либо отрицательное (adv-поля ≥0).
+    /// The integer does not fit in u64 or is negative (adv fields are ≥0).
     #[error("integer out of range / negative")]
     IntRange,
-    /// Превышен лимит вложенности при skip (forward-compat DoS-guard).
+    /// The nesting limit on skip was exceeded (forward-compat DoS guard).
     #[error("skip depth exceeded")]
     SkipDepth,
 }
 
 // ───────────────── umsgpack-subset writer (Python-3 path) ──────────
-// Транскрипт `RNS/vendor/umsgpack.py` (`compatibility=False`):
+// Transcript of `RNS/vendor/umsgpack.py` (`compatibility=False`):
 //   _pack_integer (obj>=0): <128 fixint | <2^8 0xcc | <2^16 0xcd |
 //                           <2^32 0xce | <2^64 0xcf  (BE)
-//   _pack_binary: <2^8 0xc4 | <2^16 0xc5 | <2^32 0xc6  (НЕТ fixstr —
-//                 даже пустые bytes = 0xc4 0x00)
-//   _pack_string: len<32 → 0xa0|len (fixstr) — ключи 1-симв.
+//   _pack_binary: <2^8 0xc4 | <2^16 0xc5 | <2^32 0xc6  (NO fixstr —
+//                 even empty bytes = 0xc4 0x00)
+//   _pack_string: len<32 → 0xa0|len (fixstr) — 1-char keys
 //   _pack_nil: 0xc0 ; _pack_map: len<16 → 0x80|len
 
 fn mp_write_uint(out: &mut Vec<u8>, v: u64) {
@@ -160,7 +160,7 @@ fn mp_write_bin(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// Однобуквенный ключ → fixstr (`0xa0 | 1`).
+/// One-letter key → fixstr (`0xa0 | 1`).
 fn mp_write_key(out: &mut Vec<u8>, k: char) {
     out.push(0xa0 | 1);
     out.push(k as u8);
@@ -208,7 +208,7 @@ impl<'a> Cur<'a> {
         Ok(v)
     }
 
-    /// Длина map по prefix (fixmap / map16 / map32).
+    /// Map length from the prefix (fixmap / map16 / map32).
     fn read_map_len(&mut self) -> Result<usize, ResourceCodecError> {
         let p = self.u8()?;
         match p {
@@ -219,7 +219,7 @@ impl<'a> Cur<'a> {
         }
     }
 
-    /// Прочитать 1-символьный строковый ключ; не-str → None (skip-кейс).
+    /// Read a 1-character string key; a non-str → None (skip case).
     fn read_key(&mut self) -> Result<Option<char>, ResourceCodecError> {
         let p = self.u8()?;
         let len = match p {
@@ -228,7 +228,7 @@ impl<'a> Cur<'a> {
             0xda => self.be(2)? as usize,
             0xdb => self.be(4)? as usize,
             _ => {
-                // Ключ не строка — откатываем 1 байт, skip целиком.
+                // Key is not a string — roll back 1 byte, skip entirely.
                 self.i -= 1;
                 return Ok(None);
             }
@@ -267,8 +267,8 @@ impl<'a> Cur<'a> {
             .ok_or(ResourceCodecError::Truncated(self.i))
     }
 
-    /// Generic skip любого msgpack-значения (forward-compat: чужой
-    /// RNS-клиент мог дописать ключи). Depth-bounded (DoS-guard).
+    /// Generic skip of any msgpack value (forward-compat: a foreign
+    /// RNS client may have appended keys). Depth-bounded (DoS guard).
     fn skip_value(&mut self, depth: u32) -> Result<(), ResourceCodecError> {
         if depth > MAX_SKIP_DEPTH {
             return Err(ResourceCodecError::SkipDepth);
@@ -354,7 +354,7 @@ pub fn compose_adv_flags(e: bool, c: bool, s: bool, u: bool, p: bool, x: bool) -
         | (x as u8) << ADV_FLAG_HAS_METADATA_SHIFT
 }
 
-/// Обратное `compose_adv_flags`: `(e,c,s,u,p,x)` из `f`
+/// Inverse of `compose_adv_flags`: `(e,c,s,u,p,x)` from `f`
 /// (`Resource.py:1374-1379`: `(f>>n)&1`).
 pub fn decompose_adv_flags(f: u8) -> (bool, bool, bool, bool, bool, bool) {
     let bit = |sh: u8| (f >> sh) & 1 == 1;
@@ -368,19 +368,20 @@ pub fn decompose_adv_flags(f: u8) -> (bool, bool, bool, bool, bool, bool) {
     )
 }
 
-/// `ResourceAdvertisement` — umsgpack-дикт, едет в пакете
+/// `ResourceAdvertisement` — umsgpack dict, travels in the packet
+/// `context=RESOURCE_ADV` (0x02). Reference: `Resource.py:1234-1381`.
 /// `context=RESOURCE_ADV` (0x02). Reference: `Resource.py:1234-1381`.
 ///
-/// Поля = ключи дикта в **порядке вставки** (umsgpack пакует
-/// `dict.items()` как есть — порядок критичен для byte-exact):
+/// The fields are the dict keys in **insertion order** (umsgpack packs
+/// `dict.items()` as is — the order is critical for byte-exact output):
 /// `t,d,n,h,r,o,i,l,q,f,m`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceAdvertisement {
-    /// `t` — transfer size (длина зашифрованного потока).
+    /// `t` — transfer size (length of the encrypted stream).
     pub t: u64,
     /// `d` — total uncompressed data size.
     pub d: u64,
-    /// `n` — общее число part'ов (НЕ срез сегмента).
+    /// `n` — total number of parts (NOT the segment slice).
     pub n: u64,
     /// `h` — resource hash (`full_hash(data+random_hash)`, 32B).
     pub h: Vec<u8>,
@@ -392,24 +393,24 @@ pub struct ResourceAdvertisement {
     pub i: u64,
     /// `l` — total segments.
     pub l: u64,
-    /// `q` — request id (None либо bytes).
+    /// `q` — request id (None or bytes).
     pub q: Option<Vec<u8>>,
     /// `f` — flag-byte (`compose_adv_flags`).
     pub f: u8,
-    /// `m` — **полный** hashmap (`n*MAPHASH_LEN` байт); `pack(segment)`
-    /// сам нарезает по `HASHMAP_MAX_LEN`.
+    /// `m` — the **full** hashmap (`n*MAPHASH_LEN` bytes); `pack(segment)`
+    /// slices it by `HASHMAP_MAX_LEN` itself.
     pub m: Vec<u8>,
 }
 
 impl ResourceAdvertisement {
-    /// Сериализация сегмента `segment` (0-based) — точная копия
-    /// `ResourceAdvertisement.pack(segment)`: emit'ит **полный** `n`,
-    /// но `m` = срез `[seg*HASHMAP_MAX_LEN .. min((seg+1)*HML, n)]`
-    /// (по `MAPHASH_LEN`-байт на part). Дикт-порядок `t,d,n,h,r,o,i,l,q,f,m`.
+    /// Serialize segment `segment` (0-based) — an exact copy of
+    /// `ResourceAdvertisement.pack(segment)`: it emits the **full** `n`,
+    /// but `m` = the slice `[seg*HASHMAP_MAX_LEN .. min((seg+1)*HML, n)]`
+    /// (`MAPHASH_LEN` bytes per part). Dict order `t,d,n,h,r,o,i,l,q,f,m`.
     pub fn pack(&self, segment: usize) -> Vec<u8> {
         let hashmap_start = segment * HASHMAP_MAX_LEN;
         let hashmap_end = ((segment + 1) * HASHMAP_MAX_LEN).min(self.n as usize);
-        // python: hashmap += self.m[i*4:(i+1)*4] для i in [start,end)
+        // python: hashmap += self.m[i*4:(i+1)*4] for i in [start,end)
         let (bs, be) = if hashmap_start >= hashmap_end {
             (0, 0)
         } else {
@@ -450,10 +451,10 @@ impl ResourceAdvertisement {
         out
     }
 
-    /// Десериализация (`ResourceAdvertisement.unpack`). Порядок ключей
-    /// НЕ важен; неизвестные ключи (forward-compat: чужой RNS) —
-    /// `skip_value` (depth-bound). Отсутствие обязательного ключа =
-    /// `MissingKey` (python: `KeyError` → drop resource).
+    /// Deserialize (`ResourceAdvertisement.unpack`). The key order is NOT
+    /// important; unknown keys (forward-compat: a foreign RNS) go through
+    /// `skip_value` (depth-bounded). A missing required key = `MissingKey`
+    /// (python: `KeyError` → drop the resource).
     pub fn unpack(data: &[u8]) -> Result<Self, ResourceCodecError> {
         let mut c = Cur { b: data, i: 0 };
         let entries = c.read_map_len()?;
@@ -490,7 +491,7 @@ impl ResourceAdvertisement {
                 }
                 Some('f') => f = Some(c.read_uint()?),
                 Some('m') => m = Some(c.read_bin()?),
-                Some(_) | None => c.skip_value(0)?, // unknown key либо не-str
+                Some(_) | None => c.skip_value(0)?, // unknown key or non-str
             }
         }
 
@@ -511,22 +512,22 @@ impl ResourceAdvertisement {
         })
     }
 
-    /// `(e,c,s,u,p,x)` из `self.f` (`decompose_adv_flags`).
+    /// `(e,c,s,u,p,x)` from `self.f` (`decompose_adv_flags`).
     pub fn flags(&self) -> (bool, bool, bool, bool, bool, bool) {
         decompose_adv_flags(self.f)
     }
 }
 
-/// Длина `Identity.HASHLENGTH//8` (full_hash, SHA-256) — 32 байта.
-/// Resource-`hash`/`proof`/`req`-поля используют именно её.
+/// Length of `Identity.HASHLENGTH//8` (full_hash, SHA-256) — 32 bytes.
+/// The Resource `hash`/`proof`/`req` fields use exactly this.
 pub const RESOURCE_HASH_LEN: usize = 32;
 
-// ───────── 5 малых Resource-payload (Resource.py, транскрипт) ─────
-// Тела пакетов едут как `data` пакета с соответствующим context-байтом
-// (шифруются link-session-key — не здесь). Reference в каждой fn.
+// ───────── 5 small Resource payloads (Resource.py, transcript) ─────
+// The packet bodies travel as the `data` of a packet with the matching context byte
+// (encrypted with the link session key — not here). Reference in each fn.
 
 /// `RESOURCE_REQ` payload (`request_next`, `Resource.py:959-966`):
-/// `[exhausted] (+ last_map_hash[4] если exhausted) + hash[32] +
+/// `[exhausted] (+ last_map_hash[4] if exhausted) + hash[32] +
 /// requested_hashes` (k×`MAPHASH_LEN`). `exhausted` ∈
 /// {`HASHMAP_IS_NOT_EXHAUSTED`=0x00, `HASHMAP_IS_EXHAUSTED`=0xFF}.
 pub fn pack_resource_req(
@@ -545,22 +546,22 @@ pub fn pack_resource_req(
     out
 }
 
-/// Декодированный `RESOURCE_REQ` (`unpack_resource_req`).
+/// Decoded `RESOURCE_REQ` (`unpack_resource_req`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceReq {
-    /// `data[0] == HASHMAP_IS_EXHAUSTED` — получателю нужен HMU.
+    /// `data[0] == HASHMAP_IS_EXHAUSTED` — the receiver needs an HMU.
     pub wants_more_hashmap: bool,
-    /// `last_map_hash[MAPHASH_LEN]` (присутствует только при exhausted).
+    /// `last_map_hash[MAPHASH_LEN]` (present only when exhausted).
     pub last_map_hash: Option<[u8; MAPHASH_LEN]>,
     /// Resource-`hash` (32B).
     pub hash: Vec<u8>,
-    /// Запрошенные map-хеши (k×`MAPHASH_LEN`).
+    /// Requested map hashes (k×`MAPHASH_LEN`).
     pub requested_hashes: Vec<u8>,
 }
 
-/// Декод `RESOURCE_REQ` → [`ResourceReq`]. Mirror `request()`
-/// `Resource.py:994-997`: `pad = 1+MAPHASH_LEN` если `data[0]==0xFF`
-/// иначе `1`; `hash = data[pad..pad+32]`; `requested = data[pad+32..]`.
+/// Decode `RESOURCE_REQ` → [`ResourceReq`]. Mirror of `request()`
+/// `Resource.py:994-997`: `pad = 1+MAPHASH_LEN` if `data[0]==0xFF`,
+/// otherwise `1`; `hash = data[pad..pad+32]`; `requested = data[pad+32..]`.
 pub fn unpack_resource_req(data: &[u8]) -> Result<ResourceReq, ResourceCodecError> {
     let flag = *data.first().ok_or(ResourceCodecError::Truncated(0))?;
     let wants_more = flag == HASHMAP_IS_EXHAUSTED;
@@ -591,18 +592,18 @@ pub fn unpack_resource_req(data: &[u8]) -> Result<ResourceReq, ResourceCodecErro
 }
 
 /// `RESOURCE_HMU` payload (`request()`, `Resource.py:1055-1056`):
-/// `hash[32] + umsgpack([segment:int, hashmap:bin])`. msgpack-array
-/// = fixarray (`0x90|2`) + uint + bin (subset-энкодер, как adv).
+/// `hash[32] + umsgpack([segment:int, hashmap:bin])`. The msgpack array
+/// = fixarray (`0x90|2`) + uint + bin (subset encoder, as for adv).
 pub fn pack_resource_hmu(hash: &[u8], segment: u64, hashmap: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(hash.len() + 8 + hashmap.len());
     out.extend_from_slice(hash);
-    out.push(0x90 | 2); // fixarray, 2 элемента
+    out.push(0x90 | 2); // fixarray, 2 elements
     mp_write_uint(&mut out, segment);
     mp_write_bin(&mut out, hashmap);
     out
 }
 
-/// Декод `RESOURCE_HMU` → `(hash[32], segment, hashmap)`. Mirror
+/// Decode `RESOURCE_HMU` → `(hash[32], segment, hashmap)`. Mirror of
 /// `hashmap_update_packet` `Resource.py:488`: `umsgpack.unpackb(
 /// plaintext[32:])` → `[segment, hashmap]`.
 pub fn unpack_resource_hmu(data: &[u8]) -> Result<(Vec<u8>, u64, Vec<u8>), ResourceCodecError> {
@@ -630,7 +631,7 @@ pub fn unpack_resource_hmu(data: &[u8]) -> Result<(Vec<u8>, u64, Vec<u8>), Resou
 }
 
 /// `RESOURCE_PRF` payload (`prove`, `Resource.py:755-757`):
-/// `hash[32] + proof[32]`, где `proof = full_hash(data + hash)`.
+/// `hash[32] + proof[32]`, where `proof = full_hash(data + hash)`.
 pub fn pack_resource_proof(hash: &[u8], proof: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(hash.len() + proof.len());
     out.extend_from_slice(hash);
@@ -638,8 +639,8 @@ pub fn pack_resource_proof(hash: &[u8], proof: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `RESOURCE_ICL`/`RESOURCE_RCL` payload — голый `hash[32]`
-/// (`Resource.py:1091` initiator-cancel / `:159-160` reject).
+/// `RESOURCE_ICL`/`RESOURCE_RCL` payload — a bare `hash[32]`
+/// (`Resource.py:1091` initiator cancel / `:159-160` reject).
 pub fn pack_resource_cancel(hash: &[u8]) -> Vec<u8> {
     hash.to_vec()
 }
@@ -654,7 +655,7 @@ mod tests {
             let (e, c, s, u, p, x) = decompose_adv_flags(f);
             assert_eq!(compose_adv_flags(e, c, s, u, p, x), f);
         }
-        // Точечно: `Resource.py:1307` пример — encrypted+compressed.
+        // Spot check: `Resource.py:1307` example — encrypted+compressed.
         assert_eq!(
             compose_adv_flags(true, true, false, false, false, false),
             0b11
@@ -681,7 +682,7 @@ mod tests {
             m: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44],
         };
         let packed = adv.pack(0);
-        // map11 header + 11 fixstr-ключей.
+        // map11 header + 11 fixstr keys.
         assert_eq!(packed[0], 0x8b);
         let back = ResourceAdvertisement::unpack(&packed).unwrap();
         assert_eq!(back, adv);
@@ -698,7 +699,7 @@ mod tests {
 
     #[test]
     fn unpack_tolerates_unknown_trailing_key() {
-        // Берём валидный adv, добавляем 12-й ключ "z":42 (forward-compat).
+        // Take a valid adv and add a 12th key "z":42 (forward-compat).
         let adv = ResourceAdvertisement {
             t: 1,
             d: 1,
@@ -713,9 +714,9 @@ mod tests {
             m: vec![],
         };
         let mut buf = adv.pack(0);
-        buf[0] = 0x80 | 12; // объявляем 12 entries
+        buf[0] = 0x80 | 12; // declare 12 entries
         buf.push(0xa0 | 1);
-        buf.push(b'z'); // ключ "z"
+        buf.push(b'z'); // key "z"
         buf.push(42); // fixint 42
         let back = ResourceAdvertisement::unpack(&buf).unwrap();
         assert_eq!(back, adv);
@@ -724,8 +725,8 @@ mod tests {
     #[test]
     fn req_payload_roundtrip_both_branches() {
         let hash = vec![0xAB; RESOURCE_HASH_LEN];
-        let reqh = vec![1, 2, 3, 4, 5, 6, 7, 8]; // 2 map-hash'а
-                                                 // not-exhausted: нет last_map_hash, pad=1
+        let reqh = vec![1, 2, 3, 4, 5, 6, 7, 8]; // 2 map hashes
+                                                 // not-exhausted: no last_map_hash, pad=1
         let p = pack_resource_req(HASHMAP_IS_NOT_EXHAUSTED, None, &hash, &reqh);
         assert_eq!(p[0], 0x00);
         let r = unpack_resource_req(&p).unwrap();
@@ -786,7 +787,7 @@ mod tests {
             m: vec![],
         };
         let mut buf = adv.pack(0);
-        buf[0] = 0x80 | 10; // «забыли» последний ключ m
+        buf[0] = 0x80 | 10; // "forgot" the last key m
         let err = ResourceAdvertisement::unpack(&buf).unwrap_err();
         assert_eq!(err, ResourceCodecError::MissingKey('m'));
     }

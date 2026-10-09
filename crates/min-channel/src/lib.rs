@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min-channel` — надёжная двунаправленная доставка сообщений поверх Link
+//! `min-channel` — reliable bidirectional message delivery on top of Link
 //! (RNS `Channel`). Reference: `python-rns/RNS/Channel.py`.
 //!
-//! **Архитектура — sans-io** (идиома quinn-proto/rustls/h2): ядро НЕ
-//! делает I/O и не знает про async; принимает байты/события, отдаёт
-//! решения + дедлайны. Драйвер (в S3 — async `node_loop`) гоняет I/O и
-//! зовёт sync-методы + `tick(now)`. Это НЕ порт python-threading
-//! (`threading.RLock`/callback-нити в `Channel.py` — артефакт Python).
+//! **Architecture — sans-io** (the quinn-proto/rustls/h2 idiom): the core does NOT
+//! do I/O and knows nothing about async; it accepts bytes/events and returns
+//! decisions + deadlines. The driver (in S3 — the async `node_loop`) runs the I/O and
+//! calls the sync methods + `tick(now)`. This is NOT a port of python threading
+//! (`threading.RLock`/callback threads in `Channel.py` — a Python artifact).
 //!
-//! Slice S2a (этот коммит): **receive-only** — decode Envelope (codec из
+//! Slice S2a (this commit): **receive-only** — decode Envelope (the codec from
 //! `min-packet`, S1, golden-locked), `rx_ring` ordered-emplace + dedup +
 //! wrap-around (seq mod 0x10000) + contiguous in-order delivery +
 //! window-overflow drop. Send/window/retry/adaptive = S2b/S2c (carry).
 //!
-//! S2a — **НЕ wire-фича** (байты наружу не эмитятся; Envelope-байты уже
-//! byte-exact в S1). Верификация = unit-тесты, транскрибирующие решающие
-//! правила `Channel.py` дословно (cited) — поведенческий interop-паритет,
-//! честная граница как SEC-1 at-rest «logic-locked, не wire».
+//! S2a — **NOT a wire feature** (no bytes are emitted outward; the Envelope bytes are already
+//! byte-exact in S1). Verification = unit tests transcribing the deciding
+//! rules of `Channel.py` verbatim (cited) — behavioural interop parity,
+//! honest boundary like SEC-1 at-rest "logic-locked, not wire".
 //!
-//! Модуль [`buffer`] (S4) — bz2 chunk-примитивы поверх Channel (RNS
-//! `Buffer.py`). S4a: compress/decompress — **wire-фича** (bz2-байты
-//! едут на проводе) → byte-exact golden vs РЕАЛЬНОГО python-rns
-//! (backend `libbz2-rs-sys` = pure-Rust порт libbz2, НЕ C; bit-parity
-//! доказана golden 6/6). Chunk-алгоритм/reader = S4b/S4c (carry).
+//! Module [`buffer`] (S4) — bz2 chunk primitives on top of the Channel (RNS
+//! `Buffer.py`). S4a: compress/decompress — **wire feature** (bz2 bytes
+//! travel on the wire) → byte-exact golden vs the REAL python-rns
+//! (backend `libbz2-rs-sys` = pure-Rust port of libbz2, NOT C; bit-parity
+//! proven by golden 6/6). Chunk algorithm/reader = S4b/S4c (carry).
 
 pub mod buffer;
 mod channel;

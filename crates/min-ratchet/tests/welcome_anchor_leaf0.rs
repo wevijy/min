@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `WELCOME-ANCHOR-LEAF0-ASSUMPTION`: замер посылки, а НЕ её починка.
+//! `WELCOME-ANCHOR-LEAF0-ASSUMPTION`: a measurement of the premise, NOT its fix.
 //!
 //! Since `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` no production check relies on
 //! leaf 0: the joiner takes the owner from the owner binding and requires the
@@ -7,32 +7,33 @@
 //! openmls 0.8.1 leaf ordering; the paragraph that follows describes the check
 //! as it was.
 //!
-//! `min-node/src/group_session.rs` проверял «owner, подписавший якорь
-//! Welcome'а, = создатель группы», беря
-//! `Session::other_members_credentials().into_iter().next()` и полагаясь на
-//! то, что создатель занимает leaf 0 и потому идёт в списке первым. Проверка
-//! fail-closed: не сошлось — Welcome дропается.
+//! `min-node/src/group_session.rs` checked "the owner who signed the Welcome anchor
+//! = the group creator", taking
+//! `Session::other_members_credentials().into_iter().next()` and relying on
+//! the creator occupying leaf 0 and therefore coming first in the list. The check
+//! is fail-closed: on mismatch the Welcome is dropped.
 //!
-//! Тесты ниже фиксируют ИЗМЕРЕННОЕ поведение openmls 0.8.1 по обе стороны
-//! этой посылки. Починки здесь нет намеренно: честный признак создателя не
-//! выводится из позиции листа (см. вывод в конце файла), а явный accessor к
-//! leaf 0 сделал бы проверку на вид строже, не сделав строже, — и закрыл бы
-//! строку бэклога, не закрыв дыру.
+//! The tests below pin the MEASURED behaviour of openmls 0.8.1 on both sides of
+//! this premise. There is no fix here on purpose: an honest creator marker is not
+//! derived from the leaf position (see the conclusion at the end of the file), and an explicit
+//! accessor to
+//! leaf 0 would make the check look stricter without making it stricter, and would close
+//! the backlog line without closing the hole.
 //!
-//! **Личности строятся `from_min_identity`, как в проде.** Через
-//! `Identity::new(label)` замер получается ЛОЖНЫЙ: там содержимое credential'а
-//! — это label, а `credential_pubkey()` — свежий Ed25519-ключ, они не
-//! совпадают, self-фильтр `other_members_credentials` не срабатывает, и член
-//! видит в списке САМ СЕБЯ. В проде `from_min_identity` кладёт в credential
-//! ровно `sign_pub_bytes()`, то есть то же, что возвращает
-//! `credential_pubkey()`, и фильтр работает.
+//! **Identities are built with `from_min_identity`, as in production.** Via
+//! `Identity::new(label)` the measurement comes out FALSE: there the content of the credential
+//! is the label, while `credential_pubkey()` is a fresh Ed25519 key; they do not
+//! match, the self-filter of `other_members_credentials` does not fire, and the member
+//! sees ITSELF in the list. In production `from_min_identity` puts exactly the
+//! `sign_pub_bytes()` into the credential, the same bytes that `credential_pubkey()`
+//! returns, so the filter works.
 
 use min_identity::PrivateIdentity;
 use min_ratchet::{Identity, Session};
 
-/// Пока создатель в группе, посылка ВЕРНА — это контрольная рука. Без неё
-/// «проверка не работает никогда» было бы неотличимо от «перестаёт работать
-/// после удаления создателя».
+/// While the creator is in the group, the premise HOLDS: this is the control arm. Without it
+/// "the check never works" would be indistinguishable from "it stops working
+/// after the creator is removed".
 #[test]
 fn creator_is_first_while_they_are_still_in_the_group() {
     let alice_priv = PrivateIdentity::generate();
@@ -54,13 +55,13 @@ fn creator_is_first_while_they_are_still_in_the_group() {
     );
 }
 
-/// А вот и дыра. Создателя удалили, лист 0 освободился, и первым в списке
-/// оказывается РЯДОВОЙ ЧЛЕН.
+/// And here is the hole. The creator was removed, leaf 0 was freed, and the first in the list
+/// is an ORDINARY MEMBER.
 ///
-/// Цена: проверка, которая должна доказывать «якорь подписан создателем»,
-/// после этого доказывает «якорь подписан тем, кто занял младший лист».
-/// То есть обычный участник получает возможность анкорить Welcome'ы и быть
-/// принятым новичками за владельца.
+/// The price: a check that must prove "the anchor is signed by the creator"
+/// after this proves "the anchor is signed by whoever took the lowest leaf".
+/// That is, an ordinary participant gets the ability to anchor Welcomes and to be
+/// accepted by newcomers as the owner.
 #[test]
 fn after_the_creator_is_removed_the_first_credential_is_an_ordinary_member() {
     let alice_priv = PrivateIdentity::generate();

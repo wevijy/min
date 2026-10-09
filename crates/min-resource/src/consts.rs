@@ -1,68 +1,68 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Запиненные якоря и state-machine-константы `Resource`.
+//! Pinned anchors and state-machine constants of `Resource`.
 //!
-//! Все значения выведены из `python-rns/RNS/Resource.py` (1.2.5)
-//! **константно, НЕ из runtime** — урок `MAX_DATA_LEN` (Buffer S4b):
-//! нарезка part'ов и hashmap зависят от `sdu`; runtime-вывод дал бы
-//! недетерминизм golden. Деривация записана здесь один раз и
-//! ревьюится один раз (анти-дрейф).
+//! All values are derived from `python-rns/RNS/Resource.py` (1.2.5)
+//! **as constants, NOT at runtime** — the lesson of `MAX_DATA_LEN` (Buffer S4b):
+//! the slicing of parts and the hashmap depend on `sdu`; a runtime derivation would
+//! make the golden vectors non-deterministic. The derivation is written here once and
+//! reviewed once (anti-drift).
 //!
-//! Wire-codec-константы (`MAPHASH_LEN`, `RANDOM_HASH_SIZE`,
+//! Wire-codec constants (`MAPHASH_LEN`, `RANDOM_HASH_SIZE`,
 //! `ADV_OVERHEAD`, `HASHMAP_MAX_LEN`, `COLLISION_GUARD_SIZE`,
-//! flag-биты) живут слоем ниже — `min_packet::resource` (зеркало
-//! `channel`↔`min-channel`); здесь — только state-machine.
+//! flag bits) live in the layer below — `min_packet::resource` (mirrors
+//! `channel`↔`min-channel`); here there is only the state machine.
 //!
-//! `RES-DEAD-CONSTS-UNMARKED`. Часть якоря транскрибирована ЦЕЛИКОМ, и часть
-//! этого целого потребителей не имеет. Без пометки такая константа читается
-//! как «недоделка, кто-то потерял механизм» — и её открывают заново каждым
-//! новым проходом. Поэтому у каждой такой константы стоит однострочный
-//! маркер `⚠️ МЁРТВАЯ`, а список маркированных имён сторожит
-//! `every_transcribed_dead_const_carries_its_marker` вместе с их числом.
+//! `RES-DEAD-CONSTS-UNMARKED`. Some anchors are transcribed IN FULL, and some of this whole
+//! has no consumers. Without a marker such a constant reads as
+//! "unfinished, someone lost the mechanism" — and gets reopened by every
+//! new review pass. That is why each such constant carries a one-line
+//! `⚠️ МЁРТВАЯ` marker, and the list of marked names is guarded by
+//! `every_transcribed_dead_const_carries_its_marker` together with their count.
 //!
-//! Замер 2026-09-01, `grep -rn '\bИМЯ\b' --include='*.rs' crates/` минус
-//! собственный файл: рассмотрено 49 `pub const`/`pub fn`, ноль потребителей
-//! во всём дереве у 13 из них (плюс `STATUS_NONE`, чей единственный
-//! потребитель — мёртвый же `STATUS_REJECTED`).
+//! Measured 2026-09-01, `grep -rn '\bNAME\b' --include='*.rs' crates/` minus its
+//! own file: 49 `pub const`/`pub fn` were reviewed, and 13 of them had zero consumers
+//! across the whole tree (plus `STATUS_NONE`, whose only consumer is the equally dead
+//! `STATUS_REJECTED`).
 
-// ───────────────────────── Деривация SDU ──────────────────────────
-// python-rns константы (зафиксированы greps 2026-05-18):
+// ───────────────────────── SDU derivation ──────────────────────────
+// python-rns constants (fixed by greps 2026-05-18):
 //   Reticulum.MTU              = 500
-//   Reticulum.TRUNCATED_HASHLENGTH = 128  → //8 = 16 байт
+//   Reticulum.TRUNCATED_HASHLENGTH = 128  → //8 = 16 bytes
 //   Reticulum.HEADER_MINSIZE   = 2+1+16*1 = 19
 //   Reticulum.HEADER_MAXSIZE   = 2+1+16*2 = 35
 //   Reticulum.IFAC_MIN_SIZE    = 1
 //   Reticulum.MDU              = 500-35-1 = 464
-//   Identity.HASHLENGTH        = 256      → //8 = 32 байта (SHA-256)
+//   Identity.HASHLENGTH        = 256      → //8 = 32 bytes (SHA-256)
 //   Identity.TOKEN_OVERHEAD    = 48  (iv16 + hmac32)
 //   Identity.AES128_BLOCKSIZE  = 16
-//   Packet.MDU                 = Reticulum.MDU = 464  (= Resource.SDU дефолт)
+//   Packet.MDU                 = Reticulum.MDU = 464  (= Resource.SDU default)
 //   Link.MDU = floor((500-1-19-48)/16)*16 - 1
 //            = floor(432/16)*16 - 1 = 27*16 - 1 = 431
-//            (сверено с Buffer S4b: «Link.MDU 431»)
+//            (checked against Buffer S4b: "Link.MDU 431")
 //
-// `Resource.SDU = RNS.Packet.MDU = 464` — класс-дефолт.
-// Инстанс: `self.sdu = link.mtu-HEADER_MAXSIZE-IFAC_MIN_SIZE` если
-// `link.mtu`, иначе `link.mdu or Resource.SDU`. Для Min↔Min Link
+// `Resource.SDU = RNS.Packet.MDU = 464` — the class default.
+// Instance: `self.sdu = link.mtu-HEADER_MAXSIZE-IFAC_MIN_SIZE` if
+// `link.mtu`, otherwise `link.mdu or Resource.SDU`. For a Min↔Min Link
 // `link.mtu=None`, `link.mdu=431` ⇒ **sdu = 431**.
 
-/// Класс-дефолт `Resource.SDU = RNS.Packet.MDU` (когда нет Link).
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// The class default `Resource.SDU = RNS.Packet.MDU` (when there is no Link).
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const SDU_DEFAULT: usize = 464;
 
-/// Делитель, от которого считается [`MAX_PARTS`].
+/// The divisor from which [`MAX_PARTS`] is computed.
 ///
-/// `RES-INCOMING-UNCAPPED`: раньше doc-комментарий здесь обещал «Enforced
-/// before buffer allocation to bound `total_parts`» — и это было неправдой.
-/// В `ResourceReceiver::accept` проверяется только `sdu == 0`; `SDU_MIN`
-/// живёт исключительно как делитель в [`MAX_PARTS`], а enforcement'а нет
-/// нигде.
+/// `RES-INCOMING-UNCAPPED`: earlier the doc comment here promised "Enforced
+/// before buffer allocation to bound `total_parts`" — and that was not true.
+/// `ResourceReceiver::accept` checks only `sdu == 0`; `SDU_MIN`
+/// lives only as the divisor in [`MAX_PARTS`], and there is no enforcement
+/// anywhere.
 ///
-/// Вводить его и не надо, и это не откладывание: `sdu` приходит от
-/// вызывающего (Link MDU), а не из advertisement, то есть противником не
-/// управляется, а sans-io API законно употребляется с маленьким `sdu`
-/// (юнит на `sdu = 4`). Сторожить здесь нечего — сторожить надо `adv.t`,
-/// см. [`MAX_TRANSFER_SIZE`].
+/// It is neither necessary to introduce it nor is it a deferral: `sdu` comes from
+/// the caller (Link MDU), not from the advertisement, so an adversary does not
+/// control it, and the sans-io API is legitimately used with a small `sdu`
+/// (a unit test with `sdu = 4`). There is nothing to guard here — what must be guarded is `adv.t`,
+/// see [`MAX_TRANSFER_SIZE`].
 pub const SDU_MIN: usize = 64;
 
 /// Hard cap on `total_parts` derived from advertisement fields.
@@ -70,28 +70,28 @@ pub const SDU_MIN: usize = 64;
 /// Allocating beyond this before any byte arrives enables OOM on constrained
 /// devices (Android); advertisements exceeding this cap are rejected.
 ///
-/// `RES-INCOMING-UNCAPPED`: это **вторичный** страж, и он остался широким
-/// намеренно. Первичный — [`MAX_TRANSFER_SIZE`] на `adv.t`, и он тугой:
-/// при рабочем [`SDU`] = 414 честный максимум — 2533 части, а здесь их
-/// 16 385. Разница в 6.5 раза не дефект, а разделение ролей: `sdu` приходит
-/// НЕ из advertisement, а от вызывающего (Link MDU), то есть противником не
-/// управляется. `MAX_PARTS` сторожит не противника, а неправильное
-/// употребление sans-io API — вызов с крошечным `sdu`, при котором
-/// ограниченный `t` всё равно даёт необъятную нарезку.
+/// `RES-INCOMING-UNCAPPED`: this is a **secondary** guard, and it was deliberately
+/// left wide. The primary one is [`MAX_TRANSFER_SIZE`] on `adv.t`, and it is tight:
+/// with the working [`SDU`] = 414 the honest maximum is 2533 parts, while here it is
+/// 16 385. The 6.5× difference is not a defect but a separation of roles: `sdu` does
+/// NOT come from the advertisement but from the caller (Link MDU), so an adversary does not
+/// control it. `MAX_PARTS` guards not against an adversary but against incorrect use of the
+/// sans-io API — a call with a tiny `sdu`, under which a bounded `t` would still give an
+/// enormous slicing.
 pub const MAX_PARTS: usize = MAX_TRANSFER_SIZE / SDU_MIN;
 
-/// `RES-INCOMING-UNCAPPED`: потолок `adv.t` — объявленного размера ОДНОГО
-/// входящего Resource'а.
+/// `RES-INCOMING-UNCAPPED`: the `adv.t` ceiling — the declared size of ONE
+/// incoming Resource.
 ///
-/// Ставить его равным [`MAX_EFFICIENT_SIZE`] — ошибка, и дорогая: сегментация
-/// у отправителя смотрит `original.len()` (`sender.rs`), а в advertisement
-/// едет `t = stream.len()`, то есть УЖЕ зашифрованный поток. Величины разные,
-/// и наш собственный честный максимум оказался бы отвергнут ровно на границе
-/// — с симптомом «крупные вложения не доходят» и без единого повода
-/// заподозрить кап.
+/// Setting it equal to [`MAX_EFFICIENT_SIZE`] is a mistake, and an expensive one: the sender's
+/// segmentation looks at `original.len()` (`sender.rs`), while the advertisement
+/// carries `t = stream.len()`, that is, the ALREADY encrypted stream. The quantities differ,
+/// and our own honest maximum would be rejected exactly at the boundary
+/// — with the symptom "large attachments do not arrive" and without any reason
+/// to suspect the cap.
 ///
-/// Поэтому потолок = полезная нагрузка плюс всё, что поток набирает поверх
-/// неё: [`STREAM_OVERHEAD_MAX`].
+/// Therefore the ceiling = the payload plus everything the stream accumulates on top of
+/// it: [`STREAM_OVERHEAD_MAX`].
 pub const MAX_TRANSFER_SIZE: usize = MAX_EFFICIENT_SIZE + STREAM_OVERHEAD_MAX;
 
 /// The most a Resource stream adds on top of its payload: the 4-byte
@@ -104,93 +104,93 @@ pub const MAX_TRANSFER_SIZE: usize = MAX_EFFICIENT_SIZE + STREAM_OVERHEAD_MAX;
 /// goes red, not the project.
 pub const STREAM_OVERHEAD_MAX: usize = min_packet::resource::RANDOM_HASH_SIZE;
 
-/// Рабочий `sdu` для Min↔Min Link. Якорь нарезки part'ов:
+/// The working `sdu` for a Min↔Min Link. The anchor of part slicing:
 /// `data[i*SDU..(i+1)*SDU]`, `total_parts = ceil(size/SDU)`.
 ///
-/// `PKT-F12b`: **431 — это RNS-овское число, а не наше**, и держать его было
-/// прямой ошибкой. Деривация выше исходит из 16-байтового адреса и
-/// выравнивания под AES-CBC; у нас адрес 24 байта и XChaCha20-Poly1305 без
-/// выравнивания, то есть наш собственный бюджет — `min_packet::mtu::LINK_MDU`
-/// = 414. Своим (HEADER_1) part на 431 ещё влезал, с запасом 8 байт, а
-/// **отрелеенный давал 516 > MTU 500**: транзитный узел дописывает
-/// `transport_id`, и на первом же релее part выходил за кадр.
+/// `PKT-F12b`: **431 is an RNS number, not ours**, and keeping it was
+/// a direct mistake. The derivation above assumes a 16-byte address and
+/// AES-CBC block alignment; we have a 24-byte address and XChaCha20-Poly1305 without
+/// alignment, so our own budget is `min_packet::mtu::LINK_MDU`
+/// = 414. A (HEADER_1) part of 431 still fit, with 8 bytes to spare, but the
+/// **relayed one gave 516 > MTU 500**: a transit node appends
+/// `transport_id`, and on the very first relay the part went beyond the frame.
 ///
-/// Что НЕ производно от этого числа, вопреки записи в бэклоге:
-/// `min_packet::resource::HASHMAP_MAX_LEN` (74) и `min_channel` `MAX_DATA_LEN`
-/// (423) — литералы, запиненные против python-rns. Расцеплять было нечего,
-/// деривация от 431 жила только в их doc-комментариях; они поправлены, чтобы
-/// следующий читатель не «починил» расхождение обратно.
+/// What is NOT derived from this number, contrary to the backlog entry:
+/// `min_packet::resource::HASHMAP_MAX_LEN` (74) and `min_channel` `MAX_DATA_LEN`
+/// (423) are literals pinned against python-rns. There was nothing to decouple:
+/// the derivation from 431 lived only in their doc comments; those were corrected so that
+/// the next reader does not "fix" the discrepancy back.
 pub const SDU: usize = min_packet::mtu::LINK_MDU;
 
 // ───────────────────── Window (Resource.py:57-99) ─────────────────
-/// `WINDOW` — стартовый размер окна.
+/// `WINDOW` — the starting window size.
 pub const WINDOW: usize = 4;
-/// `WINDOW_MIN` — абсолютный минимум окна.
+/// `WINDOW_MIN` — the absolute minimum of the window.
 pub const WINDOW_MIN: usize = 2;
-/// `WINDOW_MAX_SLOW` — максимум для медленных линков.
+/// `WINDOW_MAX_SLOW` — the maximum for slow links.
 pub const WINDOW_MAX_SLOW: usize = 10;
-/// `WINDOW_MAX_VERY_SLOW` — максимум для очень медленных линков.
+/// `WINDOW_MAX_VERY_SLOW` — the maximum for very slow links.
 pub const WINDOW_MAX_VERY_SLOW: usize = 4;
-/// `WINDOW_MAX_FAST` — максимум для быстрых линков.
+/// `WINDOW_MAX_FAST` — the maximum for fast links.
 pub const WINDOW_MAX_FAST: usize = 75;
-/// `WINDOW_MAX = WINDOW_MAX_FAST` — глобальный максимум (для карт/guard).
+/// `WINDOW_MAX = WINDOW_MAX_FAST` — the global maximum (for maps/guards).
 pub const WINDOW_MAX: usize = WINDOW_MAX_FAST;
 /// `FAST_RATE_THRESHOLD = WINDOW_MAX_SLOW - WINDOW - 2` = `10-4-2 = 4`.
 pub const FAST_RATE_THRESHOLD: usize = WINDOW_MAX_SLOW - WINDOW - 2;
 /// `VERY_SLOW_RATE_THRESHOLD`.
 pub const VERY_SLOW_RATE_THRESHOLD: usize = 2;
-/// `WINDOW_FLEXIBILITY` — минимальная гибкость окна.
+/// `WINDOW_FLEXIBILITY` — the minimum window flexibility.
 pub const WINDOW_FLEXIBILITY: usize = 4;
 
-/// `RATE_FAST = (50*1000)/8` байт/с (50 Kbps).
+/// `RATE_FAST = (50*1000)/8` bytes/s (50 Kbps).
 pub const RATE_FAST: f64 = (50.0 * 1000.0) / 8.0;
-/// `RATE_VERY_SLOW = (2*1000)/8` байт/с (2 Kbps).
+/// `RATE_VERY_SLOW = (2*1000)/8` bytes/s (2 Kbps).
 pub const RATE_VERY_SLOW: f64 = (2.0 * 1000.0) / 8.0;
 
-// ──────────────── Размеры/таймауты (Resource.py:116-137) ──────────
-/// `MAX_EFFICIENT_SIZE = 1*1024*1024 - 1` — порог сегментации
-/// (cap 0xFFFFFF на сегмент в advertisement).
+// ──────────────── Sizes/timeouts (Resource.py:116-137) ──────────
+/// `MAX_EFFICIENT_SIZE = 1*1024*1024 - 1` — the segmentation threshold
+/// (cap 0xFFFFFF per segment in the advertisement).
 pub const MAX_EFFICIENT_SIZE: usize = 1024 * 1024 - 1;
 /// `METADATA_MAX_SIZE = 16*1024*1024 - 1`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const METADATA_MAX_SIZE: usize = 16 * 1024 * 1024 - 1;
 /// `AUTO_COMPRESS_MAX_SIZE = 64*1024*1024`.
 ///
-/// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: это **отправительский**
-/// гейт (жать или не жать, [`crate::compress::auto_compress`]), и потолком
-/// распаковки он быть не может — приёмной стороне он в 64 раза шире
-/// собственного инварианта отправителя [`MAX_EFFICIENT_SIZE`]. Потолок
-/// приёма считает [`decompress_ceiling`].
+/// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: this is the **sender's**
+/// gate (compress or not, [`crate::compress::auto_compress`]), and it cannot be the
+/// decompression ceiling — for the receiving side it is 64 times wider than
+/// the sender's own invariant [`MAX_EFFICIENT_SIZE`]. The receive
+/// ceiling is computed by [`decompress_ceiling`].
 pub const AUTO_COMPRESS_MAX_SIZE: usize = 64 * 1024 * 1024;
 
-/// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: сколько байт распакованный
-/// поток законно набирает ПОВЕРХ объявленного `adv.d`.
+/// `RES-DECOMPRESS-CEILING-IGNORES-DECLARED-SIZE`: how many bytes the decompressed
+/// stream legitimately accumulates ON TOP OF the declared `adv.d`.
 ///
-/// `d` — размер данных плюс метаданных (`Resource.py:283`
-/// `total_size = data_size + metadata_size`), но НЕ 3-байтового префикса
-/// длины метаданных, который приёмник срезает в `assemble` перед разбором.
-/// Три байта — вся разница, и она названа здесь, а не спрятана в `+ 3`.
+/// `d` is the data size plus metadata (`Resource.py:283`
+/// `total_size = data_size + metadata_size`), but NOT the 3-byte metadata
+/// length prefix, which the receiver strips in `assemble` before parsing.
+/// Three bytes is the entire difference, and it is named here instead of hidden in `+ 3`.
 pub const DECOMPRESS_CEILING_SLACK: usize = 3;
 
-/// Потолок распаковки одного входящего сегмента, `RES-DECOMPRESS-CEILING-
+/// The decompression ceiling of one incoming segment, `RES-DECOMPRESS-CEILING-
 /// IGNORES-DECLARED-SIZE`.
 ///
-/// Считается от **объявленного** размера (`adv.d`), а не от отправительской
-/// константы: честный поток разворачивается ровно в `d` байт (плюс
-/// [`DECOMPRESS_CEILING_SLACK`]), и всё сверх — бомба. Второе плечо —
-/// зажим [`MAX_EFFICIENT_SIZE`]: `d` тоже приходит от противника, и без
-/// зажима «потолок от объявленного» снова стал бы безразмерным.
+/// It is computed from the **declared** size (`adv.d`), not from the sender-side
+/// constant: an honest stream expands to exactly `d` bytes (plus
+/// [`DECOMPRESS_CEILING_SLACK`]), and anything beyond that is a bomb. The second arm is the
+/// clamp to [`MAX_EFFICIENT_SIZE`]: `d` also comes from the adversary, and without the
+/// clamp, "a ceiling from the declared size" would again become unbounded.
 ///
-/// Замер до правки (запись бэклога): объявлено 8 213 Б, RSS +74 МБ, ≈9 200×.
+/// Measurement before the fix (backlog entry): declared 8 213 B, RSS +74 MB, ≈9 200×.
 pub fn decompress_ceiling(declared_data_size: usize) -> usize {
     declared_data_size
         .min(MAX_EFFICIENT_SIZE)
         .saturating_add(DECOMPRESS_CEILING_SLACK)
 }
-/// `RESPONSE_MAX_GRACE_TIME`, с.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// `RESPONSE_MAX_GRACE_TIME`, s.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const RESPONSE_MAX_GRACE_TIME: f64 = 10.0;
 
 /// `PART_TIMEOUT_FACTOR`.
@@ -198,12 +198,12 @@ pub const PART_TIMEOUT_FACTOR: f64 = 4.0;
 /// `PART_TIMEOUT_FACTOR_AFTER_RTT`.
 pub const PART_TIMEOUT_FACTOR_AFTER_RTT: f64 = 2.0;
 /// `PROOF_TIMEOUT_FACTOR`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROOF_TIMEOUT_FACTOR: f64 = 3.0;
 /// `HMU_WAIT_FACTOR`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const HMU_WAIT_FACTOR: f64 = 3.5;
 /// `MAX_RETRIES`.
 pub const MAX_RETRIES: u32 = 16;
@@ -249,130 +249,131 @@ pub const MAX_PART_RESENDS: u32 = MAX_RETRIES;
 /// window alternating two `last_map_hash` values drew 6 000 HMUs, 1 998 000 B.
 pub const MAX_HMU_RESENDS: u32 = MAX_RETRIES;
 
-/// `PKT-F1`: сколько раз отправитель в `AWAITING_PROOF` «стучит» повтором
-/// последнего part'а, если proof не пришёл.
+/// `PKT-F1`: how many times the sender in `AWAITING_PROOF` "knocks" by repeating
+/// the last part, if the proof has not arrived.
 ///
-/// Столько же, сколько повторов объявления (`MAX_ADV_RETRIES`), и по той же
-/// причине: это цена ОДНОГО потерянного контрольного пакета, а не ARQ данных.
-/// Больше — это уже не починка одноразового proof'а, а платный шум в сцене,
-/// ограниченной эфиром (урок `SIM-FIND-13-S3`).
+/// The same as the number of advertisement retries (`MAX_ADV_RETRIES`), and for the same
+/// reason: this is the cost of ONE lost control packet, not data ARQ.
+/// More than that is no longer a repair of a one-off proof but paid noise in a scene
+/// limited by the air (lesson `SIM-FIND-13-S3`).
 pub const MAX_PROOF_KNOCKS: u32 = MAX_ADV_RETRIES;
 
-/// `PKT-F1`: сколько приёмник живёт ПОСЛЕ сборки, чтобы ответить повторным
-/// proof'ом на «стук» отправителя (TIME_WAIT), с.
+/// `PKT-F1`: how long the receiver lives AFTER assembly, to answer the sender's
+/// "knock" with a repeated proof (TIME_WAIT), s.
 ///
-/// Выведено из стука, а не выбрано: последний стук приходит на
-/// `MAX_PROOF_KNOCKS`-м окне тишины, то есть не позже
-/// `MAX_PROOF_KNOCKS * PART_RTX_TIMEOUT`; плюс одно окно запаса на грубость
-/// драйверного тика (`PKT-F7`: период тика округляет дедлайн ВВЕРХ).
+/// Derived from the knock rather than chosen: the last knock arrives in the
+/// `MAX_PROOF_KNOCKS`-th window of silence, that is, no later than
+/// `MAX_PROOF_KNOCKS * PART_RTX_TIMEOUT`; plus one window of slack for the coarseness
+/// of the driver tick (`PKT-F7`: the tick period rounds the deadline UP).
 pub const PROOF_ECHO_TIME_WAIT: f64 = PART_RTX_TIMEOUT * (MAX_PROOF_KNOCKS as f64 + 1.0);
-/// `SENDER_GRACE_TIME`, с.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// `SENDER_GRACE_TIME`, s.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const SENDER_GRACE_TIME: f64 = 10.0;
-/// `PROCESSING_GRACE`, с.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// `PROCESSING_GRACE`, s.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROCESSING_GRACE: f64 = 1.0;
-/// `RETRY_GRACE_TIME`, с.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// `RETRY_GRACE_TIME`, s.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const RETRY_GRACE_TIME: f64 = 0.25;
-/// `PER_RETRY_DELAY`, с — шаг линейного отката retry-окна
-/// (`RES-RETRY-NO-BACKOFF`). См. [`retry_extra_wait`].
+/// `PER_RETRY_DELAY`, s — the step of the linear back-off of the retry window
+/// (`RES-RETRY-NO-BACKOFF`). See [`retry_extra_wait`].
 pub const PER_RETRY_DELAY: f64 = 0.5;
-/// `WATCHDOG_MAX_SLEEP`, с.
+/// `WATCHDOG_MAX_SLEEP`, s.
 pub const WATCHDOG_MAX_SLEEP: f64 = 1.0;
 
-/// Замена RTT для sans-io `tick(now)` (bounded-port).
+/// The RTT substitute for the sans-io `tick(now)` (bounded port).
 ///
-/// python-rns деривит таймауты part/proof из измеренного `link.rtt`
+/// python-rns derives the part/proof timeouts from the measured `link.rtt`
 /// (`Resource.py:583`). Here this fixed RTT is the default until the driver
 /// passes the measured link RTT (`ResourceSender::set_part_rtx_timeout`,
-/// [`MIN_PART_RTX_TIMEOUT`]). Берём консервативный фикс-RTT и применяем ИМЕННО те же python-факторы
-/// (`PART_TIMEOUT_FACTOR`/`PROOF_TIMEOUT_FACTOR`), чтобы окна retry были
-/// производными от референса, а не выдуманными. 1.5 с — выше типичного
-/// mesh-RTT (LoRa/BLE), ниже Link STALE (720 с) ⇒ `MAX_RETRIES`-цикл
-/// (≈`PART_TIMEOUT_FACTOR*ASSUMED_RTT*MAX_RETRIES` = 96 с) укладывается
-/// до teardown.
+/// [`MIN_PART_RTX_TIMEOUT`]). We take a conservative fixed RTT and apply EXACTLY the same
+/// python factors
+/// (`PART_TIMEOUT_FACTOR`/`PROOF_TIMEOUT_FACTOR`), so that the retry windows are
+/// derived from the reference, not invented. 1.5 s — above the typical
+/// mesh RTT (LoRa/BLE), below the Link STALE (720 s) ⇒ the `MAX_RETRIES` cycle
+/// (≈`PART_TIMEOUT_FACTOR*ASSUMED_RTT*MAX_RETRIES` = 96 s) fits
+/// before teardown.
 pub const ASSUMED_RTT: f64 = 1.5;
 
-/// Таймаут ожидания part'ов до re-request (receiver) и тишины peer'а
-/// до fail (sender): `PART_TIMEOUT_FACTOR * ASSUMED_RTT` = 6.0 с.
+/// The timeout for waiting for parts before a re-request (receiver), and for the peer's silence
+/// before failure (sender): `PART_TIMEOUT_FACTOR * ASSUMED_RTT` = 6.0 s.
 pub const PART_RTX_TIMEOUT: f64 = PART_TIMEOUT_FACTOR * ASSUMED_RTT;
 
-/// RNS-C2-S3b: нижний порог part-таймаута при известном RTT. На быстром
-/// линке `PART_TIMEOUT_FACTOR_AFTER_RTT * rtt` может дать слишком агрессивный
-/// re-request (флуд) — клампим снизу. 1 с >> typical mesh-RTT, << default 6 с.
+/// RNS-C2-S3b: the lower bound of the part timeout when the RTT is known. On a fast
+/// link `PART_TIMEOUT_FACTOR_AFTER_RTT * rtt` can give too aggressive
+/// a re-request (flood) — clamped from below. 1 s >> typical mesh RTT, << default 6 s.
 pub const MIN_PART_RTX_TIMEOUT: f64 = 1.0;
 
-/// Горизонт, за которым Link умирает сам: `Link.py::STALE_FACTOR *
-/// KEEPALIVE_MAX` = `2 * 360` = 720 с молчания.
+/// The horizon past which the Link dies by itself: `Link.py::STALE_FACTOR *
+/// KEEPALIVE_MAX` = `2 * 360` = 720 s of silence.
 ///
-/// Транскрибировано из того же референса, что и всё остальное в этом файле
-/// (у узлового слоя своя транскрипция — `min-node/src/link_state.rs`
-/// `STALE_TIME`; зависеть от узлового крейта sans-io ядру нельзя, а второй
-/// владелец у числа не заводится: владелец — python-rns).
+/// Transcribed from the same reference as everything else in this file
+/// (the node layer has its own transcription — `min-node/src/link_state.rs`
+/// `STALE_TIME`; the sans-io core cannot depend on the node crate, and a second
+/// owner for the number is not created: the owner is python-rns).
 pub const LINK_STALE_HORIZON: f64 = 720.0;
 
-/// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: верхний зажим part-rtx-
-/// таймаута.
+/// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: the upper clamp of the part-rtx
+/// timeout.
 ///
-/// Выведен, а не выбран: весь цикл `MAX_RETRIES` обязан уложиться до смерти
-/// Link'а, иначе приёмник ждёт ретрансмиссию по каналу, которого уже нет.
-/// `720 / (16+1)` ≈ 42.35 с — на порядок выше любого мыслимого mesh-RTT и
-/// при этом конечное число.
+/// Derived rather than chosen: the whole `MAX_RETRIES` cycle must fit before the Link's
+/// death, otherwise the receiver waits for a retransmission over a channel that is already gone.
+/// `720 / (16+1)` ≈ 42.35 s — an order of magnitude above any imaginable mesh RTT, and
+/// at the same time a finite number.
 ///
-/// Зачем вообще: `rtt` приезжает ОТ ПИРА (`LRRTT`, `handlers.rs`), гейт там —
-/// «любой конечный неотрицательный `f64`», а [`MIN_PART_RTX_TIMEOUT`] зажимал
-/// только снизу. Пир задавал сколь угодно большой таймаут ⇒ клин
-/// Resource-передачи по этому Link'у.
+/// Why at all: `rtt` arrives FROM THE PEER (`LRRTT`, `handlers.rs`), the gate there is
+/// "any finite non-negative `f64`", and [`MIN_PART_RTX_TIMEOUT`] clamped
+/// only from below. The peer could set an arbitrarily large timeout ⇒ a wedge of
+/// the Resource transfer over this Link.
 pub const MAX_PART_RTX_TIMEOUT: f64 =
     (LINK_STALE_HORIZON - MAX_EXTRA_WAIT) / (MAX_RETRIES as f64 + 1.0);
 
-/// `RES-RETRY-NO-BACKOFF`: суммарный откат за весь цикл `MAX_RETRIES`.
+/// `RES-RETRY-NO-BACKOFF`: the total back-off over the whole `MAX_RETRIES` cycle.
 ///
-/// Дословно `Resource.py:631`: `sum([(r+1) * PER_RETRY_DELAY for r in
-/// range(MAX_RETRIES)])` = `PER_RETRY_DELAY * n(n+1)/2` = 68 с. У RNS это
-/// слагаемое `max_wait` (`:632`) — то есть откат там оплачен из бюджета
-/// ЯВНО, а не молча съедает горизонт Link'а. [`MAX_PART_RTX_TIMEOUT`]
-/// выводится с вычетом этой суммы ровно поэтому.
+/// Verbatim `Resource.py:631`: `sum([(r+1) * PER_RETRY_DELAY for r in
+/// range(MAX_RETRIES)])` = `PER_RETRY_DELAY * n(n+1)/2` = 68 s. In RNS this
+/// term is part of `max_wait` (`:632`) — that is, the back-off there is paid from the budget
+/// EXPLICITLY, and does not silently eat the Link's horizon. [`MAX_PART_RTX_TIMEOUT`]
+/// is derived with this sum subtracted for exactly this reason.
 pub const MAX_EXTRA_WAIT: f64 =
     PER_RETRY_DELAY * (MAX_RETRIES as f64) * (MAX_RETRIES as f64 + 1.0) / 2.0;
 
-/// `RES-RETRY-NO-BACKOFF`: добавка к retry-окну после `retries` подряд
-/// безответных окон — `Resource.py:596-597` (`extra_wait = retries_used *
+/// `RES-RETRY-NO-BACKOFF`: the addition to the retry window after `retries` consecutive
+/// unanswered windows — `Resource.py:596-597` (`extra_wait = retries_used *
 /// PER_RETRY_DELAY`).
 ///
-/// **Почему слагаемое переносимо в одиночку.** Запись бэклога откладывала
-/// откат доводом «у RNS это часть sleep-формулы на EIFR/expected-ToF/
-/// HMU-wait, которую мы не портировали». Довод снимается самим референсом:
-/// `extra_wait` считается ОТДЕЛЬНОЙ строкой из одного `retries_used`
-/// (`:596-597`) и лишь ПРИБАВЛЯЕТСЯ к базе на `:604`/`:606`. База у Min
-/// своя — `part_rtx_timeout`, выведенный из измеренного RTT
-/// ([`part_rtx_timeout_for_rtt`]), — и откат складывается с любой базой.
-/// Вторая половина порта (учёт [`MAX_EXTRA_WAIT`] в бюджете) сделана там же,
-/// где RNS делает свою: в потолке окна.
+/// **Why the term is portable on its own.** The backlog entry deferred the back-off
+/// on the grounds that "in RNS it is part of the sleep formula for EIFR/expected-ToF/
+/// HMU-wait, which we did not port". The reference itself removes that argument:
+/// `extra_wait` is computed as a SEPARATE line from a single `retries_used`
+/// (`:596-597`) and is only ADDED to the base at `:604`/`:606`. Min's base is its
+/// own — `part_rtx_timeout`, derived from the measured RTT
+/// ([`part_rtx_timeout_for_rtt`]) — and the back-off adds to any base.
+/// The second half of the port (accounting for [`MAX_EXTRA_WAIT`] in the budget) is done
+/// where RNS does its own: in the window cap.
 ///
-/// Зачем вообще: без отката молчащий пир получает `MAX_RETRIES`
-/// пере-запросов ровным темпом. На линке, который лёг, это `MAX_RETRIES`
-/// бессмысленных RESOURCE_REQ подряд с постоянной частотой — ровно то, от
-/// чего откат и защищает в ARQ.
+/// Why at all: without the back-off, a silent peer receives `MAX_RETRIES`
+/// re-requests at an even pace. On a link that is down, these are `MAX_RETRIES`
+/// pointless RESOURCE_REQs in a row at a constant rate — exactly
+/// what the back-off protects against in ARQ.
 pub fn retry_extra_wait(retries: u32) -> f64 {
     PER_RETRY_DELAY * f64::from(retries.min(MAX_RETRIES))
 }
 
-/// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: зажать part-rtx-таймаут в
+/// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: clamp the part-rtx timeout in
 /// `[MIN_PART_RTX_TIMEOUT, MAX_PART_RTX_TIMEOUT]`.
 ///
-/// Единственная дверь к `part_rtx_timeout` обеих state-machine'ов: и
-/// `ResourceSender::set_part_rtx_timeout`, и `ResourceReceiver::
-/// set_part_rtx_timeout` были **голым присваиванием**, поэтому зажим,
-/// живущий только в [`part_rtx_timeout_for_rtt`], обходился одним вызовом
-/// сеттера.
+/// The only door to `part_rtx_timeout` of both state machines: both
+/// `ResourceSender::set_part_rtx_timeout` and `ResourceReceiver::
+/// set_part_rtx_timeout` were a **bare assignment**, so the clamp
+/// living only in [`part_rtx_timeout_for_rtt`] could be bypassed by one call
+/// to the setter.
 ///
-/// Не-число и бесконечность отправляются в консервативный дефолт: `f64::
-/// clamp` пропускает NaN насквозь, а не к границе.
+/// A non-number and infinity are sent to the conservative default: `f64::
+/// clamp` lets NaN through unchanged, rather than to the boundary.
 pub fn clamp_part_rtx_timeout(timeout: f64) -> f64 {
     if timeout.is_finite() {
         timeout.clamp(MIN_PART_RTX_TIMEOUT, MAX_PART_RTX_TIMEOUT)
@@ -381,11 +382,11 @@ pub fn clamp_part_rtx_timeout(timeout: f64) -> f64 {
     }
 }
 
-/// RNS-C2-S3b: вывести part-rtx-таймаут из измеренного link-RTT (`Link.py`
-/// `Resource.py:583` деривация). Известен RTT → `PART_TIMEOUT_FACTOR_AFTER_RTT
-/// * rtt` (RNS снижает фактор 4→2 после измерения), зажатый
-/// [`clamp_part_rtx_timeout`]; неизвестен/невалиден → консервативный
-/// [`PART_RTX_TIMEOUT`] (= prior поведение, нулевая регрессия).
+/// RNS-C2-S3b: derive the part-rtx timeout from the measured link RTT (`Link.py`
+/// `Resource.py:583` derivation). If the RTT is known → `PART_TIMEOUT_FACTOR_AFTER_RTT
+/// * rtt` (RNS lowers the factor 4→2 after measurement), clamped by
+/// [`clamp_part_rtx_timeout`]; unknown/invalid → the conservative
+/// [`PART_RTX_TIMEOUT`] (= the prior behaviour, zero regression).
 pub fn part_rtx_timeout_for_rtt(rtt: Option<f64>) -> f64 {
     match rtt {
         Some(r) if r.is_finite() && r > 0.0 => {
@@ -395,23 +396,23 @@ pub fn part_rtx_timeout_for_rtt(rtt: Option<f64>) -> f64 {
     }
 }
 
-// ─────────────── HMU-сентинел (Resource.py:139-140) ───────────────
-// Канонически живут в `min_packet::resource` (wire-байт
-// `request_data[0]` в RESOURCE_REQ) — слой-разделение; здесь
-// re-export для SM-кода (единый источник, DRY).
+// ─────────────── HMU sentinel (Resource.py:139-140) ───────────────
+// Canonically lives in `min_packet::resource` (the wire byte
+// `request_data[0]` in RESOURCE_REQ) — the layer split; here it is a
+// re-export for the SM code (a single source, DRY).
 pub use min_packet::{HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED};
 
-// ─────────────── Статус-коды (Resource.py:142-152) ────────────────
-// Транскрибированы как `u8` (НЕ enum): `REJECTED == NONE == 0x00`
-// (псевдоним), а порядок важен для `status < ASSEMBLING` / `< COMPLETE`
-// в watchdog/cancel — числовая монотонность сохранена дословно.
+// ─────────────── Status codes (Resource.py:142-152) ────────────────
+// Transcribed as `u8` (NOT an enum): `REJECTED == NONE == 0x00`
+// (an alias), and the order matters for `status < ASSEMBLING` / `< COMPLETE`
+// in the watchdog/cancel — the numeric monotonicity is preserved verbatim.
 /// `NONE`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_NONE: u8 = 0x00;
 /// `QUEUED`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_QUEUED: u8 = 0x01;
 /// `ADVERTISED`.
 pub const STATUS_ADVERTISED: u8 = 0x02;
@@ -420,33 +421,33 @@ pub const STATUS_TRANSFERRING: u8 = 0x03;
 /// `AWAITING_PROOF`.
 pub const STATUS_AWAITING_PROOF: u8 = 0x04;
 /// `ASSEMBLING`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_ASSEMBLING: u8 = 0x05;
 /// `COMPLETE`.
 pub const STATUS_COMPLETE: u8 = 0x06;
 /// `FAILED`.
 pub const STATUS_FAILED: u8 = 0x07;
 /// `CORRUPT`.
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_CORRUPT: u8 = 0x08;
-/// `REJECTED` — псевдоним `NONE` (`Resource.py:152`).
-/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): потребителей в дереве 0.
-/// Транскрипция ради полноты якоря `Resource.py`, а не потеря.
+/// `REJECTED` — an alias of `NONE` (`Resource.py:152`).
+/// ⚠️ МЁРТВАЯ (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
+/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const STATUS_REJECTED: u8 = STATUS_NONE;
 
 #[cfg(test)]
 mod tests {
     use min_packet::mtu;
 
-    /// Маркер мёртвой константы (`RES-DEAD-CONSTS-UNMARKED`). Одной строкой,
-    /// чтобы его можно было пересчитать грепом снаружи теста.
+    /// The marker of a dead constant (`RES-DEAD-CONSTS-UNMARKED`). Kept on one line
+    /// so that it can be recounted with grep from outside the test.
     const DEAD_MARKER: &str = "МЁРТВАЯ";
 
-    /// Транскрибированные константы БЕЗ потребителей — карта, а не мнение.
-    /// Появился потребитель ⇒ маркер снять и имя убрать отсюда; появилась
-    /// новая мёртвая ⇒ внести. Расхождение ловит тест ниже.
+    /// The transcribed constants WITHOUT consumers — a map, not an opinion.
+    /// A consumer appears ⇒ remove the marker and the name from here; a new
+    /// dead one appears ⇒ add it. The test below catches a mismatch.
     const DEAD_TRANSCRIBED: &[&str] = &[
         "SDU_DEFAULT",
         "METADATA_MAX_SIZE",
@@ -463,13 +464,13 @@ mod tests {
         "STATUS_REJECTED",
     ];
 
-    /// `RES-DEAD-CONSTS-UNMARKED`: у каждой мёртвой константы стоит маркер,
-    /// и маркеров в файле ровно столько же, сколько имён в списке.
+    /// `RES-DEAD-CONSTS-UNMARKED`: every dead constant carries a marker,
+    /// and there are exactly as many markers in the file as names in the list.
     ///
-    /// Второе условие — не украшение: без него маркер можно поставить, имя не
-    /// внести (или наоборот), и список перестанет быть картой, отчитавшись
-    /// зелёным. Мощность сверяется с независимым счётом — маркерами в
-    /// тексте файла, а не с тем же списком.
+    /// The second condition is not decoration: without it a marker could be placed without
+    /// the name being added (or vice versa), and the list would stop being a map while reporting
+    /// green. The count is checked against an independent tally — the markers in the
+    /// file text, not against the same list.
     #[test]
     fn every_transcribed_dead_const_carries_its_marker() {
         let src = include_str!("consts.rs");
@@ -484,7 +485,7 @@ mod tests {
                 .unwrap_or_else(|| {
                     panic!("константа {name} не найдена: список разошёлся с файлом")
                 });
-            // Идём вверх по её doc-блоку.
+            // Walk up its doc block.
             let mut i = at;
             let mut marked = false;
             while i > 0 {
@@ -518,26 +519,26 @@ mod tests {
         );
     }
 
-    /// `PKT-F12b` — **ЗАКРЫТ**. Деривация [`super::SDU`] выше RNS-овская:
-    /// 16-байтовый адрес (`HEADER_MINSIZE = 19`), `TOKEN_OVERHEAD = 48`
-    /// (AES-CBC iv+hmac) и выравнивание по блоку AES-128. Ни одно из трёх у нас
-    /// не действует: адрес 24 байта, XChaCha20-Poly1305 без выравнивания.
+    /// `PKT-F12b` — **CLOSED**. The derivation of [`super::SDU`] above is RNS's:
+    /// a 16-byte address (`HEADER_MINSIZE = 19`), `TOKEN_OVERHEAD = 48`
+    /// (AES-CBC iv+hmac) and alignment to the AES-128 block. None of the three applies to us:
+    /// the address is 24 bytes, XChaCha20-Poly1305 without alignment.
     ///
-    /// Тест сторожит не значение, а **свойство**: part обязан пережить релей.
-    /// Пинить `SDU == 414` значило бы пинить сегодняшнюю арифметику; пинится
-    /// то, ради чего число выбрано.
+    /// The test guards not a value but a **property**: a part must survive a relay.
+    /// Pinning `SDU == 414` would mean pinning today's arithmetic; what is pinned
+    /// is the purpose for which the number was chosen.
     #[test]
     fn a_part_survives_being_relayed() {
-        // Якорь нарезки = НАШ бюджет Link'а, а не RNS-овский.
+        // The slicing anchor = OUR Link budget, not RNS's.
         assert_eq!(super::SDU, mtu::LINK_MDU);
 
-        // Свой (HEADER_1) part влезает.
+        // Our own (HEADER_1) part fits.
         let own = mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + super::SDU;
         assert!(own <= mtu::MTU - mtu::IFAC_MIN_SIZE);
 
-        // И — вот ради чего правка — переживает транзитный узел, который
-        // дописывает `transport_id`. На `SDU = 431` здесь было 516 > 500,
-        // то есть part выходил за кадр на ПЕРВОМ ЖЕ релее.
+        // And — this is why the change was made — it survives a transit node that
+        // appends `transport_id`. With `SDU = 431` here it was 516 > 500,
+        // that is, the part went beyond the frame on the VERY FIRST relay.
         let relayed = own + mtu::RELAY_GROWTH;
         assert!(
             relayed <= mtu::MTU,
@@ -545,8 +546,8 @@ mod tests {
             mtu::MTU
         );
 
-        // Контрольная рука: RNS-овские 431 на этой же сцене НЕ проходят —
-        // иначе «влезает» было бы верно при любом значении и ничего не значило.
+        // Control arm: the RNS 431 does NOT pass on this same scene —
+        // otherwise "fits" would be true for any value and would mean nothing.
         let rns_relayed =
             mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + 431 + mtu::RELAY_GROWTH;
         assert!(
@@ -555,42 +556,42 @@ mod tests {
             super::SDU
         );
 
-        // Бюджет выбран впритык, без непотраченного запаса.
+        // The budget is chosen tightly, with no unspent margin.
         assert_eq!(
             mtu::LINK_MDU + mtu::HEADER_MAXSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD,
             mtu::MTU - mtu::IFAC_MIN_SIZE
         );
     }
 
-    /// `RES-DEAD-CONSTS-UNMARKED`, вторая половина: карта мёртвых констант
-    /// **пересчитывается по дереву**, а не правится на ±1.
+    /// `RES-DEAD-CONSTS-UNMARKED`, second half: the map of dead constants
+    /// is **recounted against the tree**, not corrected by ±1.
     ///
-    /// Тест выше сверяет список сам с собой: маркер стоит ⇔ имя в списке.
-    /// Обе половины ставит один и тот же человек одной правкой, поэтому
-    /// расхождение списка С ДЕРЕВОМ он не видит по построению — и не увидел:
-    /// `PER_RETRY_DELAY` пролежал в карте мёртвых, уже получив потребителя
-    /// (`RES-RETRY-NO-BACKOFF`). Барьер 4 в общем виде: число (здесь —
-    /// множество) снимается заново названным различителем.
+    /// The test above checks the list against itself: a marker is present ⇔ the name is listed.
+    /// Both halves are set by the same person in one edit, so a mismatch of the list WITH THE TREE
+    /// is invisible to it by construction — and it did not see it:
+    /// `PER_RETRY_DELAY` lay in the dead map, already having received a consumer
+    /// (`RES-RETRY-NO-BACKOFF`). Barrier 4 in general form: a number (here — a
+    /// set) is re-taken by a named discriminator.
     ///
-    /// Различитель — исполняемый код ВСЕГО дерева крейтов, а не только
-    /// своего: потребитель константы `min-resource` живёт и в `min-node`.
-    /// Живой считается константа, у которой есть хит в коде вне собственного
-    /// определения, **либо** её использует определение другой живой
-    /// константы (`SDU_MIN` жив только через `MAX_PARTS`, `PART_TIMEOUT_
-    /// FACTOR` — только через `PART_RTX_TIMEOUT`; без транзитивного шага
-    /// карта получила бы три ложных имени).
+    /// The discriminator is executable code of the WHOLE crate tree, not only
+    /// its own: a consumer of a `min-resource` constant also lives in `min-node`.
+    /// A constant counts as alive if it has a hit in code outside its own definition, **or** its
+    /// definition is used by another live constant (`SDU_MIN` lives only through `MAX_PARTS`,
+    /// `PART_TIMEOUT_
+    /// FACTOR` — only through `PART_RTX_TIMEOUT`; without the transitive step, the map would
+    /// get three false names).
     #[test]
     fn the_dead_const_map_is_recomputed_from_the_tree() {
         use std::collections::{HashMap, HashSet};
         use std::path::{Path, PathBuf};
 
-        /// Пол числа просмотренных файлов. Ноль от сломанного обхода —
-        /// правдоподобный ноль, и он совпал бы с «все константы мертвы».
+        /// The floor on the number of files viewed. A zero from a broken walk is
+        /// a plausible zero, and it would coincide with "all constants are dead".
         const FILES_FLOOR: usize = 100;
 
-        /// Идентификаторы одной строки кода: комментарии и строковые
-        /// литералы выброшены (в этом же файле имена лежат списком строк,
-        /// и без этого список оживлял бы сам себя).
+        /// Identifiers of one line of code: comments and string literals are discarded
+        /// (in this same file the names lie in a list of strings, and without this
+        /// the list would revive itself).
         fn identifiers(line: &str) -> Vec<String> {
             if line.trim_start().starts_with("//") {
                 return Vec::new();
@@ -616,7 +617,7 @@ mod tests {
             out
         }
 
-        /// `pub const NAME` / `pub fn name` в начале строки → имя.
+        /// `pub const NAME` / `pub fn name` at the start of a line → the name.
         fn pub_item(line: &str) -> Option<String> {
             let rest = line
                 .strip_prefix("pub const ")
@@ -659,7 +660,7 @@ mod tests {
             files.len()
         );
 
-        // Вселенная имён — только БОЕВАЯ часть файла (до `#[cfg(test)]`).
+        // The universe of names — only the LIVE part of the file (up to `#[cfg(test)]`).
         let src = include_str!("consts.rs");
         let prod_end = src
             .find("#[cfg(test)]")
@@ -672,7 +673,7 @@ mod tests {
             universe.len()
         );
 
-        // 1. Хиты в коде всего дерева, кроме собственного файла.
+        // 1. Hits in the code of the whole tree, except its own file.
         let own = crates_dir.join("min-resource/src/consts.rs");
         let mut alive: HashSet<String> = HashSet::new();
         let mut scanned_lines = 0usize;
@@ -698,8 +699,8 @@ mod tests {
             alive.len()
         );
 
-        // 2. Транзитивное оживление внутри собственного файла: строка
-        //    принадлежит ближайшему предшествующему `pub`-элементу.
+        // 2. Transitive revival inside its own file: a line
+        //    belongs to the nearest preceding `pub` item.
         let mut owner_of: Vec<Option<&String>> = Vec::with_capacity(prod.len());
         let mut current: Option<&String> = None;
         let owners: HashMap<String, String> =
@@ -728,7 +729,7 @@ mod tests {
             }
         }
 
-        // 3. Сверка: измеренное множество против карты.
+        // 3. Cross-check: the measured set against the map.
         let mut measured: Vec<&str> = universe
             .iter()
             .filter(|n| !alive.contains(*n))

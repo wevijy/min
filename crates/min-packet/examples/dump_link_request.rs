@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Сгенерировать LINK_REQUEST-пакет детерминированно из pinned ключей, вывести
-//! в stdout как KEY=VALUE. Используется `tests/interop/verify_link_request.py`
-//! для byte-roundtrip сравнения с reference RNS 1.2.5.
+//! Generate a LINK_REQUEST packet deterministically from pinned keys and output
+//! to stdout as KEY=VALUE. Used by `tests/interop/verify_link_request.py`
+//! for a byte round-trip comparison with the reference RNS 1.2.5.
 //!
-//! Запуск:
+//! Run:
 //! ```sh
 //! cargo run -p min-packet --example dump_link_request -- \
 //!     --dest-hash <hex32> \
@@ -12,9 +12,9 @@
 //!     [--no-signalling]
 //! ```
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (бинарь/пример/тест), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
+// debug trace. The rule "only tracing in the library" (workspace lint
+// print_stdout) does not apply to it, so it is allowed locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::ADDRESS_LEN;

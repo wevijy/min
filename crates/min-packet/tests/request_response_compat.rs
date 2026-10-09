@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! G8 REQUEST/RESPONSE payload cross-test — byte-exact против golden из
-//! РЕАЛЬНОГО python-rns 1.2.5. RNS-Шаг 6.5 G8 (gap-G8; закрывает
-//! PROP-WIRE-COMPAT — interop с Sideband/Columba propagation-нодами).
+//! G8 REQUEST/RESPONSE payload cross-test — byte-exact against golden from a
+//! REAL python-rns 1.2.5. RNS step 6.5 G8 (gap-G8; closes
+//! PROP-WIRE-COMPAT — interop with Sideband/Columba propagation nodes).
 //!
-//! Источник: `tests/interop/request_response_vectors.json`, сгенерирован
+//! Source: `tests/interop/request_response_vectors.json`, generated
 //! `tests/interop/gen_request_response_vectors.py` (RNS Link.request/response).
-//! Проектный wire red-line: авторитет = реальный python-rns
-//! (паттерн Channel/LRRTT/Resource/IDENTIFY).
+//! Project wire red line: authority = the real python-rns
+//! (pattern of Channel/LRRTT/Resource/IDENTIFY).
 
 use min_packet::request::{
     truncated_hash, Request, Response, REQUEST_CONTEXT, RESPONSE_CONTEXT, TRUNCATED_HASH_LEN,
@@ -56,7 +56,7 @@ fn request_golden_vectors_byte_exact() {
         };
         let packed_expected = parse_hex(v["packed_hex"].as_str().unwrap());
 
-        // (1) truncated_hash(path) byte-exact с python-rns Identity.truncated_hash.
+        // (1) truncated_hash(path) byte-exact with python-rns Identity.truncated_hash.
         let path_hash_computed = truncated_hash(path.as_bytes());
         assert_eq!(
             hex::encode(path_hash_computed),
@@ -64,7 +64,7 @@ fn request_golden_vectors_byte_exact() {
             "vec[{idx}={label}] truncated_hash(path) mismatch"
         );
 
-        // (2) Build Request → pack byte-exact с python umsgpack.packb.
+        // (2) Build Request → pack byte-exact with python umsgpack.packb.
         let path_hash: [u8; TRUNCATED_HASH_LEN] = path_hash_expected.try_into().unwrap();
         let req = Request {
             time_s,

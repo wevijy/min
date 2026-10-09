@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! S-CH4: pure-Rust e2e тонкого клина «Каналы» (read-only broadcast).
+//! S-CH4: pure-Rust e2e of the thin "Channels" slice (read-only broadcast).
 //!
-//! Связывает S-CH2 (`Destination::group_input` + `GroupSecret`) и S-CH3
-//! (авторская подпись, Вариант B — внутри `Token(psk)`-payload'а, app-
-//! level, НЕ wire ⇒ python-rns golden неприменим, проверка = инварианты).
+//! Ties together S-CH2 (`Destination::group_input` + `GroupSecret`) and S-CH3
+//! (author signature, Variant B — inside the `Token(psk)` payload, app-
+//! level, NOT wire ⇒ the python-rns golden does not apply; the check is the invariants).
 //!
-//! Честная граница: pure-Rust e2e полностью покрывает крипто/auth-логику
-//! (транспорт не нужен). On-device для каналов сейчас НЕ honest-boundary —
-//! FFI/UI канала ещё не существует (отдельный поздний слайс); фейковый
-//! on-device-шаг не добавил бы доказательной силы.
+//! Honest boundary: pure-Rust e2e fully covers the crypto/auth logic
+//! (no transport needed). On-device for channels is NOT an honest boundary right now —
+//! the channel FFI/UI does not exist yet (a separate later slice); a fake
+//! on-device step would add no evidential value.
 
 use min_crypto::{open_channel_message, seal_channel_message, ChannelMsgError, GroupSecret};
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
@@ -46,18 +46,18 @@ fn wrong_psk_fails_at_aead_layer() {
     ));
 }
 
-/// Ядро S-CH3: знание PSK НЕ даёт права писать «от имени канала».
-/// Атакующий знает корректный PSK, но подписывает ЧУЖИМ ключом —
-/// подписчик проверяет против настоящего pubkey канала ⇒ отказ.
+/// Core of S-CH3: knowing the PSK does NOT grant the right to write "on behalf of the channel".
+/// The attacker knows the correct PSK but signs with a FOREIGN key —
+/// the subscriber checks against the channel's real pubkey ⇒ rejection.
 #[test]
 fn psk_knowledge_does_not_grant_authorship() {
     let (channel_id, secret, dh) = channel_fixture();
     let attacker = PrivateIdentity::generate();
 
-    // Атакующий запечатывает корректным PSK, но подписывает собой.
+    // The attacker seals with the correct PSK but signs with their own key.
     let forged = seal_channel_message(&secret, &attacker, &dh, b"fake announcement");
 
-    // Подписчик знает только настоящий pubkey канала.
+    // The subscriber knows only the channel's real pubkey.
     assert!(
         matches!(
             open_channel_message(&secret, &channel_id.public(), &dh, &forged),
@@ -72,7 +72,7 @@ fn tampered_ciphertext_rejected() {
     let (channel_id, secret, dh) = channel_fixture();
     let mut wire = seal_channel_message(&secret, &channel_id, &dh, b"payload");
     let n = wire.len();
-    wire[n - 1] ^= 0x01; // порча Poly1305-тега
+    wire[n - 1] ^= 0x01; // corrupt the Poly1305 tag
 
     assert!(matches!(
         open_channel_message(&secret, &channel_id.public(), &dh, &wire),
@@ -80,8 +80,8 @@ fn tampered_ciphertext_rejected() {
     ));
 }
 
-/// dest_hash binding: сообщение, подписанное для канала A, не
-/// принимается как сообщение канала B (cross-channel replay).
+/// dest_hash binding: a message signed for channel A is not
+/// accepted as a message of channel B (cross-channel replay).
 #[test]
 fn cross_channel_replay_rejected() {
     let (channel_id, secret, dh_a) = channel_fixture();
@@ -91,9 +91,9 @@ fn cross_channel_replay_rejected() {
     assert_ne!(dh_a, dh_b, "разные aspects ⇒ разные dest_hash");
 
     let wire = seal_channel_message(&secret, &channel_id, &dh_a, b"post for A");
-    // Та же identity и PSK, но открываем в контексте канала B. S5: dest_hash
-    // теперь в AEAD-AAD ⇒ отказ на AEAD-слое (раньше — на подписи; обе привязки
-    // живы, AEAD срабатывает первой).
+    // The same identity and PSK, but opened in the context of channel B. S5: dest_hash
+    // is now in the AEAD AAD ⇒ rejection at the AEAD layer (before: at the signature; both bindings
+    // remain, AEAD fires first).
     assert!(
         matches!(
             open_channel_message(&secret, &channel_id.public(), &dh_b, &wire),

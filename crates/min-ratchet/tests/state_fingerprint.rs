@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A-S1-persist-startup-wiring S1: `Session::state_fingerprint` —
-//! drift-detection между двумя пирами для restore-LR.
+//! drift detection between two peers for restore-LR.
 //!
 //! Invariants:
 //! - two synced peers ⇒ same fingerprint (epoch + bytes)
 //! - same group, different epoch ⇒ different epoch component
-//! - epoch advances per Commit ⇒ fingerprint меняется
+//! - the epoch advances per Commit ⇒ the fingerprint changes
 
 use min_ratchet::{Identity, Session, StateFingerprint};
 
@@ -55,8 +55,8 @@ fn fingerprint_changes_when_epoch_advances() {
 
 #[test]
 fn drift_detection_pre_apply_commit() {
-    // Сценарий: Alice сделала Commit (добавила Carol), но Bob его ещё не
-    // apply'нул. Их state'ы разные — fingerprint должен это поймать.
+    // Scenario: Alice made a Commit (added Carol), but Bob has not yet
+    // applied it. Their states differ: the fingerprint must catch this.
     let alice_id = Identity::new(b"alice").expect("alice id");
     let bob_id = Identity::new(b"bob").expect("bob id");
     let carol_id = Identity::new(b"carol").expect("carol id");
@@ -74,7 +74,7 @@ fn drift_detection_pre_apply_commit() {
         "до drift'а fingerprint'ы совпадают"
     );
 
-    // Alice добавляет Carol — epoch 1→2 на Alice'е, Bob ещё на 1.
+    // Alice adds Carol: epoch 1→2 on Alice's side, Bob is still on 1.
     let carol_artifacts = alice.add_member(&carol_kp).expect("invite carol");
     assert_ne!(
         alice.state_fingerprint(),
@@ -82,7 +82,7 @@ fn drift_detection_pre_apply_commit() {
         "drift detected: разные epoch'и"
     );
 
-    // Bob apply'ит commit от Alice — снова синхронизируются.
+    // Bob applies the commit from Alice: they synchronize again.
     bob.apply_commit(&carol_artifacts.commit)
         .expect("bob applies commit");
     assert_eq!(
@@ -94,8 +94,8 @@ fn drift_detection_pre_apply_commit() {
 
 #[test]
 fn fingerprint_is_deterministic_on_same_state() {
-    // Дважды вызвали state_fingerprint() на тех же кадрах state'а — должны
-    // получить байт-идентичный результат (caller может safely сравнивать).
+    // We called state_fingerprint() twice on the same state frames: they must
+    // get a byte-identical result (the caller can safely compare).
     let alice_id = Identity::new(b"alice").expect("alice id");
     let bob_id = Identity::new(b"bob").expect("bob id");
     let bob_kp = bob_id.keypackage().expect("bob kp");
@@ -112,8 +112,8 @@ fn fingerprint_is_deterministic_on_same_state() {
 
 #[test]
 fn fingerprint_struct_field_widths_are_locked() {
-    // Wire-shape: epoch=u64 BE (8B), fingerprint=[u8;16]. Регрессия if кто-то
-    // случайно поменяет ширины — wire-format A-S1-S2 (LR-extension) сломается.
+    // Wire shape: epoch=u64 BE (8 B), fingerprint=[u8;16]. A regression if someone
+    // accidentally changes the widths: the wire format of A-S1-S2 (LR extension) would break.
     let alice_id = Identity::new(b"alice").expect("alice id");
     let bob_id = Identity::new(b"bob").expect("bob id");
     let bob_kp = bob_id.keypackage().expect("bob kp");
