@@ -56,7 +56,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
     assert_eq!(api.roster_list("bob".into()).unwrap().len(), 1);
     assert!(
         !db_contains(&bob_db, NAME.as_bytes()),
-        "контроль сцены: при живом DEK имя обязано быть sealed"
+        "scene control: with a live DEK the name must be sealed"
     );
     api.roster_delete(
         "bob".into(),
@@ -76,7 +76,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
     );
     assert!(
         !db_contains(&bob_db, NAME.as_bytes()),
-        "залоченный DEK не имеет права писать имя открытым текстом"
+        "a locked DEK must not write the name in plaintext"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -97,7 +97,7 @@ async fn store_read_after_lock_dek_is_refused() {
     let err = api.history("bob".into(), 10).unwrap_err();
     assert!(
         matches!(err, FfiError::DekLocked),
-        "чтение под locked DEK ⇒ DekLocked, got {err:?}"
+        "read under locked DEK ⇒ DekLocked, got {err:?}"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -120,7 +120,7 @@ async fn unlock_dek_restores_store_access() {
 
     api.unlock_dek(dek).await.unwrap();
     let list = api.roster_list("carol".into()).unwrap();
-    assert_eq!(list.len(), 1, "после unlock имя снова читается");
+    assert_eq!(list.len(), 1, "after unlock the name reads again");
     assert_eq!(list[0].name, "ch");
 
     std::fs::remove_dir_all(&dir).ok();

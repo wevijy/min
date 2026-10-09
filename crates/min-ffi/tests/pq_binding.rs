@@ -142,7 +142,7 @@ fn batch_preserves_order_and_length_with_unknowns_interleaved() {
     ];
     let got = api.pq_bindings("alice".into(), input.clone()).unwrap();
 
-    assert_eq!(got.len(), input.len(), "длина обязана совпадать со входом");
+    assert_eq!(got.len(), input.len(), "length must match the input");
     assert_eq!(
         got,
         vec![
@@ -151,7 +151,7 @@ fn batch_preserves_order_and_length_with_unknowns_interleaved() {
             PqBinding::Unknown,
             PqBinding::Bound
         ],
-        "позиции обязаны соответствовать входу — иначе UI припишет чужое состояние"
+        "positions must match the input — otherwise the UI attributes a foreign state"
     );
 }
 

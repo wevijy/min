@@ -31,10 +31,14 @@ fn identity_create_then_load_roundtrips_hash() {
     assert_eq!(
         created.identity_hash_hex.len(),
         ADDRESS_LEN * 2,
-        "адрес в hex = 2 символа на байт"
+        "address in hex = 2 characters per byte"
     );
     assert_eq!(created.destination_hash_hex.len(), ADDRESS_LEN * 2);
-    assert_eq!(created.public_key_hex.len(), 128, "64 байта hex = 128 char");
+    assert_eq!(
+        created.public_key_hex.len(),
+        128,
+        "64 bytes hex = 128 chars"
+    );
 
     let loaded = api.identity_load("alice".to_string()).unwrap();
     assert_eq!(loaded.identity_hash_hex, created.identity_hash_hex);
@@ -56,7 +60,7 @@ fn identity_create_refuses_overwrite_without_force() {
         .unwrap_err();
     assert!(
         matches!(err, FfiError::AlreadyExists(_)),
-        "ожидался AlreadyExists, получено: {err:?}"
+        "expected AlreadyExists, got: {err:?}"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -75,7 +79,7 @@ fn identity_create_with_force_overwrites() {
         .unwrap();
     assert_ne!(
         first.identity_hash_hex, second.identity_hash_hex,
-        "force-overwrite должен сгенерировать новый identity"
+        "force-overwrite must generate a new identity"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -89,7 +93,7 @@ fn identity_load_missing_returns_not_found() {
     let err = api.identity_load("ghost".to_string()).unwrap_err();
     assert!(
         matches!(err, FfiError::NotFound(_)),
-        "ожидался NotFound, получено: {err:?}"
+        "expected NotFound, got: {err:?}"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -188,7 +192,7 @@ fn identity_rename_moves_identity_seed_and_db() {
     assert_eq!(renamed.name, "alice2");
     assert_eq!(
         renamed.identity_hash_hex, created.identity_hash_hex,
-        "rename сохраняет ключ (не генерирует новый identity)"
+        "rename keeps the key (does not generate a new identity)"
     );
 
     // The new name loads; the old one gives NotFound.
@@ -202,7 +206,7 @@ fn identity_rename_moves_identity_seed_and_db() {
     assert_eq!(
         phrase_after,
         created.mnemonic.unwrap(),
-        "перенесённый `.seed` отдаёт ту же фразу"
+        "the moved `.seed` yields the same phrase"
     );
 
     // messages.db moved; the old directory is gone.
@@ -210,7 +214,7 @@ fn identity_rename_moves_identity_seed_and_db() {
         std::fs::read(dir.join("alice2").join("messages.db")).unwrap(),
         b"sqlite-bytes"
     );
-    assert!(!dir.join("alice").exists(), "старый стор-каталог удалён");
+    assert!(!dir.join("alice").exists(), "old store directory removed");
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -349,7 +353,7 @@ fn identity_create_rejects_path_separator_in_name() {
         .unwrap_err();
     assert!(
         matches!(err, FfiError::InvalidArgument(_)),
-        "ожидался InvalidArgument, получено: {err:?}"
+        "expected InvalidArgument, got: {err:?}"
     );
 
     let err = api
@@ -368,7 +372,7 @@ fn recovery_wrap_unwrap_roundtrips_via_ffi() {
     // messages.db are read without re-encrypt).
     let dek = (0u8..32).collect::<Vec<u8>>();
     let blob = recovery_wrap_dek(dek.clone(), "re-auth-pass-9chars".to_string()).unwrap();
-    assert_ne!(blob, dek, "blob не должен быть сырым DEK");
+    assert_ne!(blob, dek, "blob must not be the raw DEK");
     let back = recovery_unwrap_dek(blob, "re-auth-pass-9chars".to_string()).unwrap();
     assert_eq!(back, dek);
 }
@@ -380,7 +384,7 @@ fn recovery_unwrap_wrong_password_is_invalid_argument() {
     let err = recovery_unwrap_dek(blob, "the-wrong-one".to_string()).unwrap_err();
     assert!(
         matches!(err, FfiError::InvalidArgument(_)),
-        "wrong pass → InvalidArgument (gate трактует как «неверный пароль»), got {err:?}"
+        "wrong pass → InvalidArgument (the gate treats it as 'wrong password'), got {err:?}"
     );
 }
 

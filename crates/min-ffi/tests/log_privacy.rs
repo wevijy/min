@@ -82,7 +82,7 @@ fn sec13_legacy_migration_does_not_log_identity_name() {
     assert_eq!(
         downgrade_to_legacy_names(&dir, NAME),
         2,
-        "сцена: обе половины пары должны стать legacy"
+        "scene: both halves of the pair must become legacy"
     );
 
     let capture = Capture::default();
@@ -103,14 +103,14 @@ fn sec13_legacy_migration_does_not_log_identity_name() {
     assert_eq!(
         (migrated_id, migrated_seed),
         (1, 1),
-        "обе ветки миграции обязаны исполниться, события: {lines:?}"
+        "both migration branches must run, events: {lines:?}"
     );
 
     // The actual finding: the identity name must not be in the log.
     let leaking: Vec<&String> = lines.iter().filter(|l| l.contains(NAME)).collect();
     assert!(
         leaking.is_empty(),
-        "SEC-13: имя identity утекло в лог: {leaking:?}"
+        "SEC-13: identity name leaked into the log: {leaking:?}"
     );
 
     std::fs::remove_dir_all(&dir).ok();

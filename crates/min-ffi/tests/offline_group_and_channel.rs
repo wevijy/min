@@ -68,7 +68,7 @@ fn channel_post_without_a_running_node_is_lost() {
             "канал".to_string(),
             FfiRosterPolicy::Group,
         )
-        .expect("roster заводится store-direct, узел для этого не нужен");
+        .expect("roster is created store-direct, the node is not needed for that");
     let rid = created.roster_id_hex.clone();
     api.roster_add_member(
         "alice".to_string(),
@@ -76,7 +76,7 @@ fn channel_post_without_a_running_node_is_lost() {
         bob_hybrid,
         FfiRosterRole::Member,
     )
-    .expect("участник добавляется store-direct");
+    .expect("member is added store-direct");
 
     // Counter of what was examined, counting exactly the quantity the code
     // branches on: `roster_create` makes the owner a member, and the fan-out
@@ -93,7 +93,7 @@ fn channel_post_without_a_running_node_is_lost() {
         .count();
     assert_eq!(
         recipients, 1,
-        "в канале обязан быть получатель ≠ владелец — иначе ветка не дойдёт до узла"
+        "channel must have a recipient ≠ owner — otherwise the branch does not reach the node"
     );
 
     let err = rt()
@@ -102,23 +102,23 @@ fn channel_post_without_a_running_node_is_lost() {
             rid.clone(),
             "пост, написанный без сети".to_string(),
         ))
-        .expect_err("узел не запущен — fan-out обязан отказать");
+        .expect_err("node not running — fan-out must refuse");
     assert!(
         matches!(err, FfiError::NotRunning),
-        "ожидали NotRunning (ветка владельца), получили {err:?}"
+        "expected NotRunning (owner branch), got {err:?}"
     );
 
     assert_eq!(
         api.history("alice".to_string(), 50).unwrap().len(),
         0,
-        "строк отправки нет — пост потерян"
+        "no send rows — post lost"
     );
     assert_eq!(
         api.roster_posts("alice".to_string(), rid, 50)
             .unwrap()
             .len(),
         0,
-        "в ленте канала поста тоже нет — терять его тише некуда"
+        "not even in the channel feed is the post — nowhere quieter to lose it"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -139,18 +139,18 @@ async fn group_member_post_without_a_running_node_is_lost() {
             "группа".to_string(),
             FfiRosterPolicy::Group,
         )
-        .expect("owner заводит roster store-direct");
+        .expect("owner creates the roster store-direct");
     let joined = member
         .roster_accept("alice".to_string(), created.invite_bytes)
         .await
-        .expect("invite принимается store-direct");
+        .expect("invite is accepted store-direct");
     let rid = joined.roster_id_hex.clone();
 
     // Counter of what was examined: the branch is specifically the member side.
     assert_eq!(
         joined.my_role,
         FfiRosterRole::Member,
-        "рука обязана мерить ветку участника, а не владельца"
+        "the bench must measure the member branch, not the owner's"
     );
     assert_eq!(joined.policy, FfiRosterPolicy::Group);
 
@@ -161,16 +161,16 @@ async fn group_member_post_without_a_running_node_is_lost() {
             "участник пишет в офлайне".to_string(),
         )
         .await
-        .expect_err("узел не запущен — отправка владельцу обязана отказать");
+        .expect_err("node not running — sending to the owner must refuse");
     assert!(
         matches!(err, FfiError::NotRunning),
-        "ожидали NotRunning (ветка участника), получили {err:?}"
+        "expected NotRunning (member branch), got {err:?}"
     );
 
     assert_eq!(
         member.history("alice".to_string(), 50).unwrap().len(),
         0,
-        "строк отправки нет — пост участника потерян"
+        "no send rows — member's post lost"
     );
     assert_eq!(
         member
@@ -178,7 +178,7 @@ async fn group_member_post_without_a_running_node_is_lost() {
             .unwrap()
             .len(),
         0,
-        "своей копии поста у участника тоже не остаётся"
+        "member keeps no copy of the post either"
     );
     std::fs::remove_dir_all(&dir_o).ok();
     std::fs::remove_dir_all(&dir_m).ok();
@@ -205,7 +205,7 @@ fn mls_group_message_after_transport_off_is_lost() {
         .expect("alice listen");
         api.create_group("своя группа".to_string(), Vec::new())
             .await
-            .expect("create_group принимается запущенным узлом");
+            .expect("create_group is accepted by a running node");
 
         // Counter of what was examined: `group_id` is taken from the event, not
         // invented. Without it the arm would measure a refusal in parsing the hex.
@@ -224,11 +224,11 @@ fn mls_group_message_after_transport_off_is_lost() {
             }
         }
         let group_id_hex =
-            group_id_hex.expect("узел не сообщил о созданной группе — сцена не собралась");
+            group_id_hex.expect("node did not report the created group — scene not assembled");
 
         let before = api
             .group_history("alice".to_string(), group_id_hex.clone(), 50)
-            .expect("история группы читается")
+            .expect("group history is readable")
             .len();
 
         // The user turns the transports off: the node stops.
@@ -241,24 +241,21 @@ fn mls_group_message_after_transport_off_is_lost() {
                 "напишу в группу без сети".to_string(),
             )
             .await
-            .expect_err("узел остановлен — отправка в группу обязана отказать");
+            .expect_err("node stopped — sending to the group must refuse");
         assert!(
             matches!(err, FfiError::NotRunning),
-            "ожидали NotRunning, получили {err:?}"
+            "expected NotRunning, got {err:?}"
         );
 
         let after = api
             .group_history("alice".to_string(), group_id_hex, 50)
-            .expect("история группы читается после отказа")
+            .expect("group history readable after the refusal")
             .len();
-        assert_eq!(
-            after, before,
-            "в истории группы не прибавилось ни строки — сообщение потеряно"
-        );
+        assert_eq!(after, before, "group history gained no row — message lost");
         assert_eq!(
             api.history("alice".to_string(), 50).unwrap().len(),
             0,
-            "и в очереди отправки его нет"
+            "and it is not in the send queue either"
         );
     });
     std::fs::remove_dir_all(&dir).ok();

@@ -49,10 +49,10 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
         for mtu in &refused {
             match api.ble_peer_connected(peer.clone(), *mtu).await {
                 Err(FfiError::InvalidArgument(msg)) => {
-                    assert!(msg.contains("mtu"), "причина отказа не названа: {msg}");
+                    assert!(msg.contains("mtu"), "refusal reason not named: {msg}");
                     refusals += 1;
                 }
-                other => panic!("MTU {mtu} прошёл границу: {other:?}"),
+                other => panic!("MTU {mtu} crossed the boundary: {other:?}"),
             }
         }
         // Proof of execution: the whole list was iterated, not just the first element.
@@ -65,7 +65,7 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
         for mtu in &accepted {
             match api.ble_peer_connected(peer.clone(), *mtu).await {
                 Err(FfiError::NotRunning) => passed += 1,
-                other => panic!("законный MTU {mtu} получил не тот отказ: {other:?}"),
+                other => panic!("legitimate MTU {mtu} got the wrong refusal: {other:?}"),
             }
         }
         assert_eq!(passed, accepted.len());
@@ -77,7 +77,7 @@ fn the_ffi_border_refuses_an_mtu_outside_the_ble_range() {
 /// otherwise it would follow the constant and would not turn red when the value changes.
 #[test]
 fn the_accepted_floor_leaves_room_for_the_fragment_header() {
-    assert_eq!(MIN_BLE_MTU, 23, "минимальный ATT_MTU по BLE-спеке");
-    assert_eq!(MAX_BLE_MTU, 517, "максимальный ATT_MTU по BLE-спеке");
+    assert_eq!(MIN_BLE_MTU, 23, "minimum ATT_MTU per the BLE spec");
+    assert_eq!(MAX_BLE_MTU, 517, "maximum ATT_MTU per the BLE spec");
     assert!(MIN_BLE_MTU as usize > min_transport::ble::HEADER_SIZE);
 }

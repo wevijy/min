@@ -105,15 +105,15 @@ fn plain_send_without_a_running_node_persists_nothing() {
             None,
             Vec::new(),
         ))
-        .expect_err("узел не запущен — командный путь обязан отказать");
+        .expect_err("node not running — command path must refuse");
     assert!(
         matches!(err, FfiError::NotRunning),
-        "ожидали NotRunning, получили {err:?}"
+        "expected NotRunning, got {err:?}"
     );
     assert_eq!(
         api.history("alice".to_string(), 50).unwrap().len(),
         0,
-        "строк в outbox после отказа быть не должно — это и есть потеря"
+        "there must be no rows in the outbox after the refusal — that is the loss"
     );
 }
 
@@ -136,19 +136,19 @@ fn queued_message_survives_with_the_node_never_started() {
             None,
             Vec::new(),
         )
-        .expect("очередь обязана принять сообщение при выключенных транспортах");
+        .expect("queue must accept the message with transports switched off");
     assert!(!send_id.is_empty());
 
     let hist = api.history("alice".to_string(), 50).unwrap();
-    assert_eq!(hist.len(), 1, "ровно одна строка очереди");
+    assert_eq!(hist.len(), 1, "exactly one queue row");
     let item = &hist[0];
     assert_eq!(item.peer_hash_hex, peer);
-    assert!(item.mine, "строка исходящая");
+    assert!(item.mine, "row outgoing");
     assert_eq!(item.text, "напишу, включу сеть позже");
     assert_eq!(
         item.status,
         MsgStatus::AwaitingTransport,
-        "не Sending: ничего никуда не летит, транспорта нет"
+        "not Sending: nothing flies anywhere, no transport"
     );
     assert_eq!(item.send_id.as_deref(), Some(send_id.as_str()));
 }
@@ -293,7 +293,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 _ => break,
             }
         }
-        assert!(heard, "bob не услышал визитку alice — сцена не собралась");
+        assert!(heard, "bob did not hear alice's card — scene not assembled");
 
         // 2. The user switches off all transports: the node stops.
         bob.stop().await.expect("bob stop");
@@ -320,7 +320,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 None,
                 Vec::new(),
             )
-            .expect("очередь принимает при остановленном узле");
+            .expect("queue accepts with the node stopped");
 
         // 4. The transport returns — the node must drain the queue itself.
         bob.start_client("bob".to_string(), addr, "delivery".to_string())
@@ -344,12 +344,10 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 Ok(Ok(Some(ev))) => ev,
                 Err(_elapsed) => break,
                 Ok(Ok(None)) => panic!(
-                    "bob: канал событий закрыт до квитанций \
-                     (events_read={bob_events_read} kinds={bob_kinds:?})"
+                    "bob: event channel closed before receipts (events_read={bob_events_read} kinds={bob_kinds:?})"
                 ),
                 Ok(Err(e)) => panic!(
-                    "bob: node_loop умер до квитанций: {e:?} \
-                     (events_read={bob_events_read} kinds={bob_kinds:?})"
+                    "bob: node_loop died before receipts: {e:?} (events_read={bob_events_read} kinds={bob_kinds:?})"
                 ),
             };
             bob_events_read += 1;
@@ -359,7 +357,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 ref status,
             } = ev
             {
-                assert_eq!(sid, &send_id, "чужая квитанция в сцене");
+                assert_eq!(sid, &send_id, "foreign receipt in the scene");
                 match status {
                     SendStatus::Queued => queued = true,
                     SendStatus::Sending => sending = true,
@@ -376,8 +374,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                     // Terminal ones: no further events on this row will follow,
                     // and this is a different diagnosis than "did not make it in time".
                     other => panic!(
-                        "отложенное сообщение ушло в терминальный статус: {other:?} \
-                         (events_read={bob_events_read} waiting_for_peer={waiting_for_peer})"
+                        "deferred message went to a terminal status: {other:?} (events_read={bob_events_read} waiting_for_peer={waiting_for_peer})"
                     ),
                 }
             }
@@ -387,9 +384,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         }
         assert!(
             queued && sending,
-            "узел не поднял отложенное сообщение при старте: queued={queued} sending={sending} \
-             waiting_for_peer={waiting_for_peer} events_read={bob_events_read} \
-             kinds={bob_kinds:?} waited_ms={}",
+            "node did not raise the deferred message at start: queued={queued} sending={sending} waiting_for_peer={waiting_for_peer} events_read={bob_events_read} kinds={bob_kinds:?} waited_ms={}",
             restarted_at.elapsed().as_millis()
         );
 
@@ -415,12 +410,10 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 // The channel closed / the node died by itself: nothing left to wait for, and
                 // this is a different diagnosis than "did not make it in time".
                 Ok(Ok(None)) => panic!(
-                    "alice: канал событий закрыт до доставки \
-                     (events_read={alice_events_read} kinds={alice_kinds:?})"
+                    "alice: event channel closed before delivery (events_read={alice_events_read} kinds={alice_kinds:?})"
                 ),
                 Ok(Err(e)) => panic!(
-                    "alice: node_loop умер до доставки: {e:?} \
-                     (events_read={alice_events_read} kinds={alice_kinds:?})"
+                    "alice: node_loop died before delivery: {e:?} (events_read={alice_events_read} kinds={alice_kinds:?})"
                 ),
             };
             alice_events_read += 1;
@@ -432,7 +425,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
             } = ev
             {
                 assert_eq!(content, "догонит, когда включу");
-                assert!(verified, "подпись отправителя обязана проверяться");
+                assert!(verified, "sender signature must be verified");
                 delivered = true;
                 break;
             }
@@ -450,12 +443,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 .map(|h| h.len())
                 .unwrap_or(usize::MAX);
             panic!(
-                "alice не получила отложенное сообщение: \
-                 alice_events_read={alice_events_read} alice_kinds={alice_kinds:?} \
-                 alice_rx_messages={} alice_dropped_events={} alice_inbox_rows={inbox} \
-                 bob_events_read={bob_events_read} bob_kinds={bob_kinds:?} \
-                 bob_tx_messages={} alice_unread_ms={alice_unread_ms} \
-                 waited_ms={}",
+                "alice did not receive the deferred message: alice_events_read={alice_events_read} alice_kinds={alice_kinds:?} alice_rx_messages={} alice_dropped_events={} alice_inbox_rows={inbox} bob_events_read={bob_events_read} bob_kinds={bob_kinds:?} bob_tx_messages={} alice_unread_ms={alice_unread_ms} waited_ms={}",
                 am.rx_messages,
                 am.dropped_events,
                 bm.tx_messages,
@@ -473,11 +461,11 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
         let row = hist
             .iter()
             .find(|h| h.send_id.as_deref() == Some(send_id.as_str()))
-            .expect("строка отправки на месте");
+            .expect("send row in place");
         assert_ne!(
             row.status,
             MsgStatus::AwaitingTransport,
-            "очередь разобрана — статус обязан смениться"
+            "queue parsed — status must change"
         );
     });
     std::fs::remove_dir_all(&dir_a).ok();

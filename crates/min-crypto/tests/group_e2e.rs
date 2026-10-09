@@ -28,7 +28,7 @@ fn multi_author_messages_are_attributed_to_sender() {
 
     for (member, text) in [(&alice, &b"alice here"[..]), (&bob, &b"bob too"[..])] {
         let wire = seal_group_message(&secret, member, &dh, text);
-        let msg = open_group_message(&secret, &dh, &wire).expect("участник открыл");
+        let msg = open_group_message(&secret, &dh, &wire).expect("participant opened");
         assert_eq!(msg.payload, text);
         // S8c: the group message carries the 64B core sender (ML-DSA is not needed in a group —
         // attribution is by Ed25519/X25519) ⇒ msg.sender is unbound; we compare the core bytes,
@@ -36,7 +36,7 @@ fn multi_author_messages_are_attributed_to_sender() {
         assert_eq!(
             msg.sender.to_bytes(),
             member.public().to_bytes(),
-            "получатель обязан узнать РЕАЛЬНОГО отправителя"
+            "recipient must learn the REAL sender"
         );
     }
     // Different participants ⇒ different identities on output.
@@ -110,6 +110,6 @@ fn cross_group_replay_rejected() {
             open_group_message(&secret, &dh_b, &wire),
             Err(ChannelMsgError::Aead(_))
         ),
-        "реплей сообщения в другую группу обязан быть отвергнут (dest_hash binding в AAD)"
+        "replay of a message into another group must be rejected (dest_hash binding in AAD)"
     );
 }

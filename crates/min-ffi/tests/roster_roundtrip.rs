@@ -27,10 +27,10 @@ fn create_channel_returns_invite_blob_owner_role() {
     let created = api
         .roster_create("alice".into(), "общий-канал".into(), FfiRosterPolicy::Group)
         .unwrap();
-    assert_eq!(created.roster_id_hex.len(), 32, "16-байт id ⇒ 32 hex");
+    assert_eq!(created.roster_id_hex.len(), 32, "16-byte id ⇒ 32 hex");
     assert!(
         created.invite_bytes.starts_with(b"MRI1"),
-        "invite-blob должен начинаться с магии MRI1"
+        "invite blob must start with the MRI1 magic"
     );
 
     let list = api.roster_list("alice".into()).unwrap();
@@ -268,7 +268,7 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
         .unwrap();
     assert!(
         outcome.send_ids.is_empty() && outcome.skipped_members.is_empty(),
-        "fan-out с 0 member ≠ owner ⇒ пусто"
+        "fan-out with 0 members ≠ owner ⇒ empty"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

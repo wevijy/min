@@ -446,7 +446,7 @@ fn start_client_connects_and_receives_announce_from_listener() {
             .expect("bob start_client");
         assert_eq!(
             resolved, alice_addr,
-            "resolved peer должен == alice's listen addr"
+            "resolved peer must == alice's listen addr"
         );
 
         // Bob must receive (a) PeerConnected (we have just connected)
@@ -720,7 +720,7 @@ retries = 1
             match status {
                 SendStatus::Queued => got_queued = true,
                 SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
-                    "fail-closed нарушен: 1-1 к неизвестному dest opportunistic-слался ({status:?})"
+                    "fail-closed broken: opportunistic 1-1 send to unknown dest ({status:?})"
                 ),
                 _ => {}
             }
@@ -807,7 +807,7 @@ retries = 1
             )
             .await
             .expect("send_lxmf B returned error");
-        assert_ne!(send_id_a, send_id_b, "send_id'ы должны быть различны");
+        assert_ne!(send_id_a, send_id_b, "send_ids must differ");
 
         // Both send_ids must get `Queued` and NEITHER — an opportunistic
         // `Sending`/`Delivered` (fail-closed of the coalesced establish).
@@ -831,13 +831,13 @@ retries = 1
                 SendStatus::Queued if *sid == send_id_a => queued_a = true,
                 SendStatus::Queued if *sid == send_id_b => queued_b = true,
                 SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
-                    "fail-closed нарушен: конкурентный 1-1 opportunistic-слался ({status:?} на {sid})"
+                    "fail-closed broken: concurrent opportunistic 1-1 send ({status:?} on {sid})"
                 ),
                 _ => {}
             }
         }
-        assert!(queued_a, "send_id_a не получил Queued");
-        assert!(queued_b, "send_id_b не получил Queued");
+        assert!(queued_a, "send_id_a did not get Queued");
+        assert!(queued_b, "send_id_b did not get Queued");
 
         let stop_result = tokio::time::timeout(Duration::from_secs(5), api.stop()).await;
         assert!(
@@ -930,11 +930,11 @@ tick_interval_secs = 1
             match status {
                 SendStatus::Queued => got_queued = true,
                 SendStatus::Sending | SendStatus::Delivered { .. } => panic!(
-                    "fail-closed нарушен: 1-1 opportunistic-слался во время резолва ({status:?})"
+                    "fail-closed broken: opportunistic 1-1 send while the peer is being resolved ({status:?})"
                 ),
                 SendStatus::Failed { reason } => assert!(
                     !reason.contains("lost-during-resolution"),
-                    "BUG-1: empty-payload in_flight строка убита outbox_tick'ом ({reason})"
+                    "BUG-1: empty-payload in_flight row killed by outbox_tick ({reason})"
                 ),
                 _ => {}
             }

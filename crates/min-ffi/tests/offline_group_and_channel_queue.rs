@@ -89,7 +89,7 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         .expect("alice listen");
         api.create_group("своя группа".to_string(), Vec::new())
             .await
-            .expect("create_group принимается запущенным узлом");
+            .expect("create_group is accepted by a running node");
 
         // Counter of what was examined: `group_id` is taken from the event, not
         // invented. Without it the arm would measure a refusal in parsing the hex.
@@ -108,13 +108,13 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
             }
         }
         let group_id_hex =
-            group_id_hex.expect("узел не сообщил о созданной группе — сцена не собралась");
+            group_id_hex.expect("node did not report the created group — scene not assembled");
 
         // The user turns the transports off.
         api.stop().await.expect("alice stop");
         let before = api
             .group_history("alice".to_string(), group_id_hex.clone(), 50)
-            .expect("история группы читается")
+            .expect("group history is readable")
             .len();
 
         // Execution proof: the refusal came ON ITS OWN branch.
@@ -125,10 +125,10 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
                 "напишу в группу без сети".to_string(),
             )
             .await
-            .expect_err("узел остановлен — отправка в группу обязана отказать");
+            .expect_err("node stopped — sending to the group must refuse");
         assert!(
             matches!(err, FfiError::NotRunning),
-            "ожидали NotRunning (ветка send_group_message), получили {err:?}"
+            "expected NotRunning (send_group_message branch), got {err:?}"
         );
 
         // The fix: the same message through the queue.
@@ -139,7 +139,7 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
                 group_id_hex.clone(),
                 "напишу в группу без сети".to_string(),
             )
-            .expect("очередь обязана принять сообщение при выключенных транспортах");
+            .expect("queue must accept the message with transports switched off");
         assert!(!send_id.is_empty());
 
         let hist = api
@@ -148,14 +148,14 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         assert_eq!(
             hist.len(),
             before + 1,
-            "пузырь обязан стоять в истории СВОЕЙ группы — там, где его написали"
+            "the bubble must stand in the history of ITS group — where it was written"
         );
         let queued = hist.last().unwrap();
-        assert!(queued.mine, "ждать транспорта может только своё сообщение");
+        assert!(queued.mine, "only one's own message may wait for transport");
         assert_eq!(queued.text, "напишу в группу без сети");
         assert!(
             queued.pending,
-            "строка обязана называть себя ждущей — иначе UI соврёт про доставку"
+            "the row must call itself pending — otherwise the UI lies about delivery"
         );
 
         // The network returns — the node must drain the queue itself.
@@ -171,10 +171,10 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
         // the drain took exactly our row and handed it to the node.
         let (receipt_id, receipt_status) = first_send_receipt(&api, 40)
             .await
-            .expect("узел не прислал квитанции — дренаж до него не дошёл");
+            .expect("node sent no receipts — the drain did not reach it");
         assert_eq!(
             receipt_id, send_id,
-            "узел получил не наше отложенное сообщение группы"
+            "node received not our deferred group message"
         );
         // The scene discriminator: the group must survive a node restart. If it did not,
         // the node would reject the message before writing it to history, and the arm would measure
@@ -184,7 +184,7 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
                 receipt_status,
                 min_ffi::SendStatus::Failed { ref reason } if reason.contains("unknown")
             ),
-            "узел не узнал группу после рестарта: {receipt_status:?}"
+            "node did not recognise the group after restart: {receipt_status:?}"
         );
         // MEASUREMENT 2026-09-03: for a "group of one" the node replies
         // `Failed { "no known members yet (pending invites)" }` and does NOT
@@ -196,24 +196,23 @@ fn queued_mls_group_message_goes_out_when_the_transport_comes_back() {
                 receipt_status,
                 min_ffi::SendStatus::Failed { ref reason } if reason.contains("no known members")
             ),
-            "сцена «группа из одного» изменилась: {receipt_status:?} — перечитать, \
-             пишет ли узел теперь свою строку истории"
+            "scene 'group of one' changed: {receipt_status:?} — reread whether the node now writes its own history row"
         );
 
         api.stop().await.ok();
         let after = api
             .group_history("alice".to_string(), group_id_hex, 50)
-            .expect("история группы читается после разбора");
+            .expect("group history readable after parsing");
         assert_eq!(
             after.len(),
             before + 1,
-            "написанное на месте и не раздвоилось: пометку сняли, строку — нет"
+            "written in place and not duplicated: the mark was cleared, the row was not"
         );
         let sent = after.last().unwrap();
         assert_eq!(sent.text, "напишу в группу без сети");
         assert!(
             !sent.pending,
-            "очередь разобрана — пометка ожидания обязана исчезнуть"
+            "queue parsed — the pending mark must disappear"
         );
     });
     std::fs::remove_dir_all(&dir).ok();
@@ -238,7 +237,7 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
             "канал".to_string(),
             FfiRosterPolicy::Group,
         )
-        .expect("roster заводится store-direct, узел для этого не нужен");
+        .expect("roster is created store-direct, the node is not needed for that");
     let rid = created.roster_id_hex.clone();
     api.roster_add_member(
         "alice".to_string(),
@@ -246,7 +245,7 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
         bob_hybrid,
         FfiRosterRole::Member,
     )
-    .expect("участник добавляется store-direct");
+    .expect("member is added store-direct");
 
     // Counter of what was examined, counting exactly the quantity the code
     // branches on: `roster_create` makes the owner a member, and the fan-out
@@ -263,7 +262,7 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
         .count();
     assert_eq!(
         recipients, 1,
-        "в канале обязан быть получатель ≠ владелец — иначе ветка не дойдёт до узла"
+        "channel must have a recipient ≠ owner — otherwise the branch does not reach the node"
     );
 
     let test_rt = rt();
@@ -276,10 +275,10 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
                 "пост, написанный без сети".to_string(),
             )
             .await
-            .expect_err("узел не запущен — fan-out обязан отказать");
+            .expect_err("node not running — fan-out must refuse");
         assert!(
             matches!(err, FfiError::NotRunning),
-            "ожидали NotRunning (ветка владельца), получили {err:?}"
+            "expected NotRunning (owner branch), got {err:?}"
         );
 
         let marker = api
@@ -288,22 +287,26 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
                 rid.clone(),
                 "пост, написанный без сети".to_string(),
             )
-            .expect("очередь обязана принять пост при выключенных транспортах");
+            .expect("queue must accept the post with transports switched off");
         assert!(!marker.is_empty());
 
         let feed = api
             .roster_posts("alice".to_string(), rid.clone(), 50)
             .unwrap();
-        assert_eq!(feed.len(), 1, "пузырь обязан стоять в ленте своего канала");
+        assert_eq!(
+            feed.len(),
+            1,
+            "the bubble must stand in the feed of its channel"
+        );
         assert_eq!(feed[0].content, "пост, написанный без сети");
         assert!(
             feed[0].pending,
-            "пост ещё не разослан — и обязан это сказать"
+            "the post is not yet sent — and must say so"
         );
         assert_eq!(
             api.history("alice".to_string(), 50).unwrap().len(),
             0,
-            "в очередь отправки пост пока не попадал — узла не было"
+            "the post has not yet reached the send queue — there was no node"
         );
 
         // The network returns.
@@ -319,28 +322,28 @@ fn queued_channel_post_goes_out_when_the_transport_comes_back() {
         // built the fan-out along THIS branch and reached the node.
         let (receipt, _) = first_send_receipt(&api, 40)
             .await
-            .expect("узел не получил ни одной копии отложенного поста");
+            .expect("node received no copy of the deferred post");
         api.stop().await.ok();
 
         let sent = api.history("alice".to_string(), 50).unwrap();
         assert_eq!(
             sent.len(),
             1,
-            "ровно одна копия — по числу участников ≠ владелец"
+            "exactly one copy — by the number of members ≠ owner"
         );
         assert_eq!(sent[0].text, "пост, написанный без сети");
         assert!(sent[0].mine);
         assert_eq!(
             sent[0].send_id.as_deref(),
             Some(receipt.as_str()),
-            "строка отправки и квитанция обязаны быть про одну и ту же копию"
+            "send row and receipt must be about the same copy"
         );
 
         let feed = api.roster_posts("alice".to_string(), rid, 50).unwrap();
-        assert_eq!(feed.len(), 1, "лента не раздвоилась");
+        assert_eq!(feed.len(), 1, "feed did not split");
         assert!(
             !feed[0].pending,
-            "пост разослан — пометка ожидания обязана исчезнуть"
+            "post sent — the pending mark must disappear"
         );
     });
     std::fs::remove_dir_all(&dir).ok();
@@ -362,18 +365,18 @@ async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
             "группа".to_string(),
             FfiRosterPolicy::Group,
         )
-        .expect("owner заводит roster store-direct");
+        .expect("owner creates the roster store-direct");
     let joined = member
         .roster_accept("alice".to_string(), created.invite_bytes)
         .await
-        .expect("invite принимается store-direct");
+        .expect("invite is accepted store-direct");
     let rid = joined.roster_id_hex.clone();
 
     // Counter of what was examined: the branch is specifically the member side.
     assert_eq!(
         joined.my_role,
         FfiRosterRole::Member,
-        "рука обязана мерить ветку участника, а не владельца"
+        "the bench must measure the member branch, not the owner's"
     );
     assert_eq!(joined.policy, FfiRosterPolicy::Group);
 
@@ -386,10 +389,10 @@ async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
                 "участник пишет в офлайне".to_string(),
             )
             .await
-            .expect_err("узел не запущен — отправка владельцу обязана отказать");
+            .expect_err("node not running — sending to the owner must refuse");
         assert!(
             matches!(err, FfiError::NotRunning),
-            "ожидали NotRunning (ветка участника), получили {err:?}"
+            "expected NotRunning (member branch), got {err:?}"
         );
 
         let marker = member
@@ -398,13 +401,13 @@ async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
                 rid.clone(),
                 "участник пишет в офлайне".to_string(),
             )
-            .expect("очередь обязана принять пост участника");
+            .expect("queue must accept the member's post");
         assert!(!marker.is_empty());
 
         let feed = member
             .roster_posts("alice".to_string(), rid.clone(), 50)
             .unwrap();
-        assert_eq!(feed.len(), 1, "своя копия поста стоит в ленте группы");
+        assert_eq!(feed.len(), 1, "own copy of the post is in the group feed");
         assert_eq!(feed[0].content, "участник пишет в офлайне");
         assert!(feed[0].pending);
 
@@ -419,17 +422,20 @@ async fn queued_group_member_post_goes_out_when_the_transport_comes_back() {
 
         let (receipt, _) = first_send_receipt(&member, 40)
             .await
-            .expect("узел не получил отложенный пост участника");
+            .expect("node did not receive the member's deferred post");
         member.stop().await.ok();
 
         let sent = member.history("alice".to_string(), 50).unwrap();
-        assert_eq!(sent.len(), 1, "ровно одна копия — она уходит владельцу");
+        assert_eq!(sent.len(), 1, "exactly one copy — it goes to the owner");
         assert_eq!(sent[0].text, "участник пишет в офлайне");
         assert_eq!(sent[0].send_id.as_deref(), Some(receipt.as_str()));
 
         let feed = member.roster_posts("alice".to_string(), rid, 50).unwrap();
-        assert_eq!(feed.len(), 1, "лента не раздвоилась");
-        assert!(!feed[0].pending, "пост ушёл — пометка обязана исчезнуть");
+        assert_eq!(feed.len(), 1, "feed did not split");
+        assert!(
+            !feed[0].pending,
+            "post left — the pending mark must disappear"
+        );
     }
     std::fs::remove_dir_all(&dir_o).ok();
     std::fs::remove_dir_all(&dir_m).ok();

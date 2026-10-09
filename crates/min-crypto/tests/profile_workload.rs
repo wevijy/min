@@ -66,7 +66,7 @@ fn scale() -> u32 {
 #[allow(clippy::print_stdout)]
 fn report(name: &str, iters: u32, elapsed: Duration) {
     println!(
-        "profile_workload {name}: {iters} итераций за {:.3} с = {:.1} мкс/операция",
+        "profile_workload {name}: {iters} iterations in {:.3} s = {:.1} µs/operation",
         elapsed.as_secs_f64(),
         elapsed.as_secs_f64() * 1e6 / f64::from(iters),
     );
@@ -126,6 +126,6 @@ fn crypto_bound_workload() {
     // entirely — and the `opt-level = 2` arm would "speed up" to zero for no reason.
     assert_ne!(
         sink, 1,
-        "sink: {sink} (значение не важно, важно потребление)"
+        "sink: {sink} (value does not matter, consumption does)"
     );
 }

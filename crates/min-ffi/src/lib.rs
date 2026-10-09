@@ -1464,7 +1464,7 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
         Ok(e) if !e.is_empty() => e,
         Ok(_) => return,
         Err(e) => {
-            tracing::warn!(error = %e, "не удалось прочитать ждущие сообщения групп");
+            tracing::warn!(error = %e, "failed to read pending group messages");
             return;
         }
     };
@@ -1476,7 +1476,7 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
             // staying silent is still wrong — the row would be stuck forever.
             tracing::warn!(
                 group_inbox_id = entry.id,
-                "ждущая строка группы без идентификатора — пропуск"
+                "pending group row without identifier — skipped"
             );
             continue;
         };
@@ -1490,13 +1490,13 @@ fn drain_pending_group_messages(store: &min_store::Store, commands_tx: &mpsc::Se
             tracing::warn!(
                 sent,
                 total,
-                "очередь команд переполнена: остаток ждущих сообщений групп ждёт дальше"
+                "command queue full: remainder of pending group messages waits further"
             );
             break;
         }
         sent += 1;
     }
-    tracing::info!(sent, total, "разобраны ждущие сообщения групп");
+    tracing::info!(sent, total, "pending group messages parsed");
 }
 
 /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: broadcast the posts of channels and
@@ -1524,7 +1524,7 @@ fn drain_pending_roster_posts(
         Ok(r) if !r.is_empty() => r,
         Ok(_) => return,
         Err(e) => {
-            tracing::warn!(error = %e, "не удалось прочитать ждущие посты roster'ов");
+            tracing::warn!(error = %e, "failed to read pending roster posts");
             return;
         }
     };
@@ -1534,18 +1534,18 @@ fn drain_pending_roster_posts(
         let Some(marker) = row.pending_send_id.clone() else {
             tracing::warn!(
                 roster_post_id = row.id,
-                "ждущий пост без идентификатора — пропуск"
+                "pending post without identifier — skipped"
             );
             continue;
         };
         let roster_row = match store.roster_get(&row.roster_id) {
             Ok(Some(r)) => r,
             Ok(None) => {
-                tracing::warn!(marker, "roster ждущего поста исчез — пропуск");
+                tracing::warn!(marker, "roster of pending post disappeared — skipped");
                 continue;
             }
             Err(e) => {
-                tracing::warn!(error = %e, marker, "roster ждущего поста не читается");
+                tracing::warn!(error = %e, marker, "roster of pending post unreadable");
                 continue;
             }
         };
@@ -1561,7 +1561,7 @@ fn drain_pending_roster_posts(
         ) {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(error = %e, marker, "не удалось собрать копии ждущего поста");
+                tracing::warn!(error = %e, marker, "failed to build copies of the pending post");
                 continue;
             }
         };
@@ -1578,7 +1578,7 @@ fn drain_pending_roster_posts(
             tracing::warn!(
                 sent,
                 total,
-                "очередь команд переполнена: остаток ждущих постов ждёт дальше"
+                "command queue full: remainder of pending posts waits further"
             );
             break;
         }
@@ -1589,17 +1589,20 @@ fn drain_pending_roster_posts(
             tracing::warn!(
                 enqueued,
                 wanted,
-                "часть копий ждущего поста не поставилась в очередь команд"
+                "some copies of the pending post were not queued in the command queue"
             );
         }
         match store.roster_post_clear_pending(&marker) {
             Ok(true) => {}
-            Ok(false) => tracing::warn!(marker, "ждущий пост исчез до снятия пометки"),
-            Err(e) => tracing::warn!(error = %e, marker, "снять пометку с поста не удалось"),
+            Ok(false) => tracing::warn!(
+                marker,
+                "pending post disappeared before the mark was cleared"
+            ),
+            Err(e) => tracing::warn!(error = %e, marker, "failed to clear the mark on the post"),
         }
         sent += 1;
     }
-    tracing::info!(sent, total, "разобраны ждущие посты roster'ов");
+    tracing::info!(sent, total, "pending roster posts parsed");
 }
 
 /// One ready copy of a roster post: the command plus what the sender needs to know about it
@@ -3104,7 +3107,7 @@ mod convert_core_event_propagation_node_tests {
             stamp_cost: 12,
             name: "min-relay-1".to_string(),
         };
-        let ev = convert_core_event(core).expect("PropagationNodeAnnounced имеет FFI-зеркало");
+        let ev = convert_core_event(core).expect("PropagationNodeAnnounced has an FFI mirror");
         match ev {
             NodeEvent::PropagationNodeAnnounced {
                 destination_hash_hex,
@@ -3117,7 +3120,7 @@ mod convert_core_event_propagation_node_tests {
                 assert_eq!(stamp_cost, 12);
                 assert_eq!(name, "min-relay-1");
             }
-            other => panic!("ожидался PropagationNodeAnnounced, получено {other:?}"),
+            other => panic!("expected PropagationNodeAnnounced, got {other:?}"),
         }
     }
 
@@ -3134,10 +3137,10 @@ mod convert_core_event_propagation_node_tests {
             identity_hash: None,
             app_data: Vec::new(),
         };
-        let ev = convert_core_event(core).expect("AnnounceReceived имеет FFI-зеркало");
+        let ev = convert_core_event(core).expect("AnnounceReceived has an FFI mirror");
         assert!(
             matches!(ev, NodeEvent::AnnounceReceived { .. }),
-            "ожидался AnnounceReceived, получено {ev:?}"
+            "expected AnnounceReceived, got {ev:?}"
         );
     }
 
@@ -3340,7 +3343,7 @@ mod logcat_filter_tests {
         assert_eq!(
             android_log_filter_default(false),
             "off",
-            "release-дефолт обязан глушить logcat целиком"
+            "release default must silence logcat entirely"
         );
     }
 
@@ -3351,12 +3354,12 @@ mod logcat_filter_tests {
         let dev = android_log_filter_default(true);
         assert!(
             dev.contains("min_transport=debug") && dev.contains("min_node=debug"),
-            "dev-дефолт потерял discovery-диагностику: {dev}"
+            "dev default lost discovery diagnostics: {dev}"
         );
         assert_ne!(
             dev,
             android_log_filter_default(false),
-            "ветки обязаны различаться"
+            "branches must differ"
         );
     }
 }
@@ -3919,8 +3922,7 @@ impl NodeApi {
             tracing::warn!(
                 error = ?e,
                 roster = %info.roster_id_hex,
-                "ONBOARD-3: join-request владельцу не поставлен в очередь \
-                 (roster записан локально; владелец узнает при следующем вступлении)",
+                "ONBOARD-3: join-request was not queued to the owner (roster written locally; the owner learns on the next join)",
             );
         }
         Ok(info)
@@ -7125,7 +7127,7 @@ mod roster_dest_hash_tests {
         let id = PrivateIdentity::generate();
         let got = lxmf_dest_hash_hex(&id.public_hybrid_bytes()).unwrap();
 
-        assert_eq!(got, lxmf_dest_of(&id), "адрес = LXMF delivery-dest");
+        assert_eq!(got, lxmf_dest_of(&id), "address = LXMF delivery-dest");
         assert_eq!(got.len(), ADDRESS_LEN * 2);
         // Counter-example to the dead Kotlin mirror: it computed the identity hash
         // (`SHA-256(pubkey)[..ADDRESS_LEN]`). A value of the same width, but in
@@ -7134,7 +7136,7 @@ mod roster_dest_hash_tests {
         assert_ne!(
             got,
             id.public().hex_hash(),
-            "identity-hash адресом НЕ является",
+            "identity hash is NOT an address",
         );
     }
 
@@ -7184,7 +7186,7 @@ mod roster_dest_hash_tests {
         let m = members
             .iter()
             .find(|m| m.member_identity == member.public_hybrid_bytes())
-            .expect("приглашённый член в списке");
+            .expect("invited member in the list");
         let dest = lxmf_dest_hash_hex(&m.member_identity).unwrap();
         assert_eq!(dest, lxmf_dest_of(&member));
     }
@@ -7248,7 +7250,7 @@ mod waiting_peer_pair_tests {
             assert_eq!(
                 map_status(terminal, Some(1)),
                 map_status(terminal, None),
-                "отметка пережила терминальный статус и перебила его"
+                "mark survived the terminal status and overrode it"
             );
         }
     }
@@ -7360,11 +7362,11 @@ passphrase = "SECRET-BRAVO"
              reported={reported} \
              scene_sections={scene_sections} scene_ifac_material={scene_ifac_material}"
         );
-        assert_eq!(on_disk, TWO_IFAC_SEGMENTS, "на диск легла не та сцена");
-        assert_eq!(scene_sections, 2, "сцена обязана нести две секции");
+        assert_eq!(on_disk, TWO_IFAC_SEGMENTS, "the wrong scene landed on disk");
+        assert_eq!(scene_sections, 2, "scene must carry two sections");
         assert_eq!(
             scene_ifac_material, 2,
-            "обе секции обязаны нести IFAC-материал"
+            "both sections must carry IFAC material"
         );
 
         // One-sided: the chain is asserted exactly in the measured fallback
@@ -7373,30 +7375,30 @@ passphrase = "SECRET-BRAVO"
         // will have to be changed LOOKING AT the measurement, not silently.
         assert_eq!(
             branch, "Err",
-            "два IFAC-сегмента обязаны отвергаться загрузчиком"
+            "two IFAC segments must be rejected by the loader"
         );
         assert_eq!(
             sections, 0,
-            "ветка Err подменяет конфиг дефолтом — секций не остаётся"
+            "Err branch replaces the config with the default — no sections remain"
         );
-        assert_eq!(ifac, "off", "измеренная посадка: IFAC снят целиком");
+        assert_eq!(ifac, "off", "measured landing: IFAC removed entirely");
         assert!(
             matches!(delivered.resolve_ifac(), Ok(None)),
-            "IFAC-контекст на подменённом дефолте обязан быть None"
+            "IFAC context on a substituted default must be None"
         );
         assert_eq!(
             reported, "unsupported",
-            "подмена обязана быть названа наружу, а не только в warn!"
+            "substitution must be reported outward, not only in warn!"
         );
-        let fallback = fallback.expect("сверено строкой выше");
+        let fallback = fallback.expect("checked by the line above");
         assert!(
             fallback.path.contains("min-ffi-two-ifac"),
-            "сообщение обязано назвать файл, о котором речь: {}",
+            "message must name the file in question: {}",
             fallback.path
         );
         assert!(
             !fallback.detail.contains("SECRET-"),
-            "техническая причина не имеет права нести passphrase: {}",
+            "technical reason must not carry a passphrase: {}",
             fallback.detail
         );
     }
@@ -7451,20 +7453,20 @@ passphrase = "SECRET-BRAVO"
         assert_eq!(
             at_construction.as_deref(),
             Some("unsupported"),
-            "узел поднялся на дефолтах и обязан сказать об этом наружу"
+            "node started on defaults and must say so outward"
         );
         assert_eq!(
             after_load.as_deref(),
             Some("unsupported"),
-            "повторная загрузка того же файла обязана давать тот же ответ"
+            "reloading the same file must give the same answer"
         );
         assert_eq!(
             after_fix, None,
-            "исправленный файл обязан снимать сообщение, иначе плашка вечная"
+            "a fixed file must clear the message, otherwise the banner stays forever"
         );
         assert_eq!(
             control_kind, None,
-            "контроль: над валидным конфигом прибор обязан молчать"
+            "control: over a valid config the instrument must stay silent"
         );
     }
 
@@ -7561,18 +7563,15 @@ network_name = "bravo"
 
         println!("ARM cfg-kind scenes=3 typo={typo} unsupported={unsupported} control={control}");
 
-        assert_eq!(
-            control, "ok",
-            "контроль: валидный конфиг обязан загрузиться"
-        );
-        assert_eq!(typo, "malformed", "опечатка в файле");
+        assert_eq!(control, "ok", "control: a valid config must load");
+        assert_eq!(typo, "malformed", "typo in the file");
         assert_eq!(
             unsupported, "unsupported",
-            "файл просит того, чего узел не умеет"
+            "the file asks for something the node cannot do"
         );
         assert_ne!(
             typo, unsupported,
-            "различителя нет: два разных случая неотличимы на вызывающей стороне"
+            "no discriminator: two different cases are indistinguishable to the caller"
         );
     }
 
@@ -7582,14 +7581,14 @@ network_name = "bravo"
     fn discriminator_is_the_variant_not_the_text() {
         let path = write_scene("variant", UNSUPPORTED_SCENE);
         let err = min_node::config::Config::load_or_default(&path)
-            .expect_err("два IFAC-сегмента обязаны быть отвергнуты");
+            .expect_err("two IFAC segments must be rejected");
         let _ = std::fs::remove_file(&path);
 
         let matched = matches!(err, ConfigError::Unsupported { .. });
         println!("ARM cfg-kind variant matched={matched}");
         assert!(
             matched,
-            "вариант `Unsupported` не достаётся вызывающей стороне: {err}"
+            "variant `Unsupported` does not reach the caller: {err}"
         );
     }
 }
@@ -7664,7 +7663,7 @@ mod ffi_panic_barrier_tests {
         // `error_buf` on this branch is the serialized message string
         // (`rustcalls.rs:228-240`), owned by the caller.
         let buf = std::mem::ManuallyDrop::into_inner(status.error_buf);
-        let message = String::from_utf8(buf.destroy_into_vec()).expect("сообщение — UTF-8");
+        let message = String::from_utf8(buf.destroy_into_vec()).expect("message is UTF-8");
 
         println!(
             "ARM ffi-panic-barrier reached_after_call=1 code={code} returned={returned} \
@@ -7674,15 +7673,15 @@ mod ffi_panic_barrier_tests {
 
         assert_eq!(
             code, 2,
-            "паника обязана прийти как UnexpectedError, а не как успех/Err"
+            "panic must come back as UnexpectedError, not as success/Err"
         );
         assert!(
             message.contains(PANIC_BARRIER_MARKER),
-            "статус несёт чужое сообщение, значит поймана не наша паника: {message}"
+            "status carries a foreign message, so the caught panic is not ours: {message}"
         );
         assert_eq!(
             returned, 0,
-            "на панике возвращается FfiDefault, а не мусор из недосчитанного тела"
+            "on panic FfiDefault is returned, not garbage from the unfinished body"
         );
     }
 
@@ -7704,7 +7703,7 @@ mod ffi_panic_barrier_tests {
         let release = text
             .split("[profile.release]")
             .nth(1)
-            .expect("секция [profile.release] исчезла из манифеста");
+            .expect("section [profile.release] disappeared from the manifest");
         // The section ends at the next table header at the start of a line.
         let release = match release.find("\n[") {
             Some(i) => &release[..i],
@@ -7725,12 +7724,11 @@ mod ffi_panic_barrier_tests {
         assert_eq!(
             panic_lines.len(),
             1,
-            "в [profile.release] обязана быть ровно одна строка panic: {panic_lines:?}"
+            "[profile.release] must contain exactly one panic line: {panic_lines:?}"
         );
         assert_eq!(
             panic_lines[0], "panic = \"unwind\"",
-            "PROD-FFI-PANIC: `abort` обесточивает catch_unwind по всему дереву — \
-             и щиты min-ratchet, и барьер UniFFI на каждом из экспортов"
+            "PROD-FFI-PANIC: `abort` disables catch_unwind across the whole tree — both the min-ratchet shields and the UniFFI barrier on every export"
         );
     }
 }
@@ -7814,7 +7812,7 @@ mod event_channel_closed_tests {
             .enable_all()
             .worker_threads(2)
             .build()
-            .expect("runtime стенда");
+            .expect("test-bench runtime");
 
         rt.block_on(async {
             let api = bare_api();
@@ -7845,18 +7843,17 @@ mod event_channel_closed_tests {
             let result = tokio::time::timeout(std::time::Duration::from_secs(5), api.recv_event())
                 .await
                 .expect(
-                    "recv_event зависла — не заметила смерть задачи \
-                     (PANIC-IN-BACKGROUND-TASK-IS-SILENT)",
+                    "recv_event hung — did not notice the death of the task (PANIC-IN-BACKGROUND-TASK-IS-SILENT)",
                 );
 
             match result {
                 Err(FfiError::Transport(msg)) => {
                     assert!(
                         msg.contains("panicked"),
-                        "сообщение обязано называть панику, а не подменять её: {msg}"
+                        "message must name the panic, not replace it: {msg}"
                     );
                 }
-                other => panic!("expected Err(FfiError::Transport(..)) с паникой, got {other:?}"),
+                other => panic!("expected Err(FfiError::Transport(..)) with a panic, got {other:?}"),
             }
 
             // `state` has already been taken by `event_channel_closed`: a repeated call must not
@@ -7869,7 +7866,7 @@ mod event_channel_closed_tests {
                 tokio::time::timeout(std::time::Duration::from_millis(200), api.recv_event()).await;
             assert!(
                 !matches!(second, Ok(Err(_))),
-                "второй recv_event повторил ошибку вместо Ok(None)/timeout: {second:?}"
+                "second recv_event repeated the error instead of Ok(None)/timeout: {second:?}"
             );
         });
     }
@@ -7996,8 +7993,7 @@ mod store_open_boundary_tests {
     fn self_marker_is_present_verbatim() {
         assert!(
             LIB_RS.contains(SELF_MARKER),
-            "SELF_MARKER не найден в файле — модуль переименован, срез \
-             production_source() больше не исключает себя из счёта"
+            "SELF_MARKER not found in the file — module renamed, production_source() no longer excludes itself from the count"
         );
     }
 
@@ -8006,11 +8002,7 @@ mod store_open_boundary_tests {
         let found = count_direct_open_calls(production_source());
         assert_eq!(
             found, KNOWN_DIRECT_STORE_OPEN_SITES,
-            "число прямых открытий Store в min-ffi/src/lib.rs изменилось (сейчас {found}, \
-             было {KNOWN_DIRECT_STORE_OPEN_SITES}) — новый или удалённый сайт: пройди тот \
-             же вопрос, каким закрыт FFI-OPENS-STORE-BEHIND-NODE (пересекается ли он с \
-             полем NodeLoopState в обработчике node.rs, а не по признаку «это write»), \
-             и обнови эту константу обоснованно, не молча"
+            "number of direct Store opens in min-ffi/src/lib.rs changed (now {found}, was {KNOWN_DIRECT_STORE_OPEN_SITES}) — new or removed site: apply the same question that closed FFI-OPENS-STORE-BEHIND-NODE (whether it intersects the NodeLoopState field in the node.rs handler, not by the 'this is a write' criterion), and update this constant with justification, not silently"
         );
     }
 }

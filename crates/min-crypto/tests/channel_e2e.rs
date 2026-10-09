@@ -29,7 +29,7 @@ fn author_publish_subscriber_receive_roundtrip() {
     for payload in [&b""[..], &b"first post"[..], &vec![0xABu8; 4096][..]] {
         let wire = seal_channel_message(&secret, &channel_id, &dh, payload);
         let got = open_channel_message(&secret, &author_pub, &dh, &wire)
-            .expect("подписчик обязан открыть валидное сообщение автора");
+            .expect("subscriber must open a valid message from the author");
         assert_eq!(got, payload, "payload round-trip");
     }
 }
@@ -63,7 +63,7 @@ fn psk_knowledge_does_not_grant_authorship() {
             open_channel_message(&secret, &channel_id.public(), &dh, &forged),
             Err(ChannelMsgError::BadAuthorSignature)
         ),
-        "сообщение без приватного ключа канала обязано быть отвергнуто"
+        "message without the channel's private key must be rejected"
     );
 }
 
@@ -88,7 +88,7 @@ fn cross_channel_replay_rejected() {
     let dh_b = Destination::group_input(&channel_id.public(), "min", &["channel", "other"])
         .unwrap()
         .hash;
-    assert_ne!(dh_a, dh_b, "разные aspects ⇒ разные dest_hash");
+    assert_ne!(dh_a, dh_b, "different aspects ⇒ different dest_hash");
 
     let wire = seal_channel_message(&secret, &channel_id, &dh_a, b"post for A");
     // The same identity and PSK, but opened in the context of channel B. S5: dest_hash
@@ -99,6 +99,6 @@ fn cross_channel_replay_rejected() {
             open_channel_message(&secret, &channel_id.public(), &dh_b, &wire),
             Err(ChannelMsgError::Aead(_))
         ),
-        "реплей из другого канала обязан быть отвергнут (dest_hash binding в AAD)"
+        "replay from another channel must be rejected (dest_hash binding in AAD)"
     );
 }

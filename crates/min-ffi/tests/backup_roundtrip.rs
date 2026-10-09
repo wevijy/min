@@ -56,14 +56,17 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     )
     .unwrap();
     assert!(blob.starts_with(b"MNB1"), "backup envelope marker");
-    assert_eq!(blob[4], 2, "экспорт выпускает только AND-gate раскладку");
+    assert_eq!(blob[4], 2, "export ships only the AND-gate layout");
 
     // ── arm 1: both factors — the only pair that restores ──
     let dst = temp_dir("dst-both");
     let parsed = backup_import_parse(blob.clone(), PASS.into(), phrase.clone()).unwrap();
     assert_eq!(parsed.name, "alice");
     assert_eq!(parsed.identity.identity_hash_hex, created.identity_hash_hex);
-    assert_eq!(parsed.dek, dek, "DEK-handoff: байт-идентичен исходному");
+    assert_eq!(
+        parsed.dek, dek,
+        "DEK handoff: byte-identical to the original"
+    );
     backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
 
     // The identity opens under the backup DEK; the dest_hash invariant holds.
@@ -89,21 +92,21 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
         backup_import_parse(blob.clone(), "Wrong-Pass-9999!".into(), phrase.clone()).unwrap_err();
     assert!(
         matches!(&leaked, FfiError::InvalidArgument(m) if m.contains("passphrase or mnemonic")),
-        "файл + мнемоника без пароля не читаются: {leaked:?}"
+        "file + mnemonic without password cannot be read: {leaked:?}"
     );
 
     // ── arm 3: the correct password + empty words ──
     let no_words = backup_import_parse(blob.clone(), PASS.into(), String::new()).unwrap_err();
     assert!(
         matches!(&no_words, FfiError::InvalidArgument(_)),
-        "без слов не открывается: {no_words:?}"
+        "cannot be opened without words: {no_words:?}"
     );
 
     // ── arm 4: an empty password + the correct words ──
     let no_pass = backup_import_parse(blob, String::new(), phrase).unwrap_err();
     assert!(
         matches!(&no_pass, FfiError::InvalidArgument(m) if m.contains("passphrase or mnemonic")),
-        "без пароля не открывается: {no_pass:?}"
+        "cannot be opened without password: {no_pass:?}"
     );
 
     drop(dek);
@@ -124,7 +127,7 @@ fn sec17_high_security_24word_backup_roundtrips() {
     assert_eq!(
         phrase.split_whitespace().count(),
         24,
-        "high_security=true → 24-слов мнемоника"
+        "high_security=true → 24-word mnemonic"
     );
 
     let blob = backup_export(
@@ -295,7 +298,10 @@ fn export_refuses_name_that_import_would_reject() {
     )
     .unwrap();
     let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
-    assert_eq!(parsed.name, at_cap, "256 символов — законная граница");
+    assert_eq!(
+        parsed.name, at_cap,
+        "256 characters — a legitimate boundary"
+    );
 
     // One character above the ceiling the export must refuse here, not hand out
     // a bundle that will not open later.
@@ -310,7 +316,7 @@ fn export_refuses_name_that_import_would_reject() {
     .unwrap_err();
     assert!(
         matches!(err, FfiError::InvalidArgument(ref m) if m.contains("name too long")),
-        "экспорт обязан отказать на длинном имени, got {err:?}"
+        "export must refuse a long name, got {err:?}"
     );
 
     std::fs::remove_dir_all(&dir).ok();
