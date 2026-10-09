@@ -1,47 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S1-persist S2: MLS-state snapshot persistence (sealed под Tier-2 DEK +
-//! отдельный HKDF domain) с monotonic version counter.
+//! A-S1-persist S2: MLS-state snapshot persistence (sealed under the Tier-2 DEK +
+//! a separate HKDF domain) with a monotonic version counter.
 //!
 //! API:
-//! - [`Store::mls_state_save`] — простой save (read curr, write curr+1).
-//! - [`Store::mls_state_save_cas`] — CAS-стиль: save fail если
-//!   `stored.version != expected_version`. Используется orchestrator'ом
-//!   когда тот знает last-known version (rollback-detection).
+//! - [`Store::mls_state_save`]: a plain save (read curr, write curr+1).
+//! - [`Store::mls_state_save_cas`]: CAS style: the save fails if
+//!   `stored.version != expected_version`. Used by the orchestrator
+//!   when it knows the last-known version (rollback detection).
 //! - [`Store::mls_state_load`] — load `(blob, version)`.
 //!
 //! Boundary (advisor): rollback-protection — security-critical, not
-//! optimization. Atomic txn: SELECT current → INSERT OR REPLACE с
-//! version=current+1. CAS вариант гарантирует «нельзя записать поверх
-//! более нового state».
+//! optimization. Atomic txn: SELECT current → INSERT OR REPLACE with
+//! version=current+1. The CAS variant guarantees "a newer state cannot be overwritten".
 //!
-//! Sealing: при `dek=Some` blob seal/unseal через `min_crypto::at_rest`
-//! с HKDF domain `cells::MLS_STATE_BLOB` — изолирован от прочих store-blob'ов
-//! даже на одном DEK (unit-proven `at_rest::domain_separation_*`).
+//! Sealing: when `dek=Some` the blob is sealed/unsealed via `min_crypto::at_rest`
+//! with HKDF domain `cells::MLS_STATE_BLOB`: isolated from other store blobs even
+//! under the same DEK (unit-proven by `at_rest::domain_separation_*`).
 
 use rusqlite::params;
 
 use crate::{cells, now_ms, Result, Store, StoreError};
 
-/// Длина `fingerprint`-половины restore-маркера. Зеркалит
-/// `min_ratchet::StateFingerprint::fingerprint`; дублируется здесь, чтобы
-/// min-store не тянул openmls ради 16 байт (min-store — низкий слой,
-/// min-ratchet — высокий).
+/// Length of the `fingerprint` half of the restore marker. Mirrors
+/// `min_ratchet::StateFingerprint::fingerprint`; duplicated here so that
+/// min-store does not pull in openmls for the sake of 16 bytes (min-store is the low layer,
+/// min-ratchet is the high layer).
 pub const MLS_FINGERPRINT_LEN: usize = 16;
 
-/// Длина `salt`-половины restore-маркера (RESTORE-MARKER-UNLINKABLE, волна 4
-/// рука N). Совпадает по ширине с [`MLS_FINGERPRINT_LEN`] — оба под один
-/// SHA-256 — отдельная константа только ради читаемых сигнатур.
+/// Length of the `salt` half of the restore marker (RESTORE-MARKER-UNLINKABLE, wave 4,
+/// arm N). Same width as [`MLS_FINGERPRINT_LEN`], since both use one
+/// SHA-256; a separate constant exists only for readable signatures.
 pub const MLS_RESTORE_SALT_LEN: usize = 16;
 
-/// A-S1-RESTORE-SCAN-PREAUTH: денормализованный `StateFingerprint` строки
-/// `mls_state`, по которому responder ищет сессию для restore-LR ОДНИМ
-/// индексным SELECT'ом, без расшифровки чужих blob'ов.
+/// A-S1-RESTORE-SCAN-PREAUTH: the denormalized `StateFingerprint` of a `mls_state` row,
+/// by which the responder finds the session for a restore LR with ONE indexed SELECT,
+/// without decrypting other parties' blobs.
 ///
-/// Инвариант: пишется в одной транзакции с `blob` (см. `mls_state_save*`).
-/// Рассинхрон индекса и blob'а был бы хуже медленного перебора — вернул бы
-/// «match» на состояние, которого нет; поэтому caller не может обновить blob,
-/// молча оставив старый индекс, а `resolve_restore_marker` дополнительно
-/// перепроверяет fingerprint уже по расшифрованному snapshot'у.
+/// Invariant: it is written in the same transaction as the `blob` (see `mls_state_save*`).
+/// A desynchronised index and blob would be worse than a slow scan: it would return a
+/// "match" on a state that does not exist. So the caller cannot update the blob and silently
+/// leave the old index, and `resolve_restore_marker` also re-checks the fingerprint against the
+/// decrypted snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MlsStateIndex {
     /// `MlsGroup::epoch().as_u64()`.
@@ -50,23 +49,23 @@ pub struct MlsStateIndex {
     pub fingerprint: [u8; MLS_FINGERPRINT_LEN],
 }
 
-/// Snapshot, как он живёт на диске.
+/// Snapshot as it lives on disk.
 #[derive(Debug, Clone)]
 pub struct MlsStateRow {
-    /// Расшифрованный `Identity::serialize_state()` bytes.
+    /// Decrypted `Identity::serialize_state()` bytes.
     pub blob: Vec<u8>,
     /// Monotonic version counter.
     pub version: u64,
 }
 
 impl Store {
-    /// Сохранить snapshot. Atomic: читает текущую version → пишет new=curr+1.
-    /// `dek=Some` → blob sealed; `dek=None` → legacy plaintext (для in-memory
-    /// тестов). `locked=true` → `Err(Locked)` (SEC-9).
+    /// Save a snapshot. Atomic: reads the current version → writes new=curr+1.
+    /// `dek=Some` → the blob is sealed; `dek=None` → legacy plaintext (for in-memory
+    /// tests). `locked=true` → `Err(Locked)` (SEC-9).
     ///
-    /// `index` — денормализованный [`MlsStateIndex`] того же snapshot'а
-    /// (write-through, одна транзакция с blob'ом). `None` = blob не MLS-снимок
-    /// (тестовые данные) ⇒ строка не участвует в restore-LR lookup'е.
+    /// `index`: the denormalized [`MlsStateIndex`] of the same snapshot
+    /// (write-through, same transaction as the blob). `None` = the blob is not an MLS
+    /// snapshot (test data) ⇒ the row does not take part in the restore-LR lookup.
     pub fn mls_state_save(
         &mut self,
         credential_pk: &[u8],
@@ -91,12 +90,12 @@ impl Store {
         Ok(new)
     }
 
-    /// CAS-стиль save: пишет только если на диске `version == expected_version`.
-    /// `expected_version=0` означает «нет prior row». При несовпадении →
-    /// [`StoreError::RollbackDetected`]. Caller перечитывает state и решает
-    /// что делать (обычно reload + retry).
+    /// CAS-style save: writes only if `version == expected_version` on disk.
+    /// `expected_version=0` means "no prior row". On a mismatch →
+    /// [`StoreError::RollbackDetected`]. The caller re-reads the state and decides
+    /// what to do (usually reload + retry).
     ///
-    /// `index` — см. [`Store::mls_state_save`].
+    /// `index`: see [`Store::mls_state_save`].
     pub fn mls_state_save_cas(
         &mut self,
         credential_pk: &[u8],
@@ -128,34 +127,32 @@ impl Store {
         Ok(new)
     }
 
-    /// A-S1-RESTORE-SCAN-PREAUTH + RESTORE-MARKER-UNLINKABLE (волна 4 рука
-    /// N): найти `credential_pk` строки, чей `fingerprint` блиндируется в
-    /// `blinded` под данный `salt` — индексный SELECT по `idx_mls_state_marker`
-    /// (ведущая колонка `epoch`, leftmost-prefix), дальше дешёвое сравнение
-    /// хэшей по кандидатам этого `epoch`'а, БЕЗ unseal ни одного blob'а.
+    /// A-S1-RESTORE-SCAN-PREAUTH + RESTORE-MARKER-UNLINKABLE (wave 4, arm
+    /// N): find the `credential_pk` of the row whose `fingerprint` is blinded into
+    /// `blinded` under the given `salt`: an index SELECT over `idx_mls_state_marker`
+    /// (leading column `epoch`, leftmost prefix), then a cheap hash comparison over the
+    /// candidates of that `epoch`, WITHOUT unsealing any blob.
     ///
-    /// Раньше здесь стоял точный `WHERE epoch = ? AND fingerprint = ?`:
-    /// `fingerprint` на проводе был бы неизменной величиной на каждом
-    /// реконнекте одной пары — пассивный наблюдатель коррелирует сессии
-    /// (замер волны 3). Теперь инициатор шлёт свежий `salt` на каждой
-    /// попытке и `blinded = SHA-256(fingerprint‖salt)[:16]`
-    /// (`min_packet::link::blind_restore_fingerprint` — байт-идентичная копия
-    /// формулы здесь, см. коммент [`blind`]); точным equality колонкой это
-    /// сравнить нельзя, сравнение обязано идти по каждому кандидату.
+    /// Previously this was an exact `WHERE epoch = ? AND fingerprint = ?`: the `fingerprint`
+    /// on the wire would be constant across every reconnect of one pair, so a passive
+    /// observer could correlate sessions (wave 3 measurement). Now the initiator sends a fresh
+    /// `salt` on every attempt and `blinded = SHA-256(fingerprint‖salt)[:16]`
+    /// (`min_packet::link::blind_restore_fingerprint`, a byte-identical copy of the formula
+    /// here, see the comment on [`blind`]); an exact column equality cannot do this, so the
+    /// comparison must run over each candidate.
     ///
-    /// Заменил (в A-S1-RESTORE-SCAN-PREAUTH) `mls_state_list_credentials` +
-    /// перебор с `unseal` на КАЖДОЙ строке таблицы — здесь unseal не
-    /// участвует вообще: стоимость — `O(строк на этом epoch'е)` дешёвых
-    /// SHA-256 (обычно 0-1-N чужих 1:1-сессий на этом epoch'е у узла, не
-    /// размер таблицы целиком), не `O(N)` таблицы с расшифровкой.
+    /// It replaced (in A-S1-RESTORE-SCAN-PREAUTH) `mls_state_list_credentials` plus a
+    /// scan with `unseal` on EVERY row of the table. Here no unseal takes part at all. The
+    /// cost is `O(rows on this epoch)` of cheap SHA-256 operations (usually 0-1-N foreign 1:1
+    /// sessions on this epoch for the node, not the size of the whole table), not `O(N)` of the
+    /// table with decryption.
     ///
-    /// Строки с NULL-индексом (записаны до v24 / не MLS-снимок) не матчатся
-    /// никогда — fail-closed, инициатор откатится на vanilla-LR.
+    /// Rows with a NULL index (written before v24 / not an MLS snapshot) never match:
+    /// fail-closed, and the initiator falls back to vanilla LR.
     ///
-    /// Совпадение здесь ещё не является доказательством: caller обязан
-    /// перепроверить fingerprint по расшифрованному snapshot'у (защита от
-    /// рассинхрона индекса и blob'а) — не изменилось относительно
-    /// предыдущей версии.
+    /// A match here is not yet proof: the caller must re-check the fingerprint against the
+    /// decrypted snapshot (protection against a desynchronised index and blob), unchanged
+    /// relative to the previous version.
     pub fn mls_state_find_by_marker(
         &self,
         epoch: u64,
@@ -165,8 +162,8 @@ impl Store {
         if self.locked {
             return Err(StoreError::Locked);
         }
-        // `epoch as i64` — тот же каст, что на записи (`write_row`). u64 с
-        // провода > i64::MAX станет отрицательным и честно не найдёт ничего.
+        // `epoch as i64`: the same cast as on write (`write_row`). A u64 from the wire
+        // > i64::MAX becomes negative and honestly finds nothing.
         let mut stmt = self.conn.prepare(
             "SELECT credential_pk, fingerprint FROM mls_state \
              WHERE epoch = ? ORDER BY updated_at_ms DESC",
@@ -179,7 +176,7 @@ impl Store {
         for (credential_pk, stored_fingerprint) in candidates {
             let Ok(fp) = <[u8; MLS_FINGERPRINT_LEN]>::try_from(stored_fingerprint.as_slice())
             else {
-                continue; // malformed индекс — пропускаем, fail-closed
+                continue; // malformed index: skip, fail-closed
             };
             if blind(&fp, salt) == *blinded {
                 return Ok(Some(credential_pk));
@@ -188,11 +185,11 @@ impl Store {
         Ok(None)
     }
 
-    /// A-S1 S4a: удалить snapshot. `Ok(true)` если строка была и удалена,
-    /// `Ok(false)` если ничего не было (idempotent). `locked=true` →
-    /// `Err(Locked)`. Используется `NodeCommand::ResetRatchet` после
-    /// `SessionDesyncDetected`: caller инициирует свежий BUNDLE_REQUEST
-    /// handshake отдельной командой (no coupling).
+    /// A-S1 S4a: delete a snapshot. `Ok(true)` if the row existed and was deleted,
+    /// `Ok(false)` if there was nothing (idempotent). `locked=true` →
+    /// `Err(Locked)`. Used by `NodeCommand::ResetRatchet` after
+    /// `SessionDesyncDetected`: the caller initiates a fresh BUNDLE_REQUEST
+    /// handshake via a separate command (no coupling).
     pub fn mls_state_delete(&mut self, credential_pk: &[u8]) -> Result<bool> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -204,8 +201,8 @@ impl Store {
         Ok(affected > 0)
     }
 
-    /// Загрузить snapshot. `None` если нет row для этого credential_pk.
-    /// `locked=true` → `Err(Locked)`. Sealed blob с битым DEK → `Err(Decrypt)`.
+    /// Load a snapshot. `None` if there is no row for this credential_pk.
+    /// `locked=true` → `Err(Locked)`. A sealed blob with a broken DEK → `Err(Decrypt)`.
     pub fn mls_state_load(&self, credential_pk: &[u8]) -> Result<Option<MlsStateRow>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -231,10 +228,10 @@ impl Store {
     }
 }
 
-/// Upsert строки `mls_state` вместе с её денормализованным индексом — общее
-/// тело `mls_state_save` и `mls_state_save_cas`. Индекс пишется в ТОЙ ЖЕ
-/// транзакции, что blob: раздельная запись оставила бы окно, в котором индекс
-/// указывает на состояние, которого в blob'е уже нет.
+/// Upsert of an `mls_state` row together with its denormalized index: the shared body of
+/// `mls_state_save` and `mls_state_save_cas`. The index is written in the SAME
+/// transaction as the blob: a separate write would leave a window in which the index points
+/// to a state that is no longer in the blob.
 fn write_row(
     tx: &rusqlite::Transaction<'_>,
     credential_pk: &[u8],
@@ -265,12 +262,12 @@ fn write_row(
     Ok(())
 }
 
-/// `SHA-256(fingerprint ‖ salt)[:16]` — байт-идентичная копия
-/// `min_packet::link::blind_restore_fingerprint`. Дублирована (не
-/// импортирована), потому что min-store не зависит от min-packet — та же
-/// причина, что у [`MLS_FINGERPRINT_LEN`] выше. Изменение формулы на одной
-/// стороне без другой ломает matching МОЛЧА (`NoMatch` на каждой попытке),
-/// а не компиляцией — обе стороны нужно менять вместе.
+/// `SHA-256(fingerprint ‖ salt)[:16]`: a byte-identical copy of
+/// `min_packet::link::blind_restore_fingerprint`. It is duplicated (not imported) because
+/// min-store does not depend on min-packet, for the same reason as
+/// [`MLS_FINGERPRINT_LEN`] above. Changing the formula on one side without the other silently
+/// breaks matching (`NoMatch` on every attempt), not at compile time, so both sides
+/// must be changed together.
 fn blind(
     fingerprint: &[u8; MLS_FINGERPRINT_LEN],
     salt: &[u8; MLS_RESTORE_SALT_LEN],
@@ -340,7 +337,7 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         let _v1 = s.mls_state_save(PK, b"a", None).unwrap();
         let v2 = s.mls_state_save(PK, b"b", None).unwrap();
-        // Caller знал version=v1, но между чтением и записью кто-то записал v2.
+        // The caller knew version=v1, but someone wrote v2 between its read and write.
         let err = s.mls_state_save_cas(PK, b"stale", 1, None).unwrap_err();
         assert!(
             matches!(err, StoreError::RollbackDetected { stored, expected } if stored == v2 && expected == 1)
@@ -358,7 +355,7 @@ mod tests {
     fn cas_save_zero_expected_rejects_existing() {
         let mut s = Store::open_in_memory().unwrap();
         let _ = s.mls_state_save(PK, b"a", None).unwrap();
-        // expected=0 не подходит когда уже есть row.
+        // expected=0 does not fit when a row already exists.
         let err = s.mls_state_save_cas(PK, b"x", 0, None).unwrap_err();
         assert!(matches!(err, StoreError::RollbackDetected { .. }));
     }
@@ -378,7 +375,7 @@ mod tests {
             assert_eq!(row.blob, b"sealed snapshot");
             assert_eq!(row.version, 1);
         }
-        // Sealed-at-rest: байты в БД должны быть отличны от plaintext.
+        // Sealed at rest: the bytes in the DB must differ from the plaintext.
         let s2 = Store::open(&tmp, Some(dek)).unwrap();
         let raw: Vec<u8> = s2
             .conn
@@ -416,8 +413,8 @@ mod tests {
         let blinded_b = blind(&[0xBB; MLS_FINGERPRINT_LEN], &salt);
         let blinded_stranger = blind(&[0xCC; MLS_FINGERPRINT_LEN], &salt);
 
-        // Два кандидата на epoch 7 — блиндирование выбирает СВОЙ, не первый
-        // попавшийся.
+        // Two candidates on epoch 7: blinding selects the MATCHING one, not the first
+        // one encountered.
         assert_eq!(
             s.mls_state_find_by_marker(7, &salt, &blinded_a).unwrap(),
             Some(pk_a.to_vec())
@@ -426,15 +423,14 @@ mod tests {
             s.mls_state_find_by_marker(7, &salt, &blinded_b).unwrap(),
             Some(pk_b.to_vec())
         );
-        // Тот же epoch, blinded от НИЧЬЕГО fingerprint'а — НЕ матч (иначе
-        // перебор epoch'ов неаутентифицированными маркерами снова называл бы
-        // случайного пира).
+        // The same epoch, blinded from NO fingerprint at all: NOT a match (otherwise
+        // probing epochs with unauthenticated markers would again name a random peer).
         assert_eq!(
             s.mls_state_find_by_marker(7, &salt, &blinded_stranger)
                 .unwrap(),
             None
         );
-        // Правильный blinded, чужой epoch — тоже нет.
+        // Correct blinded value, a different epoch: also no.
         assert_eq!(
             s.mls_state_find_by_marker(8, &salt, &blinded_a).unwrap(),
             None
@@ -443,10 +439,9 @@ mod tests {
 
     #[test]
     fn find_by_marker_finds_target_among_many_candidates_on_same_epoch() {
-        // RESTORE-MARKER-UNLINKABLE (волна 4 рука N): точное equality-сравнение
-        // колонкой заменено перебором кандидатов ОДНОГО epoch'а — доказываем,
-        // что перебор действительно находит СВОЙ среди многих, а не только
-        // когда кандидат один (как в тесте выше).
+        // RESTORE-MARKER-UNLINKABLE (wave 4, arm N): the exact column equality was replaced by
+        // a scan over the candidates of ONE epoch. We prove that the scan really finds the right
+        // one among many, not only when there is a single candidate (as in the test above).
         let mut s = Store::open_in_memory().unwrap();
         const N: u8 = 64;
         for i in 0..N {
@@ -465,8 +460,8 @@ mod tests {
 
     #[test]
     fn find_by_marker_ignores_unindexed_rows() {
-        // Строка, записанная до v24 (или не-MLS blob): epoch/fingerprint NULL.
-        // Такая строка не должна матчиться ничем, включая NULL-подобный маркер.
+        // A row written before v24 (or a non-MLS blob): epoch/fingerprint are NULL.
+        // Such a row must not match anything, including a NULL-like marker.
         let mut s = Store::open_in_memory().unwrap();
         s.mls_state_save(PK, b"legacy", None).unwrap();
         let salt = salt_of(0x00);
@@ -479,8 +474,8 @@ mod tests {
 
     #[test]
     fn find_by_marker_survives_u64_epoch_overflowing_i64() {
-        // Маркер приходит с провода как сырой u64 — значение > i64::MAX не
-        // должно ни паниковать, ни случайно совпасть с реальной строкой.
+        // The marker arrives from the wire as a raw u64: a value > i64::MAX must neither panic
+        // nor accidentally match a real row.
         let mut s = Store::open_in_memory().unwrap();
         s.mls_state_save(PK, b"x", Some(idx(1, 0x11))).unwrap();
         let salt = salt_of(0x02);
@@ -493,8 +488,8 @@ mod tests {
 
     #[test]
     fn save_overwrites_stale_index_in_same_transaction() {
-        // Рассинхрон индекса и blob'а вернул бы «match» на состояние, которого
-        // нет. Перезапись blob'а обязана перезаписать и индекс.
+        // An index/blob desync would return a "match" on a state that does not exist.
+        // Overwriting the blob must also overwrite the index.
         let mut s = Store::open_in_memory().unwrap();
         s.mls_state_save(PK, b"v1", Some(idx(1, 0x11))).unwrap();
         s.mls_state_save(PK, b"v2", Some(idx(2, 0x22))).unwrap();

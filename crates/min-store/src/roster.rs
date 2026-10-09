@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ROSTER R-S1 — owner-managed roster primitive (под MSGR-CHANNEL/GROUP collapse).
+//! ROSTER R-S1 — owner-managed roster primitive (under the MSGR-CHANNEL/GROUP collapse).
 //!
-//! Хранит roster'ы (owned + joined) и их членов. Policy одна — group: постит
-//! любой участник. Owner-only канал снят, каналы живут в
+//! Stores rosters (owned + joined) and their members. One policy: group — posting by
+//! any member. The owner-only channel is gone; channels live in
 //! `min.channel`.
 //!
-//! Identity = полный 64B `PublicIdentity::to_bytes()` (X25519 pub || Ed25519 pub).
-//! Обе половины load-bearing: Ed25519 для invite-sig / MSGR-VERIFY, X25519 для
-//! per-member encryption в C-S1 fan-out. Только-Ed25519 не годится — кривые разные.
+//! Identity = the full 64B `PublicIdentity::to_bytes()` (X25519 pub || Ed25519 pub).
+//! Both halves are load-bearing: Ed25519 for invite-sig / MSGR-VERIFY, X25519 for
+//! per-member encryption in the C-S1 fan-out. Ed25519 alone does not work: the curves differ.
 //!
-//! Sealing: `name` запечатывается под Tier-2 DEK (SEC-1) — имя группы это PII.
-//! `member_identity` / `role` / `policy` plaintext (нужны для filter без unlock).
+//! Sealing: `name` is sealed under the Tier-2 DEK (SEC-1) — the group name is PII.
+//! `member_identity` / `role` / `policy` are plaintext (needed for filtering without unlock).
 //!
-//! Role/policy maps в SQL через явный match (`as_sql`/`from_sql`) — injection
-//! невозможен; CHECK в schema = second-line defence.
+//! Role/policy maps in SQL go through an explicit match (`as_sql`/`from_sql`), so injection
+//! is impossible; CHECK in the schema is the second-line defence.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
@@ -21,8 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{cells, open_with, seal_with, Result, Store, StoreError};
 
-/// Запись одного channel-поста (R-S4 persisted). НЕ `Eq` — содержит f64
-/// (`lxmf_timestamp_f64`); `PartialEq` достаточно для тестов и UI.
+/// One channel post record (R-S4 persisted). NOT `Eq` — contains f64
+/// (`lxmf_timestamp_f64`); `PartialEq` is enough for tests and UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RosterPostRow {
     pub id: i64,
@@ -31,19 +31,19 @@ pub struct RosterPostRow {
     pub content: Vec<u8>,
     pub lxmf_timestamp_f64: f64,
     pub received_at_ms: i64,
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: не-`None` ⇒ пост написан
-    /// при выключенных транспортах и в сеть ещё не уходил. Значение —
-    /// идентификатор самой ждущей строки, по которому startup-drain снимает
-    /// пометку. `None` ⇒ обычный пост (принятый от автора либо уже
-    /// разосланный).
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: non-`None` ⇒ the post was written
+    /// while transports were off and has not yet gone out to the network. The value is
+    /// the id of the waiting row itself, by which the startup drain clears the
+    /// mark. `None` ⇒ an ordinary post (received from the author, or already
+    /// sent out).
     pub pending_send_id: Option<String>,
 }
 
-/// Что может делать roster. Owner-only `channel` снят: его
-/// строки удаляет миграция 0038, и `from_sql` его больше не читает.
+/// What a roster may do. The owner-only `channel` is removed: its
+/// rows are deleted by migration 0038, and `from_sql` no longer reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterPolicy {
-    /// Любой member постит; всем приходит через MLS group-ratchet (A-track).
+    /// Any member posts; it reaches everyone via the MLS group ratchet (A-track).
     Group,
 }
 
@@ -63,7 +63,7 @@ impl RosterPolicy {
     }
 }
 
-/// Роль участника в roster'е (включая текущее устройство — `rosters.my_role`).
+/// A participant's role in the roster (including the current device — `rosters.my_role`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterRole {
     Owner,
@@ -91,13 +91,13 @@ impl RosterRole {
     }
 }
 
-/// Строка `rosters` для caller'а (name уже расшифрован).
+/// `rosters` row for the caller (name already decrypted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterRow {
     pub roster_id: [u8; 16],
     /// S8c: hybrid bytes (2016B = 64B core || 1952B ML-DSA pub =
-    /// `PublicIdentity::hybrid_bytes()`). Адресуем owner'а binding-хешем;
-    /// первые 64B = core (X25519 pub || Ed25519 pub). Store length-agnostic.
+    /// `PublicIdentity::hybrid_bytes()`). The owner is addressed by a binding hash;
+    /// the first 64B = core (X25519 pub || Ed25519 pub). The store is length-agnostic.
     pub owner_identity: Vec<u8>,
     pub name: String,
     pub policy: RosterPolicy,
@@ -106,24 +106,24 @@ pub struct RosterRow {
     pub joined_at_ms: i64,
 }
 
-/// Строка `roster_members`.
+/// `roster_members` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRow {
-    /// S8c: hybrid bytes (2016B = core || ML-DSA pub). Первые 64B = core.
-    /// Адресуем члена binding-хешем. Store length-agnostic.
+    /// S8c: hybrid bytes (2016B = core || ML-DSA pub). The first 64B = core.
+    /// The member is addressed by a binding hash. The store is length-agnostic.
     pub member_identity: Vec<u8>,
     pub role: RosterRole,
     pub added_at_ms: i64,
 }
 
 /// `roster_id = sha256(owner_identity || created_at_ms_be8)[..16]`.
-/// Контент-адресуемо: тот же owner+момент даёт одинаковый id (важно для
-/// invite-uri, чтобы receiver мог сверить id с пересчётом).
+/// Content-addressed: the same owner and moment give the same id (important for
+/// invite-uri, so the receiver can check the id by recomputing it).
 ///
-/// TASK-199: хешируется вся identity владельца. Прежде брались только первые
-/// 32 Б (X25519), а invite подписан Ed25519: знающий X25519-pub и
-/// `created_at` владельца выпускал под своей подписью invite с тем же
-/// `roster_id`, и принявший его первым держал ростер с чужим владельцем.
+/// TASK-199: the owner's whole identity is hashed. Previously only the first
+/// 32 B (X25519) were taken, while the invite is signed with Ed25519: anyone who knew the
+/// X25519 pub and `created_at` of the owner could issue, under their own signature, an invite
+/// with the same `roster_id`, and the first to accept it would hold a roster with a foreign owner.
 pub fn derive_roster_id(owner_identity: &[u8], created_at_ms: i64) -> [u8; 16] {
     let mut h = Sha256::new();
     h.update(owner_identity);
@@ -135,8 +135,8 @@ pub fn derive_roster_id(owner_identity: &[u8], created_at_ms: i64) -> [u8; 16] {
 }
 
 impl Store {
-    /// Создать новый roster (owned-сторона: я владелец). `name` будет
-    /// запечатан под device-DEK если он есть.
+    /// Create a new roster (owner side: I am the owner). `name` will be
+    /// sealed under the device DEK if there is one.
     pub fn roster_create(
         &self,
         owner_identity: &[u8],
@@ -149,9 +149,9 @@ impl Store {
         }
         let roster_id = derive_roster_id(owner_identity, created_at_ms);
         let sealed_name = seal_with(self.dek.as_deref(), cells::ROSTER_NAME, name.as_bytes());
-        // PROD-STORE-TX: rosters + roster_members = 2 INSERT в разные таблицы ⇒
-        // транзакция (краш между ними оставил бы roster без owner-member-строки).
-        // `unchecked_transaction` — методы Store на `&self`.
+        // PROD-STORE-TX: rosters + roster_members = 2 INSERTs into different tables ⇒
+        // a transaction (a crash between them would leave a roster without an owner-member row).
+        // `unchecked_transaction` — Store methods on `&self`.
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
@@ -164,7 +164,7 @@ impl Store {
                 created_at_ms,
             ],
         )?;
-        // Owner — всегда первый member (для consistency fan-out / MLS state).
+        // The owner is always the first member (for fan-out / MLS state consistency).
         tx.execute(
             "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, 'owner', ?3)",
@@ -174,8 +174,8 @@ impl Store {
         Ok(roster_id)
     }
 
-    /// Join (accept invite): я добавляю чужой roster в свою БД как member.
-    /// `roster_id` берётся из invite-uri (R-S2), не пересчитывается caller'ом.
+    /// Join (accept invite): I add someone else's roster to my DB as a member.
+    /// `roster_id` is taken from the invite-uri (R-S2), not recomputed by the caller.
     pub fn roster_join(
         &self,
         roster_id: [u8; 16],
@@ -189,9 +189,9 @@ impl Store {
             return Err(StoreError::Locked);
         }
         let sealed_name = seal_with(self.dek.as_deref(), cells::ROSTER_NAME, name.as_bytes());
-        // PROD-STORE-TX: rosters + roster_members в одной транзакции (см.
-        // roster_create) — иначе краш между INSERT'ами оставит roster без
-        // owner-member-строки.
+        // PROD-STORE-TX: rosters + roster_members in one transaction (see
+        // roster_create) — otherwise a crash between the INSERTs would leave a roster without an
+        // owner-member row.
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
@@ -205,7 +205,7 @@ impl Store {
                 joined_at_ms,
             ],
         )?;
-        // Owner-side ⇒ owner-row в members (как и в roster_create).
+        // Owner side ⇒ owner row in members (as in roster_create).
         tx.execute(
             "INSERT INTO roster_members (roster_id, member_identity, role, added_at_ms) \
              VALUES (?1, ?2, 'owner', ?3)",
@@ -215,7 +215,7 @@ impl Store {
         Ok(())
     }
 
-    /// Список всех roster'ов (owned + joined), отсортирован по joined_at desc.
+    /// List all rosters (owned + joined), sorted by joined_at desc.
     pub fn roster_list(&self) -> Result<Vec<RosterRow>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -258,7 +258,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Найти roster по id; None если нет такого.
+    /// Find a roster by id; None if there is no such one.
     pub fn roster_get(&self, roster_id: &[u8; 16]) -> Result<Option<RosterRow>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -292,7 +292,7 @@ impl Store {
         }))
     }
 
-    /// Удалить roster — каскадно снимает всех members через FK.
+    /// Delete a roster — cascades to remove all members via FK.
     pub fn roster_delete(&self, roster_id: &[u8; 16]) -> Result<u64> {
         let n = self.conn.execute(
             "DELETE FROM rosters WHERE roster_id = ?1",
@@ -301,8 +301,8 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Добавить нового члена. Caller проверяет permission (только owner/admin).
-    /// Дубликат `(roster_id, member_identity)` → no-op через `INSERT OR IGNORE`.
+    /// Add a new member. The caller checks permission (owner/admin only).
+    /// A duplicate `(roster_id, member_identity)` → no-op via `INSERT OR IGNORE`.
     pub fn roster_add_member(
         &self,
         roster_id: &[u8; 16],
@@ -318,7 +318,7 @@ impl Store {
         Ok(())
     }
 
-    /// Снять member'а.
+    /// Remove a member.
     pub fn roster_remove_member(
         &self,
         roster_id: &[u8; 16],
@@ -331,10 +331,10 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// A-S4-group-wire S3: заблокировать автора в roster (owner-side
-    /// модерация канала, D4). `blocked_identity` = 32B Ed25519 verifying-key
-    /// (= канон `rel_from`, S2.5). `INSERT OR IGNORE` ⇒ повторный блок
-    /// idempotent. Lock-независим — публичный ключ не sealed.
+    /// A-S4-group-wire S3: block an author in the roster (owner-side
+    /// channel moderation, D4). `blocked_identity` = 32B Ed25519 verifying key
+    /// (= canonical `rel_from`, S2.5). `INSERT OR IGNORE` ⇒ a repeated block is
+    /// idempotent. Lock-independent — the public key is not sealed.
     pub fn roster_block_author(
         &self,
         roster_id: &[u8; 16],
@@ -349,8 +349,8 @@ impl Store {
         Ok(())
     }
 
-    /// A-S4-group-wire S3: снять блок автора. Возврат — число снятых строк
-    /// (0 если не был заблокирован).
+    /// A-S4-group-wire S3: unblock an author. Returns the number of removed rows
+    /// (0 if it was not blocked).
     pub fn roster_unblock_author(
         &self,
         roster_id: &[u8; 16],
@@ -363,8 +363,8 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// A-S4-group-wire S3: заблокирован ли автор в roster. Hot-path в
-    /// `prepare_relay_packets` ДО re-fan-out (PK-lookup).
+    /// A-S4-group-wire S3: whether the author is blocked in the roster. A hot path in
+    /// `prepare_relay_packets` BEFORE the re-fan-out (PK lookup).
     pub fn roster_is_blocked(&self, roster_id: &[u8; 16], blocked_identity: &[u8]) -> Result<bool> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM roster_blocks WHERE roster_id = ?1 AND blocked_identity = ?2",
@@ -374,8 +374,8 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// A-S4-group-wire S3: список заблокированных авторов (32B Ed25519),
-    /// новые сверху — для UI-модерации канала.
+    /// A-S4-group-wire S3: list of blocked authors (32B Ed25519),
+    /// newest first — for channel moderation UI.
     pub fn roster_blocked_list(&self, roster_id: &[u8; 16]) -> Result<Vec<Vec<u8>>> {
         let mut stmt = self.conn.prepare(
             "SELECT blocked_identity FROM roster_blocks WHERE roster_id = ?1 \
@@ -387,10 +387,10 @@ impl Store {
         Ok(rows)
     }
 
-    /// ROSTER R-S4: вставить полученный channel-post (sender-verified C-S2).
-    /// `INSERT OR IGNORE` через `UNIQUE(roster_id, source_hash, lxmf_ts)` —
-    /// дубликат (fan-out по двум путям) silently no-op. `content` sealed
-    /// под device-DEK если есть. Возврат — id строки (0 при ignored).
+    /// ROSTER R-S4: insert a received channel post (sender-verified C-S2).
+    /// `INSERT OR IGNORE` via `UNIQUE(roster_id, source_hash, lxmf_ts)` —
+    /// a duplicate (fan-out over two paths) is a silent no-op. `content` is sealed
+    /// under the device DEK if there is one. Returns the row id (0 when ignored).
     pub fn roster_post_insert(
         &self,
         roster_id: &[u8; 16],
@@ -421,8 +421,8 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Загрузить N последних постов roster'а (oldest-first для UI feed:
-    /// limit применяется к последним по lxmf_timestamp, потом разворот).
+    /// Load the last N posts of a roster (oldest-first for the UI feed:
+    /// the limit applies to the latest by lxmf_timestamp, then reversed).
     pub fn roster_posts_list(
         &self,
         roster_id: &[u8; 16],
@@ -438,17 +438,17 @@ impl Store {
              ORDER BY lxmf_timestamp_f64 DESC LIMIT ?2",
             params![&roster_id[..], limit as i64],
         )?;
-        // ORDER BY DESC + LIMIT даёт N последних; разворот в ASC для UI.
+        // ORDER BY DESC + LIMIT gives the last N; reverse to ASC for the UI.
         out.reverse();
         Ok(out)
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: посты, написанные при
-    /// выключенных транспортах и ещё не ушедшие в сеть — по всем roster'ам
-    /// сразу. Разбирает их startup-drain на стороне FFI.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: posts written while
+    /// transports were off and not yet gone out to the network — across all rosters
+    /// at once. Their startup drain on the FFI side picks them up.
     ///
-    /// Порядок — по возрастанию `lxmf_timestamp_f64`: посты уедут в том
-    /// порядке, в каком их писали.
+    /// Order is ascending by `lxmf_timestamp_f64`: posts go out in the
+    /// order in which they were written.
     pub fn roster_posts_list_pending(&self, limit: usize) -> Result<Vec<RosterPostRow>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -462,7 +462,7 @@ impl Store {
         )
     }
 
-    /// Общий разбор выборки `roster_posts` (колонки в порядке SELECT'а выше).
+    /// Shared parsing of the `roster_posts` query (columns in the SELECT order above).
     fn roster_posts_query(
         &self,
         sql: &str,
@@ -498,15 +498,15 @@ impl Store {
         Ok(out)
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить свой пост, который
-    /// ещё не уходил в сеть (транспортов не было).
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: store our own post that
+    /// has not yet gone out to the network (there were no transports).
     ///
-    /// В отличие от [`Self::roster_post_insert`] — обычный `INSERT`, а не
-    /// `INSERT OR IGNORE`: dedup по `(roster_id, source_hash, lxmf_ts)` сторожит
-    /// ретрансмиты ЧУЖОГО поста, а здесь автор мы, и молчаливое «уже есть»
-    /// означало бы ровно ту потерю, которую строка лечит. Совпадение
-    /// `lxmf_timestamp_f64` до микросекунды у двух своих постов подряд
-    /// вернётся ошибкой уникальности, и caller об этом узнает.
+    /// Unlike [`Self::roster_post_insert`], this is a plain `INSERT`, not
+    /// `INSERT OR IGNORE`: dedup by `(roster_id, source_hash, lxmf_ts)` guards
+    /// retransmissions of a FOREIGN post, while here the author is us, and a silent
+    /// "already there" would mean exactly the loss this row cures. A match of
+    /// `lxmf_timestamp_f64` to the microsecond between two of our own consecutive posts
+    /// returns a uniqueness error, and the caller learns about it.
     pub fn roster_post_insert_pending(
         &self,
         roster_id: &[u8; 16],
@@ -537,14 +537,14 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Снять пометку «ждёт транспорта»: пост разослан, строка остаётся лентой.
+    /// Clear the "waiting for transport" mark: the post went out, the row stays as the feed.
     ///
-    /// Здесь `UPDATE`, а не `DELETE` (как у `group_inbox`), и разница не
-    /// косметическая: свою копию roster-поста узел не пишет — `roster_post_
-    /// insert` вызывается только на ВХОДЯЩИЙ пост (`min-node/src/node.rs`).
-    /// Удалив строку, мы стёрли бы единственный экземпляр написанного.
+    /// This is an `UPDATE`, not a `DELETE` (as in `group_inbox`), and the difference is
+    /// not cosmetic: the node does not write its own copy of a roster post — `roster_post_
+    /// insert` is called only for an INCOMING post (`min-node/src/node.rs`).
+    /// Deleting the row would erase the only instance of what was written.
     ///
-    /// Возвращает `true`, если пометка была и снята.
+    /// Returns `true` if the mark was present and cleared.
     pub fn roster_post_clear_pending(&self, send_id: &str) -> Result<bool> {
         let affected = self.conn.execute(
             "UPDATE roster_posts SET pending_send_id = NULL WHERE pending_send_id = ?1",
@@ -553,7 +553,7 @@ impl Store {
         Ok(affected > 0)
     }
 
-    /// Подсчёт постов roster'а (для UI badge / debug).
+    /// Count of a roster's posts (for UI badge / debug).
     pub fn roster_posts_count(&self, roster_id: &[u8; 16]) -> Result<i64> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -569,7 +569,7 @@ impl Store {
             .map_err(Into::into)
     }
 
-    /// Все члены roster'а, отсортированы по `added_at_ms` asc (owner первый).
+    /// All members of a roster, sorted by `added_at_ms` asc (owner first).
     pub fn roster_list_members(&self, roster_id: &[u8; 16]) -> Result<Vec<MemberRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT member_identity, role, added_at_ms FROM roster_members \
@@ -595,18 +595,18 @@ impl Store {
     }
 }
 
-/// BLOB → `roster_id`. Локальный идентификатор ростера, **не адрес** —
-/// остаётся 16-байтовым при расширении адреса.
+/// BLOB → `roster_id`. A local identifier of the roster, **not an address** —
+/// it stays 16 bytes when the address is widened.
 fn bytes_to_array16(v: &[u8]) -> Result<[u8; 16]> {
     v.try_into()
         .map_err(|_| StoreError::Migration(format!("expected 16B blob, got {}", v.len())))
 }
 
-/// BLOB → адрес ([`ADDRESS_LEN`] байт). Отдельно от [`bytes_to_array16`]
-/// именно потому, что ширины разные и путать их нельзя.
-/// Тот же разбор, что [`bytes_to_address`], но для 16-байтового `roster_id`.
-/// Нужен там, где `roster_id` приходит СТРОКОЙ (выборка по всем roster'ам),
-/// а не задан caller'ом.
+/// BLOB → address ([`ADDRESS_LEN`] bytes). Kept separate from [`bytes_to_array16`]
+/// precisely because the widths differ and must not be confused.
+/// The same parsing as [`bytes_to_address`], but for the 16-byte `roster_id`.
+/// Needed where `roster_id` arrives as a STRING (a query over all rosters),
+/// rather than being set by the caller.
 fn bytes_to_roster_id(v: &[u8]) -> Result<[u8; 16]> {
     v.try_into()
         .map_err(|_| StoreError::Migration(format!("expected 16B roster_id blob, got {}", v.len())))
@@ -628,8 +628,8 @@ mod tests {
     fn dek() -> [u8; 32] {
         [0x66; 32]
     }
-    /// Заглушка identity: 64B core (X25519 || Ed25519). Store length-agnostic
-    /// ⇒ 64B-заглушки достаточно (node-слой кладёт 2016B hybrid). Vec для S8c.
+    /// Identity stub: 64B core (X25519 || Ed25519). The store is length-agnostic
+    /// ⇒ 64B stubs are enough (the node layer stores 2016B hybrid). Vec for S8c.
     fn ident(b: u8) -> Vec<u8> {
         let mut out = vec![0u8; 64];
         out[..32].fill(b);
@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(got.policy, RosterPolicy::Group);
         assert_eq!(got.my_role, RosterRole::Owner);
         assert_eq!(got.created_at_ms, 1_000);
-        // Owner добавлен members'ом автоматически.
+        // The owner is added as a member automatically.
         let members = s.roster_list_members(&id).unwrap();
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].member_identity, owner);
@@ -665,19 +665,19 @@ mod tests {
         let rid = s
             .roster_create(&owner, "ch", RosterPolicy::Group, 1_000)
             .unwrap();
-        let author_ed = [0xABu8; 32]; // 32B Ed25519 verifying-key (канон rel_from)
+        let author_ed = [0xABu8; 32]; // 32B Ed25519 verifying key (canonical rel_from)
 
         assert!(!s.roster_is_blocked(&rid, &author_ed).unwrap());
         s.roster_block_author(&rid, &author_ed, 5_000).unwrap();
         assert!(s.roster_is_blocked(&rid, &author_ed).unwrap());
 
-        // idempotent: повторный блок не дублирует строку.
+        // idempotent: a repeated block does not duplicate the row.
         s.roster_block_author(&rid, &author_ed, 6_000).unwrap();
         let list = s.roster_blocked_list(&rid).unwrap();
         assert_eq!(list.len(), 1, "повторный блок idempotent");
         assert_eq!(list[0], author_ed.to_vec());
 
-        // unblock возвращает число снятых строк; повторный — 0.
+        // unblock returns the number of removed rows; a repeat gives 0.
         assert_eq!(s.roster_unblock_author(&rid, &author_ed).unwrap(), 1);
         assert!(!s.roster_is_blocked(&rid, &author_ed).unwrap());
         assert!(s.roster_blocked_list(&rid).unwrap().is_empty());
@@ -693,7 +693,7 @@ mod tests {
             .unwrap();
         s.roster_block_author(&rid, &[0x01u8; 32], 2).unwrap();
         s.roster_delete(&rid).unwrap();
-        // FK CASCADE снял блок-список вместе с roster'ом.
+        // FK CASCADE removed the block list together with the roster.
         assert!(s.roster_blocked_list(&rid).unwrap().is_empty());
     }
 
@@ -766,7 +766,7 @@ mod tests {
             RosterRole::Member,
             "первая вставка зафиксировала role; OR IGNORE НЕ обновляет"
         );
-        // Remove → 1 deleted; повторный — 0.
+        // Remove → 1 deleted; a repeat → 0.
         assert_eq!(s.roster_remove_member(&rid, &m1).unwrap(), 1);
         assert_eq!(s.roster_remove_member(&rid, &m1).unwrap(), 0);
         let after = s.roster_list_members(&rid).unwrap();
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn name_is_sealed_under_dek_when_present() {
-        // С DEK → ciphertext на диске; без DEK → plaintext (legacy).
+        // With DEK → ciphertext on disk; without DEK → plaintext (legacy).
         let path = std::env::temp_dir().join(format!(
             "min-store-roster-seal-{}-{}.db",
             std::process::id(),
@@ -814,7 +814,7 @@ mod tests {
             b"\xd1\x81\xd0\xb5\xd0\xba\xd1\x80\xd0\xb5\xd1\x82".to_vec()
         );
         assert!(min_crypto::at_rest::is_sealed(&raw), "должно быть sealed");
-        // Read через API расшифровывает.
+        // Reading via the API decrypts.
         let got = s.roster_list().unwrap();
         assert_eq!(got[0].name, "секрет");
         drop(s);
@@ -842,8 +842,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: ждущий пост виден в ленте
-    /// СВОЕГО roster'а сразу и помечен ждущим, а обычные посты — нет.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: the waiting post is visible in the feed of
+    /// its OWN roster at once and marked as waiting; ordinary posts are not.
     #[test]
     fn pending_post_shows_up_in_its_own_feed_and_only_pending_is_listed() {
         let s = Store::open_in_memory().unwrap();
@@ -855,8 +855,8 @@ mod tests {
             .roster_create(&owner, "gr2", RosterPolicy::Group, 2)
             .unwrap();
         let me = [0x31u8; ADDRESS_LEN];
-        // Обычный (принятый) пост в выборку ждущих попасть не должен — иначе
-        // дренаж разослал бы чужое.
+        // An ordinary (received) post must not get into the waiting query — otherwise
+        // the drain would send out someone else's.
         s.roster_post_insert(&r1, &[0x32u8; ADDRESS_LEN], "чужой".as_bytes(), 10.0, 100)
             .unwrap();
         s.roster_post_insert_pending(&r1, &me, "мой ждёт".as_bytes(), 20.0, 200, "pid-1")
@@ -877,8 +877,8 @@ mod tests {
         assert_eq!(pending[1].content, "и тут ждёт".as_bytes());
     }
 
-    /// Снятие пометки НЕ удаляет строку: своей копии roster-поста узел не
-    /// пишет, поэтому удаление стёрло бы единственный экземпляр написанного.
+    /// Clearing the mark does NOT delete the row: the node does not write its own copy of
+    /// the roster post, so deleting would erase the only instance of what was written.
     #[test]
     fn clearing_pending_keeps_the_post_in_the_feed() {
         let s = Store::open_in_memory().unwrap();
@@ -939,7 +939,7 @@ mod tests {
         let src = [0x66u8; ADDRESS_LEN];
         let id1 = s.roster_post_insert(&rid, &src, b"x", 50.0, 100).unwrap();
         assert!(id1 > 0);
-        // Тот же (roster, source, lxmf_ts) — fan-out по двум путям ⇒
+        // The same (roster, source, lxmf_ts) — fan-out over two paths ⇒
         // INSERT OR IGNORE silently no-op (id=0).
         let id2 = s.roster_post_insert(&rid, &src, b"x", 50.0, 200).unwrap();
         assert_eq!(id2, 0, "dedup сработал");
@@ -965,7 +965,7 @@ mod tests {
         }
         let posts = s.roster_posts_list(&rid, 3).unwrap();
         assert_eq!(posts.len(), 3, "limit=3 даёт 3 самых свежих");
-        // ASC порядок после reverse: [p3, p4, p5].
+        // ASC order after reverse: [p3, p4, p5].
         assert_eq!(posts[0].content, b"p3");
         assert_eq!(posts[2].content, b"p5");
     }
@@ -1016,8 +1016,8 @@ mod tests {
 
     #[test]
     fn policy_and_role_check_constraints_reject_garbage() {
-        // CHECK = second-line defence (Rust enum ⇒ valid). Прямая запись «мусор»
-        // должна валиться на SQL-уровне.
+        // CHECK = second-line defence (Rust enum ⇒ valid). A direct write of "garbage"
+        // must fail at the SQL level.
         let s = Store::open_in_memory().unwrap();
         let owner = ident(0x88);
         let rid = derive_roster_id(&owner, 1);

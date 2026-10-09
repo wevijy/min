@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F5 cross-restart: история application-сообщений группы
+//! GROUP-FS F5 cross-restart: history of the group's application messages
 //! (incoming + outgoing). Mirror 1:1 [`crate::inbox`]/[`crate::outbox`]
-//! sealing-pattern'а (Tier-2 device-DEK sealed `plaintext`-колонка),
-//! но индекс — по `group_id`, а не по peer.
+//! sealing pattern (Tier-2 device-DEK sealed `plaintext` column),
+//! but the index is by `group_id`, not by peer.
 //!
-//! `mine` discriminator различает incoming (`0`) и outgoing (`1`) — обе
-//! ветки в одной таблице, чтобы `group_history` отдала единый отсортированный
-//! по `ts_ms` поток (UI рисует `mine`-bubble справа / `!mine` слева). Same
-//! pattern в FFI history-loader 1:1 (HistoryItem.mine).
+//! The `mine` discriminator tells incoming (`0`) from outgoing (`1`), both
+//! branches in one table, so that `group_history` returns a single sorted
+//! stream by `ts_ms` (the UI draws a `mine` bubble on the right, `!mine` on the left). The same
+//! pattern holds in the FFI history loader 1:1 (HistoryItem.mine).
 //!
-//! Sender (`ADDRESS_LEN` = 24B LXMF dest_hash) хранится **сырым** — это сетевой адрес,
-//! не секрет; та же модель что `inbox.from_hash`/`mls_state.credential_pk`.
-//! Group_id тоже сырой (32B MLS group_id; внутренний идентификатор).
+//! The sender (`ADDRESS_LEN` = 24B LXMF dest_hash) is stored **raw**: it is a network address,
+//! not a secret; the same model as `inbox.from_hash`/`mls_state.credential_pk`.
+//! The group_id is also raw (32B MLS group_id; an internal identifier).
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
@@ -27,27 +27,27 @@ fn body_mac(dek: Option<&[u8; 32]>, plaintext: &[u8]) -> [u8; 32] {
     min_crypto::at_rest::keyed_digest(&key, GROUP_DEDUP_INFO, plaintext)
 }
 
-/// Распарсенная строка `group_inbox` (с расшифрованным plaintext).
+/// A parsed `group_inbox` row (with the decrypted plaintext).
 #[derive(Debug, Clone)]
 pub struct GroupInboxEntry {
     pub id: i64,
     pub group_id: Vec<u8>,
     pub sender: [u8; ADDRESS_LEN],
-    /// `true` ⇒ outgoing (наш собственный send_group_message);
-    /// `false` ⇒ incoming (расшифрованный из mls_app_msg).
+    /// `true` ⇒ outgoing (our own send_group_message);
+    /// `false` ⇒ incoming (decrypted from mls_app_msg).
     pub mine: bool,
-    /// UTF-8 plaintext сообщения (тот же, что emit'нут в
+    /// UTF-8 plaintext of the message (the same as emitted in
     /// `NodeEvent::GroupMessageReceived.plaintext`).
     pub plaintext: Vec<u8>,
     pub ts_ms: i64,
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: не-`None` ⇒ строка написана
-    /// при выключенных транспортах и в сеть ещё не уходила; значение —
-    /// `send_id`, под которым её отдадут `node_loop` на ближайшем старте.
-    /// `None` ⇒ обычная строка истории.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: not `None` ⇒ the row was written
+    /// while transports were off and it has not gone to the network yet; the value is
+    /// the `send_id` under which `node_loop` will hand it back at the next start.
+    /// `None` ⇒ an ordinary history row.
     pub pending_send_id: Option<String>,
 }
 
-/// Внутренний row (sealed-blob ещё не распечатан).
+/// Internal row (the sealed blob is not yet opened).
 struct RawGroupInbox {
     id: i64,
     group_id: Vec<u8>,
@@ -59,10 +59,10 @@ struct RawGroupInbox {
 }
 
 impl Store {
-    /// Вставить incoming/outgoing application-сообщение группы.
-    /// `mine=true` ⇒ outgoing (caller — `SendGroupMessage`-handler после
+    /// Insert an incoming/outgoing application message of the group.
+    /// `mine=true` ⇒ outgoing (caller — the `SendGroupMessage` handler after
     /// successful encrypt/transmit); `false` ⇒ incoming (caller — handler,
-    /// который эмитит `NodeEvent::GroupMessageReceived`).
+    /// that emits `NodeEvent::GroupMessageReceived`).
     ///
     /// `msg_ts_ms` is the sender's stamp, `ts_ms` the row's time. `sender` is
     /// the author dest shown; `sender_key` the sender's MLS credential, the
@@ -80,7 +80,7 @@ impl Store {
         msg_ts_ms: i64,
         ts_ms: i64,
     ) -> Result<Option<i64>> {
-        // SEC-1 Tier-2: plaintext sealed под device-DEK (mirror inbox.content).
+        // SEC-1 Tier-2: plaintext sealed under the device DEK (mirror of inbox.content).
         // SEC-9: locked-Store ⇒ Err(Locked); the node spools the incoming
         // row and writes it on unlock (TASK-219).
         let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
@@ -142,9 +142,9 @@ impl Store {
         Ok(())
     }
 
-    /// Per-group история по возрастанию `ts_ms` (как inbox для 1:1 — caller
-    /// сразу UI'ит в порядке прихода). Расшифровывает sealed `plaintext`;
-    /// legacy-plaintext строки молча мигрируются на повторном чтении
+    /// Per-group history in ascending `ts_ms` order (like inbox for 1:1: the caller
+    /// renders it straight to the UI in arrival order). Decrypts the sealed `plaintext`;
+    /// legacy-plaintext rows are silently migrated on re-read
     /// (mirror `inbox_list` re-seal-on-read pattern).
     pub fn group_history(&self, group_id: &[u8], limit: i64) -> Result<Vec<GroupInboxEntry>> {
         let raws = self.group_inbox_raw(
@@ -156,12 +156,12 @@ impl Store {
         self.group_inbox_open(raws)
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: строки, написанные при
-    /// выключенных транспортах и ещё не ушедшие в сеть — по всем группам
-    /// сразу. Разбирает их startup-drain на стороне FFI.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: rows written while
+    /// transports were off and not yet sent to the network, across all groups
+    /// at once. The FFI side drains them at startup.
     ///
-    /// Порядок — по возрастанию `ts_ms`: пользователь увидит их уехавшими в том
-    /// же порядке, в каком писал.
+    /// Order: ascending `ts_ms`, so the user sees them sent in the same
+    /// order in which they were written.
     pub fn group_inbox_list_pending(&self, limit: i64) -> Result<Vec<GroupInboxEntry>> {
         let raws = self.group_inbox_raw(
             "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id \
@@ -172,7 +172,7 @@ impl Store {
         self.group_inbox_open(raws)
     }
 
-    /// Общий разбор строк `group_inbox` в сыром виде (sealed-blob не тронут).
+    /// Shared parsing of `group_inbox` rows in raw form (sealed blob left untouched).
     fn group_inbox_raw(
         &self,
         sql: &str,
@@ -202,7 +202,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Расшифровка + lazy re-seal (mirror `inbox_list` pattern).
+    /// Decryption + lazy re-seal (mirror of the `inbox_list` pattern).
     fn group_inbox_open(&self, raws: Vec<RawGroupInbox>) -> Result<Vec<GroupInboxEntry>> {
         let mut out: Vec<GroupInboxEntry> = Vec::with_capacity(raws.len());
         for raw in raws {
@@ -224,12 +224,12 @@ impl Store {
         Ok(out)
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: положить исходящее
-    /// сообщение группы, которое ещё не уходило в сеть (транспортов не было).
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: store an outgoing
+    /// group message that has not gone to the network yet (there were no transports).
     ///
-    /// Всегда `mine = 1`: ждать транспорта может только своё сообщение.
-    /// Строка сразу видна в истории группы — в этом и смысл выбранного дома:
-    /// пузырь стоит там, где пользователь его написал, а не в чужой ленте 1-1.
+    /// Always `mine = 1`: only one's own message can wait for a transport.
+    /// The row is visible in the group history at once; that is the point of the chosen home:
+    /// the bubble stays where the user wrote it, not in a foreign 1-1 feed.
     pub fn group_inbox_insert_pending(
         &self,
         group_id: &[u8],
@@ -247,19 +247,19 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Снять пометку «ждёт транспорта»: сообщение отдано узлу, строка остаётся
-    /// историей.
+    /// Clear the "waiting for transport" mark: the message was handed to the node, and the
+    /// row stays in the history.
     ///
-    /// `UPDATE`, а не `DELETE`, и это выбор по замеру, а не по вкусу. Узел
-    /// пишет свою строку истории (`group_inbox_insert`, `mine = 1`) только
-    /// после того, как ему было что отправить, и **до неё у него четыре
-    /// ранних выхода**: группа неизвестна, MLS-encrypt не вышел, ciphertext за
-    /// cap'ом и — измерено 2026-09-03 — `no known members yet (pending
-    /// invites)`. Последний это ровно «группа из одного», то есть тот срез,
-    /// ради которого строка и заводилась: удаление ждущей строки теряло там
-    /// сообщение начисто (`group_history`: 0 строк вместо 1).
+    /// `UPDATE`, not `DELETE`, and this choice is measured, not taste. The node
+    /// writes its own history row (`group_inbox_insert`, `mine = 1`) only
+    /// after it has something to send, and **before that it has four
+    /// early exits**: the group is unknown, MLS encrypt failed, the ciphertext is past the
+    /// cap, and — measured 2026-09-03 — `no known members yet (pending
+    /// invites)`. The last one is exactly "a group of one", that is, the slice
+    /// for which the row was created: deleting the waiting row lost the message there
+    /// outright (`group_history`: 0 rows instead of 1).
     ///
-    /// Возвращает `true`, если пометка была и снята.
+    /// Returns `true` if the mark was present and was cleared.
     ///
     /// Scoped to `group_id`, so the lookup goes through the
     /// `group_inbox_by_group_ts` index instead of a full table scan. Measured
@@ -276,15 +276,15 @@ impl Store {
         Ok(affected > 0)
     }
 
-    /// PROD-STORE-RETENTION: в каждой группе оставить только `keep_last_n`
-    /// самых свежих строк (по `ts_ms` DESC, tie-break по `id`), остальные
-    /// удалить. `keep_last_n <= 0` удаляет всё. Возвращает число удалённых
-    /// строк. Вызывается с periodic-тика в node.rs
+    /// PROD-STORE-RETENTION: in each group keep only the `keep_last_n` newest rows
+    /// (by `ts_ms` DESC, tie-break by `id`) and delete the rest. `keep_last_n <= 0`
+    /// deletes everything. Returns the number of deleted rows. Called from the periodic
+    /// tick in node.rs
     /// (`MESSAGE_RETENTION_KEEP_LAST`).
     ///
-    /// TASK-200: лимит на группу, а не на таблицу. Общий кап по `ts_ms`
-    /// отдавал историю всех групп любому участнику любой из них: поток его
-    /// сообщений вытеснял чужие группы.
+    /// TASK-200: the limit is per group, not per table. A shared cap by `ts_ms`
+    /// gave every group's history to any member of any of them: its message stream
+    /// evicted other groups.
     pub fn group_inbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "DELETE FROM group_inbox WHERE id IN ( \
@@ -427,8 +427,8 @@ mod tests {
         assert_eq!(store.group_inbox_gc(0).unwrap(), 4);
     }
 
-    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: ждущая строка видна в
-    /// истории СВОЕЙ группы сразу — пузырь стоит там, где его написали.
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: a waiting row is visible in
+    /// its OWN group's history at once: the bubble stays where it was written.
     #[test]
     fn pending_row_shows_up_in_its_own_group_history() {
         let store = Store::open_in_memory().unwrap();
@@ -447,7 +447,7 @@ mod tests {
         assert!(items[0].mine, "ждать транспорта может только своё");
         assert_eq!(items[0].plaintext, "без сети".as_bytes());
         assert_eq!(items[0].pending_send_id.as_deref(), Some("sid-1"));
-        // Чужая группа её не видит — колонка не ломает изоляцию.
+        // Another group does not see it: the column does not break isolation.
         assert!(store.group_history(&[0x11; 32], 100).unwrap().is_empty());
     }
 
@@ -456,8 +456,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let g1 = vec![1u8; 32];
         let g2 = vec![2u8; 32];
-        // Обычные строки (уже отправленная и принятая) в выборку попасть
-        // не должны — иначе дренаж отправил бы их повторно.
+        // Ordinary rows (already sent and already received) must not get into the
+        // selection, otherwise the drain would send them again.
         store
             .group_inbox_insert(
                 &g1,
@@ -504,7 +504,7 @@ mod tests {
             "повторное снятие — no-op, а не правка чужой строки"
         );
         assert_eq!(store.group_inbox_list_pending(100).unwrap().len(), 1);
-        // Снятие пометки НЕ удаляет написанное: строка осталась в истории.
+        // Clearing the mark does NOT delete what was written: the row stayed in the history.
         let h1 = store.group_history(&g1, 100).unwrap();
         assert_eq!(h1.len(), 3, "было три строки в g1 — столько и осталось");
         assert!(h1.iter().all(|e| e.pending_send_id.is_none()));

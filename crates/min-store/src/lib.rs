@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `min-store` — disk persistence для Outbox, Inbox, PROOF reverse-index и
-//! `known_destinations` cache (Шаг 3f).
+//! `min-store` — disk persistence for Outbox, Inbox, PROOF reverse-index and
+//! `known_destinations` cache (Step 3f).
 //!
-//! Хранение — SQLite (rusqlite + bundled libsqlite). Per-identity DB:
+//! Storage is SQLite (rusqlite + bundled libsqlite). Per-identity DB:
 //! `~/.config/min/<identity_hex>/messages.db`.
 //!
-//! Архитектурные решения:
-//! - **journal_mode=DELETE** (SEC-6) — нет persistent `-wal`-файла
-//!   (plaintext-метаданные до checkpoint + не попадает в #3 backup);
+//! Architecture decisions:
+//! - **journal_mode=DELETE** (SEC-6) — no persistent `-wal` file
+//!   (plaintext metadata before checkpoint, and not picked up by the #3 backup);
 //!   `messages.db` self-contained.
-//! - **foreign_keys = ON** — `proof_index.outbox_id` каскад при удалении outbox row.
-//! - **Версионирование схемы** — таблица `schema_version`, миграция через
-//!   `include_str!("migrations/000X_*.sql")`. Текущая версия —
-//!   [`LATEST_SCHEMA_VERSION`] (не дублируем числом: разъезжается).
+//! - **foreign_keys = ON** — `proof_index.outbox_id` cascades on outbox row deletion.
+//! - **Schema versioning** — `schema_version` table, migrations via
+//!   `include_str!("migrations/000X_*.sql")`. Current version is
+//!   [`LATEST_SCHEMA_VERSION`] (not duplicated as a number here: it drifts).
 
-// Используется только в тестах этого файла (несколько test-модулей).
+// Used only by the tests in this file (several test modules).
 #[cfg(test)]
 use min_identity::ADDRESS_LEN;
 use std::path::Path;
@@ -62,47 +62,47 @@ pub enum StoreError {
     Migration(String),
     #[error("at-rest decrypt failed (wrong DEK or corruption)")]
     Decrypt,
-    /// SEC-9: Store был открыт с DEK, затем `lock()` обнулил его. Запись/чтение
-    /// зашифрованных колонок отклоняется — иначе passthrough записал бы plaintext
-    /// на диск (silent at-rest downgrade). Higher-layer retransmit покрывает
-    /// потерю (LXMF stamps, propagation re-pull). Reactive caller: warn+drop.
+    /// SEC-9: Store was opened with a DEK, then `lock()` zeroed it. Write/read of
+    /// encrypted columns is rejected — otherwise passthrough would write plaintext
+    /// to disk (silent at-rest downgrade). Higher-layer retransmit covers the loss
+    /// (LXMF stamps, propagation re-pull). Reactive caller: warn+drop.
     #[error("store locked (DEK cleared by APPLOCK)")]
     Locked,
-    /// A-S1-persist S2: CAS-save отвергнут — на диске уже более новый version,
-    /// либо expected mismatch. Indicates либо rollback-attempt, либо race
-    /// между concurrent save'ами. Caller обязан перечитать актуальный state.
+    /// A-S1-persist S2: CAS-save rejected — a newer version is already on disk,
+    /// or expected mismatch. Indicates either a rollback attempt or a race
+    /// between concurrent saves. The caller must re-read the current state.
     #[error("mls-state rollback (stored version {stored}, expected {expected})")]
     RollbackDetected { stored: u64, expected: u64 },
-    /// SEC (backup_export): io-ошибка вокруг снапшота БД (`db_snapshot_bytes`).
+    /// SEC (backup_export): I/O error around the DB snapshot (`db_snapshot_bytes`).
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    /// PROD-STORE-RETENTION: вложение (`image_bytes`/`file_bytes`) превышает
-    /// [`MAX_ATTACH_BYTES`]. Запись отклонена до seal/INSERT — oversized-blob
-    /// на диск не попадает (защита от unbounded роста / OOM). Caller (node)
-    /// warn'ит и пропускает вложение; текст/заголовок сообщения сохраняются.
+    /// PROD-STORE-RETENTION: an attachment (`image_bytes`/`file_bytes`) exceeds
+    /// [`MAX_ATTACH_BYTES`]. The write is rejected before seal/INSERT, so an oversized
+    /// blob never reaches disk (guard against unbounded growth / OOM). The caller (node)
+    /// warns and skips the attachment; the message text/title is kept.
     #[error("attachment too large: {size} bytes (max {max})")]
     AttachmentTooLarge { size: usize, max: usize },
-    /// ANNOUNCE-A2: `known_destinations.identity_pub` допускает ровно две
-    /// длины — 64 (core-only, PQ-ключ ещё не получен) и 2016 (hybrid).
-    /// Отвергаем на записи: блоб иной длины warm-up молча пропустил бы, и
-    /// путь к пиру потерялся бы без единого следа.
+    /// ANNOUNCE-A2: `known_destinations.identity_pub` allows exactly two
+    /// lengths — 64 (core-only, PQ key not yet received) and 2016 (hybrid).
+    /// We reject on write: a blob of any other length would be silently skipped
+    /// by warm-up, and the path to the peer would be lost without a trace.
     #[error("known_dest.identity_pub: unexpected length {got}")]
     InvalidIdentityPub { got: usize },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-/// PROD-STORE-RETENTION: верхняя граница на размер одного вложения
-/// (`image_bytes` либо `file_bytes`) перед sealing/INSERT. 8 MiB —
-/// компромисс: с запасом перекрывает практичные картинки/документы
-/// мобильного мессенджера, но отсекает аномально крупные BLOB'ы, которые
-/// раздули бы `messages.db` и грозили бы OOM при unseal в RAM. Лимит на
-/// один blob (не на сумму строки): семантика «один за раз» уже в UX.
+/// PROD-STORE-RETENTION: upper bound on the size of a single attachment
+/// (`image_bytes` or `file_bytes`) before sealing/INSERT. 8 MiB is a
+/// compromise: it comfortably covers practical images and documents of a mobile
+/// messenger, but cuts off abnormally large BLOBs that would bloat `messages.db`
+/// and risk OOM on unseal into RAM. The limit applies to one blob (not to the
+/// row total): the "one at a time" semantics is already part of the UX.
 pub const MAX_ATTACH_BYTES: usize = 8 * 1024 * 1024;
 
-/// PROD-STORE-RETENTION: вернуть `Err(AttachmentTooLarge)`, если blob
-/// превышает [`MAX_ATTACH_BYTES`]. `None`/в пределах лимита → `Ok`.
-/// Зовётся в `{inbox,outbox}_set_attachment` ДО любого seal/INSERT.
+/// PROD-STORE-RETENTION: return `Err(AttachmentTooLarge)` if the blob
+/// exceeds [`MAX_ATTACH_BYTES`]. `None` or within the limit → `Ok`.
+/// Called from `{inbox,outbox}_set_attachment` BEFORE any seal/INSERT.
 pub(crate) fn check_attach_size(blob: Option<&[u8]>) -> Result<()> {
     if let Some(b) = blob {
         if b.len() > MAX_ATTACH_BYTES {
@@ -115,11 +115,11 @@ pub(crate) fn check_attach_size(blob: Option<&[u8]>) -> Result<()> {
     Ok(())
 }
 
-/// Консистентный байтовый снапшот SQLite-базы для `backup_export`.
+/// Consistent byte snapshot of the SQLite database for `backup_export`.
 ///
-/// `VACUUM INTO` уважает блокировки SQLite ⇒ корректен при живом writer'е
-/// (прямой `fs::read` мог захватить torn-state посреди транзакции узла —
-/// backup с битой БД). Временный файл кладётся рядом и удаляется сразу.
+/// `VACUUM INTO` respects SQLite locks ⇒ it is correct with a live writer
+/// (a direct `fs::read` could capture a torn state mid-transaction on the node —
+/// a backup of a broken DB). The temporary file goes next to it and is deleted at once.
 ///
 /// META-1: `dek` keys the SQLCipher connection. A database the node has not
 /// opened since the upgrade is still plaintext and is read without a key;
@@ -141,10 +141,10 @@ pub fn db_snapshot_bytes(db_path: &Path, dek: Option<&[u8; 32]>) -> Result<Vec<u
     Ok(bytes?)
 }
 
-/// MSGR-REACT (v9): какой из двух reaction-слотов в строке (mine/theirs).
-/// Direction-relative: «mine» — реакция текущего устройства, «theirs» —
-/// реакция другой стороны. Передаётся в `{inbox,outbox}_set_reaction`,
-/// которое мапит на пару колонок `reaction_{mine|theirs}_{emoji,at_ms}`.
+/// MSGR-REACT (v9): which of the two reaction slots in a row (mine/theirs).
+/// Direction-relative: "mine" is the reaction of the current device, "theirs" is
+/// the reaction of the other side. Passed to `{inbox,outbox}_set_reaction`,
+/// which maps it to the column pair `reaction_{mine|theirs}_{emoji,at_ms}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionSide {
     Mine,
@@ -183,22 +183,22 @@ pub(crate) fn open_with(
     }
 }
 
-/// Connection wrapper. Каждый Store обслуживает один файл/in-memory БД.
+/// Connection wrapper. Each Store serves one file / in-memory DB.
 pub struct Store {
     pub(crate) conn: Connection,
-    /// SEC-1 Tier-2 device-DEK (32B). `Some` → чувствительные BLOB-колонки
+    /// SEC-1 Tier-2 device-DEK (32B). `Some` → sensitive BLOB columns
     /// (`inbox.title/content`, `outbox.title/content/payload`) sealed
-    /// at-rest; `None` → legacy plaintext (backward-compat / in-memory) ЛИБО
-    /// заблокированный режим (см. `locked`).
-    /// SEC-4: `Zeroizing` зануляет ключ при drop Store — DEK не переживает
-    /// процесс в swap/crash-dump, аппаратная граница Keystore не обходится
-    /// «голым» heap-копированием.
+    /// at-rest; `None` → legacy plaintext (backward-compat / in-memory) OR
+    /// a locked mode (see `locked`).
+    /// SEC-4: `Zeroizing` zeroes the key on Store drop — the DEK does not outlive
+    /// the process in swap/crash dumps; the hardware boundary of Keystore is not bypassed
+    /// by "naked" heap copying.
     pub(crate) dek: Option<Zeroizing<[u8; 32]>>,
-    /// SEC-9: `true` после `Store::lock()` — Store был открыт с DEK, но DEK
-    /// сейчас обнулён по APPLOCK. Различает «legacy plaintext install»
-    /// (`dek=None, locked=false`) и «временно заблокирован» (`dek=None,
-    /// locked=true`). Первый — passthrough работает; второй — `seal_col`/
-    /// `open_col` возвращают `Err(Locked)` (НЕ silent-plaintext, advisor).
+    /// SEC-9: `true` after `Store::lock()` — the Store was opened with a DEK, but the DEK
+    /// is now zeroed by APPLOCK. Distinguishes a "legacy plaintext install"
+    /// (`dek=None, locked=false`) from a "temporarily locked" one (`dek=None,
+    /// locked=true`). The first: passthrough works; the second: `seal_col`/
+    /// `open_col` return `Err(Locked)` (NOT silent plaintext, advisor).
     pub(crate) locked: bool,
     /// The sidecars of an in-memory database, kept in memory for the store's
     /// life as its rows are; a file database keeps them in files.
@@ -214,21 +214,21 @@ pub(crate) struct MemorySidecars {
     pub(crate) pair_secrets: std::cell::RefCell<Option<Zeroizing<Vec<u8>>>>,
 }
 
-/// Номер последней миграции. Тесты сверяются с ней, а не с литералом —
-/// иначе каждая новая миграция правит десяток `assert_eq!(v, N)`.
+/// Last migration number. Tests check against it rather than a literal —
+/// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
 pub const LATEST_SCHEMA_VERSION: i64 = 44;
 
-/// Ширина адреса, под которую написан `0021_address_width_cutover.sql`.
+/// Address width that `0021_address_width_cutover.sql` was written for.
 ///
-/// Литералы `length(...) <> 24` внутри той миграции — **исторический факт**
-/// cutover'а 16→24, и плыть за `min_identity::ADDRESS_LEN` они не должны:
-/// миграция описывает прошлое, а не текущее соглашение.
+/// The literals `length(...) <> 24` inside that migration are a **historical fact**
+/// of the 16→24 cutover, and they must not track `min_identity::ADDRESS_LEN`:
+/// the migration describes the past, not the current convention.
 ///
-/// Опасность в другом: SQL компилятор не читает. При следующей смене ширины
-/// та же миграция на свежей БД снесёт уже КОРРЕКТНЫЕ строки (их длина снова
-/// `<> 24`), и заметить это можно было бы только по пустой истории у
-/// пользователя. Поэтому смена ширины обязана ронять сборку здесь: добавьте
-/// новую миграцию-cutover под новую ширину и обновите это значение.
+/// The danger is elsewhere: the SQL compiler does not read it. On the next width change
+/// the same migration on a fresh DB would delete rows that are already CORRECT (their
+/// length is again `<> 24`), and this could only be noticed by an empty history for a user.
+/// So a width change must break the build here: add a new cutover migration for the new
+/// width and update this value.
 const ADDRESS_LEN_AT_MIGRATION_0021: usize = 24;
 const _: () = assert!(
     ADDRESS_LEN_AT_MIGRATION_0021 == min_identity::ADDRESS_LEN,
@@ -236,29 +236,29 @@ const _: () = assert!(
      удалит корректные строки — добавьте новую миграцию-cutover"
 );
 
-/// Ширина `transient_id`, под которую написан
-/// `0026_propagation_transient_id_cutover.sql`, — та же, что кладёт живой
-/// ingest (`SHA-256(конверт)[..16]`) и что адресует клиентский синк
+/// Width of `transient_id` that `0026_propagation_transient_id_cutover.sql` was written for,
+/// the same as what live ingest writes (`SHA-256(envelope)[..16]`) and what the client
+/// sync addresses
 /// (`min_node::propagation_sync::TRANSIENT_ID_LEN`).
 ///
-/// Ловушка та же, что у [`ADDRESS_LEN_AT_MIGRATION_0021`]: литерал `16` внутри
-/// SQL — исторический факт cutover'а 32→16, и при следующей смене ширины
-/// `DELETE … WHERE length(transient_id) <> 16` снесёт на свежей БД уже
-/// КОРРЕКТНЫЕ строки. Компилятор SQL не читает, поэтому смена ширины обязана
-/// ронять сборку — но константа живёт в `min-node` (там протокол), а зависимость
-/// у нас обратная. Поэтому равенство утверждается на стороне `min-node`
-/// (`propagation_sync.rs`, `const _: () = assert!(…)`), а здесь стоит
-/// **число-якорь**, на которое та проверка ссылается.
+/// The trap is the same as for [`ADDRESS_LEN_AT_MIGRATION_0021`]: the literal `16` inside
+/// SQL is a historical fact of the 32→16 cutover, and on the next width change
+/// `DELETE … WHERE length(transient_id) <> 16` would wipe already
+/// CORRECT rows on a fresh DB. The SQL compiler does not read it, so a width change must
+/// break the build — but the constant lives in `min-node` (where the protocol is),
+/// and the dependency points the other way for us. So equality is asserted on the
+/// `min-node` side (`propagation_sync.rs`, `const _: () = assert!(…)`), and here stands
+/// a **number anchor** that that check refers to.
 pub const TRANSIENT_ID_LEN_AT_MIGRATION_0026: usize = 16;
 
-/// Сторож литералов ширины ВНУТРИ SQL — вторая половина пары.
+/// Guard on width literals INSIDE the SQL — the second half of the pair.
 ///
-/// Компилятивный `const _: () = assert!(…)` выше связывает константу с
-/// `min_identity::ADDRESS_LEN`, то есть ловит смену ширины. Но с самим SQL
-/// константу не связывает ничто: правка литерала `<> 24` в миграции (или
-/// новая cutover-миграция под другое число) прошла бы мимо обеих проверок,
-/// потому что каждая сторожит СВОЮ пару, а третья сторона — текст SQL —
-/// не сверялась ни с чем.
+/// The compile-time `const _: () = assert!(…)` above ties the constant to
+/// `min_identity::ADDRESS_LEN`, i.e. it catches a width change. But it does not tie the
+/// constant to the SQL itself: editing the literal `<> 24` in a migration (or a new
+/// cutover migration for another number) would pass both checks, because
+/// each guards ITS OWN pair, and the third party — the SQL text — was not
+/// checked against anything.
 #[cfg(test)]
 mod migration_width_literal_tests {
     use super::{ADDRESS_LEN_AT_MIGRATION_0021, TRANSIENT_ID_LEN_AT_MIGRATION_0026};
@@ -266,7 +266,7 @@ mod migration_width_literal_tests {
     const SQL_0021: &str = include_str!("migrations/0021_address_width_cutover.sql");
     const SQL_0026: &str = include_str!("migrations/0026_propagation_transient_id_cutover.sql");
 
-    /// Все числа из сравнений вида `length(<колонка>) <op> <N>`.
+    /// All numbers from comparisons of the form `length(<column>) <op> <N>`.
     fn width_literals(sql: &str) -> Vec<usize> {
         let mut out = Vec::new();
         let mut rest = sql;
@@ -292,8 +292,8 @@ mod migration_width_literal_tests {
         out
     }
 
-    /// Сначала прибор, потом замер: разборщик, который не находит НИЧЕГО,
-    /// сделал бы оба теста ниже вечно-зелёными.
+    /// First the instrument, then the measurement: a parser that finds NOTHING
+    /// would make both tests below forever green.
     #[test]
     fn the_parser_itself_finds_what_is_there_and_nothing_where_there_is_none() {
         assert_eq!(
@@ -301,7 +301,7 @@ mod migration_width_literal_tests {
             vec![24, 7]
         );
         assert!(width_literals("DELETE FROM t WHERE a IS NULL;").is_empty());
-        // Сравнение с колонкой, а не с числом, числом притвориться не должно.
+        // Comparison with a column rather than a number must not pass as a number.
         assert!(width_literals("WHERE length(a) <> length(b)").is_empty());
     }
 
@@ -323,8 +323,8 @@ mod migration_width_literal_tests {
 
     #[test]
     fn transient_id_cutover_sql_says_the_same_width_as_the_constant() {
-        // 32 — старая ширина, строки с ней миграция ПЕРЕПИСЫВАЕТ; 16 — новая,
-        // всё остальное удаляется. Других чисел там быть не должно.
+        // 32 is the old width: rows with it are REWRITTEN by the migration; 16 is the new one,
+        // everything else is deleted. No other numbers may appear there.
         const OLD_WIDTH: usize = 32;
         let found = width_literals(SQL_0026);
         assert!(
@@ -342,31 +342,31 @@ mod migration_width_literal_tests {
             );
         }
     }
-    /// Версии миграций, чьи литералы ширины сверены с константой ИМЕННЫМ
-    /// тестом выше. Список ручной намеренно: пополнять его — и есть то
-    /// действие, которого свод ниже добивается от автора новой миграции.
+    /// Migration versions whose width literals are checked against the constant by a NAMED
+    /// test above. The list is manual on purpose: extending it is exactly the action
+    /// that the sweep below forces on the author of a new migration.
     const GUARDED_VERSIONS: &[i64] = &[21, 26];
 
-    /// `MIGRATION-WIDTH-GUARD-COVERS-TWO`: свод по ВСЕМ миграциям.
+    /// `MIGRATION-WIDTH-GUARD-COVERS-TWO`: a sweep over ALL migrations.
     ///
-    /// Два теста выше сторожат по одной паре каждый — и ровно свою. Новая
-    /// cutover-миграция с литералом `length(x) = N` не покрывалась бы ни
-    /// одним из них, но читалась бы как покрытая: стражи в файле есть, имя
-    /// у класса есть, а до неё они не дотягиваются. Свод закрывает КЛАСС
-    /// вместо двух сайтов.
+    /// The two tests above guard one pair each — and exactly their own. A new
+    /// cutover migration with a literal `length(x) = N` would be covered by neither
+    /// of them, yet it would read as covered: the guards exist in the file, the class has
+    /// a name, but they do not reach it. The sweep closes the CLASS
+    /// instead of two sites.
     ///
-    /// Значений он не сверяет намеренно — правильное число знает только
-    /// автор миграции. Он требует другого: чтобы у каждой миграции с
-    /// литералом ширины был СВОЙ тест, сверяющий её литералы с её
-    /// константой.
+    /// It deliberately does not check values: only the migration author knows the number.
+    /// It requires something else: that every migration with a width literal has
+    /// its OWN test, checking its literals against its
+    /// constant.
     ///
-    /// Сегодня свод зелёный и находит ровно 21 и 26. Это не делает его
-    /// украшением: его работа начинается на следующей такой миграции.
+    /// Today the sweep is green and finds exactly 21 and 26. It does not make it
+    /// a decoration: its work starts with the next such migration.
     ///
-    /// ⚠️ Разборщик читает и комментарии — в 0021 восьмой литерал приезжает
-    /// из строки `-- ... (`length(...) <> 24`) ...`, а не из SQL. Для свода
-    /// так и надо: комментарий, выглядящий как проверка ширины, — тоже
-    /// повод завести миграции именной тест.
+    /// ⚠️ The parser also reads comments — in 0021 the eighth literal comes from a
+    /// line `-- ... (`length(...) <> 24`) ...`, not from SQL. For the sweep that is
+    /// exactly right: a comment that looks like a width check is also a reason to
+    /// give the migration a named test.
     #[test]
     fn every_migration_with_a_width_literal_has_a_guard_of_its_own() {
         let unguarded: Vec<i64> = super::MIGRATIONS
@@ -383,14 +383,14 @@ mod migration_width_literal_tests {
         );
     }
 
-    /// Сначала прибор, потом замер — та же причина, что у теста разборщика.
-    /// Свод, который не находит НИ ОДНОЙ миграции, вечно зелёный: он был бы
-    /// зелёным и на новой cutover-миграции. Проверяем, что он видит те две,
-    /// которые обязан видеть.
+    /// First the instrument, then the measurement — the same reason as the parser test.
+    /// A sweep that finds NO migration is forever green: it would be
+    /// green on a new cutover migration too. We check that it sees the two it
+    /// must see.
     ///
-    /// Утверждение намеренно «содержит», а не «равно»: третья миграция с
-    /// литералом ширины обязана покраснить свод ВЫШЕ, а не этот тест —
-    /// иначе оба красных скажут одно и то же и различить их будет нечем.
+    /// The assertion deliberately means "contains", not "equals": a third migration with
+    /// a width literal must turn the sweep above red, not this test —
+    /// otherwise both reds would say the same thing and could not be told apart.
     #[test]
     fn the_sweep_itself_finds_the_two_migrations_it_is_meant_to_find() {
         let with_literals: Vec<i64> = super::MIGRATIONS
@@ -408,8 +408,8 @@ mod migration_width_literal_tests {
     }
 }
 
-/// (version, SQL) в порядке возрастания. Новая миграция = одна строка здесь
-/// (PROD-POLISH: было if-chain `if current < N { … }` на каждую).
+/// (version, SQL) in ascending order. A new migration = one line here
+/// (PROD-POLISH: was an if-chain `if current < N { … }` per migration).
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("migrations/0001_init.sql")),
     (2, include_str!("migrations/0002_send_id.sql")),
@@ -475,22 +475,22 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (44, include_str!("migrations/0044_rollback_anchor.sql")),
 ];
 
-/// Права файла БД. `messages.db` без DEK хранит тела сообщений открытым
-/// текстом, а `Connection::open` создаёт файл по umask (обычно `0644`).
-/// SQLite копирует режим основного файла на `-journal`-сайдкар, поэтому
-/// одного `chmod` на `messages.db` достаточно.
+/// DB file permissions. `messages.db` without a DEK keeps message bodies
+/// in plaintext, and `Connection::open` creates the file per umask (usually `0644`).
+/// SQLite copies the main file's mode to the `-journal` sidecar, so
+/// a single `chmod` on `messages.db` is sufficient.
 #[cfg(unix)]
 const DB_FILE_MODE: u32 = 0o600;
 
-/// `CLI-STORE-DIR-AND-DB-WORLD-READABLE`: выставить `messages.db` права
-/// `0600` сразу после создания/открытия. Делается ЗДЕСЬ, а не у каждого
-/// вызывающего: файл создаёт `Store::open`, и любой обходной путь
-/// (`min-cli`, `min-node`, FFI) иначе получал бы world-readable БД.
+/// `CLI-STORE-DIR-AND-DB-WORLD-READABLE`: set `messages.db` permissions
+/// `0600` right after creation/opening. It is done HERE, not in each
+/// caller: `Store::open` creates the file, and any bypass path
+/// (`min-cli`, `min-node`, FFI) would otherwise get a world-readable DB.
 #[cfg(unix)]
 fn harden_db_file_mode(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    // `:memory:` (и прочие не-файловые имена SQLite) файла не имеют —
-    // тогда и прав нет; молча пропускаем.
+    // `:memory:` (and other non-file SQLite names) have no file —
+    // so there are no permissions either; silently skip.
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(());
     };
@@ -535,9 +535,9 @@ const TEXT_SEALED_COLS: [Cell; 6] = [
 ];
 
 impl Store {
-    /// Открыть/создать БД по пути, прогнать миграции. `dek=Some` →
-    /// чувствительные BLOB-колонки sealed at-rest (тот же device-DEK, что
-    /// identity, разный HKDF-домен); `None` → legacy plaintext.
+    /// Open/create the DB at a path and run migrations. `dek=Some` →
+    /// sensitive BLOB columns sealed at-rest (same device-DEK as the
+    /// identity, different HKDF domain); `None` → legacy plaintext.
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(d) = dek.as_ref() {
@@ -564,8 +564,8 @@ impl Store {
         Ok(store)
     }
 
-    /// In-memory БД (для unit-тестов). Эфемерна → нет at-rest-угрозы →
-    /// DEK не нужен (сигнатура неизменна: не раздувает blast radius тестов).
+    /// In-memory DB (for unit tests). Ephemeral → no at-rest threat →
+    /// no DEK needed (signature unchanged: does not inflate the test blast radius).
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::configure_in_memory(&conn)?;
@@ -579,30 +579,30 @@ impl Store {
         Ok(store)
     }
 
-    /// SEC-9: ЗАБЛОКИРОВАТЬ Store (APPLOCK `lock()` flow). Обнуляет DEK
-    /// (`Zeroizing` стирает heap-буфер) и поднимает флаг `locked` — все
-    /// последующие `seal_col`/`open_col` вернут `Err(Locked)`. Idempotent.
+    /// SEC-9: LOCK the Store (APPLOCK `lock()` flow). Zeroes the DEK
+    /// (`Zeroizing` wipes the heap buffer) and raises the `locked` flag — all
+    /// subsequent `seal_col`/`open_col` return `Err(Locked)`. Idempotent.
     pub fn lock(&mut self) {
-        // dek.take() → drop → Zeroizing::drop → keys стёрты с heap.
+        // dek.take() → drop → Zeroizing::drop → keys wiped from the heap.
         let _ = self.dek.take();
         self.locked = true;
     }
 
-    /// SEC-9: РАЗБЛОКИРОВАТЬ Store (после успешной PIN/биометрии). Принимает
-    /// DEK byte-by-byte (caller обычно re-unseal'ит Keystore-обёрнутый blob).
-    /// Очищает `locked`-флаг, активирует at-rest-операции.
+    /// SEC-9: UNLOCK the Store (after a successful PIN/biometric). Accepts the
+    /// DEK byte-by-byte (the caller usually re-unseals the Keystore-wrapped blob).
+    /// Clears the `locked` flag and enables at-rest operations.
     pub fn unlock(&mut self, dek: [u8; 32]) {
         self.dek = Some(Zeroizing::new(dek));
         self.locked = false;
     }
 
-    /// `true`, если Store сейчас в locked-состоянии. Для FFI/UI honest-
-    /// status (caller знает, надо ли просить PIN до операции).
+    /// `true` if the Store is currently locked. For FFI/UI honest
+    /// status (the caller knows whether to ask for a PIN before the operation).
     pub fn is_locked(&self) -> bool {
         self.locked
     }
 
-    /// Запечатать чувствительную колонку под device-DEK (если задан).
+    /// Seal a sensitive column under the device DEK (if set).
     /// `dek=None && !locked` → passthrough (legacy plaintext, backward-compat).
     /// `locked=true` → `Err(Locked)` (SEC-9 anti-downgrade).
     pub(crate) fn seal_col(&self, cell: Cell, plain: &[u8]) -> Result<Vec<u8>> {
@@ -612,13 +612,13 @@ impl Store {
         Ok(seal_with(self.dek.as_deref(), cell, plain))
     }
 
-    /// Распечатать колонку. Возвращает `(plaintext, was_legacy)`:
-    /// `was_legacy=true` — строка хранилась plaintext, а DEK задан → caller
-    /// мигрирует (re-seal UPDATE). Sealed-blob с битым DEK/порчей →
-    /// `StoreError::Decrypt` (loud, как S2/S3 — не молчать о потере данных).
-    /// `locked=true` → `Err(Locked)` (SEC-9: иначе passthrough вернул бы
-    /// ciphertext-as-plaintext, а на unlock сработал бы ложный was_legacy=true
-    /// и re-seal по уже-sealed данным — двойная порча, advisor).
+    /// Unseal a column. Returns `(plaintext, was_legacy)`:
+    /// `was_legacy=true` — the row was stored as plaintext while a DEK is set → the caller
+    /// migrates it (re-seal UPDATE). A sealed blob with a wrong DEK/corruption →
+    /// `StoreError::Decrypt` (loud, like S2/S3 — do not stay silent about data loss).
+    /// `locked=true` → `Err(Locked)` (SEC-9: otherwise passthrough would return
+    /// ciphertext-as-plaintext, and on unlock a false was_legacy=true would fire
+    /// and re-seal already-sealed data — double corruption, advisor).
     pub(crate) fn open_col(&self, cell: Cell, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -731,31 +731,31 @@ impl Store {
         Ok(())
     }
 
-    /// Распечатать колонку, заведённую ПОСЛЕ SEC-1 (`STORE-ACCEPTS-UNSEALED-
-    /// BLOBS`). Отличие от [`Store::open_col`] одно: при заданном DEK
-    /// незапечатанный blob — это `Err(Decrypt)`, а не legacy-passthrough.
+    /// Unseal a column introduced AFTER SEC-1 (`STORE-ACCEPTS-UNSEALED-
+    /// BLOBS`). The only difference from [`Store::open_col`]: when a DEK is set,
+    /// an unsealed blob is `Err(Decrypt)`, not a legacy passthrough.
     ///
-    /// Почему именно здесь и почему без развилки-настройки: legacy-plaintext
-    /// в такой колонке невозможен по построению — в pre-SEC-1 БД самой колонки
-    /// нет (`edit_content` появилась в v12, `image_bytes`/`file_name`/
-    /// `file_bytes` в v17, обе после сшивки sealed-колонок). Значит
-    /// незапечатанное там — чужая запись в файл БД, и «принять как есть»
-    /// означало бы отдать наверх подложенный текст как подлинный.
-    /// Для колонок, у которых legacy РЕАЛЬНО бывает (`content`/`title`/
-    /// `reply_quote`/`payload`), остаётся [`Store::open_col`] с миграцией
-    /// на чтении.
+    /// Why here, and why without a toggle: legacy plaintext
+    /// in such a column is impossible by construction — in pre-SEC-1 DBs the column
+    /// itself does not exist (`edit_content` appeared in v12, `image_bytes`/`file_name`/
+    /// `file_bytes` in v17, both after the sealed-column rewrite). So an unsealed value
+    /// there is someone else's write to the DB file, and "accepting it as is"
+    /// would hand upstream injected text as genuine.
+    /// For columns where legacy REALLY occurs (`content`/`title`/
+    /// `reply_quote`/`payload`), [`Store::open_col`] remains, with migration
+    /// on read.
     ///
-    /// `dek = None` (pre-SEC-1 режим) — passthrough, как и раньше: без ключа
-    /// требовать печать не от чего.
+    /// `dek = None` (pre-SEC-1 mode) — passthrough, as before: without a key
+    /// there is nothing to demand the seal from.
     ///
-    /// ⚠️ Что этот отказ ломает, названо прямо: установка, пожившая в
-    /// `DekState::Absent` (законный режим, `min-ffi`) и получившая DEK потом,
-    /// имеет в этих колонках открытый текст СВОЕЙ записи, и он теперь
-    /// отвергается вместе с чужим. Различить их нечем: маркера «эта строка
-    /// legacy» в схеме нет. Выбор — fail-closed, по стоячему решению
-    /// «пользователей нет ⇒ корректность важнее страха регрессии»; если такой
-    /// переход понадобится, лечение — разовая миграция при выдаче DEK, а не
-    /// бессрочный приём.
+    /// ⚠️ What this refusal breaks is named explicitly: an install that lived in
+    /// `DekState::Absent` (a legitimate mode, `min-ffi`) and later received a DEK
+    /// has plaintext of ITS OWN writes in these columns, and now it is rejected along
+    /// with others'. There is no way to tell them apart: the schema has no marker for
+    /// "this row is legacy". The choice is fail-closed, per the standing decision
+    /// "no users ⇒ correctness over fear of regression"; if such a transition is ever
+    /// needed, the cure is a one-off migration when the DEK is issued, not a
+    /// permanent accept path.
     pub(crate) fn open_col_sealed_only(&self, cell: Cell, stored: &[u8]) -> Result<Vec<u8>> {
         if self.locked {
             return Err(StoreError::Locked);
@@ -767,18 +767,18 @@ impl Store {
     }
 
     fn configure(conn: &Connection) -> Result<()> {
-        // SEC-6: journal_mode=DELETE (НЕ WAL). Persistent `messages.db-wal`
-        // — plaintext до checkpoint (коммуникационный граф без DEK при
-        // изъятии) И отдельный файл, не попадающий в IDEXPORT #3 backup.
-        // DELETE убирает `-wal`-поверхность и делает `messages.db`
-        // self-contained ⇒ backup_export читает один файл консистентно.
-        // Trade-off: теряем WAL concurrent-read-during-write — для
-        // single-process мобильного узла (один Connection на Store)
-        // несущественно.
-        // busy_timeout: default 0 ⇒ writer ловит SQLITE_BUSY мгновенно, если
-        // параллельное read-only соединение держит лок (`db_snapshot_bytes`
-        // под `VACUUM INTO` во время `backup_export`). 5s retry-окно
-        // превращает редкую гонку бэкап↔запись из ошибки в короткое ожидание.
+        // SEC-6: journal_mode=DELETE (NOT WAL). A persistent `messages.db-wal`
+        // is plaintext until checkpoint (communication graph without DEK on
+        // seizure) AND a separate file not covered by the IDEXPORT #3 backup.
+        // DELETE removes the `-wal` surface and keeps `messages.db`
+        // self-contained ⇒ backup_export reads one file consistently.
+        // Trade-off: we give up WAL concurrent read-during-write — for a
+        // single-process mobile node (one Connection per Store) this is
+        // immaterial.
+        // busy_timeout: default 0 ⇒ the writer gets SQLITE_BUSY at once if a
+        // parallel read-only connection holds the lock (`db_snapshot_bytes`
+        // under `VACUUM INTO` during `backup_export`). A 5s retry window
+        // turns the rare backup↔write race from an error into a short wait.
         conn.execute_batch(
             "PRAGMA journal_mode = DELETE;\n\
              PRAGMA synchronous = NORMAL;\n\
@@ -793,9 +793,9 @@ impl Store {
         Ok(())
     }
 
-    /// Чисто читающая проверка «мигрировать нечего»: `schema_version` уже на
-    /// `LATEST_SCHEMA_VERSION` И `PRAGMA user_version` её зеркалит.
-    /// Отсутствие таблицы (свежая БД) читается как версия 0.
+    /// A purely read-only check "nothing to migrate": `schema_version` is already at
+    /// `LATEST_SCHEMA_VERSION` AND `PRAGMA user_version` mirrors it.
+    /// A missing table (fresh DB) reads as version 0.
     fn schema_is_up_to_date(&self) -> Result<bool> {
         let latest = MIGRATIONS.last().map_or(0, |&(v, _)| v);
         let current: i64 = self
@@ -816,13 +816,13 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<()> {
-        // `FFI-STORE-OPEN-IS-A-WRITE-TX`: `Store::open` зовёт `migrate()`
-        // безусловно, а тот безусловно писал `PRAGMA user_version` и
-        // коммитил ⇒ ЛЮБОЕ открытие БД было записью и требовало
-        // RESERVED-lock. При `journal_mode = DELETE` чисто читающий
-        // UI-вызов (`roster_posts`, `history`, `pq_bindings`) падал с
-        // `SQLITE_BUSY`, стоило узлу держать транзакцию входящих.
-        // Схема свежая ⇒ писать нечего, транзакцию не открываем вовсе.
+        // `FFI-STORE-OPEN-IS-A-WRITE-TX`: `Store::open` calls `migrate()`
+        // unconditionally, and that unconditionally wrote `PRAGMA user_version` and
+        // committed ⇒ ANY DB open was a write and required the RESERVED
+        // lock. With `journal_mode = DELETE` a purely read-only UI call
+        // (`roster_posts`, `history`, `pq_bindings`) failed with
+        // `SQLITE_BUSY` whenever the node held an inbound transaction.
+        // A fresh schema ⇒ nothing to write, so no transaction is opened at all.
         if self.schema_is_up_to_date()? {
             return Ok(());
         }
@@ -835,9 +835,9 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        // Список — на уровне модуля (`MIGRATIONS`), чтобы upgrade-тесты
-        // собирали «старую» БД из НЕГО, а не из копии, которая молча
-        // разъедется с реальностью.
+        // The list lives at module level (`MIGRATIONS`), so upgrade tests
+        // build the "old" DB from IT, not from a copy that would silently
+        // drift from reality.
         for &(version, sql) in MIGRATIONS {
             if current < version {
                 tx.execute_batch(sql)?;
@@ -847,9 +847,9 @@ impl Store {
                 )?;
             }
         }
-        // Зеркалим версию в `PRAGMA user_version` — внешний tooling (sqlite3
-        // `.dbinfo`, бэкап-валидаторы) читает её без знания нашей таблицы
-        // `schema_version`. Идемпотентно.
+        // Mirror the version into `PRAGMA user_version` — external tooling (sqlite3
+        // `.dbinfo`, backup validators) reads it without knowing our `schema_version`
+        // table. Idempotent.
         let latest = MIGRATIONS.last().map_or(0, |&(v, _)| v);
         debug_assert_eq!(latest, LATEST_SCHEMA_VERSION);
         tx.pragma_update(None, "user_version", latest)?;
@@ -858,14 +858,14 @@ impl Store {
     }
 }
 
-/// **ТОЛЬКО** placeholder для `mem::take` (`node_loop` Group A collapse,
-/// `crates/min-node/src/node.rs`): временно вынуть `Store` из
-/// `NodeLoopState`-поля, отдать owned-значение в spawn_blocking и сразу
-/// положить обратно. Значение placeholder'а никогда не читается — поэтому
-/// голое `Connection::open_in_memory()` БЕЗ `configure_in_memory`/`migrate`:
-/// прогон миграций синхронно на executor-потоке ради выброшенного значения
-/// нарушал бы правило «не блокировать асинхронный рантайм» (`open_in_memory()`
-/// как раз их прогоняет — см. выше).
+/// **ONLY** a placeholder for `mem::take` (`node_loop` Group A collapse,
+/// `crates/min-node/src/node.rs`): temporarily take the `Store` out of the
+/// `NodeLoopState` field, hand the owned value to spawn_blocking, and put it
+/// back immediately. The placeholder's value is never read — hence a bare
+/// `Connection::open_in_memory()` WITHOUT `configure_in_memory`/`migrate`:
+/// running migrations synchronously on the executor thread for a discarded value
+/// would violate the rule "do not block the async runtime" (`open_in_memory()`
+/// is exactly what runs them — see above).
 impl Default for Store {
     fn default() -> Self {
         Self {
@@ -878,14 +878,14 @@ impl Default for Store {
     }
 }
 
-/// FT-net4 bug-2/7: sealed inbound spool — буфер входящих, пришедших пока DEK
-/// залочен (app в фоне). Хранит непрозрачные sealed-байты (шифрование
-/// seal-to-self на слое node, identity-pubkey) ⇒ методы НЕ трогают `seal_col`/
-/// DEK и работают при `locked=true` (в отличие от `inbox_insert`). Drain на
-/// foreground расшифровывает identity-privkey'ом и переносит в inbox.
+/// FT-net4 bug-2/7: sealed inbound spool — a buffer for inbound data arriving while the DEK
+/// is locked (app in background). Stores opaque sealed bytes (sealing
+/// seal-to-self at the node layer, identity pubkey) ⇒ the methods do NOT touch `seal_col`/
+/// the DEK and work while `locked=true` (unlike `inbox_insert`). Drain in the
+/// foreground decrypts with the identity privkey and moves the data into the inbox.
 impl Store {
-    /// Дописать sealed-блоб в spool. Работает при locked (raw INSERT, без DEK).
-    /// `received_at` — ms-epoch (`now_ms`), для FIFO-порядка и наблюдаемости.
+    /// Append a sealed blob to the spool. Works when locked (raw INSERT, no DEK).
+    /// `received_at` — ms-epoch (`now_ms`), for FIFO order and observability.
     pub fn spool_append(&self, sealed: &[u8], received_at: i64) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO inbound_spool (sealed, received_at) VALUES (?1, ?2)",
@@ -894,8 +894,8 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Все spool-записи в FIFO-порядке (по возрастанию id) как `(id, sealed)`.
-    /// Raw-байты — расшифровка на слое node (identity-privkey). Работает при locked.
+    /// All spool entries in FIFO order (ascending id) as `(id, sealed)`.
+    /// Raw bytes — decryption happens at the node layer (identity privkey). Works when locked.
     pub fn spool_list(&self) -> Result<Vec<(i64, Vec<u8>)>> {
         let mut stmt = self
             .conn
@@ -905,7 +905,7 @@ impl Store {
             .map_err(StoreError::from)
     }
 
-    /// Удалить одну spool-запись после успешного переноса в inbox (drain).
+    /// Delete one spool entry after a successful move into the inbox (drain).
     pub fn spool_delete(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "DELETE FROM inbound_spool WHERE id = ?1",
@@ -914,7 +914,7 @@ impl Store {
         Ok(())
     }
 
-    /// Число записей в spool (для UI-индикатора «N недоставленных»). Работает при locked.
+    /// Number of spool entries (for the UI indicator "N undelivered"). Works when locked.
     pub fn spool_count(&self) -> Result<i64> {
         Ok(self
             .conn
@@ -940,20 +940,20 @@ mod sec9_lock_tests {
         p
     }
 
-    /// Открываем Store с DEK, кладём строку, lock'аем, проверяем что новая
-    /// запись отклоняется (а не пишется plaintext).
+    /// Open a Store with a DEK, insert a row, lock it, and check that a new
+    /// write is rejected (rather than written as plaintext).
     #[test]
     fn locked_store_refuses_seal_col_writes() {
         let path = tmp_db_path("locked.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
-        // Pre-lock: запись успешна.
+        // Pre-lock: the write succeeds.
         store
             .inbox_insert([0xAA; ADDRESS_LEN], None, b"before lock", 1_000)
             .unwrap();
         // Lock.
         store.lock();
         assert!(store.is_locked());
-        // Post-lock: запись отвергнута Locked, НИЧЕГО на диск.
+        // Post-lock: the write is rejected with Locked, NOTHING goes to disk.
         let err = store
             .inbox_insert([0xAA; ADDRESS_LEN], None, b"during lock", 2_000)
             .unwrap_err();
@@ -961,14 +961,14 @@ mod sec9_lock_tests {
             matches!(err, StoreError::Locked),
             "ожидался Locked, получено {err:?}"
         );
-        // Outbox тоже:
+        // Outbox too:
         let err2 = store
             .outbox_insert_with_send_id("sid", [0xBB; ADDRESS_LEN], b"p", None, b"c", 3_000)
             .unwrap_err();
         assert!(matches!(err2, StoreError::Locked));
     }
 
-    /// Чтение sealed-колонок тоже refused — иначе ciphertext-as-plaintext.
+    /// Reads of sealed columns are refused too — otherwise ciphertext-as-plaintext.
     #[test]
     fn locked_store_refuses_open_col_reads() {
         let path = tmp_db_path("locked_read.db");
@@ -977,13 +977,13 @@ mod sec9_lock_tests {
             .inbox_insert([0xAA; ADDRESS_LEN], None, b"sealed payload", 1_000)
             .unwrap();
         store.lock();
-        // inbox_list → open_col под капотом ⇒ Err(Locked).
+        // inbox_list → open_col under the hood ⇒ Err(Locked).
         let err = store.inbox_list(10).unwrap_err();
         assert!(matches!(err, StoreError::Locked));
     }
 
-    /// Unlock возвращает functional state. Sealed at-rest данные ДО lock
-    /// читаются корректно.
+    /// Unlock returns a functional state. Sealed at-rest data written BEFORE lock
+    /// is read correctly.
     #[test]
     fn unlock_restores_full_functionality() {
         let path = tmp_db_path("unlock.db");
@@ -997,7 +997,7 @@ mod sec9_lock_tests {
         let entries = store.inbox_list(10).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].content, b"pre lock");
-        // Новая запись после unlock работает.
+        // A new write after unlock works.
         store
             .inbox_insert([0xAA; ADDRESS_LEN], None, b"post unlock", 2_000)
             .unwrap();
@@ -1005,7 +1005,7 @@ mod sec9_lock_tests {
         assert_eq!(entries2.len(), 2);
     }
 
-    /// Lock/unlock idempotent: повторный lock без unlock — no-op.
+    /// Lock/unlock is idempotent: a repeated lock without unlock is a no-op.
     #[test]
     fn lock_idempotent() {
         let path = tmp_db_path("idem.db");
@@ -1015,15 +1015,15 @@ mod sec9_lock_tests {
         assert!(store.is_locked());
     }
 
-    /// Legacy-режим (открыт без DEK) lock() не делает сильнее: dek=None
-    /// был и так, locked=true просто отрубит at-rest-операции, что в legacy
-    /// эквивалентно отрубить plaintext-записи. Для honest-граничного
-    /// behavior: в legacy-режиме lock() = explicit «никаких записей до
-    /// unlock'а», даже без DEK.
+    /// Legacy mode (opened without a DEK): lock() does not make it stronger: dek=None
+    /// was already so, and locked=true just cuts off at-rest operations, which in legacy
+    /// is equivalent to cutting off plaintext writes. For honest boundary
+    /// behavior: in legacy mode lock() = an explicit "no writes until
+    /// unlock", even without a DEK.
     #[test]
     fn locked_in_legacy_mode_still_refuses() {
         let mut store = Store::open_in_memory().unwrap();
-        // Pre-lock: legacy passthrough работает.
+        // Pre-lock: legacy passthrough works.
         store
             .inbox_insert([0xAA; ADDRESS_LEN], None, b"legacy", 1_000)
             .unwrap();
@@ -1034,19 +1034,19 @@ mod sec9_lock_tests {
         assert!(matches!(err, StoreError::Locked));
     }
 
-    /// FT-net4 bug-2/7 keystone: spool пишется/читается/удаляется ПОКА Store
-    /// залочен (DEK обнулён) — ровно тот случай, где `inbox_insert` даёт Locked.
+    /// FT-net4 bug-2/7 keystone: the spool is written/read/deleted WHILE the Store is
+    /// locked (DEK zeroed) — exactly the case where `inbox_insert` returns Locked.
     #[test]
     fn spool_works_while_locked() {
         let path = tmp_db_path("spool_locked.db");
         let mut store = Store::open(&path, Some(dek())).unwrap();
         store.lock();
         assert!(store.is_locked());
-        // inbox_insert тут упал бы Locked, а spool_append — работает.
+        // inbox_insert would fail with Locked here, while spool_append works.
         let id1 = store.spool_append(b"sealed-blob-1", 1_000).unwrap();
         let id2 = store.spool_append(b"sealed-blob-2", 2_000).unwrap();
         assert_eq!(store.spool_count().unwrap(), 2);
-        // FIFO: list по возрастанию id.
+        // FIFO: list in ascending id order.
         let rows = store.spool_list().unwrap();
         assert_eq!(
             rows,
@@ -1055,7 +1055,7 @@ mod sec9_lock_tests {
                 (id2, b"sealed-blob-2".to_vec())
             ]
         );
-        // Drain: удаление по id.
+        // Drain: delete by id.
         store.spool_delete(id1).unwrap();
         assert_eq!(store.spool_count().unwrap(), 1);
         assert_eq!(
@@ -1064,7 +1064,7 @@ mod sec9_lock_tests {
         );
     }
 
-    /// Spool переживает рестарт (запись при locked, чтение после переоткрытия+unlock).
+    /// The spool survives a restart (written while locked, read after reopen+unlock).
     #[test]
     fn spool_persists_across_reopen() {
         let path = tmp_db_path("spool_persist.db");
@@ -1073,7 +1073,7 @@ mod sec9_lock_tests {
             store.lock();
             store.spool_append(b"survives-restart", 1_000).unwrap();
         }
-        // Переоткрытие (миграция 0016 идемпотентна, данные на диске).
+        // Reopen (migration 0016 is idempotent, data is on disk).
         let store = Store::open(&path, Some(dek())).unwrap();
         let rows = store.spool_list().unwrap();
         assert_eq!(rows.len(), 1);
@@ -1081,15 +1081,15 @@ mod sec9_lock_tests {
     }
 }
 
-/// Удобный helper — текущее unix время в миллисекундах.
+/// Convenience helper — current unix time in milliseconds.
 pub fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    // PROD-WIRE-TS-GUARD: `as i64` усёк бы u128 при переполнении (год ~292M —
-    // практически недостижимо, но защищаемся явно): saturate, не wrap.
+    // PROD-WIRE-TS-GUARD: `as i64` would truncate u128 on overflow (year ~292M —
+    // practically unreachable, but we guard explicitly): saturate, not wrap.
     i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
@@ -1109,8 +1109,8 @@ mod tests {
 
     #[test]
     fn file_store_sets_busy_timeout() {
-        // PROD-POLISH: file-DB должна иметь busy_timeout>0, иначе гонка
-        // backup(VACUUM INTO)↔запись падает с SQLITE_BUSY вместо retry.
+        // PROD-POLISH: a file DB must have busy_timeout>0, otherwise the race
+        // backup(VACUUM INTO)↔write fails with SQLITE_BUSY instead of retrying.
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         let store = Store::open(&tmp, None).expect("open");
@@ -1125,8 +1125,8 @@ mod tests {
 
     #[test]
     fn sec6_journal_mode_delete_no_persistent_wal() {
-        // SEC-6: режим = delete и НИКАКОГО `messages.db-wal` сайдкара
-        // после записи+закрытия (иначе plaintext-граф мимо backup/DEK).
+        // SEC-6: mode = delete, and NO `messages.db-wal` sidecar
+        // after write+close (otherwise a plaintext graph bypasses backup/DEK).
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         let wal = {
@@ -1146,16 +1146,16 @@ mod tests {
                 .expect("write a row");
             assert!(!wal.exists(), "WAL-сайдкар не должен существовать в DELETE");
         }
-        // После Drop тоже никакого `-wal`.
+        // After Drop there is no `-wal` either.
         assert!(!wal.exists(), "после закрытия `-wal` не должен остаться");
         let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
     fn migration_is_idempotent() {
-        // Открыли БД (мигрировали до текущей версии), закрыли — открыли снова,
-        // миграция должна увидеть актуальную version и не пытаться re-apply
-        // предыдущие шаги (иначе CREATE TABLE / ADD COLUMN сфэйлится).
+        // Opened the DB (migrated to the current version), closed it, reopened it,
+        // the migration must see the current version and not try to re-apply
+        // the previous steps (otherwise CREATE TABLE / ADD COLUMN would fail).
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1172,7 +1172,7 @@ mod tests {
 
     #[test]
     fn migrate_upgrades_v1_to_v2() {
-        // Симулируем БД, оставленную предыдущей версией бинарника: только v1.
+        // Simulate a DB left by the previous binary version: only v1.
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1184,7 +1184,7 @@ mod tests {
                 .unwrap();
             conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
                 .unwrap();
-            // Старая строка без send_id — должна выжить под NULL.
+            // Old row without send_id — must survive under NULL.
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
@@ -1192,14 +1192,14 @@ mod tests {
             )
             .unwrap();
         }
-        // Открываем — миграция доводит до v2.
+        // Open — the migration brings it to v2.
         let s = Store::open(&tmp, None).expect("re-open after v1");
         let v: i64 = s
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
-        // Колонка send_id должна существовать и быть NULL для legacy строки.
+        // The send_id column must exist and be NULL for a legacy row.
         let send_id: Option<String> = s
             .conn
             .query_row("SELECT send_id FROM outbox WHERE id = 1", [], |r| r.get(0))
@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn migrate_upgrades_v2_to_v3() {
-        // БД, оставленная v2-бинарником (есть send_id, нет plaintext колонок).
+        // A DB left by the v2 binary (has send_id, no plaintext columns).
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1224,7 +1224,7 @@ mod tests {
                 .unwrap();
             conn.execute_batch("INSERT INTO schema_version (version) VALUES (1), (2);")
                 .unwrap();
-            // Legacy v2 строка без plaintext — должна выжить под NULL.
+            // Legacy v2 row without plaintext — must survive under NULL.
             conn.execute(
                 "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms) \
                  VALUES (?1, ?2, 'pending', 0, ?3, ?3)",
@@ -1238,7 +1238,7 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
-        // Колонки content/title существуют и NULL для legacy строки.
+        // The content/title columns exist and are NULL for a legacy row.
         let content: Option<Vec<u8>> = s
             .conn
             .query_row("SELECT content FROM outbox WHERE id = 1", [], |r| r.get(0))
@@ -1254,9 +1254,9 @@ mod tests {
 
     #[test]
     fn migrate_upgrades_v3_to_v4() {
-        // DEBT-5: БД, оставленная v3-бинарником (outbox+inbox с данными).
-        // После миграции до v4 старые строки обязаны выжить, появляется
-        // пустая propagation_queue.
+        // DEBT-5: a DB left by the v3 binary (outbox+inbox with data).
+        // After migrating to v4 the old rows must survive, and an
+        // empty propagation_queue appears.
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1291,7 +1291,7 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
-        // Старые данные v3 выжили.
+        // The old v3 data survived.
         let payload: Vec<u8> = s
             .conn
             .query_row("SELECT payload FROM outbox WHERE id = 1", [], |r| r.get(0))
@@ -1302,7 +1302,7 @@ mod tests {
             .query_row("SELECT content FROM inbox WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(inbox_content, b"v3-inbox");
-        // Новая таблица существует и пуста.
+        // The new table exists and is empty.
         let n: i64 = s
             .conn
             .query_row("SELECT COUNT(*) FROM propagation_queue", [], |r| r.get(0))
@@ -1313,9 +1313,9 @@ mod tests {
 
     #[test]
     fn migrate_upgrades_v4_to_v5() {
-        // MSGR-EPHEMERAL: БД от v4-бинарника. После миграции до v5 старые
-        // строки выживают, появляется nullable expires_at_ms (= NULL для
-        // legacy = «не истекает»).
+        // MSGR-EPHEMERAL: DB from the v4 binary. After migrating to v5 the old
+        // rows survive, a nullable expires_at_ms appears (= NULL for
+        // legacy = "does not expire").
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1352,13 +1352,13 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
-        // Старые v4-строки выжили.
+        // The old v4 rows survived.
         let payload: Vec<u8> = s
             .conn
             .query_row("SELECT payload FROM outbox WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(payload, b"v4-payload");
-        // Новая колонка есть и NULL для legacy (= не истекает).
+        // The new column exists and is NULL for legacy (= does not expire).
         let oexp: Option<i64> = s
             .conn
             .query_row("SELECT expires_at_ms FROM outbox WHERE id = 1", [], |r| {
@@ -1373,16 +1373,16 @@ mod tests {
             })
             .unwrap();
         assert_eq!(iexp, None);
-        // sweep не трогает NULL-TTL legacy-строки.
+        // The sweep does not touch NULL-TTL legacy rows.
         assert_eq!(s.purge_expired(now_ms()).unwrap(), 0);
         let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
     fn migrate_upgrades_v13_to_v14() {
-        // GROUP-FS F0.5: БД, оставленная v13-бинарником (mls_state с данными).
-        // После миграции до v14 mls_state-строки выживают, появляется пустая
-        // таблица mls_groups с индексом по credential_pk.
+        // GROUP-FS F0.5: DB left by the v13 binary (mls_state with data).
+        // After migrating to v14 the mls_state rows survive, and an empty
+        // mls_groups table with an index on credential_pk appears.
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1390,7 +1390,7 @@ mod tests {
             Store::configure(&conn).unwrap();
             conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
                 .unwrap();
-            // Прокатать все миграции до v13 вручную.
+            // Run all migrations up to v13 by hand.
             for (n, sql) in [
                 (1, include_str!("migrations/0001_init.sql")),
                 (2, include_str!("migrations/0002_send_id.sql")),
@@ -1413,7 +1413,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            // v13-данные: одна строка mls_state выживет после миграции.
+            // v13 data: one mls_state row will survive the migration.
             conn.execute(
                 "INSERT INTO mls_state (credential_pk, blob, version, updated_at_ms) \
                  VALUES (?1, ?2, 1, 13000)",
@@ -1427,22 +1427,22 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
-        // v13-строка mls_state НЕ выживает: миграция 21 (расширение адреса)
-        // чистит mls_state целиком — entry-blob группы несёт dest_hash'и
-        // участников, и со старой шириной он не декодируется. Сессия
-        // пересоздаётся handshake'ом, поэтому потеря штатная.
+        // A v13 mls_state row does NOT survive: migration 21 (address widening)
+        // clears mls_state entirely — the group's entry blob carries the dest_hashes of
+        // the members, and with the old width it does not decode. The session
+        // is recreated by handshake, so the loss is expected.
         let mls_rows: i64 = s
             .conn
             .query_row("SELECT COUNT(*) FROM mls_state", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mls_rows, 0, "миграция 21 чистит mls_state");
-        // Новая таблица mls_groups существует и пуста.
+        // The new mls_groups table exists and is empty.
         let n: i64 = s
             .conn
             .query_row("SELECT COUNT(*) FROM mls_groups", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
-        // Индекс по credential_pk создан.
+        // The index on credential_pk is created.
         let idx_count: i64 = s
             .conn
             .query_row(
@@ -1458,10 +1458,10 @@ mod tests {
 
     #[test]
     fn migrate_upgrades_v18_to_v19() {
-        // PQ-BODY-1 P3-C: БД, оставленная v18-бинарником со строкой в
-        // known_destinations (до колонки пре-ключа). После миграции до v19
-        // строка выживает, новая колонка mlkem_prekey = NULL (пир анонсировался
-        // до апгрейда ⇒ офлайн PQ-путь недоступен, честный None).
+        // PQ-BODY-1 P3-C: DB left by the v18 binary with a row in
+        // known_destinations (before the pre-key column). After migrating to v19 the
+        // row survives, the new column mlkem_prekey = NULL (the peer announced
+        // before the upgrade ⇒ the offline PQ path is unavailable, an honest None).
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         {
@@ -1510,7 +1510,7 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
-        // Старая строка выжила, новая колонка = NULL (точечный lookup + load_all).
+        // The old row survived, the new column = NULL (point lookup + load_all).
         assert!(s
             .known_dest_prekey([0x22u8; ADDRESS_LEN])
             .unwrap()
@@ -1652,9 +1652,9 @@ mod tests {
 
     #[test]
     fn migrate_upgrades_v23_to_v24_with_existing_mls_state_row() {
-        // A-S1-RESTORE-SCAN-PREAUTH: БД, оставленная v23-бинарником со строкой
-        // в mls_state (до колонок epoch/fingerprint). Апгрейд не должен ни
-        // потерять snapshot, ни начать матчить его случайным маркером.
+        // A-S1-RESTORE-SCAN-PREAUTH: DB left by the v23 binary with a row
+        // in mls_state (before the epoch/fingerprint columns). The upgrade must neither
+        // lose the snapshot nor start matching it with a random marker.
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
         const OLD_PK: &[u8] = &[0x5Au8; 32];
@@ -1671,7 +1671,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            // Ровно та форма INSERT'а, что была у v23 — без новых колонок.
+            // Exactly the INSERT shape that v23 had — without the new columns.
             conn.execute(
                 "INSERT INTO mls_state (credential_pk, blob, version, updated_at_ms) \
                  VALUES (?1, ?2, 3, 23000)",
@@ -1687,14 +1687,14 @@ mod tests {
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
 
-        // Snapshot и его CAS-счётчик пережили миграцию.
+        // The snapshot and its CAS counter survived the migration.
         let row = s.mls_state_load(OLD_PK).unwrap().expect("строка выжила");
         assert_eq!(row.blob, b"pre-v24-snapshot");
         assert_eq!(row.version, 3);
 
-        // Индекс NULL ⇒ строка не матчится ничем (fail-closed); значения
-        // salt/blinded здесь не load-bearing — NULL-индекс не даёт кандидатов
-        // независимо от них (RESTORE-MARKER-UNLINKABLE, волна 4 рука N).
+        // A NULL index ⇒ the row matches nothing (fail-closed); the values
+        // salt/blinded are not load-bearing here — a NULL index yields no candidates
+        // regardless of them (RESTORE-MARKER-UNLINKABLE, wave 4 arm N).
         assert!(s
             .mls_state_find_by_marker(
                 0,
@@ -1712,8 +1712,8 @@ mod tests {
             .unwrap()
             .is_none());
 
-        // Первый же write-through после апгрейда заполняет индекс, CAS-цепочка
-        // продолжается с сохранившейся version=3.
+        // The first write-through after the upgrade fills the index; the CAS chain
+        // continues with the preserved version=3.
         let new_v = s
             .mls_state_save_cas(
                 OLD_PK,
@@ -1726,9 +1726,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(new_v, 4);
-        // Load-bearing: blinded обязан быть посчитан от РЕАЛЬНОГО fingerprint'а
-        // (0x77) тем же salt'ом — иначе тест перестанет проверять, что
-        // write-through индекса действительно находится по маркеру.
+        // Load-bearing: blinded must be computed from the REAL fingerprint
+        // (0x77) with the same salt — otherwise the test would stop checking that
+        // the index write-through is actually found by the marker.
         let salt = [0x88u8; mls_state::MLS_RESTORE_SALT_LEN];
         let blinded = {
             use sha2::{Digest, Sha256};
@@ -1955,16 +1955,16 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// `FFI-STORE-OPEN-IS-A-WRITE-TX`: открытие БД с уже актуальной схемой
-    /// не имеет права брать write-lock. Прибор — второе соединение,
-    /// удерживающее RESERVED (`BEGIN IMMEDIATE`): до фикса `migrate()`
-    /// безусловно писал `PRAGMA user_version` и открытие висело весь
-    /// `busy_timeout` (5000 мс), а затем падало `SQLITE_BUSY`.
+    /// `FFI-STORE-OPEN-IS-A-WRITE-TX`: opening a DB whose schema is already current
+    /// must not take the write lock. The instrument is a second connection
+    /// holding RESERVED (`BEGIN IMMEDIATE`): before the fix `migrate()`
+    /// unconditionally wrote `PRAGMA user_version`, and the open hung for the whole
+    /// `busy_timeout` (5000 ms) and then failed with `SQLITE_BUSY`.
     #[test]
     fn open_on_current_schema_takes_no_write_lock() {
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
-        // Первое открытие создаёт схему (запись здесь законна).
+        // The first open creates the schema (a write is legitimate here).
         drop(Store::open(&tmp, None).expect("create"));
 
         let writer = Connection::open(&tmp).unwrap();
@@ -1987,7 +1987,7 @@ mod tests {
             waited < std::time::Duration::from_millis(500),
             "открытие ждало write-lock: {waited:?} (busy_timeout = 5000 мс)"
         );
-        // Справка об исполнении: схема на месте, а не «открылось пустое».
+        // Evidence of execution: the schema is in place, not "an empty DB opened".
         let store = opened.unwrap();
         let v: i64 = store
             .conn
@@ -1998,8 +1998,8 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// Быстрый путь не имеет права проглотить настоящую миграцию: БД с
-    /// отставшей `user_version` при полном `schema_version` чинится.
+    /// The fast path must not swallow a real migration: a DB with a
+    /// lagging `user_version` under a full `schema_version` gets repaired.
     #[test]
     fn stale_user_version_is_still_repaired_on_open() {
         let tmp = tempdir_path();
@@ -2023,9 +2023,9 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// `CLI-STORE-DIR-AND-DB-WORLD-READABLE` (половина «файл БД»):
-    /// `Connection::open` создаёт файл по umask — обычно `0644`, то есть
-    /// тела сообщений при `dek=None` читает кто угодно на машине.
+    /// `CLI-STORE-DIR-AND-DB-WORLD-READABLE` (the "DB file" half):
+    /// `Connection::open` creates the file per umask — usually `0644`, i.e.
+    /// anyone on the machine can read message bodies when `dek=None`.
     #[cfg(unix)]
     #[test]
     fn created_db_file_is_not_world_readable() {
@@ -2034,12 +2034,12 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
 
         let store = Store::open(&tmp, None).expect("open");
-        // Справка об исполнении: файл действительно создан этим вызовом.
+        // Evidence of execution: the file was actually created by this call.
         assert!(tmp.exists(), "БД не создана — сцена не та");
         let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "режим БД {mode:o}, ожидалось 600");
 
-        // Второе открытие уже существующего файла режим не роняет.
+        // A second open of an existing file does not reset the mode.
         drop(store);
         let _ = Store::open(&tmp, None).expect("reopen");
         let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
@@ -2048,7 +2048,7 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// Контрфакт режима: чужие `0644`, выставленные до нас, чинятся.
+    /// Counterfactual of the mode: foreign `0644` set before us gets fixed.
     #[cfg(unix)]
     #[test]
     fn preexisting_world_readable_db_is_hardened_on_open() {

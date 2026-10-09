@@ -1,47 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ROSTER R-S2 — invite-codec для роста (share-string roster'а).
+//! ROSTER R-S2: invite codec for growing a roster (the roster's share string).
 //!
-//! Binary wire (caller выбирает текстовое представление: hex/base32/base64 — для
-//! QR или текстового share). pack/parse — детерминированные; sign/verify — через
-//! Ed25519 половину `PublicIdentity`.
+//! Binary wire (the caller chooses the text representation: hex/base32/base64, for a
+//! QR or a text share). pack/parse are deterministic; sign/verify go through the
+//! Ed25519 half of `PublicIdentity`.
 //!
-//! Layout (BE, без выравнивания):
+//! Layout (BE, no alignment):
 //! ```text
 //!  0..4   magic "MRI1"
 //!  4..5   policy_byte (1=group; 0 was the owner-only channel, since retired)
 //!  5..13  created_at_ms i64
 //! 13..77  owner_identity 64B (X25519 pub || Ed25519 pub)
 //! 77..79  name_len u16
-//! 79..79+name_len  name (UTF-8, ≤ MAX_NAME_LEN байт)
-//! +64    sig Ed25519 владельца над всем предыдущим (header+payload)
+//! 79..79+name_len  name (UTF-8, ≤ MAX_NAME_LEN bytes)
+//! +64    Ed25519 sig of the owner over everything preceding it (header+payload)
 //! ```
 //!
-//! Дизайн-инварианты:
-//! - Магия отделяет от других min-форматов; ver-байт-в-магии (MRI**1**)
-//!   позволит будущий MRI2 без overload sig'а.
-//! - `roster_id` НЕ в проводе — выводится detereministic'ом из (owner||created)
-//!   на стороне получателя, эквивалентность пересчёт==invite-id служит
-//!   non-circular consistency-check'у (одного sig мало против сбоев derive_*).
-//! - Имя ≤ 256B (UI-предел; sanity-cap, не security).
+//! Design invariants:
+//! - The magic separates it from other min formats; the version byte in the magic (MRI**1**)
+//!   will allow a future MRI2 without overloading the sig.
+//! - `roster_id` is NOT on the wire: it is derived deterministically from (owner||created)
+//!   on the recipient's side, and the equivalence recompute==invite-id serves as a
+//!   non-circular consistency check (one sig alone is not enough against derive_* failures).
+//! - The name is ≤ 256B (UI limit; a sanity cap, not security).
 
 use min_identity::{PrivateIdentity, PublicIdentity};
 use thiserror::Error;
 
 use crate::roster::{derive_roster_id, RosterPolicy};
 
-/// Магия+версия invite-codec'а.
+/// Magic + version of the invite codec.
 pub const INVITE_MAGIC: &[u8; 4] = b"MRI1";
-/// Sanity-cap на имя группы/канала (UI-предел; не security).
+/// Sanity cap on the group/channel name (UI limit; not security).
 pub const MAX_NAME_LEN: usize = 256;
 
 const POLICY_GROUP: u8 = 1;
-/// Ed25519-подпись владельца в хвосте blob'а. `pub`, потому что `ONBOARD-3`
-/// возит ровно её обратно владельцу как доказательство обладания ссылкой.
+/// Owner's Ed25519 signature in the tail of the blob. `pub` because `ONBOARD-3`
+/// sends exactly it back to the owner as proof of possession of the link.
 pub const INVITE_SIG_LEN: usize = 64;
 const SIG_LEN: usize = INVITE_SIG_LEN;
 /// S8c: owner_identity = hybrid (2016B = core 64 + ML-DSA-65 pub 1952).
 const OWNER_ID_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
-/// magic+policy+ts+owner+name_len. S8c: owner вырос 64→2016 ⇒ HEADER сдвинут.
+/// magic+policy+ts+owner+name_len. S8c: owner grew 64→2016 ⇒ HEADER shifted.
 const HEADER_LEN: usize = 4 + 1 + 8 + OWNER_ID_LEN + 2;
 
 #[derive(Debug, Error)]
@@ -64,29 +64,28 @@ pub enum InviteError {
     BadSignature,
 }
 
-/// Распарсенный и провернутый sig-verify invite (по факту — доверенный).
-/// Используется caller'ом для `Store::roster_join`.
+/// Parsed and sig-verified invite (trusted at this point).
+/// Used by the caller for `Store::roster_join`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterInvite {
     pub roster_id: [u8; 16],
-    /// S8c: hybrid (2016B). Joiner хранит для адресации owner'а binding-хешем.
+    /// S8c: hybrid (2016B). The joiner stores it to address the owner by its binding hash.
     pub owner_identity: Vec<u8>,
     pub name: String,
     pub policy: RosterPolicy,
     pub created_at_ms: i64,
-    /// `ONBOARD-3`: подпись владельца из хвоста blob'а. Вступивший по ссылке
-    /// возвращает её владельцу join-request'ом — обратно она невоспроизводима
-    /// без приватного ключа владельца, поэтому служит доказательством, что
-    /// ссылка у отправителя действительно есть.
+    /// `ONBOARD-3`: the owner's signature from the blob's tail. The joiner who used the link
+    /// returns it to the owner with its join request; it cannot be reproduced without the
+    /// owner's private key, so it serves as proof that the sender really has the link.
     pub invite_sig: [u8; INVITE_SIG_LEN],
 }
 
-/// Подписать и упаковать invite. Owner поставляется как `PrivateIdentity` —
-/// только Ed25519 половина задействована для sig (X25519 идёт в payload как
-/// publicly-shared часть identity).
+/// Sign and pack an invite. The owner is supplied as a `PrivateIdentity`; only the
+/// Ed25519 half is used for the sig (the X25519 half goes into the payload as the
+/// publicly shared part of the identity).
 ///
-/// Возвращает `Err` если имя превышает `MAX_NAME_LEN` (тот же лимит, что в
-/// parse — symmetric guard, не сюрприз parse-time на decode).
+/// Returns `Err` if the name exceeds `MAX_NAME_LEN` (the same limit as in
+/// parse: a symmetric guard, not a surprise parse-time failure on decode).
 pub fn sign_invite(
     owner: &PrivateIdentity,
     name: &str,
@@ -110,10 +109,10 @@ pub fn sign_invite(
     Ok(buf)
 }
 
-/// Подписываемая часть invite'а (header+payload, без хвостовой подписи).
-/// Вынесена, потому что у неё два потребителя: [`sign_invite`] и
-/// `ONBOARD-3`-проверка [`verify_invite_sig`], которая пересобирает то же
-/// самое из строки roster'а владельца.
+/// The signed part of the invite (header+payload, without the trailing sig).
+/// Factored out because it has two consumers: [`sign_invite`] and the
+/// `ONBOARD-3` check [`verify_invite_sig`], which rebuilds the very same
+/// thing from the owner's roster row.
 fn pack_invite_payload(
     owner_id: &[u8],
     name_bytes: &[u8],
@@ -130,17 +129,17 @@ fn pack_invite_payload(
     buf
 }
 
-/// `ONBOARD-3`: проверить подпись, вернувшуюся от вступающего, против
-/// собственной строки roster'а. Владелец выданный blob не хранит — он
-/// пересобирает подписанный payload из `(name, policy, created_at_ms)` и
-/// проверяет подпись своим публичным ключом.
+/// `ONBOARD-3`: verify a signature returned by the joiner against the
+/// owner's own roster row. The owner does not keep the issued blob; it
+/// rebuilds the signed payload from `(name, policy, created_at_ms)` and
+/// checks the signature with its public key.
 ///
-/// Пересборка+`verify`, а не сравнение байт с повторной подписью:
-/// детерминированность Ed25519 — свойство реализации, и опираться на неё,
-/// когда рядом лежит честный `verify`, незачем.
+/// Rebuild + `verify`, not a byte comparison against a fresh signature:
+/// Ed25519 determinism is an implementation property, and there is no need to rely
+/// on it when an honest `verify` is at hand.
 ///
-/// `false` также на имени длиннее [`MAX_NAME_LEN`]: такой roster не мог быть
-/// создан через [`sign_invite`], значит и подписи под ним не существует.
+/// `false` also for a name longer than [`MAX_NAME_LEN`]: such a roster could not have
+/// been created via [`sign_invite`], so no signature for it exists either.
 pub fn verify_invite_sig(
     owner: &PrivateIdentity,
     name: &str,
@@ -161,8 +160,8 @@ pub fn verify_invite_sig(
     owner.public().verify(&payload, sig)
 }
 
-/// Распаковать + проверить sig. Возвращает `RosterInvite` с пересчитанным
-/// `roster_id` (consistency-check между sig и derive_).
+/// Unpack and verify the sig. Returns a `RosterInvite` with a recomputed
+/// `roster_id` (a consistency check between the sig and derive_).
 pub fn parse_invite(bytes: &[u8]) -> Result<RosterInvite, InviteError> {
     if bytes.len() < HEADER_LEN + SIG_LEN {
         return Err(InviteError::TooShort(bytes.len()));
@@ -197,7 +196,7 @@ pub fn parse_invite(bytes: &[u8]) -> Result<RosterInvite, InviteError> {
         .map_err(|e| InviteError::NameNotUtf8(format!("{e}")))?
         .to_string();
 
-    // Verify sig over всё предыдущее.
+    // Verify the sig over everything preceding it.
     let mut sig = [0u8; 64];
     sig.copy_from_slice(&bytes[payload_end..payload_end + SIG_LEN]);
     let signed = &bytes[..payload_end];
@@ -248,8 +247,8 @@ mod tests {
         assert_eq!(parsed.name, "общий-канал");
         assert_eq!(parsed.policy, RosterPolicy::Group);
         assert_eq!(parsed.created_at_ms, 1_700_000_000);
-        // Consistency: roster_id из parse == derive_roster_id (catch sig+derive
-        // расхождения — оба должны быть из одного источника правды).
+        // Consistency: roster_id from parse == derive_roster_id (catches sig+derive
+        // divergence: both must come from one source of truth).
         assert_eq!(
             parsed.roster_id,
             derive_roster_id(&parsed.owner_identity, parsed.created_at_ms)
@@ -269,9 +268,9 @@ mod tests {
     fn flipped_bit_anywhere_breaks_sig() {
         let owner = fake_priv(0x33);
         let blob = sign_invite(&owner, "x", RosterPolicy::Group, 9).unwrap();
-        // Флипаем по байту в name (середина payload).
+        // Flip a byte in name (the middle of the payload).
         let mut tamper = blob.clone();
-        let name_idx = HEADER_LEN; // первый байт name
+        let name_idx = HEADER_LEN; // first byte of name
         tamper[name_idx] ^= 0x01;
         let err = parse_invite(&tamper).unwrap_err();
         assert!(matches!(err, InviteError::BadSignature));
@@ -282,11 +281,11 @@ mod tests {
         let owner = fake_priv(0x44);
         let blob = sign_invite(&owner, "x", RosterPolicy::Group, 9).unwrap();
         let mut tamper = blob.clone();
-        tamper[20] ^= 0x10; // в середине owner_identity (X25519 половина)
+        tamper[20] ^= 0x10; // in the middle of owner_identity (the X25519 half)
         let err = parse_invite(&tamper).unwrap_err();
-        // Подмена pub-байтов даёт ИНОГО validator'а; либо sig не verify, либо
-        // PublicIdentity::from_bytes падает (Ed25519 invalid encoding) — обе
-        // ветки = honest reject.
+        // Swapped pub bytes give a DIFFERENT validator: either the sig does not verify,
+        // or PublicIdentity::from_bytes fails (Ed25519 invalid encoding). Both branches
+        // are an honest reject.
         assert!(
             matches!(
                 err,
@@ -321,8 +320,8 @@ mod tests {
         let mut blob = sign_invite(&owner, "x", RosterPolicy::Group, 1).unwrap();
         blob[4] = 0x99; // unknown policy
         let err = parse_invite(&blob).unwrap_err();
-        // Либо UnknownPolicy (parsing рано отбивает), либо BadSig (если flow
-        // дотянул бы) — оба honest. Текущий код проверяет policy раньше sig'а.
+        // Either UnknownPolicy (parsing rejects early), or BadSig (if the flow
+        // got further) — both are honest. The current code checks policy before the sig.
         assert!(matches!(err, InviteError::UnknownPolicy(0x99)));
     }
 
@@ -341,7 +340,7 @@ mod tests {
     fn excessive_name_len_in_header_rejected() {
         let owner = fake_priv(0x77);
         let mut blob = sign_invite(&owner, "x", RosterPolicy::Group, 1).unwrap();
-        // Заменим name_len байты (offset 13+OWNER_ID_LEN..+2) на огромное значение.
+        // Overwrite the name_len bytes (offset 13+OWNER_ID_LEN..+2) with a huge value.
         blob[13 + OWNER_ID_LEN] = 0xFF;
         blob[13 + OWNER_ID_LEN + 1] = 0xFF;
         let err = parse_invite(&blob).unwrap_err();
@@ -356,8 +355,8 @@ mod tests {
         assert!(matches!(err, InviteError::NameTooLong { .. }));
     }
 
-    /// `ONBOARD-3`: подпись, вырезанная из выданного blob'а, проверяется
-    /// владельцем БЕЗ самого blob'а — только по своей строке roster'а.
+    /// `ONBOARD-3`: a signature cut out of the issued blob is verified by the
+    /// owner WITHOUT the blob itself: only against its own roster row.
     #[test]
     fn owner_verifies_returned_sig_from_own_row() {
         let owner = fake_priv(0xA1);
@@ -377,9 +376,9 @@ mod tests {
         ));
     }
 
-    /// Контроль: подпись отвергается по КАЖДОМУ из полей, которые она
-    /// связывает, и по себе самой. Без этого «проходит» ниже было бы
-    /// нечем отличить от «проверка всегда true».
+    /// Control: the sig is rejected for EACH field it binds, and for the sig itself.
+    /// Without this, "passes" below would be indistinguishable from a
+    /// check that always returns true.
     #[test]
     fn owner_rejects_sig_that_does_not_bind_its_row() {
         let owner = fake_priv(0xA2);

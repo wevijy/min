@@ -1,46 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` — долговечное зеркало придержанных
-//! очередей (миграция 0027).
+//! `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: a durable mirror of the held
+//! queues (migration 0027).
 //!
-//! Две очереди узла держат то, что отправить или разобрать пока нечем:
+//! Two node queues hold what cannot be sent or decoded yet:
 //!
-//! * **исходящая** (`blocked_sends`) — пир известен по слим-визитке, но
-//!   PQ-бандла нет, а `min_crypto::pair_envelope::seal` солит HKDF настоящим хешем
-//!   адресата ⇒ отправленное сейчас он физически не откроет;
-//! * **входящая** (`HeldInbound`) — отправителя нечем проверить, его
-//!   `lxmf_source_hash` выводится из полной identity, которой у нас ещё нет.
+//! * **outbound** (`blocked_sends`): the peer is known from a slim card, but
+//!   there is no PQ bundle, and `min_crypto::pair_envelope::seal` salts HKDF with the real hash
+//!   of the recipient ⇒ the peer cannot physically open what is sent now;
+//! * **inbound** (`HeldInbound`): the sender cannot be verified, its
+//!   `lxmf_source_hash` is derived from a full identity that we do not have yet.
 //!
-//! Обе жили только в ОЗУ, и рестарт уносил их, не пройдя ни через один
-//! счётчик потери. Здесь — только хранилище; сроки годности, потолки и
-//! порядок разбора остаются в `min-node`, где они уже покрыты тестами. Это
-//! ЗЕРКАЛО, а не замена: рабочее множество по-прежнему в ОЗУ.
+//! Both lived only in RAM, and a restart dropped them without passing through any
+//! loss counter. This is storage only; the expiry times, ceilings and
+//! processing order stay in `min-node`, where they are already covered by tests. This
+//! is a MIRROR, not a replacement: the working set is still in RAM.
 //!
-//! Тела запечатываются `seal_col`: в исходящей лежат групповые сообщения и
-//! приглашения, во входящей — расшифрованный LXMF. При locked-Store запись и
-//! чтение честно дают `Err(Locked)`, а не кладут открытый текст.
+//! Bodies are sealed with `seal_col`: outbound holds group messages and
+//! invitations, inbound holds decrypted LXMF. On a locked Store both writes and
+//! reads honestly return `Err(Locked)` instead of storing plaintext.
 //!
-//! Порядок восстанавливается по `id`, а не по времени: две отправки одной
-//! миллисекунды обязаны сохранить очерёдность — Welcome должен разбираться
-//! раньше сообщения, которое им открывается.
+//! Order is restored by `id`, not by time: two sends in the same
+//! millisecond must keep their order: a Welcome must be processed
+//! before the message that it opens.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{cells, Result, Store};
 
-/// Придержанное одного пира: адрес, очередь в порядке постановки и отметка
-/// ПЕРВОЙ записи по стенным часам.
+/// Held items of one peer: the address, the queue in insertion order, and the mark of
+/// the FIRST entry by wall clock.
 ///
-/// Отметка возвращается вместе с очередью не для отчёта: сроки годности обеих
-/// очередей отмеряются от `Instant`, которого после рестарта не существует.
-/// Без неё восстановленная очередь получила бы полный срок заново
-/// (`HeldInbound`) либо не получила бы его вовсе (`blocked_sends`, где TTL
-/// живёт в отдельной карте отметок) — то есть «пережила рестарт» стало бы
-/// неотличимо от «живёт вечно, если узел перезапускают чаще TTL».
+/// The mark is returned together with the queue, not for reporting: the expiry of both
+/// queues is measured from an `Instant`, which does not exist after a restart.
+/// Without it, a restored queue would get its full expiry again
+/// (`HeldInbound`), or would not get it at all (`blocked_sends`, where the TTL
+/// lives in a separate map of marks); that is, "survived a restart" would become
+/// indistinguishable from "lives forever if the node restarts more often than the TTL".
 ///
-/// Берём отметку ПЕРВОЙ записи по той же причине, по какой её берёт
-/// `HeldInbound::since`: иначе поток от одного отправителя продлевал бы слот
-/// сам себе.
+/// The mark of the FIRST entry is taken for the same reason `HeldInbound::since` takes it:
+/// otherwise a stream from one sender would extend its own slot;
+/// it would keep renewing itself.
 #[derive(Debug, Clone)]
 pub struct SpooledQueue {
     pub peer: [u8; ADDRESS_LEN],
@@ -48,10 +48,10 @@ pub struct SpooledQueue {
     pub since_ms: i64,
 }
 
-/// Собрать очереди из плоской выборки, сохраняя порядок `id`.
+/// Collect the queues from a flat sample, preserving the `id` order.
 ///
-/// Группируем в Rust, а не `GROUP BY` в SQL: агрегат склеил бы BLOB'ы, а нам
-/// нужны отдельные записи, и порядок внутри пира — часть контракта.
+/// Grouping is done in Rust, not with `GROUP BY` in SQL: an aggregate would concatenate the
+/// BLOBs, but we need separate entries, and the order within a peer is part of the contract.
 fn group_rows(rows: Vec<([u8; ADDRESS_LEN], Vec<u8>, i64)>) -> Vec<SpooledQueue> {
     let mut out: Vec<SpooledQueue> = Vec::new();
     for (peer, wire, ts) in rows {
@@ -67,17 +67,17 @@ fn group_rows(rows: Vec<([u8; ADDRESS_LEN], Vec<u8>, i64)>) -> Vec<SpooledQueue>
     out
 }
 
-/// Прочитать `[u8; ADDRESS_LEN]` из BLOB-колонки.
+/// Read `[u8; ADDRESS_LEN]` from a BLOB column.
 ///
-/// Строку не той ширины ПРОПУСКАЕМ, а не падаем: спул — зеркало, и битая
-/// запись не должна мешать узлу подняться. Ширину держит тип, а не литерал в
-/// SQL, — см. шапку `0027_hold_spools.sql`.
+/// A row of the wrong width is SKIPPED, not fatal: the spool is a mirror, and a broken
+/// entry must not stop the node from starting. The type, not an SQL literal, holds the
+/// width; see the header of `0027_hold_spools.sql`.
 fn addr_from_blob(blob: Vec<u8>) -> Option<[u8; ADDRESS_LEN]> {
     <[u8; ADDRESS_LEN]>::try_from(blob.as_slice()).ok()
 }
 
 impl Store {
-    /// Записать исходящую отправку, придержанную до привязки `dest_hash`.
+    /// Record an outbound send held until `dest_hash` is bound.
     pub fn blocked_send_push(
         &self,
         dest_hash: &[u8; ADDRESS_LEN],
@@ -92,7 +92,7 @@ impl Store {
         Ok(())
     }
 
-    /// Все придержанные исходящие, сгруппированные по пиру. Для подъёма цикла.
+    /// All held outbound items, grouped by peer. Used when the loop starts up.
     pub fn blocked_send_load_all(&self) -> Result<Vec<SpooledQueue>> {
         let mut stmt = self.conn.prepare(
             "SELECT dest_hash, wire, queued_at FROM blocked_sends_spool ORDER BY id ASC",
@@ -117,8 +117,8 @@ impl Store {
         Ok(group_rows(out))
     }
 
-    /// Снять очередь пира — на выпуске, на протухании и на потере пути.
-    /// Возвращает число удалённых записей.
+    /// Clear a peer's queue: on release, on expiry, and on path loss.
+    /// Returns the number of deleted rows.
     pub fn blocked_send_clear_peer(&self, dest_hash: &[u8; ADDRESS_LEN]) -> Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM blocked_sends_spool WHERE dest_hash = ?1",
@@ -126,18 +126,17 @@ impl Store {
         )?)
     }
 
-    /// Оставить в зеркале пира ПЕРВЫЕ `keep` записей по `id`, остальные снять.
+    /// Keep the FIRST `keep` entries by `id` in the peer's mirror, remove the rest.
     ///
-    /// Нужно ровно на подъёме: очередь из зеркала может не влезть в потолок, и
-    /// тогда в ОЗУ ложится её начало. Снимать очередь целиком нельзя — уцелевшие
-    /// обратно НЕ пишутся, и долговечность терялась бы именно у тех очередей,
-    /// ради которых зеркало и заведено. Дописывать уцелевших заново тоже
-    /// нельзя: `*_push` ставит отметку `now_ms`, то есть обнуляет возраст, и
-    /// усечённая очередь получала бы полный срок годности заново — тот самый
-    /// исход, против которого перенос отметки и сделан.
+    /// It is needed exactly at start-up: a queue from the mirror may not fit under the ceiling,
+    /// and then its beginning is loaded into RAM. The queue cannot be removed as a whole: the
+    /// survivors are NOT written back, and durability would be lost for exactly the queues the
+    /// mirror exists for. Re-appending the survivors is not allowed either: `*_push` sets the mark
+    /// to `now_ms`, which resets the age, so a truncated queue would get its full expiry again:
+    /// the very outcome that the mark carry-over was designed against.
     ///
-    /// `keep = 0` снимает всё; это штатный случай «пир не влез по числу
-    /// адресатов», а не вырожденный.
+    /// `keep = 0` removes everything; this is the regular case "the peer did not fit by
+    /// recipient count", not a degenerate one.
     pub fn blocked_send_trim_peer(
         &self,
         dest_hash: &[u8; ADDRESS_LEN],
@@ -152,7 +151,7 @@ impl Store {
         )?)
     }
 
-    /// Сколько исходящих придержано всего. Наблюдаемость и тесты.
+    /// How many held outbound items there are in total. For observability and tests.
     pub fn blocked_send_count(&self) -> Result<u64> {
         // COUNT(*) is never negative; rusqlite 0.40 reads no u64 directly.
         let count: i64 =
@@ -161,7 +160,7 @@ impl Store {
         Ok(count as u64)
     }
 
-    /// Записать входящее, придержанное до привязки `sender`.
+    /// Record an inbound item held until `sender` is bound.
     pub fn held_inbound_push(
         &self,
         sender: &[u8; ADDRESS_LEN],
@@ -176,7 +175,7 @@ impl Store {
         Ok(())
     }
 
-    /// Все придержанные входящие, сгруппированные по отправителю.
+    /// All held inbound items, grouped by sender.
     pub fn held_inbound_load_all(&self) -> Result<Vec<SpooledQueue>> {
         let mut stmt = self
             .conn
@@ -201,7 +200,7 @@ impl Store {
         Ok(group_rows(out))
     }
 
-    /// Снять придержанное входящее от отправителя — на разборе и на протухании.
+    /// Clear a held inbound item from a sender: on processing and on expiry.
     pub fn held_inbound_clear_sender(&self, sender: &[u8; ADDRESS_LEN]) -> Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM held_inbound_spool WHERE sender = ?1",
@@ -209,12 +208,12 @@ impl Store {
         )?)
     }
 
-    /// То же для входящей очереди — см. [`Store::blocked_send_trim_peer`].
+    /// Same for the inbound queue: see [`Store::blocked_send_trim_peer`].
     ///
-    /// Уцелевшее у входящей — тоже ПРЕФИКС: `HeldInbound::restore` на первой
-    /// не влезшей записи останавливается, а не перескакивает её. Иначе
-    /// оставленное было бы подмножеством, а не началом, и удалять по `id`
-    /// стало бы нечего.
+    /// What survives in the inbound queue is also a PREFIX: `HeldInbound::restore` stops
+    /// at the first entry that does not fit instead of skipping it. Otherwise the kept
+    /// set would be a subset rather than a prefix, and deleting by `id` would have
+    /// nothing left to delete.
     pub fn held_inbound_trim_sender(
         &self,
         sender: &[u8; ADDRESS_LEN],
@@ -229,7 +228,7 @@ impl Store {
         )?)
     }
 
-    /// Сколько входящих придержано всего.
+    /// How many held inbound items there are in total.
     pub fn held_inbound_count(&self) -> Result<u64> {
         // COUNT(*) is never negative; rusqlite 0.40 reads no u64 directly.
         let count: i64 =
@@ -251,10 +250,10 @@ mod tests {
         [b; ADDRESS_LEN]
     }
 
-    /// Порядок внутри пира — часть контракта: Welcome обязан разбираться
-    /// раньше сообщения, которое им открывается. Тела намеренно разной длины
-    /// и разного содержания: одинаковые не отличили бы перестановку от
-    /// сохранения порядка.
+    /// The order within a peer is part of the contract: a Welcome must be processed
+    /// before the message that it opens. The bodies are deliberately of different length
+    /// and different content: identical ones would not distinguish a permutation from
+    /// order preservation.
     #[test]
     fn queue_comes_back_in_the_order_it_went_in() {
         let s = store();
@@ -277,8 +276,8 @@ mod tests {
         );
     }
 
-    /// Снятие адресное. Контрольный пир обязателен: `DELETE` без `WHERE` в
-    /// тесте на одного пира выглядел бы точно так же.
+    /// Removal is by address. A control peer is required: a `DELETE` without `WHERE` in
+    /// a one-peer test would look exactly the same.
     #[test]
     fn clearing_one_peer_leaves_the_other_alone() {
         let s = store();
@@ -291,9 +290,9 @@ mod tests {
         assert_eq!(s.blocked_send_count().unwrap(), 1);
     }
 
-    /// Две очереди — две таблицы, и это проверяется, а не подразумевается:
-    /// одна таблица с колонкой-признаком дала бы ровно тот же API, но снятие
-    /// по пиру задевало бы чужую очередь.
+    /// Two queues, two tables, and this is checked rather than assumed: a single table with
+    /// a marker column would give the same API, but removal by peer would hit the other
+    /// queue.
     #[test]
     fn the_two_queues_do_not_share_a_table() {
         let s = store();
@@ -311,11 +310,10 @@ mod tests {
         assert_eq!(held[0].wires, vec![b"in".to_vec()]);
     }
 
-    /// Частичный приём на подъёме: в ОЗУ легло начало очереди, и в зеркале
-    /// обязано остаться ровно оно — с ИСХОДНЫМИ отметками времени. Проверяем
-    /// и то, и другое: снятие «всего пира» дало бы ноль строк, а перезапись
-    /// уцелевших — свежие отметки, и оба исхода выглядели бы как успех, если
-    /// смотреть только на число строк.
+    /// A partial receive at start-up: the beginning of the queue has landed in RAM, and the
+    /// mirror must keep exactly it, with the ORIGINAL time marks. We check both: removing the
+    /// whole peer would give zero rows, and rewriting the survivors would give fresh marks;
+    /// both outcomes would look like success if only the number of rows were checked.
     #[test]
     fn trimming_keeps_the_first_rows_with_their_original_marks() {
         let s = store();
@@ -334,8 +332,8 @@ mod tests {
         );
     }
 
-    /// `keep = 0` — штатный случай «пир не влез по числу адресатов», а
-    /// контрольный пир показывает, что снятие осталось адресным.
+    /// `keep = 0` is the regular case "the peer did not fit by recipient count", and the
+    /// control peer shows that the removal stayed address-specific.
     #[test]
     fn trimming_to_zero_clears_only_that_peer() {
         let s = store();
@@ -352,9 +350,8 @@ mod tests {
         );
     }
 
-    /// Усечение до числа, которого и так нет, не трогает ничего: подъём зовёт
-    /// его только при `got < want`, но опечатка в этом условии не должна
-    /// стоить очереди.
+    /// Trimming to a number that is not there anyway removes nothing: start-up calls it only
+    /// when `got < want`, but a typo in that condition must not cost a queue.
     #[test]
     fn trimming_above_the_queue_length_is_a_no_op() {
         let s = store();
@@ -365,8 +362,8 @@ mod tests {
         assert_eq!(s.held_inbound_count().unwrap(), 2);
     }
 
-    /// Битую по ширине запись пропускаем, а не падаем: зеркало не должно
-    /// мешать узлу подняться. Ширину держит тип, а не литерал в SQL.
+    /// A row of the wrong width is skipped rather than fatal: the mirror must not stop the
+    /// node from starting. The type, not an SQL literal, holds the width.
     #[test]
     fn a_row_of_the_wrong_width_is_skipped_not_fatal() {
         let s = store();

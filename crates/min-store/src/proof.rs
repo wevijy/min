@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PROOF outgoing index — reverse-lookup `packet_hash → outbox_id` для matching
-//! входящих PROOF-пакетов (RNS `packet_type = 0x03`) с нашими исходящими сообщениями.
+//! PROOF outgoing index: reverse lookup `packet_hash → outbox_id` for matching
+//! incoming PROOF packets (RNS `packet_type = 0x03`) with our outgoing messages.
 //!
-//! Layer-3 PROOF в RNS:
-//! - Receiver видит DATA-пакет, verify() подписи (или Token-decrypt), и шлёт
-//!   `Packet.prove()` → пакет с `packet_type = 0x03` и payload = signed `packet_hash`.
-//! - Sender по `packet_hash` находит свой исходящий, mark_delivered(Packet).
+//! Layer-3 PROOF in RNS:
+//! - The receiver sees a DATA packet, verifies the signature (or decrypts the Token), and
+//!   sends `Packet.prove()` → a packet with `packet_type = 0x03`, payload = signed `packet_hash`.
+//! - The sender looks up its outgoing message by `packet_hash` and calls mark_delivered(Packet).
 //!
-//! Index не нужен дольше 5 минут — за это время PROOF либо пришёл, либо потерян.
+//! The index is not needed for longer than 5 minutes; by then the PROOF has either arrived
+//! or been lost.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
@@ -17,8 +18,8 @@ use crate::{Result, Store};
 pub const PROOF_TTL_MS: i64 = 5 * 60 * 1000;
 
 impl Store {
-    /// Записать связь `packet_hash → outbox_id` после отправки.
-    /// При duplicate (повтор того же packet_hash) — обновляет `sent_at_ms`.
+    /// Record the `packet_hash → outbox_id` link after sending.
+    /// On a duplicate (the same packet_hash again) it updates `sent_at_ms`.
     pub fn proof_record_outgoing(
         &self,
         packet_hash: [u8; 16],
@@ -34,7 +35,7 @@ impl Store {
         Ok(())
     }
 
-    /// Найти `outbox_id` по `packet_hash` входящего PROOF.
+    /// Find `outbox_id` by the `packet_hash` of an incoming PROOF.
     pub fn proof_lookup(&self, packet_hash: [u8; 16]) -> Result<Option<i64>> {
         let id = self
             .conn
@@ -47,7 +48,7 @@ impl Store {
         Ok(id)
     }
 
-    /// Удалить записи старше `PROOF_TTL_MS`. Возвращает число удалённых строк.
+    /// Delete records older than `PROOF_TTL_MS`. Returns the number of deleted rows.
     pub fn proof_gc(&self, now_ms: i64) -> Result<usize> {
         let cutoff = now_ms - PROOF_TTL_MS;
         let affected = self.conn.execute(
@@ -89,7 +90,7 @@ mod tests {
             .proof_record_outgoing([2; 16], outbox_id, [1; ADDRESS_LEN], 1_000_000)
             .unwrap();
         // now=1_000_000 → cutoff = now - TTL = 700_000.
-        // sent=1_000 < 700_000 → выпадает; sent=1_000_000 не < 700_000 → остаётся.
+        // sent=1_000 < 700_000 → dropped; sent=1_000_000 is not < 700_000 → kept.
         let now = 1_000_000;
         let removed = store.proof_gc(now).unwrap();
         assert_eq!(removed, 1);
@@ -99,7 +100,7 @@ mod tests {
 
     #[test]
     fn outbox_cascade_drops_proof_rows() {
-        // FOREIGN KEY ON DELETE CASCADE → удаление outbox row уносит proof_index rows.
+        // FOREIGN KEY ON DELETE CASCADE: deleting the outbox row also removes proof_index rows.
         let store = Store::open_in_memory().unwrap();
         let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 0).unwrap();
         store
@@ -110,7 +111,7 @@ mod tests {
             .execute("DELETE FROM outbox WHERE id = ?1", params![id])
             .unwrap();
         assert!(store.proof_lookup([7; 16]).unwrap().is_none());
-        // Status sanity check — outbox row действительно удалён.
+        // Status sanity check: the outbox row is indeed deleted.
         assert!(store.outbox_get(id).unwrap().is_none());
         let _ = Status::Pending; // silence unused-import on minimal builds
     }

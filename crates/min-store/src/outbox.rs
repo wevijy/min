@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Outbox — исходящие сообщения с tracking'ом доставки.
+//! Outbox: outgoing messages with delivery tracking.
 //!
-//! Состояния:
-//! - `pending`           — ожидает первой/следующей попытки (`next_attempt_at_ms`).
-//! - `in_flight`         — отправлено, ждём PROOF.
-//! - `delivered_packet`  — пришёл Packet-PROOF (Layer-3).
-//! - `delivered_lxmf`    — пришёл LXMF-PROOF (app-level, финальное "доставлено").
-//! - `stored_on_node`    — propagation-нода приняла конверт на ХРАНЕНИЕ
-//!   (`PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`). Не доставка: адресат заберёт
-//!   конверт своим синком, и о том, что он это сделал, отправитель не узнаёт
-//!   вовсе — нода чистит запись delete-on-proof'ом, а обратного канала к
-//!   заливающему нет. Терминален в смысле «не перезаливать», и только.
-//! - `dead`              — exhausted MAX_ATTEMPTS, ручной resurrect нужен.
+//! States:
+//! - `pending`           — waiting for the first or next attempt (`next_attempt_at_ms`).
+//! - `in_flight`         — sent, waiting for PROOF.
+//! - `delivered_packet`  — Packet-PROOF received (Layer-3).
+//! - `delivered_lxmf`    — LXMF-PROOF received (app-level, the final 'delivered').
+//! - `stored_on_node`    — propagation node accepted the envelope for STORAGE.
+//!   (`PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`). Not a delivery: the recipient will pick up
+//!   the envelope with its own sync, and the sender never learns that it did so at all:
+//!   the node wipes the record by delete-on-proof, and there is no return channel to the
+//!   uploader. Terminal in the sense of 'do not re-upload', and nothing more.
+//! - `dead`              — MAX_ATTEMPTS exhausted, manual resurrect required.
 //!
-//! Переходы:
+//! Transitions:
 //!   pending → in_flight (claim_due)
-//!   in_flight → pending (mark_failed с Some(next_attempt_at))
-//!   in_flight → dead    (mark_failed с None)
+//!   in_flight → pending (mark_failed with Some(next_attempt_at))
+//!   in_flight → dead    (mark_failed with None)
 //!   in_flight → delivered_packet → delivered_lxmf
-//!   in_flight → stored_on_node (вердикт ноды `Accepted`; ветка офлайн-заливки,
-//!               с delivered_* не смешивается ни в одну сторону)
+//!   in_flight → stored_on_node (node verdict `Accepted`; the offline-upload branch,
+//!               never mixes with delivered_* in either direction)
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
 use crate::{cells, ReactionSide, Result, Store};
 
-/// Полный список колонок outbox в порядке, ожидаемом [`row_to_raw`]
-/// (indices 0..=27). Один источник для всех пяти full-read SELECT'ов
-/// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`) — раньше
-/// строка копировалась дословно, добавление колонки требовало править 5 мест
-/// в синхроне с `row_to_raw`. Lite-путь (`row_to_raw_lite`) выбирает
-/// `length(image_bytes/file_bytes)` вместо blob'ов и остаётся отдельным.
+/// Full list of outbox columns, in the order expected by [`row_to_raw`]
+/// (indices 0..=27). Single source for all five full-read SELECTs
+/// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`). Previously
+/// the string was copied verbatim; adding a column meant editing 5 places
+/// in sync with `row_to_raw`. The lite path (`row_to_raw_lite`) selects
+/// `length(image_bytes/file_bytes)` instead of the blobs and stays separate.
 const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_ms, \
     next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
     read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
@@ -44,31 +44,31 @@ pub enum Status {
     InFlight,
     DeliveredPacket,
     DeliveredLxmf,
-    /// Конверт лежит на propagation-ноде. См. шапку модуля: это НЕ доставка,
-    /// и повышаться до `DeliveredLxmf` эта строка не будет — доказательства
-    /// вручения адресату у отправителя офлайн-пути нет по построению.
+    /// The envelope sits on a propagation node. See the module header: this is NOT delivery,
+    /// and this row will never be promoted to `DeliveredLxmf`: the offline path
+    /// has no proof of hand-over to the recipient on the sender's side, by construction.
     StoredOnNode,
     Dead,
-    /// Единица 12 («Избранное»): строка создана на этом устройстве и по
-    /// проводу НЕ ехала — заметка себе. Отдельный статус, а не
-    /// `DeliveredLxmf`, именно потому, что доставки не было: перепись чужого
-    /// статуса ради экономии enum'а — ровно та ложь в данных, которую цикл
-    /// снимал в единицах 9 и 10. Ни один двигатель очереди её не видит: все
-    /// они фильтруют `pending`/`in_flight` явным списком.
+    /// Unit 12 ('Favorites'): the row was created on this device and did NOT
+    /// travel over the wire: a note to self. A separate status, not
+    /// `DeliveredLxmf`, precisely because there was no delivery: rewriting someone else's
+    /// status to save an enum variant is exactly the data lie the cycle
+    /// removed in units 9 and 10. No queue engine sees it: all of them
+    /// filter on `pending`/`in_flight` by an explicit list.
     Local,
-    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: сообщение написано, когда не
-    /// был включён ни один транспорт, то есть узел не работал вовсе. Кадра у
-    /// такой строки нет и взяться ему было неоткуда — собирать его умеет
-    /// только `node_loop`, а его не существовало в момент написания.
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: the message was written when no
+    /// transport was enabled, i.e. the node was not running at all. Such a row has no frame,
+    /// and there was nowhere for one to come from: only `node_loop` can build it,
+    /// and it did not exist at the time of writing.
     ///
-    /// Отдельный статус, а не `Pending`, по той же причине, что и `Local`:
-    /// `pending` означает «кадр собран, ждём попытки», и все двигатели
-    /// очереди читают его именно так. Строка без кадра, попав в `pending`,
-    /// была бы помечена мёртвой первым же проходом (`process_outbox_row`,
-    /// ветка пустого payload'а) — то есть «сохранили» превратилось бы в «не
-    /// доставлено» на ближайшем старте. Разбирает такие строки один
-    /// вызывающий — startup-drain узла, который прогоняет их через обычный
-    /// send-путь.
+    /// A separate status, not `Pending`, for the same reason as `Local`:
+    /// `pending` means 'frame built, waiting for an attempt', and all queue engines
+    /// read it exactly that way. A row without a frame, once in `pending`,
+    /// would be marked dead by the first pass (`process_outbox_row`,
+    /// the empty-payload branch), so 'saved' would turn into 'not
+    /// delivered' at the next startup. Only one caller drains such rows:
+    /// the node's startup drain, which runs them through the normal
+    /// send path.
     AwaitingTransport,
 }
 
@@ -175,9 +175,9 @@ pub enum ProofKind {
     Lxmf,
 }
 
-/// MSGR-DELIVERY: строка, улетевшая без подтверждения дольше ACK-дедлайна.
-/// Только plain-колонки — выборка работает при запертом device-DEK (фоновая
-/// досылка). См. [`Store::outbox_due_unacked`].
+/// MSGR-DELIVERY: a row that went out without acknowledgement for longer than the ACK deadline.
+/// Plain columns only: the query works while the device DEK is locked (background
+/// re-send). See [`Store::outbox_due_unacked`].
 #[derive(Debug, Clone)]
 pub struct UnackedRow {
     pub id: i64,
@@ -185,9 +185,9 @@ pub struct UnackedRow {
     pub attempts: u32,
     pub created_at_ms: i64,
     pub send_id: Option<String>,
-    /// Есть ли сохранённый MLS-кадр. `false` ⇒ повтор требует re-encrypt из
-    /// `content`, то есть разблокированного DEK (после rotate сессии либо для
-    /// строк, поставленных в очередь до установления сессии).
+    /// Whether a stored MLS frame exists. `false` ⇒ a retry requires re-encrypt from
+    /// `content`, i.e. an unlocked DEK (after a session rotate, or for
+    /// rows queued before the session was established).
     pub has_retry_frame: bool,
     /// What the row's `payload` holds: a [`PayloadKind::SignedLxmf`] row is
     /// sent and resent by the pair funnel, not by the delivery tick.
@@ -206,77 +206,77 @@ pub struct OutboxEntry {
     pub created_at_ms: i64,
     pub next_attempt_at_ms: i64,
     pub last_error: Option<String>,
-    /// Публичный идентификатор отправки (Stage-4 Phase 3a). `None` для
-    /// legacy строк, добавленных до schema v2.
+    /// Public send identifier (Stage-4 Phase 3a). `None` for
+    /// legacy rows added before schema v2.
     pub send_id: Option<String>,
-    /// Plaintext content/title (schema v3). `None` для legacy строк (< v3) —
-    /// payload зашифрован, восстановить текст из них нельзя.
+    /// Plaintext content/title (schema v3). `None` for legacy rows (< v3):
+    /// the payload is sealed, so the text cannot be recovered from them.
     pub content: Option<Vec<u8>>,
     pub title: Option<Vec<u8>>,
-    /// MSGR-REPLY-persist (v7): snapshot цитаты для history-rehydrate.
-    /// Sealed под device-DEK (Tier-2), как content/title.
+    /// MSGR-REPLY-persist (v7): snapshot of the quote for history rehydrate.
+    /// Sealed under device DEK (Tier-2), like content/title.
     pub reply_quote: Option<Vec<u8>>,
-    /// MSGR-READ (v8): sender-set LXMF wire-timestamp (секунды, f64) —
-    /// тот же что в `min_lxmf::build_*(timestamp=…)`. Identical на обеих
-    /// сторонах ⇒ ключ для сравнения с cursor'ом read-receipt'а
-    /// (`outbox_mark_read_to`). `None` для legacy/неустановленных строк
-    /// (mark_read_to такие пропускает).
+    /// MSGR-READ (v8): sender-set LXMF wire timestamp (seconds, f64):
+    /// the same as in `min_lxmf::build_*(timestamp=…)`. Identical on both
+    /// sides ⇒ the key for comparison with the read-receipt cursor
+    /// (`outbox_mark_read_to`). `None` for legacy/unset rows
+    /// (mark_read_to skips such rows).
     pub lxmf_timestamp_f64: Option<f64>,
-    /// MSGR-READ (v8): wall-clock момент применения receipt'а
-    /// (UI-статус «прочитано»). `None` = не прочитано.
+    /// MSGR-READ (v8): wall-clock moment the receipt was applied
+    /// (UI status 'read'). `None` = not read.
     pub read_at_ms: Option<i64>,
-    /// MSGR-REACT (v9): моя self-react на собственное outbox-сообщение.
-    /// `None` = не реагировал/снято.
+    /// MSGR-REACT (v9): my own self-reaction to my outbox message.
+    /// `None` = did not react / removed.
     pub reaction_mine_emoji: Option<String>,
     pub reaction_mine_at_ms: Option<i64>,
-    /// MSGR-REACT (v9): реакция peer'а на моё outbox-сообщение.
-    /// `None` = peer не реагировал/снял.
+    /// MSGR-REACT (v9): the peer's reaction to my outbox message.
+    /// `None` = the peer did not react / removed it.
     pub reaction_theirs_emoji: Option<String>,
     pub reaction_theirs_at_ms: Option<i64>,
-    /// MSGR-EDITDEL (v12): новый text если автор (мы) редактировал своё
-    /// сообщение. Sealed под device-DEK. UI показывает в Bubble + лейбл.
+    /// MSGR-EDITDEL (v12): new text if the author (us) edited their message.
+    /// Sealed under device DEK. UI shows it in the bubble plus a label.
     pub edit_content: Option<Vec<u8>>,
     pub edit_at_ms: Option<i64>,
-    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ это сообщение удалено автором.
-    /// UI рисует placeholder; original `content` сохраняется до tombstone-wipe.
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ this message was deleted by its author.
+    /// UI draws a placeholder; the original `content` is kept until tombstone-wipe.
     pub deleted_at_ms: Option<i64>,
-    /// MSGR-ATTACH persist (v17, bug-2): байты исходящей картинки. Sealed
-    /// (Tier-2). `None` = без картинки. Один за раз (UX).
+    /// MSGR-ATTACH persist (v17, bug-2): bytes of the outgoing picture. Sealed
+    /// (Tier-2). `None` = no picture. One at a time (UX).
     pub image_bytes: Option<Vec<u8>>,
-    /// MSGR-ATTACH persist (v17): format-тег ("png"/...). Plain TEXT.
+    /// MSGR-ATTACH persist (v17): format tag ('png'/...). Plain TEXT.
     pub image_type: Option<String>,
-    /// MSGR-FILE persist (v17): имя исходящего файла. Sealed. `None` = нет.
+    /// MSGR-FILE persist (v17): name of the outgoing file. Sealed. `None` = none.
     pub file_name: Option<Vec<u8>>,
-    /// MSGR-FILE persist (v17): байты исходящего файла. Sealed. `None` = нет.
+    /// MSGR-FILE persist (v17): bytes of the outgoing file. Sealed. `None` = none.
     pub file_bytes: Option<Vec<u8>>,
-    /// PROD-ANDROID-ATTACH-RAM: размер картинки в байтах. В full-list берётся
-    /// из длины загруженного blob; в lite-list — из `length(image_bytes)` без
-    /// чтения blob. `None` = картинки нет. См. [`Store::outbox_get_attachment`].
+    /// PROD-ANDROID-ATTACH-RAM: picture size in bytes. The full list takes it
+    /// from the loaded blob's length; the lite list uses `length(image_bytes)`
+    /// instead, without reading the blob. `None` = no picture.
+    /// See [`Store::outbox_get_attachment`].
     pub image_size: Option<u32>,
-    /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
+    /// PROD-ANDROID-ATTACH-RAM: file size in bytes. See `image_size`.
     pub file_size: Option<u32>,
-    /// MSGR-EPHEMERAL: момент истечения СВОЕЙ копии. MSGR-DELIVERY читает его,
-    /// чтобы повтор восстановил исходный `ttl_secs` и собрал байт-идентичный
-    /// wire (иначе у сообщения сменился бы хэш, а у адресата пропал бы срок
-    /// жизни). `None` в lite-выборке и в claim_due — там он не нужен.
+    /// MSGR-EPHEMERAL: expiry moment of THIS copy. MSGR-DELIVERY reads it,
+    /// so that a retry restores the original `ttl_secs` and builds a byte-identical
+    /// wire (otherwise the hash would change, and the recipient would lose the
+    /// time-to-live). `None` in the lite query and in claim_due, where it is not needed.
     pub expires_at_ms: Option<i64>,
-    /// `OFFLINE-WAIT-NOT-DURABLE`: момент, когда офлайн-плечо ПЕРВЫЙ раз
-    /// отказалось собрать hand-off для этой строки («адресат недостижим, и
-    /// сдать письмо некому»). `None` = такого отказа не было.
+    /// `OFFLINE-WAIT-NOT-DURABLE`: the moment when the offline leg FIRST refused
+    /// to build a hand-off for this row ('the recipient is unreachable and there is no one
+    /// to hand the message to'). `None` = no such refusal happened.
     ///
-    /// Читать его в отрыве от [`Self::status`] нельзя, и это не оговорка, а
-    /// конструкция: отметка НЕ снимается при переходе строки в терминальное
-    /// состояние. Доставленная строка вправе унести с собой непустую
-    /// отметку — именно поэтому «ждём адресата» выводится из ПАРЫ (статус не
-    /// терминален И отметка есть), а не из одной отметки. Единственный
-    /// переход, обязанный снять её на месте, — «hand-off теперь собирается»,
-    /// и он ровно один.
+    /// Do not read it apart from [`Self::status`]: this is by design, not a caveat.
+    /// The mark is NOT cleared when a row moves to a terminal state. A delivered row
+    /// may keep a non-empty mark, which is why 'waiting for the peer' is derived from
+    /// the PAIR (status is not terminal AND the mark is set), not from the mark alone.
+    /// The only transition that must clear it in place is 'hand-off is now being built',
+    /// and there is exactly one such transition.
     pub waiting_peer_since_ms: Option<i64>,
 }
 
-/// PROD-STORE-TX: аргументы [`Store::outbox_insert_full`] (RORO; одним вызовом
-/// вместо `outbox_insert_with_send_id` + 4 сеттера). Все send-path call-sites
-/// идут через `send_id`, поэтому он обязателен (не `Option`).
+/// PROD-STORE-TX: arguments of [`Store::outbox_insert_full`] (RORO; one call
+/// instead of `outbox_insert_with_send_id` + 4 setters). All send-path call sites
+/// pass `send_id`, so it is required (not an `Option`).
 pub struct OutboxInsertFull<'a> {
     pub send_id: &'a str,
     pub dest_hash: [u8; ADDRESS_LEN],
@@ -286,11 +286,11 @@ pub struct OutboxInsertFull<'a> {
     pub payload_kind: PayloadKind,
     pub title: Option<&'a [u8]>,
     pub content: &'a [u8],
-    /// epoch-миллисекунды (момент постановки в очередь).
+    /// epoch milliseconds (the moment it was queued).
     pub now_ms: i64,
     pub expires_at_ms: Option<i64>,
     pub reply_quote: Option<&'a [u8]>,
-    /// LXMF wire-timestamp (секунды, f64) — cursor для receipt'ов.
+    /// LXMF wire timestamp (seconds, f64): cursor for receipts.
     pub lxmf_timestamp_f64: Option<f64>,
     pub image_bytes: Option<&'a [u8]>,
     pub image_type: Option<&'a str>,
@@ -299,7 +299,7 @@ pub struct OutboxInsertFull<'a> {
 }
 
 impl Store {
-    /// Вставить новое исходящее сообщение. Возвращает row-id.
+    /// Insert a new outgoing message. Returns the row id.
     ///
     /// `OUTBOX-PAYLOAD-KIND`: `payload` is an opportunistic `DataPacket` wire
     /// ([`PayloadKind::DataPacket`]) — the only thing the table held before it
@@ -326,9 +326,9 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Вставить новое исходящее сообщение с явным `send_id`.
-    /// Используется Phase 3a `node_loop`, чтобы caller (FFI) мог coррелировать
-    /// `NodeCommand::SendLxmf { send_id }` с последующими `SendReceipt` событиями.
+    /// Insert a new outgoing message with an explicit `send_id`.
+    /// Used by the Phase 3a `node_loop`, so that the caller (FFI) can correlate
+    /// `NodeCommand::SendLxmf { send_id }` with the subsequent `SendReceipt` events.
     /// `payload` is a `DataPacket` wire, as for [`Store::outbox_insert`].
     pub fn outbox_insert_with_send_id(
         &self,
@@ -339,9 +339,9 @@ impl Store {
         content: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
-        // SEC-9: pre-seal все три blob'а — если Store locked, не делаем
-        // никакой INSERT (warn+drop). Альтернатива (lazy seal в params!)
-        // потребовала бы fallible-`map`, params!-макрос не поддерживает `?`.
+        // SEC-9: pre-seal all three blobs: if the Store is locked, make no
+        // INSERT at all (warn+drop). The alternative (lazy seal inside params!)
+        // would require a fallible `map`, and the params! macro does not support `?`.
         let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, payload)?;
         let sealed_content = self.seal_col(cells::OUTBOX_CONTENT, content)?;
         let sealed_title: Option<Vec<u8>> = match title {
@@ -364,32 +364,32 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// PROD-STORE-TX: атомарная вставка исходящего сообщения вместе со всеми
-    /// производными полями (expiry / reply-quote / wire-timestamp / вложение)
-    /// одним `INSERT`. Раньше send-path делал `outbox_insert_with_send_id` + до
-    /// 4 отдельных UPDATE-сеттеров (каждый — авто-commit) ⇒ краш между ними
-    /// оставлял частичную строку. Один `INSERT` атомарен по гарантии SQLite.
-    /// SEC-9: `seal_col(payload)` первым ⇒ `Err(Locked)` ДО любой записи
-    /// (caller warn+fail — точно как `outbox_insert_with_send_id`). Статус-
-    /// переход `pending→in_flight` остаётся отдельным шагом (`outbox_promote_
-    /// to_in_flight`) — это state-machine, не часть atomic-создания строки
-    /// (краш до promote ⇒ строка pending, безопасно ретраится). Oversized-
-    /// вложение молча отбрасывается (обе колонки NULL), сообщение остаётся.
+    /// PROD-STORE-TX: atomic insert of an outgoing message together with all
+    /// derived fields (expiry / reply-quote / wire timestamp / attachment)
+    /// in one `INSERT`. Previously the send path did `outbox_insert_with_send_id` plus up to
+    /// 4 separate UPDATE setters (each one an auto-commit), so a crash between them
+    /// left a partial row. One `INSERT` is atomic by SQLite's guarantee.
+    /// SEC-9: `seal_col(payload)` goes first ⇒ `Err(Locked)` BEFORE any write
+    /// (the caller warns and fails, exactly as with `outbox_insert_with_send_id`). The status
+    /// transition `pending→in_flight` remains a separate step (`outbox_promote_
+    /// to_in_flight`): this is the state machine, not part of the atomic row creation
+    /// (a crash before promote ⇒ the row is pending, which retries safely). An oversized
+    /// attachment is silently dropped (both columns NULL); the message stays.
     pub fn outbox_insert_full(&self, a: OutboxInsertFull) -> Result<i64> {
         self.outbox_insert_row(a, Status::Pending)
     }
 
-    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: та же вставка, но статусом
-    /// [`Status::AwaitingTransport`] — сообщение написано без единого
-    /// включённого транспорта, кадра у него нет и быть не может.
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: the same insert, but with the status
+    /// [`Status::AwaitingTransport`]: the message was written without a single
+    /// enabled transport, so it has no frame and cannot have one.
     ///
-    /// Вызывается НЕ из `node_loop`, а store-direct с FFI-стороны: узла в этот
-    /// момент не существует. Образец пути — `outbox_insert_local_note`
-    /// («Избранное»), который ровно поэтому и store-direct.
+    /// Called NOT from `node_loop` but store-direct from the FFI side: the node does not
+    /// exist at that moment. The model path is `outbox_insert_local_note`
+    /// ('Favorites'), which is store-direct for exactly that reason.
     ///
-    /// `payload` обязан быть пуст: колонка `NOT NULL`, а wire-байтов у
-    /// ненаписанного кадра нет. Собирать «как будто кадр» здесь нельзя — его
-    /// сборка требует публичного ключа адресата и живого пути.
+    /// `payload` must be empty: the column is `NOT NULL`, and a not-yet-written frame has no
+    /// wire bytes. Building a 'frame as if' here is forbidden: assembling one
+    /// requires the recipient's public key and a live path.
     pub fn outbox_insert_awaiting_transport(&self, a: OutboxInsertFull) -> Result<i64> {
         self.outbox_insert_row(a, Status::AwaitingTransport)
     }
@@ -451,8 +451,8 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Lookup outbox-строки по `send_id`. Для legacy строк (send_id NULL)
-    /// никогда не возвращает совпадение.
+    /// Look up an outbox row by `send_id`. For legacy rows (send_id NULL)
+    /// it never returns a match.
     pub fn outbox_get_by_send_id(&self, send_id: &str) -> Result<Option<OutboxEntry>> {
         let raw = self
             .conn
@@ -468,8 +468,8 @@ impl Store {
             .next())
     }
 
-    /// Прописать сгенерированный send_id в существующую строку. Идемпотентно
-    /// относительно состояния, не overwrite'ит уже выставленный send_id.
+    /// Write the generated send_id into an existing row. Idempotent with respect to
+    /// state: does not overwrite an already-set send_id.
     pub fn outbox_set_send_id(&self, id: i64, send_id: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE outbox SET send_id = ?1 WHERE id = ?2 AND send_id IS NULL",
@@ -478,12 +478,12 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-EPHEMERAL (E1b): задать/снять TTL-дедлайн исходящей строки.
-    /// Send-path вызывает post-insert с `created_at_ms + ttl` (from-send,
-    /// своя копия). `None` = снять (не истекает). No-ripple-сеттер:
-    /// insert-сигнатуры не трогаем (много call-сайтов в min-node/FFI),
-    /// один UPDATE дешевле, чем менять контракт. Несуществующий id =
-    /// no-op (0 строк, `Ok`).
+    /// MSGR-EPHEMERAL (E1b): set/clear the TTL deadline of an outgoing row.
+    /// The send path calls post-insert with `created_at_ms + ttl` (from-send,
+    /// its own copy). `None` = clear (does not expire). No-ripple setter:
+    /// the insert signatures are untouched (many call sites in min-node/FFI),
+    /// one UPDATE is cheaper than changing the contract. A non-existent id =
+    /// no-op (0 rows, `Ok`).
     pub fn outbox_set_expires(&self, id: i64, expires_at_ms: Option<i64>) -> Result<()> {
         self.conn.execute(
             "UPDATE outbox SET expires_at_ms = ?1 WHERE id = ?2",
@@ -492,12 +492,12 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-REPLY-persist (v7): задать/снять snapshot цитаты исходящей строки.
-    /// Send-path вызывает post-`outbox_insert_with_send_id` с
+    /// MSGR-REPLY-persist (v7): set/clear the quote snapshot of an outgoing row.
+    /// Send path calls post-`outbox_insert_with_send_id` with
     /// `cmd.reply_quote.as_deref()` (R3 UI long-press→DropdownMenu). No-ripple
-    /// сеттер (зеркало `outbox_set_expires`). `None` = снять. SEC-1 Tier-2:
-    /// sealed под device-DEK. SEC-9: при locked-Store seal_col вернёт
-    /// Err(Locked). Несуществующий id = no-op.
+    /// setter (mirror of `outbox_set_expires`). `None` = clear. SEC-1 Tier-2:
+    /// sealed under device DEK. SEC-9: with a locked Store, seal_col returns
+    /// Err(Locked). A non-existent id = no-op.
     pub fn outbox_set_reply_quote(&self, id: i64, quote: Option<&[u8]>) -> Result<()> {
         let sealed: Option<Vec<u8>> = match quote {
             Some(q) => Some(self.seal_col(cells::OUTBOX_REPLY_QUOTE, q)?),
@@ -510,12 +510,12 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-ATTACH/FILE persist (v17, bug-2): задать вложение outbox-строки
+    /// MSGR-ATTACH/FILE persist (v17, bug-2): set the attachment of an outbox row
     /// post-`outbox_insert_with_send_id` (no-ripple, mirror
-    /// `outbox_set_reply_quote`). Send-path вызывает с `cmd.image`/
+    /// `outbox_set_reply_quote`). The send path calls with `cmd.image`/
     /// `cmd.files.first()`. SEC-1 Tier-2: `image_bytes`/`file_name`/
-    /// `file_bytes` sealed; `image_type` тоже (META-1). SEC-9: locked ⇒ Err(Locked).
-    /// Несуществующий id = no-op.
+    /// `file_bytes` sealed; `image_type` too (META-1). SEC-9: locked ⇒ Err(Locked).
+    /// A non-existent id = no-op.
     pub fn outbox_set_attachment(
         &self,
         id: i64,
@@ -524,8 +524,8 @@ impl Store {
         file_name: Option<&[u8]>,
         file_bytes: Option<&[u8]>,
     ) -> Result<()> {
-        // PROD-STORE-RETENTION: отвергаем oversized blob ДО seal/UPDATE —
-        // ничего не пишем на диск (защита от unbounded роста / OOM).
+        // PROD-STORE-RETENTION: reject an oversized blob BEFORE seal/UPDATE:
+        // nothing is written to disk (protection against unbounded growth / OOM).
         crate::check_attach_size(image_bytes)?;
         crate::check_attach_size(file_bytes)?;
         let s_img: Option<Vec<u8>> = match image_bytes {
@@ -554,12 +554,12 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-READ (v8): задать sender-set LXMF wire-timestamp (секунды, f64).
-    /// Вызывается send-path'ом сразу после `outbox_insert_with_send_id` тем
-    /// же значением, что уходит в LXMF как `timestamp` —
-    /// тогда обе стороны видят идентичный cursor (no-ripple сеттер, mirror
-    /// `outbox_set_reply_quote`). NOT sealed (cursor — публичный момент
-    /// отправки, cmp-по-индексу). Несуществующий id = no-op.
+    /// MSGR-READ (v8): set the sender-set LXMF wire timestamp (seconds, f64).
+    /// Called by the send path right after `outbox_insert_with_send_id` with the
+    /// same value that goes into the LXMF as `timestamp`:
+    /// so both sides see an identical cursor (no-ripple setter, mirror of
+    /// `outbox_set_reply_quote`). NOT sealed (the cursor is a public send moment,
+    /// compared by index). A non-existent id = no-op.
     pub fn outbox_set_lxmf_timestamp(&self, id: i64, ts_f64: f64) -> Result<()> {
         self.conn.execute(
             "UPDATE outbox SET lxmf_timestamp_f64 = ?1 WHERE id = ?2",
@@ -568,13 +568,13 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-READ (v8): применить incoming read-receipt — пометить все
-    /// outbox-строки к `peer_hash` с `lxmf_timestamp_f64 <= read_to_f64` и
-    /// без уже выставленного `read_at_ms` как прочитанные (`read_at_ms =
-    /// now_ms`). NULL `lxmf_timestamp_f64` (legacy / не установлен) молча
-    /// пропускается — иначе legacy-строки попадали бы под cursor=∞ ложно.
-    /// Идемпотентно (re-mark не перезаписывает: `read_at_ms IS NULL` guard).
-    /// Возвращает число помеченных строк.
+    /// MSGR-READ (v8): apply an incoming read receipt: mark all
+    /// outbox rows to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64` and
+    /// without an already-set `read_at_ms` as read (`read_at_ms =
+    /// now_ms`). A NULL `lxmf_timestamp_f64` (legacy / not set) is silently
+    /// skipped, otherwise legacy rows would falsely fall under cursor=∞.
+    /// Idempotent (re-marking does not overwrite: `read_at_ms IS NULL` guard).
+    /// Returns the number of rows marked.
     pub fn outbox_mark_read_to(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -592,12 +592,12 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// MSGR-REACT (v9): задать/снять emoji-реакцию для outbox-строки,
-    /// идентифицируемой парой `(dest_hash=peer_hash, lxmf_timestamp_f64=
-    /// target_ts_f64)`. Зеркало `inbox_set_reaction` (см. её doc).
+    /// MSGR-REACT (v9): set/clear an emoji reaction for an outbox row,
+    /// identified by the pair `(dest_hash=peer_hash, lxmf_timestamp_f64=
+    /// target_ts_f64)`. Mirror of `inbox_set_reaction` (see its doc).
     ///
-    /// `emoji=""` ⇒ clear (NULL обеих колонок слота, LWW). Возвращает
-    /// число обновлённых строк (0 = target не найден).
+    /// `emoji=""` ⇒ clear (NULL both columns of the slot, LWW). Returns the
+    /// number of updated rows (0 = target not found).
     pub fn outbox_set_reaction(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -628,9 +628,9 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Перезаписать payload outbox-строки. Используется Phase 3b pathfinder'ом:
-    /// при path-miss строка инсёртится с пустым payload, после AnnounceReceived
-    /// payload восстанавливается заново собранным LXMF.
+    /// Overwrite the payload of an outbox row. Used by the Phase 3b pathfinder:
+    /// on a path miss the row is inserted with an empty payload; after AnnounceReceived
+    /// the payload is restored by re-assembling the LXMF.
     ///
     /// `OUTBOX-PAYLOAD-KIND`: the kind is rewritten in the same statement —
     /// new bytes under the old kind are exactly the mismatch the column exists
@@ -649,10 +649,10 @@ impl Store {
         Ok(())
     }
 
-    /// Пометить строку `dead` из любого недоставленного состояния.
-    /// В отличие от `outbox_mark_failed(id, None, _)`, не требует
-    /// `status='in_flight'` — нужно для строк, оставшихся в `pending`
-    /// после исчерпания pathfinder retries.
+    /// Mark a row `dead` from any undelivered state.
+    /// Unlike `outbox_mark_failed(id, None, _)`, it does not require
+    /// `status='in_flight'`: needed for rows left in `pending`
+    /// after the pathfinder retries are exhausted.
     ///
     /// AUDIT-4: a row the peer already proved (`delivered_*`) or one that
     /// never went on the wire (`local`) is left alone — a late verdict must
@@ -666,26 +666,26 @@ impl Store {
         Ok(())
     }
 
-    /// PKT-F9: пометить строку `dead` — но ТОЛЬКО если она не принадлежит
-    /// долговременной очереди 1-1. Возвращает `true`, если строка умерла.
+    /// PKT-F9: mark a row `dead`, but ONLY if it does not belong to the
+    /// long-lived 1-1 queue. Returns `true` if the row died.
     ///
-    /// Нужен всем местам, где не сложилась ОДНА попытка передачи (LinkProof не
-    /// пришёл, Resource-Link оборвался, ADV не собрался). Для одноразовой
-    /// отправки такой исход честно терминален, для строки очереди — нет: у неё
-    /// впереди `queue_ttl_secs` и повторы delivery-тика, и `dead` их отменял.
-    /// Именно так включение propagation-ноды СНИЖАЛО надёжность: без ноды
-    /// строка ждала возвращения адресата семь суток, с нодой — умирала через
-    /// `RESOURCE_LINK_TTL` (10 с) от одного потерянного `LinkProof`.
+    /// Needed by all places where ONE transmission attempt did not succeed (LinkProof did not
+    /// arrive, the Resource link broke, the ADV did not assemble). For a one-shot
+    /// send such an outcome is honestly terminal; for a queue row it is not: it has ahead
+    /// of it `queue_ttl_secs` and the retries of the delivery tick, and `dead` cancelled them.
+    /// This is exactly how enabling a propagation node LOWERED reliability: without a node
+    /// the row waited seven days for the recipient to return, with a node it died after
+    /// `RESOURCE_LINK_TTL` (10 s) from one lost `LinkProof`.
     ///
-    /// Условие стоит **в самом SQL** (как в `known_dest_forget_unverified`):
-    /// строку очереди метод не убьёт, чей бы код его ни позвал. Собственный
-    /// вердикт очереди — истечение её TTL — по-прежнему делается безусловным
-    /// [`Store::outbox_mark_dead`], и это единственный путь такой строки в
-    /// «не доставлено».
+    /// The condition sits **in the SQL itself** (as in `known_dest_forget_unverified`):
+    /// the method will not kill a queue row, whoever's code calls it. The queue's own
+    /// verdict — expiry of its TTL — is still made unconditionally via
+    /// [`Store::outbox_mark_dead`], and this is the only path for such a row into
+    /// 'not delivered'.
     ///
-    /// Маркер принадлежности к очереди — `msg_hash IS NOT NULL`
-    /// (см. `0020_delivery_retry.sql`): он ставится сразу, как только тело
-    /// подписано, и до успешного шифрования.
+    /// The membership marker of the queue is `msg_hash IS NOT NULL`
+    /// (see `0020_delivery_retry.sql`): it is set as soon as the body is signed, and before
+    /// successful encryption.
     pub fn outbox_mark_dead_unless_queued(&self, id: i64, reason: &str) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'dead', last_error = ?1 \
@@ -695,18 +695,18 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Resurrect: сбросить `in_flight` строки обратно в `pending`,
-    /// выставив `next_attempt_at_ms = now_ms` (готовы к replay'у сразу).
-    /// Вызывается на старте `node_loop` — restart нашего процесса
-    /// прерывает доставки, но PROOF мог никогда не прийти.
-    /// Возвращает число resurrected строк.
+    /// Resurrect: reset `in_flight` rows back to `pending`,
+    /// setting `next_attempt_at_ms = now_ms` (ready for replay immediately).
+    /// Called at `node_loop` startup — a restart of our process
+    /// interrupts deliveries, but the PROOF may never have arrived.
+    /// Returns the number of resurrected rows.
     ///
-    /// MSGR-DELIVERY: строки с `msg_hash` (secure-очередь 1-1) НЕ трогаем —
-    /// они остаются `in_flight` и принадлежат delivery-тику. Раньше их сюда
-    /// затягивало, replay видел пустой `payload` и честно, но фатально
-    /// помечал `dead` с причиной «lost-during-resolution»: единственный
-    /// путь такого сообщения в «не доставлено» был перезапуск приложения.
-    /// Их дедлайн уже в прошлом ⇒ delivery-тик подхватит и повторит сразу.
+    /// MSGR-DELIVERY: rows with `msg_hash` (the 1-1 secure queue) are NOT touched —
+    /// they stay `in_flight` and belong to the delivery tick. Previously they got pulled here:
+    /// replay saw an empty `payload` and honestly but fatally
+    /// marked them `dead` with the reason 'lost-during-resolution': the only
+    /// path of such a message into 'not delivered' was an application restart.
+    /// Their deadline is already past ⇒ the delivery tick picks them up and retries at once.
     pub fn outbox_resurrect_in_flight(&self, now_ms: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "UPDATE outbox SET status = 'pending', next_attempt_at_ms = ?1 \
@@ -716,9 +716,9 @@ impl Store {
         Ok(affected)
     }
 
-    /// Список `pending` строк с `next_attempt_at_ms <= now_ms`, без mutation
-    /// статуса. Caller сам решает, какие промоутить (`outbox_promote_to_in_flight`).
-    /// Используется для startup-replay и periodic re-send.
+    /// List of `pending` rows with `next_attempt_at_ms <= now_ms`, without mutating the
+    /// status. The caller decides which to promote (`outbox_promote_to_in_flight`).
+    /// Used for startup replay and periodic re-send.
     pub fn outbox_list_pending(&self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(&format!(
@@ -735,10 +735,10 @@ impl Store {
         self.finalize_outbox_rows(raws)
     }
 
-    /// Targeted promote: одна строка `pending` → `in_flight`, `attempts += 1`.
-    /// Замена `outbox_claim_due(now_ms, N)` в местах, где caller точно знает,
-    /// какую конкретно row он отправляет — нет случайных claim'ов соседних
-    /// pending'ов. Возвращает `true` если переход состоялся.
+    /// Targeted promote: one `pending` row → `in_flight`, `attempts += 1`.
+    /// A replacement for `outbox_claim_due(now_ms, N)` where the caller knows exactly
+    /// which specific row it is sending, so there are no accidental claims of neighbouring
+    /// pending rows. Returns `true` if the transition took place.
     pub fn outbox_promote_to_in_flight(&self, id: i64) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1 \
@@ -748,12 +748,12 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// MSGR-DELIVERY: promote `pending → in_flight` с явным дедлайном ACK'а.
-    /// `next_attempt_at_ms` на in_flight-строке = момент, после которого
-    /// отсутствие подтверждения считается потерей и строка возвращается в
-    /// `pending` ([`Store::outbox_due_unacked`]). Переиспользует существующий
-    /// индекс `idx_outbox_due(status, next_attempt_at_ms)` — отдельная колонка
-    /// «когда улетело» не нужна.
+    /// MSGR-DELIVERY: promote `pending → in_flight` with an explicit ACK deadline.
+    /// `next_attempt_at_ms` on an in_flight row = the moment after which
+    /// the absence of acknowledgement is treated as loss and the row is returned to
+    /// `pending` ([`Store::outbox_due_unacked`]). Reuses the existing
+    /// index `idx_outbox_due(status, next_attempt_at_ms)` — a separate column for
+    /// 'when it went out' is not needed.
     pub fn outbox_promote_to_in_flight_until(&self, id: i64, ack_deadline_ms: i64) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1, \
@@ -764,16 +764,16 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// MSGR-DELIVERY: сохранить байты для повторной отправки secure-сообщения.
+    /// MSGR-DELIVERY: store the bytes for re-sending a secure message.
     ///
-    /// `frame` = MLS `PrivateMessage` (выход `Session::encrypt`), `flags` =
-    /// wrapper-флаги, `msg_hash` = `truncated_hash(lxmf_wire)` — ключ, по
-    /// которому входящий delivery-ACK находит эту строку.
+    /// `frame` = MLS `PrivateMessage` (output of `Session::encrypt`), `flags` =
+    /// wrapper flags, `msg_hash` = `truncated_hash(lxmf_wire)` — the key by
+    /// which an incoming delivery ACK finds this row.
     ///
-    /// **Намеренно НЕ sealed** (в отличие от `payload`/`content`): это уже
-    /// шифротекст для peer'а, а «Досылка в фоне» обязана работать при
-    /// запертом DEK. Поэтому метод не зовёт `seal_col` и не проверяет
-    /// `self.locked` — он пишет только plain-колонки. См. `0020_delivery_retry.sql`.
+    /// **Deliberately NOT sealed** (unlike `payload`/`content`): this is already
+    /// ciphertext for the peer, and 'background resend' must work while the DEK is
+    /// locked. Therefore the method does not call `seal_col` and does not check
+    /// `self.locked` — it writes only plain columns. See `0020_delivery_retry.sql`.
     pub fn outbox_set_retry_frame(
         &self,
         id: i64,
@@ -788,14 +788,14 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-DELIVERY: пометить строку как принадлежащую secure-очереди.
+    /// MSGR-DELIVERY: mark a row as belonging to the secure queue.
     ///
-    /// `msg_hash` известен сразу после сборки подписанного LXMF-wire — ДО
-    /// шифрования, и записывать его надо именно тогда. Иначе сообщение,
-    /// отправленное при мёртвом Link'е (адресат ушёл), до шифрования не
-    /// доходит, остаётся с `msg_hash IS NULL` и потому невидимо для
-    /// [`Store::outbox_has_unacked`] — announce вернувшегося адресата не
-    /// поднимает сессию, и вся очередь к нему стоит до истечения TTL.
+    /// `msg_hash` is known right after the signed LXMF wire is assembled — BEFORE
+    /// encryption, and it must be recorded exactly then. Otherwise a message
+    /// sent while the Link is dead (the recipient went away) does not reach
+    /// encryption, stays with `msg_hash IS NULL` and is therefore invisible to
+    /// [`Store::outbox_has_unacked`] — the announce of a returning recipient does not
+    /// bring up the session, and the whole queue to it sits until the TTL expires.
     pub fn outbox_set_msg_hash(&self, id: i64, msg_hash: &[u8; 16]) -> Result<()> {
         self.conn.execute(
             "UPDATE outbox SET msg_hash = ?1 WHERE id = ?2",
@@ -804,9 +804,9 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-DELIVERY: байты для повтора. `None` = строки нет либо кадр не
-    /// сохранён/сброшен (после rekey — тогда нужен re-encrypt из `content`,
-    /// а он требует разблокированного DEK). Работает при locked-Store.
+    /// MSGR-DELIVERY: bytes for a retry. `None` = no row, or the frame is not
+    /// stored/was reset (after rekey — then a re-encrypt from `content` is needed,
+    /// and that requires an unlocked DEK). Works with a locked Store.
     pub fn outbox_retry_frame(&self, id: i64) -> Result<Option<(Vec<u8>, u8)>> {
         let row: Option<(Option<Vec<u8>>, Option<i64>)> = self
             .conn
@@ -822,18 +822,18 @@ impl Store {
         })
     }
 
-    /// MSGR-DELIVERY: найти строку по `msg_hash` из входящего delivery-ACK.
-    /// Возвращает `(id, send_id)` — `send_id` нужен, чтобы адресовать
-    /// `SendReceipt` конкретному пузырю в UI. Статус-переход делает caller
-    /// через [`Store::outbox_mark_delivered`] (он же гасит дубли ACK своим
-    /// `WHERE status IN (...)`). Обе колонки plain ⇒ работает при locked-Store.
+    /// MSGR-DELIVERY: find a row by `msg_hash` from an incoming delivery ACK.
+    /// Returns `(id, send_id)` — `send_id` is needed in order to address
+    /// `SendReceipt` to the specific bubble in the UI. The caller makes the status transition
+    /// via [`Store::outbox_mark_delivered`] (which also suppresses duplicate ACKs with its own
+    /// `WHERE status IN (...)`). Both columns are plain ⇒ works with a locked Store.
     ///
-    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: поиск заскоплен на
-    /// `dest_hash` — адресата строки. `msg_hash` сам по себе ключ НЕ
-    /// авторизующий: он снимается с подписанного wire'а, и подтверждение от
-    /// пира B без этого предиката закрывало строку очереди к пиру A. Тот же
-    /// предикат снимает неадверсарный исход `LIMIT 1` — две строки к разным
-    /// адресатам с одинаковым хэшем больше не конкурируют.
+    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: the lookup is scoped to
+    /// `dest_hash` — the row's recipient. `msg_hash` by itself is NOT an
+    /// authorising key: it is taken from the signed wire, and an acknowledgement from
+    /// peer B without this predicate would close a row of the queue to peer A. The same
+    /// predicate removes the non-adversarial `LIMIT 1` outcome — two rows to different
+    /// recipients with the same hash no longer compete.
     pub fn outbox_by_msg_hash(
         &self,
         msg_hash: &[u8; 16],
@@ -851,10 +851,10 @@ impl Store {
         Ok(row)
     }
 
-    /// MSGR-DELIVERY: сбросить сохранённые кадры всем неотправленным строкам
-    /// к `dest_hash`. Зовётся при rotate secure-сессии (A-S4c2): старый
-    /// шифротекст сделан прежним ratchet'ом и новой сессией не откроется —
-    /// строка должна быть перешифрована из `content`. Возвращает число строк.
+    /// MSGR-DELIVERY: reset the stored frames of all unsent rows
+    /// to `dest_hash`. Called on rotation of the secure session (A-S4c2): the old
+    /// ciphertext was made by the previous ratchet and will not open under the new session —
+    /// the row must be re-encrypted from `content`. Returns the number of rows.
     pub fn outbox_clear_retry_frames(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<usize> {
         let n = self.conn.execute(
             "UPDATE outbox SET retry_frame = NULL, retry_flags = NULL \
@@ -864,13 +864,13 @@ impl Store {
         Ok(n)
     }
 
-    /// MSGR-DELIVERY: отложить следующую попытку, оставив строку `in_flight`.
+    /// MSGR-DELIVERY: postpone the next attempt, leaving the row `in_flight`.
     ///
-    /// Именно так очередь и «тикает»: строка НЕ возвращается в `pending`, потому
-    /// что `pending` принадлежит opportunistic-replay'ю, который отправил бы её
-    /// пустой `payload` (fail-closed P1b) или деградировал бы 1-1 тело до
-    /// classical. Растущий `attempts` даёт backoff, а `next_attempt_at_ms` —
-    /// момент следующего захода. Только plain-колонки ⇒ работает при
+    /// This is how the queue 'ticks': the row is NOT returned to `pending`, because
+    /// `pending` belongs to the opportunistic replay, which would send it with an
+    /// empty `payload` (fail-closed P1b) or would downgrade the 1-1 body to
+    /// classical. A growing `attempts` gives the backoff, and `next_attempt_at_ms` is the
+    /// moment of the next pass. Only plain columns ⇒ works with
     /// locked-Store.
     pub fn outbox_reschedule_unacked(&self, id: i64, next_attempt_at_ms: i64) -> Result<bool> {
         let n = self.conn.execute(
@@ -881,17 +881,17 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Единица 12 («Избранное»): заметка себе. Строка выглядит как исходящее
-    /// сообщение (чтобы `history`/`search_messages` показали её без единой
-    /// новой выборки и без новой таблицы), но статус — [`Status::Local`],
-    /// поэтому её не подберёт ни один двигатель очереди: `outbox_list_pending`
-    /// и `claim_due` фильтруют `status = 'pending'`, redrive/resurrect —
-    /// `'in_flight'`, а `outbox_revive_for_resend` дополнительно требует
-    /// `msg_hash IS NOT NULL` (у заметки его нет и взяться ему неоткуда).
+    /// Unit 12 ('Favorites'): a note to self. The row looks like an outgoing
+    /// message (so `history`/`search_messages` show it without a single
+    /// new query and without a new table), but the status is [`Status::Local`],
+    /// so no queue engine picks it up: `outbox_list_pending`
+    /// and `claim_due` filter on `status = 'pending'`, redrive/resurrect on
+    /// `'in_flight'`, and `outbox_revive_for_resend` additionally requires
+    /// `msg_hash IS NOT NULL` (a note has none, and there is nowhere for one to come from).
     ///
-    /// `payload` пуст осознанно: колонка `NOT NULL`, а wire-байтов у заметки
-    /// не существует — она никуда не ехала. Пустой blob честнее, чем
-    /// сохранённый «как будто кадр».
+    /// `payload` is deliberately empty: the column is `NOT NULL`, and a note has no
+    /// wire bytes — it was never sent anywhere. An empty blob is more honest than a
+    /// stored 'as if a frame'.
     pub fn outbox_insert_local_note(
         &self,
         send_id: &str,
@@ -917,9 +917,9 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Единица 12: удалить заметку по `send_id`. Гейт `status = 'local'` —
-    /// не оптимизация, а предохранитель: тем же вызовом нельзя снести
-    /// настоящее сообщение, даже если `send_id` пришёл чужой.
+    /// Unit 12: delete a note by `send_id`. The `status = 'local'` gate is
+    /// not an optimisation but a safety catch: this same call cannot wipe out
+    /// a real message, even if a foreign `send_id` came in.
     pub fn outbox_delete_local(&self, send_id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "DELETE FROM outbox WHERE send_id = ?1 AND status = 'local'",
@@ -928,10 +928,10 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: строки, написанные при
-    /// выключенных транспортах, старые → новые. Читает startup-drain узла.
-    /// Порядок — порядок написания: пользователь ждёт свою переписку в том
-    /// виде, в каком набирал её.
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: rows written while transports were
+    /// disabled, oldest → newest. Read by the node's startup drain.
+    /// Order is the order of writing: the user expects their conversation in the
+    /// form in which they typed it.
     pub fn outbox_list_awaiting_transport(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             let mut stmt = self.conn.prepare(&format!(
@@ -948,16 +948,16 @@ impl Store {
         self.finalize_outbox_rows(raws)
     }
 
-    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: снять строку с ожидания —
-    /// startup-drain забрал её содержимое и сейчас отправит обычным путём,
-    /// который заведёт свою строку под тем же `send_id`.
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: take the row off the waiting list —
+    /// the startup drain has taken its content and will now send it via the normal path,
+    /// which creates its own row under the same `send_id`.
     ///
-    /// Удалять ДО отправки обязательно, а не после: индекс `send_id` уникален
-    /// (`0002_send_id.sql`), поэтому вставка send-пути упёрлась бы в
-    /// constraint и сообщение молча не ушло бы. Гейт `status =
-    /// 'awaiting_transport'` — предохранитель того же рода, что у
-    /// `outbox_delete_local`: этим вызовом нельзя снести настоящую строку
-    /// очереди, даже придя с чужим `send_id`.
+    /// Deleting BEFORE sending is mandatory, not after: the `send_id` index is unique
+    /// (`0002_send_id.sql`), so the insert of the send path would hit the
+    /// constraint and the message would silently never go out. The `status =
+    /// 'awaiting_transport'` gate is a safety catch of the same kind as in
+    /// `outbox_delete_local`: this call cannot wipe out a real queue row,
+    /// even when coming with a foreign `send_id`.
     pub fn outbox_drop_awaiting_transport(&self, send_id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "DELETE FROM outbox WHERE send_id = ?1 AND status = 'awaiting_transport'",
@@ -966,24 +966,24 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// MSGR-DELIVERY: ручной повтор — воскресить строку очереди по `send_id`.
+    /// MSGR-DELIVERY: manual retry — revive a queue row by `send_id`.
     ///
-    /// Строка возвращается в `in_flight` с дедлайном «сейчас», поэтому
-    /// ближайший delivery-тик отправит её тем же путём, что и оригинал
-    /// (сохранённый кадр либо пересборка). `send_id` при этом СОХРАНЯЕТСЯ —
-    /// UI обновляет существующий пузырь, а не заводит второй; порядок и
-    /// дедупликация тоже целы.
+    /// The row returns to `in_flight` with a deadline of 'now', so
+    /// the nearest delivery tick sends it by the same path as the original
+    /// (the stored frame or a re-assembly). `send_id` is KEPT in this case:
+    /// the UI updates the existing bubble rather than creating a second one; the order and
+    /// deduplication also stay intact.
     ///
-    /// `created_at_ms` сдвигается на «сейчас»: пользователь явно попросил
-    /// отправить снова, и отсчитывать 7-дневный TTL от исходного момента
-    /// значило бы для просроченного сообщения мгновенно вернуть «не
-    /// доставлено». Возвращает `id` воскрешённой строки.
+    /// `created_at_ms` is shifted to 'now': the user explicitly asked to
+    /// send again, and counting the 7-day TTL from the original moment would mean
+    /// instantly returning 'not delivered' for an expired message. Returns the `id` of
+    /// the revived row.
     ///
-    /// `stored_on_node` из запрета НЕ исключён, и это решение, а не недосмотр:
-    /// конверт лежит на ноде, но адресату не вручён, поэтому явную просьбу
-    /// пользователя «отправить снова» запрещать нечем. Повторная заливка
-    /// придёт на ноду тем же конвертом и вернётся `IngestOutcome::Duplicate`
-    /// ⇒ вердикт `Accepted`, без второй записи в очереди ноды.
+    /// `stored_on_node` is NOT excluded from the ban, and this is a decision, not an oversight:
+    /// the envelope sits on the node, but has not been handed to the recipient, so there is
+    /// nothing to refuse the user's explicit request to 'send again'. A repeat upload
+    /// arrives at the node with the same envelope and returns `IngestOutcome::Duplicate`
+    /// ⇒ verdict `Accepted`, without a second entry in the node's queue.
     pub fn outbox_revive_for_resend(&self, send_id: &str, now_ms: i64) -> Result<Option<i64>> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'in_flight', next_attempt_at_ms = ?2, \
@@ -1006,10 +1006,10 @@ impl Store {
         Ok(id)
     }
 
-    /// MSGR-DELIVERY: есть ли к пиру неподтверждённые сообщения. Нужен
-    /// announce-обработчику: увидев вернувшегося пира, узел поднимает secure-
-    /// сессию заново, иначе повтор упрётся в мёртвый Link и очередь простоит
-    /// до следующего backoff'а впустую. Plain-колонки ⇒ работает при
+    /// MSGR-DELIVERY: does the peer have unacknowledged messages? Needed by the
+    /// announce handler: on seeing a returning peer, the node re-establishes the secure-
+    /// session, otherwise a retry would hit a dead Link and the queue would sit idle
+    /// until the next backoff for nothing. Plain columns ⇒ works with
     /// locked-Store.
     pub fn outbox_has_unacked(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<bool> {
         let n: i64 = self.conn.query_row(
@@ -1043,11 +1043,11 @@ impl Store {
         Ok(n != 0)
     }
 
-    /// MSGR-DELIVERY: пир снова в сети — сделать все его неподтверждённые
-    /// строки готовыми к отправке прямо сейчас. `attempts` НЕ трогаем: это
-    /// не новая попытка, а перенос уже запланированной на «сейчас», и накрутка
-    /// счётчика раздула бы backoff за каждый announce пира.
-    /// Только plain-колонки ⇒ работает при locked-Store.
+    /// MSGR-DELIVERY: the peer is back online — make all its unacknowledged
+    /// rows ready to send right now. We do NOT touch `attempts`: this is not a
+    /// new attempt but a move of an already-scheduled one to 'now', and bumping the
+    /// counter would inflate the backoff on every announce from the peer.
+    /// Plain columns only ⇒ works with locked-Store.
     pub fn outbox_redrive_unacked(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -1061,20 +1061,20 @@ impl Store {
         Ok(n)
     }
 
-    /// PKT-F19: то же, но ТОЛЬКО для строк, уже проваливших хотя бы один
-    /// дедлайн — тех, что стоят на backoff'е (30 с → 60 с → … → час).
+    /// PKT-F19: the same, but ONLY for rows that have already failed at least one
+    /// deadline — those sitting on a backoff (30 s → 60 s → … → 1 h).
     ///
-    /// Отличие от [`Store::outbox_redrive_unacked`] держит инвариант «ACK-окно
-    /// неприкосновенно». Зовётся в момент появления сессии, а он бывает и
-    /// возобновлением (`restore_established`) сессии с пиром, которому мы
-    /// только что отправляли: у таких строк дедлайн ACK'а ещё не истёк, и
-    /// безусловный перенос на «сейчас» отправил бы их вторым экземпляром.
-    /// Замер: на mesh-4 из `topology_sim::same_seed_same_counts` это давало
-    /// 27 приёмов на 20 доставок.
+    /// Unlike [`Store::outbox_redrive_unacked`], it keeps the invariant 'the ACK window
+    /// is inviolable'. Called when a session appears, which can also be a resumption
+    /// (`restore_established`) of a session with a peer we had just been sending to: such
+    /// rows have an ACK deadline that has not expired yet, and an unconditional move to
+    /// 'now' would send them a second copy.
+    /// Measured: on mesh-4 from `topology_sim::same_seed_same_counts` this gave
+    /// 27 sends for 20 deliveries.
     ///
-    /// `attempts` = 1 сразу после promote (первая отправка), ≥ 2 — после
-    /// первого пропущенного дедлайна ([`Store::outbox_reschedule_unacked`]).
-    /// Отсюда строгое `> 1`.
+    /// `attempts` = 1 right after promote (the first send), ≥ 2 after the
+    /// first missed deadline ([`Store::outbox_reschedule_unacked`]).
+    /// Hence the strict `> 1`.
     pub fn outbox_redrive_retried(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -1089,10 +1089,10 @@ impl Store {
         Ok(n)
     }
 
-    /// MSGR-DELIVERY: `in_flight`-строки, чей ACK-дедлайн истёк. Lite-выборка
-    /// (только plain-колонки) ⇒ работает при locked-Store, в отличие от
-    /// [`Store::outbox_claim_due`]. Caller решает: повтор с backoff'ом или
-    /// `dead` по истечении TTL очереди.
+    /// MSGR-DELIVERY: `in_flight` rows whose ACK deadline has expired. Lite query
+    /// (plain columns only) ⇒ works with locked-Store, unlike
+    /// [`Store::outbox_claim_due`]. The caller decides: retry with backoff or
+    /// `dead` once the queue TTL expires.
     pub fn outbox_due_unacked(&self, now_ms: i64, limit: usize) -> Result<Vec<UnackedRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, dest_hash, attempts, created_at_ms, send_id, retry_frame IS NOT NULL, \
@@ -1126,18 +1126,18 @@ impl Store {
         Ok(rows)
     }
 
-    /// Атомарно забрать N сообщений готовых к отправке и пометить in_flight (inc attempts).
+    /// Atomically take N messages ready to send and mark them in_flight (incr. attempts).
     pub fn outbox_claim_due(&mut self, now_ms: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
-        // SEC-9: гейт на входе — free fns crate::{seal,open}_with не различают
-        // locked vs legacy, поэтому проверяем тут перед tx (иначе locked-Store
-        // вернул бы ciphertext-as-plaintext и сломал outbox row'ы).
+        // SEC-9: a gate on entry — free fns crate::{seal,open}_with do not distinguish
+        // locked vs legacy, so we check here before the tx (otherwise a locked Store
+        // would return the ciphertext as plaintext and break outbox rows).
         if self.locked {
             return Err(crate::StoreError::Locked);
         }
-        // `dek` берём borrow'ом ДО tx (disjoint-field-borrow с
-        // self.conn): `tx` берёт `&mut self.conn`, `&self`-методы
-        // (`open_col`/`seal_col`) внутри недоступны → используем
-        // free-fns `crate::{open,seal}_with` с `Option<&[u8;32]>`.
+        // `dek` is borrowed BEFORE the tx (disjoint-field borrow with
+        // self.conn): `tx` takes `&mut self.conn`, and the `&self` methods
+        // (`open_col`/`seal_col`) are unavailable inside → we use the
+        // free fns `crate::{open,seal}_with` with `Option<&[u8;32]>`.
         let dek: Option<&[u8; 32]> = self.dek.as_deref();
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
@@ -1177,8 +1177,9 @@ impl Store {
                 None => (None, false),
             };
             let id = raw.id;
-            // Миграция legacy-строки — в ЭТОЙ ЖЕ транзакции (атомарно
-            // вместе со status-переходом; tmp+rename S2 не нужен — БД-движок).
+            // Migrating a legacy row — in THIS SAME transaction (atomically
+            // together with the status transition; tmp+rename S2 is not needed:
+            // the DB engine handles atomicity.
             if (pl || cl || tl || ql) && dek.is_some() {
                 tx.execute(
                     "UPDATE outbox SET payload = ?1, content = ?2, title = ?3, reply_quote = ?4 WHERE id = ?5",
@@ -1224,13 +1225,13 @@ impl Store {
                 )?,
                 reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
                 // MSGR-EDITDEL (v12): outbox_claim_due — pending → in-flight
-                // path, edit/deleted state не релевантен (отправляем оригинал).
-                // Carrying through для consistent OutboxEntry shape.
+                // path, edit/deleted state is irrelevant (we send the original).
+                // Carried through for a consistent OutboxEntry shape.
                 edit_content: None,
                 edit_at_ms: raw.edit_at_ms,
                 deleted_at_ms: raw.deleted_at_ms,
-                // v17: claim_due — send-replay; вложение едет в готовом
-                // `payload` (wire), отдельные поля не нужны (как edit_content).
+                // v17: claim_due — send replay; the attachment travels in the ready
+                // `payload` (wire), separate fields are not needed (as edit_content).
                 image_bytes: None,
                 image_type: None,
                 file_name: None,
@@ -1238,11 +1239,11 @@ impl Store {
                 image_size: None,
                 file_size: None,
                 expires_at_ms: None,
-                // Отметку НЕ снимаем на взятии попытки, хотя соблазн есть.
-                // Снятие здесь дало бы окно между «попытка началась» и
-                // «офлайн-плечо снова отказало» — короткое, но того же рода
-                // враньё, что и чинит слайс. Снимает её ровно один переход:
-                // hand-off собрался (`outbox_clear_waiting_peer`).
+                // We do NOT clear the mark when an attempt is taken, though it is tempting.
+                // Clearing it here would open a window between 'the attempt started' and
+                // 'the offline leg refused again' — short, but the same kind of
+                // lie that the slice fixes. It is cleared by exactly one transition:
+                // hand-off assembled (`outbox_clear_waiting_peer`).
                 waiting_peer_since_ms: raw.waiting_peer_since_ms,
             });
         }
@@ -1250,15 +1251,15 @@ impl Store {
         Ok(entries)
     }
 
-    /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
-    /// outbox (по `created_at_ms` DESC, tie-break по `id`), остальные удалить.
-    /// Глобально — простой cap на рост таблицы. `keep_last_n <= 0` удаляет всё,
-    /// кроме очереди.
+    /// PROD-STORE-RETENTION: keep only the `keep_last_n` most recent rows of the
+    /// outbox (by `created_at_ms` DESC, tie-break by `id`), delete the rest.
+    /// Globally — a simple cap on table growth. `keep_last_n <= 0` deletes everything
+    /// except the queue.
     ///
     /// AUDIT-4: rows still waiting to go out (`pending`, `in_flight`,
     /// `awaiting_transport`) are never deleted here — the cap is for history.
     /// The queue is bounded by its own TTL verdict, which turns them `dead`.
-    /// Возвращает число удалённых строк. FK `proof_index.outbox_id` каскадит
+    /// Returns the number of deleted rows. The FK `proof_index.outbox_id` cascades
     /// (ON DELETE CASCADE). Called by the node's retention tick
     /// (`node/ticks.rs`, `MESSAGE_RETENTION_KEEP_LAST`).
     pub fn outbox_gc(&self, keep_last_n: i64) -> Result<usize> {
@@ -1273,14 +1274,14 @@ impl Store {
         Ok(affected)
     }
 
-    /// PROOF получен — фиксируем уровень доставки.
+    /// PROOF received — record the delivery level.
     pub fn outbox_mark_delivered(&self, id: i64, kind: ProofKind) -> Result<()> {
         let new_status = match kind {
             ProofKind::Packet => Status::DeliveredPacket,
             ProofKind::Lxmf => Status::DeliveredLxmf,
         };
-        // Apex: только повышаем уровень; не откатываемся (например LXMF после Packet — OK,
-        // Packet после LXMF — игнор через WHERE-clause).
+        // Apex: only raise the level; do not roll back (e.g. LXMF after Packet — OK,
+        // Packet after LXMF — ignored via the WHERE clause).
         let allowed_prev: &[&str] = match kind {
             ProofKind::Packet => &["in_flight"],
             ProofKind::Lxmf => &["in_flight", "delivered_packet"],
@@ -1308,15 +1309,15 @@ impl Store {
         Ok(())
     }
 
-    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: propagation-нода сказала
-    /// `Accepted` — конверт на хранении. Отдельный вызов, а НЕ третий
-    /// `ProofKind`: proof'а здесь нет вовсе, есть прикладной вердикт, и
-    /// смешать их значило бы вернуть ту же ложь другим именем.
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: the propagation node said
+    /// `Accepted` — the envelope is in storage. A separate call, NOT a third
+    /// `ProofKind`: there is no proof here at all, there is an application verdict, and
+    /// mixing them would bring back the same lie under another name.
     ///
-    /// `in_flight` — единственный допустимый предыдущий статус: строка,
-    /// доехавшая до `delivered_*` прямым путём, вердиктом ноды понижена быть
-    /// не может (перекрёстных сцен нет, но SQL держит инвариант сам).
-    /// Возвращает `true`, если строка действительно перешла.
+    /// `in_flight` is the only permitted previous status: a row that
+    /// reached `delivered_*` by the direct path cannot be downgraded
+    /// by the node's verdict (no cross scenes exist, but SQL keeps the invariant itself).
+    /// Returns `true` if the row actually transitioned.
     pub fn outbox_mark_stored_on_node(&self, id: i64) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'stored_on_node' WHERE id = ?1 AND status = 'in_flight'",
@@ -1325,7 +1326,7 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Send failed: вернуть в pending для retry, или mark dead если `None`.
+    /// Send failed: return to pending for retry, or mark dead if `None`.
     pub fn outbox_mark_failed(
         &self,
         id: i64,
@@ -1366,20 +1367,20 @@ impl Store {
             .next())
     }
 
-    /// Все исходящие строки (любой статус), старые → новые. Для history-readback
-    /// на старте Android. Legacy строки без plaintext (`content IS NULL`,
-    /// schema < v3) исключены — их текст невосстановим.
+    /// All outgoing rows (any status), oldest → newest. For history readback
+    /// on Android startup. Legacy rows without plaintext (`content IS NULL`,
+    /// schema < v3) are excluded — their text cannot be recovered.
     pub fn outbox_list(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
-        // content sealed = НЕ NULL blob → `content IS NOT NULL` всё ещё
-        // корректно исключает legacy <v3 (там content реально NULL).
+        // content sealed = a NON-NULL blob → `content IS NOT NULL` still
+        // correctly excludes legacy <v3 (there content is really NULL).
         let raws: Vec<RawOutbox> = {
-            // HISTORY-OUTBOX-CAP-KEEPS-OLDEST: кап обязан оставлять СВЕЖЕЕ.
-            // Плоский `ORDER BY created_at_ms ASC LIMIT ?1` резал таблицу с
-            // другого конца, чем `inbox_list_lite` (`DESC`): при упёртом капе
-            // лента показывала первые сообщения переписки, а последние
-            // становились невидимыми. Внутренний срез берёт свежие, внешний
-            // возвращает их в документированном порядке «старые → новые» —
-            // контракт функции при этом не меняется.
+            // HISTORY-OUTBOX-CAP-KEEPS-OLDEST: the cap must keep the FRESHEST.
+            // A flat `ORDER BY created_at_ms ASC LIMIT ?1` cut the table from the
+            // other end than `inbox_list_lite` (`DESC`): with the cap hit, the
+            // feed showed the first messages of the conversation, and the last
+            // became invisible. The inner slice takes the fresh ones, the outer
+            // returns them in the documented order 'oldest → newest' —
+            // the function's contract is unchanged.
             let mut stmt = self.conn.prepare(&format!(
                 "SELECT * FROM ( \
                      SELECT {OUTBOX_COLS} FROM outbox \
@@ -1396,15 +1397,15 @@ impl Store {
         self.finalize_outbox_rows(raws)
     }
 
-    /// PROD-ANDROID-ATTACH-RAM: как [`Store::outbox_list`], но БЕЗ blob-
-    /// вложений — `image_bytes`/`file_bytes` остаются `None`, `image_size`/
-    /// `file_size` несут `length(...)`. `history()` (min-ffi) использует этот
-    /// вариант: байты исходящих картинок/файлов больше не держатся в RAM,
-    /// грузятся лениво через [`Store::outbox_get_attachment`]. `payload`/
-    /// `content`/`title` decrypt + legacy-миграция — как в full-варианте.
+    /// PROD-ANDROID-ATTACH-RAM: like [`Store::outbox_list`], but WITHOUT blob
+    /// attachments — `image_bytes`/`file_bytes` stay `None`, `image_size`/
+    /// `file_size` carry `length(...)`. `history()` (min-ffi) uses this
+    /// variant: the bytes of outgoing pictures/files are no longer held in RAM,
+    /// they are loaded lazily via [`Store::outbox_get_attachment`]. `payload`/
+    /// `content`/`title` decrypt + legacy migration — as in the full variant.
     pub fn outbox_list_lite(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
-            // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — см. `outbox_list`.
+            // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
                  SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind \
@@ -1422,12 +1423,12 @@ impl Store {
         self.finalize_outbox_rows(raws)
     }
 
-    /// `OFFLINE-WAIT-NOT-DURABLE`: отметить строку как ждущую адресата.
+    /// `OFFLINE-WAIT-NOT-DURABLE`: mark the row as waiting for the recipient.
     ///
-    /// Идемпотентна и НЕ переписывает уже стоящую отметку (`IS NULL` в
-    /// `WHERE`): офлайн-плечо отказывает на каждом тике, и перезапись
-    /// превращала бы «ждём с 14:03» в «ждём с сейчас» — то есть в
-    /// «ждём нисколько», навсегда.
+    /// Idempotent, and it does NOT rewrite an already-set mark (`IS NULL` in the
+    /// `WHERE`): the offline leg refuses on every tick, and a rewrite would turn
+    /// 'waiting since 14:03' into 'waiting since now' — that is, into
+    /// 'waiting for nothing', forever.
     pub fn outbox_mark_waiting_peer(&self, id: i64, now_ms: i64) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE outbox SET waiting_peer_since_ms = ?1 \
@@ -1437,13 +1438,13 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// `OFFLINE-WAIT-NOT-DURABLE`: снять отметку ожидания.
+    /// `OFFLINE-WAIT-NOT-DURABLE`: clear the waiting mark.
     ///
-    /// Единственный переход, который обязан её снять, — «hand-off теперь
-    /// собирается»: строка остаётся нетерминальной, поэтому оставленная
-    /// отметка продолжила бы говорить «ждём адресата» у письма, которое уже
-    /// поехало. Все прочие выходы из ожидания терминальны, и их отсекает
-    /// чтение по ПАРЕ (статус + отметка), а не эта функция.
+    /// The only transition obliged to clear it is 'hand-off now
+    /// being assembled': the row stays non-terminal, so a leftover mark would keep saying
+    /// 'waiting for the recipient' about a letter that has already gone out. All other exits
+    /// from waiting are terminal, and the read by the PAIR (status + mark) filters them out,
+    /// not this function.
     pub fn outbox_clear_waiting_peer(&self, id: i64) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE outbox SET waiting_peer_since_ms = NULL WHERE id = ?1",
@@ -1452,9 +1453,9 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ outbox-
-    /// строки по ключу `(dest_hash, lxmf_timestamp_f64)`. Зеркало
-    /// [`Store::inbox_get_attachment`]. `None` если строки нет.
+    /// PROD-ANDROID-ATTACH-RAM: lazily load the attachment bytes of ONE outbox
+    /// row by the key `(dest_hash, lxmf_timestamp_f64)`. Mirror of
+    /// [`Store::inbox_get_attachment`]. `None` if the row does not exist.
     pub fn outbox_get_attachment(
         &self,
         dest_hash: [u8; ADDRESS_LEN],
@@ -1485,9 +1486,9 @@ impl Store {
 
     // ── SEC-1 Tier-2 S4b: outbox at-rest decrypt/migrate helpers ──────────
 
-    /// Расшифровать `payload`/`content`/`title`/`reply_quote`. `was_legacy=true`
-    /// если хоть одна была plaintext при заданном DEK (→ caller мигрирует).
-    /// Битый sealed-blob → `StoreError::Decrypt` (loud, как S2/S3).
+    /// Decrypt `payload`/`content`/`title`/`reply_quote`. `was_legacy=true`
+    /// if at least one was plaintext under the given DEK (→ the caller migrates).
+    /// A corrupt sealed blob → `StoreError::Decrypt` (loud, as S2/S3).
     fn decrypt_outbox(&self, raw: RawOutbox) -> Result<(OutboxEntry, bool)> {
         let (payload, pl) = self.open_col(cells::OUTBOX_PAYLOAD, &raw.payload)?;
         let (content, cl) = match &raw.content {
@@ -1511,15 +1512,15 @@ impl Store {
             }
             None => (None, false),
         };
-        // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK; legacy
-        // (pre-v12) → NULL, distillation тривиальна.
+        // MSGR-EDITDEL (v12): edit_content is sealed under the same DEK; legacy
+        // (pre-v12) → NULL, the distillation is trivial.
         let edit_content = match &raw.edit_content {
             Some(eb) => Some(self.open_col_sealed_only(cells::OUTBOX_EDIT_CONTENT, eb)?),
             None => None,
         };
-        // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
-        // edit_content — и так же требуют печати (post-SEC-1 колонки,
-        // `STORE-ACCEPTS-UNSEALED-BLOBS`); re-seal на диск не делаем.
+        // MSGR-ATTACH/FILE persist (v17): sealed columns are unsealed like
+        // edit_content — and they too are sealed (post-SEC-1 columns,
+        // `STORE-ACCEPTS-UNSEALED-BLOBS`); we do not re-seal to disk.
         let image_bytes = match &raw.image_bytes {
             Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_IMAGE_BYTES, b)?),
             None => None,
@@ -1532,8 +1533,8 @@ impl Store {
             Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_FILE_BYTES, b)?),
             None => None,
         };
-        // PROD-ANDROID-ATTACH-RAM: lite-путь даёт размер из length(); full-путь
-        // — из длины загруженного blob. Вычисляем ДО move в литерал.
+        // PROD-ANDROID-ATTACH-RAM: the lite path gives the size from length(); the full path
+        // — from the length of the loaded blob. Computed BEFORE the move into the literal.
         let image_size = raw
             .image_size
             .map(|n| n as u32)
@@ -1581,11 +1582,11 @@ impl Store {
         ))
     }
 
-    /// Re-seal legacy outbox-строки in-place через `self.conn` (миграция).
-    /// НЕ для `outbox_claim_due` — там свой активный `tx` (re-seal инлайн).
+    /// Re-seal legacy outbox rows in place via `self.conn` (migration).
+    /// NOT for `outbox_claim_due` — that one has its own active `tx` (re-seal inline).
     fn migrate_outbox(&self, e: &OutboxEntry) -> Result<()> {
-        // SEC-9: pre-seal — params!-макрос не пробрасывает `?`. Locked ⇒
-        // Err(Locked) на первом же seal_col.
+        // SEC-9: pre-seal — the params! macro does not propagate `?`. Locked ⇒
+        // Err(Locked) at the very first seal_col.
         let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, &e.payload)?;
         let sealed_content: Option<Vec<u8>> = match e.content.as_deref() {
             Some(c) => Some(self.seal_col(cells::OUTBOX_CONTENT, c)?),
@@ -1606,8 +1607,8 @@ impl Store {
         Ok(())
     }
 
-    /// Decrypt + (DEK && legacy) → мигрировать набор сырых строк через
-    /// `self.conn`. DRY для get/get_by_send_id/list/list_pending.
+    /// Decrypt + (DEK && legacy) → migrate the set of raw rows via
+    /// `self.conn`. DRY for get/get_by_send_id/list/list_pending.
     fn finalize_outbox_rows(&self, raws: Vec<RawOutbox>) -> Result<Vec<OutboxEntry>> {
         let mut out = Vec::with_capacity(raws.len());
         for raw in raws {
@@ -1621,10 +1622,10 @@ impl Store {
     }
 }
 
-/// Сырая outbox-строка как лежит в БД (`payload`/`content`/`title` ещё
-/// sealed/legacy, не распечатаны). SEC-1 Tier-2 S4b: расшифровка вынесена
-/// в [`Store::decrypt_outbox`] (нужен `&self` для DEK), `row_to_raw` —
-/// чистый column-extract без крипто (используется во всех 5 read-методах).
+/// Raw outbox row as stored in the DB (`payload`/`content`/`title` still
+/// sealed/legacy, not unsealed). SEC-1 Tier-2 S4b: decryption is moved out
+/// into [`Store::decrypt_outbox`] (needs `&self` for the DEK), `row_to_raw` is
+/// a pure column extract without crypto (used by all 5 read methods).
 struct RawOutbox {
     id: i64,
     dest_hash: [u8; ADDRESS_LEN],
@@ -1653,16 +1654,16 @@ struct RawOutbox {
     file_name: Option<Vec<u8>>,
     file_bytes: Option<Vec<u8>>,
     /// PROD-ANDROID-ATTACH-RAM: `length(image_bytes)`/`length(file_bytes)` —
-    /// заполняет ТОЛЬКО lite-closure (`row_to_raw_lite`); full `row_to_raw`
-    /// ставит `None`, размер деривится из blob в `decrypt_outbox`.
+    /// fills ONLY the lite closure (`row_to_raw_lite`); the full `row_to_raw`
+    /// sets `None`, the size is derived from the blob in `decrypt_outbox`.
     image_size: Option<i64>,
     file_size: Option<i64>,
-    /// MSGR-EPHEMERAL / MSGR-DELIVERY: момент истечения своей копии. Читается
-    /// (индекс 25 — добавлен в КОНЕЦ `OUTBOX_COLS`, прежние не сдвинулись),
-    /// чтобы повтор отправки мог восстановить исходный `ttl_secs` и собрать
-    /// байт-идентичный wire.
+    /// MSGR-EPHEMERAL / MSGR-DELIVERY: the expiry moment of one's own copy. Read
+    /// (index 25 — appended at the END of `OUTBOX_COLS`, earlier indices did not shift),
+    /// so that a resend can restore the original `ttl_secs` and build a
+    /// byte-identical wire.
     expires_at_ms: Option<i64>,
-    /// `OFFLINE-WAIT-NOT-DURABLE`: см. [`OutboxEntry::waiting_peer_since_ms`].
+    /// `OFFLINE-WAIT-NOT-DURABLE`: see [`OutboxEntry::waiting_peer_since_ms`].
     waiting_peer_since_ms: Option<i64>,
 }
 
@@ -1731,11 +1732,11 @@ fn payload_kind_at(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<PayloadK
     })
 }
 
-/// PROD-ANDROID-ATTACH-RAM: lite column-extract — БЕЗ blob-колонок
-/// `image_bytes`/`file_bytes` (последние не выбираются), вместо них
-/// `length(...)` в `image_size`/`file_size`. `file_name`/`image_type`/
-/// `payload`/`content` остаются (малые либо требуются для decrypt/migrate).
-/// Колонки 0..20 идентичны `row_to_raw`; 21=image_type, 22=file_name,
+/// PROD-ANDROID-ATTACH-RAM: lite column extract — WITHOUT blob columns
+/// `image_bytes`/`file_bytes` (the latter are not selected), instead of them
+/// `length(...)` in `image_size`/`file_size`. `file_name`/`image_type`/
+/// `payload`/`content` remain (small, or required for decrypt/migrate).
+/// Columns 0..20 are identical to `row_to_raw`; 21=image_type, 22=file_name,
 /// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms,
 /// 26=payload_kind.
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -1783,11 +1784,11 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_bytes: None,
         image_size: row.get(23)?,
         file_size: row.get(24)?,
-        // Lite-путь обслуживает список истории — срок истечения ему не нужен
-        // (его читает только повтор отправки, а тот идёт полным `outbox_get`).
+        // The lite path serves the history list and does not need the expiry moment
+        // (only the resend reads it, and that goes through the full `outbox_get`).
         expires_at_ms: None,
-        // А эта отметка lite-пути НУЖНА: именно он обслуживает историю чата,
-        // ради пузыря которой колонка и заведена.
+        // But this mark IS needed on the lite path: it is exactly what serves the chat history,
+        // for whose bubble the column was added.
         waiting_peer_since_ms: row.get(25)?,
         payload_kind: payload_kind_at(row, 26)?,
     })
@@ -1812,9 +1813,9 @@ mod tests {
         assert_eq!(e.next_attempt_at_ms, 1000);
     }
 
-    /// MSGR-DELIVERY: ядро фоновой досылки — retry-кадр кладётся и читается
-    /// при ЗАПЕРТОМ device-DEK. Именно это отличает его от `payload`, который
-    /// sealed и при locked-Store недоступен (`Err(Locked)`).
+    /// MSGR-DELIVERY: the core of background resend — the retry frame is stored and read
+    /// while the device DEK is LOCKED. This is what distinguishes it from `payload`, which
+    /// is sealed and unavailable with a locked Store (`Err(Locked)`).
     #[test]
     fn retry_frame_roundtrips_while_store_locked() {
         let mut store = Store::open_in_memory().unwrap();
@@ -1828,13 +1829,13 @@ mod tests {
 
         store.lock();
         assert!(store.is_locked());
-        // Sealed-путь при locked действительно закрыт — контроль, что тест
-        // проверяет реальное свойство, а не совпадение.
+        // The sealed path really is closed when locked — a check that the test
+        // verifies a real property, not a coincidence.
         assert!(matches!(
             store.outbox_get(id),
             Err(crate::StoreError::Locked)
         ));
-        // …а retry-путь работает.
+        // …and the retry path works.
         let (frame, flags) = store.outbox_retry_frame(id).unwrap().unwrap();
         assert_eq!(frame, b"mls-ciphertext");
         assert_eq!(flags, 0b0000_0010);
@@ -1862,14 +1863,14 @@ mod tests {
         assert_eq!(due[0].created_at_ms, 1000);
         assert!(!due[0].has_retry_frame, "кадр не сохраняли");
 
-        // Подтверждение доставки убирает строку из выборки.
+        // Delivery acknowledgement removes the row from the query.
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
         assert!(store.outbox_due_unacked(99_999, 10).unwrap().is_empty());
     }
 
-    /// Дубль delivery-ACK не должен ни менять статус второй раз, ни
-    /// откатывать его: `outbox_mark_delivered` гасит повтор своим
-    /// `WHERE status IN (...)`. Класс багов SIM-FIND-4 (идемпотентность дублей).
+    /// A duplicate delivery-ACK must neither change the status a second time, nor
+    /// roll it back: `outbox_mark_delivered` suppresses the repeat with its own
+    /// `WHERE status IN (...)`. The SIM-FIND-4 bug class (idempotency of duplicates).
     #[test]
     fn duplicate_delivery_ack_is_idempotent() {
         let store = Store::open_in_memory().unwrap();
@@ -1886,9 +1887,9 @@ mod tests {
         assert_eq!(after_second.attempts, after_first.attempts);
     }
 
-    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: «принято нодой» — своя
-    /// ветка, а не ступень к доставке. Проверяется и то, чего делать НЕЛЬЗЯ:
-    /// понизить уже доставленную строку вердиктом ноды.
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: 'accepted by the node' is its own
+    /// branch, not a step towards delivery. It also checks what must NOT be done:
+    /// downgrading an already-delivered row by the node's verdict.
     #[test]
     fn stored_on_node_is_its_own_branch_and_never_touches_delivered() {
         let store = Store::open_in_memory().unwrap();
@@ -1902,11 +1903,11 @@ mod tests {
             store.outbox_get(uploaded).unwrap().unwrap().status,
             Status::StoredOnNode
         );
-        // Повторный вердикт (ретрансмит ноды) ничего не меняет.
+        // A repeated verdict (the node's retransmit) changes nothing.
         assert!(!store.outbox_mark_stored_on_node(uploaded).unwrap());
 
-        // И обратно: строка, доставленная прямым путём, вердиктом ноды не
-        // понижается — иначе перекрёстная сцена стёрла бы настоящий ACK.
+        // And the other way round: a row delivered by the direct path is not
+        // downgraded by the node's verdict — otherwise a cross scene would erase the real ACK.
         let delivered = store.outbox_insert([2; ADDRESS_LEN], b"yo", 1000).unwrap();
         store
             .outbox_promote_to_in_flight_until(delivered, 31_000)
@@ -1920,25 +1921,25 @@ mod tests {
             Status::DeliveredLxmf
         );
 
-        // Строка на ноде НЕ воскресает автоматикой рестарта: `resurrect`
-        // берёт только `in_flight`, иначе принятое залилось бы повторно.
+        // A row on the node does NOT revive automatically on restart: `resurrect`
+        // takes only `in_flight`, otherwise the accepted one would be uploaded again.
         assert_eq!(store.outbox_resurrect_in_flight(2000).unwrap(), 0);
         assert_eq!(
             store.outbox_get(uploaded).unwrap().unwrap().status,
             Status::StoredOnNode
         );
-        // А ручной повтор по кнопке — можно: адресату конверт не вручён.
+        // A manual retry by button is allowed: the envelope was not handed to the recipient.
         assert!(store
             .outbox_revive_for_resend("no-such-send-id", 3000)
             .unwrap()
             .is_none());
     }
 
-    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: delivery-ACK опознаётся по
-    /// `msg_hash` подписанного тела, но закрывать он имеет право только строку
-    /// СВОЕГО адресата. Без предиката по `dest_hash` подтверждение от пира B
-    /// гасит строку очереди к пиру A — и то же самое неадверсарно ловит
-    /// `LIMIT 1` при двух строках с одинаковым хэшем.
+    /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: a delivery ACK is recognised by the
+    /// `msg_hash` of the signed body, but it has the right to close only the row of
+    /// ITS OWN recipient. Without a predicate on `dest_hash`, an acknowledgement from peer B
+    /// would close a queue row to peer A — and the same non-adversarial case is caught by
+    /// `LIMIT 1` when two rows share the same hash.
     #[test]
     fn msg_hash_lookup_is_scoped_to_dest() {
         let store = Store::open_in_memory().unwrap();
@@ -1948,8 +1949,8 @@ mod tests {
         store
             .outbox_set_retry_frame(mine, b"ct", 2, &[0xAB; 16])
             .unwrap();
-        // Свой ACK строку находит — положительный контроль, что предикат не
-        // просто «всегда None».
+        // Its own ACK finds the row — a positive control that the predicate is not
+        // just 'always None'.
         let (found, _) = store
             .outbox_by_msg_hash(&[0xAB; 16], &[1; ADDRESS_LEN])
             .unwrap()
@@ -1964,8 +1965,8 @@ mod tests {
         );
     }
 
-    /// Rotate secure-сессии (A-S4c2): старый шифротекст новой сессией не
-    /// откроется ⇒ кадры к этому peer'у сбрасываются, а к другим — нет.
+    /// Rotation of a secure session (A-S4c2): the old ciphertext will not open under the
+    /// new session, so frames to this peer are reset, and to others — not.
     #[test]
     fn clear_retry_frames_is_scoped_to_dest() {
         let store = Store::open_in_memory().unwrap();
@@ -1984,8 +1985,8 @@ mod tests {
         );
         assert!(store.outbox_retry_frame(mine).unwrap().is_none());
         assert!(store.outbox_retry_frame(other).unwrap().is_some());
-        // msg_hash переживает сброс — ACK на уже улетевший кадр всё ещё
-        // найдёт строку (сообщение могло дойти прямо перед rotate).
+        // msg_hash survives the reset — an ACK for a frame that already went out still
+        // finds the row (the message could have arrived right before the rotate).
         let (found, _) = store
             .outbox_by_msg_hash(&[0xA1; 16], &[1; ADDRESS_LEN])
             .unwrap()
@@ -1993,10 +1994,10 @@ mod tests {
         assert_eq!(found, mine);
     }
 
-    /// Рестарт приложения не должен отдавать строки secure-очереди
-    /// opportunistic-реплею: у них пустой `payload`, и тот честно, но фатально
-    /// пометил бы их `dead`. Именно так «в пути» превращалось в «не доставлено»
-    /// при первом же перезапуске.
+    /// An application restart must not hand out rows of the secure queue to the
+    /// opportunistic replay: they have an empty `payload`, and it would honestly but fatally
+    /// mark them `dead`. This is how 'in transit' turned into 'not delivered'
+    /// on the very first restart.
     #[test]
     fn resurrect_skips_delivery_queue_rows() {
         let store = Store::open_in_memory().unwrap();
@@ -2027,16 +2028,16 @@ mod tests {
         );
     }
 
-    /// Пир вернулся ⇒ его строки готовы немедленно, но счётчик попыток не
-    /// растёт (иначе каждый announce раздувал бы backoff), и чужие строки
-    /// не трогаются.
+    /// The peer is back ⇒ its rows are ready immediately, but the attempt counter does not
+    /// grow (otherwise every announce would inflate the backoff), and other peers' rows
+    /// are not touched.
     #[test]
     fn redrive_pulls_only_target_peer_without_bumping_attempts() {
         let store = Store::open_in_memory().unwrap();
         let mine = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
         let other = store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
-        // `has_unacked` считает только строки secure-очереди (с `msg_hash`) —
-        // обычные outbox-строки принадлежат opportunistic-пути.
+        // `has_unacked` counts only rows of the secure queue (with `msg_hash`) —
+        // ordinary outbox rows belong to the opportunistic path.
         store
             .outbox_set_retry_frame(mine, b"ct", 2, &[0xD4; 16])
             .unwrap();
@@ -2067,7 +2068,7 @@ mod tests {
             "обычная outbox-строка в secure-очередь не считается",
         );
 
-        // Повторный re-drive на уже-готовой строке ничего не меняет.
+        // A repeated re-drive on an already-ready row changes nothing.
         assert_eq!(
             store
                 .outbox_redrive_unacked([1; ADDRESS_LEN], 50_000)
@@ -2076,11 +2077,11 @@ mod tests {
         );
     }
 
-    /// `DELIVERY-REDRIVE-POLICY`: узкий re-drive, а следом широкий, дают
-    /// разложение подтянутых строк без остатка — именно на этом порядке
-    /// держится метрика `node.redrive_*`, различающая руки политики. Перепутай
-    /// порядок, и широкий заберёт обе строки, а узкому не достанется ничего:
-    /// цена широкой руки станет неотличима от нуля, ничего не сломав.
+    /// `DELIVERY-REDRIVE-POLICY`: a narrow re-drive followed by a wide one give a
+    /// split of the pulled-in rows with no remainder — it is in this order that the
+    /// `node.redrive_*` metric holds, distinguishing the policy arms. Mix up the
+    /// order and the wide one takes both rows while the narrow one gets nothing:
+    /// the wide arm's cost becomes indistinguishable from zero, and nothing breaks.
     #[test]
     fn narrow_then_wide_redrive_splits_rows_without_remainder() {
         let store = Store::open_in_memory().unwrap();
@@ -2092,7 +2093,7 @@ mod tests {
         store
             .outbox_promote_to_in_flight_until(retried, 3_600_000)
             .unwrap();
-        // Одна строка уже провалила дедлайн ⇒ attempts > 1, ACK-окно закрыто.
+        // One row has already missed its deadline ⇒ attempts > 1, the ACK window is closed.
         store.outbox_reschedule_unacked(retried, 3_600_000).unwrap();
 
         assert_eq!(
@@ -2138,7 +2139,7 @@ mod tests {
         assert_eq!(e.next_attempt_at_ms, 65_000);
         assert!(store.outbox_due_unacked(64_999, 10).unwrap().is_empty());
 
-        // Доставленную строку переносить уже нечего.
+        // A delivered row has nothing left to carry over.
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
         assert!(!store.outbox_reschedule_unacked(id, 99_000).unwrap());
     }
@@ -2229,8 +2230,8 @@ mod tests {
         assert!(store.outbox_get_by_send_id("missing").unwrap().is_none());
     }
 
-    /// PROD-STORE-TX: `outbox_insert_full` пишет все производные поля одним
-    /// атомарным INSERT'ом (раньше — insert_with_send_id + 4 сеттера).
+    /// PROD-STORE-TX: `outbox_insert_full` writes all derived fields in one
+    /// atomic INSERT (previously — insert_with_send_id + 4 setters).
     #[test]
     fn insert_full_roundtrips_all_fields() {
         let store = Store::open_in_memory().unwrap();
@@ -2267,7 +2268,7 @@ mod tests {
         assert_eq!(e.image_type.as_deref(), Some("png"));
         assert_eq!(e.file_name.as_deref(), Some(b"a.bin".as_ref()));
         assert_eq!(e.file_bytes.as_deref(), Some(b"\x00\x01\x02".as_ref()));
-        // expires_at_ms (нет в OutboxEntry — читаем колонку напрямую).
+        // expires_at_ms (not in OutboxEntry — read the column directly).
         let exp: Option<i64> = store
             .conn
             .query_row(
@@ -2281,8 +2282,8 @@ mod tests {
 
     // ── PROD-ANDROID-ATTACH-RAM: lite-list + lazy get_attachment ─────────
 
-    /// `outbox_list_lite` НЕ несёт байт вложений, но даёт size + метаданные;
-    /// full `outbox_list` несёт байты И размеры.
+    /// `outbox_list_lite` does NOT carry attachment bytes, but gives size + metadata;
+    /// full `outbox_list` carries the bytes AND the sizes.
     #[test]
     fn outbox_list_lite_omits_bytes_keeps_size() {
         let store = Store::open_in_memory().unwrap();
@@ -2321,7 +2322,7 @@ mod tests {
         assert_eq!(full.file_size, Some(10));
     }
 
-    /// `outbox_get_attachment` грузит байты по (dest, lxmf_ts); None для miss.
+    /// `outbox_get_attachment` loads the bytes by (dest, lxmf_ts); None for a miss.
     #[test]
     fn outbox_get_attachment_roundtrip_and_missing() {
         let store = Store::open_in_memory().unwrap();
@@ -2384,7 +2385,7 @@ mod tests {
         store.outbox_set_send_id(id, "sid-late").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.send_id.as_deref(), Some("sid-late"));
-        // Повторный set_send_id с другим значением — игнорируется (idempotency guard).
+        // A repeated set_send_id with a different value is ignored (idempotency guard).
         store.outbox_set_send_id(id, "sid-other").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.send_id.as_deref(), Some("sid-late"));
@@ -2403,7 +2404,7 @@ mod tests {
         assert_eq!(e.payload, b"refilled wire");
         // `OUTBOX-PAYLOAD-KIND`: the kind moves together with the bytes.
         assert_eq!(e.payload_kind, PayloadKind::PropagationEnvelope);
-        // status не трогаем — должен остаться pending.
+        // We do not touch the status — it must remain pending.
         assert_eq!(e.status, Status::Pending);
     }
 
@@ -2509,16 +2510,16 @@ mod tests {
         store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
         store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
         store.outbox_insert([3; ADDRESS_LEN], b"c", 1000).unwrap();
-        // Промоут первых двух в in_flight через claim_due (старый путь).
+        // Promote the first two to in_flight via claim_due (the old path).
         let due = store.outbox_claim_due(1000, 2).unwrap();
         assert_eq!(due.len(), 2);
-        // Resurrect должен вернуть их в pending; третья (уже pending) не трогается.
+        // Resurrect must return them to pending; the third (already pending) is untouched.
         let n = store.outbox_resurrect_in_flight(5000).unwrap();
         assert_eq!(n, 2);
         for id in [1, 2, 3] {
             let e = store.outbox_get(id).unwrap().unwrap();
             assert_eq!(e.status, Status::Pending);
-            // Resurrected получают next_attempt = now (5000); третья — 1000 (исходный).
+            // Resurrected rows get next_attempt = now (5000); the third — 1000 (original).
             let expected = if id == 3 { 1000 } else { 5000 };
             assert_eq!(e.next_attempt_at_ms, expected, "row {id}");
         }
@@ -2527,7 +2528,7 @@ mod tests {
     #[test]
     fn list_pending_returns_due_rows_ordered() {
         let store = Store::open_in_memory().unwrap();
-        // next_attempt_at_ms задаётся = created_at_ms.
+        // next_attempt_at_ms is set = created_at_ms.
         store
             .outbox_insert([1; ADDRESS_LEN], b"early", 1000)
             .unwrap();
@@ -2537,7 +2538,7 @@ mod tests {
         store
             .outbox_insert([3; ADDRESS_LEN], b"toolate", 5000)
             .unwrap();
-        // now=2500: должны вернуться id=1 и id=2, в порядке next_attempt_at_ms ASC.
+        // now=2500: id=1 and id=2 must come back, in next_attempt_at_ms ASC order.
         let rows = store.outbox_list_pending(2500, 10).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].dest_hash, [1; ADDRESS_LEN]);
@@ -2551,7 +2552,7 @@ mod tests {
     #[test]
     fn outbox_list_returns_all_ordered_skips_null_content() {
         let store = Store::open_in_memory().unwrap();
-        // Две v3-строки с plaintext (разный created_at_ms) + одна legacy без content.
+        // Two v3 rows with plaintext (different created_at_ms) + one legacy without content.
         store
             .outbox_insert_with_send_id("s2", [2; ADDRESS_LEN], b"w2", None, b"second", 2000)
             .unwrap();
@@ -2562,29 +2563,29 @@ mod tests {
             .outbox_insert([9; ADDRESS_LEN], b"legacy-wire", 1500)
             .unwrap();
         let rows = store.outbox_list(10).unwrap();
-        // legacy (content NULL) исключена; порядок created_at_ms ASC.
+        // legacy (content NULL) is excluded; order created_at_ms ASC.
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].content.as_deref(), Some(b"first".as_ref()));
         assert_eq!(rows[0].title.as_deref(), Some(b"t".as_ref()));
         assert_eq!(rows[1].content.as_deref(), Some(b"second".as_ref()));
         assert_eq!(rows[1].title, None);
-        // Limit cap. HISTORY-OUTBOX-CAP-KEEPS-OLDEST: до правки здесь стояло
-        // `"first"` — тест фиксировал сам дефект как ожидаемое поведение.
-        // Кап истории обязан оставлять СВЕЖЕЕ, поэтому при limit=1 выживает
-        // последнее сообщение, а не первое.
+        // Limit cap. HISTORY-OUTBOX-CAP-KEEPS-OLDEST: before the fix this was
+        // `"first"` — the test recorded the defect itself as the expected behaviour.
+        // The history cap must keep the FRESHEST, so with limit=1 the
+        // last message survives, not the first.
         let one = store.outbox_list(1).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].content.as_deref(), Some(b"second".as_ref()));
     }
 
-    /// `HISTORY-OUTBOX-CAP-KEEPS-OLDEST`: обе ленты истории обязаны резать
-    /// таблицу с ОДНОГО конца — свежее остаётся, старое отваливается.
-    /// До правки `outbox_*` резали с противоположного конца относительно
-    /// `inbox_*`, и при упёртом капе пользователь видел начало переписки
-    /// вместо её конца.
+    /// `HISTORY-OUTBOX-CAP-KEEPS-OLDEST`: both history feeds must cut the
+    /// table from ONE end — the fresh stays, the old falls off.
+    /// Before the fix, `outbox_*` cut from the opposite end relative to
+    /// `inbox_*`, and with the cap hit the user saw the beginning of the conversation
+    /// instead of its end.
     ///
-    /// Проверяются ОБА варианта (`outbox_list` и `outbox_list_lite`): это один
-    /// класс дефекта на двух сайтах, а не одна функция.
+    /// Both variants are checked (`outbox_list` and `outbox_list_lite`): this is one
+    /// defect class at two sites, not a single function.
     #[test]
     fn history_cap_keeps_newest_in_both_feeds() {
         let store = Store::open_in_memory().unwrap();
@@ -2623,8 +2624,8 @@ mod tests {
             );
         }
 
-        // Контроль второго конца класса: inbox уже резал правильно, и эта
-        // строка сторожит, что правка outbox не развела ленты снова.
+        // Control for the second end of the class: inbox already cut correctly, and this
+        // row guards that the outbox fix did not split the feeds again.
         let inbox = store.inbox_list_lite(2).unwrap();
         let inbox_texts: Vec<_> = inbox
             .iter()
@@ -2646,11 +2647,11 @@ mod tests {
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.status, Status::InFlight);
         assert_eq!(e.attempts, 1);
-        // Повторный promote не работает (status уже in_flight).
+        // A repeated promote does not work (status is already in_flight).
         assert!(!store.outbox_promote_to_in_flight(id).unwrap());
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.attempts, 1, "attempts must not double-increment");
-        // Несуществующий id → false без ошибки.
+        // A non-existent id → false without an error.
         assert!(!store.outbox_promote_to_in_flight(9999).unwrap());
     }
 
@@ -2658,21 +2659,21 @@ mod tests {
     fn mark_dead_works_from_pending() {
         let store = Store::open_in_memory().unwrap();
         let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
-        // Row остаётся pending — outbox_mark_failed(_, None, _) не сработает
-        // здесь (guard на in_flight), а outbox_mark_dead — должен сработать.
+        // The row stays pending — outbox_mark_failed(_, None, _) will not fire
+        // here (guard on in_flight), but outbox_mark_dead must fire.
         store.outbox_mark_dead(id, "NoPath exhausted").unwrap();
         let e = store.outbox_get(id).unwrap().unwrap();
         assert_eq!(e.status, Status::Dead);
         assert_eq!(e.last_error.as_deref(), Some("NoPath exhausted"));
     }
 
-    /// PKT-F9: одна неудачная попытка передачи хоронит одноразовую отправку,
-    /// но НЕ строку долговременной очереди — та ждёт своего TTL и повторов.
+    /// PKT-F9: one failed transmission attempt buries a one-shot send,
+    /// but NOT a row of the long-lived queue — that one waits for its TTL and retries.
     #[test]
     fn mark_dead_unless_queued_spares_the_delivery_queue() {
         let store = Store::open_in_memory().unwrap();
 
-        // Одноразовая отправка (msg_hash нет) — умирает, как и раньше.
+        // A one-shot send (no msg_hash) dies, as before.
         let one_shot = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
         assert!(store
             .outbox_mark_dead_unless_queued(one_shot, "LinkProof timeout")
@@ -2681,8 +2682,8 @@ mod tests {
         assert_eq!(e.status, Status::Dead);
         assert_eq!(e.last_error.as_deref(), Some("LinkProof timeout"));
 
-        // Строка очереди (msg_hash есть, in_flight с ACK-дедлайном) — цела:
-        // ни статус, ни дедлайн, ни last_error не тронуты.
+        // A queue row (msg_hash present, in_flight with an ACK deadline) survives:
+        // neither the status, nor the deadline, nor last_error is touched.
         let queued = store.outbox_insert([2; ADDRESS_LEN], b"y", 1000).unwrap();
         store.outbox_set_msg_hash(queued, &[7u8; 16]).unwrap();
         store
@@ -2700,7 +2701,7 @@ mod tests {
             "delivery-тик по-прежнему видит её как ждущую ACK"
         );
 
-        // Вердикт самой очереди (TTL) остаётся безусловным.
+        // The queue's own verdict (TTL) remains unconditional.
         store
             .outbox_mark_dead(queued, "истёк срок ожидания")
             .unwrap();
@@ -2716,7 +2717,7 @@ mod tests {
         let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
         store.outbox_claim_due(1000, 10).unwrap();
         store.outbox_mark_delivered(id, ProofKind::Lxmf).unwrap();
-        // Out-of-order: Packet-PROOF приехал после LXMF-PROOF — игнорируем.
+        // Out-of-order: Packet-PROOF arrived after LXMF-PROOF — ignored.
         store.outbox_mark_delivered(id, ProofKind::Packet).unwrap();
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
@@ -2729,7 +2730,7 @@ mod tests {
     #[test]
     fn outbox_gc_keeps_newest_n() {
         let mut store = Store::open_in_memory().unwrap();
-        // 4 строки, created_at_ms = 100..400, все доставлены.
+        // 4 rows, created_at_ms = 100..400, all delivered.
         let mut ids = Vec::new();
         for i in 1..=4 {
             ids.push(
@@ -2746,10 +2747,10 @@ mod tests {
         for id in &ids {
             store.outbox_mark_delivered(*id, ProofKind::Lxmf).unwrap();
         }
-        // Оставить 1 самую свежую → удалить 3.
+        // Keep the 1 freshest → delete 3.
         let removed = store.outbox_gc(1).unwrap();
         assert_eq!(removed, 3);
-        // Осталась только p4 (created_at=400).
+        // Only p4 (created_at=400) is left.
         assert!(store.outbox_get(ids[3]).unwrap().is_some());
         assert!(store.outbox_get(ids[2]).unwrap().is_none());
         assert_eq!(store.outbox_gc(1).unwrap(), 0, "повторный GC — no-op");
@@ -2828,17 +2829,17 @@ mod tests {
             StoreError::AttachmentTooLarge { size, max }
                 if size == MAX_ATTACH_BYTES + 1 && max == MAX_ATTACH_BYTES
         ));
-        // Вложение не записано, текст цел.
+        // The attachment is not written, the text is intact.
         let e = store.outbox_get(id).unwrap().unwrap();
         assert!(e.image_bytes.is_none());
         assert_eq!(e.content.as_deref(), Some(b"body".as_ref()));
-        // file_bytes тоже проверяется.
+        // file_bytes is checked too.
         let err2 = store
             .outbox_set_attachment(id, None, None, Some(b"f.bin"), Some(&big))
             .unwrap_err();
         assert!(matches!(err2, StoreError::AttachmentTooLarge { .. }));
         assert!(store.outbox_get(id).unwrap().unwrap().file_bytes.is_none());
-        // На лимите — OK.
+        // At the limit — OK.
         let ok = vec![0u8; MAX_ATTACH_BYTES];
         store
             .outbox_set_attachment(id, Some(&ok), Some("png"), None, None)
@@ -2898,7 +2899,7 @@ mod tests {
                 "payload sealed на диске"
             );
             assert!(!raw.windows(10).any(|w| w == b"wire-bytes"));
-            // get / get_by_send_id / list расшифровывают byte-exact.
+            // get / get_by_send_id / list decrypt byte-exact.
             let e = s.outbox_get(id).unwrap().unwrap();
             assert_eq!(e.payload, b"wire-bytes");
             assert_eq!(e.content.as_deref(), Some(b"body-text".as_ref()));
@@ -2927,7 +2928,7 @@ mod tests {
             assert_eq!(due[0].payload, b"due-wire", "claim_due расшифровал payload");
             assert_eq!(due[0].status, Status::InFlight);
             assert_eq!(due[0].attempts, 1);
-            // На диске payload остался sealed (claim не разгерметизировал).
+            // On disk the payload remains sealed (the claim did not unseal it).
             assert!(min_crypto::at_rest::is_sealed(&raw_payload(&s, due[0].id)));
         }
         let _ = std::fs::remove_file(&path);
@@ -2953,9 +2954,9 @@ mod tests {
             let e = s.outbox_get_by_send_id("s").unwrap().unwrap();
             assert_eq!(e.payload, b"legacy-w");
             assert_eq!(e.content.as_deref(), Some(b"legacy-c".as_ref()));
-            // прочитали legacy → мигрировано в sealed на диске.
+            // read the legacy row → migrated to sealed on disk.
             assert!(min_crypto::at_rest::is_sealed(&raw_payload(&s, e.id)));
-            // повторный read (уже sealed) корректен.
+            // a repeated read (already sealed) is correct.
             assert_eq!(s.outbox_get(e.id).unwrap().unwrap().payload, b"legacy-w");
         }
         let _ = std::fs::remove_file(&path);
@@ -2966,8 +2967,8 @@ mod tests {
         let path = tmpdb();
         let id = {
             let s = Store::open(&path, Some(dek())).unwrap();
-            // С content (иначе outbox_list фильтрует content IS NOT NULL);
-            // проверяем через outbox_get — без content-фильтра.
+            // With content (otherwise outbox_list filters content IS NOT NULL);
+            // checked via outbox_get — without the content filter.
             s.outbox_insert_with_send_id("s", [1; ADDRESS_LEN], b"x", None, b"c", 1)
                 .unwrap()
         };
@@ -2990,8 +2991,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let a = store.outbox_insert([1; ADDRESS_LEN], b"a", 1000).unwrap();
         let b = store.outbox_insert([2; ADDRESS_LEN], b"b", 1000).unwrap();
-        store.outbox_set_expires(a, Some(500)).unwrap(); // истёк к now=1000
-                                                         // b — без TTL (NULL) → вечный.
+        store.outbox_set_expires(a, Some(500)).unwrap(); // expired by now=1000
+                                                         // b — no TTL (NULL) → eternal.
         assert_eq!(store.purge_expired(1000).unwrap(), 1);
         assert!(store.outbox_get(a).unwrap().is_none(), "истёкший удалён");
         assert!(store.outbox_get(b).unwrap().is_some(), "NULL-TTL выжил");
@@ -3002,7 +3003,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
         store.outbox_set_expires(id, Some(100)).unwrap();
-        store.outbox_set_expires(id, None).unwrap(); // снять TTL
+        store.outbox_set_expires(id, None).unwrap(); // clear the TTL
         assert_eq!(store.purge_expired(9_999).unwrap(), 0);
         assert!(store.outbox_get(id).unwrap().is_some());
     }
@@ -3010,7 +3011,7 @@ mod tests {
     #[test]
     fn set_expires_nonexistent_is_noop() {
         let store = Store::open_in_memory().unwrap();
-        store.outbox_set_expires(999, Some(1)).unwrap(); // нет строки → Ok
+        store.outbox_set_expires(999, Some(1)).unwrap(); // no row → Ok
     }
 
     // ── MSGR-REPLY-persist (v7): outbox_set_reply_quote ──────────────────
@@ -3038,7 +3039,7 @@ mod tests {
             store.outbox_list(10).unwrap()[0].reply_quote.as_deref(),
             Some(&b"quoted bit"[..])
         );
-        // Снять.
+        // Clear.
         store.outbox_set_reply_quote(id, None).unwrap();
         assert!(store.outbox_get(id).unwrap().unwrap().reply_quote.is_none());
     }
@@ -3053,7 +3054,7 @@ mod tests {
                 .unwrap();
             s.outbox_set_reply_quote(id, Some(b"original-snippet"))
                 .unwrap();
-            // На диске ciphertext.
+            // On disk: ciphertext.
             let raw: Vec<u8> = s
                 .conn
                 .query_row(
@@ -3064,7 +3065,7 @@ mod tests {
                 .unwrap();
             assert!(min_crypto::at_rest::is_sealed(&raw));
             assert!(!raw.windows(16).any(|w| w == b"original-snippet"));
-            // claim_due расшифровывает reply_quote.
+            // claim_due decrypts reply_quote.
             let due = s.outbox_claim_due(1500, 10).unwrap();
             assert_eq!(due.len(), 1);
             assert_eq!(
@@ -3101,7 +3102,7 @@ mod tests {
                 Some(b"file-data"),
             )
             .unwrap();
-            // get/list расшифровывают byte-exact.
+            // get/list decrypt byte-exact.
             let e = s.outbox_get(id).unwrap().unwrap();
             assert_eq!(e.image_bytes.as_deref(), Some(&b"my-image"[..]));
             assert_eq!(e.image_type.as_deref(), Some("jpg"));
@@ -3111,7 +3112,7 @@ mod tests {
                 s.outbox_list(10).unwrap()[0].image_bytes.as_deref(),
                 Some(&b"my-image"[..])
             );
-            // На диске image_bytes — ciphertext; image_type и реакция тоже
+            // On disk image_bytes is ciphertext; image_type and the reaction too
             // (META-1).
             let raw_img: Vec<u8> = s
                 .conn
@@ -3156,7 +3157,7 @@ mod tests {
 
     #[test]
     fn mark_read_to_marks_only_le_cursor_and_known_timestamp() {
-        // MSGR-READ S2: cursor cmp + NULL-skip + не трогает чужого пира.
+        // MSGR-READ S2: cursor cmp + NULL-skip + does not touch a foreign peer.
         let store = Store::open_in_memory().unwrap();
         let peer = [0xAA; ADDRESS_LEN];
         let other = [0xBB; ADDRESS_LEN];
@@ -3166,7 +3167,7 @@ mod tests {
         let id_other = store.outbox_insert(other, b"x", 1000).unwrap();
         store.outbox_set_lxmf_timestamp(id1, 100.0).unwrap();
         store.outbox_set_lxmf_timestamp(id2, 200.0).unwrap();
-        // id3 без lxmf_timestamp ⇒ должен быть пропущен.
+        // id3 without lxmf_timestamp ⇒ must be skipped.
         store.outbox_set_lxmf_timestamp(id_other, 50.0).unwrap();
 
         let marked = store.outbox_mark_read_to(peer, 150.0, 9999).unwrap();
@@ -3194,8 +3195,8 @@ mod tests {
 
     #[test]
     fn mark_read_to_is_idempotent_does_not_overwrite() {
-        // MSGR-READ S2: re-mark с тем же или большим cursor'ом не
-        // обновляет read_at_ms (read_at_ms IS NULL guard).
+        // MSGR-READ S2: re-mark with the same or a larger cursor does not
+        // update read_at_ms (read_at_ms IS NULL guard).
         let store = Store::open_in_memory().unwrap();
         let peer = [0xAA; ADDRESS_LEN];
         let id = store.outbox_insert(peer, b"a", 1000).unwrap();
@@ -3215,7 +3216,7 @@ mod tests {
 
     #[test]
     fn outbox_set_reaction_both_slots_independent_and_clear() {
-        // mine/theirs пишутся в разные колонки; empty emoji = clear.
+        // mine/theirs are written to different columns; empty emoji = clear.
         let store = Store::open_in_memory().unwrap();
         let peer = [0xBB; ADDRESS_LEN];
         let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
@@ -3230,7 +3231,7 @@ mod tests {
         assert_eq!(row.reaction_theirs_at_ms, Some(2_000));
         assert!(row.reaction_mine_emoji.is_none());
 
-        // Добавить mine отдельно.
+        // Add mine separately.
         let n = store
             .outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "🔥", 2_500)
             .unwrap();
@@ -3256,11 +3257,11 @@ mod tests {
 
     #[test]
     fn outbox_set_reaction_no_match_returns_zero() {
-        // Не совпало по peer ИЛИ ts ⇒ 0 affected, не ошибка.
+        // Not matched by peer OR ts ⇒ 0 affected, not an error.
         let store = Store::open_in_memory().unwrap();
         let peer = [0xBB; ADDRESS_LEN];
         let id = store.outbox_insert(peer, b"hi", 1_000).unwrap();
-        // Без set_lxmf_timestamp колонка NULL ≠ 1.5
+        // Without set_lxmf_timestamp the column is NULL ≠ 1.5
         assert_eq!(
             store
                 .outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1)
@@ -3268,7 +3269,7 @@ mod tests {
             0
         );
         store.outbox_set_lxmf_timestamp(id, 1.5).unwrap();
-        // Чужой peer.
+        // Another peer.
         let other = [0xCC; ADDRESS_LEN];
         assert_eq!(
             store
@@ -3276,7 +3277,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        // Целевой ОК.
+        // The target is OK.
         assert_eq!(
             store
                 .outbox_set_reaction(peer, 1.5, ReactionSide::Mine, "👍", 1)
@@ -3286,16 +3287,16 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // Единица 12 («Избранное»): заметка себе живёт в outbox со статусом
-    // `local`. Замер тремя руками на ОДНОЙ сцене (один стор, один адрес):
-    // рука «до» — заметка отправкой; рука «после» — заметка `local`;
-    // контрольная рука — обычное сообщение, которое обязано остаться в
-    // очереди отправки, иначе «после» ломает продукт, а не чинит.
+    // Unit 12 ('Favorites'): a note to self lives in outbox with status
+    // `local`. Measured with three arms on ONE scene (one store, one address):
+    // the 'before' arm — the note as a send; the 'after' arm — the note as `local`;
+    // the control arm — an ordinary message, which must stay in the
+    // send queue, otherwise 'after' breaks the product rather than fixing it.
     // ------------------------------------------------------------------
 
-    /// РУКА «ДО»: единственный доступный сегодня способ «сохранить себе» —
-    /// отправить сообщение на собственный адрес. Строка встаёт `pending`,
-    /// то есть уезжает в эфир на ближайшем тике доставки.
+    /// 'BEFORE' ARM: the only way to 'save to oneself' available today is
+    /// to send a message to one's own address. The row becomes `pending`,
+    /// i.e. it goes out on the air at the nearest delivery tick.
     #[test]
     fn arm_before_note_to_self_goes_into_the_send_queue() {
         let store = Store::open_in_memory().unwrap();
@@ -3312,8 +3313,8 @@ mod tests {
         assert_eq!(pending[0].status, Status::Pending);
     }
 
-    /// РУКА «ПОСЛЕ»: та же заметка, тот же адрес — но её не видит ни один
-    /// двигатель очереди, при этом она есть в ленте (`outbox_list_lite`).
+    /// 'AFTER' ARM: the same note, the same address — but no queue engine sees it,
+    /// while it is present in the feed (`outbox_list_lite`).
     #[test]
     fn arm_after_local_note_is_invisible_to_every_queue_engine() {
         let mut store = Store::open_in_memory().unwrap();
@@ -3351,9 +3352,9 @@ mod tests {
         assert_eq!(feed[0].content.as_deref(), Some("заметка".as_bytes()));
     }
 
-    /// КОНТРОЛЬНАЯ РУКА: обычное сообщение соседу по-прежнему уходит в
-    /// очередь. Без неё «пусто в pending» одинаково означало бы и «заметки
-    /// не отправляются», и «сломана отправка вообще».
+    /// CONTROL ARM: an ordinary message to a neighbour still goes into the
+    /// queue. Without it, 'nothing in pending' would mean both 'notes are not sent'
+    /// and 'sending is broken altogether'.
     #[test]
     fn control_arm_ordinary_message_still_queues() {
         let store = Store::open_in_memory().unwrap();
@@ -3375,8 +3376,8 @@ mod tests {
         assert_eq!(pending[0].dest_hash, [0xBB; ADDRESS_LEN]);
     }
 
-    /// Удаление заметки не может снести настоящее сообщение, даже если
-    /// `send_id` пришёл чужой: гейт `status = 'local'` в самом DELETE.
+    /// Deleting a note cannot wipe out a real message, even if its
+    /// `send_id` came in foreign: the `status = 'local'` gate is in the DELETE itself.
     #[test]
     fn delete_local_refuses_a_real_message() {
         let store = Store::open_in_memory().unwrap();
@@ -3406,15 +3407,15 @@ mod tests {
         assert_eq!(left[0].send_id.as_deref(), Some("snd-1"));
     }
 
-    /// Статус переживает круг «строка → строка»: если `parse` не знает
-    /// `local`, чтение ленты падает, а не молча теряет заметку.
+    /// The status survives a 'row → row' round trip: if `parse` does not know
+    /// `local`, reading the feed fails rather than silently losing the note.
     #[test]
     fn local_status_roundtrips_through_text() {
         assert_eq!(Status::parse(Status::Local.as_str()), Some(Status::Local));
     }
 
     // ------------------------------------------------------------------
-    // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: очередь «ждёт транспорта».
+    // `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: the 'awaiting transport' queue.
     // ------------------------------------------------------------------
 
     fn awaiting<'a>(
@@ -3440,9 +3441,9 @@ mod tests {
         }
     }
 
-    /// Ни один двигатель очереди не видит строку без кадра — иначе первый же
-    /// проход пометил бы её мёртвой (пустой payload), и «сохранили» стало бы
-    /// «не доставлено».
+    /// No queue engine sees a row without a frame — otherwise the first pass would
+    /// mark it dead (empty payload), and 'saved' would become
+    /// 'not delivered'.
     #[test]
     fn awaiting_transport_row_is_invisible_to_every_queue_engine() {
         let mut store = Store::open_in_memory().unwrap();
@@ -3469,7 +3470,7 @@ mod tests {
         );
     }
 
-    /// Startup-drain берёт строки в порядке написания и снимает их с ожидания.
+    /// Startup drain takes rows in the order of writing and removes them from waiting.
     #[test]
     fn awaiting_transport_rows_are_drained_oldest_first() {
         let store = Store::open_in_memory().unwrap();
@@ -3490,8 +3491,8 @@ mod tests {
         assert_eq!(store.outbox_list_awaiting_transport(10).unwrap().len(), 1);
     }
 
-    /// Снятие с ожидания не может снести настоящую строку очереди — гейт
-    /// статуса стоит в самом DELETE, как у заметки.
+    /// Dropping from the waiting list cannot wipe out a real queue row: the status gate
+    /// sits in the DELETE itself, as it does for a note.
     #[test]
     fn drop_awaiting_refuses_a_real_message() {
         let store = Store::open_in_memory().unwrap();
@@ -3509,8 +3510,8 @@ mod tests {
         assert_eq!(store.outbox_list_lite(10).unwrap().len(), 1);
     }
 
-    /// Обычная вставка после правки статуса всё ещё `pending`: иначе
-    /// параметризация статуса тихо увела бы в ожидание всю отправку.
+    /// A regular insert after the status change is still `pending`: otherwise
+    /// parameterising the status would have quietly moved the whole send into waiting.
     #[test]
     fn control_arm_insert_full_still_lands_in_pending() {
         let store = Store::open_in_memory().unwrap();

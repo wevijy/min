@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `nonce_journal` — persist слой для in-memory `NonceCache` (C-S3, SEC-8).
+//! `nonce_journal`: persistence layer for the in-memory `NonceCache` (C-S3, SEC-8).
 //!
-//! Async-batched writer (C-S3c) пуллит nonce'ы из mpsc-канала, буферизует и
-//! периодически зовёт [`Store::nonce_journal_append_batch`]. На boot
-//! [`Store::nonce_journal_load_recent`] возвращает unsorted записи за
-//! последние `ttl_ms`; caller сортирует и заливает в `NonceCache::populate_from`.
+//! An async-batched writer (C-S3c) pulls nonces from an mpsc channel, buffers them and
+//! periodically calls [`Store::nonce_journal_append_batch`]. On boot
+//! [`Store::nonce_journal_load_recent`] returns unsorted records from the last `ttl_ms`;
+//! the caller sorts them and feeds them into `NonceCache::populate_from`.
 //!
-//! TTL purge — [`Store::nonce_journal_purge_expired`], вызывается на gc-tick.
+//! TTL purge: [`Store::nonce_journal_purge_expired`], called on the gc tick.
 
 use rusqlite::params;
 
 use crate::{Result, Store};
 
 impl Store {
-    /// Записать батч nonce'ов с момент-видения `seen_at_ms`. Дубликаты
-    /// игнорируются (PRIMARY KEY conflict → IGNORE).
+    /// Write a batch of nonces with their observation time `seen_at_ms`. Duplicates
+    /// are ignored (PRIMARY KEY conflict → IGNORE).
     pub fn nonce_journal_append_batch(&mut self, entries: &[([u8; 32], i64)]) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -32,9 +32,9 @@ impl Store {
         Ok(())
     }
 
-    /// Прочитать nonce'ы, увиденные за последние `ttl_ms` относительно
-    /// `now_ms`. Записи возвращаются отсортированными по `seen_at` ASC,
-    /// готовые для `NonceCache::populate_from`.
+    /// Read the nonces seen within the last `ttl_ms` relative to `now_ms`.
+    /// Records are returned sorted by `seen_at` ASC, ready for
+    /// `NonceCache::populate_from`.
     pub fn nonce_journal_load_recent(
         &self,
         now_ms: i64,
@@ -62,7 +62,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Удалить записи старше `ttl_ms`. Возвращает количество удалённых строк.
+    /// Delete records older than `ttl_ms`. Returns the number of deleted rows.
     pub fn nonce_journal_purge_expired(&mut self, now_ms: i64, ttl_ms: i64) -> Result<usize> {
         let cutoff = now_ms.saturating_sub(ttl_ms);
         let n = self.conn.execute(

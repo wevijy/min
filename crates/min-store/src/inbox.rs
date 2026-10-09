@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Inbox — входящие сообщения, прошедшие decrypt + LXMF parse.
+//! Inbox — incoming messages that passed decrypt + LXMF parse.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
@@ -15,56 +15,56 @@ pub struct InboxEntry {
     pub content: Vec<u8>,
     pub received_at_ms: i64,
     pub read: bool,
-    /// MSGR-REPLY-persist (v7): snapshot цитаты, на которую отвечает данное
-    /// сообщение. Уже доходит по wire LXMF `fields[0xFD]={"min:reply": …}`
-    /// (R1 codec, cap 120 chars / 512 bytes). `None` = не reply.
+    /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
+    /// It already travels over the LXMF wire as `fields[0xFD]={"min:reply": …}`
+    /// (R1 codec, cap 120 chars / 512 bytes). `None` = not a reply.
     pub reply_quote: Option<Vec<u8>>,
-    /// MSGR-READ (v8): sender-set LXMF wire-timestamp (секунды, f64) из
-    /// `LxmfMessage.timestamp`. Identical на обеих сторонах. Receiver
-    /// использует MAX по пиру для построения cursor read-receipt'а
+    /// MSGR-READ (v8): sender-set LXMF wire timestamp (seconds, f64) from
+    /// `LxmfMessage.timestamp`. Identical on both sides. The receiver
+    /// uses MAX per peer to build the read-receipt cursor
     /// (`inbox_max_lxmf_timestamp`). NOT sealed.
     pub lxmf_timestamp_f64: Option<f64>,
-    /// MSGR-REACT (v9): emoji реакции ТЕКУЩЕГО устройства на эту строку
-    /// (моя реакция на peer'ово сообщение). `None` = не реагировал/снято.
+    /// MSGR-REACT (v9): emoji reaction of the CURRENT device to this row
+    /// (my reaction to the peer's message). `None` = did not react / cleared.
     pub reaction_mine_emoji: Option<String>,
     pub reaction_mine_at_ms: Option<i64>,
-    /// MSGR-REACT (v9): emoji self-react peer'а на собственное сообщение
-    /// (peer оставил реакцию на свою же входящую к нам строку). `None` —
-    /// тривиальный случай.
+    /// MSGR-REACT (v9): the peer's emoji self-react to its own message
+    /// (the peer left a reaction on its own incoming row to us). `None` —
+    /// the trivial case.
     pub reaction_theirs_emoji: Option<String>,
     pub reaction_theirs_at_ms: Option<i64>,
-    /// MSGR-EDITDEL (v12): новый text если author редактировал. UI:
-    /// при наличии — заменить отображение + лейбл «(ред.)». `None` —
-    /// оригинал. Sealed под device-DEK (Tier-2).
+    /// MSGR-EDITDEL (v12): new text if the author edited it. UI:
+    /// when present, replace the display and add the label "(edited)". `None` —
+    /// the original. Sealed under the device DEK (Tier-2).
     pub edit_content: Option<Vec<u8>>,
     pub edit_at_ms: Option<i64>,
-    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ удалено; UI рисует placeholder
-    /// «(удалено)». Original `content` сохраняется (carry — tombstone
-    /// wipe возможен позже).
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ deleted; UI shows a placeholder
+    /// "(deleted)". The original `content` is kept (carry — a tombstone
+    /// wipe is possible later).
     pub deleted_at_ms: Option<i64>,
-    /// MSGR-ATTACH persist (v17, bug-2): байты картинки-вложения. Sealed
-    /// под device-DEK (Tier-2). `None` = без картинки. Один за раз (UX).
+    /// MSGR-ATTACH persist (v17, bug-2): bytes of the attached picture. Sealed
+    /// under the device DEK (Tier-2). `None` = no picture. One at a time (UX).
     pub image_bytes: Option<Vec<u8>>,
-    /// MSGR-ATTACH persist (v17): format-тег ("png"/"jpg"/"webp"). Plain
-    /// TEXT (не чувствителен). `None` если нет картинки.
+    /// MSGR-ATTACH persist (v17): format tag ("png"/"jpg"/"webp"). Plain
+    /// TEXT (not sensitive). `None` if there is no picture.
     pub image_type: Option<String>,
-    /// MSGR-FILE persist (v17): имя файла-вложения. Sealed (может выдавать
-    /// контент). `None` = без файла.
+    /// MSGR-FILE persist (v17): name of the attached file. Sealed (may reveal
+    /// content). `None` = no file.
     pub file_name: Option<Vec<u8>>,
-    /// MSGR-FILE persist (v17): байты файла-вложения. Sealed. `None` = нет.
+    /// MSGR-FILE persist (v17): bytes of the attached file. Sealed. `None` = none.
     pub file_bytes: Option<Vec<u8>>,
-    /// PROD-ANDROID-ATTACH-RAM: размер картинки в байтах (`length(image_bytes)`
-    /// — без расшифровки blob). Заполняется всегда (и в lite-, и в full-list).
-    /// UI рисует placeholder/чип по размеру, байты грузит лениво через
-    /// [`Store::inbox_get_attachment`]. `None` = картинки нет.
+    /// PROD-ANDROID-ATTACH-RAM: picture size in bytes (`length(image_bytes)`
+    /// — without decrypting the blob). Always populated (in lite and full lists).
+    /// The UI draws a placeholder/chip by size and loads the bytes lazily via
+    /// [`Store::inbox_get_attachment`]. `None` = no picture.
     pub image_size: Option<u32>,
-    /// PROD-ANDROID-ATTACH-RAM: размер файла в байтах. См. `image_size`.
+    /// PROD-ANDROID-ATTACH-RAM: file size in bytes. See `image_size`.
     pub file_size: Option<u32>,
 }
 
-/// PROD-ANDROID-ATTACH-RAM: расшифрованные байты вложения одной строки,
-/// загружаемые лениво по ключу `(peer, lxmf_timestamp_f64)`. Возвращается
-/// из [`Store::inbox_get_attachment`] / [`Store::outbox_get_attachment`].
+/// PROD-ANDROID-ATTACH-RAM: decrypted attachment bytes of one row,
+/// loaded lazily by the key `(peer, lxmf_timestamp_f64)`. Returned
+/// from [`Store::inbox_get_attachment`] / [`Store::outbox_get_attachment`].
 #[derive(Debug, Clone)]
 pub struct AttachmentRow {
     pub image_bytes: Option<Vec<u8>>,
@@ -73,8 +73,8 @@ pub struct AttachmentRow {
     pub file_bytes: Option<Vec<u8>>,
 }
 
-/// Sealed-вид вложения как лежит в БД (blob'ы ещё не распечатаны). Промежуток
-/// между `query_row` и decrypt — общий для inbox/outbox get_attachment.
+/// Sealed view of an attachment as it sits in the DB (blobs not yet opened). The gap
+/// between `query_row` and decrypt — shared by inbox/outbox get_attachment.
 pub(crate) struct SealedAttach {
     pub image_bytes: Option<Vec<u8>>,
     pub image_type: Option<Vec<u8>>,
@@ -83,10 +83,10 @@ pub(crate) struct SealedAttach {
 }
 
 impl Store {
-    /// Расшифровать sealed blob-колонки вложения (image_bytes/file_name/
-    /// file_bytes) и image_type (META-1, legacy plain passes through).
-    /// Re-seal на диск не делаем (read-only).
-    /// Колонки post-SEC-1 ⇒ незапечатанное отвергается
+    /// Decrypt the sealed blob columns of an attachment (image_bytes/file_name/
+    /// file_bytes) and image_type (META-1, legacy plain passes through).
+    /// We do not re-seal to disk (read-only).
+    /// Post-SEC-1 columns ⇒ unsealed data is rejected
     /// (`STORE-ACCEPTS-UNSEALED-BLOBS`).
     pub(crate) fn open_attachment(
         &self,
@@ -114,7 +114,7 @@ impl Store {
     }
 }
 
-/// Сырая строка как лежит в БД (BLOB'ы ещё sealed/legacy, не распечатаны).
+/// Raw row as it sits in the DB (BLOBs still sealed/legacy, not opened).
 struct RawInbox {
     id: i64,
     from_hash: [u8; ADDRESS_LEN],
@@ -139,39 +139,39 @@ struct RawInbox {
     file_size: Option<i64>,
 }
 
-/// PROD-STORE-TX: аргументы [`Store::inbox_insert_full`] (RORO — мирроринг
-/// `EncodePayloadArgs` из REFACTOR-1; 11 полей одним вызовом вместо
-/// `inbox_insert` + 4 сеттера). Поля-`Option` соответствуют производным
-/// LXMF-данным (ttl / reply / wire-ts / attach), которые receive-path раньше
-/// дописывал отдельными UPDATE.
+/// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
+/// `EncodePayloadArgs` from REFACTOR-1; 11 fields in one call instead of
+/// `inbox_insert` + 4 setters). The `Option` fields correspond to derived
+/// LXMF data (ttl / reply / wire-ts / attach) that the receive path used to
+/// write in separate UPDATEs.
 pub struct InboxInsertFull<'a> {
     pub from_hash: [u8; ADDRESS_LEN],
     pub title: Option<&'a [u8]>,
     pub content: &'a [u8],
-    /// epoch-миллисекунды (копия получателя).
+    /// epoch milliseconds (the recipient's copy).
     pub received_at_ms: i64,
     pub expires_at_ms: Option<i64>,
     pub reply_quote: Option<&'a [u8]>,
-    /// LXMF wire-timestamp (секунды, f64) — идентичен на обеих сторонах.
+    /// LXMF wire timestamp (seconds, f64) — identical on both sides.
     pub lxmf_timestamp_f64: Option<f64>,
     pub image_bytes: Option<&'a [u8]>,
     pub image_type: Option<&'a str>,
     pub file_name: Option<&'a [u8]>,
     pub file_bytes: Option<&'a [u8]>,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: ключ дедупа —
-    /// `truncated_hash(подписанный LXMF-wire)`, тот же, что отправитель кладёт
-    /// в `outbox.msg_hash` и ждёт обратно в delivery-ACK'е. `Some` ⇒ повторная
-    /// доставка того же сообщения (пересылка при потерянном ACK; прямая
-    /// доставка + офлайн-конверт через propagation-ноду) молча схлопывается в
-    /// одну строку. `None` ⇒ строка вне дедупа (частичный индекс не сводит
-    /// NULL'ы вместе).
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the dedup key is
+    /// `truncated_hash(signed LXMF wire)`, the same one the sender stores
+    /// in `outbox.msg_hash` and waits for back in the delivery ACK. `Some` ⇒ a repeat
+    /// delivery of the same message (a resend after a lost ACK; a direct
+    /// delivery plus an offline envelope via a propagation node) silently collapses into
+    /// one row. `None` ⇒ the row is outside dedup (a partial index does not group
+    /// NULLs together).
     pub msg_hash: Option<&'a [u8; min_identity::TRUNCATED_HASH_LEN]>,
 }
 
 impl Store {
-    /// Вставка без дедупа — тестовый/legacy-хелпер. **Путь приёма обязан звать
-    /// [`Store::inbox_insert_full`]**: только он несёт `msg_hash`, а без него
-    /// повторная доставка того же сообщения даёт вторую строку в чате.
+    /// Insert without dedup — a test/legacy helper. **The receive path must call
+    /// [`Store::inbox_insert_full`]**: only it carries `msg_hash`, and without it
+    /// a repeat delivery of the same message yields a second row in the chat.
     pub fn inbox_insert(
         &self,
         from_hash: [u8; ADDRESS_LEN],
@@ -179,10 +179,10 @@ impl Store {
         content: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
-        // SEC-1 Tier-2: чувствительные колонки sealed под device-DEK
-        // (passthrough если DEK не задан — legacy backward-compat).
-        // SEC-9: при locked-Store seal_col вернёт Err(Locked) → caller
-        // warn+drop (higher-layer retransmit покрывает).
+        // SEC-1 Tier-2: sensitive columns sealed under the device DEK
+        // (passthrough if no DEK is set — legacy backward-compat).
+        // SEC-9: with a locked Store, seal_col returns Err(Locked) → the caller
+        // warns and drops (higher-layer retransmit covers it).
         let sealed_title: Option<Vec<u8>> = match title {
             Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
             None => None,
@@ -196,25 +196,25 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// PROD-STORE-TX: атомарная вставка входящего сообщения вместе со всеми
-    /// производными полями (expiry / reply-quote / wire-timestamp / вложение)
-    /// одним `INSERT`. Раньше receive-path делал `inbox_insert` + до 4
-    /// отдельных UPDATE-сеттеров, каждый — самостоятельный авто-commit ⇒ краш
-    /// между ними оставлял частичную строку (сообщение без цитаты/ts/картинки).
-    /// Один `INSERT` атомарен по гарантии SQLite — транзакция-обёртка не нужна.
-    /// SEC-9: `seal_col(content)` первым ⇒ `Err(Locked)` ДО любой записи
-    /// (caller спулит/дропает — точно как у `inbox_insert`). Oversized-вложение
-    /// (> `MAX_ATTACH_BYTES`) молча отбрасывается (обе blob-колонки → NULL),
-    /// сообщение сохраняется — зеркало прежнего `inbox_set_attachment` warn+keep
-    /// (наблюдаемость потери = PROD-OBS-CRASH).
+    /// PROD-STORE-TX: atomic insert of an incoming message together with all its
+    /// derived fields (expiry / reply-quote / wire timestamp / attachment) in one
+    /// `INSERT`. Previously the receive path did `inbox_insert` plus up to 4 separate
+    /// UPDATE setters, each its own auto-commit ⇒ a crash between them left a partial row
+    /// (a message without quote/ts/picture).
+    /// One `INSERT` is atomic by the SQLite guarantee — no wrapping transaction is needed.
+    /// SEC-9: `seal_col(content)` runs first ⇒ `Err(Locked)` BEFORE any write
+    /// (the caller spools/drops — exactly as for `inbox_insert`). An oversized attachment
+    /// (> `MAX_ATTACH_BYTES`) is silently dropped (both blob columns → NULL) while
+    /// the message is kept — mirrors the earlier `inbox_set_attachment` warn+keep
+    /// (the observability of the loss = PROD-OBS-CRASH).
     ///
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `INSERT OR IGNORE` по частичному
-    /// UNIQUE-индексу на `msg_hash` ⇒ `Ok(None)` = это сообщение уже лежит в
-    /// inbox'е, второй строки не появилось. Тип `Option`, а не «id = 0» как у
-    /// `roster_post_insert`: у sentinel-нуля слишком легко забыть проверку и
-    /// уехать сеттером в несуществующую строку. **`Ok(None)` не значит
-    /// «потеря»** — caller обязан всё равно подтвердить приём (иначе
-    /// отправитель будет слать повтор до самого TTL очереди).
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `INSERT OR IGNORE` on the partial
+    /// UNIQUE index on `msg_hash` ⇒ `Ok(None)` = this message is already in the
+    /// inbox, no second row appeared. The type is `Option`, not "id = 0" as in
+    /// `roster_post_insert`: a zero sentinel makes it too easy to forget the check and
+    /// slip into a setter on a nonexistent row. **`Ok(None)` does not mean
+    /// "loss"** — the caller must still acknowledge receipt (otherwise
+    /// the sender keeps resending until the queue TTL expires).
     pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<Option<i64>> {
         let sealed_content = self.seal_col(cells::INBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
@@ -225,8 +225,8 @@ impl Store {
             Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
             None => None,
         };
-        // Oversized ⇒ отбрасываем ОБА вложения (mirror `inbox_set_attachment`,
-        // который reject'ил пару), сообщение остаётся.
+        // Oversized ⇒ drop BOTH attachments (mirrors `inbox_set_attachment`,
+        // which rejected the pair); the message is kept.
         let attach_ok = crate::check_attach_size(a.image_bytes).is_ok()
             && crate::check_attach_size(a.file_bytes).is_ok();
         let (img_b, img_t, fname, fbytes) = if attach_ok {
@@ -267,38 +267,38 @@ impl Store {
                 a.msg_hash.map(|h| &h[..]),
             ],
         )?;
-        // `last_insert_rowid()` при ignored-INSERT'е вернул бы id ПРЕДЫДУЩЕЙ
-        // вставки — то есть чужую строку. Решает только счётчик изменений.
+        // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
+        // insert — i.e. someone else's row. Only the change counter decides.
         if changes == 0 {
             return Ok(None);
         }
         Ok(Some(self.conn.last_insert_rowid()))
     }
 
-    /// Возвращает последние `limit` сообщений (сначала свежие). Расшифровывает
-    /// sealed-колонки; legacy-plaintext строки (до SEC-1) при заданном DEK
-    /// молча мигрируются (per-row re-seal UPDATE). Two-phase: сначала
-    /// collect сырых строк (stmt финализируется), ПОТОМ decrypt+UPDATE —
-    /// иначе write-during-active-read = "database table is locked".
+    /// Returns the last `limit` messages (newest first). Decrypts
+    /// sealed columns; legacy-plaintext rows (before SEC-1), when a DEK is set,
+    /// are silently migrated (per-row re-seal UPDATE). Two-phase: first
+    /// collect the raw rows (the stmt is finalized), THEN decrypt+UPDATE —
+    /// otherwise write-during-active-read = "database table is locked".
     pub fn inbox_list(&self, limit: usize) -> Result<Vec<InboxEntry>> {
         self.inbox_list_inner(limit, true)
     }
 
-    /// PROD-ANDROID-ATTACH-RAM: как [`Store::inbox_list`], но БЕЗ расшифровки
-    /// больших blob-вложений — `image_bytes`/`file_bytes` остаются `None`,
-    /// `image_size`/`file_size` несут `length(...)`. `history()` (min-ffi)
-    /// использует этот вариант: байты ≤500 строк больше не держатся в RAM,
-    /// грузятся лениво через [`Store::inbox_get_attachment`]. Прочие sealed-
-    /// колонки (content/title/reply_quote/edit/file_name) расшифровываются как
-    /// обычно (малые). Legacy-миграция применяется так же.
+    /// PROD-ANDROID-ATTACH-RAM: like [`Store::inbox_list`], but WITHOUT decrypting
+    /// large blob attachments — `image_bytes`/`file_bytes` stay `None`,
+    /// and `image_size`/`file_size` carry `length(...)`. `history()` (min-ffi)
+    /// uses this variant: bytes of ≤500 rows are no longer held in RAM,
+    /// they are loaded lazily via [`Store::inbox_get_attachment`]. The other sealed
+    /// columns (content/title/reply_quote/edit/file_name) are decrypted as
+    /// usual (they are small). The legacy migration applies the same way.
     pub fn inbox_list_lite(&self, limit: usize) -> Result<Vec<InboxEntry>> {
         self.inbox_list_inner(limit, false)
     }
 
     fn inbox_list_inner(&self, limit: usize, load_bytes: bool) -> Result<Vec<InboxEntry>> {
-        // Blob-колонки (image_bytes/file_bytes) выбираем ТОЛЬКО при load_bytes
-        // (последними — индексы фиксированных колонок не зависят от режима).
-        // Размеры через length() — дёшево, без чтения blob в память.
+        // Blob columns (image_bytes/file_bytes) are selected ONLY with load_bytes
+        // (last — the indices of the fixed columns do not depend on the mode).
+        // Sizes via length() — cheap, without reading the blob into memory.
         let sql = if load_bytes {
             "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
                     CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
@@ -355,7 +355,7 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
-        }; // stmt здесь dropped → можно писать (миграция-UPDATE)
+        }; // stmt is dropped here → writes (migration UPDATE) are allowed
 
         let mut out = Vec::with_capacity(raw.len());
         for r in raw {
@@ -389,17 +389,17 @@ impl Store {
                     params![st, sc, sq, r.id],
                 )?;
             }
-            // MSGR-EDITDEL (v12): edit_content sealed под тем же DEK что и
-            // content/title. Legacy migrate здесь не задействован — в pre-v12
-            // БД колонки нет вовсе, поэтому незапечатанное в ней отвергается
+            // MSGR-EDITDEL (v12): edit_content is sealed under the same DEK as
+            // content/title. Legacy migration does not apply here — in pre-v12
+            // DBs the column does not exist at all, so unsealed data in it is rejected
             // (`open_col_sealed_only`, `STORE-ACCEPTS-UNSEALED-BLOBS`).
             let edit_content = match &r.edit_content {
                 Some(eb) => Some(self.open_col_sealed_only(cells::INBOX_EDIT_CONTENT, eb)?),
                 None => None,
             };
-            // MSGR-ATTACH/FILE persist (v17): sealed-колонки unseal'ятся как
-            // edit_content — и так же требуют печати (post-SEC-1 колонки).
-            // image_type и реакции sealed как TEXT-колонки (META-1).
+            // MSGR-ATTACH/FILE persist (v17): the sealed columns are unsealed like
+            // edit_content — and likewise require a seal (post-SEC-1 columns).
+            // image_type and the reactions are sealed as TEXT columns (META-1).
             let image_bytes = match &r.image_bytes {
                 Some(b) => Some(self.open_col_sealed_only(cells::INBOX_IMAGE_BYTES, b)?),
                 None => None,
@@ -441,11 +441,11 @@ impl Store {
         Ok(out)
     }
 
-    /// PROD-ANDROID-ATTACH-RAM: лениво загрузить байты вложения ОДНОЙ inbox-
-    /// строки по ключу `(peer=from_hash, lxmf_timestamp_f64)` — тот же primary-
-    /// резолвер, что MSGR-REACT/READ/EDITDEL. Расшифровывает sealed blob'ы
-    /// (mirror `inbox_list` decrypt-блок). `None` если строки нет (pre-v17 /
-    /// NULL lxmf_ts / неверный peer). Re-seal на диск не делаем (read-only).
+    /// PROD-ANDROID-ATTACH-RAM: lazily load the attachment bytes of ONE inbox
+    /// row by the key `(peer=from_hash, lxmf_timestamp_f64)` — the same primary
+    /// resolver as MSGR-REACT/READ/EDITDEL. Decrypts the sealed blobs
+    /// (mirrors the `inbox_list` decrypt block). `None` if there is no row (pre-v17 /
+    /// NULL lxmf_ts / wrong peer). We do not re-seal to disk (read-only).
     pub fn inbox_get_attachment(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -474,12 +474,12 @@ impl Store {
         }
     }
 
-    /// MSGR-ATTACH/FILE persist (v17, bug-2): задать вложение inbox-строки
-    /// post-`inbox_insert` (no-ripple сеттер, mirror `inbox_set_reply_quote`).
-    /// Receiver вызывает с `lxmf.image`/`lxmf.files.first()`. SEC-1 Tier-2:
-    /// `image_bytes`/`file_name`/`file_bytes` sealed под device-DEK;
-    /// `image_type` тоже (META-1). SEC-9: locked-Store ⇒ seal_col вернёт Err(Locked).
-    /// Все `None` = no-op-friendly (просто запишет NULL). Несуществующий id = no-op.
+    /// MSGR-ATTACH/FILE persist (v17, bug-2): set the attachment of an inbox row
+    /// after `inbox_insert` (a no-ripple setter, mirrors `inbox_set_reply_quote`).
+    /// The receiver calls it with `lxmf.image`/`lxmf.files.first()`. SEC-1 Tier-2:
+    /// `image_bytes`/`file_name`/`file_bytes` are sealed under the device DEK;
+    /// `image_type` too (META-1). SEC-9: a locked Store ⇒ seal_col returns Err(Locked).
+    /// All `None` = no-op-friendly (it simply writes NULL). A nonexistent id = no-op.
     pub fn inbox_set_attachment(
         &self,
         id: i64,
@@ -488,8 +488,8 @@ impl Store {
         file_name: Option<&[u8]>,
         file_bytes: Option<&[u8]>,
     ) -> Result<()> {
-        // PROD-STORE-RETENTION: отвергаем oversized blob ДО seal/UPDATE —
-        // ничего не пишем на диск (защита от unbounded роста / OOM).
+        // PROD-STORE-RETENTION: reject an oversized blob BEFORE seal/UPDATE —
+        // we write nothing to disk (guard against unbounded growth / OOM).
         crate::check_attach_size(image_bytes)?;
         crate::check_attach_size(file_bytes)?;
         let s_img: Option<Vec<u8>> = match image_bytes {
@@ -513,11 +513,11 @@ impl Store {
         Ok(())
     }
 
-    /// PROD-STORE-RETENTION: оставить только `keep_last_n` самых свежих строк
-    /// inbox (по `received_at_ms` DESC, tie-break по `id`), остальные удалить.
-    /// Глобально (не per-peer) — простой cap на рост таблицы. `keep_last_n <= 0`
-    /// удаляет всё. Возвращает число удалённых строк. Ещё НЕ вызывается из
-    /// node.rs (periodic-tick wiring — отложенный follow-up); покрыта unit-тестом.
+    /// PROD-STORE-RETENTION: keep only the `keep_last_n` newest rows of the
+    /// inbox (by `received_at_ms` DESC, tie-break by `id`) and delete the rest.
+    /// Global (not per-peer) — a simple cap on table growth. `keep_last_n <= 0`
+    /// deletes everything. Returns the number of deleted rows. Not yet called from
+    /// node.rs (periodic-tick wiring is a deferred follow-up); covered by a unit test.
     pub fn inbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "DELETE FROM inbox WHERE id NOT IN ( \
@@ -534,11 +534,11 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-EPHEMERAL (E2): задать/снять TTL-дедлайн входящей строки.
-    /// Recipient вызывает с `received_at_ms + ttl` (from-received —
-    /// mesh-задержка не должна истечь до доставки), декодировав
-    /// `fields[0xFD]={"min:ttl_s":…}` из LXMF. `None` = снять. No-ripple
-    /// (insert-сигнатуру не трогаем); несуществующий id = no-op.
+    /// MSGR-EPHEMERAL (E2): set/clear the TTL deadline of an incoming row.
+    /// The recipient calls it with `received_at_ms + ttl` (from the receive time —
+    /// mesh delay must not expire it before delivery), having decoded
+    /// `fields[0xFD]={"min:ttl_s":…}` from LXMF. `None` = clear. No-ripple
+    /// (the insert signature is untouched); a nonexistent id = no-op.
     pub fn inbox_set_expires(&self, id: i64, expires_at_ms: Option<i64>) -> Result<()> {
         self.conn.execute(
             "UPDATE inbox SET expires_at_ms = ?1 WHERE id = ?2",
@@ -547,14 +547,14 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-REPLY-persist (v7): задать/снять snapshot цитаты входящей строки.
-    /// Recipient вызывает после `inbox_insert` с `lxmf.reply_quote.as_deref()`
-    /// (LXMF wire `fields[0xFD]={"min:reply": …}`, R1 codec cap'нул на 120
-    /// chars / 512 bytes). `None` = снять. No-ripple-сеттер (зеркало
-    /// `inbox_set_expires`): insert-сигнатуру не трогаем, один UPDATE
-    /// дешевле, чем менять контракт. Несуществующий id = no-op.
-    /// SEC-1 Tier-2: sealed под device-DEK (фрагмент чужого сообщения).
-    /// SEC-9: при locked-Store seal_col вернёт Err(Locked).
+    /// MSGR-REPLY-persist (v7): set/clear the quote snapshot of an incoming row.
+    /// The recipient calls it after `inbox_insert` with `lxmf.reply_quote.as_deref()`
+    /// (LXMF wire `fields[0xFD]={"min:reply": …}`, the R1 codec capped it at 120
+    /// chars / 512 bytes). `None` = clear. No-ripple setter (mirrors
+    /// `inbox_set_expires`): the insert signature is untouched — one UPDATE
+    /// is cheaper than changing the contract. A nonexistent id = no-op.
+    /// SEC-1 Tier-2: sealed under the device DEK (a fragment of someone else's message).
+    /// SEC-9: with a locked Store, seal_col returns Err(Locked).
     pub fn inbox_set_reply_quote(&self, id: i64, quote: Option<&[u8]>) -> Result<()> {
         let sealed: Option<Vec<u8>> = match quote {
             Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
@@ -567,10 +567,10 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-READ (v8): задать sender-set LXMF wire-timestamp для inbox-строки
-    /// (`LxmfMessage.timestamp` parsed payload). Receiver вызывает после
-    /// `inbox_insert` тем же значением, что в `lxmf.timestamp` (f64 секунд).
-    /// No-ripple-сеттер (mirror `inbox_set_reply_quote`); NOT sealed.
+    /// MSGR-READ (v8): set the sender-set LXMF wire timestamp for an inbox row
+    /// (`LxmfMessage.timestamp` of the parsed payload). The receiver calls it after
+    /// `inbox_insert` with the same value as `lxmf.timestamp` (f64 seconds).
+    /// No-ripple setter (mirrors `inbox_set_reply_quote`); NOT sealed.
     pub fn inbox_set_lxmf_timestamp(&self, id: i64, ts_f64: f64) -> Result<()> {
         self.conn.execute(
             "UPDATE inbox SET lxmf_timestamp_f64 = ?1 WHERE id = ?2",
@@ -579,10 +579,10 @@ impl Store {
         Ok(())
     }
 
-    /// MSGR-READ (v8): максимальный sender-set wire-timestamp по входящим
-    /// от `peer_hash`. Receiver использует это значение как cursor для
-    /// отправки read-receipt'а пиру (`min:read_to = max_ts`). `None` если
-    /// сообщений от пира нет либо ни одно не имеет lxmf_timestamp_f64.
+    /// MSGR-READ (v8): the maximum sender-set wire timestamp over incoming rows
+    /// from `peer_hash`. The receiver uses this value as the cursor for
+    /// sending a read-receipt to the peer (`min:read_to = max_ts`). `None` if
+    /// there are no messages from the peer, or none has lxmf_timestamp_f64.
     pub fn inbox_max_lxmf_timestamp(&self, peer_hash: [u8; ADDRESS_LEN]) -> Result<Option<f64>> {
         let v: Option<f64> = self.conn.query_row(
             "SELECT MAX(lxmf_timestamp_f64) FROM inbox WHERE from_hash = ?1",
@@ -592,15 +592,15 @@ impl Store {
         Ok(v)
     }
 
-    /// MSGR-REACT (v9): задать/снять emoji-реакцию для inbox-строки,
-    /// идентифицируемой парой `(from_hash=peer_hash, lxmf_timestamp_f64=
-    /// target_ts_f64)`. Возвращает число обновлённых строк (0 = target
-    /// не найден — пред-v9 / NULL lxmf_ts; UI обычно показывает реакцию
-    /// оптимистично, но wire-side это no-op).
+    /// MSGR-REACT (v9): set/clear the emoji reaction for an inbox row,
+    /// identified by the pair `(from_hash=peer_hash, lxmf_timestamp_f64=
+    /// target_ts_f64)`. Returns the number of updated rows (0 = target
+    /// not found — pre-v9 / NULL lxmf_ts; the UI usually shows the reaction
+    /// optimistically, but the wire side is a no-op).
     ///
-    /// `emoji` пустой (`""`) ⇒ NULL обеих колонок слота (clear,
-    /// эквивалент «снять реакцию»). Не-пустой ⇒ записать + at_ms.
-    /// LWW-семантика per-slot (mine/theirs не пересекаются).
+    /// `emoji` empty (`""`) ⇒ NULL both columns of the slot (clear,
+    /// equivalent to "remove the reaction"). Non-empty ⇒ write + at_ms.
+    /// LWW semantics per slot (mine/theirs do not overlap).
     pub fn inbox_set_reaction(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -620,8 +620,8 @@ impl Store {
             (Some(emoji), Some(now_ms))
         };
         let emoji_val = self.seal_text(emoji_cell, emoji_val)?;
-        // SQL формируется из enum-маппа (whitelist колонок), НЕ из user-
-        // input — injection невозможен (только две константных пары).
+        // The SQL is built from an enum map (a column whitelist), NOT from user
+        // input — injection is impossible (only two constant pairs).
         let sql = format!(
             "UPDATE inbox SET {emoji_col} = ?3, {at_col} = ?4 \
              WHERE from_hash = ?1 AND lxmf_timestamp_f64 = ?2"
@@ -668,10 +668,10 @@ mod tests {
         assert!(store.inbox_list(1).unwrap()[0].read);
     }
 
-    // ── PROD-STORE-TX (атомарный insert_full) ─────────────────────────────
+    // ── PROD-STORE-TX (atomic insert_full) ─────────────────────────────
 
-    /// `inbox_insert_full` пишет все производные поля одним INSERT'ом и они
-    /// round-trip'ят через `inbox_list` (раньше — insert + 4 сеттера).
+    /// `inbox_insert_full` writes all derived fields in one INSERT, and they
+    /// round-trip through `inbox_list` (previously: insert + 4 setters).
     #[test]
     fn insert_full_roundtrips_all_fields() {
         let store = Store::open_in_memory().unwrap();
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(e.image_type.as_deref(), Some("png"));
         assert_eq!(e.file_name.as_deref(), Some(&b"doc.pdf"[..]));
         assert_eq!(e.file_bytes.as_deref(), Some(&b"%PDF-1.4"[..]));
-        // expires_at_ms (нет в InboxEntry — читаем колонку напрямую).
+        // expires_at_ms (not in InboxEntry — read the column directly).
         let exp: Option<i64> = store
             .conn
             .query_row(
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(exp, Some(9000));
     }
 
-    // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: дедуп по msg_hash ──────────
+    // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: dedup by msg_hash ──────────
 
     fn dedup_row(
         content: &'static [u8],
@@ -738,8 +738,8 @@ mod tests {
         }
     }
 
-    /// Повторная доставка того же сообщения (тот же `msg_hash`) не плодит
-    /// вторую строку, и второй вызов честно говорит об этом `Ok(None)`.
+    /// A repeat delivery of the same message (the same `msg_hash`) does not create
+    /// a second row, and the second call honestly reports this as `Ok(None)`.
     #[test]
     fn same_msg_hash_inserts_once() {
         let store = Store::open_in_memory().unwrap();
@@ -748,8 +748,8 @@ mod tests {
             .inbox_insert_full(dedup_row(b"hello", Some(h)))
             .unwrap();
         assert!(first.is_some(), "первая доставка кладёт строку");
-        // Байт-идентичный повтор: тот же wire ⇒ тот же хэш. Содержимое
-        // повторяем ДРУГОЕ намеренно — арбитр дедупа ровно один, индекс.
+        // Byte-identical repeat: the same wire ⇒ the same hash. The content is
+        // deliberately DIFFERENT on repeat — the dedup arbiter is one thing: the index.
         let second = store
             .inbox_insert_full(dedup_row(b"hello-again", Some(h)))
             .unwrap();
@@ -758,8 +758,8 @@ mod tests {
         assert_eq!(store.inbox_list(10).unwrap()[0].content, b"hello");
     }
 
-    /// Разные сообщения (разный хэш) — две строки. Контрфакт к тесту выше:
-    /// без него «дедуп» мог бы схлопывать вообще всё от одного пира.
+    /// Different messages (different hash) — two rows. A counterfactual to the test above:
+    /// without it, "dedup" could collapse everything from one peer.
     #[test]
     fn different_msg_hash_inserts_twice() {
         let store = Store::open_in_memory().unwrap();
@@ -774,9 +774,9 @@ mod tests {
         assert_eq!(store.inbox_list(10).unwrap().len(), 2);
     }
 
-    /// `msg_hash = NULL` (строки до миграции 0022 и пути без хэша) остаются
-    /// ВНЕ дедупа: частичный индекс не сводит NULL'ы вместе. Иначе первое же
-    /// сообщение без хэша заблокировало бы все последующие.
+    /// `msg_hash = NULL` (rows before migration 0022 and paths without a hash) stay
+    /// OUTSIDE dedup: a partial index does not group NULLs together. Otherwise the first
+    /// message without a hash would block all subsequent ones.
     #[test]
     fn null_msg_hash_rows_are_not_deduped() {
         let store = Store::open_in_memory().unwrap();
@@ -791,8 +791,8 @@ mod tests {
         assert_eq!(store.inbox_list(10).unwrap().len(), 2);
     }
 
-    /// SEC-9: locked-Store ⇒ `inbox_insert_full` возвращает Err(Locked) ДО
-    /// какой-либо записи (атомарность: ни частичной, ни полной строки).
+    /// SEC-9: a locked Store ⇒ `inbox_insert_full` returns Err(Locked) BEFORE
+    /// any write (atomicity: neither a partial nor a full row).
     #[test]
     fn insert_full_locked_writes_nothing() {
         let path = tmpdb();
@@ -838,8 +838,8 @@ mod tests {
         [0x7C; 32]
     }
 
-    /// Raw BLOB колонки `content` строки (минуя расшифровку) — для проверки
-    /// что на диске реально ciphertext, а не plaintext.
+    /// Raw BLOB of the row's `content` column (bypassing decryption) — to verify
+    /// that the disk really holds ciphertext, not plaintext.
     fn raw_content(store: &Store, id: i64) -> Vec<u8> {
         store
             .conn
@@ -864,14 +864,14 @@ mod tests {
                     1000,
                 )
                 .unwrap();
-            // На диске — ciphertext (MNK1), НЕ plaintext.
+            // On disk — ciphertext (MNK1), NOT plaintext.
             let raw = raw_content(&store, id);
             assert!(
                 min_crypto::at_rest::is_sealed(&raw),
                 "content sealed на диске"
             );
             assert!(!raw.windows(11).any(|w| w == b"secret-body"));
-            // list расшифровывает обратно byte-exact.
+            // list decrypts back byte-exact.
             let list = store.inbox_list(10).unwrap();
             assert_eq!(list[0].content, b"secret-body");
             assert_eq!(list[0].title.as_deref(), Some(&b"secret-title"[..]));
@@ -882,15 +882,15 @@ mod tests {
     #[test]
     fn legacy_plaintext_row_migrates_on_read() {
         let path = tmpdb();
-        // 1) записать legacy plaintext (DEK не задан).
+        // 1) write legacy plaintext (no DEK set).
         {
             let store = Store::open(&path, None).unwrap();
             store
                 .inbox_insert([3; ADDRESS_LEN], Some(b"t"), b"legacy-msg", 500)
                 .unwrap();
         }
-        // 2) переоткрыть с DEK → read должен расшифровать-как-legacy +
-        //    мигрировать (re-seal) → на диске станет ciphertext.
+        // 2) reopen with a DEK → read must decrypt-as-legacy +
+        //    migrate (re-seal) → the disk will hold ciphertext.
         {
             let store = Store::open(&path, Some(dek())).unwrap();
             let list = store.inbox_list(10).unwrap();
@@ -901,7 +901,7 @@ mod tests {
                 min_crypto::at_rest::is_sealed(&raw),
                 "legacy-строка мигрирована в sealed на read"
             );
-            // повторный read (уже sealed) — тоже корректно.
+            // a repeat read (already sealed) — also correct.
             assert_eq!(store.inbox_list(10).unwrap()[0].content, b"legacy-msg");
         }
         let _ = std::fs::remove_file(&path);
@@ -923,7 +923,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    // ── MSGR-EPHEMERAL E2-примитив: inbox_set_expires ─────────────────────
+    // ── MSGR-EPHEMERAL E2 primitive: inbox_set_expires ─────────────────────
 
     #[test]
     fn set_expires_then_purge_removes_inbox_row() {
@@ -949,7 +949,7 @@ mod tests {
         let id = store
             .inbox_insert([1; ADDRESS_LEN], None, b"answer", 1000)
             .unwrap();
-        // До set: None.
+        // Before set: None.
         assert!(store.inbox_list(1).unwrap()[0].reply_quote.is_none());
         store
             .inbox_set_reply_quote(id, Some(b"orig msg snippet"))
@@ -958,15 +958,15 @@ mod tests {
             store.inbox_list(1).unwrap()[0].reply_quote.as_deref(),
             Some(&b"orig msg snippet"[..])
         );
-        // Снять через None.
+        // Clear via None.
         store.inbox_set_reply_quote(id, None).unwrap();
         assert!(store.inbox_list(1).unwrap()[0].reply_quote.is_none());
     }
 
     #[test]
     fn inbox_reply_quote_sealed_at_rest() {
-        // SEC-1 Tier-2: фрагмент чужого сообщения = чувствительный контент,
-        // ciphertext на диске.
+        // SEC-1 Tier-2: a fragment of someone else's message = sensitive content,
+        // ciphertext on disk.
         let path = tmpdb();
         {
             let store = Store::open(&path, Some(dek())).unwrap();
@@ -989,7 +989,7 @@ mod tests {
                 "reply_quote sealed на диске"
             );
             assert!(!raw.windows(15).any(|w| w == b"sensitive-quote"));
-            // list расшифровывает обратно.
+            // list decrypts back.
             assert_eq!(
                 store.inbox_list(1).unwrap()[0].reply_quote.as_deref(),
                 Some(&b"sensitive-quote"[..])
@@ -1006,7 +1006,7 @@ mod tests {
         let id = store
             .inbox_insert([1; ADDRESS_LEN], None, b"caption", 1000)
             .unwrap();
-        // До set: всё None.
+        // Before set: everything None.
         let row = &store.inbox_list(1).unwrap()[0];
         assert!(row.image_bytes.is_none());
         assert!(row.file_bytes.is_none());
@@ -1019,7 +1019,7 @@ mod tests {
         assert_eq!(row.image_type.as_deref(), Some("png"));
         assert!(row.file_name.is_none());
 
-        // Файл (имя+байты), картинку снять (None).
+        // File (name + bytes), clear the picture (None).
         store
             .inbox_set_attachment(id, None, None, Some(b"doc.pdf"), Some(b"%PDF-data"))
             .unwrap();
@@ -1031,9 +1031,9 @@ mod tests {
 
     // ── PROD-ANDROID-ATTACH-RAM: lite-list + lazy get_attachment ─────────
 
-    /// `inbox_list_lite` НЕ несёт байт вложений (image_bytes/file_bytes=None),
-    /// но даёт `image_size`/`file_size` (length) + image_type/file_name.
-    /// `inbox_list` (full) по-прежнему несёт байты И размеры.
+    /// `inbox_list_lite` does NOT carry attachment bytes (image_bytes/file_bytes=None),
+    /// but gives `image_size`/`file_size` (length) + image_type/file_name.
+    /// `inbox_list` (full) still carries both the bytes AND the sizes.
     #[test]
     fn inbox_list_lite_omits_bytes_keeps_size() {
         let store = Store::open_in_memory().unwrap();
@@ -1046,15 +1046,15 @@ mod tests {
                 expires_at_ms: None,
                 reply_quote: None,
                 lxmf_timestamp_f64: Some(42.0),
-                image_bytes: Some(b"\x89PNG-12byte"), // 11 байт
+                image_bytes: Some(b"\x89PNG-12byte"), // 11 bytes
                 image_type: Some("png"),
                 file_name: Some(b"doc.pdf"),
-                file_bytes: Some(b"%PDF-data!"), // 10 байт
+                file_bytes: Some(b"%PDF-data!"), // 10 bytes
                 msg_hash: None,
             })
             .unwrap();
 
-        // lite: байт нет, размеры и метаданные есть.
+        // lite: no bytes, but sizes and metadata are present.
         let lite = &store.inbox_list_lite(10).unwrap()[0];
         assert!(lite.image_bytes.is_none(), "lite не грузит image_bytes");
         assert!(lite.file_bytes.is_none(), "lite не грузит file_bytes");
@@ -1064,7 +1064,7 @@ mod tests {
         assert_eq!(lite.file_name.as_deref(), Some(&b"doc.pdf"[..]));
         assert_eq!(lite.content, b"caption");
 
-        // full: байты И размеры.
+        // full: both bytes AND sizes.
         let full = &store.inbox_list(10).unwrap()[0];
         assert_eq!(full.image_bytes.as_deref(), Some(&b"\x89PNG-12byte"[..]));
         assert_eq!(full.file_bytes.as_deref(), Some(&b"%PDF-data!"[..]));
@@ -1072,8 +1072,8 @@ mod tests {
         assert_eq!(full.file_size, Some(10));
     }
 
-    /// `inbox_get_attachment` грузит байты по (peer, lxmf_ts); None для
-    /// несуществующей строки (неверный ts / peer).
+    /// `inbox_get_attachment` loads the bytes by (peer, lxmf_ts); None for a
+    /// nonexistent row (wrong ts / peer).
     #[test]
     fn inbox_get_attachment_roundtrip_and_missing() {
         let store = Store::open_in_memory().unwrap();
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(got.file_name.as_deref(), Some(&b"a.bin"[..]));
         assert_eq!(got.file_bytes.as_deref(), Some(&b"file-bytes"[..]));
 
-        // Неверный ts → None; неверный peer → None.
+        // Wrong ts → None; wrong peer → None.
         assert!(store.inbox_get_attachment(peer, 9.9).unwrap().is_none());
         assert!(store
             .inbox_get_attachment([0xCC; ADDRESS_LEN], 7.5)
@@ -1111,7 +1111,7 @@ mod tests {
 
     #[test]
     fn inbox_attachment_sealed_at_rest() {
-        // SEC-1 Tier-2: байты картинки/файла + имя = ciphertext на диске;
+        // SEC-1 Tier-2: the bytes of the picture/file + name = ciphertext on disk;
         // image_type sealed too since META-1 (checked in
         // `inbox_reactions_and_image_type_sealed_at_rest`).
         let path = tmpdb();
@@ -1142,7 +1142,7 @@ mod tests {
                 "image_bytes sealed"
             );
             assert!(!raw_img.windows(12).any(|w| w == b"secret-image"));
-            // list расшифровывает byte-exact.
+            // list decrypts byte-exact.
             let row = &store.inbox_list(1).unwrap()[0];
             assert_eq!(row.image_bytes.as_deref(), Some(&b"secret-image"[..]));
             assert_eq!(row.file_name.as_deref(), Some(&b"secret.pdf"[..]));
@@ -1158,7 +1158,7 @@ mod tests {
             .inbox_insert([1; ADDRESS_LEN], None, b"x", 1000)
             .unwrap();
         store.inbox_set_expires(id, Some(100)).unwrap();
-        store.inbox_set_expires(id, None).unwrap(); // снять
+        store.inbox_set_expires(id, None).unwrap(); // clear
         assert_eq!(store.purge_expired(9_999).unwrap(), 0);
         assert_eq!(store.inbox_list(10).unwrap().len(), 1);
     }
@@ -1167,8 +1167,8 @@ mod tests {
 
     #[test]
     fn inbox_set_reaction_mine_then_theirs_independent_slots() {
-        // Два слота в одной строке независимы: mine vs theirs пишутся в
-        // разные колонки, LWW per-slot.
+        // Two slots in one row are independent: mine vs theirs are written into
+        // different columns, LWW per slot.
         let store = Store::open_in_memory().unwrap();
         let alice = [0xAA; ADDRESS_LEN];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
@@ -1201,7 +1201,7 @@ mod tests {
 
     #[test]
     fn inbox_set_reaction_empty_emoji_clears_slot() {
-        // Empty emoji (wire unreact) ⇒ NULL обеих колонок слота.
+        // Empty emoji (wire unreact) ⇒ NULL both columns of the slot.
         let store = Store::open_in_memory().unwrap();
         let alice = [0xAA; ADDRESS_LEN];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
@@ -1221,20 +1221,20 @@ mod tests {
 
     #[test]
     fn inbox_set_reaction_no_match_returns_zero() {
-        // Target_ts/peer не найдены ⇒ 0 affected, не ошибка. Например,
-        // legacy-row без lxmf_timestamp_f64 (NULL) или неверный peer.
+        // Target_ts/peer not found ⇒ 0 affected, not an error. For example,
+        // a legacy row without lxmf_timestamp_f64 (NULL) or a wrong peer.
         let store = Store::open_in_memory().unwrap();
         let alice = [0xAA; ADDRESS_LEN];
         let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
-        let _ = id; // namespace_кl
-                    // ts не выставлен ⇒ NULL ≠ 1.5
+        let _ = id; // namespace_kl
+                    // ts not set ⇒ NULL ≠ 1.5
         assert_eq!(
             store
                 .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
                 .unwrap(),
             0
         );
-        // правильный ts, но чужой peer:
+        // correct ts, but another peer:
         store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
         let other = [0xBB; ADDRESS_LEN];
         assert_eq!(
@@ -1243,7 +1243,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        // целевой ОК:
+        // target OK:
         assert_eq!(
             store
                 .inbox_set_reaction(alice, 1.5, ReactionSide::Mine, "👍", 2_000)
@@ -1257,7 +1257,7 @@ mod tests {
     #[test]
     fn inbox_gc_keeps_newest_n() {
         let store = Store::open_in_memory().unwrap();
-        // 5 строк, received_at_ms = 100..500.
+        // 5 rows, received_at_ms = 100..500.
         for i in 1..=5 {
             store
                 .inbox_insert(
@@ -1268,17 +1268,17 @@ mod tests {
                 )
                 .unwrap();
         }
-        // Оставить 2 самых свежих → удалить 3.
+        // Keep the 2 newest → delete 3.
         let removed = store.inbox_gc(2).unwrap();
         assert_eq!(removed, 3);
         let list = store.inbox_list(10).unwrap();
         assert_eq!(list.len(), 2);
-        // Самые свежие — m5 (500) и m4 (400), DESC.
+        // The newest are m5 (500) and m4 (400), DESC.
         assert_eq!(list[0].content, b"m5");
         assert_eq!(list[1].content, b"m4");
-        // Повторный GC с тем же N — no-op.
+        // Repeat GC with the same N — no-op.
         assert_eq!(store.inbox_gc(2).unwrap(), 0);
-        // keep_last_n=0 → всё.
+        // keep_last_n=0 → everything.
         assert_eq!(store.inbox_gc(0).unwrap(), 2);
         assert!(store.inbox_list(10).unwrap().is_empty());
     }
@@ -1291,7 +1291,7 @@ mod tests {
             .inbox_insert([1; ADDRESS_LEN], None, b"caption", 1000)
             .unwrap();
         let big = vec![0u8; MAX_ATTACH_BYTES + 1];
-        // image_bytes oversized → отклонено, ничего не записано.
+        // image_bytes oversized → rejected, nothing written.
         let err = store
             .inbox_set_attachment(id, Some(&big), Some("png"), None, None)
             .unwrap_err();
@@ -1300,17 +1300,17 @@ mod tests {
             StoreError::AttachmentTooLarge { size, max }
                 if size == MAX_ATTACH_BYTES + 1 && max == MAX_ATTACH_BYTES
         ));
-        // На диске вложения нет (текст сообщения цел).
+        // No attachment on disk (the message text is intact).
         let row = &store.inbox_list(1).unwrap()[0];
         assert!(row.image_bytes.is_none());
         assert_eq!(row.content, b"caption");
-        // file_bytes тоже проверяется.
+        // file_bytes is checked too.
         let err2 = store
             .inbox_set_attachment(id, None, None, Some(b"f.bin"), Some(&big))
             .unwrap_err();
         assert!(matches!(err2, StoreError::AttachmentTooLarge { .. }));
         assert!(store.inbox_list(1).unwrap()[0].file_bytes.is_none());
-        // Ровно на лимите — OK.
+        // Exactly at the limit — OK.
         let ok = vec![0u8; MAX_ATTACH_BYTES];
         store
             .inbox_set_attachment(id, Some(&ok), Some("png"), None, None)
@@ -1326,8 +1326,8 @@ mod tests {
 
     #[test]
     fn inbox_max_lxmf_timestamp_returns_max_per_peer() {
-        // MSGR-READ S2: helper для receiver-cursor'а — MAX(lxmf_ts) по
-        // пиру, NULL/other-peer не учитываются.
+        // MSGR-READ S2: helper for the receiver cursor — MAX(lxmf_ts) by
+        // peer; NULL/other-peer rows are not counted.
         let store = Store::open_in_memory().unwrap();
         let alice = [0xAA; ADDRESS_LEN];
         let bob = [0xBB; ADDRESS_LEN];
@@ -1337,7 +1337,7 @@ mod tests {
         let id_bob = store.inbox_insert(bob, None, b"bob", 4000).unwrap();
         store.inbox_set_lxmf_timestamp(id1, 1.5).unwrap();
         store.inbox_set_lxmf_timestamp(id2, 2.5).unwrap();
-        // id3 без timestamp — не должен влиять.
+        // id3 without a timestamp — must not affect it.
         store.inbox_set_lxmf_timestamp(id_bob, 9.9).unwrap();
         let _ = id3;
 
@@ -1349,19 +1349,19 @@ mod tests {
 
     // ── STORE-ACCEPTS-UNSEALED-BLOBS ──────────────────────────────────────
 
-    /// Колонки, заведённые ПОСЛЕ SEC-1 (`edit_content` v12,
-    /// `image_bytes`/`file_name`/`file_bytes` v17), legacy-plaintext содержать
-    /// не могут **по построению**: в pre-SEC-1 БД их нет вовсе — это записано
-    /// в самом коде выше («edit_content в pre-v12 БД отсутствует»). Значит
-    /// незапечатанный blob в них — не наследие, а чужая запись в файл БД, и
-    /// приниматься он не должен.
+    /// Columns added AFTER SEC-1 (`edit_content` v12,
+    /// `image_bytes`/`file_name`/`file_bytes` v17) cannot contain legacy plaintext
+    /// **by construction**: pre-SEC-1 DBs do not have them at all — this is recorded
+    /// in the code above itself ("edit_content is absent in pre-v12 DBs"). So an
+    /// unsealed blob there is not legacy data but a foreign write to the DB file, and
+    /// it must not be accepted.
     ///
-    /// ДО правки `inbox_list` отдавал подложенный открытый текст наверх как
-    /// подлинное содержимое, `inbox_get_attachment` — тоже.
+    /// BEFORE the fix, `inbox_list` handed the planted plaintext up as genuine content,
+    /// and so did `inbox_get_attachment`.
     ///
-    /// Контрольная рука обязательна с обеих сторон: (а) нетронутая строка
-    /// читается, иначе зеленел бы отказ вообще всему; (б) legacy-режим без DEK
-    /// по-прежнему passthrough, иначе правка ломала бы pre-SEC-1 БД.
+    /// A control arm is required on both sides: (a) an untouched row must read
+    /// correctly, or the refusal would fail everything; (b) legacy mode without a DEK
+    /// still passes through, otherwise the change would break pre-SEC-1 DBs.
     #[test]
     fn post_sec1_columns_refuse_unsealed_blobs() {
         let path = tmpdb();
@@ -1392,15 +1392,15 @@ mod tests {
                 )
                 .unwrap();
 
-            // (а) контроль сцены: всё запечатано — строка читается.
+            // (a) scene control: everything is sealed — the row reads back.
             let list = store.inbox_list(10).unwrap();
             assert_eq!(list.len(), 1, "справка: сцена собрана");
             assert_eq!(list[0].edit_content.as_deref(), Some(&b"edited"[..]));
             assert_eq!(list[0].file_name.as_deref(), Some(&b"f.pdf"[..]));
 
-            // Подмена: чужая запись кладёт ОТКРЫТЫЙ текст в каждую из трёх
-            // post-SEC-1 колонок. Считаем подменённые — ноль без счётчика
-            // значил бы «не видно», а не «нет».
+            // Tampering: a foreign write plants PLAINTEXT into each of the three
+            // post-SEC-1 columns. Counting the tampered ones: zero without a counter
+            // would mean "not visible", not "none".
             let mut planted = 0usize;
             for col in ["edit_content", "image_bytes", "file_name"] {
                 planted += store
@@ -1426,7 +1426,7 @@ mod tests {
             );
         }
         let _ = std::fs::remove_file(&path);
-        // (б) контроль: без DEK (pre-SEC-1 режим) passthrough сохранён.
+        // (b) control: without a DEK (pre-SEC-1 mode) passthrough is preserved.
         // META-1: the keyed file above is SQLCipher-encrypted and does not
         // open without its key, so the control runs on a plain database.
         {

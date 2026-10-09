@@ -1,99 +1,100 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Propagation queue — store-and-forward для оффлайн-получателей (Шаг 4.5 MVP).
+//! Propagation queue — store-and-forward for offline recipients (Step 4.5 MVP).
 //!
 //! MVP-scope: client→single-node delivery + client-pull. Node-to-node peering
-//! (требует RNS Resource, gap-G6) отложено. Дедуп — по `transient_id`
-//! (`full_hash(lxmf_bytes)`, естественный PRIMARY KEY → `ON CONFLICT
-//! (transient_id) DO NOTHING` идемпотентен). TTL-eviction по `received_at_ms` (LXMF `MESSAGE_EXPIRY` 30д).
+//! (requires RNS Resource, gap-G6) is deferred. Dedup is by `transient_id`
+//! (`full_hash(lxmf_bytes)`, natural PRIMARY KEY → `ON CONFLICT
+//! (transient_id) DO NOTHING` is idempotent). TTL eviction by `received_at_ms`
+//! (LXMF `MESSAGE_EXPIRY` 30d).
 //!
-//! Жизненный цикл строки:
-//!   store (ingestion от клиента) → list_for_dest (pull получателем) →
-//!   delete (ack после подтверждённой доставки) | gc (истёк TTL).
+//! Row lifecycle:
+//!   store (ingestion from the client) → list_for_dest (pull by the recipient) →
+//!   delete (ack after confirmed delivery) | gc (TTL expired).
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
 use crate::{cells, Result, Store};
 
-/// `PROP-NODE-STATS-ABSENT`: снимок очереди пересылки для оператора.
+/// `PROP-NODE-STATS-ABSENT`: a snapshot of the forwarding queue for the operator.
 ///
-/// «Кто заливает» сюда НЕ входит и входить не может: таблица
-/// `propagation_queue` (миграция `0004`) колонки загружающего не имеет, и
-/// заводить её значило бы вести на ноде журнал «кто, когда и кому» — ровно
-/// те метаданные, ради отсутствия которых нода и не читает конверты.
-/// Ответ на третий вопрос оператора — отказ по построению, а не пробел.
+/// "Who uploads" is NOT included here and cannot be: the table
+/// `propagation_queue` (migration `0004`) has no uploader column, and
+/// adding one would mean keeping a log on the node of "who, when and to whom" — exactly
+/// the metadata whose absence is why the node does not read envelopes at all.
+/// The answer to the operator's third question is a refusal by construction, not a gap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropagationStats {
-    /// Строк в очереди.
+    /// Rows in the queue.
     pub rows: i64,
-    /// Сумма `msg_size` (открытая длина конвертов, не размер sealed-блоба).
+    /// Sum of `msg_size` (open envelope length, not the size of the sealed blob).
     pub bytes: i64,
-    /// Различных получателей.
+    /// Distinct recipients.
     pub dests: i64,
-    /// Момент приёма самой старой строки; `None` — очередь пуста.
+    /// Receipt time of the oldest row; `None` means the queue is empty.
     pub oldest_received_at_ms: Option<i64>,
 }
 
-/// Одна очередённая для пересылки LXMF-запись.
+/// One LXMF record queued for forwarding.
 #[derive(Debug, Clone)]
 pub struct PropagationEntry {
-    /// `RNS.Identity.full_hash(lxmf_bytes)` — дедуп-ключ.
+    /// `RNS.Identity.full_hash(lxmf_bytes)`, the dedup key.
     pub transient_id: Vec<u8>,
-    /// Destination получателя (16B).
+    /// Recipient's destination (16B).
     pub dest_hash: Vec<u8>,
-    /// Сырые байты LXMF-сообщения (как пришли по Link).
+    /// Raw LXMF message bytes (as received over the Link).
     pub payload: Vec<u8>,
-    /// Локальное время приёма, epoch ms (база TTL).
+    /// Local receipt time, epoch ms (the TTL base).
     pub received_at_ms: i64,
-    /// Размер payload в байтах.
+    /// Payload size in bytes.
     pub msg_size: i64,
-    /// Значение stamp-PoW; `None` если stamp отсутствует (SEC-2: храним всегда).
+    /// Stamp-PoW value; `None` if the stamp is absent (SEC-2: always stored).
     pub stamp_value: Option<i64>,
 }
 
-/// `PKT-F10d` G1: результат [`Store::propagation_index_for_dest`].
+/// `PKT-F10d` G1: result of [`Store::propagation_index_for_dest`].
 ///
-/// Пропущенные строки возвращаются числом, а не проглатываются: у `min-store`
-/// нет логгера, и молчаливый ноль в списке читался бы как «очередь пуста»
-/// вместо «этих строк синк не адресует».
+/// Skipped rows are returned as a count rather than swallowed: `min-store`
+/// has no logger, and a silent zero in the list would read as "queue is empty"
+/// instead of "sync does not address these rows".
 ///
-/// `PROP-SYNC-LEGACY-TID`: после cutover'а `0026_propagation_transient_id_cutover`
-/// строк чужой ширины в БД не остаётся, поэтому счётчик из «сколько мы молча
-/// теряем» превратился в **сигнализацию**: ненулевое значение означает, что
-/// появился НОВЫЙ продюсер чужой ширины (например ожил мёртвый батч-путь
-/// `min_lxmf::transient_id`), и это баг, а не наследство.
+/// `PROP-SYNC-LEGACY-TID`: after the cutover `0026_propagation_transient_id_cutover`
+/// no foreign-width rows remain in the DB, so the counter that used to count "how many we
+/// silently lose" has become an **alarm**: a non-zero value means that
+/// a NEW producer of foreign width has appeared (e.g. the dead batch path
+/// `min_lxmf::transient_id` came back to life), and that is a bug, not legacy.
 #[derive(Debug, Clone, Default)]
 pub struct PropagationIndex {
-    /// `(transient_id, msg_size)`, мелкое первым.
+    /// `(transient_id, msg_size)`, smallest first.
     pub entries: Vec<(Vec<u8>, i64)>,
-    /// Сколько строк отброшено из-за чужой ширины `transient_id`.
+    /// How many rows were dropped due to a foreign `transient_id` width.
     pub skipped_foreign_width: usize,
 }
 
 impl Store {
-    /// SEC-14: запечатать propagation `payload` под device-DEK с отдельным
-    /// HKDF-доменом `min-store-prop-v1`. `dek=None && !locked` →
+    /// SEC-14: seal the propagation `payload` under the device DEK with a separate
+    /// HKDF domain `min-store-prop-v1`. `dek=None && !locked` →
     /// passthrough (legacy plaintext, backward-compat). `locked=true` →
-    /// `Err(Locked)` (зеркало `seal_col`).
+    /// `Err(Locked)` (mirrors `seal_col`).
     fn seal_propagation_payload(&self, plain: &[u8]) -> Result<Vec<u8>> {
         self.seal_col(cells::PROPAGATION_PAYLOAD, plain)
     }
 
-    /// SEC-14: расшифровать propagation `payload`. Возвращает `(plain,
-    /// was_legacy)`: `was_legacy=true` — строка хранилась plaintext, а DEK
-    /// задан → caller мигрирует (re-seal UPDATE). Битый sealed-blob →
+    /// SEC-14: decrypt the propagation `payload`. Returns `(plain,
+    /// was_legacy)`: `was_legacy=true` means the row was stored as plaintext while a DEK
+    /// is set → the caller migrates it (re-seal UPDATE). A corrupt sealed blob →
     /// `StoreError::Decrypt` (loud).
     fn open_propagation_payload(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
         self.open_col(cells::PROPAGATION_PAYLOAD, stored)
     }
 
-    /// Положить сообщение в очередь пересылки. Идемпотентно по `transient_id`:
-    /// повторная доставка того же сообщения — no-op. Возвращает `true`, если
-    /// строка реально добавлена (новая), `false` — дубликат (уже была).
+    /// Put a message into the forwarding queue. Idempotent by `transient_id`:
+    /// redelivery of the same message is a no-op. Returns `true` if the
+    /// row was actually added (new), `false` means a duplicate (already present).
     ///
-    /// SEC-14: `payload` запечатывается под device-DEK перед INSERT (отдельный
-    /// HKDF-домен от inbox/outbox). `msg_size` остаётся РАЗМЕРОМ ОТКРЫТОГО
-    /// payload (метаданные для UI/throttle); sealed-blob больше из-за header.
+    /// SEC-14: `payload` is sealed under the device DEK before INSERT (a separate
+    /// HKDF domain from inbox/outbox). `msg_size` stays the SIZE OF THE OPEN
+    /// payload (metadata for UI/throttle); the sealed blob is larger due to the header.
     pub fn propagation_store(
         &self,
         transient_id: &[u8],
@@ -197,31 +198,31 @@ impl Store {
         Ok(())
     }
 
-    /// Все очередённые сообщения для получателя, FIFO по времени приёма
-    /// (старые первыми — порядок доставки при pull).
+    /// All queued messages for the recipient, FIFO by receipt time
+    /// (oldest first: the delivery order on pull).
     ///
-    /// SEC-14: расшифровывает payload каждого row через `open_propagation_payload`.
-    /// Legacy-plaintext строки (до SEC-14) при заданном DEK молча мигрируются
-    /// (per-row re-seal UPDATE). Two-phase: collect raw rows, ПОТОМ
-    /// decrypt+UPDATE — иначе write-during-active-read = "database is locked".
+    /// SEC-14: decrypts each row's payload via `open_propagation_payload`.
+    /// Legacy plaintext rows (before SEC-14) are silently migrated when a DEK is set
+    /// (per-row re-seal UPDATE). Two-phase: collect raw rows, THEN
+    /// decrypt+UPDATE — otherwise write-during-active-read = "database is locked".
     pub fn propagation_list_for_dest(&self, dest_hash: &[u8]) -> Result<Vec<PropagationEntry>> {
         self.propagation_list_for_dest_limited(dest_hash, 0)
     }
 
-    /// [`Self::propagation_list_for_dest`], но не больше `limit` строк
-    /// (`0` = без ограничения).
+    /// [`Self::propagation_list_for_dest`], but no more than `limit` rows
+    /// (`0` = no limit).
     ///
-    /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: у выборки есть колонка
-    /// `payload`, то есть каждая лишняя строка — это тело конверта, поднятое
-    /// в память и расшифрованное. Вызывающему из `node_loop` их нужно не
-    /// больше, чем разрешает `max_concurrent_deliveries`, а тик добора идёт
-    /// с периодом в полсекунды, поэтому «прочитать всё и взять четыре»
-    /// стоило целой очереди на каждый тик.
+    /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: the query has a `payload` column,
+    /// so every extra row is an envelope body loaded
+    /// into memory and decrypted. The `node_loop` caller needs no more of them than
+    /// `max_concurrent_deliveries` allows, and the pickup tick runs
+    /// every half second, so "read everything and take four"
+    /// cost a whole queue on every tick.
     ///
-    /// `LIMIT` стоит **в самом SQL**, а не отсечкой после сбора: иначе
-    /// SQLite всё равно поднял бы все blob'ы, и правка была бы косметикой.
-    /// Порядок тот же — FIFO по времени приёма, — значит ограничение режет
-    /// хвост, а не середину, и голова очереди достаётся целиком.
+    /// `LIMIT` is applied **inside the SQL**, not as a cut after collection: otherwise
+    /// SQLite would still load all the blobs, and the change would be cosmetic.
+    /// The order is unchanged (FIFO by receipt time), so the limit cuts
+    /// the tail, not the middle, and the head of the queue is taken whole.
     pub fn propagation_list_for_dest_limited(
         &self,
         dest_hash: &[u8],
@@ -235,7 +236,7 @@ impl Store {
             msg_size: i64,
             stamp_value: Option<i64>,
         }
-        // `0` ⇒ без ограничения: `LIMIT -1` — штатная форма SQLite для «все».
+        // `0` ⇒ no limit: `LIMIT -1` is SQLite's standard form for "all".
         let sql_limit: i64 = if limit == 0 {
             -1
         } else {
@@ -282,24 +283,24 @@ impl Store {
         Ok(out)
     }
 
-    /// `PKT-F10d` G1: индекс очереди получателя — `(transient_id, msg_size)`
-    /// **без расшифровки тел**. Это и есть ответ на клиентский `/get`-список:
-    /// [`Self::propagation_list_for_dest`] пришлось бы распечатать всю очередь
-    /// ради двух чисел на запись.
+    /// `PKT-F10d` G1: the recipient's queue index — `(transient_id, msg_size)`
+    /// **without decrypting bodies**. This is the answer to the client's `/get` list:
+    /// [`Self::propagation_list_for_dest`] would have to decrypt the whole queue
+    /// just to get two numbers per record.
     ///
-    /// Порядок — по размеру **по возрастанию** (порт `LXMRouter.py:1444`,
-    /// `available_messages.sort(key=lambda e: e[1])`): мелкое уезжает первым,
-    /// поэтому одна тяжёлая передача не блокирует весь синк. При равном
-    /// размере — по `transient_id`, иначе порядок задавал бы SQLite.
+    /// Order is by size **ascending** (port of `LXMRouter.py:1444`,
+    /// `available_messages.sort(key=lambda e: e[1])`): small ones go first,
+    /// so one heavy transfer does not block the whole sync. On equal
+    /// size, it is ordered by `transient_id`, otherwise SQLite would decide the order.
     ///
-    /// `limit = 0` ⇒ без ограничения. Строки, чей `transient_id` не той
-    /// ширины, что кладёт живой ingest (16 байт, первые байты
-    /// `SHA-256(конверт)`), **пропускаются**: синк-протокол кодирует id
-    /// фиксированной шириной, и отдать такую строку он всё равно не смог бы.
-    /// Наследство 32-байтных id мёртвого батч-пути (`min_lxmf::transient_id`)
-    /// пересчитано one-shot'ом `0026_propagation_transient_id_cutover`, так что
-    /// ненулевой `skipped_foreign_width` теперь означает нового продюсера
-    /// чужой ширины, а не старую БД.
+    /// `limit = 0` ⇒ no limit. Rows whose `transient_id` is not the
+    /// width the live ingest writes (16 bytes, the first bytes of
+    /// `SHA-256(envelope)`) are **skipped**: the sync protocol encodes ids
+    /// at a fixed width, and it could not send such a row anyway.
+    /// Legacy 32-byte ids from the dead batch path (`min_lxmf::transient_id`)
+    /// were recomputed by the one-shot `0026_propagation_transient_id_cutover`, so
+    /// a non-zero `skipped_foreign_width` now means a new producer
+    /// of foreign width, not an old DB.
     pub fn propagation_index_for_dest(
         &self,
         dest_hash: &[u8],
@@ -334,14 +335,14 @@ impl Store {
         })
     }
 
-    /// `PKT-F10d` G1: достать ОДИН конверт, но только если он действительно
-    /// адресован `dest_hash`.
+    /// `PKT-F10d` G1: fetch ONE envelope, but only if it is really
+    /// addressed to `dest_hash`.
     ///
-    /// Проверка получателя стоит **в самом SQL** (тот же приём, что
-    /// `known_dest_forget_unverified` и `outbox_mark_dead_unless_queued`):
-    /// иначе клиент, назвавший чужой `transient_id`, вытянул бы чужой конверт,
-    /// а забыть про сверку было бы можно в любом из вызывающих.
-    /// `Ok(None)` — записи нет либо она чужая (разницу наружу не выдаём).
+    /// The recipient check is **inside the SQL** (the same technique as
+    /// `known_dest_forget_unverified` and `outbox_mark_dead_unless_queued`):
+    /// otherwise a client naming a foreign `transient_id` would pull someone else's envelope,
+    /// and forgetting the check would be possible in any of the callers.
+    /// `Ok(None)` means there is no row or it belongs to someone else (we do not reveal which).
     pub fn propagation_get_for_dest(
         &self,
         transient_id: &[u8],
@@ -396,9 +397,9 @@ impl Store {
         }
     }
 
-    /// Удалить запись по `transient_id` (ack после подтверждённой доставки
-    /// получателем — Explore D `have_transient_ids`). Возвращает `true`, если
-    /// строка реально удалена.
+    /// Delete the row by `transient_id` (ack after confirmed delivery
+    /// by the recipient — Explore D `have_transient_ids`). Returns `true` if
+    /// the row was actually deleted.
     ///
     /// `PROP-SEEN-TABLE`: the deleted id is recorded in `propagation_seen` at
     /// `seen_at_ms` in the same transaction, so the same envelope uploaded
@@ -441,10 +442,10 @@ impl Store {
         )?)
     }
 
-    /// Лежит ли конверт в очереди. Нужен там, где вставка и вытеснение идут
-    /// одним действием (`PROP-EVICT-AFTER-ACCEPT-SILENT`): после
-    /// [`Store::propagation_evict_to_fit`] «вставка удалась» уже не значит
-    /// «конверт хранится» — его мог унести тот же вызов.
+    /// Whether the envelope is in the queue. Needed where insertion and eviction happen in
+    /// one action (`PROP-EVICT-AFTER-ACCEPT-SILENT`): after
+    /// [`Store::propagation_evict_to_fit`], "insert succeeded" no longer means
+    /// "the envelope is stored" — the same call may have evicted it.
     pub fn propagation_contains(&self, transient_id: &[u8]) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM propagation_queue WHERE transient_id = ?1)",
@@ -453,8 +454,8 @@ impl Store {
         )? == 1)
     }
 
-    /// TTL-eviction: удалить записи старше `ttl_ms` относительно `now_ms`
-    /// (LXMF `MESSAGE_EXPIRY` = 30 дней). Возвращает число удалённых.
+    /// TTL eviction: delete entries older than `ttl_ms` relative to `now_ms`
+    /// (LXMF `MESSAGE_EXPIRY` = 30 days). Returns the number of deleted rows.
     ///
     /// `PROP-SEEN-TABLE`: the expired ids are recorded in `propagation_seen`
     /// at `now_ms` first, in the same transaction as the delete.
@@ -474,17 +475,17 @@ impl Store {
         Ok(n)
     }
 
-    /// `PROP-NODE-STATS-ABSENT`: «сколько лежит» одним запросом.
+    /// `PROP-NODE-STATS-ABSENT`: "how much is queued" in one query.
     ///
-    /// Отдельно от [`Self::propagation_total_bytes`], а не вместо него:
-    /// тот считает ОДНУ величину и зовётся из горячего пути вытеснения
-    /// (`propagation_evict_to_fit`), этот — четыре и зовётся из GC-тика.
-    /// Слить их значило бы считать `COUNT(DISTINCT dest_hash)` на каждой
-    /// вставке конверта.
+    /// Separate from [`Self::propagation_total_bytes`], not instead of it:
+    /// that one counts ONE quantity and is called from the hot eviction path
+    /// (`propagation_evict_to_fit`), this one counts four and is called from the GC tick.
+    /// Merging them would mean running `COUNT(DISTINCT dest_hash)` on every
+    /// envelope insert.
     ///
-    /// `oldest_received_at_ms` = `None` на пустой очереди (SQL `MIN` по
-    /// нулю строк — NULL), и это отличается от «самая старая строка
-    /// пришла в эпоху 0».
+    /// `oldest_received_at_ms` = `None` on an empty queue (SQL `MIN` over
+    /// zero rows is NULL), and this is different from "the oldest row arrived at
+    /// epoch 0".
     pub fn propagation_stats(&self) -> Result<PropagationStats> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(msg_size), 0), COUNT(DISTINCT dest_hash), \
@@ -501,8 +502,8 @@ impl Store {
         )?)
     }
 
-    /// Суммарный размер очереди в байтах (по открытым `msg_size`, не по
-    /// sealed-блобам — потолок оператор задаёт в терминах сообщений).
+    /// Total queue size in bytes (by the open `msg_size`, not by the sealed
+    /// blobs — the operator sets the cap in terms of messages).
     pub fn propagation_total_bytes(&self) -> Result<i64> {
         Ok(self
             .conn
@@ -514,20 +515,20 @@ impl Store {
             .unwrap_or(0))
     }
 
-    /// Вытеснить очередь под потолки. Порт `LXMRouter.clean_message_store`
-    /// (`LXMF/LXMRouter.py:1130-1170`): при превышении лимита строки сортируются
-    /// по **весу** `max(1, возраст_в_четвертьнеделях) × размер` и удаляются
-    /// самые тяжёлые, пока не влезем. Старое и крупное уходит первым.
+    /// Evict the queue to fit the caps. Port of `LXMRouter.clean_message_store`
+    /// (`LXMF/LXMRouter.py:1130-1170`): when the limit is exceeded, rows are sorted by
+    /// **weight** `max(1, age_in_quarter_weeks) × size` and the heaviest are deleted
+    /// until it fits. Old and large go first.
     ///
-    /// Два отличия от референса, оба намеренные:
-    /// 1. **Потолок на получателя** (`max_per_dest_bytes`) у LXMF отсутствует.
-    ///    Без него флуд в ОДИН адрес вытесняет чужие сообщения по всей очереди;
-    ///    с ним вытеснение остаётся внутри переполненного адреса.
-    /// 2. `priority_weight` (LXMF `prioritised_list`) не портирован: списка
-    ///    приоритетных адресов у нас нет. Появится список — множитель вернётся
-    ///    сюда, место для него в формуле оставлено.
+    /// Two deviations from the reference, both intentional:
+    /// 1. **Per-recipient cap** (`max_per_dest_bytes`) is absent in LXMF.
+    ///    Without it, a flood to ONE address evicts other messages across the whole queue;
+    ///    with it, eviction stays inside the overflowing address.
+    /// 2. `priority_weight` (LXMF `prioritised_list`) is not ported: we have no list
+    ///    of priority addresses. If such a list appears, the multiplier comes back
+    ///    here; the place for it in the formula is left open.
     ///
-    /// Возвращает число удалённых строк. `max_*_bytes <= 0` = потолок выключен.
+    /// Returns the number of deleted rows. `max_*_bytes <= 0` = cap disabled.
     pub fn propagation_evict_to_fit(
         &self,
         now_ms: i64,
@@ -536,7 +537,7 @@ impl Store {
     ) -> Result<usize> {
         let mut removed = 0usize;
 
-        // (1) Потолок на получателя — вытесняем ВНУТРИ переполненного адреса.
+        // (1) Per-recipient cap — evict INSIDE the overflowing address.
         if max_per_dest_bytes > 0 {
             let over: Vec<Vec<u8>> = {
                 let mut stmt = self.conn.prepare(
@@ -551,23 +552,23 @@ impl Store {
             }
         }
 
-        // (2) Общий потолок — вытесняем по всей очереди.
+        // (2) Global cap — evict across the whole queue.
         if max_total_bytes > 0 {
             removed += self.evict_heaviest(now_ms, max_total_bytes, None)?;
         }
         Ok(removed)
     }
 
-    /// Удалять самые тяжёлые строки (опционально — только одного получателя),
-    /// пока сумма `msg_size` не станет `<= budget_bytes`.
+    /// Delete the heaviest rows (optionally only of one recipient),
+    /// until the sum of `msg_size` is `<= budget_bytes`.
     fn evict_heaviest(
         &self,
         now_ms: i64,
         budget_bytes: i64,
         only_dest: Option<&[u8]>,
     ) -> Result<usize> {
-        /// Четверть недели в мс — единица возраста в весе LXMF
-        /// (`(now - lxm_rcvd)/60/60/24/4`, секунды → дни → четверти).
+        /// Quarter-week in ms — the age unit in the LXMF weight
+        /// (`(now - lxm_rcvd)/60/60/24/4`, seconds → days → quarters).
         const AGE_UNIT_MS: f64 = 4.0 * 24.0 * 60.0 * 60.0 * 1000.0 / 4.0;
 
         struct Row {
@@ -612,8 +613,8 @@ impl Store {
         if total <= budget_bytes {
             return Ok(0);
         }
-        // Тяжёлые первыми; при равном весе — по transient_id, иначе порядок
-        // удаления зависел бы от порядка выдачи SQLite (недетерминированно).
+        // Heaviest first; for equal weight by transient_id, otherwise the order
+        // of deletion would depend on SQLite's output order (non-deterministic).
         rows.sort_by(|a, b| {
             b.weight
                 .partial_cmp(&a.weight)
@@ -650,21 +651,21 @@ mod tests {
         vec![byte; 32]
     }
 
-    /// Ширина живого ingest'а (`ingest_propagation_envelope` — первые 16 байт
-    /// `SHA-256(конверт)`); её и адресует синк-протокол.
+    /// Width of the live ingest (`ingest_propagation_envelope` — the first 16 bytes of
+    /// `SHA-256(envelope)`); the sync protocol also addresses that width.
     fn tid16(byte: u8) -> Vec<u8> {
         vec![byte; 16]
     }
 
-    /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: прибор — **счётчик байт,
-    /// поднятых через границу API**, а не время.
+    /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: the instrument is **a counter of bytes
+    /// lifted across the API boundary**, not time.
     ///
-    /// Именно эти байты вызывающий (`deliver_propagation_queue`, тик 500 мс)
-    /// аллоцирует и расшифровывает синхронно в `node_loop`; сколько из них он
-    /// потом использует, видно по потолку `max_concurrent_deliveries` = 4.
-    /// Граница прибора названа: это байты на выходе `Store`, а не физическое
-    /// чтение SQLite (страницы могут лежать в page-cache) — но аллокации и
-    /// расшифровка платятся именно здесь.
+    /// These are the very bytes the caller (`deliver_propagation_queue`, 500 ms tick)
+    /// allocates and decrypts synchronously in `node_loop`; how many of them it then uses
+    /// shows against the cap `max_concurrent_deliveries` = 4.
+    /// The instrument boundary is stated: these are bytes leaving `Store`, not physical
+    /// SQLite reads (pages may be in the page cache), but allocations and
+    /// decryption are paid exactly here.
     #[test]
     fn limited_list_reads_only_the_head_of_the_queue() {
         const ENVELOPE_BYTES: usize = 256 * 1024;
@@ -684,7 +685,7 @@ mod tests {
         let whole = s.propagation_list_for_dest(D1).unwrap();
         let head = s.propagation_list_for_dest_limited(D1, CAP).unwrap();
 
-        // Справка об исполнении: обе руки прошли выборку, а не вернули пусто.
+        // Execution proof: both arms went through the query, not returned empty.
         assert_eq!(whole.len(), QUEUED, "без ограничения читается вся очередь");
         assert_eq!(head.len(), CAP, "с ограничением — ровно потолок");
 
@@ -697,7 +698,7 @@ mod tests {
             "ограничение обязано срезать байты, а не только строки"
         );
 
-        // Режется ХВОСТ: голова FIFO достаётся целиком и в том же порядке.
+        // The TAIL is cut: the FIFO head is taken whole and in the same order.
         assert_eq!(
             head.iter()
                 .map(|e| e.transient_id.clone())
@@ -710,7 +711,7 @@ mod tests {
             "ограниченная выборка — префикс полной, а не другая её часть"
         );
 
-        // `0` остаётся «без ограничения» — на нём стоит старый вызывающий.
+        // `0` stays "no limit" — the old caller relies on it.
         assert_eq!(
             s.propagation_list_for_dest_limited(D1, 0).unwrap().len(),
             QUEUED
@@ -723,7 +724,7 @@ mod tests {
         assert!(s
             .propagation_store(&tid(1), D1, b"msg-1", 1000, Some(16))
             .unwrap());
-        // Тот же transient_id — дубликат, no-op.
+        // Same transient_id — a duplicate, no-op.
         assert!(!s
             .propagation_store(&tid(1), D1, b"msg-1-dup", 2000, None)
             .unwrap());
@@ -745,16 +746,16 @@ mod tests {
             .unwrap();
         let list = s.propagation_list_for_dest(D1).unwrap();
         assert_eq!(list.len(), 2);
-        // FIFO по received_at_ms.
+        // FIFO by received_at_ms.
         assert_eq!(list[0].payload, b"first");
         assert_eq!(list[1].payload, b"second");
-        // D2 не протёк в выборку D1.
+        // D2 did not leak into D1's query result.
         assert_eq!(s.propagation_list_for_dest(D2).unwrap().len(), 1);
     }
 
-    /// G1: индекс отдаёт мелкое первым (порт сортировки LXMF) и режется
-    /// лимитом. Тела при этом не читаются — иначе список одной очереди стоил
-    /// бы расшифровки всей очереди.
+    /// G1: the index returns the smallest first (port of LXMF's sort) and is cut
+    /// by the limit. Bodies are not read — otherwise listing one queue would cost
+    /// decryption of the whole queue.
     #[test]
     fn index_is_size_ascending_and_capped() {
         let s = Store::open_in_memory().unwrap();
@@ -778,7 +779,7 @@ mod tests {
         );
         assert_eq!(idx.entries[0].0, tid16(2));
         assert_eq!(idx.skipped_foreign_width, 0);
-        // Чужая очередь не протекла.
+        // The other recipient's queue did not leak in.
         assert!(idx.entries.iter().all(|(t, _)| *t != tid16(9)));
 
         let capped = s.propagation_index_for_dest(D1, 16, 2).unwrap();
@@ -786,8 +787,8 @@ mod tests {
         assert_eq!(capped.entries[0].0, tid16(2));
     }
 
-    /// Строка с чужой шириной `transient_id` (мёртвый батч-путь клал 32 байта)
-    /// в синк не попадает: протокол кодирует id фиксированной шириной.
+    /// A row with a foreign `transient_id` width (the dead batch path wrote 32 bytes)
+    /// does not reach sync: the protocol encodes ids at a fixed width.
     #[test]
     fn index_skips_foreign_transient_id_width() {
         let s = Store::open_in_memory().unwrap();
@@ -804,30 +805,31 @@ mod tests {
         );
     }
 
-    /// `PROP-SYNC-LEGACY-TID`: миграция 0026 пересчитывает 32-байтный
-    /// `transient_id` мёртвого батч-пути в живые 16 байт, и строка становится
-    /// видима синку.
+    /// `PROP-SYNC-LEGACY-TID`: migration 0026 recomputes the 32-byte
+    /// `transient_id` of the dead batch path into the live 16 bytes, and the row becomes
+    /// visible to sync.
     ///
-    /// Ожидаемый id считается ЗДЕСЬ из хранимых байт по живому правилу
-    /// (`SHA-256(payload)[..16]`), а не берётся усечением того, что записали, —
-    /// иначе проверка была бы циклической: она подтверждала бы только то, что
-    /// `substr` умеет резать. Совпадение доказывает саму посылку миграции:
-    /// 32-байтный id был ПОЛНЫМ хешем тех же байт, а 16-байтный — его префикс.
+    /// The expected id is computed HERE from the stored bytes by the live rule
+    /// (`SHA-256(payload)[..16]`), not taken by truncating what was written —
+    /// otherwise the check would be circular: it would only confirm that
+    /// `substr` can cut. A match proves the migration's premise itself:
+    /// the 32-byte id was the FULL hash of the same bytes, and the 16-byte one is its prefix.
     ///
-    /// Контрольная рука — [`index_skips_foreign_transient_id_width`] выше: та же
-    /// строка, положенная в уже мигрированную БД (миграция one-shot и повторно
-    /// не исполняется), остаётся невидимой — `skipped_foreign_width = 1`,
-    /// `entries = 1`. Здесь после пересчёта — `0` и `2`.
+    /// The control arm is [`index_skips_foreign_transient_id_width`] above: the same
+    /// row placed into an already migrated DB (the migration is one-shot and is not
+    /// re-run) stays invisible — `skipped_foreign_width = 1`,
+    /// `entries = 1`. Here, after the recompute — `0` and `2`.
     #[test]
     fn migration_0026_recovers_legacy_transient_id_width() {
         use sha2::{Digest, Sha256};
 
-        // Адрес пост-0021 ширины: строки с иной уже снесены cutover'ом 16→24.
+        // Address of the post-0021 width: rows of another width were already removed
+        // by the cutover 16→24.
         let dest = [0xC3u8; 24];
         let legacy_payload = b"legacy-batch-lxmf-wire".as_slice();
         let live_payload = b"live-envelope".as_slice();
         let legacy_tid_32 = Sha256::digest(legacy_payload).to_vec(); // min_lxmf::transient_id
-        let live_tid_16 = Sha256::digest(live_payload)[..16].to_vec(); // живой ingest
+        let live_tid_16 = Sha256::digest(live_payload)[..16].to_vec(); // live ingest
         let recovered_tid_16 = Sha256::digest(legacy_payload)[..16].to_vec();
         assert_eq!(legacy_tid_32.len(), 32);
 
@@ -842,9 +844,9 @@ mod tests {
         };
         let _ = std::fs::remove_file(&path);
 
-        // БД, оставленная предыдущим бинарником: схема ровно v25, в очереди обе
-        // ширины. Старая схема собирается из `MIGRATIONS`, а не из копии SQL, —
-        // копия молча разъехалась бы с реальностью.
+        // A DB left by the previous binary: schema is exactly v25, and the queue holds both
+        // widths. The old schema is built from `MIGRATIONS`, not from a copy of the SQL —
+        // a copy would silently drift from reality.
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
             Store::configure(&conn).unwrap();
@@ -872,7 +874,7 @@ mod tests {
             }
         }
 
-        // Открытие живым кодом = прогон миграции 0026.
+        // Opening with live code = running migration 0026.
         let store = Store::open(&path, None).unwrap();
         let idx = store.propagation_index_for_dest(&dest, 16, 0).unwrap();
         assert_eq!(
@@ -886,8 +888,8 @@ mod tests {
             "восстановленный id = SHA-256(хранимых байт)[..16], как у живого ingest'а"
         );
         assert!(ids.contains(&live_tid_16));
-        // Конверт по восстановленному id достаётся — id не просто «стал нужной
-        // длины», он адресует ту же строку.
+        // The envelope is fetched by the recovered id — the id is not merely "the right
+        // length"; it addresses the same row.
         assert_eq!(
             store
                 .propagation_get_for_dest(&recovered_tid_16, &dest)
@@ -898,8 +900,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Достать конверт можно только по СВОЕМУ адресу: назвать чужой
-    /// `transient_id` недостаточно (проверка стоит в SQL).
+    /// The envelope can only be fetched by YOUR OWN address: naming a foreign
+    /// `transient_id` is not enough (the check is in SQL).
     #[test]
     fn get_for_dest_refuses_someone_elses_envelope() {
         let s = Store::open_in_memory().unwrap();
@@ -918,8 +920,8 @@ mod tests {
         assert!(s.propagation_get_for_dest(&tid16(7), D1).unwrap().is_none());
     }
 
-    /// SEC-14: одиночная выборка расшифровывает так же, как списочная —
-    /// иначе синк отдавал бы получателю sealed-блоб вместо конверта.
+    /// SEC-14: a single fetch decrypts the same way as a list fetch —
+    /// otherwise sync would hand the recipient a sealed blob instead of the envelope.
     #[test]
     fn get_for_dest_opens_sealed_payload() {
         let path = {
@@ -951,13 +953,13 @@ mod tests {
         s.propagation_store(&tid(1), D1, b"x", 1000, None).unwrap();
         assert!(s.propagation_delete(&tid(1), 2000).unwrap());
         assert!(s.propagation_list_for_dest(D1).unwrap().is_empty());
-        // Повторный delete — нечего удалять.
+        // Repeated delete — nothing to delete.
         assert!(!s.propagation_delete(&tid(1), 3000).unwrap());
     }
 
-    /// SEC-14: payload sealed at-rest при наличии DEK. Проверяем что
-    /// raw SELECT возвращает MNK1-маркер (sealed-формат), а
-    /// `propagation_list_for_dest` всё ещё отдаёт открытый plaintext.
+    /// SEC-14: payload is sealed at rest when a DEK is present. Check that
+    /// the raw SELECT returns the MNK1 marker (sealed format), while
+    /// `propagation_list_for_dest` still returns the open plaintext.
     #[test]
     fn sec14_payload_sealed_at_rest_with_dek() {
         let path = {
@@ -973,11 +975,11 @@ mod tests {
         store
             .propagation_store(&tid(1), D1, b"secret-lxmf-bytes", 1000, None)
             .unwrap();
-        // Read-back через API — открытый.
+        // Read-back via the API — open.
         let list = store.propagation_list_for_dest(D1).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].payload, b"secret-lxmf-bytes");
-        // Read-back raw из БД — sealed (MNK1-маркер).
+        // Raw read-back from the DB — sealed (MNK1 marker).
         let raw_blob: Vec<u8> = store
             .conn
             .query_row(
@@ -991,13 +993,13 @@ mod tests {
             "payload должен быть sealed (MNK1-маркер), получено {:?}",
             &raw_blob[..raw_blob.len().min(8)]
         );
-        // msg_size — РАЗМЕР открытого, не sealed-blob'а.
+        // msg_size — the size of the OPEN payload, not of the sealed blob.
         assert_eq!(list[0].msg_size, b"secret-lxmf-bytes".len() as i64);
         let _ = std::fs::remove_file(&path);
     }
 
-    /// SEC-14: legacy plaintext-строка (до SEC-14, payload не sealed) при
-    /// активном DEK молча мигрируется через `propagation_list_for_dest`.
+    /// SEC-14: a legacy plaintext row (before SEC-14, payload not sealed) while
+    /// a DEK is active is silently migrated via `propagation_list_for_dest`.
     #[test]
     fn sec14_legacy_row_auto_migrates_on_read() {
         let path = {
@@ -1009,17 +1011,17 @@ mod tests {
             ));
             p
         };
-        // 1) Открываем без DEK, кладём строку plaintext (имитация pre-SEC-14).
+        // 1) Open without a DEK, insert a plaintext row (simulating pre-SEC-14).
         {
             let s = Store::open(&path, None).unwrap();
             s.propagation_store(&tid(1), D1, b"legacy-payload", 1000, None)
                 .unwrap();
         }
-        // 2) Открываем с DEK — read должен мигрировать.
+        // 2) Open with a DEK — the read must migrate.
         let store = Store::open(&path, Some([0x77; 32])).unwrap();
         let list = store.propagation_list_for_dest(D1).unwrap();
         assert_eq!(list[0].payload, b"legacy-payload");
-        // После миграции — sealed на диске.
+        // After migration — sealed on disk.
         let raw_blob: Vec<u8> = store
             .conn
             .query_row(
@@ -1036,7 +1038,7 @@ mod tests {
     fn gc_evicts_only_expired() {
         let s = Store::open_in_memory().unwrap();
         let now = 1_000_000i64;
-        let ttl = 30 * 24 * 60 * 60 * 1000i64; // 30 дней в ms
+        let ttl = 30 * 24 * 60 * 60 * 1000i64; // 30 days in ms
         s.propagation_store(&tid(1), D1, b"old", now - ttl - 1, None)
             .unwrap();
         s.propagation_store(&tid(2), D1, b"fresh", now - 1000, None)
@@ -1062,17 +1064,17 @@ mod tests {
 
     #[test]
     fn total_cap_evicts_heaviest_first() {
-        // Одинаковый размер ⇒ вес решает возраст: старейшее уходит первым
-        // (порт `LXMRouter.get_weight` — age × size).
+        // Same size ⇒ the weight decides: the oldest goes first
+        // (port of `LXMRouter.get_weight` — age × size).
         let s = Store::open_in_memory().unwrap();
         let day = 24 * 60 * 60 * 1000i64;
         let now = 100 * day;
         s.propagation_store(&tid(1), D1, &vec![1; 1000], now - 40 * day, None)
-            .unwrap(); // старейшее
+            .unwrap(); // oldest
         s.propagation_store(&tid(2), D1, &vec![2; 1000], now - 20 * day, None)
             .unwrap();
         s.propagation_store(&tid(3), D1, &vec![3; 1000], now - day, None)
-            .unwrap(); // свежайшее
+            .unwrap(); // newest
 
         let removed = s.propagation_evict_to_fit(now, 2000, 0).unwrap();
         assert_eq!(removed, 1, "хватило одной строки, чтобы влезть в потолок");
@@ -1089,7 +1091,7 @@ mod tests {
 
     #[test]
     fn size_outweighs_age_at_equal_age() {
-        // При равном возрасте вес = размер ⇒ уходит крупное.
+        // With equal age the weight = size ⇒ the large one goes.
         let s = Store::open_in_memory().unwrap();
         let now = 10_000_000i64;
         s.propagation_store(&tid(1), D1, &vec![1; 5000], now - 1000, None)
@@ -1109,8 +1111,8 @@ mod tests {
 
     #[test]
     fn per_dest_cap_does_not_touch_other_recipients() {
-        // Флуд в ОДИН адрес не должен вытеснять чужую очередь — ровно то,
-        // чего нет в LXMF (там только глобальный потолок).
+        // A flood to ONE address must not evict another queue — exactly what
+        // is absent in LXMF (there is only a global cap).
         let s = Store::open_in_memory().unwrap();
         let now = 10_000_000i64;
         for i in 0..4u8 {
@@ -1136,8 +1138,8 @@ mod tests {
         );
     }
 
-    /// `PROP-NODE-STATS-ABSENT`: снимок отвечает на «сколько лежит» и
-    /// различает пустую очередь от очереди с эпохой 0.
+    /// `PROP-NODE-STATS-ABSENT`: the snapshot answers "how much is stored" and
+    /// distinguishes an empty queue from a queue with epoch 0.
     #[test]
     fn stats_answer_how_much_is_queued() {
         use crate::propagation::PropagationStats;
@@ -1162,13 +1164,13 @@ mod tests {
         store
             .propagation_store(&tid16(3), D2, &[0u8; 7], 3_000, None)
             .unwrap();
-        // Дубль по transient_id не считается дважды.
+        // A duplicate by transient_id is not counted twice.
         store
             .propagation_store(&tid16(3), D2, &[0u8; 7], 9_000, None)
             .unwrap();
 
-        // Четыре величины заведомо разные числа — перепутанные местами
-        // колонки видны, а не гасят друг друга.
+        // Four quantities that are certainly different numbers — swapped
+        // columns are visible, not masking each other.
         assert_eq!(
             store.propagation_stats().unwrap(),
             PropagationStats {
