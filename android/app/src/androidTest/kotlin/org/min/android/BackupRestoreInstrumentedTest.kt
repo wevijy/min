@@ -20,23 +20,23 @@ import uniffi.min_ffi.backupImportParse
 import java.io.File
 
 /**
- * IDEXPORT #3-S4 — on-device proof brick-критичного Android-стыка,
- * который plain-JVM/native-unit принципиально не покрывают: реальный
+ * IDEXPORT #3-S4 — on-device proof of the brick-critical Android junction,
+ * which plain-JVM/native unit tests fundamentally do not cover: the real
  * `AndroidKeyStore` DEK-handoff ([IdentityDek.store]→[IdentityDek.load]
- * boot-master) + боевой `libmin_ffi.so` FFI `backup_export`/`_import` →
- * **инвариант dest_hash после restore** через passphrase И мнемонику
- * (зеркало #1-S4 "dest_hash инвариант доказан"; прецедент
+ * boot master) + the live `libmin_ffi.so` FFI `backup_export`/`_import` →
+ * **the dest_hash invariant after restore** via the passphrase AND the mnemonic
+ * (mirror of #1-S4 "dest_hash invariant proven"; precedent
  * instrumented = SEC-1c [PrefSealerInstrumentedTest]).
  *
- * messages.db Tier-2 = тот же device-DEK, тот же `at_rest`-крейт,
- * другой HKDF-домен, что восстанавливаемый `.seed` → читаемость
- * `.seed` под Keystore-roundtrip'нутым backup-DEK = та же гарантия
- * (honest-boundary как #1-S4; verbatim-перенос + Tier-2-decrypt уже
- * доказаны native-тестом `min-ffi backup_roundtrip`).
+ * messages.db Tier-2 = the same device DEK, the same `at_rest` crate,
+ * a different HKDF domain, so the restorable `.seed` → readability
+ * of `.seed` under the Keystore-round-tripped backup-DEK = the same guarantee
+ * (honest boundary as #1-S4; verbatim transfer + Tier-2 decrypt are already
+ * proven by the native test `min-ffi backup_roundtrip`).
  *
- * Боевой `min_prefs` (`sec1_dek_*`) снапшотится/восстанавливается —
- * тест НЕ трогает реальный аккаунт эмулятора (общий лишь
- * non-destructive Keystore-мастер).
+ * The live `min_prefs` (`sec1_dek_*`) is snapshotted/restored —
+ * the test does NOT touch the real emulator account (it shares only the
+ * non-destructive Keystore master).
  */
 @RunWith(AndroidJUnit4::class)
 class BackupRestoreInstrumentedTest {
@@ -51,7 +51,7 @@ class BackupRestoreInstrumentedTest {
 
     @Before
     fun setup() {
-        // Снапшот боевого DEK-указателя — restore в @After.
+        // Snapshot of the live DEK pointer — restored in @After.
         savedCt = prefs().getString(IdentityDek.PREF_DEK_CT, null)
         savedIv = prefs().getString(IdentityDek.PREF_DEK_IV, null)
         dir = File(ctx.filesDir, "s4_backup_itest").apply {
@@ -77,10 +77,10 @@ class BackupRestoreInstrumentedTest {
 
     @Test
     fun restore_invariant_via_and_gate_through_real_keystore() {
-        val pass = "S4-Itest-Backup!99" // ≥12, ≥2 класса — с запасом
+        val pass = "S4-Itest-Backup!99" // ≥12 characters, ≥2 classes — with margin
         val dek = ByteArray(32) { (it * 7 + 3).toByte() }
 
-        // Создать model-A identity под device-DEK (sealed .identity+.seed).
+        // Create a model-A identity under the device DEK (sealed .identity+.seed).
         val created = NodeApi(dir.absolutePath, dek).identityCreate("alice", false, false)
         val phrase = created.mnemonic!!
         assertEquals(12, phrase.split(" ").size)
@@ -90,13 +90,13 @@ class BackupRestoreInstrumentedTest {
             .contentEquals("MNB1".toByteArray()))
         assertEquals("экспорт выпускает только AND-gate раскладку", 2, blob[4].toInt())
 
-        // ── restore обоими факторами (после wipe = «новое устройство») ──
+        // ── restore with both factors (after wipe = "new device") ──
         wipeDir()
         val cP = backupImportParse(blob, pass, phrase)
         assertEquals(created.destinationHashHex, cP.identity.destinationHashHex)
 
-        // 🔑 Реальный Keystore DEK-handoff: backup-DEK через боевой
-        // AndroidKeyStore-мастер (TEE/StrongBox) → load обратно байт-в-байт.
+        // 🔑 Real Keystore DEK handoff: the backup DEK via the live
+        // AndroidKeyStore master (TEE/StrongBox) → load back byte-for-byte.
         IdentityDek.store(ctx, cP.dek)
         val reloaded = IdentityDek.load(ctx)!!
         assertTrue("Keystore wrap/unwrap backup-DEK byte-identical",
@@ -108,12 +108,12 @@ class BackupRestoreInstrumentedTest {
             created.destinationHashHex, restored.destinationHashHex)
         assertEquals("identity_hash инвариант",
             created.identityHashHex, restored.identityHashHex)
-        // .seed восстановлен и читается под Keystore-roundtrip'нутым DEK
-        // (тот же Tier-2 at_rest-механизм, что messages.db).
+        // .seed is restored and read under the Keystore-round-tripped DEK
+        // (the same Tier-2 at_rest mechanism as messages.db).
         assertEquals("мнемоника воспроизводится байт-идентично",
             phrase, NodeApi(dir.absolutePath, reloaded).identityMnemonic("alice"))
 
-        // ── одиночные факторы не открывают (на боевом .so) ──
+        // ── single factors do not open it (on the live .so) ──
         for ((label, p, m) in listOf(
             Triple("только пароль", pass, ""),
             Triple("только слова", "", phrase),
@@ -128,7 +128,7 @@ class BackupRestoreInstrumentedTest {
             }
         }
 
-        // Sanity: blob НЕ содержит сырой DEK/мнемонику-энтропию.
+        // Sanity: the blob does NOT contain the raw DEK / mnemonic entropy.
         assertNotEquals(0, blob.size)
         assertTrue("blob > header", blob.size > 64)
     }

@@ -3,19 +3,19 @@ package org.min.android.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Palette A из Min.html MIN_PALETTES.A — точные hex, не менять без
-// синхронизации с дизайн-источником.
+// Palette A from Min.html MIN_PALETTES.A — exact hex values, do not change without
+// syncing with the design source.
 //
-// UI-TELEGRAM-POLISH-V1 (решение автора 2026-09-15, полный визуальный матч):
-// dark-палитра перекрашена под токены веб-прототипа `site/prototype/`
-// (:root в app.css, значения по умолчанию из ACCENTS[0] в app.js — «сигнал»/
-// оранжевый). Прототип **намеренно только тёмный** (сегмент «Тема» в его
-// настройках отключает «Система»/«Светлая»: "в прототипе — только тёмная"),
-// эталона для светлой темы не существует — light-палитра оставлена как была
-// (прежний Telegram-warm teal/amber), это явное допущение, а не проверенный
-// результат.
+// UI-TELEGRAM-POLISH-V1 (decision 2026-09-15, full visual match):
+// the dark palette was recolored to the tokens of the web prototype `site/prototype/`
+// (:root in app.css; default values from ACCENTS[0] in app.js — "signal"/
+// orange). The prototype is **deliberately dark only** (the "Theme" segment in its
+// settings disables "System"/"Light": "in the prototype: dark only"),
+// so there is no reference for the light theme; the light palette was left as it was
+// (the former Telegram-warm teal/amber). This is an explicit assumption, not a verified
+// result.
 
-// --- light (не тронуто: у прототипа нет light-варианта для сверки) ---
+// --- light (untouched: the prototype has no light variant to compare against) ---
 val PalALightBg = Color(0xFFF7F8FA)
 val PalALightSurface = Color(0xFFFFFFFF)
 val PalALightSurface2 = Color(0xFFEDF0F4)
@@ -36,9 +36,9 @@ val PalALightText2 = Color(0xFF5C6670)
 val PalALightText3 = Color(0xFF68727D)
 val PalALightBubbleMe = Color(0xFFC8E0DE)
 val PalALightBubbleThem = Color(0xFFEDF0F4)
-// Реюз существующих light-констант для полей, которых Palette A ещё не знала
-// (idle-тон, «чернила» на mine-пузыре) — вместо изобретения новых значений
-// без эталона.
+// Reuse of existing light constants for fields that Palette A did not know yet
+// (idle tone, "ink" on the mine bubble) — instead of inventing new values
+// without a reference.
 val PalALightIdle = PalALightPrimary
 val PalALightBubbleMeInk = PalALightText
 // TASK-190: time and status on the mine bubble. text2 read 4.23:1 on it.
@@ -50,19 +50,19 @@ val PalALightOkInk = Color(0xFF2B7040)
 // TASK-190: "not sent" on the mine bubble. err read 4.16:1 on it.
 val PalALightBubbleMeErrInk = Color(0xFFA63A36)
 
-// --- dark: 1:1 из site/prototype/app.css :root + app.js ACCENTS[0] ---
+// --- dark: 1:1 from site/prototype/app.css :root + app.js ACCENTS[0] ---
 val PalADarkBg = Color(0xFF0A0E16) // --ground
 val PalADarkSurface = Color(0xFF111726) // --surface
 val PalADarkSurface2 = Color(0xFF161D2E) // --surface-2
 val PalADarkBorder = Color(0xFF1E2739) // --rule
 // TASK-190: see PalALightOutline; --rule read 1.1..1.3:1.
 val PalADarkOutline = Color(0xFF5C6884)
-val PalADarkPrimary = Color(0xFFE8944A) // --signal / ACCENTS[0] «сигнал»
+val PalADarkPrimary = Color(0xFFE8944A) // --signal / ACCENTS[0] "signal"
 val PalADarkPrimaryFg = Color(0xFF17110A) // --accent-ink
 val PalADarkAccent = PalADarkPrimary
 val PalADarkOk = Color(0xFF7FBF8F) // --ok
 val PalADarkWarn = PalADarkAccent
-val PalADarkErr = Color(0xFFD0675D) // --stop (AA на --surface, 4.92:1)
+val PalADarkErr = Color(0xFFD0675D) // --stop (AA on --surface, 4.92:1)
 val PalADarkText = Color(0xFFE8EBF2) // --text
 val PalADarkText2 = Color(0xFF8792A8) // --muted
 val PalADarkText3 = Color(0xFF7E88A9) // --dim
@@ -71,19 +71,19 @@ val PalADarkBubbleThem = PalADarkSurface2 // --bubble-them: var(--surface-2)
 val PalADarkBubbleMeInk = Color(0xFFF6E4D2) // --bubble-me-ink
 // TASK-190: "not sent" on the mine bubble. err read 4.17:1 on it.
 val PalADarkBubbleMeErrInk = Color(0xFFD4746B)
-// «Покой» — идле/спокойный тон (ACCENTS[1], --idle): вкладка «Каналы» в
-// ленте чатов и статус-тона, отдельные от accent/ok/error.
+// "Calm" — idle/calm tone (ACCENTS[1], --idle): the "Channels" tab in
+// the chat list and status tones, separate from accent/ok/error.
 val PalADarkIdle = Color(0xFF6FA8B8)
-// Четвёртый accent-свотч ACCENTS[3] «стоп» — ВЫБИРАЕМЫЙ вариант акцента
-// (Настройки → Интерфейс → цвет), не путать с [PalADarkErr] (= --stop,
-// фиксированный статус-цвет офлайна/ошибки; в прототипе это два разных
-// значения).
+// The fourth accent swatch ACCENTS[3] "stop" is a SELECTABLE accent variant
+// (Settings → Interface → color), not to be confused with [PalADarkErr] (= --stop,
+// the fixed status color of offline/error; in the prototype these are two different
+// values).
 val PalADarkStopAccent = Color(0xFFC4564E)
 
-// IFACE-BACKING: 4 акцент-варианта (индекс 0..3) — порядок совпадает со
-// свотчами AccentRow. Индекс 0 = бренд-primary (без ремапа). MinTheme
-// подменяет colorScheme.primary выбранным цветом.
-// Dark: порядок и значения — ACCENTS[] прототипа (сигнал/покой/ок/стоп).
+// IFACE-BACKING: 4 accent variants (index 0..3) — the order matches the
+// swatches in AccentRow. Index 0 = brand primary (no remap). MinTheme
+// replaces colorScheme.primary with the chosen color.
+// Dark: order and values — the prototype's ACCENTS[] (signal/calm/ok/stop).
 val AccentChoicesLight = listOf(PalALightPrimary, PalALightAccent, PalALightOk, PalALightErr)
 val AccentChoicesDark = listOf(PalADarkPrimary, PalADarkIdle, PalADarkOk, PalADarkStopAccent)
 
@@ -95,7 +95,7 @@ val PalADarkStopAccentInk = Color(0xFF000000)
 val AccentInksLight = listOf(PalALightPrimaryFg, PalALightText, PalALightText, PalALightPrimaryFg)
 val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkStopAccentInk)
 
-// IFACE-BACKING: обои чата (индекс 1..2; 0 = нет, фон темы). Тонкая заливка
-// ленты сообщений, не фото — privacy-first, без ресурсов в APK.
+// IFACE-BACKING: chat wallpaper (index 1..2; 0 = none, the theme background). A thin fill
+// of the message feed, not a photo — privacy-first, no resources in the APK.
 val ChatWallpaperLight = listOf(PalALightBubbleMe, PalALightSurface2)
 val ChatWallpaperDark = listOf(PalADarkBubbleMe, PalADarkSurface2)

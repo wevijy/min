@@ -7,33 +7,33 @@ import timber.log.Timber
 import java.io.ByteArrayOutputStream
 
 /**
- * MSGR-PROFILE (единица 16): сжать выбранное фото в микро-аватар, который
- * влезает в ОДИН opportunistic-пакет.
+ * MSGR-PROFILE (unit 16): compress the chosen photo into a micro-avatar that
+ * fits into ONE opportunistic packet.
  *
- * Потолок приходит из Rust (`NodeApi.avatarMaxBytes()` → `min_lxmf::
- * MAX_AVATAR_BYTES`), а не пишется здесь числом: он выведен из геометрии
- * пакета (MTU 500 − шапки − конверт − шапка LXMF), и копия числа на другой
- * стороне FFI разъехалась бы с ним молча.
+ * The cap comes from Rust (`NodeApi.avatarMaxBytes()` → `min_lxmf::
+ * MAX_AVATAR_BYTES`), not written here as a number: it is derived from the packet geometry
+ * (MTU 500 − headers − envelope − LXMF header), and a copy of the number on the other
+ * side of the FFI would drift from it silently.
  *
- * **Формат — PNG, и это замер, а не вкус.** Первая редакция жала в WebP по
- * хостовому замеру (PIL: 16×16 ≈ 74–114 Б). На устройстве оказалось иначе:
- * кодировщик Android держит пол ≈ 570 Б для WebP при любом размере и
- * качестве (16×16 q20 → 566 Б) и ≈ 790 Б для JPEG — то есть под потолок они
- * не пролезают в принципе. PNG на тех же кадрах: 16×16 RGB565 → 193 Б,
- * 32×32 → 309 Б. Отсюда лестница ниже и опаковая RGB_565-копия (без альфы
- * PNG короче на ~15 Б).
+ * **Format: PNG, and this is a measurement, not taste.** The first revision compressed to
+ * WebP per a host measurement (PIL: 16×16 ≈ 74–114 B). On the device it turned out differently:
+ * the Android encoder keeps a floor of ≈ 570 B for WebP at any size and
+ * quality (16×16 q20 → 566 B) and ≈ 790 B for JPEG — so they do not fit under the cap at all.
+ * PNG on the same frames: 16×16 RGB565 → 193 B,
+ * 32×32 → 309 B. Hence the ladder below and the opaque RGB_565 copy (without alpha
+ * the PNG is ~15 B shorter).
  */
 private val AVATAR_SIDES = intArrayOf(24, 20, 16, 12)
 
 /**
- * Декодировать байты снимка и сжать в PNG ≤ [capBytes].
+ * Decode the snapshot bytes and compress to PNG ≤ [capBytes].
  *
- * @return байты аватара либо `null`, если даже 12×12 не влезло (тогда
- *   честнее не показывать фото, чем отправить обрезанную картинку).
+ * @return the avatar bytes, or `null` if even 12×12 did not fit (then it is more honest
+ *   not to show the photo than to send a truncated image).
  */
 fun encodeAvatar(source: ByteArray, capBytes: Int): ByteArray? {
-    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: снимок из галереи бывает на 108 Мп,
-    // а нужен кадр 24×24 — декодировать полный лист незачем и опасно.
+    // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: a gallery snapshot can be 108 MP,
+    // but a 24×24 frame is needed — decoding the full sheet is pointless and dangerous.
     val decoded = ImageAttachment.decodeInbound(source) ?: return null
     val square = centerCrop(decoded)
     for (side in AVATAR_SIDES) {
@@ -41,20 +41,20 @@ fun encodeAvatar(source: ByteArray, capBytes: Int): ByteArray? {
         val opaque = Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565)
         Canvas(opaque).drawBitmap(scaled, 0f, 0f, null)
         val out = ByteArrayOutputStream()
-        // PNG игнорирует quality — размером управляет только сторона.
+        // PNG ignores quality — only the side length controls the size.
         opaque.compress(Bitmap.CompressFormat.PNG, 100, out)
         val bytes = out.toByteArray()
-        // Замер остаётся в проде: кодировщик Android даёт СВОИ размеры (см.
-        // докблок), и без этой строки «фото не влезло» неотличимо от «кодек
-        // не сработал». Timber, а не android.util.Log — конвенция проекта
-        // (lint-правило LogNotTimber).
+        // The measurement stays in production: the Android encoder gives ITS OWN sizes (see the
+        // KDoc), and without this line "photo did not fit" is indistinguishable from "the codec
+        // did not work". Timber, not android.util.Log — the project convention
+        // (lint rule LogNotTimber).
         Timber.d("avatar png %dx%d -> %d B (cap %d)", side, side, bytes.size, capBytes)
         if (bytes.size <= capBytes) return bytes
     }
     return null
 }
 
-/** Квадрат по центру — круглый аватар всё равно обрежет края. */
+/** A square at the center — the round avatar would crop the edges anyway. */
 private fun centerCrop(src: Bitmap): Bitmap {
     val side = minOf(src.width, src.height)
     if (side <= 0) return src

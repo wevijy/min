@@ -13,8 +13,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 /**
- * Палитра-расширение: ключи Min.html, которые Material3 ColorScheme не
- * покрывает напрямую (accent/bubble/text2-3 и т.п.). Доступ —
+ * Palette extension: keys of Min.html that the Material3 ColorScheme does not
+ * cover directly (accent/bubble/text2-3 etc.). Access —
  * [MaterialTheme.minColors].
  */
 data class MinColors(
@@ -27,11 +27,11 @@ data class MinColors(
     val text3: Color,
     val bubbleMe: Color,
     val bubbleThem: Color,
-    // UI-TELEGRAM-POLISH-V1: «покой»/идле-тон (прототип --idle) — канал
-    // (в отличие от группы) в ленте чатов, спокойные статус-тона.
+    // UI-TELEGRAM-POLISH-V1: the "calm"/idle tone (prototype --idle) — the channel
+    // (unlike a group) in the chat list, calm status tones.
     val idle: Color,
-    // «Чернила» текста на mine-пузыре (прототип --bubble-me-ink):
-    // на тёмном bubbleMe отдельный тёплый оттенок, а не onSurface.
+    // "Ink" of the text on the mine bubble (prototype --bubble-me-ink):
+    // on the dark bubbleMe a separate warm shade, not onSurface.
     val bubbleMeInk: Color,
     // TASK-190: time, badges and neutral status glyphs on the mine bubble.
     val bubbleMeMeta: Color,
@@ -77,17 +77,17 @@ private val DarkMinColors = MinColors(
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }
 
-/** IFACE-BACKING: активен ли тёмный режим (для выбора обоев чата). */
+/** IFACE-BACKING: whether the dark theme is active (for choosing the chat wallpaper). */
 val LocalIsDarkTheme = staticCompositionLocalOf { false }
 
-/** Эргономичный доступ к [MinColors] из любого Composable под [MinTheme]. */
+/** Ergonomic access to [MinColors] from any Composable under [MinTheme]. */
 val MaterialTheme.minColors: MinColors
     @Composable get() = LocalMinColors.current
 
 /**
- * IFACE-BACKING: цвет-заливка обоев чата по индексу из
- * [org.min.android.InterfaceStore.wallpaper]. Индекс 0 (или невалидный) →
- * `fallback` (фон темы). Тонкая solid-заливка, не фото.
+ * IFACE-BACKING: solid-fill wallpaper color by index from
+ * [org.min.android.InterfaceStore.wallpaper]. Index 0 (or invalid) →
+ * `fallback` (the theme background). A thin solid fill, not a photo.
  */
 @Composable
 fun chatWallpaperColor(index: Int, fallback: Color): Color {
@@ -99,10 +99,10 @@ fun chatWallpaperColor(index: Int, fallback: Color): Color {
 private val LightColors = lightColorScheme(
     primary = PalALightPrimary,
     onPrimary = PalALightPrimaryFg,
-    // UI-TELEGRAM-POLISH-V1: без этого M3 берёт свой baseline-фиолетовый для
-    // primaryContainer/onPrimaryContainer (например, FloatingActionButton без
-    // явного containerColor) — прототип красит FAB акцентом (`.fab { background:
-    // var(--accent) }`), поэтому контейнер = сам primary, не отдельный тон.
+    // UI-TELEGRAM-POLISH-V1: without this M3 takes its own baseline purple for
+    // primaryContainer/onPrimaryContainer (for example a FloatingActionButton without an
+    // explicit containerColor) — the prototype paints the FAB with the accent (`.fab { background:
+    // var(--accent) }`), so the container is the primary itself, not a separate tone.
     primaryContainer = PalALightPrimary,
     onPrimaryContainer = PalALightPrimaryFg,
     background = PalALightBg,
@@ -199,13 +199,13 @@ internal fun minColorScheme(dark: Boolean, accentIndex: Int): ColorScheme {
 internal fun minPalette(dark: Boolean): MinColors = if (dark) DarkMinColors else LightMinColors
 
 /**
- * Тема Min. Dynamic color ВЫКЛ намеренно — бренд-цвет фиксирован.
+ * Min theme. Dynamic color is deliberately OFF — the brand color is fixed.
  *
- * IFACE-BACKING: `useDarkTheme`/`accentIndex`/`textScale` приходят из
- * [org.min.android.InterfaceStore] (через MainActivity). Дефолты сохраняют
- * прежнее поведение (системный light/dark, бренд-primary, 1.0 scale), чтобы
- * существующие вызовы (превью/тесты) не ломались. Акцент подменяет
- * `colorScheme.primary`; размер текста масштабирует типографику.
+ * IFACE-BACKING: `useDarkTheme`/`accentIndex`/`textScale` come from
+ * [org.min.android.InterfaceStore] (via MainActivity). The defaults keep
+ * the former behaviour (system light/dark, brand primary, 1.0 scale), so that
+ * existing calls (previews/tests) do not break. The accent replaces
+ * `colorScheme.primary`; the text size scales the typography.
  */
 @Composable
 fun MinTheme(
@@ -215,9 +215,9 @@ fun MinTheme(
     content: @Composable () -> Unit,
 ) {
     val colorScheme = minColorScheme(useDarkTheme, accentIndex)
-    // Мемоизируем scaled-Typography по scale: иначе non-default размер (S/L)
-    // аллоцировал бы новый Typography на каждый root-recompose (смена темы/
-    // акцента) → лишняя глубокая перекомпозиция MaterialTheme.
+    // Memoize the scaled Typography by scale: otherwise a non-default size (S/L)
+    // would allocate a new Typography on every root recompose (theme/
+    // accent) → an extra deep recomposition of MaterialTheme.
     val typography = remember(textScale) { scaledTypography(textScale) }
     CompositionLocalProvider(
         LocalMinColors provides minPalette(useDarkTheme),

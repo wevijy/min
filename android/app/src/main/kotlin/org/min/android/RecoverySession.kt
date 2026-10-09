@@ -8,19 +8,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * IDEXPORT #1 — состояние recovery-сеанса (параллельно [di.AppContainer]).
- * Владеет атомарными prefs-переходами logout/set/re-auth и реактивным
- * флагом `requires` для gate-композиции в `MainActivity`.
+ * IDEXPORT #1 — state of the recovery session (in parallel with [di.AppContainer]).
+ * Owns the atomic prefs transitions logout/set/re-auth and the reactive
+ * `requires` flag for the gate composition in `MainActivity`.
  *
- * Шов = [LockStore] (тот же атомарный `commit()`-write, что
- * APPLOCK-enable). Логика без Keystore/Compose → plain-JVM unit
- * (fake-store), реальный Keystore re-wrap = [IdentityDek] instrumented.
+ * The seam = [LockStore] (the same atomic `commit()` write as
+ * APPLOCK-enable). Logic without Keystore/Compose → plain-JVM unit
+ * (fake store); the real Keystore re-wrap = [IdentityDek] instrumented.
  *
- * **🔴 BRICK-критично:** logout-переход = РОВНО ОДИН atomic write
- * (`requires_passphrase=true` + remove `sec1_dek_ct/iv`). Краш-окно
- * между удалением blob'а и установкой флага → next boot `getOrCreate`
- * генерит новый random DEK → sealed identity/messages.db нечитаемы
- * НАВСЕГДА. Это **inverse** APPLOCK atomic-enable.
+ * **🔴 BRICK-critical:** the logout transition = EXACTLY ONE atomic write
+ * (`requires_passphrase=true` + remove `sec1_dek_ct/iv`). A crash window
+ * between deleting the blob and setting the flag → next boot `getOrCreate`
+ * generates a new random DEK → the sealed identity/messages.db are unreadable
+ * FOREVER. This is the **inverse** of APPLOCK atomic-enable.
  */
 class RecoverySession(
     private val store: LockStore,
@@ -33,13 +33,13 @@ class RecoverySession(
 
     private val _requires = MutableStateFlow(store.bool(KEY_REQUIRES_PASSPHRASE))
 
-    /** Нужен recovery-пароль для входа (B2 после logout'а). Реактивно. */
+    /** A recovery password is needed to sign in (B2 after logout). Reactive. */
     val requires: StateFlow<Boolean> = _requires.asStateFlow()
 
-    /** Recovery-пароль сконфигурирован (logout без этого запрещён). */
+    /** A recovery password is configured (logout is forbidden without it). */
     fun isSet(): Boolean = store.bool(KEY_RECOVERY_SET)
 
-    /** Base64 recovery-blob (FFI `recovery_wrap_dek`) или `null`. */
+    /** Base64 recovery blob (FFI `recovery_wrap_dek`) or `null`. */
     fun recoveryBlob(): String? = store.string(KEY_RECOVERY_BLOB)
 
     /** The secret that must be shown before touching the recovery password or exporting. */
@@ -74,9 +74,9 @@ class RecoverySession(
     }
 
     /**
-     * Задать/сменить recovery-пароль: атомарно blob + `recovery_set`
-     * (один write — паттерн `AppLockVault.setPin`). Только после
-     * [authenticate] секретом [current]; при отказе ничего не пишет.
+     * Set/change the recovery password: atomically blob + `recovery_set`
+     * (one write — the pattern of `AppLockVault.setPin`). Only after
+     * [authenticate] with the secret [current]; on refusal nothing is written.
      */
     suspend fun persistPassword(blobB64: String, current: String): Boolean {
         if (!authenticate(current)) return false
@@ -88,10 +88,10 @@ class RecoverySession(
     }
 
     /**
-     * B2-logout: ОДИН atomic write — поднять `requires_passphrase` И
-     * стереть Keystore-wrapped DEK (`sec1_dek_*`). Только если пароль
-     * задан (Fork C; defense-at-boundary как `AppLockVault`) и [password]
-     * его открывает (TASK-211); при отказе ничего не пишет.
+     * B2-logout: ONE atomic write — raise `requires_passphrase` AND
+     * erase the Keystore-wrapped DEK (`sec1_dek_*`). Only if the password
+     * is set (Fork C; defense-at-boundary like `AppLockVault`) and [password]
+     * opens it (TASK-211); on refusal nothing is written.
      */
     suspend fun logout(password: String): Boolean {
         check(isSet()) { "recovery-пароль не задан — logout запрещён" }
@@ -128,10 +128,10 @@ class RecoverySession(
     }
 
     /**
-     * Завершить re-auth: снять `requires_passphrase` (один write).
-     * Caller ДО этого вызвал `IdentityDek.store(dek)` (re-wrap) —
-     * порядок гарантирует: краш между re-wrap и снятием флага → next
-     * boot снова RecoveryGate, re-wrap идемпотентен → НЕ brick.
+     * Finish the re-auth: clear `requires_passphrase` (one write).
+     * The caller called `IdentityDek.store(dek)` (re-wrap) BEFORE this —
+     * the order guarantees: a crash between the re-wrap and clearing the flag → next
+     * boot is RecoveryGate again, the re-wrap is idempotent → NOT brick.
      */
     fun completeReauth() {
         store.write(bools = mapOf(KEY_REQUIRES_PASSPHRASE to false))
@@ -144,7 +144,7 @@ class RecoverySession(
         const val KEY_RECOVERY_BLOB = "recovery_dek_blob"
         const val KEY_REAUTH_FAILED = "recovery_reauth_failed"
 
-        /** Боевой сеанс поверх `MinApp.prefs` + проверенный atomic-store. */
+        /** Live session on top of `MinApp.prefs` + the verified atomic store. */
         fun real(
             prefs: SharedPreferences,
             opens: suspend (blobB64: String, password: String) -> Boolean,

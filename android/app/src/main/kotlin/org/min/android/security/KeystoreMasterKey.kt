@@ -10,70 +10,70 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /**
- * REFACTOR-3: общий helper для получения / создания AES-256-GCM
- * master-ключа в `AndroidKeyStore`. До рефакторинга три одинаковые
- * приватные пары `masterKey()` + `specBuilder()` жили в
- * [org.min.android.AppLockSealer], [org.min.android.PrefSealer] и
+ * REFACTOR-3: shared helper for getting / creating the AES-256-GCM
+ * master key in `AndroidKeyStore`. Before the refactoring, three identical
+ * private pairs `masterKey()` + `specBuilder()` lived in
+ * [org.min.android.AppLockSealer], [org.min.android.PrefSealer] and
  * [org.min.android.IdentityDek].
  *
- * **Key-isolation сохраняется через `alias`** — это осознанная политика
- * (compromise/wipe одного домена не затрагивает другой; нет
- * cross-domain GCM-IV-reuse). Aliases по доменам:
+ * **Key isolation is preserved via `alias`** — this is a deliberate policy
+ * (a compromise or wipe of one domain does not affect another; there is no
+ * cross-domain GCM-IV reuse). Aliases per domain:
  *  - `min_applock_pin_master` — app-lock PIN credential
  *  - `min_sec1c_prefs_master` — SEC-1c sealed prefs (contacts/aliases)
  *  - `min_sec1_dek_master` — SEC-1 device-DEK wrap-key
  *
- * Strong-Box на API 28+ (minSdk=26) пробуем оппортунистически; при
- * отсутствии (эмулятор / устройство без StrongBox) — TEE-fallback.
- * `setUserAuthenticationRequired(false)` — на boot identity грузится
- * в Foreground Service без UI, biometric-gate здесь невозможен
- * конструктивно (см. SEC-1 carry).
+ * StrongBox on API 28+ (minSdk=26) is tried opportunistically; when it is
+ * absent (emulator / device without StrongBox) — TEE fallback.
+ * `setUserAuthenticationRequired(false)` — at boot identity loads
+ * in a Foreground Service without UI, so a biometric gate here is impossible
+ * by construction (see SEC-1 carry).
  */
 private const val KEYSTORE = "AndroidKeyStore"
 
 /**
- * `UI-EVENT-REDUCE-BLOCKS-MAIN-ON-KEYSTORE`: кэш handle'ов по alias.
+ * `UI-EVENT-REDUCE-BLOCKS-MAIN-ON-KEYSTORE`: a handle cache keyed by alias.
  *
- * Каждый seal/unseal открывал `AndroidKeyStore` заново
- * (`KeyStore.getInstance(...).load(null)` + `getEntry`), а редьюсер событий
- * делает их пачками на главном потоке: `refreshGroups` — 3 на группу и
- * зовётся из reduce с шести сайтов, `nameFor()` — до двух на входящее
- * сообщение, входящий announce — ещё пара. `SecretKey` из
- * `AndroidKeyStore` — не сам ключ, а ссылка на него в TEE: материал наружу
- * не выходит, кэшируется только handle.
+ * Each seal/unseal reopened `AndroidKeyStore`
+ * (`KeyStore.getInstance(...).load(null)` + `getEntry`), and the event reducer
+ * does them in batches on the main thread: `refreshGroups` — 3 per group, called
+ * from reduce at six sites; `nameFor()` — up to two per incoming message; an
+ * incoming announce — another pair. A `SecretKey` from `AndroidKeyStore` is not the
+ * key itself but a reference to it in the TEE: the material never leaves,
+ * only the handle is cached.
  */
 private val masterKeyCache = ConcurrentHashMap<String, SecretKey>()
 
 /**
- * Вернуть существующий или создать новый AES-256-GCM `SecretKey`
- * для `alias` в `AndroidKeyStore`. Идемпотентно по alias.
+ * Return the existing or create a new AES-256-GCM `SecretKey`
+ * for `alias` in `AndroidKeyStore`. Idempotent per alias.
  */
 internal fun getOrCreateKeystoreMasterKey(alias: String): SecretKey =
     cachedMasterKey(alias, ::loadOrCreateKeystoreMasterKey)
 
 /**
- * Шов кэша: [load] зовётся не более одного раза на alias. Отдельной функцией,
- * потому что `AndroidKeyStore` в plain-JVM недоступен, а «сколько раз мы
- * полезли в хранилище» — ровно то, что здесь чинится, и проверить это надо.
+ * Cache seam: [load] is called at most once per alias. A separate function,
+ * because `AndroidKeyStore` is unavailable in plain JVM, while "how many times we
+ * reached into the store" is exactly what is fixed here and must be verified.
  */
 internal fun cachedMasterKey(alias: String, load: (String) -> SecretKey): SecretKey =
-    // `computeIfAbsent`, а не `getOrPut`: второй — это get-затем-put, и на гонке
-    // (редьюсер + композиция читают запечатанное с разных потоков) загрузчик
-    // отработал бы дважды, вернув двум вызывающим разные handle'ы.
+    // `computeIfAbsent`, not `getOrPut`: the latter is get-then-put, and on a race
+    // (reducer + composition read sealed data from different threads) the loader
+    // would run twice, returning different handles to two callers.
     masterKeyCache.computeIfAbsent(alias) { load(it) }
 
 private fun loadOrCreateKeystoreMasterKey(alias: String): SecretKey {
     val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
     (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
     val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-    // StrongBox только API 28+ (minSdk=26): SDK_INT-guard, чтобы lint
-    // понимал условие (а не raw-вызов с NewApi-долгом).
+    // StrongBox only on API 28+ (minSdk=26): an SDK_INT guard so that lint
+    // understands the condition (rather than a raw call with a NewApi debt).
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         try {
             gen.init(specBuilder(alias).setIsStrongBoxBacked(true).build())
             return gen.generateKey()
         } catch (_: Exception) {
-            // StrongBox отсутствует (эмулятор/устройство) → TEE-fallback.
+            // StrongBox absent (emulator/device) → TEE fallback.
         }
     }
     gen.init(specBuilder(alias).build())
