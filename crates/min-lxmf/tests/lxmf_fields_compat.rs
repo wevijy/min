@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MSGR-EPHEMERAL E2 wire red-line: Rust `min-lxmf` `fields[0xFD]=
-//! {"min:ttl_s":u32}` кодек обязан совпадать байт-в-байт с РЕАЛЬНЫМ
+//! MSGR-EPHEMERAL E2 wire red-line: the Rust `min-lxmf` `fields[0xFD]=
+//! {"min:ttl_s":u32}` codec must match byte-for-byte the REAL
 //! python-LXMF 0.9.8 (`RNS.vendor.umsgpack`, `LXMessage.py:2`).
 //!
-//! Источник — committed `tests/interop/lxmf_fields_vectors.json`
-//! (генератор `gen_lxmf_fields_vectors.py`; паттерн как
-//! `lxmf_stamp_compat`/`buffer_compat`/`lrrtt_compat`, 6-е применение
-//! wire red-line; урок SEC-2/IFAC: self-consistent Rust недостаточен).
+//! Source — the committed `tests/interop/lxmf_fields_vectors.json`
+//! (generator `gen_lxmf_fields_vectors.py`; the pattern as in
+//! `lxmf_stamp_compat`/`buffer_compat`/`lrrtt_compat`, the 6th application of the
+//! wire red-line; lesson from SEC-2/IFAC: a self-consistent Rust is not sufficient).
 //!
-//! Проверяет:
-//!  1. umsgpack-uint tripwire — `rmp::encode::write_uint` == umsgpack
-//!     на всех границах (narrow→wide де-риск до payload-теста).
-//!  2. ENCODE byte-exact — `build_with_ttl` payload == golden (incl.
-//!     `empty` regression: `None` ⇒ `{}` fixmap0, signed_part==wire).
-//!  3. DECODE forward-compat — `parse` извлекает ttl толерантно, в т.ч.
-//!     при чужом стандартном поле рядом с `0xFD` (НЕ падает).
+//! Checks:
+//! 1. umsgpack-uint tripwire — `rmp::encode::write_uint` == umsgpack
+//! at all boundaries (de-risking narrow→wide before the payload test).
+//! 2. ENCODE byte-exact — the `build_with_ttl` payload == golden (incl.
+//! the `empty` regression: `None` ⇒ `{}` fixmap0, signed_part==wire).
+//! 3. DECODE forward-compat — `parse` extracts the ttl tolerantly, including
+//! with a foreign standard field next to `0xFD` (it does NOT fail).
 
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build_with_attachments, build_with_fields, parse, DESTINATION_LEN, SIGNATURE_LEN};
@@ -45,7 +45,7 @@ fn umsgpack_uint_tripwire_rmp_byte_exact() {
             "rmp::write_uint({n}) != umsgpack — msgpack-parity нарушена"
         );
     }
-    // str-ключи: rmp::write_str обязан совпасть с umsgpack (fixstr).
+    // str keys: rmp::write_str must match umsgpack (fixstr).
     for (json_key, s) in [
         ("umsgpack_str_min_ttl_s", "min:ttl_s"),
         ("umsgpack_str_min_reply", "min:reply"),
@@ -71,8 +71,8 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
         "пустой golden — генератор не отработал"
     );
 
-    // build_with_ttl payload identity-независим (payload =
-    // [ts,title,content,fields], без identity); любой ключ годится.
+    // The build_with_ttl payload is identity-independent (payload =
+    // [ts,title,content,fields], without identity); any key will do.
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
@@ -85,10 +85,10 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
         let ttl = expected_ttl(v);
         let reply = expected_reply(v);
 
-        // (2) ENCODE byte-exact — только для векторов, которые Min САМ
-        // эмитит (Min не отправляет чужие стандартные поля). Фикс-
-        // порядок ttl→reply обязан совпасть с umsgpack-порядком dict
-        // в генераторе (golden red-line, 6-е применение).
+        // (2) ENCODE byte-exact — only for vectors that Min ITSELF
+        // emits (Min does not send foreign standard fields). The fixed
+        // ttl→reply order must match the umsgpack dict order
+        // in the generator (golden red-line, 6th application).
         if !label.contains("unknown") {
             let wire = build_with_fields(&alice, bob_dest, ts, &content, ttl, reply.as_deref());
             let payload = &wire[HEADER_LEN..];
@@ -99,9 +99,9 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
             );
         }
 
-        // (3) DECODE forward-compat — синтетический wire (dummy header +
-        // golden payload); parse не верифицирует подпись. Чужое поле
-        // рядом с 0xFD не должно ронять parse; ttl И reply извлекаются.
+        // (3) DECODE forward-compat — a synthetic wire (dummy header +
+        // golden payload); parse does not verify the signature. A foreign field
+        // next to 0xFD must not break parse; ttl AND reply are extracted.
         let mut wire = vec![0u8; HEADER_LEN];
         wire.extend_from_slice(&golden);
         let msg = parse(&wire).unwrap_or_else(|e| {
@@ -118,10 +118,10 @@ fn lxmf_fields_golden_byte_exact_and_decode() {
     }
 }
 
-/// R4b: LXMF reserved attach-поля (FIELD_IMAGE 0x06 / FIELD_FILE_
-/// ATTACHMENTS 0x05) — encode payload byte-exact vs РЕАЛЬНОГО
-/// python-LXMF + decode round-trip (image/files + ttl/reply вместе).
-/// Reserved-поля (НЕ min:-ext) ⇒ interop-критичны (Sideband/Columba).
+/// R4b: the LXMF reserved attachment fields (FIELD_IMAGE 0x06 / FIELD_FILE_
+/// ATTACHMENTS 0x05) — the encoded payload byte-exact vs the REAL
+/// python-LXMF + a decode round-trip (image/files + ttl/reply together).
+/// Reserved fields (NOT min: extensions) ⇒ interop-critical (Sideband/Columba).
 #[test]
 fn lxmf_attach_golden_byte_exact_and_decode() {
     let root: Value = serde_json::from_str(V).expect("vectors json parse");
@@ -181,7 +181,7 @@ fn lxmf_attach_golden_byte_exact_and_decode() {
             "attach '{label}': encode payload НЕ byte-exact vs python-LXMF"
         );
 
-        // (3) DECODE round-trip (синтетический header + golden payload).
+        // (3) DECODE round-trip (synthetic header + golden payload).
         let mut w = vec![0u8; HEADER_LEN];
         w.extend_from_slice(&golden);
         let msg = parse(&w).unwrap_or_else(|e| panic!("attach '{label}': parse {e:?}"));

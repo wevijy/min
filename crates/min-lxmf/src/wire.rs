@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Wire-кадр: подпись, сборка, разбор, верификация, transient-id.
+//! Wire frame: signature, assembly, parsing, verification, transient id.
 
 use std::borrow::Cow;
 use std::io::Cursor;
@@ -10,19 +10,20 @@ use sha2::{Digest, Sha256};
 #[allow(unused_imports)]
 use crate::*;
 
-/// Общий хвост сборки wire'а: hashed_part → message_hash → signed_part →
-/// signature → wire. Извлечён чтобы [`build_with_attachments`] и
-/// [`build_read_receipt`] не дублировали 15 строк.
-/// Хеш в source-поле LXMF = **LXMF delivery-destination отправителя**
-/// (`Destination::single_input(pub, "lxmf", ["delivery"]).hash`), ровно то,
-/// что python-LXMF кладёт в `source` (`LXMessage.source.hash`, где source —
-/// RNS.Destination "lxmf.delivery"). Раньше тут был identity-hash
-/// (`source.hash()`) — отклонение от wire-эталона, из-за которого announce
-/// (несёт dest-hash) и входящее сообщение (несло identity-hash)键овались
-/// разными hash → «2 односторонних чата». Теперь source == announce-dest →
-/// единый ключ пира на всех слоях (announce/send/receive/store).
-/// `single_input` падает только на невалидных aspect-именах — "lxmf"/"delivery"
-/// валидны всегда.
+/// The common tail of wire assembly: hashed_part → message_hash → signed_part →
+/// signature → wire. Extracted so that [`build_with_attachments`] and
+/// [`build_read_receipt`] do not duplicate 15 lines.
+/// The hash in the LXMF source field = **the sender's LXMF delivery destination**
+/// (`Destination::single_input(pub, "lxmf", ["delivery"]).hash`), exactly what
+/// python-LXMF puts into `source` (`LXMessage.source.hash`, where source is
+/// RNS.Destination "lxmf.delivery"). Previously this was the identity hash
+/// (`source.hash()`): a deviation from the wire reference, because of which the announce
+/// (which carries the dest hash) and the incoming message (which carried the identity hash)
+/// were keyed
+/// by different hashes → "2 one-sided chats". Now source == announce-dest →
+/// a single peer key on all layers (announce/send/receive/store).
+/// `single_input` fails only on invalid aspect names: "lxmf"/"delivery"
+/// are always valid.
 pub(crate) fn lxmf_source_hash(source_pub: &PublicIdentity) -> [u8; DESTINATION_LEN] {
     Destination::single_input(source_pub, "lxmf", &["delivery"])
         .expect("lxmf/delivery — валидные aspect-имена")
@@ -31,10 +32,10 @@ pub(crate) fn lxmf_source_hash(source_pub: &PublicIdentity) -> [u8; DESTINATION_
 
 /// `signed_part` = `dest ‖ src ‖ payload ‖ SHA-256(dest ‖ src ‖ payload)`.
 ///
-/// Один буфер вместо двух: `hashed_part` — префикс `signed_part`, поэтому
-/// хеш дописывается на месте. До этого блок был скопирован в
-/// [`assemble_signed_wire`] и [`verify`], и каждый копировал payload лишний
-/// раз (build — трижды суммарно, verify — дважды).
+/// One buffer instead of two: `hashed_part` is a prefix of `signed_part`, so the
+/// hash is appended in place. Previously the block was copied into
+/// [`assemble_signed_wire`] and [`verify`], and each copied the payload an extra
+/// time (build: three times in total, verify: twice).
 pub(crate) fn signed_part_bytes(
     destination_hash: &[u8; DESTINATION_LEN],
     source_hash: &[u8; DESTINATION_LEN],
@@ -65,13 +66,13 @@ pub(crate) fn assemble_signed_wire(
     wire
 }
 
-/// Распарсить wire-байты в `LxmfMessage` БЕЗ верификации подписи.
-/// Для verify смотри `verify` ниже.
-/// PROD-WIRE-TS-GUARD: нормализовать untrusted wire-timestamp. NaN/±Inf
-/// (которые `as i64` превратил бы в `0`/`i64::MAX` и сломали бы сортировку
-/// inbox/group-history и read-receipt-курсоры) → `0.0`. Конечные значения
-/// (включая «будущие» — легитимная прерогатива отправителя в LXMF) проходят
-/// нетронутыми. Enforces инвариант «`LxmfMessage.timestamp` конечен».
+/// Parse wire bytes into an `LxmfMessage` WITHOUT verifying the signature.
+/// For verification see `verify` below.
+/// PROD-WIRE-TS-GUARD: normalize an untrusted wire timestamp. NaN/±Inf
+/// (which `as i64` would turn into `0`/`i64::MAX`, breaking the sorting of
+/// the inbox/group history and the read-receipt cursors) → `0.0`. Finite values
+/// (including "future" ones, a legitimate prerogative of the sender in LXMF) pass
+/// through untouched. Enforces the invariant "`LxmfMessage.timestamp` is finite".
 #[inline]
 pub(crate) fn finite_or_zero(ts: f64) -> f64 {
     if ts.is_finite() {
@@ -81,22 +82,24 @@ pub(crate) fn finite_or_zero(ts: f64) -> f64 {
     }
 }
 
-/// Разбор сообщения, пришедшего ОДНИМ обычным пакетом: `min:mls_welcome` и
-/// `min:mls_commit` капнуты [`MAX_WELCOME_BYTES`] / [`MAX_COMMIT_BYTES`].
+/// Parse of a message that arrived as ONE ordinary packet: `min:mls_welcome` and
+/// `min:mls_commit` are capped at [`MAX_WELCOME_BYTES`] / [`MAX_COMMIT_BYTES`].
 pub fn parse(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
     parse_with_caps(buf, GroupMetaCaps::SINGLE_PACKET)
 }
 
-/// `GROUP-SIZE-CEILING-IS-SILENT`: тот же разбор для сообщения, собранного
-/// НОСИТЕЛЕМ — склейкой `min:group_meta_frag` либо Resource'ом поверх
-/// поднятого Link'а. Отличие ровно одно: двум MLS-полям управления
-/// предлагаются потолки [`MAX_WELCOME_CARRIED_BYTES`] /
-/// [`MAX_COMMIT_CARRIED_BYTES`], потому что носитель уже заплатил за вход
-/// (число частей у склейки, поднятый Link и объявленная длина у Resource'а).
+/// `GROUP-SIZE-CEILING-IS-SILENT`: the same parse for a message assembled by a
+/// CARRIER: fragment assembly of `min:group_meta_frag` or a Resource over an
+/// established Link. There is exactly one difference: the two MLS control fields
+/// are offered the ceilings [`MAX_WELCOME_CARRIED_BYTES`] /
+/// [`MAX_COMMIT_CARRIED_BYTES`], because the carrier has already paid for the entry
+/// (the number of parts for fragment assembly, the established Link and the declared length for
+/// a Resource).
 ///
-/// Форма провода при этом НЕ меняется: те же ключи, те же байты. Меняется
-/// только то, сколько разбор готов выделить, и зовёт этот вход ровно тот,
-/// кто знает, каким носителем сообщение приехало.
+/// The wire shape does NOT change: the same keys, the same bytes. Only
+/// how much the parse is ready to allocate changes, and the caller of this entry is exactly the
+/// one
+/// who knows which carrier the message arrived by.
 pub fn parse_carried(buf: &[u8]) -> Result<LxmfMessage, LxmfError> {
     parse_with_caps(buf, GroupMetaCaps::CARRIED)
 }
@@ -122,10 +125,10 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         destination_hash,
         source_hash,
         signature,
-        // PROD-WIRE-TS-GUARD: untrusted msgpack-f64 — NaN/Inf обнуляем здесь
-        // (единственный choke-point входящего wire), делая инвариант «timestamp
-        // конечен» истинным для ВСЕХ потребителей: `(ts*1000.0) as i64`
-        // (node.rs group-history — иначе 0/i64::MAX ломает сортировку),
+        // PROD-WIRE-TS-GUARD: an untrusted msgpack f64: NaN/Inf are zeroed here
+        // (the single choke point of incoming wire), making the invariant "timestamp
+        // is finite" true for ALL consumers: `(ts*1000.0) as i64`
+        // (node.rs group history: otherwise 0/i64::MAX breaks the sorting),
         // store `lxmf_timestamp_f64`, read-receipt MAX-cursor, event-emit.
         timestamp: finite_or_zero(p.timestamp),
         title: p.title,
@@ -168,36 +171,36 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
     })
 }
 
-/// Байты payload'а, которые были **под подписью**, из payload'а с провода.
+/// The payload bytes that were **under the signature**, from the payload off the wire.
 ///
-/// LXMF подписывает 4-элементный payload и лишь ПОТОМ дописывает
-/// message-stamp пятым элементом (`LXMF/LXMessage.py:359-383`):
+/// LXMF signs the 4-element payload and only AFTERWARDS appends a
+/// message stamp as the fifth element (`LXMF/LXMessage.py:359-383`):
 ///
 /// ```text
-/// payload     = [ts, title, content, fields]        # подписывается
+/// payload     = [ts, title, content, fields]        # signed
 /// signature   = sign(dst‖src‖packb(payload) ‖ SHA256(…))
-/// payload.append(stamp)                             # только теперь
-/// wire        = dst‖src‖signature‖packb(payload)    # 5 элементов
+/// payload.append(stamp)                             # only now
+/// wire        = dst‖src‖signature‖packb(payload)    # 5 elements
 /// ```
 ///
-/// Симметрично `LXMessage.unpack_from_bytes` (`LXMF/LXMessage.py:743-753`)
-/// перед хэшированием отрезает `payload[4]` и **перепаковывает** `payload[:4]`.
-/// Валидатор, который хэширует хвост wire как есть, отвергает любое
-/// штампованное сообщение стандартного клиента (PKT-F11).
+/// Symmetric with `LXMessage.unpack_from_bytes` (`LXMF/LXMessage.py:743-753`):
+/// before hashing it cuts off `payload[4]` and **re-packs** `payload[:4]`.
+/// A validator that hashes the wire tail as it is rejects any
+/// stamped message of a standard client (PKT-F11).
 ///
-/// Reference перепаковывает через `msgpack.packb(unpacked_payload[:4])`; мы
-/// копируем байтовый **span** элементов `0..4` под fixarray-заголовком — те же
-/// байты (umsgpack эмитит fixarray для len<16, а элементы пришли от него же),
-/// но без ре-энкода: наш декодер толерантен и чужие поля не сохраняет, а
-/// span-копия гарантирует, что верифицируются ровно те байты, которые
-/// [`parse`] и разбирает.
+/// The reference re-packs via `msgpack.packb(unpacked_payload[:4])`; we
+/// copy the byte **span** of elements `0..4` under the fixarray header: the same
+/// bytes (umsgpack emits a fixarray for len<16, and the elements came from it),
+/// but without re-encoding: our decoder is tolerant and does not keep foreign fields,
+/// and the span copy guarantees that exactly the bytes that
+/// [`parse`] parses are verified.
 ///
-/// Принимает **msgpack-payload** (хвост wire после заголовка), а не весь wire:
-/// ширина адресов у Min своя (`ADDRESS_LEN=24` против 16 у RNS),
-/// а семантика штампа от неё не зависит —
-/// так функция сверяется с golden'ом реального LXMF напрямую.
+/// It accepts the **msgpack payload** (the wire tail after the header), not the whole wire:
+/// Min's address width is its own (`ADDRESS_LEN=24` versus 16 in RNS),
+/// and the semantics of the stamp do not depend on it, so
+/// the function is checked directly against the golden of the real LXMF.
 ///
-/// Непроштампованный (4-элементный) payload возвращается без копии.
+/// An unstamped (4-element) payload is returned without a copy.
 pub fn signed_payload(wire_payload: &[u8]) -> Result<Cow<'_, [u8]>, LxmfError> {
     let mut cursor = Cursor::new(wire_payload);
     let array_len = rmp::decode::read_array_len(&mut cursor)
@@ -224,19 +227,19 @@ pub fn signed_payload(wire_payload: &[u8]) -> Result<Cow<'_, [u8]>, LxmfError> {
     Ok(Cow::Owned(out))
 }
 
-/// Проверить подпись `msg` против `source_public`. `source_public.hash()` должен
-/// совпадать с `msg.source_hash`, иначе подпись отвергается даже если математика сошлась.
+/// Verify the signature of `msg` against `source_public`. `source_public.hash()` must
+/// match `msg.source_hash`, otherwise the signature is rejected even if the math checks out.
 ///
-/// Message-stamp (`payload[4]`) в `hashed_part` НЕ входит — см.
-/// [`signed_payload`]. Это означает и то, что stamp подписью не покрыт:
-/// LXMF валидирует его отдельно (`LXMessage.validate_stamp`), по стоимости.
+/// The message stamp (`payload[4]`) is NOT included in `hashed_part`: see
+/// [`signed_payload`]. This also means the stamp is not covered by the signature:
+/// LXMF validates it separately (`LXMessage.validate_stamp`), at a cost.
 pub fn verify(
     msg: &LxmfMessage,
     source_public: &PublicIdentity,
     wire: &[u8],
 ) -> Result<(), LxmfError> {
-    // source_hash = LXMF delivery-dest отправителя (не identity-hash) — см.
-    // [`lxmf_source_hash`]. Сверяем dest-hash источника, не identity-hash.
+    // source_hash = the sender's LXMF delivery dest (not the identity hash): see
+    // [`lxmf_source_hash`]. We compare the source's dest hash, not the identity hash.
     if lxmf_source_hash(source_public) != msg.source_hash {
         return Err(LxmfError::BadSourceKey);
     }
@@ -285,7 +288,8 @@ fn check_signature(
     wire_payload: &[u8],
     signer: &PublicIdentity,
 ) -> Result<(), LxmfError> {
-    // PKT-F11: под подписью — payload БЕЗ message-stamp'а, а не сырой хвост wire.
+    // PKT-F11: under the signature is the payload WITHOUT the message stamp, not the raw
+    // wire tail.
     let payload = signed_payload(wire_payload)?;
     let signed_part = signed_part_bytes(destination_hash, source_hash, &payload);
     if signer.verify(&signed_part, signature) {
@@ -295,10 +299,10 @@ fn check_signature(
     }
 }
 
-/// `transient_id` сообщения — RNS `Identity.full_hash(lxmf_data)` = полный
-/// SHA-256 (32 байта) сырых wire-байт. Дедуп-ключ propagation-очереди
-/// (Шаг 4.5). В отличие от identity/destination hash (truncated 16) — НЕ
-/// обрезается.
+/// The `transient_id` of a message is the RNS `Identity.full_hash(lxmf_data)` = the full
+/// SHA-256 (32 bytes) of the raw wire bytes. The dedup key of the propagation queue
+/// (Step 4.5). Unlike the identity/destination hash (truncated to 16), it is NOT
+/// truncated.
 pub fn transient_id(lxmf_wire: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(lxmf_wire);
