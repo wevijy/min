@@ -46,7 +46,7 @@ pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
 /// epoch — asked of the epoch, not of this rotation, since serving part B
 /// rotates too.
 ///
-/// TASK-170 4г: slots issued while the store was locked (`own_unsaved`) go to
+/// TASK-170 4g: slots issued while the store was locked (`own_unsaved`) go to
 /// the sidecar first, laid over it; the node runs this on unlock as well as on
 /// the tick, so the rotation that waited for the store follows at once.
 pub(super) fn on_prekey_rotation(
@@ -99,7 +99,7 @@ pub(super) fn on_pair_prune(clock: Clock, state: &mut NodeLoopState) {
 
 /// `nonce_persist_tick`: journals pending nonces and expires old ones.
 pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
-    // C-S3c: async-batched persist + periodic gc для NonceTracker.
+    // C-S3c: async-batched persist + periodic gc for NonceTracker.
     let now = clock.unix_ms_i64();
     let pending = state.nonce_tracker.drain_pending();
     if !pending.is_empty() {
@@ -132,8 +132,8 @@ pub(super) async fn on_watchdog<T: Transport>(
         match action {
             link_state::TickAction::SendKeepalive { link_id } => {
                 // RNS-2: initiator-side keepalive probe (0xFF).
-                // Peer-responder ответит echo 0xFE → наш
-                // last_inbound освежится; мёртвый peer промолчит
+                // The peer responder answers echo 0xFE → our
+                // last_inbound is refreshed; a dead peer stays silent
                 // → STALE → teardown. Mirror Link.py:846-851.
                 let Some(key) = state.link_registry.derived_key(&link_id) else {
                     continue;
@@ -169,19 +169,19 @@ pub(super) async fn on_watchdog<T: Transport>(
                         warn!(error = %e, "build_linkclose_packet failed");
                     }
                 }
-                // R4b-integ lifetime-sync: Link мёртв →
-                // незавершённые исходящие Resource'ы не
-                // доедут. Чистим контекст + honest Failed
-                // (UI не виснет; advisor-обязательно),
-                // отметку «бандл отдан», незакрытый `/get`,
-                // привязку заливки и secure-сессию.
+                // R4b-integ lifetime sync: the Link is dead →
+                // unfinished outgoing Resources will not
+                // arrive. We clear the context and emit an honest Failed
+                // (so the UI does not hang; required by the advisor),
+                // the "bundle handed over" mark, an unclosed `/get`,
+                // the upload binding and the secure session.
                 //
-                // `LINK-COUNT-UNCAPPED`: та же уборка, что
-                // на LINKCLOSE и на вытеснении капом —
-                // ОДНОЙ функцией. Три рукописные копии и
-                // разошлись: в LINKCLOSE-копии не хватало
-                // `state.resource_links`, и это была утечка,
-                // которую уже некому подобрать.
+                // `LINK-COUNT-UNCAPPED`: the same cleanup as
+                // on LINKCLOSE and on eviction by the cap —
+                // ONE function. Three hand-written copies
+                // had diverged: the LINKCLOSE copy lacked
+                // `state.resource_links`, and that was a leak
+                // that nobody is left to pick up.
                 forget_link_satellites(
                     &link_id,
                     &mut state.resource_links,
@@ -208,38 +208,38 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // RESOURCE-RETRY (roadmap §2.2): tick всех Resource-Link
-    // сессий — пере-REQ потерянных part'ов + fail зависших
-    // transfer'ов (faithful-bounded watchdog port).
+    // RESOURCE-RETRY (roadmap §2.2): a tick over all Resource-Link
+    // sessions — re-REQ of lost parts + fail of hung
+    // transfers (a faithful bounded watchdog port).
     //
-    // PKT-F7: СВОЙ таймер, не `watchdog_tick`. У RNS два
-    // watchdog'а с разными периодами (`Resource.py:137` = 1 с,
-    // `Link.py:108` = 5 с), и деления таймаутов Resource'а на
-    // окна по 6 с (`PART_RTX_TIMEOUT`) хватает только при
-    // опросе раз в секунду: тик реже периода лишь округляет
-    // дедлайн ВВЕРХ до кратного себе.
+    // PKT-F7: ITS OWN timer, not `watchdog_tick`. RNS has two
+    // watchdogs with different periods (`Resource.py:137` = 1 s,
+    // `Link.py:108` = 5 s), and dividing the Resource's timeouts into
+    // 6 s windows (`PART_RTX_TIMEOUT`) suffices only when
+    // polled once a second: a tick less frequent than the period only rounds
+    // the deadline UP to a multiple of itself.
     let res_now = clock.unix_secs_f64();
-    // LINK-BUDGET-PRODUCT: `watchdog_tick` — единственное место, где узел
-    // видит ВСЕ Link'и разом. Здесь и только здесь считаем фактическую
-    // сумму объявленных байт и сверяем с инкрементальным `level`
-    // бюджета: расхождение растит `drift`, и его ноль на замере есть
-    // доказательство, что поле не соврало.
+    // LINK-BUDGET-PRODUCT: `watchdog_tick` is the only place where the node
+    // sees ALL Links at once. Here and only here we compute the actual
+    // sum of declared bytes and reconcile it with the incremental `level`
+    // of the budget: a discrepancy grows `drift`, and its zero at measurement
+    // is proof that the field did not lie.
     let mut declared_all = 0usize;
     // `LINK-PQ-UPGRADE` §6.2: Links whose expected upgrade message failed to
     // arrive; they fail after the loop, which holds the context map.
     let mut upgrade_rx_failed: Vec<[u8; 16]> = Vec::new();
     for (link_id, rctx) in state.resource_links.iter_mut() {
-        // RNS-C2-S3b: освежить link-RTT (LRRTT мог прийти после
-        // создания контекста) ⇒ новые transfer'ы возьмут адаптивный
-        // part-rtx-таймаут вместо консервативного ASSUMED_RTT.
+        // RNS-C2-S3b: refresh the link RTT (LRRTT may have arrived after
+        // the context was created) ⇒ new transfers take the adaptive
+        // part-rtx timeout instead of the conservative ASSUMED_RTT.
         rctx.set_rtt(state.link_registry.rtt(link_id));
-        // PKT-F1: политика стуков по proof'у — из конфига узла
-        // (тем же путём, что RTT: единственные две точки, где
-        // драйвер вообще говорит с Resource-сессией).
+        // PKT-F1: the knock policy for the proof — from the node config
+        // (by the same route as the RTT: the only two points where
+        // the driver talks to a Resource session at all).
         rctx.set_proof_knocks(config.resource.proof_knocks);
-        // `tick` освобождает приёмники (RxTick::Failed) — учитываем
-        // дельтой, иначе `reconcile` счёл бы штатное освобождение за
-        // расхождение и `drift` перестал бы быть сигналом бага.
+        // `tick` frees receivers (RxTick::Failed) — we account for it
+        // as a delta, otherwise `reconcile` would count the routine release as
+        // a discrepancy and `drift` would stop being a bug signal.
         let declared_before = rctx.incoming_declared_bytes();
         let rt = rctx.tick(res_now);
         if rt.upgrade_rx_failed {
@@ -250,15 +250,15 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
             .resource_budget
             .apply_delta(declared_after as i64 - declared_before as i64);
         declared_all += declared_after;
-        // S1b: всё, что tick шлёт — timeout-повтор (re-REQ /
-        // re-send), считаем в retransmit-метрику.
+        // S1b: everything the tick sends — timeout retries
+        // (re-REQ / re-send) — is counted in the retransmit metric.
         if let Some(sink) = &events_tx {
             sink.note_resource_retransmits(rt.sends.len() as u64);
             sink.note_resource_proof_knocks(rt.proof_knocks);
-            // PKT-F20: из чего именно состоит этот повтор —
-            // REQ по молчанию и отказы приёма. Оконные REQ
-            // сюда не попадают по построению: их порождает
-            // маршрутизация, а не тик.
+            // PKT-F20: what exactly this retry consists of —
+            // REQ on silence and receive refusals. Window REQs
+            // do not land here by construction: they are produced by
+            // routing, not by the tick.
             sink.note_resource_arq(rt.timeout_requests, 0, rt.gave_up);
             sink.note_resource_tx_readvertised(rt.readvertised);
             for _ in 0..rt.started_tracked {
@@ -270,8 +270,8 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
             transport.broadcast(pkt.to_bytes()).await;
         }
         for (sid, oid) in rt.failed {
-            // PKT-F9: молчание получателя = провал попытки,
-            // а не приговор строке очереди.
+            // PKT-F9: the receiver's silence = a failed attempt,
+            // not a verdict on the queue row.
             fail_upload_attempt(
                 &state.store,
                 events_tx,
@@ -282,8 +282,8 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
             );
         }
     }
-    // Сверка «вместо надежды»: `level` бюджета против фактической
-    // суммы. Расходится ⇒ `drift += 1` и коррекция к факту.
+    // A reconciliation "instead of hope": the budget's `level` against the actual
+    // sum. A mismatch ⇒ `drift += 1` and a correction to the fact.
     state.resource_budget.reconcile(declared_all);
     if let Some(sink) = &events_tx {
         sink.note_resource_budget_drift(state.resource_budget.drift());
@@ -301,7 +301,7 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
     }
     if config.propagation.enabled {
         use crate::propagation::{PROP_TTL_MS, SEEN_TTL_MS};
-        // LXMF MESSAGE_EXPIRY = 30 дней. The expired ids go to the seen
+        // LXMF MESSAGE_EXPIRY = 30 days. The expired ids go to the seen
         // table inside the same call (`PROP-SEEN-TABLE`).
         match state.store.propagation_gc(now, PROP_TTL_MS) {
             Ok(n) if n > 0 => {
@@ -327,14 +327,14 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
             Ok(_) => {}
             Err(e) => warn!(error = %e, "propagation_seen_gc failed"),
         }
-        // `PROP-NODE-STATS-ABSENT`: у оператора ноды не было ни
-        // одного способа ответить «сколько лежит». Снимок идёт тем
-        // же тиком, что и GC, — то есть после уборки, а не до неё:
-        // число «лежит» иначе включало бы уже протухшее.
+        // `PROP-NODE-STATS-ABSENT`: the node operator had no
+        // way to answer "how much is lying there". The snapshot goes in
+        // the same tick as the GC — that is, after the cleanup, not before it:
+        // otherwise the "lying" number would include what has already expired.
         //
-        // «Кто заливает» здесь нет и не будет: см. док
-        // `min_store::propagation::PropagationStats` — колонки
-        // загружающего в очереди не существует намеренно.
+        // "Who uploads" is not here and will not be: see the doc
+        // `min_store::propagation::PropagationStats` — the uploader column
+        // in the queue does not exist on purpose.
         match state.store.propagation_stats() {
             Ok(st) => info!(
                 rows = st.rows,
@@ -346,17 +346,17 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
             Err(e) => warn!(error = %e, "propagation_stats failed"),
         }
     }
-    // `PREKEY-WANTED-NEVER-EXPIRES`: протухшие отметки намерения.
-    // Гейт части Б и без уборки их не пропустит (он смотрит на
-    // возраст), но «я собирался написать по этому адресу» —
-    // per-peer метаданные, и держать их вечно незачем. Cutoff
-    // берём с оси `min_store::now_ms()` — той же, которой отметку
-    // ставит `note_prekey_intent`, а НЕ с `clock`, как соседние
-    // GC в этом тике: под `Clock::virtual_paused` это разные оси
-    // со сдвигом в произвольную сторону (сегодняшняя sim-эпоха
-    // `SIM_WALL_EPOCH_MS` отстаёт от системных часов, то есть
-    // cutoff по `clock` не удалял бы НИЧЕГО, а срок годности
-    // молча стал бы бесконечным — ровно та беда, что чинится).
+    // `PREKEY-WANTED-NEVER-EXPIRES`: expired intent marks.
+    // The gate of part B would not let them through without cleanup (it looks at
+    // age), but "I was about to write to this address" is
+    // per-peer metadata, and there is no reason to keep it forever. The cutoff
+    // is taken from the `min_store::now_ms()` axis — the same one by which
+    // `note_prekey_intent` sets the mark — and NOT from `clock`, like the neighbouring
+    // GCs in this tick: under `Clock::virtual_paused` these are different axes
+    // with a shift in an arbitrary direction (today's sim epoch
+    // `SIM_WALL_EPOCH_MS` lags behind the system clock, so a
+    // cutoff by `clock` would delete NOTHING, and the validity period would
+    // silently become infinite — exactly the trouble that is being fixed).
     match state
         .store
         .prekey_wanted_gc(min_store::now_ms(), PREKEY_WANTED_TTL_MS)
@@ -365,8 +365,8 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
         Ok(_) => {}
         Err(e) => warn!(error = %e, "prekey_wanted_gc failed"),
     }
-    // PROD-STORE-RETENTION: growth-cap на таблицы сообщений (gc-fns
-    // были реализованы ранее, но не вызывались — tick-wiring).
+    // PROD-STORE-RETENTION: growth cap on message tables (the gc functions
+    // were implemented earlier, but were not called — tick wiring).
     for (table, res) in [
         ("inbox", state.store.inbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
         ("outbox", state.store.outbox_gc(MESSAGE_RETENTION_KEEP_LAST)),
@@ -398,20 +398,20 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // Forward-looking: в steady-state startup-replay уже забрал
-    // все pending+due строки, и `handle_command` оставляет новые
-    // в `in_flight` сразу после broadcast. outbox_tick'у есть
-    // что делать только когда какой-то будущий путь (transport
-    // failure retry, manual resurrect через UI) положит row
-    // обратно в `pending` с просроченным `next_attempt_at_ms`.
+    // Forward-looking: in steady state startup replay has already picked up
+    // all pending+due rows, and `handle_command` leaves new ones
+    // in `in_flight` right after the broadcast. outbox_tick has
+    // work to do only when some future path (transport
+    // failure retry, manual resurrect via the UI) puts a row
+    // back into `pending` with an overdue `next_attempt_at_ms`.
     let now_ms = clock.unix_ms_i64();
-    // BUG-1: строка в активной path-резолюции — её жизненным циклом владеет
-    // drive_pending_path (resume на Announce / NoPath на исчерпании).
-    // Убийство empty-payload здесь = ложный Failed{lost-during-resolution}.
-    // Skip — startup replay (state.pending_path пуст) не затронут.
+    // BUG-1: a row in active path resolution — its lifecycle is owned by
+    // drive_pending_path (resume on Announce / NoPath on exhaustion).
+    // Killing the empty payload here = a false Failed{lost-during-resolution}.
+    // Skip — startup replay (state.pending_path is empty) is not affected.
     let resolving: HashSet<[u8; ADDRESS_LEN]> = state.pending_path.keys().copied().collect();
-    // PROD-POLISH: list и бухгалтерия строк — синхронный SQLite, поэтому
-    // одним `spawn_blocking`; асинхронной половине остаются broadcast и события.
+    // PROD-POLISH: listing and bookkeeping of rows — synchronous SQLite, so
+    // in one `spawn_blocking`; the async half keeps the broadcast and events.
     let store = std::mem::take(&mut state.store);
     let (store, steps) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let mut store = store;
@@ -444,9 +444,9 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             step => dispatch_outbox_row(step, events_tx),
         }
     }
-    // MSGR-DELIVERY (SIM-FIND-8): очередь secure 1-1 живёт в
-    // `in_flight` (её строки opportunistic-путь трогать не
-    // должен) ⇒ отдельный проход по неподтверждённым.
+    // MSGR-DELIVERY (SIM-FIND-8): the queue of secure 1-1 lives in
+    // `in_flight` (the opportunistic path must not touch its rows) ⇒
+    // a separate pass over the unconfirmed ones.
     let (st, reg, needs_establish) = delivery_tick(
         clock,
         delivery_policy,
@@ -463,13 +463,13 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     .await;
     state.store = st;
     state.ratchet_registry = reg;
-    // PKT-F19: строка ждёт, сессии нет — поднять её ЗДЕСЬ.
-    // Раньше повторный establish запускал только входящий
-    // announce адресата, и он пропадал впустую, если
-    // заставал в реестре ещё не собранный gc-тиком мёртвый
+    // PKT-F19: the row waits, there is no session — raise it HERE.
+    // Previously a repeat establish was triggered only by the incoming
+    // announce of the addressee, and it was wasted if it
+    // found a dead entry in the registry not yet collected by the gc tick
     // `Pending*` (`start_initiator` → `AlreadyInFlight`).
-    // Условие — то же, что на announce-пути, чтобы не
-    // заводить второй handshake к тому же пиру.
+    // The condition is the same as on the announce path, so as not to
+    // open a second handshake to the same peer.
     for dest in needs_establish {
         let in_flight = state.pending_secure_establish.contains_key(&dest)
             || state
@@ -509,21 +509,21 @@ pub(super) async fn on_secure_flush<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // PQ-BODY-1 P1b: flush очереди отложенных secure 1-1 сообщений.
-    // (1) dest'ы, ставшие Established → дреним очередь через
+    // PQ-BODY-1 P1b: flush of the queue of deferred secure 1-1 messages.
+    // (1) dests that became Established → drain the queue via
     // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
-    // owned Store/registry move-return — тот же путь, что opt-in
-    // SendLxmfSecure). (2) записи старше SECURE_SEND_ESTABLISH_TTL и
-    // всё ещё не Established → из RAM-карты выбрасываются, а строка
-    // очереди ОСТАЁТСЯ (`MSGR-DELIVERY`/`SIM-FIND-8`, см. код ветки
-    // ниже): «не доставлено» решает только TTL очереди. Прежний
-    // `Failed` + `mark_dead` здесь и давал «45/45 потеряно» в
-    // churn-сценариях. Fail-closed остаётся в силе — opportunistic-
-    // fallback'а для тела 1-1 нет.
-    // TTL(30s) > path(15s)+LP(10s у СОСЕДА), поэтому
-    // покрывает и restore→vanilla fallback-ретрай (даём handshake'у
-    // дозреть). PKT-F16: у дальнего пира окно LP растёт по хопам и
-    // сумма перестаёт помещаться — см. док SECURE_SEND_ESTABLISH_TTL.
+    // owned Store/registry move-return — the same path as the opt-in
+    // SendLxmfSecure). (2) entries older than SECURE_SEND_ESTABLISH_TTL and
+    // still not Established → are thrown out of the RAM map, while the queue
+    // row REMAINS (`MSGR-DELIVERY`/`SIM-FIND-8`, see the code of the branch
+    // below): "not delivered" is decided only by the queue TTL. The former
+    // `Failed` + `mark_dead` here gave "45/45 lost" in
+    // churn scenarios. Fail-closed remains in force — there is no
+    // opportunistic fallback for a 1-1 body.
+    // TTL(30s) > path(15s)+LP(10s at the NEIGHBOUR), therefore it
+    // also covers the restore→vanilla fallback retry (we give the handshake
+    // time to mature). PKT-F16: at a distant peer the LP window grows per hop and
+    // the sum stops fitting — see the doc SECURE_SEND_ESTABLISH_TTL.
     if !state.pending_secure_send.is_empty() {
         let ready: Vec<[u8; ADDRESS_LEN]> = state
             .pending_secure_send
@@ -578,9 +578,9 @@ pub(super) async fn on_secure_flush<T: Transport>(
             let Some(queue) = state.pending_secure_send.remove(&dest) else {
                 continue;
             };
-            // P3-C.2: получатель офлайн (secure establish timeout).
-            // Известен статич. ML-KEM пре-ключ + настроена propagation-
-            // нода? → PQ офлайн-конверт на ноду (fail-closed PQ, НЕ
+            // P3-C.2: the recipient is offline (secure establish timeout).
+            // The static ML-KEM pre-key is known and a propagation
+            // node is configured? → a PQ offline envelope to the node (fail-closed PQ, NOT
             // classic opportunistic).
             let target = offline_target(
                 dest,
@@ -589,11 +589,11 @@ pub(super) async fn on_secure_flush<T: Transport>(
                 &config.propagation,
                 events_tx,
             );
-            // `BUNDLE-B-LAZY-PULL`: отказ офлайн-плеча теперь
-            // НАЗВАН. Раньше все причины схлопывались в `None`
-            // и наружу выходил один `debug!` «establish не
-            // успел» — по нему нельзя было отличить «ноды нет»
-            // от «пре-ключа нет», а лечения у них разные.
+            // `BUNDLE-B-LAZY-PULL`: the refusal of the offline leg is now
+            // NAMED. Previously all causes collapsed into `None`,
+            // and only one `debug!` "establish did not
+            // succeed" came out — by it one could not tell "no node"
+            // from "no pre-key", and their remedies differ.
             if let Err(why) = target.as_ref() {
                 info!(
                     peer = %hex::encode(dest),
@@ -602,10 +602,10 @@ pub(super) async fn on_secure_flush<T: Transport>(
                     "офлайн-плечо не собрано — сообщение ждёт прямого пути",
                 );
             }
-            // `LINK-PQ-ALL-LEGS`: плечу заливки нужен `&mut state` целиком
-            // (он поднимает PQ-Link), а хранилище ему нужно отдельно и
-            // по-настоящему. Тот же приём, что у `delivery_tick` выше: вынуть
-            // и вернуть. `target` считан выше, пока стор ещё на месте.
+            // `LINK-PQ-ALL-LEGS`: the delivery leg needs the whole `&mut state`
+            // (it raises the PQ Link), and the store is needed by it separately and
+            // for real. The same trick as `delivery_tick` above: take it out
+            // and return it. `target` was read above, while the store is still in place.
             let mut store = std::mem::take(&mut state.store);
             for item in queue {
                 if let Ok(t) = target.as_ref() {
@@ -629,16 +629,16 @@ pub(super) async fn on_secure_flush<T: Transport>(
                         continue;
                     }
                 }
-                // MSGR-DELIVERY (SIM-FIND-8): раньше здесь было
-                // mark_dead + Failed — сообщение умирало через
-                // 30 секунд только потому, что адресат ещё не
-                // появился в сети. Это и давало «45/45 потеряно»
-                // в churn-сценариях. Теперь строка остаётся в
-                // долговременной очереди (она уже in_flight):
-                // delivery-тик поднимет сессию по announce
-                // адресата и дошлёт, а «не доставлено»
-                // наступит только по TTL очереди.
-                // Из памяти запись уходит — тело живёт в строке.
+                // MSGR-DELIVERY (SIM-FIND-8): previously here were
+                // mark_dead + Failed — the message died after
+                // 30 seconds only because the addressee had not yet
+                // appeared on the network. This is what gave "45/45 lost"
+                // in churn scenarios. Now the row stays in
+                // the long-term queue (it is already in_flight):
+                // the delivery tick will raise the session by the addressee's
+                // announce and send it on, and "not delivered"
+                // will come only from the queue TTL.
+                // The entry leaves memory — the body lives in the row.
                 debug!(
                     outbox_id = item.outbox_id,
                     peer = %hex::encode(dest),
@@ -648,10 +648,10 @@ pub(super) async fn on_secure_flush<T: Transport>(
             state.store = store;
         }
     }
-    // PKT-F19: сессия поднялась ⇒ дожать durable-очередь
-    // здесь, а не через период `outbox_tick`. Флаг, а не
-    // безусловный прогон: SELECT'ы по outbox четыре раза
-    // в секунду на телефоне — цена без повода.
+    // PKT-F19: the session came up ⇒ drain the durable queue
+    // here, and not via the `outbox_tick` period. A flag, not an
+    // unconditional run: SELECTs over the outbox four times a second
+    // on a phone are a cost without a reason.
     if state.delivery_kick {
         state.delivery_kick = false;
         let (st, reg, _needs) = delivery_tick(
@@ -693,8 +693,8 @@ pub(super) async fn on_announce_tick<T: Transport>(
     let bytes = raw.len() as u64;
     let now = clock.now();
     if !state.announce_limiter.can_send(now, bytes) {
-        // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: до этого срабатывание жило
-        // только в `warn!`, то есть в метриках механизма не было.
+        // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: until now the trigger lived
+        // only in `warn!`, that is, the mechanism's metrics did not have it.
         if let Some(sink) = &events_tx {
             sink.note_announce_tx_capped();
         }
@@ -711,11 +711,11 @@ pub(super) async fn on_announce_tick<T: Transport>(
             tracing::trace!("self-announce: no peers connected");
         }
     }
-    // 2b-3d: propagation-нода также анонсит свой `lxmf.propagation`
-    // dest — иначе клиенты не узнают её destination-hash для
-    // `node_dest_hex`. Тот же rate-cap (state.announce_limiter общий).
-    // `PKT-F10d` G6: `app_data` тут — визитка УЗЛА, а не профиль
-    // пользователя (цена штампа, флаг работы, имя).
+    // 2b-3d: the propagation node also announces its `lxmf.propagation`
+    // dest — otherwise clients will not learn its destination hash for
+    // `node_dest_hex`. The same rate cap (state.announce_limiter is shared).
+    // `PKT-F10d` G6: `app_data` here is the NODE's card, not a user profile
+    // (the stamp cost, the work flag, the name).
     if let Some(prop_dest) = &my_propagation_dest {
         let pn_app_data = propagation_app_data(&config.propagation, identity_name, clock);
         let praw = crate::handlers::announce_wire_observed(
@@ -743,7 +743,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
 
 /// `kp_req_retry_tick`: retries kp_req for open invites.
 ///
-/// TASK-170 (е): the bundles of the other members of our groups are not
+/// TASK-170 (e): the bundles of the other members of our groups are not
 /// pulled ahead here any more. Every member pulling every other member's
 /// bundle costs membership², 30 members restarted such pulls up to 405
 /// times each in 600 s against the owners' busy, and a 1000-member group
@@ -758,12 +758,12 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // ANNOUNCE-A5: повтор kp_req по незакрытым
-    // приглашениям. Первое сообщение новому
-    // собеседнику заведомо не проверяется (он знает
-    // нас только по слим-визитке и сперва тянет наш
-    // бандл), поэтому одноразовый kp_req терял бы
-    // группу молча.
+    // ANNOUNCE-A5: a repeat of kp_req for unclosed
+    // invitations. The first message to a new
+    // correspondent is certainly not verified (it knows
+    // us only by the slim card and first pulls our
+    // bundle), so a one-off kp_req would silently
+    // lose the group.
     let now_ms = clock.unix_ms_i64();
     let due = state
         .group_registry
@@ -774,10 +774,10 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
             continue;
         };
         let recipient_pub = entry.public_identity.clone();
-        // A5: без бандла адресата конверт не откроется —
-        // сперва подтяжка, kp_req уйдёт следующим тиком.
+        // A5: without the addressee's bundle the envelope will not open —
+        // first the pull; kp_req will go on the next tick.
         if !recipient_pub.is_pq_bound() {
-            // TASK-170 (е): an owner that said "busy" is asked again only
+            // TASK-170 (e): an owner that said "busy" is asked again only
             // when it said.
             let busy = state
                 .bundle_relay
@@ -786,7 +786,7 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
                 busy,
                 pq_readiness(&peer_hash, &state.path_table, &state.store),
             ) {
-                // Мы его приглашаем — значит будем ему писать.
+                // We invite them — so we will be writing to them.
                 let noted = note_prekey_intent(&state.store, peer_hash, PullIntent::ToSend);
                 initiate_bundle_pull(
                     peer_hash,
@@ -851,23 +851,22 @@ pub(super) async fn on_path_retry<T: Transport>(
     pathfinder_cfg: &PathfinderConfig,
     state: &mut NodeLoopState,
 ) {
-    // `QUEUE-2`: снять показания транспорта. Отдельного
-    // таймера не заводим намеренно — `ffi_lifecycle`
-    // чувствителен к длине стартового пути, а частота
-    // 500 мс для монотонного счётчика избыточна и так.
+    // `QUEUE-2`: take transport readings. We deliberately do not start
+    // a separate timer — `ffi_lifecycle`
+    // is sensitive to the length of the start-up path, and a frequency of
+    // 500 ms for a monotonic counter is excessive anyway.
     if let Some(sink) = &events_tx {
         sink.note_transport_dropped_frames(transport.dropped_frames());
     }
 
     drive_pending_path(pathfinder_cfg, transport, events_tx, state).await;
 
-    // PKT-F15: подошедшие по grace ответы на чужие
-    // path-request'ы. Ответ строится ЗДЕСЬ, а не при
-    // приёме запроса: за время паузы таблица могла
-    // обновиться, и отдавать надо свежее, что есть.
-    // Эфир ограничен тем же `state.announce_limiter`, что и
-    // собственные визитки: ответ — такая же визитка на
-    // проводе, и отдельного бюджета у неё быть не должно.
+    // PKT-F15: replies to others' path requests that arrived after the grace
+    // are built HERE, not at receipt of the request: during the pause the table could
+    // have been updated, and the freshest available should be given.
+    // Airtime is limited by the same `state.announce_limiter` as
+    // our own cards: a reply is the same kind of card on
+    // the wire, and it must not have a separate budget.
     let now_pa = clock.now();
     let due: Vec<[u8; ADDRESS_LEN]> = state
         .pending_path_answers
@@ -881,9 +880,9 @@ pub(super) async fn on_path_retry<T: Transport>(
             &min_packet::PathRequest {
                 target_hash: target,
                 tag: [0u8; min_packet::TAG_LEN],
-                // Спрашивающего здесь уже нет: гейт
-                // «запросивший = наш next_hop» отработал
-                // при приёме, где `transport_id` был.
+                // The requester is no longer here: the gate
+                // "the requester = our next_hop" passed
+                // at receipt, when `transport_id` was there.
                 transport_id: None,
                 hops: 0,
             },
@@ -918,14 +917,14 @@ pub(super) async fn on_path_retry<T: Transport>(
     }
 
     let now = tokio::time::Instant::now();
-    // `PROP-DELIVERY-FANOUT-UNCAPPED`: добор придержанного потолком
-    // остатка. Слот освобождают proof получателя (строка очереди снята)
-    // и провал плеча доставки (запись ушла из `client_legs`).
+    // `PROP-DELIVERY-FANOUT-UNCAPPED`: top-up of the held messages beyond the cap
+    // remainder. The slot is freed by the recipient's proof (the queue row is removed)
+    // and by the failure of the delivery leg (the entry has left `client_legs`).
     //
-    // Двигатель обязан быть свой: без него остаток ждал бы следующего
-    // announce адресата, и потолок оказался бы не лечением, а
-    // регрессом (замер `prop_fanout_cap.rs`: при продовой каденции
-    // announce 240 с доставка 12/50 против 50/50 без потолка).
+    // The engine has to be its own: without it the remainder would wait for the next
+    // announce of the addressee, and the cap would be not a cure but a
+    // regression (measurement `prop_fanout_cap.rs`: at the production cadence of
+    // announce 240 s, delivery 12/50 against 50/50 without the cap).
     if config.propagation.enabled && !state.delivery_backlog.is_empty() {
         let cap = config.propagation.max_concurrent_deliveries;
         let busy =
@@ -933,15 +932,15 @@ pub(super) async fn on_path_retry<T: Transport>(
         if cap == 0 || busy < cap {
             let dests: Vec<[u8; ADDRESS_LEN]> = state.delivery_backlog.iter().copied().collect();
             for dest in dests {
-                // Путь к адресату мог протухнуть, пока очередь ждала:
-                // тогда конверту некуда ехать, а строка цела — вернётся
-                // на его следующем announce.
+                // The path to the addressee may have gone stale while the queue waited:
+                // then the envelope has nowhere to go, but the row is intact — it returns
+                // on the addressee's next announce.
                 if state.path_table.get(&dest).is_none() {
-                    // `DELIVERY-BACKLOG-ENTRY-NEVER-REMOVED`: строка
-                    // уходит вместе с путём. Она не теряется — арм
-                    // announce того же адресата вернёт её обратно;
-                    // а без снятия множество росло бы на каждого, кто
-                    // ушёл с непустой очередью, и не убывало никогда.
+                    // `DELIVERY-BACKLOG-ENTRY-NEVER-REMOVED`: the row
+                    // leaves together with the path. It is not lost — the arm of the
+                    // announce of the same addressee will return it;
+                    // but without removal the set would grow by one for each peer that
+                    // left with a non-empty queue, and never decrease.
                     state.delivery_backlog.remove(&dest);
                     state.delivery_retry.remove(&dest);
                     continue;
@@ -974,15 +973,15 @@ pub(super) async fn on_path_retry<T: Transport>(
             }
         }
     }
-    // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: Link поднялся,
-    // запрос ушёл — и нода замолчала. Слот `awaiting`
-    // снимался ТОЛЬКО по LINKCLOSE от неё и по
-    // разобранному ответу, поэтому молчание держало
-    // клиента в незакрытом синке навсегда: `Failed` не
-    // эмитился, а UI «забери мою почту» висел без
-    // исхода. Своё окно на фазу, потому что хоронить
-    // по-прежнему нечего (почта осталась на ноде) —
-    // но сказать обязаны.
+    // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: the Link came up,
+    // the request went out — and the node went silent. The `awaiting` slot
+    // was cleared ONLY by LINKCLOSE from it and by
+    // a parsed reply, so the silence kept the
+    // client in an unclosed sync forever: `Failed` was not
+    // emitted, and the UI "fetch my mail" hung without
+    // an outcome. A window of its own per phase, because there is still
+    // nothing to bury (the mail stayed on the node) —
+    // but it has to say so.
     let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = state
         .sync_links
         .iter()
@@ -1046,11 +1045,11 @@ pub(super) async fn on_path_retry<T: Transport>(
         state,
     )
     .await;
-    // ANNOUNCE-A3b: подтяжка бандла не уложилась в
-    // PQ_BUNDLE_PULL_TTL (LP не пришёл ЛИБО бандл не
-    // доехал). Одно окно на обе фазы: наружу это один
-    // исход — ключей нет. Честный Failed, чтобы A4 мог
-    // отличить «ещё нет» от «не будет».
+    // ANNOUNCE-A3b: the bundle pull did not fit into
+    // PQ_BUNDLE_PULL_TTL (the LP did not arrive OR the bundle did not
+    // arrive). One window for both phases: outwardly this is one
+    // outcome — no keys. An honest Failed, so that A4 can
+    // tell "not yet" from "will not be".
     let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = state
         .bundle_pulls
         .iter()
@@ -1059,11 +1058,11 @@ pub(super) async fn on_path_retry<T: Transport>(
         .collect();
     for link_id in expired_bp {
         if let Some(p) = state.bundle_pulls.remove(&link_id) {
-            // SIM-FIND-13-S3: чем именно кончилась
-            // смерть — Link не поднялся ЛИБО бандл не
-            // доехал, и во втором случае сколько
-            // part'ов выброшено. Посылка «почти
-            // собранные 7 КБ» проверяема только так.
+            // SIM-FIND-13-S3: what exactly the
+            // death ended with — the Link did not come up OR the bundle did not
+            // arrive, and in the second case how many
+            // parts were thrown away. The premise "almost
+            // assembled 7 KB" is verifiable only this way.
             let discarded = match p.phase {
                 BundlePullPhase::AwaitingLinkProof(_) => None,
                 BundlePullPhase::AwaitingBundle { .. } => Some(
@@ -1092,21 +1091,21 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
-    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: двигатель
-    // придержанных ВХОДЯЩИХ. Живёт в этом же тике, а не
-    // в своём: он догоняет чужую привязку и ждёт чужую
-    // визитку — обе приходят по эфиру, и полсекунды
-    // задержки против них ничего не значат. Своего
-    // арма не завожу намеренно: в покое карта пуста, а
-    // лишний таймер будит узел.
+    // `A5-OPPORTUNISTIC-HOLD-LIMITS`: the engine of
+    // held INCOMING messages. It lives in this same tick, not in
+    // its own: it catches up with another's binding and waits for another's
+    // card — both come over the air, and half a second of
+    // delay means nothing against them. Its own
+    // arm is deliberately not made: at rest the map is empty, and
+    // an extra timer would wake the node.
     //
-    // Реже, чем сам тик: каждый проход стоит
-    // `pq_readiness` (чтение `known_dest`) на КАЖДОГО
-    // придержанного отправителя, а ждём мы визитку с
-    // периодом 240 с — полусекундная точность тут не
-    // покупает ничего. Срочный случай (привязка уже
-    // случилась) идёт не сюда, а в арм `PqBundleBound`,
-    // и он мгновенный.
+    // Less often than the tick itself: each pass costs
+    // a `pq_readiness` (a read of `known_dest`) for EACH
+    // held sender, and we wait for the card at a 240 s
+    // period — half-second precision buys nothing here.
+    // The urgent case (the binding has already happened)
+    // does not go here but to the `PqBundleBound` arm,
+    // and that one is instant.
     if !state.awaiting_sender_bundle.is_empty()
         && now.saturating_duration_since(state.held_driven_at) >= HELD_INBOUND_DRIVE_INTERVAL
     {
@@ -1123,17 +1122,17 @@ pub(super) async fn on_path_retry<T: Transport>(
         )
         .await;
     }
-    // SIM-FIND-13-S3: повтор ЗАПРОСА бандла с тем же
-    // backoff'ом, что у LR. Запрос — 26 Б в одном
-    // Link-пакете, и он был одноразовым: замер дал
-    // 23% ушедших запросов, не дошедших до пира, а
-    // цена каждого — целое окно молчания и подтяжка
-    // заново. Повтор безопасен по конструкции:
-    // отвечающий отдаёт бандл один раз на Link
-    // (`state.bundle_served`), поэтому дубль запроса — no-op
-    // (SIM-FIND-4), а не второй Resource на 6.9 КБ.
-    // Повторяем ТОЛЬКО пока не пришёл ADV: как только
-    // передача началась, дыры лечит ARQ Resource'а.
+    // SIM-FIND-13-S3: the retry of the bundle REQUEST with the same
+    // backoff as the LR. The request is 26 B in one
+    // Link packet, and it was one-shot: a measurement gave
+    // 23% of sent requests not reaching the peer, and the price of each is a whole
+    // silence window and a pull from scratch. The retry is safe by construction:
+    // the responder hands the bundle out once per Link
+    // (`state.bundle_served`), so a duplicate request is a no-op
+    // (SIM-FIND-4), not a second Resource of 6.9 KB.
+    // We retry ONLY while no ADV has arrived: once
+    // the transfer has started, the holes are healed by the Resource's ARQ.
+    // (see below)
     for (link_id, bp) in state.bundle_pulls.iter_mut() {
         let BundlePullPhase::AwaitingBundle {
             req_wire,
@@ -1151,7 +1150,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         if adv_arrived {
             continue;
         }
-        // TASK-170 (е): a "busy" proves the request arrived; repeating it
+        // TASK-170 (e): a "busy" proves the request arrived; repeating it
         // would ask the owner again before the time it named.
         if state.bundle_relay.is_owner_busy(&bp.peer, now) {
             continue;
@@ -1172,10 +1171,10 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
-    // SIM-FIND-6: LR-ретрансмит с backoff 1s/2s/4s
-    // внутри RATCHET_LINK_TTL. Лечит дроп LR
-    // напрямую и дроп LP косвенно (ре-LR с тем же
-    // link_id → идемпотентный responder ре-шлёт LP).
+    // SIM-FIND-6: LR retransmit with backoff 1 s / 2 s / 4 s
+    // within RATCHET_LINK_TTL. It heals a dropped LR
+    // directly and a dropped LP indirectly (a re-LR with the same
+    // link_id → the idempotent responder re-sends the LP).
     for prl in state.pending_ratchet_links.values_mut() {
         if lr_retransmit_due(now, prl.last_lr_sent, prl.attempts) {
             transport.broadcast(prl.lr_wire.clone()).await;
@@ -1188,8 +1187,8 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
-    // SIM-FIND-6: ретрансмит handshake-стадий поверх
-    // живого Link'а (BUNDLE/RESPONSE/WELCOME).
+    // SIM-FIND-6: retransmit of handshake stages over
+    // a live Link (BUNDLE/RESPONSE/WELCOME).
     for act in state.ratchet_registry.tick_retransmits(clock.now()) {
         let RatchetAction::SendOnLink {
             link_id,
@@ -1205,11 +1204,11 @@ pub(super) async fn on_path_retry<T: Transport>(
         ) else {
             continue;
         };
-        // `RELAY-DOES-NOT-CHECK-MTU` (R): если стадия уже ушла Resource'ом
-        // (`send_ratchet_stage`) и передача ещё в полёте, дыры лечит её
-        // собственный ARQ — слепой backoff-повтор здесь завёл бы ВТОРОЙ
-        // конкурентный Resource-transfer того же груза (mirror `adv_arrived`
-        // у `bundle_pulls` выше в этом же тике).
+        // `RELAY-DOES-NOT-CHECK-MTU` (R): if a stage has already gone out as a Resource
+        // (`send_ratchet_stage`) and the transfer is still in flight, the holes are healed by
+        // its own ARQ — a blind backoff retry here would start a SECOND
+        // competing Resource transfer of the same payload (a mirror of `adv_arrived`
+        // in `bundle_pulls` above in this same tick).
         if oversized_handshake_stage(wrapper_flags, &plain)
             && state
                 .resource_links
@@ -1233,7 +1232,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             "SIM-FIND-6: handshake-stage retransmit"
         );
     }
-    // A-S4c2: state.pending_ratchet_links TTL — LP не пришёл
+    // A-S4c2: state.pending_ratchet_links TTL — the LP did not arrive
     // → SecureSessionFailed.
     let expired_rl: Vec<[u8; min_packet::LINK_ID_LEN]> = state
         .pending_ratchet_links
@@ -1253,11 +1252,11 @@ pub(super) async fn on_path_retry<T: Transport>(
                 "PKT-F16: окно ожидания LinkProof истекло"
             );
             if prl.restore.is_some() {
-                // A-S1 S3c: restore-LR не получил LP — у responder'а нет
-                // matching persisted state (wiped / vanilla peer) и он
-                // silent-drop'нул. Fallback на свежий vanilla BUNDLE
-                // (allow_restore=false ⇒ нет повторного restore → нет
-                // петли; vanilla-timeout даст честный Failed).
+                // A-S1 S3c: the restore-LR did not get an LP — the responder has no
+                // matching persisted state (wiped / vanilla peer) and it
+                // silently dropped. Fallback to a fresh vanilla BUNDLE
+                // (allow_restore=false ⇒ no repeated restore → no
+                // loop; a vanilla timeout gives an honest Failed).
                 match PublicIdentity::from_bytes(&prl.pending.responder_long_term_pub) {
                     Ok(recipient_pub) => {
                         info!(
@@ -1302,8 +1301,8 @@ pub(super) async fn on_path_retry<T: Transport>(
             }
         }
     }
-    // A-S4c2-miss-resume: path не резолвился за TTL → честный Failed
-    // (вместо вечного ожидания resolve, который не придёт).
+    // A-S4c2-miss-resume: the path did not resolve within the TTL → an honest Failed
+    // (instead of an endless wait for a resolve that will not come).
     let expired_se: Vec<[u8; ADDRESS_LEN]> = state
         .pending_secure_establish
         .iter()
@@ -1320,8 +1319,8 @@ pub(super) async fn on_path_retry<T: Transport>(
             },
         );
     }
-    // A-S4c2: gc_expired эвиктит Pending* старше RATCHET_PENDING_TTL
-    // ЛИБО исчерпавшие ретрансмиты стадии
+    // A-S4c2: gc_expired evicts Pending* older than RATCHET_PENDING_TTL
+    // OR stages that exhausted their retransmits
     // (`COLD-START-STALL-UNDER-LOSS`).
     let now_std = clock.now();
     let expired_sessions = state.ratchet_registry.gc_expired(now_std);
@@ -1336,11 +1335,11 @@ pub(super) async fn on_path_retry<T: Transport>(
                     },
                 );
             }
-            // `COLD-START-STALL-UNDER-LOSS`: стадия сдалась, но это
-            // не отказ — очередь тут же поднимет новую попытку.
-            // `SecureSessionFailed` доезжает до Android и печатает
-            // тост «Secure session: …», то есть ошибка на экране
-            // появлялась бы РОВНО там, где переустановка успешна.
+            // `COLD-START-STALL-UNDER-LOSS`: the stage gave up, but that is
+            // not a refusal — the queue will raise a new attempt right away.
+            // `SecureSessionFailed` reaches Android and prints
+            // a toast "Secure session: …", that is, the error would appear on screen
+            // exactly where the reinstall succeeds.
             crate::ratchet_session::ExpiredBy::StageExhausted => {
                 tracing::debug!(
                     dest = %hex::encode(dest_hash),
@@ -1350,8 +1349,8 @@ pub(super) async fn on_path_retry<T: Transport>(
             }
         }
     }
-    // `COLD-START-STALL-UNDER-LOSS`: часть снятых выше умерла
-    // не по TTL, а по исчерпанию ретрансмитов стадии.
+    // `COLD-START-STALL-UNDER-LOSS`: some of the entries removed above died
+    // not by TTL but by exhaustion of the stage's retransmits.
     if let Some(sink) = events_tx.as_ref() {
         sink.set_ratchet_hs_exhausted(state.ratchet_registry.hs_exhausted());
     }
@@ -1367,8 +1366,8 @@ pub(super) async fn on_group_pending<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     // GROUP-FS F4: prune expired pending-invites (TTL=1h).
-    // На каждый expired эмитим GroupMemberInviteFailed —
-    // UI рисует «не удалось пригласить X».
+    // For each expired one we emit GroupMemberInviteFailed —
+    // the UI draws "could not invite X".
     let now_ms = clock.unix_ms_i64();
     let expired = state.group_registry.gc_expired_pending(now_ms);
     for (member_source_hash, group_id) in expired {
@@ -1382,28 +1381,28 @@ pub(super) async fn on_group_pending<T: Transport>(
         );
     }
 
-    // GROUP-FS F6 S3: retry outstanding fan-out'ов + expire +
-    // GC буфера. Retry: для каждого outstanding с last_sent_ms
-    // ≥60s назад — lookup target_cred → state.path_table → fan-out
-    // повтор (mirror F6 S2 send-path). Expire: outstanding
-    // старше 1h → GroupMemberInviteFailed{reason=ack-timeout}.
+    // GROUP-FS F6 S3: retry of outstanding fan-outs + expire +
+    // GC of the buffer. Retry: for each outstanding one with last_sent_ms
+    // ≥60 s ago — a lookup target_cred → state.path_table → a fan-out
+    // retry (a mirror of the F6 S2 send path). Expire: outstanding
+    // older than 1 h → GroupMemberInviteFailed{reason=ack-timeout}.
     let (retries, expired_fanouts) = state.group_registry.tick_outstanding(now_ms);
-    // GROUP-BURST-SORTS-RECIPIENTS, второй сайт того же класса.
-    // Повтор слал новичку Welcome, а старым членам Commit: пакет на
-    // адресата один, но длины разные — релей снова читал роль, только
-    // по второму различителю вместо первого. Собираем повтор ТЕМ ЖЕ
-    // единым пакетом, что и первичный залп.
+    // GROUP-BURST-SORTS-RECIPIENTS, the second site of the same class.
+    // The retry sent a newcomer the Welcome, and the old members the Commit: the packet to the
+    // addressee is one, but the lengths differ — the relay again read the role,
+    // only by the second discriminator instead of the first. We assemble the retry
+    // as the SAME single packet as the primary volley.
     //
-    // Хранилище при этом не меняется: welcome, commit и адрес новичка
-    // берутся из очереди повторов. `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`:
-    // ключ — `(group_id, target_epoch)`, а не group_id. В очереди одной
-    // группы лежат приглашения РАЗНЫХ epoch'ей, пока никто не ack'нул;
-    // по group_id из них выживал последний Welcome, и с ним уезжали все
-    // повторы группы — первому новичку чужой Welcome, старому члену
-    // Commit другой epoch'и. Один `add_member` даёт один Welcome и один
-    // Commit на epoch, поэтому пара по epoch'е однозначна. Нет пары —
-    // сортировать нечего: остались либо одни Commit'ы (новичок уже
-    // ack'нул, или это Remove), либо один Welcome (старых членов нет).
+    // The storage does not change here: the welcome, the commit and the newcomer's address
+    // are taken from the retry queue. `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`:
+    // the key is `(group_id, target_epoch)`, not group_id. The queue of one
+    // group holds invitations of DIFFERENT epochs while nobody has acked;
+    // by group_id the last Welcome survived among them, and with it went all
+    // retries of the group — a foreign Welcome to the first newcomer, a Commit of another
+    // epoch to an old member. One `add_member` gives one Welcome and one
+    // Commit per epoch, so the pair by epoch is unambiguous. No pair —
+    // there is nothing to sort: either only Commits remain (the newcomer
+    // has already acked, or it is a Remove), or one Welcome (there are no old members).
     let retry_burst: std::collections::HashMap<(Vec<u8>, u64), RetryBurstParts> = retries
         .iter()
         .filter_map(|r| {
@@ -1422,8 +1421,8 @@ pub(super) async fn on_group_pending<T: Transport>(
                 }
                 _ => None,
             })?;
-            // Cap'ы обеих половин: единый пакет без одной из них —
-            // это снова два разных пакета, а не один.
+            // The caps of both halves: a single packet without one of them is
+            // again two different packets, not one.
             if (w.len() as u64) > min_lxmf::MAX_WELCOME_CARRIED_BYTES
                 || (commit.len() as u64) > min_lxmf::MAX_COMMIT_CARRIED_BYTES
             {
@@ -1461,10 +1460,10 @@ pub(super) async fn on_group_pending<T: Transport>(
             ))
         })
         .collect();
-    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: тот же класс залпа, что и F6 S2
-    // add-burst (`node.rs::dispatch_group_meta_fields`) — один пакет ВСЕМ
-    // outstanding-адресатам тика разом, без паузы между ними. Тот же
-    // `GROUP_BURST_FANOUT_PACING` между итерациями.
+    // GROUP-BURST-OVERFLOWS-RADIO-QUEUE: the same class of volley as the F6 S2
+    // add-burst (`node.rs::dispatch_group_meta_fields`) — one packet to ALL
+    // outstanding addressees of the tick at once, without a pause between them. The same
+    // `GROUP_BURST_FANOUT_PACING` between iterations.
     for (i, retry) in retries.into_iter().enumerate() {
         if i > 0 {
             tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
@@ -1482,13 +1481,13 @@ pub(super) async fn on_group_pending<T: Transport>(
             );
             continue;
         };
-        // GROUP-WIRE-NO-SIZE-GATE: повторять отправку
-        // поля, которое `encode_payload` вырежет по
-        // cap'у, значит каждый тик класть в эфир
-        // пустой meta-LXMF. Пропускаем и говорим.
-        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: смену роли от приглашения ключ
-        // burst'а отличает только через сторож её epoch'и — без этого
-        // фильтра повтор роли держался бы на выборе того сторожа.
+        // GROUP-WIRE-NO-SIZE-GATE: repeating the send of a
+        // field that `encode_payload` will cut by the
+        // cap means putting an empty meta-LXMF on the air each tick. We skip it and say so.
+        // (the skip is reported).
+        // `ROLE-CHANGE-FANOUT-NO-RESYNC`: the role change from the invitation is told by the
+        // burst key only through the guard of its epoch — without this
+        // filter the role repeat would rest on the choice of that guard.
         let burst_parts = retry
             .kind
             .rides_the_add_burst()
@@ -1511,11 +1510,11 @@ pub(super) async fn on_group_pending<T: Transport>(
                 // stored Welcome bytes as they are; the owner binding
                 // inside them names the owner, so nothing is re-signed.
                 //
-                // `GROUP-SIZE-CEILING-IS-SILENT`: здесь стояли две
-                // собственные сверки длины с `MAX_*_BYTES` — копия правила,
-                // которое теперь принадлежит сборщику. Сняты: сборщик
-                // отвечает тем же отказом, только с длиной, cap'ом и
-                // счётчиком, а повтор по-прежнему пропускается.
+                // `GROUP-SIZE-CEILING-IS-SILENT`: here stood two
+                // own length checks against `MAX_*_BYTES` — a copy of a rule
+                // that now belongs to the assembler. Removed: the assembler
+                // answers with the same refusal, only with the length, cap and a
+                // counter, and the retry is still skipped.
                 crate::group_session::FanoutKind::Welcome(w) => min_lxmf::build_mls_welcome(
                     me,
                     dest_hash,
@@ -1566,10 +1565,10 @@ pub(super) async fn on_group_pending<T: Transport>(
         );
     }
     for expired in expired_fanouts {
-        // target_cred хранит sign_pub новых членов — для UI
-        // mapping'а на dest_hash используем state.path_table. Если
-        // path пропал → шлём всё-нули dest (UI отрисует как
-        // «неизвестно», что честно: мы не знаем кого именно).
+        // target_cred stores the sign_pub of the new members — for the UI
+        // mapping onto dest_hash we use state.path_table. If
+        // the path has vanished → we send an all-zero dest (the UI draws it as
+        // "unknown", which is honest: we do not know exactly whom).
         let member_source_hash: [u8; ADDRESS_LEN] = state
             .path_table
             .destinations()
@@ -1617,10 +1616,10 @@ pub(super) async fn on_group_pending<T: Transport>(
             "GROUP-FS F6 S3: gc_expired_buffered дропнул stale ct'ы",
         );
     }
-    // `WELCOME-DEDUP-GC-NEVER-CALLED`: чистильщик дедуп-окна
-    // Welcome'ов существовал, но из продакшна не звался ни разу —
-    // карта росла на всё время жизни процесса и целиком уезжала
-    // в sealed-blob `group_prejoin` на каждом write-through.
+    // `WELCOME-DEDUP-GC-NEVER-CALLED`: the cleaner of the dedup window of
+    // Welcomes existed, but from production it was never called once —
+    // the map grew for the whole life of the process and went in full
+    // into the sealed blob `group_prejoin` on each write-through.
     let dedup_dropped = state.group_registry.gc_expired_welcome_dedup(now_ms);
     if dedup_dropped > 0 {
         tracing::debug!(
@@ -1628,9 +1627,9 @@ pub(super) async fn on_group_pending<T: Transport>(
             "GROUP-FS F6 S4: gc_expired_welcome_dedup дропнул stale-записи",
         );
     }
-    // `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: та же уборка для незавершённых
-    // нарезок group-meta — иначе буфер живёт до следующего входящего
-    // фрагмента (который может не прийти никогда) вместо периодического тика.
+    // `GROUP-META-FRAG-BUFS-NEVER-EXPIRE`: the same cleanup for unfinished
+    // group-meta fragments — otherwise the buffer lives until the next incoming
+    // fragment (which may never come) instead of the periodic tick.
     let frag_dropped = state.group_registry.gc_expired_frag_bufs(now_ms);
     if frag_dropped > 0 {
         tracing::debug!(
