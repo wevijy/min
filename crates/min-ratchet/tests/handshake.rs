@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4c1: mock-byte-exchange полного PQXDH→MLS handshake'а.
+//! A-S4c1: mock byte exchange of the full PQXDH → MLS handshake.
 //!
-//! Проверяет protocol изолированно — без транспорта, без min-node:
-//! - две стороны обмениваются ТОЛЬКО серилизованными байтами;
-//! - после 2 RTT обе стороны имеют Established `Session`;
-//! - encrypt/decrypt round-trip работает на полученных сессиях;
-//! - PSK-binding соблюдён: подмена байтов responder→initiator ломает join.
+//! Verifies the protocol in isolation, without transport and without min-node:
+//! - the two sides exchange ONLY serialized bytes;
+//! - after 2 RTT both sides have an Established `Session`;
+//! - encrypt/decrypt round-trip works on the obtained sessions;
+//! - PSK binding holds: substituting bytes responder→initiator breaks the join.
 
 use min_ratchet::handshake::{HandshakeInitiator, HandshakeResponder, HS_TYPE_BUNDLE_REQUEST};
 use min_ratchet::Identity;
@@ -48,7 +48,7 @@ fn full_handshake_via_bytes_then_app_round_trip() {
     let mut alice_session = alice.into_session().expect("alice Established");
     let mut bob_session = bob.into_session().expect("bob Established");
 
-    // App-сообщение туда-обратно.
+    // App message back and forth.
     let ct = alice_session
         .encrypt(b"hello from secure session")
         .expect("encrypt");
@@ -87,8 +87,8 @@ fn handshake_rejects_truncated_message() {
 
 #[test]
 fn tampered_response_breaks_handshake() {
-    // Подмена байта внутри RESPONSE_AND_KP должна развалить handshake:
-    // либо decode-error, либо MLS join-fail (KP invalid signature / corrupted).
+    // Substituting a byte inside RESPONSE_AND_KP must break the handshake:
+    // either a decode error or an MLS join fail (KP invalid signature / corrupted).
     let (alice_id, bob_id, alice_dest) = make_identities();
     let mut alice = HandshakeInitiator::new(alice_id, alice_dest);
     let mut bob = HandshakeResponder::new(bob_id);
@@ -96,7 +96,7 @@ fn tampered_response_breaks_handshake() {
     let bundle_req = alice.start().expect("start");
     let (_got_dest, mut response_kp) = bob.on_bundle_request(&bundle_req).expect("bob");
 
-    // Корраптим байт внутри payload (НЕ subtype): KP-байт.
+    // Corrupt a byte inside the payload (NOT the subtype): a KP byte.
     let mid = response_kp.len() - 5;
     response_kp[mid] ^= 0xFF;
 
@@ -117,9 +117,9 @@ fn double_start_rejected() {
 
 #[test]
 fn other_member_credential_matches_peer_ed25519() {
-    // A-S4c2 identity-binding helper: после установленной 1:1-сессии
-    // `Session::other_member_credential()` обязан вернуть Ed25519-pubkey
-    // пира из его `min-identity` (инвариант `from_min_identity` + 1:1).
+    // A-S4c2 identity-binding helper: after an established 1:1 session,
+    // `Session::other_member_credential()` must return the Ed25519 pubkey
+    // of the peer from its `min-identity` (the invariant of `from_min_identity` + 1:1).
     let alice_pid = min_identity::PrivateIdentity::generate();
     let bob_pid = min_identity::PrivateIdentity::generate();
     let alice_dest =

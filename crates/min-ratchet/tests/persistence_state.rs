@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S1-persistence-shim · S1: snapshot serialize/restore поверх openmls
+//! A-S1-persistence-shim · S1: snapshot serialize/restore on top of the openmls
 //! MemoryStorage. Format: magic `b"mls-snap-v1\0"` + label + sign_pub_key +
-//! map. Rollback-protection (version counter) живёт на min-store слое в S2.
+//! map. Rollback protection (version counter) lives in the min-store layer in S2.
 //!
-//! Эти тесты — failing-first для TDD-цикла: serialize_state + restore_state
-//! + group_id_bytes + reload. Минимальная поверхность под orchestrator из S3.
+//! These tests are failing-first for the TDD cycle: serialize_state + restore_state
+//! + group_id_bytes + reload. A minimal surface for the orchestrator from S3.
 
 use min_ratchet::{Identity, Session};
 
 /// Round-trip pure: snapshot → restore → byte-equal storage map.
-/// Без MLS-операций — проверяет только codec + provider-storage инвариант.
+/// Without MLS operations: checks only the codec + the provider storage invariant.
 #[test]
 fn serialize_then_restore_yields_identical_storage_map() {
     let identity = Identity::new(b"alice-roundtrip").expect("identity new");
@@ -20,9 +20,9 @@ fn serialize_then_restore_yields_identical_storage_map() {
     assert_eq!(blob, again, "double round-trip должен быть detrministic");
 }
 
-/// E2E: A↔B handshake → A.serialize → drop A → restore A → новый ratchet
-/// message от A декодируется у B. Это и есть production-инвариант:
-/// secure-session переживает рестарт.
+/// E2E: A↔B handshake → A.serialize → drop A → restore A → a new ratchet
+/// message from A is decoded at B. This is the production invariant:
+/// the secure session survives a restart.
 #[test]
 fn restored_session_continues_message_exchange() {
     let alice = Identity::new(b"alice").expect("alice new");
@@ -45,7 +45,7 @@ fn restored_session_continues_message_exchange() {
     let restored_identity = Identity::restore_state(&blob).expect("restore identity");
     let mut alice_resumed = Session::reload(restored_identity, &gid).expect("reload session");
 
-    // post-restart exchange — критический инвариант
+    // post-restart exchange: the critical invariant
     let ct2 = alice_resumed
         .encrypt(b"hello-after-restart")
         .expect("encrypt-2");
@@ -55,7 +55,7 @@ fn restored_session_continues_message_exchange() {
     );
 }
 
-/// Magic mismatch → graceful Err (не panic, не silent-default).
+/// Magic mismatch → graceful Err (not a panic, not a silent default).
 #[test]
 fn corrupted_magic_rejected() {
     let identity = Identity::new(b"alice").expect("identity");
@@ -65,8 +65,8 @@ fn corrupted_magic_rejected() {
     assert!(err.is_err(), "ожидался Err при искажённом magic");
 }
 
-/// Session::snapshot self-contained: blob содержит group_id + identity-state
-/// → можно восстановить только из bytes (без external group_id).
+/// Session::snapshot self-contained: the blob contains group_id + identity state
+/// → it can be restored from bytes alone (no external group_id).
 #[test]
 fn session_self_contained_snapshot_roundtrip() {
     let alice = Identity::new(b"alice").expect("alice");
@@ -80,7 +80,7 @@ fn session_self_contained_snapshot_roundtrip() {
     let ct1 = alice_session.encrypt(b"pre-snap").expect("enc");
     assert_eq!(bob_session.decrypt(&ct1).unwrap(), b"pre-snap");
 
-    // Self-contained snapshot — без отдельного group_id.
+    // Self-contained snapshot: without a separate group_id.
     let blob = alice_session.snapshot().expect("snapshot");
     drop(alice_session);
 
@@ -103,7 +103,7 @@ fn session_snapshot_magic_mismatch_rejected() {
     assert!(Session::from_snapshot(&blob).is_err());
 }
 
-/// Truncated blob → graceful Err (не panic при read_exact).
+/// Truncated blob → graceful Err (no panic on read_exact).
 #[test]
 fn truncated_blob_rejected() {
     let identity = Identity::new(b"alice").expect("identity");

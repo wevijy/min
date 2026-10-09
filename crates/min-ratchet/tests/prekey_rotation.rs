@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PREKEY-ROTATION` S1: приёмка ротации офлайн-пре-ключей.
+//! `PREKEY-ROTATION` S1: acceptance of offline pre-key rotation.
 //!
 //! The criterion follows the 2026-08-06 decisions listed in the module doc of
-//! `min_ratchet::prekey_rotation`. Прежний критерий («рука `without_meeting_over_air`
-//! 0.000 → 1.000») относился к варианту «отдавать SPK ноде», отменённому
-//! решением 3, и гейтом быть не может. Действующий критерий мерит ровно то,
-//! что делается:
+//! `min_ratchet::prekey_rotation`. The earlier criterion ("arm `without_meeting_over_air`
+//! 0.000 → 1.000") related to the variant "hand the SPK to the node", which was cancelled by
+//! decision 3 and cannot be the gate. The operative criterion measures exactly
+//! what is done:
 //!
-//! - выпуск нового ключа **по расписанию**;
-//! - приём старого **в течение grace**;
-//! - **неоткрываемость** конверта, запечатанного к эпохе, вышедшей за grace.
+//! - issuing a new key **on schedule**;
+//! - accepting the old one **within the grace window**;
+//! - **non-openability** of an envelope sealed to an epoch that has left the grace window.
 //!
-//! Каждая рука предъявляет **справку об исполнении**: что переход состоялся
-//! (`rotated_to == Some(N)`, `pruned == [N]`), а не что тест «не упал».
-//! Рядом с каждым отрицательным исходом стоит живой контроль — свежий ключ,
-//! который на той же сцене обязан открываться.
+//! Each arm presents a **proof of execution**: that the transition happened
+//! (`rotated_to == Some(N)`, `pruned == [N]`), not that the test "did not fail".
+//! Next to every negative outcome stands a live control: a fresh key
+//! that must open on the same scene.
 
 use min_identity::PrivateIdentity;
 use min_ratchet::offline_envelope::{open_offline_envelope, seal_offline_envelope};
@@ -25,13 +25,13 @@ use min_ratchet::prekey_rotation::{
     PREKEY_SLOT_SEED_LEN, PREKEY_STORE_FORMAT_VER,
 };
 
-/// Опорный момент сцены. Абсолютное значение роли не играет — все проверки
-/// относительные; фиксируется, чтобы сцена не зависела от часов машины.
+/// Reference moment of the scene. The absolute value plays no role: all checks are
+/// relative; it is fixed so the scene does not depend on the machine's clock.
 const T0: u64 = 1_700_000_000;
 
 const DEST: [u8; min_identity::ADDRESS_LEN] = [0xAB; min_identity::ADDRESS_LEN];
 
-/// Личность и её ключ эпохи 0 (тот, что выводится из identity-seed'а).
+/// The identity and its epoch-0 key (the one derived from the identity seed).
 fn legacy() -> (
     PrivateIdentity,
     OfflineDecapKey,
@@ -48,8 +48,8 @@ fn seal_to(slot: &PrekeyPublic, body: &[u8]) -> Vec<u8> {
     seal_offline_envelope(&DEST, &slot.x25519_pub, &slot.mlkem_ek, body).expect("seal к слоту")
 }
 
-/// ГЛАВНАЯ РУКА. Один конверт проходит все три состояния эпохи, и каждый
-/// переход между ними **исполняется**, а не предполагается.
+/// MAIN ARM. One envelope goes through all three states of the epoch, and every
+/// transition between them is **executed**, not assumed.
 #[test]
 fn rotation_transition_by_deadline_grace_then_refusal() {
     let (id, legacy_dk, _legacy_ek, _legacy_x) = legacy();
@@ -69,7 +69,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
 
     let env1 = seal_to(&epoch1, b"epoch-1 letter");
 
-    // ── Состояние 1: ключ свежий ⇒ принимается (контроль, он же база) ──
+    // ── State 1: the key is fresh ⇒ accepted (control, and the baseline) ──
     let opened = store
         .open_offline_envelope(leg(), &env1)
         .expect("свежий ключ обязан открывать");
@@ -86,8 +86,8 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
         "TASK-236: the SPK the sender records the transfer on"
     );
 
-    // ── Срок ещё не вышел ⇒ ротации НЕТ. Отрицательная половина расписания:
-    //    без неё «ротируется по сроку» неотличимо от «ротируется всегда». ──
+    // ── The deadline has not passed ⇒ NO rotation. The negative half of the schedule:
+    // without it "rotates on schedule" is indistinguishable from "rotates always". ──
     let early = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS - 1);
     assert!(
         !early.rotated(),
@@ -96,7 +96,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     );
     assert_eq!(store.live_epochs(), vec![1]);
 
-    // ── Переход A: срок вышел ⇒ выпущена эпоха 2. Справка об исполнении. ──
+    // ── Transition A: the deadline passed ⇒ epoch 2 issued. Proof of execution. ──
     let rotated = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS);
     assert_eq!(
         rotated.rotated_to,
@@ -108,8 +108,8 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
 
     let epoch2 = store.current();
     assert_eq!(epoch2.epoch, 2);
-    // Ротируются ОБЕ половины гибрида. Совпади хоть одна — прямая секретность
-    // повисла бы на единственном примитиве.
+    // BOTH halves of the hybrid are rotated. If even one matched, forward secrecy
+    // would hang on a single primitive.
     assert_ne!(
         epoch2.mlkem_ek, epoch1.mlkem_ek,
         "ML-KEM-половина не сменилась"
@@ -121,7 +121,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
 
     let env2 = seal_to(&epoch2, b"epoch-2 letter");
 
-    // ── Состояние 2: старый ключ в grace-окне ⇒ ещё принимается ──
+    // ── State 2: the old key is in the grace window ⇒ still accepted ──
     let in_grace = store
         .open_offline_envelope(leg(), &env1)
         .expect("эпоха 1 обязана открывать в пределах grace");
@@ -129,7 +129,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
         in_grace.epoch, PREKEY_EPOCH_FIRST,
         "открылось не той эпохой ⇒ сцена не та"
     );
-    // Контроль на той же сцене: свежий принимается всегда.
+    // Control on the same scene: the fresh one is always accepted.
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env2)
@@ -146,7 +146,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
         "each slot names its own SPK"
     );
 
-    // ── Внутри grace, на шаг до конца: полоть всё ещё нечего ──
+    // ── Within the grace, one step before the end: there is still nothing to prune ──
     let still = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS - 1);
     assert!(
         still.pruned.is_empty(),
@@ -161,7 +161,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
         PREKEY_EPOCH_FIRST
     );
 
-    // ── Переход B: grace истёк ⇒ seed эпохи 1 стёрт. Справка об исполнении. ──
+    // ── Transition B: grace expired ⇒ the seed of epoch 1 is erased. Proof of execution. ──
     let pruned = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS);
     assert_eq!(
         pruned.pruned,
@@ -174,21 +174,21 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
         store.live_epochs()
     );
 
-    // ── Состояние 3: тот же самый конверт больше не открывается. Это и есть
-    //    прямая секретность — не «ключ поменялся», а «прежнее не читается». ──
+    // ── State 3: the same envelope no longer opens. This is exactly
+    // forward secrecy: not "the key changed" but "the earlier one is not readable". ──
     let err = store
         .open_offline_envelope(leg(), &env1)
         .expect_err("конверт эпохи, вышедшей за grace, обязан НЕ открываться");
     let msg = err.to_string();
-    // Ноль открытий предъявляет счётчик рассмотренного: сколько эпох перебрано.
-    // Без него «не открылось» неотличимо от «нечем было пробовать».
+    // Zero openings is backed by the examined-count: how many epochs were tried.
+    // Without it "did not open" is indistinguishable from "there was nothing to try".
     assert!(
         msg.contains("перебрано 2"),
         "в отказе нет счётчика рассмотренного: {msg}"
     );
 
-    // ── ЖИВОЙ КОНТРОЛЬ отрицательного исхода: на той же сцене, тем же вызовом,
-    //    конверты живых эпох открываются. Значит прибор не сломан. ──
+    // ── LIVE CONTROL of the negative outcome: on the same scene, with the same call,
+    // the envelopes of the live epochs open. So the instrument is not broken. ──
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env2)
@@ -207,8 +207,8 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     );
 }
 
-/// Посылка всей задачи: слоты **не выводятся** из identity-seed'а, поэтому
-/// утечка мнемоники их не раскрывает.
+/// The point of the whole task: the slots are **not derived** from the identity seed, so
+/// a leak of the mnemonic does not reveal them.
 #[test]
 fn own_prekey_slots_are_not_derivable_from_identity_seed() {
     let (_id, _dk, legacy_ek, legacy_x) = legacy();
@@ -221,8 +221,8 @@ fn own_prekey_slots_are_not_derivable_from_identity_seed() {
     );
     assert_ne!(slot.x25519_pub, legacy_x, "X25519 слота — ключ личности");
 
-    // Личность, ВОССТАНОВЛЕННАЯ из тех же двух seed'ов (ровно то, что даёт
-    // recovery-мнемоника), и её ключ эпохи 0.
+    // An identity RESTORED from the same two seeds (exactly what the
+    // recovery mnemonic gives), and its epoch-0 key.
     let restored = PrivateIdentity::from_seeds([0x11u8; 32], [0x22u8; 32]);
     let (restored_dk, restored_ek) =
         derive_static_mlkem_from_seed(&restored.mlkem_derivation_seed());
@@ -237,8 +237,8 @@ fn own_prekey_slots_are_not_derivable_from_identity_seed() {
         "мнемоника открыла конверт, запечатанный к слоту ⇒ FS отсутствует"
     );
 
-    // КОНТРОЛЬ: тот же восстановленный ключ на той же сцене открывает конверт
-    // эпохи 0. Отрицание выше — про слот, а не про сломанный прибор.
+    // CONTROL: the same restored key on the same scene opens the envelope of
+    // epoch 0. The negation above is about the slot, not about a broken instrument.
     let env_legacy = seal_offline_envelope(&DEST, &legacy_x, &legacy_ek, b"before-rotation")
         .expect("seal эпохи 0");
     let (dh, body) = open_offline_envelope(&restored, &restored_dk, &env_legacy)
@@ -247,8 +247,8 @@ fn own_prekey_slots_are_not_derivable_from_identity_seed() {
     assert_eq!(body, b"before-rotation");
 }
 
-/// Эпоха 0 остаётся **decrypt-only**: не объявляется, но открывает почту,
-/// повисшую на ноде до перехода. Это условие бесплатного cutover'а.
+/// Epoch 0 remains **decrypt-only**: it is not announced, but it opens mail
+/// left hanging on the node before the transition. This is the condition of a free cutover.
 #[test]
 fn epoch_zero_stays_decrypt_only_through_the_store() {
     let (id, legacy_dk, legacy_ek, legacy_x) = legacy();
@@ -274,12 +274,12 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
     assert_eq!(opened.accept_until, 0, "epoch 0 bounds no pair");
     assert_eq!(opened.x25519_pub, legacy_x, "opened by the identity key");
 
-    // Объявляется при этом НЕ она: текущая эпоха — своя, и после ротации тоже.
+    // It is NOT this one that gets announced: the current epoch is its own, and after rotation too.
     assert_ne!(store.current().mlkem_ek, legacy_ek);
     store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS);
     assert_ne!(store.current().mlkem_ek, legacy_ek);
 
-    // И фолбэк переживает ротацию: та же почта открывается и после неё.
+    // And the fallback survives rotation: the same mail opens after it too.
     assert_eq!(
         store
             .open_offline_envelope(
@@ -295,9 +295,9 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
     );
 }
 
-/// Хранилище переживает рестарт: слоты — Tier-1-байты, и после загрузки те же
-/// конверты открываются теми же эпохами. Без этого ротация теряла бы почту на
-/// каждом перезапуске.
+/// The store survives a restart: the slots are Tier-1 bytes, and after loading the same
+/// envelopes open with the same epochs. Without this, rotation would lose mail on
+/// every restart.
 #[test]
 fn store_bytes_round_trip_preserves_live_epochs() {
     let (id, legacy_dk, _ek, _x) = legacy();
@@ -307,10 +307,10 @@ fn store_bytes_round_trip_preserves_live_epochs() {
     assert_eq!(rotated.rotated_to, Some(2), "сцена: ротация не исполнена");
 
     let bytes = store.to_bytes();
-    // Формат: ver(1) ‖ opk_count(1) ‖ count(2) ‖ 2 × [epoch(4) ‖ issued_at(8) ‖ seed(32)]
+    // Format: ver(1) ‖ opk_count(1) ‖ count(2) ‖ 2 × [epoch(4) ‖ issued_at(8) ‖ seed(32)]
     assert_eq!(bytes.len(), 4 + 2 * (4 + 8 + PREKEY_SLOT_SEED_LEN));
     assert_eq!(bytes[0], PREKEY_STORE_FORMAT_VER);
-    // Решение 2: счётчик N лежит в формате, хотя сегодня он ноль.
+    // Decision 2: the counter N lives in the format, although today it is zero.
     assert_eq!(bytes[1], PREKEY_OPK_COUNT);
     assert_eq!(store.opk_count(), 0);
 
@@ -333,12 +333,12 @@ fn store_bytes_round_trip_preserves_live_epochs() {
     );
 }
 
-/// Fail-closed на разборе: битые байты дают отказ, а не «сколько разобралось».
+/// Fail-closed on parse: broken bytes give a refusal, not "as much as could be parsed".
 #[test]
 fn store_bytes_are_fail_closed() {
     let store = OfflinePrekeyStore::new(T0);
     let good = store.to_bytes();
-    // Контроль: неиспорченные байты разбираются — прибор жив.
+    // Control: uncorrupted bytes parse: the instrument is alive.
     assert_eq!(
         OfflinePrekeyStore::from_bytes(&good)
             .expect("контроль")
@@ -368,9 +368,9 @@ fn store_bytes_are_fail_closed() {
     ));
 }
 
-/// Сроки — те, что решил decided 2026-08-06. Литерал-трипвайр: тест сверяет
-/// значения с ЧИСЛАМИ, а не с самими константами, иначе он последует за любой
-/// их правкой и от смены решения не покраснеет.
+/// The deadlines are those decided on 2026-08-06. A literal tripwire: the test checks
+/// the values against NUMBERS, not against the constants themselves, otherwise it would follow any
+/// edit of them and would not turn red on a change of decision.
 #[test]
 fn rotation_period_and_grace_match_the_decision() {
     assert_eq!(PREKEY_ROTATION_PERIOD_SECS, 604_800, "T обязан быть 7 дней");
@@ -378,10 +378,10 @@ fn rotation_period_and_grace_match_the_decision() {
     assert_eq!(PREKEY_OPK_COUNT, 0, "N обязан быть 0 (решение 2)");
 }
 
-/// `plans/pq-pair-envelope.md` §3.0 «часы B ушли назад»: слот, выпущенный
-/// дальше `PAIR_CLOCK_SKEW_SECS` впереди часов, перевыпускается сразу, а не
-/// через `T`. Прежний слот открывает до своего `accept_until` — прямая
-/// секретность откладывается на величину сдвига, это названо.
+/// `plans/pq-pair-envelope.md` §3.0 "B's clock went backwards": a slot issued
+/// further than `PAIR_CLOCK_SKEW_SECS` ahead of the clock is re-issued at once, not
+/// after `T`. The previous slot opens until its `accept_until`: forward secrecy is
+/// deferred by the amount of the shift, and this is named.
 #[test]
 fn a_slot_issued_ahead_of_the_clock_past_the_skew_is_reissued_at_once() {
     use min_ratchet::pair_secret::PAIR_CLOCK_SKEW_SECS;
@@ -428,10 +428,10 @@ fn a_slot_issued_ahead_of_the_clock_past_the_skew_is_reissued_at_once() {
     );
 }
 
-/// §7.3 «мёртвый SPK», шаг 4г: эпоха, выпущенная в памяти, пока хранилище
-/// было заперто, ложится на диск поверх тех слотов, что там уже были, а не
-/// вместо них. Конверты к прежним слотам открываются; выпущенная в памяти
-/// эпоха становится текущей под следующим номером.
+/// §7.3 "dead SPK", step 4g: an epoch issued in memory while the store
+/// was locked is laid over the disk on top of the slots that were already there, not
+/// instead of them. Envelopes to the earlier slots open; the epoch issued in memory
+/// becomes the current one under the next number.
 #[test]
 fn slots_issued_in_memory_are_laid_over_the_slots_on_disk() {
     let (id, legacy_dk, _ek, _x) = legacy();

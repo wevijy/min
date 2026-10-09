@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4a: identity-binding между `min-identity::PrivateIdentity` и MLS
+//! A-S4a: identity binding between `min-identity::PrivateIdentity` and MLS
 //! BasicCredential.
 //!
-//! Что доказываем:
-//! 1. `Identity::from_min_identity` использует ТОТ ЖЕ Ed25519, что лежит в
-//!    `PrivateIdentity` — `credential_pubkey()` совпадает с
+//! What we prove:
+//! 1. `Identity::from_min_identity` uses THE SAME Ed25519 that is in
+//! `PrivateIdentity`: `credential_pubkey()` matches
 //!    `PublicIdentity::sign_pub_bytes()`.
-//! 2. Round-trip между двумя такими identity'ами работает (sign'ы от
-//!    переиспользованных ключей валидны в MLS-handshake).
+//! 2. A round-trip between two such identities works (signatures from
+//! the reused keys are valid in the MLS handshake).
 //!
-//! Без этого binding'а handshake MITM-able: атакующий подменяет KeyPackage
-//! своим свежим Ed25519, у получателя «secure session» с атакующим, lock-
-//! иконка горит, безопасность = 0. Это критичная цель A-S4a.
+//! Without this binding the handshake is MITM-able: the attacker replaces the KeyPackage
+//! with its own fresh Ed25519, the recipient has a "secure session" with the attacker, the lock
+//! icon lights up, security = 0. This is the critical goal of A-S4a.
 
 use min_ratchet::{Identity, Session};
 
@@ -32,8 +32,8 @@ fn credential_pubkey_matches_min_identity() {
 
 #[test]
 fn round_trip_with_min_identity_signer() {
-    // Sanity: реальные min-identity keys работают как signer'ы в MLS
-    // (commit подписан → принимающая сторона проверяет → join проходит).
+    // Sanity: real min-identity keys work as signers in MLS
+    // (the commit is signed → the receiving side verifies it → join succeeds).
     let alice_pid = min_identity::PrivateIdentity::generate();
     let bob_pid = min_identity::PrivateIdentity::generate();
 
@@ -53,8 +53,8 @@ fn round_trip_with_min_identity_signer() {
 
 #[test]
 fn distinct_min_identities_produce_distinct_credentials() {
-    // Sanity-проверка против регрессии: разные PrivateIdentity → разные
-    // pubkey в MLS-credential.
+    // Sanity check against regression: different PrivateIdentity → different
+    // pubkey in the MLS credential.
     let id_a = min_identity::PrivateIdentity::generate();
     let id_b = min_identity::PrivateIdentity::generate();
     assert_ne!(

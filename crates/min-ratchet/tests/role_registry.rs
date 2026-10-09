@@ -1244,8 +1244,8 @@ fn k3_v5_every_entry_of_the_new_registry_has_to_hold_at_the_next_epoch() {
 
 #[test]
 fn k4_a_subject_key_has_one_entry_so_the_heir_record_is_his_co_owner_record() {
-    // The registry is keyed by subject_key (design §4.3: "У ключа в реестре
-    // не больше одной записи"), so Bob cannot hold an Owner entry and a Heir
+    // The registry is keyed by subject_key (design §4.3: "the key holds at most one
+    // entry in the registry"), so Bob cannot hold an Owner entry and a Heir
     // entry at once. The heir record therefore has to carry the co-ownership
     // too, or naming your co-owner your heir would demote him.
     let scene = Scene::new();

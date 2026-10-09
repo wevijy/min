@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F6: pre-parse group_id из commit bytes БЕЗ provider state.
-//! Receiver-side router использует это чтобы направить incoming
-//! `min:mls_commit` в правильную `Session` среди нескольких групп.
+//! GROUP-FS F6: pre-parse group_id from commit bytes WITHOUT provider state.
+//! The receiver-side router uses this to direct an incoming
+//! `min:mls_commit` to the right `Session` among several groups.
 
 use min_ratchet::{peek_group_id, Identity, Session};
 
 #[test]
 fn peek_returns_group_id_for_add_commit() {
-    // Alice создаёт группу, добавляет Bob → получает commit bytes для
-    // existing-members fan-out. peek_group_id должен извлечь group_id
-    // без provider state (никакой Session::reload, никаких ключей).
+    // Alice creates a group, adds Bob → gets commit bytes for
+    // existing-members fan-out. peek_group_id must extract group_id
+    // without provider state (no Session::reload, no keys).
     let alice_id = Identity::new(b"alice").expect("alice");
     let bob_id = Identity::new(b"bob").expect("bob");
     let bob_kp = bob_id.keypackage().expect("bob kp");
@@ -25,8 +25,8 @@ fn peek_returns_group_id_for_add_commit() {
 
 #[test]
 fn peek_returns_group_id_for_remove_commit() {
-    // Тот же контракт для Remove-commit'а. Bob и Charlie — оба в группе;
-    // Alice делает remove_member_by_identity(Bob) → commit для оставшихся.
+    // The same contract for a Remove commit. Bob and Charlie are both in the group;
+    // Alice does remove_member_by_identity(Bob) → commit for the remaining members.
     let alice_id = Identity::new(b"alice").expect("alice");
     let bob_id = Identity::new(b"bob").expect("bob");
     let charlie_id = Identity::new(b"charlie").expect("charlie");
@@ -48,8 +48,8 @@ fn peek_returns_group_id_for_remove_commit() {
 
 #[test]
 fn peek_rejects_garbage_bytes() {
-    // Adversarial: невалидные/обрезанные bytes ⇒ Err (caller трактует как
-    // drop, не panic). Защита receiver router'а от malformed wire.
+    // Adversarial: invalid/truncated bytes ⇒ Err (the caller treats it as
+    // drop, not panic). Protection of the receiver router against malformed wire.
     let garbage = vec![0xFFu8; 32];
     assert!(peek_group_id(&garbage).is_err());
     assert!(peek_group_id(&[]).is_err());
