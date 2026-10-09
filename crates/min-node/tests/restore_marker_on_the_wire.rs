@@ -150,11 +150,11 @@ fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
     let epoch_needle = fp.epoch.to_be_bytes();
     let epoch_read = u64::from_be_bytes(wire[at..at + 8].try_into().unwrap());
     println!(
-        "MEASURE LR={} B; маркер найден на смещении {at} по всем \
-         {RESTORE_MARKER_LEN} байтам; epoch читается без ключа = \
-         {epoch_read} (истинный {}). Справка о локаторе: 8 байт epoch'а \
-         встречаются в ЭТОМ кадре {} раз — уникальность здесь случайная, \
-         не гарантированная (см. epoch_needle_uniqueness_is_not_guaranteed)",
+        "MEASURE LR={} B; marker found at offset {at} across all \
+         {RESTORE_MARKER_LEN} bytes; epoch readable without key = \
+         {epoch_read} (true {}). Locator note: 8 bytes of epoch \
+         occur in THIS frame {} times — uniqueness here is random, \
+         not guaranteed (see epoch_needle_uniqueness_is_not_guaranteed)",
         wire.len(),
         fp.epoch,
         occurrences(&wire, &epoch_needle)
@@ -166,7 +166,7 @@ fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
 
     let fingerprint_at = find(&wire, &fp.fingerprint);
     println!(
-        "MEASURE сырой fingerprint в кадре найден: {}",
+        "MEASURE raw fingerprint found in frame: {}",
         fingerprint_at.is_some()
     );
     assert!(
@@ -235,8 +235,8 @@ fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
         .filter(|(i, (a, b))| outside(*i) && a != b)
         .count();
     println!(
-        "MEASURE кадр={} B; маркер на {at1}/{at2}; различающихся байт вне \
-         маркера = {differing} из {}",
+        "MEASURE frame={} B; marker at {at1}/{at2}; differing bytes outside \
+         marker = {differing} of {}",
         w1.len(),
         w1.len() - RESTORE_MARKER_LEN
     );
@@ -309,8 +309,8 @@ fn epoch_needle_uniqueness_is_not_guaranteed() {
         }
     }
     println!(
-        "MEASURE epoch={} ; кадров рассмотрено {FRAMES}; с неединственным \
-         вхождением иглы = {non_unique}; максимум вхождений в одном кадре = \
+        "MEASURE epoch={} ; frames examined {FRAMES}; with non-unique \
+         needle hits = {non_unique}; max hits in one frame = \
          {max_seen}",
         fp.epoch
     );
@@ -353,8 +353,8 @@ fn a_vanilla_link_request_carries_no_such_repeating_run() {
         }
     }
     println!(
-        "MEASURE vanilla LR={} B; самый длинный совпадающий прогон = \
-         {longest_shared} байт (заголовок+dest_hash)",
+        "MEASURE vanilla LR={} B; longest matching run = \
+         {longest_shared} bytes (header+dest_hash)",
         w1.len()
     );
     assert!(

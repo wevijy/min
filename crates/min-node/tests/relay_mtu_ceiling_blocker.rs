@@ -133,8 +133,8 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     would_be_relayed.hops = would_be_relayed.hops.saturating_add(1);
     would_be_relayed.transport_id = Some(our);
     println!(
-        "BUNDLE_REQUEST сырым кадром весил бы: {} Б при потолке {RELAY_CEILING_BYTES} Б \
-         (превышение {} Б) — но релеем таким больше не идёт",
+        "BUNDLE_REQUEST as a raw frame would weigh: {} B at ceiling {RELAY_CEILING_BYTES} B \
+         (overshoot {} B) — but such is no longer relayed",
         would_be_relayed.wire_len(),
         would_be_relayed.wire_len() - RELAY_CEILING_BYTES,
     );
@@ -235,8 +235,8 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
     let pkt = DataPacket::new(dest, envelope, CONTEXT_NONE);
     let originator_len = pkt.to_bytes().len();
     println!(
-        "фрагмент нарезки: чанк={chunk_len} Б, originator={originator_len} Б \
-         при бюджете {ORIGINATOR_BUDGET_BYTES} Б"
+        "slice fragment: chunk={chunk_len} B, originator={originator_len} B \
+         at budget {ORIGINATOR_BUDGET_BYTES} B"
     );
     assert!(
         originator_len <= ORIGINATOR_BUDGET_BYTES,

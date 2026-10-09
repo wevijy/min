@@ -331,7 +331,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
         .position(|e| e == &AEvt::Progress("attach-2".to_string()));
     let m = a_metrics.snapshot();
     println!(
-        "журнал node-A ({} записей): progress#2={p2:?}, delivered#1={d1:?}; \
+        "node-A log ({} entries): progress#2={p2:?}, delivered#1={d1:?}; \
          tx_started={} retransmits={} rx_gave_up={} tx_rejected={} budget_drift={}",
         log.len(),
         m.resource_tx_started,

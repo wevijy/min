@@ -103,8 +103,8 @@ fn a_flood_of_garbage_buys_only_one_burst_of_work() {
     // limited by the burst, not by the length of the stream.
     let burst = STAMP_WORK_CHECKS_PER_SEC * STAMP_WORK_BURST_SECS;
     println!(
-        "MEASURE flood={FLOOD} workblock'ов={paid_workblock} \
-         отказов_до_работы={refused_before_work} elapsed={elapsed:?}"
+        "MEASURE flood={FLOOD} workblocks={paid_workblock} \
+         refused_before_work={refused_before_work} elapsed={elapsed:?}"
     );
     assert!(
         (paid_workblock as f64) <= burst,

@@ -90,7 +90,7 @@ fn a_channel_packet_on_a_live_link_reaches_the_catch_all() {
     );
 
     println!(
-        "MEASURE CHANNEL_CONTEXT=0x{CHANNEL_CONTEXT:02x} по живому Link'у ⇒ \
+        "MEASURE CHANNEL_CONTEXT=0x{CHANNEL_CONTEXT:02x} on a live Link ⇒ \
          unknown_context={:?} no_live_link={}",
         out.unknown_context, out.no_live_link
     );
@@ -128,7 +128,7 @@ fn a_known_context_does_not_reach_the_catch_all() {
         &gate(),
     );
     println!(
-        "MEASURE контроль: CONTEXT_KEEPALIVE ⇒ unknown_context={:?}",
+        "MEASURE control: CONTEXT_KEEPALIVE ⇒ unknown_context={:?}",
         out.unknown_context
     );
     assert_eq!(

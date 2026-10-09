@@ -73,7 +73,7 @@ fn report(name: &str, iters: u32, elapsed: Duration) {
 }
 
 #[test]
-#[ignore = "измеритель: гоняется руками, см. докблок файла"]
+#[ignore = "measurer: run by hand, see the file's doc block"]
 fn crypto_bound_workload() {
     let iters_hkdf = 20_000 * scale();
     let iters_asym = 300 * scale();

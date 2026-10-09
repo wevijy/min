@@ -371,10 +371,10 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
     let band = opportunistic_single_packet_band(&inv);
     let lo = *band.iter().next().unwrap();
     let hi = *band.iter().next_back().unwrap();
-    println!("полоса opportunistic-трафика одним пакетом: {lo}..={hi} байт");
+    println!("opportunistic-traffic band in one packet: {lo}..={hi} bytes");
 
     for (class, _, wire) in burst_wires(&inv) {
-        println!("{class:>16}: {:>5} байт", wire.len());
+        println!("{class:>16}: {:>5} bytes", wire.len());
         assert!(
             !band.contains(&wire.len()),
             "{class} ({} B) suddenly landed in the opportunistic lane — if true, \
@@ -391,7 +391,7 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
             .expect("class built")
     };
     let (kp_req_len, kp_resp_len) = (len_of("kp_req"), len_of("kp_resp"));
-    println!("{:>16}: {kp_resp_len:>5} байт", "kp_resp");
+    println!("{:>16}: {kp_resp_len:>5} bytes", "kp_resp");
     assert!(
         !band.contains(&kp_resp_len),
         "kp_resp ({kp_resp_len} B) is inside the opportunistic lane — the measurement is stale"
@@ -400,7 +400,7 @@ fn group_meta_is_a_different_size_class_than_opportunistic_traffic() {
     // The control arm of the band: `kp_req` DOES fall into it. Without this, "everything outside
     // the band" could simply mean an invented, too-narrow band.
     println!(
-        "{:>16}: {kp_req_len:>5} байт (контроль — внутри полосы)",
+        "{:>16}: {kp_req_len:>5} bytes (control — inside the band)",
         "kp_req"
     );
     assert!(
@@ -432,7 +432,7 @@ fn the_burst_no_longer_sorts_its_recipients() {
     let mut legacy_per_recipient: BTreeMap<[u8; ADDRESS_LEN], Vec<usize>> = BTreeMap::new();
     for (class, dest, wire) in &legacy {
         println!(
-            "до  {class:>16} → {}: {:>5} байт",
+            "before {class:>16} → {}: {:>5} bytes",
             hex::encode(dest),
             wire.len()
         );
@@ -444,7 +444,7 @@ fn the_burst_no_longer_sorts_its_recipients() {
     let legacy_sizes: BTreeSet<usize> = legacy.iter().map(|(_, _, w)| w.len()).collect();
     let legacy_counts: BTreeSet<usize> = legacy_per_recipient.values().map(|v| v.len()).collect();
     println!(
-        "до:  длин {}, пакетов на адресата {legacy_counts:?}",
+        "before: lengths {}, packets per addressee {legacy_counts:?}",
         legacy_sizes.len()
     );
     assert_eq!(
@@ -462,7 +462,7 @@ fn the_burst_no_longer_sorts_its_recipients() {
     let mut per_recipient: BTreeMap<[u8; ADDRESS_LEN], Vec<usize>> = BTreeMap::new();
     for (class, dest, wire) in &wires {
         println!(
-            "после {class:>15} → {}: {:>5} байт",
+            "after  {class:>15} → {}: {:>5} bytes",
             hex::encode(dest),
             wire.len()
         );
@@ -493,7 +493,7 @@ fn the_burst_no_longer_sorts_its_recipients() {
     let before: usize = legacy.iter().map(|(_, _, w)| w.len()).sum();
     let after: usize = wires.iter().map(|(_, _, w)| w.len()).sum();
     println!(
-        "эфир залпа: было {before} Б в {} пакетах, стало {after} Б в {} пакетах          (дельта {:+} Б, {:+} пакета)",
+        "volley on air: was {before} B in {} packets, now {after} B in {} packets          (delta {:+} B, {:+} packets)",
         legacy.len(),
         wires.len(),
         after as i64 - before as i64,
@@ -579,9 +579,9 @@ fn the_price_of_equalising_the_burst_is_measured() {
         let (before_b, before_p) = legacy_air(&w, &c, existing);
         let (after_b, after_p) = burst_air(&w, &c, existing);
         println!(
-            "группа {members} членов ({existing} старых): было {before_b} Б / \
-             {before_p} пакетов, стало {after_b} Б / {after_p} пакетов \
-             ({:+} Б, {:+} пакетов)",
+            "group of {members} members ({existing} existing): was {before_b} B / \
+             {before_p} packets, now {after_b} B / {after_p} packets \
+             ({:+} B, {:+} packets)",
             after_b as i64 - before_b as i64,
             after_p as i64 - before_p as i64,
         );
@@ -677,7 +677,7 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
     let short = one_to_one_secure_wire(&inv.alice, &inv.bob, 1);
     let long = one_to_one_secure_wire(&inv.alice, &inv.bob, 200);
     println!(
-        "1-1 secure: {} Б и {} Б, класс {:?} / {:?}",
+        "1-1 secure: {} B and {} B, class {:?} / {:?}",
         short.len(),
         long.len(),
         wire_class(&short),
@@ -700,7 +700,7 @@ fn the_traffic_class_is_read_from_byte_zero_not_from_the_size() {
 
     for (class, _, wire) in burst_wires(&inv) {
         let got = wire_class(&wire);
-        println!("{class:>16}: {} Б, класс {got:?}", wire.len());
+        println!("{class:>16}: {} B, class {got:?}", wire.len());
         assert_eq!(
             got,
             (
@@ -746,7 +746,7 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
     let band = one_to_one_secure_band(&inv.alice, &inv.bob);
     let lo = *band.iter().next().expect("the lane is not empty");
     let hi = *band.iter().next_back().expect("the lane is not empty");
-    println!("полоса обычного 1-1 одним Link-пакетом: {lo}..={hi} байт");
+    println!("plain 1-1 band in one Link packet: {lo}..={hi} bytes");
     assert!(
         hi <= min_packet::mtu::ORIGINATOR_WIRE_MAX,
         "the lane ceiling = ORIGINATOR_WIRE_MAX"
@@ -757,8 +757,8 @@ fn padding_cannot_move_group_meta_into_the_conversation_class() {
         let shrink = wire.len().saturating_sub(hi);
         let parts = wire.len().div_ceil(sdu);
         println!(
-            "{class:>16}: {} Б ⇒ до полосы надо СБРОСИТЬ {shrink} Б; \
-             Resource'ом при SDU {sdu} — {parts} частей",
+            "{class:>16}: {} B ⇒ to reach the band, must DROP {shrink} B; \
+             as a Resource at SDU {sdu} — {parts} parts",
             wire.len()
         );
         assert!(
@@ -804,7 +804,7 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
         .collect();
     assert_eq!(legacy_retry.len(), 2, "the repeat pair — two classes");
     println!(
-        "повтор до:    {:?} — {} разных длин на {} адресата",
+        "repeat before: {:?} — {} distinct lengths across {} addressee(s)",
         legacy_retry,
         legacy_retry.iter().collect::<BTreeSet<_>>().len(),
         legacy_retry.len()
@@ -817,7 +817,7 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
 
     // "After": both halves of the retry — one and the same packet.
     let now: BTreeSet<usize> = burst_wires(&inv).iter().map(|(_, _, w)| w.len()).collect();
-    println!("повтор после: {now:?}");
+    println!("repeat after:  {now:?}");
     assert_eq!(
         now.len(),
         1,

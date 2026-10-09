@@ -301,8 +301,8 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
 async fn the_database_is_right_at_boot_while_the_event_waits_out_the_backoff() {
     let (w3, boot3, before3) = run("t3", Duration::from_secs(3)).await;
     let (w8, boot8, before8) = run("t8", Duration::from_secs(8)).await;
-    println!("T = 3 с: окно события {w3:?}, отметка при старте {boot3:?}");
-    println!("T = 8 с: окно события {w8:?}, отметка при старте {boot8:?}");
+    println!("T = 3 s: event window {w3:?}, mark at start {boot3:?}");
+    println!("T = 8 s: event window {w8:?}, mark at start {boot8:?}");
 
     // --- The fix itself: the database is right at the ZERO moment -----------------
     assert_eq!(
@@ -409,7 +409,7 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
     let marked = await_mark(&db, &send_id).await;
     a.cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), a.join).await;
-    println!("фаза 1: отметка стоит, since = {marked}");
+    println!("phase 1: mark in place, since = {marked}");
 
     // --- Phase 2: the node appears, the hand-off assembles ---------------------
     let mut c_config = Config::default();

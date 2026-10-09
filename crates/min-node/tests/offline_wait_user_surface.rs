@@ -413,12 +413,12 @@ async fn a_waiting_letter_is_told_apart_from_one_being_sent() {
         observe(Arm::NoPrekey),
     );
 
-    println!("рука Ready            : {ready:?}");
-    println!("рука NoNode           : {no_node:?}");
-    println!("рука NodeUnreachable  : {unreachable:?}");
-    println!("рука NodeDeclines     : {declines:?}");
-    println!("рука RecipientUnknown : {unknown:?}");
-    println!("рука NoPrekey         : {no_prekey:?}");
+    println!("arm Ready             : {ready:?}");
+    println!("arm NoNode            : {no_node:?}");
+    println!("arm NodeUnreachable   : {unreachable:?}");
+    println!("arm NodeDeclines      : {declines:?}");
+    println!("arm RecipientUnknown  : {unknown:?}");
+    println!("arm NoPrekey          : {no_prekey:?}");
 
     // --- Control: the channel carries DIFFERENT outcomes ---------------------
     // Without this arm, a match among the refusals would read as 'the instrument is not looking',

@@ -342,8 +342,8 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     let snap_a = a_metrics.snapshot();
     let snap_b = b_metrics.snapshot();
     println!(
-        "кадров у Алисы={} у Боба={}; негабаритных SINGLE у Алисы={:?}; \
-         бюджет={}",
+        "frames at Alice={} at Bob={}; oversize SINGLE at Alice={:?}; \
+         budget={}",
         frames_a.len(),
         frames_b.len(),
         oversize_a,
@@ -353,8 +353,8 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     // by the tick. The numbers are not asserted here — they explain WHY the oversized frame
     // arose, and without them a single frame would read as a coincidence.
     println!(
-        "путь: pull_started={} pull_bound={} released={} deferred={} \
-         rx_у_Боба={}",
+        "path: pull_started={} pull_bound={} released={} deferred={} \
+         rx_at_Bob={}",
         snap_a.pq_bundle_pull_started,
         snap_a.pq_bundle_pull_bound,
         snap_a.opportunistic_released,
@@ -363,7 +363,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     );
 
     println!(
-        "пара: raised={} direct={} lost={} ack_single_у_Боба={} ack_link_у_Боба={} \
+        "pair: raised={} direct={} lost={} ack_single_at_Bob={} ack_link_at_Bob={} \
          confirmed={}",
         snap_a.pair_carry_link_raised,
         snap_a.pair_carry_sent_direct,
@@ -389,7 +389,7 @@ async fn group_meta_leaves_no_oversize_single_packet() {
     let mut bob_pairs = PairRegistry::from_bytes(&sidecar).unwrap();
     let (frags, opened) = group_meta_fragments(&frames_a, &bob_priv, &mut bob_pairs);
     println!(
-        "вскрыто SINGLE={opened} нарезок={} состав={:?}",
+        "opened SINGLE={opened} slices={} members={:?}",
         frags.len(),
         frags
             .iter()

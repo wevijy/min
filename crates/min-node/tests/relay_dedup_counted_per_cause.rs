@@ -449,7 +449,7 @@ async fn path_request_duplicate_trace_carries_target_and_tag() {
         .filter(|l| l.contains("target=") && !l.contains("path_request"))
         .collect();
     println!(
-        "перехвачено {} строк: с ключом {}, без ключа {}, чужих с ключом {}",
+        "captured {} rows: with key {}, without key {}, foreign with key {}",
         lines.len(),
         with_key.len(),
         without_key.len(),

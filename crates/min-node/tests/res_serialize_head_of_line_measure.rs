@@ -183,34 +183,30 @@ fn measure_small_send_queued_behind_large_send() {
     let parallel = run(false);
     let serialize = run(true);
 
-    println!("=== RES-OUTGOING-NOT-SERIALIZED: head-of-line на ResourceLinkContext ===");
+    println!("=== RES-OUTGOING-NOT-SERIALIZED: head-of-line on ResourceLinkContext ===");
     println!(
-        "parallel (сегодня, рычаг off):  small_done_at={:?} large_done_at={:?} total_steps={}",
+        "parallel (today, lever off):  small_done_at={:?} large_done_at={:?} total_steps={}",
         parallel.small_done_at, parallel.large_done_at, parallel.total_steps
     );
     println!(
-        "serialize N=1 (рычаг on):       small_done_at={:?} large_done_at={:?} total_steps={}",
+        "serialize N=1 (lever on):       small_done_at={:?} large_done_at={:?} total_steps={}",
         serialize.small_done_at, serialize.large_done_at, serialize.total_steps
     );
     if let (Some(sp), Some(ss)) = (parallel.small_done_at, serialize.small_done_at) {
         println!(
-            "малая передача (форма PQ-бандл-ответа): под serialize собралась позже на {} шагов ({sp} → {ss})",
+            "small transfer (PQ-bundle-response shape): under serialize it assembled later by {} steps ({sp} → {ss})",
             ss.saturating_sub(sp)
         );
     }
     if let (Some(lp), Some(ls)) = (parallel.large_done_at, serialize.large_done_at) {
         println!(
-            "большая передача (тело): под serialize собралась {} на {} шагов ({lp} → {ls})",
-            if ls <= lp {
-                "раньше/так же"
-            } else {
-                "позже"
-            },
+            "large transfer (body): under serialize it assembled {} by {} steps ({lp} → {ls})",
+            if ls <= lp { "earlier/same" } else { "later" },
             ls.abs_diff(lp)
         );
     }
     println!(
-        "суммарный обмен до сборки ОБЕИХ: parallel={} шагов, serialize={} шагов (Δ={})",
+        "total exchange before BOTH assembled: parallel={} steps, serialize={} steps (Δ={})",
         parallel.total_steps,
         serialize.total_steps,
         serialize.total_steps as i64 - parallel.total_steps as i64
