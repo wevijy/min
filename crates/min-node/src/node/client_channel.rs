@@ -481,7 +481,7 @@ async fn start_sync<T: Transport>(
     if send_sync_request(link_id, &req, transport, clock, state).await {
         info!(
             link_id = %hex::encode(link_id),
-            "LINK-PQ-ALL-LEGS: sync leg upgraded → запрошен список почты"
+            "LINK-PQ-ALL-LEGS: sync leg upgraded → mail list requested"
         );
         emit(
             events_tx,

@@ -239,8 +239,7 @@ pub(super) async fn on_link_request<T: Transport>(
         tracing::debug!(?from,
                                     target_hash = %hex::encode(
                                         lr.destination_hash),
-                                    "LR не к нашему destination — drop до \
-                                     любого lookup'а");
+                                    "LR not to our destination — drop before any lookup");
         return;
     }
     if let Some(marker) = lr.restore_marker {

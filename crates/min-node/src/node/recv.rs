@@ -156,12 +156,12 @@ pub(super) async fn on_path_request<T: Transport>(
                     tracing::debug!(
                         ?from,
                         target = %hex::encode(pr.target_hash),
-                        "F15: путь знаем — ответим после grace",
+                        "F15: path known — will answer after grace",
                     );
                 } else {
                     tracing::debug!(
                         target = %hex::encode(pr.target_hash),
-                        "F15: очередь ответов заполнена, пропускаем",
+                        "F15: response queue full, skipping",
                     );
                 }
             }
@@ -170,7 +170,7 @@ pub(super) async fn on_path_request<T: Transport>(
                 target = %hex::encode(pr.target_hash),
                 tag = %hex::encode(pr.tag),
                 reason = ?other,
-                "PathRequest received (not own, ответить нечем)",
+                "PathRequest received (not own, nothing to answer with)",
             ),
         }
     }

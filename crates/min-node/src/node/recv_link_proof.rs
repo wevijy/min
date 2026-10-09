@@ -37,7 +37,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         }
         tracing::debug!(?from,
                                     link_id = %hex::encode(lp.link_id),
-                                    "LP не сошёлся с pending-записью — игнор, запись сохранена");
+                                    "LP did not match the pending record — ignored, record kept");
     // `LINK-PQ-UPGRADE`: a Link opened to be upgraded; it is in quarantine
     // from its LP (§3.6 I2).
     } else if let Some(pending) = state.link_pq.pending.remove(&lp.link_id) {
@@ -139,7 +139,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                 );
                 tracing::debug!(
                     link_id = %hex::encode(lp.link_id),
-                    "A3b: duplicate LP, запрос уже в пути"
+                    "A3b: duplicate LP, request already in flight"
                 );
             }
             BundlePullPhase::AwaitingLinkProof(pending) => {
@@ -256,7 +256,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     } else if state.channels.awaits_fetch(&lp.link_id) {
         super::channel::on_link_proof(&lp, clock, transport, events_tx, state).await;
     } else {
-        tracing::debug!(?from, "LP без pending match, игнор");
+        tracing::debug!(?from, "LP without pending match, ignored");
     }
 }
 

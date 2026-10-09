@@ -209,7 +209,7 @@ pub(super) async fn on_announce<T: Transport>(
                     info!(
                         dest = %hex::encode(outcome.destination_hash),
                         link_id = %hex::encode(prl.pending.expected_link_id),
-                        "SIM-FIND-9: announce от peer'а — ре-send in-flight LR"
+                        "SIM-FIND-9: announce from a peer — re-send in-flight LR"
                     );
                 }
             }
@@ -230,7 +230,7 @@ pub(super) async fn on_announce<T: Transport>(
                     bp.created_at = rl_now;
                     info!(
                         dest = %hex::encode(outcome.destination_hash),
-                        "A5: announce от peer'а — ре-send LR подтяжки бандла"
+                        "A5: announce from a peer — re-send LR for the bundle pull"
                     );
                 }
             }

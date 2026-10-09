@@ -45,7 +45,7 @@ pub(super) async fn request_secure_session<T: Transport>(
                 .insert(dest_hash, tokio::time::Instant::now());
             info!(
                 dest = %hex::encode(dest_hash),
-                "A-S4c2-miss-resume: no path — PathRequest broadcast, ждём resolve"
+                "A-S4c2-miss-resume: no path — PathRequest broadcast, waiting for resolve"
             );
         }
         // ANNOUNCE-A5: a bundle pull started, so the handshake request stays
@@ -121,10 +121,7 @@ pub(super) async fn on_command<T: Transport>(
     // the god signature handle_command.
     if let NodeCommand::SetBackgroundDelivery { enabled } = command {
         state.background_delivery = enabled;
-        info!(
-            enabled,
-            "FT-net4: state.background_delivery toggle применён"
-        );
+        info!(enabled, "FT-net4: state.background_delivery toggle applied");
         return;
     }
     // MSGR-DELIVERY: the toggle for background resend of outgoing
@@ -134,7 +131,7 @@ pub(super) async fn on_command<T: Transport>(
         state.background_resend = enabled;
         info!(
             enabled,
-            "MSGR-DELIVERY: state.background_resend toggle применён"
+            "MSGR-DELIVERY: state.background_resend toggle applied"
         );
         return;
     }
@@ -185,7 +182,7 @@ pub(super) async fn on_command<T: Transport>(
         match state.store.outbox_revive_for_resend(&send_id, now_ms) {
             Ok(Some(id)) => {
                 info!(outbox_id = id, %send_id,
-                                "MSGR-DELIVERY: ручной повтор — строка воскрешена");
+                                "MSGR-DELIVERY: manual retry — row revived");
                 emit(
                     events_tx,
                     NodeEvent::SendReceipt {
@@ -199,10 +196,10 @@ pub(super) async fn on_command<T: Transport>(
                 // nothing to retry (not an error: the user
                 // may have pressed on a stale screen).
                 debug!(%send_id,
-                                "MSGR-DELIVERY: повтор без подходящей строки");
+                                "MSGR-DELIVERY: retry without a matching row");
             }
             Err(e) => warn!(error = %e, %send_id,
-                            "MSGR-DELIVERY: повтор не удался"),
+                            "MSGR-DELIVERY: retry failed"),
         }
         return;
     }
@@ -324,7 +321,7 @@ pub(super) async fn on_command<T: Transport>(
         );
         info!(
             status_len = state.profile_status.len(),
-            "MSGR-PROFILE: self-статус обновлён"
+            "MSGR-PROFILE: self status updated"
         );
         return;
     }
@@ -415,7 +412,7 @@ pub(super) async fn on_command<T: Transport>(
             ..
         } = command
         else {
-            unreachable!("подтверждено паттерном выше")
+            unreachable!("confirmed by the pattern above")
         };
         let (st, reg) = handle_send_lxmf_secure_routed(
             clock,
@@ -753,14 +750,14 @@ pub(super) async fn handle_command<T: Transport>(
             // SEC-9: APPLOCK lock — zero the DEK in the live Store, so that the
             // reactive path does not write plaintext to disk (Err(Locked) → drop).
             state.store.lock();
-            info!("SEC-9: Store locked — DEK обнулён, новые seal/open будут отклонены");
+            info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
         }
         NodeCommand::DekUnlock { .. } => {
             // C1: intercepted in node_loop before dispatch (owned Store move into
             // spawn_blocking for the heavy spool drain — unreachable through
             // &mut in the god signature handle_command). It does not get here; the arm is
             // only for exhaustiveness (mirror of SetBackgroundDelivery/SetProfileStatus).
-            debug_assert!(false, "DekUnlock должен перехватываться в node_loop");
+            debug_assert!(false, "DekUnlock must be intercepted in node_loop");
         }
         NodeCommand::SetBackgroundDelivery { .. } => {
             // FT-net4 bug-2/7 (M3): intercepted in node_loop before dispatch
@@ -769,7 +766,7 @@ pub(super) async fn handle_command<T: Transport>(
             // — a silent no-op (the node survives).
             debug_assert!(
                 false,
-                "SetBackgroundDelivery должен перехватываться в node_loop"
+                "SetBackgroundDelivery must be intercepted in node_loop"
             );
         }
         NodeCommand::SetBackgroundResend { .. } => {
@@ -777,24 +774,24 @@ pub(super) async fn handle_command<T: Transport>(
             // SetBackgroundDelivery) — the arm is only for exhaustiveness.
             debug_assert!(
                 false,
-                "SetBackgroundResend должен перехватываться в node_loop"
+                "SetBackgroundResend must be intercepted in node_loop"
             );
         }
         NodeCommand::SetPowerState { .. } => {
             // `TRANSPORT-BATTERY-AWARE`: also intercepted in node_loop
             // (mirror SetBackgroundDelivery) — arm exists only for
             // exhaustiveness.
-            debug_assert!(false, "SetPowerState должен перехватываться в node_loop");
+            debug_assert!(false, "SetPowerState must be intercepted in node_loop");
         }
         NodeCommand::ResendOutbox { .. } => {
             // MSGR-DELIVERY: intercepted in node_loop (needs owned Store).
-            debug_assert!(false, "ResendOutbox должен перехватываться в node_loop");
+            debug_assert!(false, "ResendOutbox must be intercepted in node_loop");
         }
         NodeCommand::SetProfileStatus { .. } => {
             // MSGR-PROFILE: intercepted in node_loop before dispatch (mutates
             // loop-local profile_status/announce_app_data). It does not get here;
             // the arm is only for exhaustiveness (mirror of SetBackgroundDelivery).
-            debug_assert!(false, "SetProfileStatus должен перехватываться в node_loop");
+            debug_assert!(false, "SetProfileStatus must be intercepted in node_loop");
         }
         NodeCommand::ForgetContact { peer_hash } => {
             // Contact-delete S2: atomic hard-wipe of the per-peer state
@@ -809,7 +806,8 @@ pub(super) async fn handle_command<T: Transport>(
                     warn!(
                         peer = %hex::encode(peer_hash),
                         error = %e,
-                        "ForgetContact: Store wipe failed (locked?); in-memory cleanup всё равно"
+                        "ForgetContact: Store wipe failed (locked?); in-memory cleanup happens \
+                            anyway"
                     );
                     None
                 }
@@ -834,12 +832,12 @@ pub(super) async fn handle_command<T: Transport>(
             match state.store.mls_state_delete(&peer_credential_pk) {
                 Ok(true) => info!(
                     cred = %hex::encode(&peer_credential_pk),
-                    "A-S1 S4a: mls_state удалён (ResetRatchet); UI должен вызвать \
-                     EstablishSecureSession для fresh handshake"
+                    "A-S1 S4a: mls_state deleted (ResetRatchet); the UI must call \
+                        EstablishSecureSession for a fresh handshake"
                 ),
                 Ok(false) => info!(
                     cred = %hex::encode(&peer_credential_pk),
-                    "A-S1 S4a: ResetRatchet — нет persisted mls_state, idempotent ok"
+                    "A-S1 S4a: ResetRatchet — no persisted mls_state, idempotent ok"
                 ),
                 Err(e) => warn!(
                     cred = %hex::encode(&peer_credential_pk),
@@ -853,7 +851,7 @@ pub(super) async fn handle_command<T: Transport>(
             if state.ratchet_registry.is_established(&dest_hash) {
                 info!(
                     dest = %hex::encode(dest_hash),
-                    "EstablishSecureSession: уже Established, идемпотентный игнор"
+                    "EstablishSecureSession: already Established, idempotent ignore"
                 );
                 return;
             }
@@ -901,7 +899,7 @@ pub(super) async fn handle_command<T: Transport>(
                 None => {
                     warn!(
                         dest = %hex::encode(dest_hash),
-                        "A3b: RequestPqBundle для неизвестного пира — core-ключей нет"
+                        "A3b: RequestPqBundle for an unknown peer — no core keys"
                     );
                     emit(
                         events_tx,
@@ -1009,7 +1007,7 @@ pub(super) async fn handle_command<T: Transport>(
             // RatchetRegistry, unreachable through &mut of this signature).
             // It does not get here; the arm is only for exhaustiveness. debug_assert
             // catches a regression in tests, release — a silent no-op.
-            debug_assert!(false, "SendLxmfSecure должен перехватываться в node_loop");
+            debug_assert!(false, "SendLxmfSecure must be intercepted in node_loop");
         }
         NodeCommand::SendReadReceipt {
             peer_hash,
@@ -1200,7 +1198,7 @@ pub(super) async fn handle_command<T: Transport>(
                     peer = %hex::encode(peer_hash),
                     len = avatar.len(),
                     cap = min_lxmf::MAX_AVATAR_BYTES,
-                    "SendAvatar: аватар вне потолка — не отправлен",
+                    "SendAvatar: avatar over the ceiling — not sent",
                 );
                 return;
             }
@@ -1380,12 +1378,12 @@ pub(super) async fn handle_command<T: Transport>(
             else {
                 warn!(
                     len = invite_sig.len(),
-                    "SendRosterJoin: подпись не той длины — drop",
+                    "SendRosterJoin: signature has the wrong length — drop",
                 );
                 return;
             };
             let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
-                warn!(roster = %roster_id_hex, "SendRosterJoin: невалидный roster_id");
+                warn!(roster = %roster_id_hex, "SendRosterJoin: invalid roster_id");
                 return;
             };
             // The owner's key is taken from OUR OWN roster row, not from
@@ -1397,7 +1395,7 @@ pub(super) async fn handle_command<T: Transport>(
             let owner_identity = match state.store.roster_get(&roster_id) {
                 Ok(Some(row)) => row.owner_identity,
                 Ok(None) => {
-                    warn!(roster = %roster_id_hex, "SendRosterJoin: roster не найден локально");
+                    warn!(roster = %roster_id_hex, "SendRosterJoin: roster not found locally");
                     return;
                 }
                 Err(e) => {
@@ -1408,7 +1406,7 @@ pub(super) async fn handle_command<T: Transport>(
             let owner_pub = match min_identity::PublicIdentity::from_hybrid_bytes(&owner_identity) {
                 Ok(p) => p,
                 Err(e) => {
-                    warn!(error = %e, "SendRosterJoin: owner_identity невалидна");
+                    warn!(error = %e, "SendRosterJoin: owner_identity invalid");
                     return;
                 }
             };
@@ -1416,7 +1414,7 @@ pub(super) async fn handle_command<T: Transport>(
                 match min_identity::Destination::single_input(&owner_pub, "lxmf", &["delivery"]) {
                     Ok(d) => d.hash,
                     Err(e) => {
-                        warn!(error = %e, "SendRosterJoin: dest владельца не строится");
+                        warn!(error = %e, "SendRosterJoin: owner's dest cannot be built");
                         return;
                     }
                 };
@@ -1449,7 +1447,7 @@ pub(super) async fn handle_command<T: Transport>(
                 owner = %hex::encode(owner_hash),
                 roster = %roster_id_hex,
                 outcome = ?sent,
-                "SendRosterJoin: join-request отправлен",
+                "SendRosterJoin: join-request sent",
             );
         }
         NodeCommand::SendRosterInvite {
@@ -1627,13 +1625,13 @@ pub(super) async fn handle_command<T: Transport>(
                         member = %hex::encode(member_hash),
                         roster = %roster_id_hex,
                         outcome = ?sent,
-                        "SendRosterRemove: нотификация исключённому",
+                        "SendRosterRemove: notification to the removed member",
                     );
                 }
                 None => tracing::debug!(
                     member = %hex::encode(member_hash),
                     roster = %roster_id_hex,
-                    "SendRosterRemove: no path to removed member — skip (fan-out продолжается)",
+                    "SendRosterRemove: no path to removed member — skip (fan-out continues)",
                 ),
             }
 
@@ -1646,7 +1644,7 @@ pub(super) async fn handle_command<T: Transport>(
             let Some(roster_id) = parse_roster_id_hex_node(&roster_id_hex) else {
                 warn!(
                     roster = %roster_id_hex,
-                    "SendRosterRemove: невалидный roster_id — fan-out пропущен",
+                    "SendRosterRemove: invalid roster_id — fan-out skipped",
                 );
                 return;
             };
@@ -1655,7 +1653,7 @@ pub(super) async fn handle_command<T: Transport>(
                 Err(e) => {
                     warn!(
                         error = %e,
-                        "SendRosterRemove: roster_list_members failed — fan-out пропущен",
+                        "SendRosterRemove: roster_list_members failed — fan-out skipped",
                     );
                     return;
                 }
@@ -1725,7 +1723,7 @@ pub(super) async fn handle_command<T: Transport>(
                     peer = %hex::encode(dest.hash),
                     roster = %roster_id_hex,
                     outcome = ?sent,
-                    "SendRosterRemove: fan-out члену roster'а",
+                    "SendRosterRemove: fan-out to a roster member",
                 );
             }
         }
@@ -1874,8 +1872,8 @@ pub(super) async fn handle_command<T: Transport>(
                     group = %hex::encode(&group_id),
                     ciphertext_len = ciphertext.len(),
                     cap = min_lxmf::MAX_GROUP_MSG_BYTES,
-                    "GROUP-WIRE-NO-SIZE-GATE: групповое сообщение за cap'ом \
-                     min:mls_app_msg — поле было бы вырезано молча, отправка отменена"
+                    "GROUP-WIRE-NO-SIZE-GATE: group message over the cap of min:mls_app_msg — \
+                        the field would have been cut silently, send cancelled"
                 );
                 emit(
                     events_tx,
@@ -1961,7 +1959,8 @@ pub(super) async fn handle_command<T: Transport>(
                     tracing::debug!(
                         cred = %hex::encode(cred),
                         group = %hex::encode(&group_id),
-                        "SendGroupMessage: no path для member (announce ещё не дошёл) — silent drop",
+                        "SendGroupMessage: no path for member (announce not yet arrived) — \
+                            silent drop",
                     );
                     continue;
                 };
@@ -2105,8 +2104,8 @@ pub(super) async fn handle_command<T: Transport>(
                     wire_sent,
                     held,
                     dropped,
-                    "QUEUE-1: часть копий группового сообщения выброшена переполнением \
-                     очереди придержанных"
+                    "QUEUE-1: some copies of the group message were dropped by overflow of the \
+                        held queue"
                 );
             }
             // F5-group-history-ffi: persist the outgoing message — even if not a single
@@ -2774,7 +2773,7 @@ pub(super) async fn handle_command<T: Transport>(
             debug!(
                 group = %hex::encode(&group_id),
                 count = events.len(),
-                "GROUP-FS F10 S2: снимок blocklist'а отдан UI",
+                "GROUP-FS F10 S2: blocklist snapshot handed to the UI",
             );
             for ev in events {
                 emit(events_tx, ev);
@@ -2785,7 +2784,9 @@ pub(super) async fn handle_command<T: Transport>(
         // here only if the interception was removed — then the sync would silently stop
         // working, so here it is not `{}` but a loud string.
         NodeCommand::SyncPropagation => {
-            warn!("SyncPropagation дошла до handle_command — перехват в node_loop потерян");
+            warn!(
+                "SyncPropagation reached handle_command — the interception in node_loop was lost"
+            );
         }
         // `LINK-PQ-UPGRADE`: intercepted in `on_command` (it needs the
         // propagation destination and the upgrade engine); reaching here means
@@ -3114,12 +3115,12 @@ mod roster_snapshot_tests {
             alice_reg
                 .handle_kp_response(dest, &kp, &mut store)
                 .expect("kp_resp")
-                .expect("pending найден");
+                .expect("pending found");
         }
         assert_eq!(
             alice_reg.known_member_dests(&gid).len(),
             3,
-            "справка об исполнении: узел действительно знает троих",
+            "execution proof: the node really knows three",
         );
 
         // The UI mirror after backgrounding: it remembers only itself.
@@ -3129,7 +3130,7 @@ mod roster_snapshot_tests {
         assert_eq!(
             members.len(),
             3,
-            "снимок вернул {} из 3: пересинхронизироваться не у кого",
+            "snapshot returned {} of 3: no one to resync with",
             members.len(),
         );
     }
@@ -3241,7 +3242,7 @@ mod blocklist_snapshot_tests {
                 ts,
                 &mut store,
             )
-            .expect("block/unblock принят");
+            .expect("block/unblock accepted");
         }
 
         let events = group_blocklist_events(&reg, &gid);
@@ -3251,20 +3252,19 @@ mod blocklist_snapshot_tests {
                 NodeEvent::GroupMemberBlocked {
                     member_dest_hash, ..
                 } => *member_dest_hash,
-                other => panic!("не тот вариант события: {other:?}"),
+                other => panic!("wrong event variant: {other:?}"),
             })
             .collect();
         assert_eq!(
             listed,
             vec![spammer],
-            "снимок обязан нести ровно заблокированных сейчас: снятая \
-             блокировка держит запись `(false, ts)` ради LWW-replay, но \
-             блокировкой не является",
+            "the snapshot must carry exactly the currently blocked: a lifted block keeps the \
+                `(false, ts)` record for LWW replay, but is not a block",
         );
 
         assert!(
             group_blocklist_events(&reg, b"no such group").is_empty(),
-            "неизвестная группа ⇒ ни одного события",
+            "unknown group ⇒ no events",
         );
     }
 }
@@ -3344,12 +3344,12 @@ mod role_change_fanout_retry_tests {
                 .expect("kp_req");
             reg.handle_kp_response(dest, &kp, &mut store)
                 .expect("kp_resp")
-                .expect("pending найден");
+                .expect("pending found");
         }
         assert_eq!(
             reg.other_members_credentials(&gid).len(),
             2,
-            "предусловие сцены: адресатов рассылки ровно двое",
+            "scene precondition: exactly two broadcast recipients",
         );
 
         Scene {
@@ -3478,7 +3478,7 @@ mod role_change_fanout_retry_tests {
         assert_eq!(
             s.reg.role_of(&s.gid, &s.bob_dest),
             Some(Role::Admin),
-            "справка об исполнении: арм дошёл до apply — роль применена локально",
+            "execution proof: the arm reached apply — role applied locally",
         );
 
         // The promotion is one commit, fanned out to each of the
@@ -3486,7 +3486,7 @@ mod role_change_fanout_retry_tests {
         assert_eq!(
             s.reg.outstanding_count(),
             2,
-            "промах пути обязан оставить по записи на каждого из двух членов",
+            "a path miss must leave one record for each of the two members",
         );
     }
 
@@ -3508,22 +3508,22 @@ mod role_change_fanout_retry_tests {
             let (retries, expired) = s
                 .reg
                 .tick_outstanding(t_after_ms + tick * OUTSTANDING_RETRY_MIN_MS);
-            assert!(expired.is_empty(), "TTL ещё не вышел");
+            assert!(expired.is_empty(), "TTL has not expired yet");
             assert_eq!(
                 retries.len(),
                 2,
-                "справка об исполнении: тик #{tick} действительно вернул повторы",
+                "execution proof: tick #{tick} really returned repeats",
             );
             for r in retries {
                 match r.kind {
                     FanoutKind::Commit(bytes) => seen.push((r.target_epoch, bytes)),
-                    other => panic!("повтор смены роли обязан быть Commit, а не {other:?}"),
+                    other => panic!("a role-change repeat must be a Commit, not {other:?}"),
                 }
             }
         }
         assert!(
             seen.iter().all(|c| c == &seen[0]),
-            "все четыре повтора обязаны нести ОДИН commit на ОДНОЙ epoch'е",
+            "all four repeats must carry ONE commit in ONE epoch",
         );
     }
 }

@@ -1300,18 +1300,18 @@ mod tests {
             assert_eq!(
                 metrics.snapshot().dropped,
                 1,
-                "справка об исполнении: полоса переполнена ДО защитного события"
+                "execution proof: the band overflowed BEFORE the guard event"
             );
 
             emit(&sink, ev);
             let got = receipts_rx
                 .try_recv()
-                .unwrap_or_else(|e| panic!("{kind} не доехал по reliable-полосе: {e:?}"));
+                .unwrap_or_else(|e| panic!("{kind} did not arrive on the reliable band: {e:?}"));
             assert_eq!(event_band(&got).1, kind);
             assert_eq!(
                 metrics.snapshot().dropped,
                 1,
-                "{kind} не должен был увеличить счётчик дропов"
+                "{kind} must not have incremented the drop counter"
             );
         }
     }
@@ -1336,7 +1336,7 @@ mod tests {
         assert_eq!(metrics.snapshot().dropped, 2);
         assert!(
             receipts_rx.try_recv().is_err(),
-            "droppable-событие в reliable-полосу не попадает"
+            "a droppable event does not land in the reliable band"
         );
     }
 
@@ -1348,7 +1348,7 @@ mod tests {
     fn every_protective_event_is_reliable() {
         for ev in protective_events() {
             let (band, kind) = event_band(&ev);
-            assert_eq!(band, Band::Reliable, "{kind} обязан быть reliable");
+            assert_eq!(band, Band::Reliable, "{kind} must be reliable");
         }
     }
 
@@ -1524,14 +1524,15 @@ mod tests {
         assert_eq!(
             metrics.snapshot().dropped,
             0,
-            "справка об исполнении: полоса переполнилась РАНЬШЕ {PROD_EVENTS_BUFFER} — \
-             ёмкость в min-ffi разошлась с константой этой руки"
+            "execution proof: the band overflowed BEFORE {PROD_EVENTS_BUFFER} — the capacity in \
+                min-ffi diverged from this arm's constant"
         );
         emit(&sink, announce(0xff));
         assert_eq!(
             metrics.snapshot().dropped,
             1,
-            "справка об исполнении: полоса не полна ДО эпизода, нули ниже читать нельзя"
+            "execution proof: the band was not full BEFORE the episode; zeros below must not be \
+                read"
         );
         let dropped_before = metrics.snapshot().dropped;
 
@@ -1564,20 +1565,20 @@ mod tests {
 
         let dropped_after = metrics.snapshot().dropped;
         println!(
-            "дельт в эпизоде={episode_len} доехало={delivered}; \
-             дропов до={dropped_before} после={dropped_after}; \
-             зеркало={mirror:?}; истина={truth:?}"
+            "deltas in episode={episode_len} delivered={delivered}; dropped \
+                before={dropped_before} after={dropped_after}; mirror={mirror:?}; \
+                truth={truth:?}"
         );
 
         assert_eq!(
             delivered, episode_len,
-            "дельты состава потеряны на забитой полосе"
+            "roster deltas lost on a clogged band"
         );
         assert_eq!(
             dropped_after, dropped_before,
-            "эпизод увеличил счётчик дропов — часть дельт ушла в droppable-полосу"
+            "the episode incremented the drop counter — some deltas went to the droppable band"
         );
-        assert_eq!(mirror, truth, "зеркало состава разъехалось с истиной");
+        assert_eq!(mirror, truth, "roster mirror diverged from the truth");
     }
 
     /// The second way to diverge — the **order**, not the loss, and the lane at
@@ -1628,20 +1629,20 @@ mod tests {
             seen += 1;
             mirror.apply(&ev);
         }
-        println!("порядок: увидено={seen} зеркало={mirror:?}");
+        println!("order: seen={seen} mirror={mirror:?}");
 
         assert_eq!(
             metrics.snapshot().dropped,
             0,
-            "справка об исполнении: полоса НЕ полна — предмет руки порядок, а не потеря"
+            "execution proof: the band is NOT full — the arm's subject is order, not loss"
         );
         assert_eq!(
             seen, 2,
-            "справка об исполнении: дошли обе дельты, а не одна"
+            "execution proof: both deltas arrived, not just one"
         );
         assert!(
             mirror.members.is_empty(),
-            "удаление применилось раньше добавления: зеркало={mirror:?}"
+            "removal applied before addition: mirror={mirror:?}"
         );
     }
 
@@ -1691,7 +1692,8 @@ mod tests {
             assert_eq!(
                 band,
                 Band::Reliable,
-                "{kind} меняет зеркало состава, а переспросить состав потребителю негде"
+                "{kind} changes the roster mirror, and the consumer has nowhere to re-ask the \
+                    roster"
             );
         }
     }

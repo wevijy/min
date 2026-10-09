@@ -389,7 +389,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                         state.bundle_pulls.remove(&link_id);
                         debug!(
                             peer = %hex::encode(peer),
-                            "BUNDLE-B-LAZY-PULL: часть Б не запрошена — писать этому пиру мы не собираемся",
+                            "BUNDLE-B-LAZY-PULL: part B not requested — we do not intend to \
+                                write to this peer",
                         );
                     }
                     if prekey_wanted {
@@ -438,7 +439,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             debug!(
                                 peer = %hex::encode(peer),
                                 link_id = %hex::encode(link_id),
-                                "S4: часть А привязана → часть Б запрошена в фоне"
+                                "S4: part A bound → part B requested in the background"
                             );
                         } else {
                             // There is no key ⇒ the Link is already
@@ -500,7 +501,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                                     tracing::warn!(
                                         dest_hash = %hex::encode(peer),
                                         error = %e,
-                                        "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                                        "A5-HOLD: held mirror not removed — restart will revive \
+                                            the queue"
                                     );
                                 }
                                 let n = queued.len();
@@ -530,7 +532,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 info!(
                                     peer = %hex::encode(peer),
                                     count = n,
-                                    "A5: придержанные отправки выпущены после привязки"
+                                    "A5: held sends released after binding"
                                 );
                             }
                             None => {
@@ -557,8 +559,9 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 warn!(
                                     peer = %hex::encode(peer),
                                     count = n,
-                                    "A5: привязка прошла, а bound-identity не собралась — \
-                                     выпуск отложен до двигателя (очередь цела)"
+                                    "A5: binding passed, but the bound identity was not \
+                                        assembled — release deferred to the engine (queue \
+                                        intact)"
                                 );
                             }
                         }
@@ -626,12 +629,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 state.path_table.remove(&peer);
                                 warn!(
                                     peer = %hex::encode(peer),
-                                    "A6: непроверенная запись опровергнута бандлом — забыта, слот открыт следующей визитке"
+                                    "A6: unverified record refuted by the bundle — forgotten, \
+                                        slot opened for the next card"
                                 );
                             }
                             Ok(false) => {}
                             Err(err) => warn!(error = %err,
-                                                                "A6: не удалось забыть опровергнутую запись"),
+                                                                "A6: failed to forget the \
+                                                                    refuted record"),
                         }
                     }
                     emit(
@@ -736,7 +741,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             && crate::ratchet_session::unwrap_secure_resource(&raw).is_some()
         {
             let ct = crate::ratchet_session::unwrap_secure_resource(&raw)
-                .expect("проверено условием ветки");
+                .expect("checked by the branch condition");
             let rhash_hex = r.completed_rhash_hex.clone();
             let res = state
                 .ratchet_registry
@@ -833,7 +838,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             && crate::ratchet_session::unwrap_handshake_resource(&raw).is_some()
         {
             let plain_owned = crate::ratchet_session::unwrap_handshake_resource(&raw)
-                .expect("проверено условием ветки")
+                .expect("checked by the branch condition")
                 .to_vec();
             let rhash_hex = r.completed_rhash_hex.clone();
             // OPT-2-followup (see `on_ratchet_data`): `dispatch_handshake`
@@ -890,7 +895,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                 tracing::warn!(
                     link = %hex::encode(link_id),
                     misses,
-                    "RATCHET-RESOURCE-RX: identity-binding спросил адрес вне снимка — посылка снимка протухла"
+                    "RATCHET-RESOURCE-RX: identity binding asked for an address outside the \
+                        snapshot — the snapshot send is stale"
                 );
             }
             // ANNOUNCE-A4: the same gate as the single-packet path — see
@@ -911,7 +917,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                         } else {
                             warn!(
                                 link_id = %hex::encode(link_id),
-                                "RATCHET-RESOURCE-RX: link исчез между приёмом и ответом, действия отброшены"
+                                "RATCHET-RESOURCE-RX: link disappeared between receive and \
+                                    reply, actions dropped"
                             );
                         }
                     }
@@ -1059,8 +1066,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             warn!(
                                 source = %hex::encode(lxmf.source_hash),
                                 ?held,
-                                "A5-HOLD: Resource-over-Link НЕ придержан — \
-                                 сообщение ПОТЕРЯНО"
+                                "A5-HOLD: Resource-over-Link NOT held — message LOST"
                             );
                         }
                         // TASK-170 (e): the sender's bundle is pulled
@@ -1203,7 +1209,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 send_id = %sid,
                 outbox_id = oid,
                 link_id = %hex::encode(link_id),
-                "заливка доехала до ноды транспортно; исход ждём вердиктом"
+                "upload reached the node at transport level; awaiting the verdict"
             );
         } else {
             if let Err(e) = state

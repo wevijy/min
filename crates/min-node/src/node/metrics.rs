@@ -1491,5 +1491,5 @@ pub struct MetricsSnapshot {
 /// `metrics_mirror_gate` arm, which reads the text of this file.
 const _: () = assert!(
     std::mem::size_of::<Metrics>() == std::mem::size_of::<MetricsSnapshot>(),
-    "METRICS-MIRROR-HAS-NO-GATE: у Metrics и MetricsSnapshot разное число полей"
+    "METRICS-MIRROR-HAS-NO-GATE: Metrics and MetricsSnapshot have a different number of fields"
 );

@@ -177,8 +177,8 @@ pub fn announce_wire_observed(packet: &AnnouncePacket, path: &'static str) -> Ve
             path,
             len = e.len,
             budget = e.max,
-            "ANNOUNCE-SEND-NO-MTU-GATE: своя визитка за бюджетом релея — \
-             по TCP/BLE уедет, но за первым же релеем не пройдёт MTU 500"
+            "ANNOUNCE-SEND-NO-MTU-GATE: own card over the relay budget — it goes out over \
+                TCP/BLE, but will not pass MTU 500 past the first relay"
         );
     }
     wire
@@ -203,8 +203,8 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
     let ttl_ms = min_path::DEFAULT_PATH_TTL.as_millis() as i64;
     match store.known_dest_prune(min_path::MAX_KNOWN_DESTINATIONS, ttl_ms, now_ms) {
         Ok(0) => {}
-        Ok(pruned) => info!(pruned, "known_destinations: startup-уборка"),
-        Err(e) => warn!(error = %e, "known_dest_prune failed — таблица не убрана"),
+        Ok(pruned) => info!(pruned, "known_destinations: startup cleanup"),
+        Err(e) => warn!(error = %e, "known_dest_prune failed — table not cleaned"),
     }
     let mut loaded = match store.known_dest_load_recent(min_path::MAX_KNOWN_DESTINATIONS) {
         Ok(l) => l,
@@ -342,7 +342,7 @@ pub fn drop_unverified_slot(
         Ok(v) => v,
         Err(e) => {
             warn!(error = %e, destination = %hex::encode(dest_hash),
-                  "known_dest_forget_unverified failed — слот не снят");
+                  "known_dest_forget_unverified failed — slot not released");
             return (false, false);
         }
     };
@@ -378,7 +378,7 @@ pub fn handle_incoming_announce(
             hops = announce.hops,
             max = crate::relay::MAX_HOPS,
             destination = %hex::encode(announce.destination_hash),
-            "announce за потолком хопов — путь не пишем"
+            "announce beyond the hop ceiling — path not written"
         );
         return None;
     }
@@ -408,7 +408,7 @@ pub fn handle_incoming_announce(
         if pinned != announce.public_key {
             warn!(
                 destination = %hex::encode(announce.destination_hash),
-                "визитка с чужим core-ключом на занятый адрес — путь не трогаем"
+                "card with a foreign core key for an occupied address — path left alone"
             );
             return None;
         }
@@ -577,7 +577,7 @@ fn spool_locked_inbound(
         return false;
     }
     if !background_delivery {
-        warn!("inbox_insert Locked + фоновая доставка OFF — drop");
+        warn!("inbox_insert Locked + background delivery OFF — drop");
         return false;
     }
     // SEC: flood guard — without a cap a verified peer could flood messages
@@ -638,7 +638,7 @@ pub(crate) fn spool_locked_group_message(
     rec: &crate::spool::GroupSpoolRecord,
 ) -> bool {
     if !background_delivery {
-        warn!("group_inbox_insert Locked + фоновая доставка OFF — drop");
+        warn!("group_inbox_insert Locked + background delivery OFF — drop");
         return false;
     }
     let record_bytes = rec.group_id.len() + rec.sender_key.len() + rec.body.len();
@@ -660,7 +660,7 @@ fn append_sealed_to_spool(
         Ok(n) if n >= allowance => {
             warn!(
                 rows = n,
-                allowance, record_bytes, "inbound_spool полон — drop (flood guard)"
+                allowance, record_bytes, "inbound_spool full — drop (flood guard)"
             );
             return false;
         }
@@ -838,7 +838,7 @@ pub fn handle_incoming_data_paired(
     let pair_sender: [u8; ADDRESS_LEN];
     let plaintext = if looks_like_envelope {
         let Some(s) = store else {
-            warn!("propagation envelope без store — drop");
+            warn!("propagation envelope without store — drop");
             return out;
         };
         // There is no Link ⇒ `LINKIDENTIFY` could not have happened ⇒ the uploader is anonymous
@@ -872,7 +872,7 @@ pub fn handle_incoming_data_paired(
         } else {
             warn!(
                 ?outcome,
-                "propagation ingest (одиночный пакет) отклонён — proof НЕ отправляем"
+                "propagation ingest (single packet) rejected — proof NOT sent"
             );
         }
         return out;
@@ -917,12 +917,12 @@ pub fn handle_incoming_data_paired(
                 return out;
             }
             PairOpen::NotPair => {
-                warn!("не смогли расшифровать data к нашему destination");
+                warn!("could not decrypt data for our destination");
                 return out;
             }
         };
         let Some(nonce24) = min_crypto::pair_envelope::pair_nonce_of(&data.encrypted_token) else {
-            warn!("single data слишком короткий для AEAD-nonce, drop");
+            warn!("single data too short for AEAD nonce, drop");
             return out;
         };
         // The domain byte separates the single space from the link space:
@@ -987,7 +987,7 @@ pub fn handle_incoming_data_paired(
     let lxmf = match min_lxmf::parse(&plaintext) {
         Ok(m) => m,
         Err(e) => {
-            warn!(error = %e, "не смогли распарсить LXMF");
+            warn!(error = %e, "could not parse LXMF");
             return out;
         }
     };
@@ -1053,8 +1053,7 @@ pub fn handle_incoming_data_paired(
         tracing::debug!(
             source = %hex::encode(lxmf.source_hash),
             known = source_pub.is_some(),
-            "A5: отправитель непроверяем (не знаем вовсе либо core-only) — \
-             сообщение придержано до привязки"
+            "A5: sender unverifiable (unknown or core-only) — message held until binding"
         );
         return out;
     }
@@ -1144,7 +1143,7 @@ pub fn handle_incoming_data_paired(
                         duplicate = true;
                         tracing::debug!(
                             msg_hash = %hex::encode(msg_hash),
-                            "дубль входящего 1-1 — строки не добавляем",
+                            "duplicate incoming 1-1 — rows not added",
                         );
                     }
                     // FT-net4 bug-2/7: Err(Locked) (background, DEK collapsed) + toggle ON
@@ -1161,8 +1160,8 @@ pub fn handle_incoming_data_paired(
                     Err(e) => {
                         if carries_group_meta(&lxmf) {
                             warn!(error = %e,
-                                "inbox_insert Locked для group-meta — drop (спул+\
-                                 suppress сломал бы MLS-handshake в фоне)");
+                                "inbox_insert Locked for group-meta — drop (spool+suppress would \
+                                    break the MLS handshake in the background)");
                         } else {
                             spooled = spool_locked_inbound(
                                 s,
@@ -1274,8 +1273,7 @@ pub fn ingest_link_lxmf(
         warn!(
             source = %hex::encode(lxmf.source_hash),
             known = source_pub.is_some(),
-            "A5: Resource-over-Link от непроверяемого отправителя — \
-             придержан до привязки"
+            "A5: Resource-over-Link from an unverifiable sender — held until binding"
         );
         let mut out = LxmfOutcome::from_parsed(lxmf, false);
         out.needs_bundle = true;
@@ -1332,7 +1330,7 @@ pub fn ingest_link_lxmf(
                         duplicate = true;
                         tracing::debug!(
                             msg_hash = %hex::encode(msg_hash),
-                            "дубль входящего 1-1 (link/resource) — строки не добавляем",
+                            "duplicate incoming 1-1 (link/resource) — rows not added",
                         );
                     }
                     // FT-net4 bug-2/7 (Resource-over-Link follow-up): Err(Locked)
@@ -1346,8 +1344,8 @@ pub fn ingest_link_lxmf(
                     Err(e) => {
                         if carries_group_meta(&lxmf) {
                             warn!(error = %e,
-                                "resource-lxmf inbox_insert Locked для group-meta \
-                                 — drop (group-meta handler обрабатывает отдельно)");
+                                "resource-lxmf inbox_insert Locked for group-meta — drop \
+                                    (group-meta handler processes it separately)");
                         } else {
                             spooled = spool_locked_inbound(
                                 s,
@@ -1516,13 +1514,15 @@ pub fn handle_incoming_link_data(
     gate: &crate::propagation::PropagationGate,
 ) -> LinkDataOutcome {
     let Some(link_id) = data.target.as_link().copied() else {
-        tracing::debug!("DataPacket-over-Link: пакет адресован destination'у, а не линку — игнор");
+        tracing::debug!(
+            "DataPacket-over-Link: packet addressed to the destination, not the link — ignored"
+        );
         return LinkDataOutcome::default();
     };
     let Some(key) = registry.derived_key(&link_id) else {
         tracing::debug!(
             link_id = %hex::encode(link_id),
-            "DataPacket-over-Link: нет live link (чужой или истёкший), игнор"
+            "DataPacket-over-Link: no live link (foreign or expired) — ignored"
         );
         return LinkDataOutcome {
             no_live_link: true,
@@ -1539,7 +1539,7 @@ pub fn handle_incoming_link_data(
     // S4 replay BEFORE decrypt: nonce_id comes from the 24B AEAD nonce
     // (replacing the trailing HMAC; the tag is now 16B). A captured replay gives the same nonce.
     let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
-        warn!("link data слишком короткий для AEAD-nonce, drop");
+        warn!("link data too short for AEAD nonce, drop");
         return LinkDataOutcome::default();
     };
     let mut nonce_id = [0u8; 32];
@@ -1605,13 +1605,13 @@ pub fn handle_incoming_link_data(
                 (Some(link_state::LinkRole::Initiator), [link_state::KEEPALIVE_PROBE]) => {
                     tracing::debug!(
                         link_id = %hex::encode(link_id),
-                        "KEEPALIVE probe на initiator-стороне, игнор"
+                        "KEEPALIVE probe on the initiator side — ignored"
                     );
                 }
                 _ => {
                     tracing::warn!(
                         link_id = %hex::encode(link_id),
-                        "KEEPALIVE с неверным payload (ожидался 0xFF/0xFE), игнор"
+                        "KEEPALIVE with invalid payload (expected 0xFF/0xFE) — ignored"
                     );
                 }
             }
@@ -1620,7 +1620,7 @@ pub fn handle_incoming_link_data(
             if plain.as_slice() != link_id.as_slice() {
                 tracing::warn!(
                     link_id = %hex::encode(link_id),
-                    "LINKCLOSE с неверным payload (proof не совпал с link_id), игнор"
+                    "LINKCLOSE with invalid payload (proof did not match link_id) — ignored"
                 );
                 return outcome;
             }
@@ -1803,12 +1803,12 @@ pub fn handle_incoming_link_data(
                     match verdict {
                         crate::propagation::UploadVerdict::Accepted => info!(
                             link_id = %hex::encode(link_id),
-                            "propagation-нода приняла нашу заливку на хранение"
+                            "propagation node accepted our upload for storage"
                         ),
                         crate::propagation::UploadVerdict::Rejected(reject) => warn!(
                             link_id = %hex::encode(link_id),
                             code = format!("0x{:02X}", reject.to_byte()),
-                            "propagation-нода отвергла нашу заливку"
+                            "propagation node rejected our upload"
                         ),
                     }
                     outcome.upload_verdict_in = Some((link_id, verdict));
@@ -1816,7 +1816,7 @@ pub fn handle_incoming_link_data(
                 None => warn!(
                     link_id = %hex::encode(link_id),
                     len = plain.len(),
-                    "upload-verdict с неразобранным телом, игнор"
+                    "upload-verdict with an unparsed body — ignored"
                 ),
             }
         }
@@ -1840,7 +1840,7 @@ pub fn handle_incoming_link_data(
                     tracing::debug!(
                         link_id = %hex::encode(link_id),
                         rtt_s = bad,
-                        "LRRTT с невалидным RTT (neg/nan/inf), ignore + keep-link"
+                        "LRRTT with invalid RTT (neg/nan/inf), ignore + keep-link"
                     );
                 }
                 Err(e) => {
@@ -1858,7 +1858,7 @@ pub fn handle_incoming_link_data(
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 context = format!("0x{:02x}", other),
-                "DataPacket-over-Link с неизвестным context, refresh keepalive и ignore"
+                "DataPacket-over-Link with unknown context, refresh keepalive and ignore"
             );
         }
     }
@@ -1894,7 +1894,7 @@ fn handle_propagation_data(
     Option<crate::propagation::UploadVerdict>,
 ) {
     let Some(store) = store else {
-        warn!("propagation link-data без store — drop");
+        warn!("propagation link-data without store — drop");
         return (None, None);
     };
     let prefix_match = matches!(
@@ -1907,7 +1907,9 @@ fn handle_propagation_data(
         tracing::debug!(?outcome, "Link-propagation envelope ingested (opaque)");
         (Some(outcome), outcome.verdict())
     } else if prefix_match {
-        warn!("Link-propagation: 0xC0 не разобрался как конверт (legacy batch / сожжённый ver) — drop");
+        warn!(
+            "Link-propagation: 0xC0 did not parse as an envelope (legacy batch / burnt ver) — drop"
+        );
         // The bytes came over the Link, so there IS somewhere to reply: this is an upload,
         // just an unusable one. Silence here would be the same defect as on an
         // unpaid envelope.
@@ -1918,7 +1920,7 @@ fn handle_propagation_data(
             )),
         )
     } else {
-        warn!("Link-propagation: неизвестный dispatch-префикс, drop");
+        warn!("Link-propagation: unknown dispatch prefix, drop");
         // This is not an upload at all — replying 'your envelope is unusable' to
         // someone else protocol would mean asserting what we do not know about those bytes.
         (None, None)
@@ -1992,7 +1994,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         tracing::debug!(
             target_hash = %hex::encode(lr.destination_hash),
             my_hash = %hex::encode(my_lxmf_dest.hash),
-            "LR не к нашему destination, игнор"
+            "LR not to our destination — ignored"
         );
         return None;
     };
@@ -2101,8 +2103,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
             new_link_id = %hex::encode(link_id),
             responder_links = link_registry.responder_len(),
             cap = link_state::MAX_RESPONDER_LINKS,
-            "LINK-COUNT-UNCAPPED: потолок непрошеных Link-сессий — \
-             неподтверждённая сессия вытеснена"
+            "LINK-COUNT-UNCAPPED: unsolicited Link session ceiling — unconfirmed session evicted"
         );
     }
 
@@ -2139,7 +2140,7 @@ pub fn handle_incoming_proof(
         Ok(None) => {
             tracing::trace!(
                 packet_hash = %hex::encode(proof.packet_hash),
-                "PROOF для неизвестного packet_hash — игнор"
+                "PROOF for unknown packet_hash — ignored"
             );
             return None;
         }
@@ -2152,10 +2153,7 @@ pub fn handle_incoming_proof(
     let outbox = match store.outbox_get(outbox_id) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            tracing::warn!(
-                outbox_id,
-                "proof_index указывает на отсутствующий outbox row"
-            );
+            tracing::warn!(outbox_id, "proof_index points at a missing outbox row");
             return None;
         }
         Err(e) => {
@@ -2170,7 +2168,7 @@ pub fn handle_incoming_proof(
             tracing::debug!(
                 dest = %hex::encode(outbox.dest_hash),
                 outbox_id,
-                "нет identity в path-table для verify PROOF — игнор"
+                "no identity in path table for verify PROOF — ignored"
             );
             return None;
         }
@@ -2316,7 +2314,7 @@ mod drop_unverified_slot_tests {
             } else {
                 CORE_PUBLIC_LEN
             },
-            "сцена не собралась: засеяна запись не той проверенности",
+            "scene not built: seeded record has the wrong verification level",
         );
 
         let store = min_store::Store::open_in_memory().expect("store");
@@ -2365,10 +2363,10 @@ mod drop_unverified_slot_tests {
         assert_eq!(
             before,
             (Some(CORE_PUBLIC_LEN), true),
-            "сцена не собралась: непроверенной записи нет на одном из носителей",
+            "scene not built: no unverified record on one of the carriers",
         );
         assert_eq!(verdict, (true, true));
-        assert_eq!(after, (None, false), "непроверенный слот пережил снятие");
+        assert_eq!(after, (None, false), "unverified slot survived removal");
     }
 
     #[test]
@@ -2382,14 +2380,14 @@ mod drop_unverified_slot_tests {
         assert_eq!(
             before,
             (Some(HYBRID_PUBLIC_LEN), true),
-            "сцена не собралась: проверенной записи нет на одном из носителей",
+            "scene not built: no verified record on one of the carriers",
         );
         assert_eq!(verdict, (false, false));
         assert_eq!(
             after,
             (Some(HYBRID_PUBLIC_LEN), true),
-            "у адреса, замкнутого PQ-бандлом, снят носитель — ровно то, чего \
-             правило обещает не делать",
+            "an address bound by a PQ bundle had its carrier removed — exactly what the rule \
+                promises not to do",
         );
     }
 }
@@ -2443,9 +2441,7 @@ mod path_response_context_tests {
     fn marking_does_not_break_verification() {
         let (me, dest) = me_and_dest();
         let answer = build_path_response_announce(&me, b"name", &dest, Clock::real());
-        answer
-            .verify(None)
-            .expect("помеченный ответ обязан верифицироваться");
+        answer.verify(None).expect("a marked response must verify");
 
         // And the bytes other than the context match an unmarked card from the same
         // build — that is, the marking changes EXACTLY one byte.
@@ -2454,7 +2450,7 @@ mod path_response_context_tests {
         let (a, b) = (answer.to_bytes(), plain.to_bytes());
         assert_eq!(a.len(), b.len());
         let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-        assert_eq!(diff, vec![CONTEXT_AT], "пометка обязана менять один байт");
+        assert_eq!(diff, vec![CONTEXT_AT], "the mark must change one byte");
     }
 }
 
@@ -2489,7 +2485,7 @@ mod envelope_prefix_collision_tests {
                 return (data, pairs);
             }
         }
-        panic!("за 100k попыток не выпал первый байт 0xC0 — это не 1/256");
+        panic!("in 100k attempts the first byte 0xC0 did not come up — this is not 1/256");
     }
 
     #[test]
@@ -2507,7 +2503,7 @@ mod envelope_prefix_collision_tests {
         assert_eq!(
             data.encrypted_token.first(),
             Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX),
-            "заготовка теста: пакет обязан выглядеть конвертом"
+            "test fixture: the packet must look like an envelope"
         );
 
         // `A5-UNKNOWN-SOURCE-DROPS-GROUP-MSG`: Alice's card is put into the table
@@ -2543,7 +2539,7 @@ mod envelope_prefix_collision_tests {
 
         let lxmf = out
             .lxmf
-            .expect("пакет под парой не должен теряться из-за совпадения первого байта");
+            .expect("a packet under the pair must not be lost due to a first-byte match");
         assert_eq!(
             lxmf.source_hash,
             Destination::single_input(&alice.public(), "lxmf", &["delivery"])
@@ -2608,18 +2604,17 @@ mod unknown_source_tests {
 
         assert!(
             out.needs_bundle.is_some(),
-            "сообщение от неизвестного отправителя обязано быть придержано до \
-             привязки, а не разобрано наполовину"
+            "a message from an unknown sender must be held until binding, not half-parsed"
         );
         assert!(
             out.proofs.is_empty(),
-            "подтверждать приём того, что мы не приняли, значит показать \
-             отправителю доставку вместо потери"
+            "acknowledging receipt of what we did not accept means showing the sender a delivery \
+                instead of a loss"
         );
         assert!(
             out.lxmf.is_none(),
-            "наверх не уходит пустышка: все поля всё равно были бы обнулены \
-             SEC-5, а group_msg — потерян"
+            "no empty stub goes up: all fields would be zeroed by SEC-5 anyway, and group_msg is \
+                lost"
         );
     }
 
@@ -2649,7 +2644,7 @@ mod unknown_source_tests {
             .expect("under the carried cap");
         assert!(
             min_lxmf::parse(&raw).expect("parse").mls_welcome.is_none(),
-            "контроль: одиночный пакет обязан остаться при своём потолке"
+            "control: a single packet must stay at its own ceiling"
         );
 
         let mut table = PathTable::new();
@@ -2666,15 +2661,15 @@ mod unknown_source_tests {
         );
 
         let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &me, true, None)
-            .expect("исход обязан быть");
+            .expect("the outcome must be");
         assert!(
             out.verified,
-            "справка об исполнении: без verify SEC-5 срезал бы поле по другой причине"
+            "execution proof: without verify, SEC-5 would cut the field for another reason"
         );
         assert_eq!(
             out.mls_welcome.as_deref(),
             Some(welcome.as_slice()),
-            "груз носителя обязан донести Welcome байт-в-байт"
+            "the carrier payload must deliver Welcome byte-for-byte"
         );
     }
 
@@ -2702,23 +2697,21 @@ mod unknown_source_tests {
             true,
             None,
         )
-        .expect("исход обязан быть — молчаливый drop скрыл бы причину");
+        .expect("the outcome must be — a silent drop would hide the cause");
 
         assert!(
             out.needs_bundle,
-            "Resource от непроверяемого отправителя обязан быть помечен к \
-             придерживанию, а не отдан наверх"
+            "a Resource from an unverifiable sender must be marked for holding, not handed up"
         );
         assert!(!out.verified);
         assert!(
             out.content.is_empty(),
-            "тело у непроверенного среза́ется SEC-5 — именно поэтому такой \
-             исход нельзя показывать пользователю"
+            "the body of an unverified sender is cut by SEC-5 — precisely why such an outcome must not be shown to the user"
         );
         assert_eq!(
             store.inbox_list(10).unwrap().len(),
             0,
-            "непринятое сообщение не должно оставлять строки в истории"
+            "an unaccepted message must not leave rows in history"
         );
     }
 }
@@ -2798,9 +2791,12 @@ mod proof_after_verify_tests {
         let out = feed(&s, &wire);
         assert!(
             out.lxmf.as_ref().is_some_and(|m| m.verified),
-            "предусловие: сцена доводит сообщение до verified"
+            "precondition: the scene brings the message to verified"
         );
-        assert!(!out.proofs.is_empty(), "принятому сообщению proof уходит");
+        assert!(
+            !out.proofs.is_empty(),
+            "a proof is sent for the accepted message"
+        );
     }
 
     /// Anyone who has heard our card can seal junk to us.
@@ -2812,7 +2808,7 @@ mod proof_after_verify_tests {
         assert!(out.lxmf.is_none());
         assert!(
             out.proofs.is_empty(),
-            "proof на неразобранный payload — подтверждение приёма тому, кто              ничего не доставил"
+            "a proof for an unparsed payload — an acknowledgement of receipt to someone who delivered nothing"
         );
     }
 
@@ -2827,15 +2823,15 @@ mod proof_after_verify_tests {
         let out = feed(&s, &wire);
         assert!(
             out.needs_bundle.is_none(),
-            "предусловие руки: привязанный отправитель под удержание A5 не              попадает — иначе тест мерил бы другой гейт"
+            "precondition of the arm: the bound sender under the A5 hold does not land — otherwise the test would measure a different gate"
         );
         assert!(
             out.lxmf.as_ref().is_some_and(|m| !m.verified),
-            "предусловие руки: путь ИСПОЛНЕН до конца, подпись не сошлась"
+            "precondition of the arm: the path ran to the end, the signature did not match"
         );
         assert!(
             out.proofs.is_empty(),
-            "подтверждать приём сообщения с несошедшейся подписью нельзя"
+            "acknowledging a message with a mismatched signature is not allowed"
         );
     }
 
@@ -2962,11 +2958,11 @@ mod channel_post_tests {
         );
 
         // outcome.lxmf.channel_id == Some — this is a channel-post.
-        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        let lxmf = outcome.lxmf.expect("lxmf parsed");
         assert_eq!(
             lxmf.channel_id.as_deref(),
             Some(rid_hex.as_str()),
-            "channel_id должен сохраниться (sender-verify применит на emit)"
+            "channel_id must be kept (sender-verify applies on emit)"
         );
         assert!(lxmf.verified, "Alice known via PathTable → verified");
 
@@ -2974,7 +2970,7 @@ mod channel_post_tests {
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
-            "channel-post НЕ должен попадать в inbox; got {} строк",
+            "channel-post must NOT reach the inbox; got {} rows",
             inbox.len()
         );
     }
@@ -3012,7 +3008,7 @@ mod channel_post_tests {
             Some(&mut pairs),
         );
         let inbox = store.inbox_list(10).unwrap();
-        assert_eq!(inbox.len(), 1, "обычный DM попадает в inbox");
+        assert_eq!(inbox.len(), 1, "a regular DM reaches the inbox");
         assert_eq!(inbox[0].content, b"normal dm");
     }
 
@@ -3052,18 +3048,18 @@ mod channel_post_tests {
             &mut NonceTracker::new(),
             Some(&mut pairs),
         );
-        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        let lxmf = outcome.lxmf.expect("lxmf parsed");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
-        assert_eq!(lxmf.noss, Some(true), "policy сохранена для emit");
+        assert_eq!(lxmf.noss, Some(true), "policy saved for emit");
         assert_eq!(
             lxmf.nofwd,
             Some(true),
-            "запрет выноса доехал тем же пакетом"
+            "the no-export restriction arrived in the same packet"
         );
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
-            "screen-policy НЕ должен попадать в inbox; got {} строк",
+            "screen-policy must NOT reach the inbox; got {} rows",
             inbox.len()
         );
     }
@@ -3101,12 +3097,12 @@ mod channel_post_tests {
             &mut NonceTracker::new(),
             Some(&mut pairs),
         );
-        let lxmf = outcome.lxmf.expect("lxmf разобран");
-        assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken флаг");
+        let lxmf = outcome.lxmf.expect("lxmf parsed");
+        assert!(lxmf.verified && lxmf.ss_taken, "verified + ss_taken flag");
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
-            "screenshot-notify НЕ должен попадать в inbox; got {} строк",
+            "screenshot-notify must NOT reach the inbox; got {} rows",
             inbox.len()
         );
     }
@@ -3147,16 +3143,16 @@ mod channel_post_tests {
             &mut NonceTracker::new(),
             Some(&mut pairs),
         );
-        let lxmf = outcome.lxmf.expect("lxmf разобран");
+        let lxmf = outcome.lxmf.expect("lxmf parsed");
         assert!(lxmf.verified, "Alice known via PathTable → verified");
         assert!(
             lxmf.member_block.is_some(),
-            "member_block сохранён для consume"
+            "member_block saved for consume"
         );
         let inbox = store.inbox_list(10).unwrap();
         assert!(
             inbox.is_empty(),
-            "member_block НЕ должен попадать в inbox; got {} строк",
+            "member_block must NOT reach the inbox; got {} rows",
             inbox.len()
         );
     }
@@ -3199,12 +3195,12 @@ mod channel_post_tests {
         );
         assert!(
             outcome.lxmf.is_none(),
-            "spooled ⇒ live-outcome подавлен (LxmfReceived только на drain, без дубля)"
+            "spooled ⇒ live outcome suppressed (LxmfReceived only on drain, no duplicate)"
         );
         assert_eq!(
             store.spool_count().unwrap(),
             1,
-            "Locked + bg ON ⇒ сообщение в spool"
+            "Locked + bg ON ⇒ message in spool"
         );
         // M4: spooled_sender = the sender's delivery-dest ⇒ node.rs emits a
         // content-less BackgroundMessageSpooled (the FGS notification is still collapsed).
@@ -3212,7 +3208,7 @@ mod channel_post_tests {
         assert_eq!(
             outcome.spooled_sender,
             Some(alice_lxmf.hash),
-            "spooled ⇒ spooled_sender = source_hash для нотификации"
+            "spooled ⇒ spooled_sender = source_hash for the notification"
         );
     }
 
@@ -3252,21 +3248,21 @@ mod channel_post_tests {
         );
 
         let first = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
-            .expect("первая копия разобрана");
-        assert!(!first.duplicate, "первая доставка — не дубль");
+            .expect("first copy parsed");
+        assert!(!first.duplicate, "first delivery — not a duplicate");
         assert_eq!(store.inbox_list(10).unwrap().len(), 1);
 
         let second = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
-            .expect("дубль тоже разобран — иначе подтверждать приём было бы нечем");
-        assert!(second.duplicate, "вторая копия помечена дублем");
+            .expect("the duplicate is parsed too — else there is nothing to acknowledge with");
+        assert!(second.duplicate, "second copy marked as a duplicate");
         assert!(
             second.verified,
-            "дубль остаётся verified ⇒ ACK уходит и повторы отправителя прекращаются"
+            "the duplicate stays verified ⇒ ACK goes out and the sender's retries stop"
         );
         assert_eq!(
             store.inbox_list(10).unwrap().len(),
             1,
-            "второй строки в чате не появилось"
+            "no second row appeared in the chat"
         );
     }
 
@@ -3298,7 +3294,7 @@ mod channel_post_tests {
                 &[],
             );
             let out = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
-                .expect("разобрано");
+                .expect("parsed");
             assert!(!out.duplicate);
         }
         assert_eq!(store.inbox_list(10).unwrap().len(), 2);
@@ -3342,13 +3338,13 @@ mod channel_post_tests {
             true,
             Some("deadbeef".to_owned()),
         )
-        .expect("разобрано");
+        .expect("parsed");
 
-        assert!(out.verified, "предпосылка теста: отправитель проверяем");
+        assert!(out.verified, "test precondition: the sender is verifiable");
         assert!(
             out.via_relay,
-            "вложение от пира за двумя хопами обязано нести ту же метку пути, \
-             что и текст от него же"
+            "an attachment from a peer two hops away must carry the same path label as the text \
+                from that same peer"
         );
     }
 
@@ -3385,10 +3381,10 @@ mod channel_post_tests {
             true,
             Some("deadbeef".to_owned()),
         )
-        .expect("разобрано");
+        .expect("parsed");
 
-        assert!(out.verified, "предпосылка теста: отправитель проверяем");
-        assert!(!out.via_relay, "прямой сосед — не через релей");
+        assert!(out.verified, "test precondition: the sender is verifiable");
+        assert!(!out.via_relay, "direct neighbour — not via a relay");
     }
 
     /// FT-net4 bug-2/7 (Resource-over-Link follow-up): a large attachment that arrived
@@ -3423,20 +3419,20 @@ mod channel_post_tests {
 
         store.lock(); // background: DEK zeroed → inbox_insert returns Locked
         let outcome = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
-            .expect("signed-LXMF разобран");
+            .expect("signed-LXMF parsed");
         assert_eq!(
             outcome.spooled_sender,
             Some(alice_lxmf.hash),
-            "Resource-over-Link locked+bg ON ⇒ spooled_sender для нотификации"
+            "Resource-over-Link locked+bg ON ⇒ spooled_sender for the notification"
         );
         assert_eq!(
             store.spool_count().unwrap(),
             1,
-            "крупное вложение ушло в spool (не drop)"
+            "the large attachment went to the spool (not dropped)"
         );
         assert!(
             store.inbox_list(10).unwrap().is_empty(),
-            "inbox пуст до unlock (live-вставки нет, drain восстановит)"
+            "inbox empty until unlock (no live insert, drain will restore)"
         );
     }
 
@@ -3479,7 +3475,7 @@ mod channel_post_tests {
         assert_eq!(
             store.spool_count().unwrap(),
             0,
-            "Locked + bg OFF ⇒ drop, spool пуст"
+            "Locked + bg OFF ⇒ drop, spool empty"
         );
     }
 
@@ -3524,15 +3520,15 @@ mod channel_post_tests {
         assert_eq!(
             store.spool_count().unwrap(),
             0,
-            "group-meta НЕ спулится (нет group-полей в SpoolRecord)"
+            "group-meta is NOT spooled (no group fields in SpoolRecord)"
         );
         assert!(
             outcome.lxmf.is_some(),
-            "out.lxmf сохранён ⇒ node.rs вызовет handle_incoming_group_meta"
+            "out.lxmf saved ⇒ node.rs will call handle_incoming_group_meta"
         );
         assert!(
             outcome.lxmf.unwrap().kp_request,
-            "kp_request долетел до group-meta-диспатчера"
+            "kp_request reached the group-meta dispatcher"
         );
     }
 
@@ -3585,15 +3581,15 @@ mod channel_post_tests {
         assert_eq!(
             store.spool_count().unwrap(),
             1,
-            "attachment-DM спулится (SpoolRecord v2 несёт image)"
+            "attachment DM is spooled (SpoolRecord v2 carries the image)"
         );
         assert!(
             outcome.lxmf.is_none(),
-            "spooled ⇒ live-outcome подавлен (drain эмитит на unlock)"
+            "spooled ⇒ live outcome suppressed (drain emits on unlock)"
         );
         assert!(
             outcome.spooled_sender.is_some(),
-            "сигнал node.rs для BackgroundMessageSpooled-нотифа"
+            "signal to node.rs for the BackgroundMessageSpooled notification"
         );
     }
 
@@ -3792,11 +3788,11 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        assert_eq!(outcome.identified, None, "tampered sig — нет identified");
+        assert_eq!(outcome.identified, None, "tampered sig — no identified");
         assert_eq!(
             registry.verified_identity(&link_id),
             None,
-            "verified_identity осталось None после провала verify"
+            "verified_identity stayed None after a failed verify"
         );
     }
 
@@ -4016,11 +4012,11 @@ mod link_context_tests {
         assert_eq!(
             outcome.keepalive_reply,
             Some(link_id),
-            "echo-reply запрошен"
+            "echo-reply requested"
         );
         assert!(
             registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
-            "last_inbound освежён probe'ом"
+            "last_inbound refreshed by the probe"
         );
     }
 
@@ -4058,11 +4054,11 @@ mod link_context_tests {
         assert_eq!(
             registry.rtt(&link_id).map(f64::to_bits),
             Some(0.0428f64.to_bits()),
-            "RTT записан bit-exact"
+            "RTT recorded bit-exact"
         );
         assert!(
             registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
-            "last_inbound освежён LRRTT-пакетом"
+            "last_inbound refreshed by the LRRTT packet"
         );
     }
 
@@ -4097,10 +4093,10 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        assert_eq!(registry.rtt(&link_id), None, "кривой RTT не записан");
+        assert_eq!(registry.rtt(&link_id), None, "a bogus RTT was not recorded");
         assert!(
             registry.get(&link_id).is_some(),
-            "линк жив после bad-LRRTT (ignore + keep-link)"
+            "link alive after bad-LRRTT (ignore + keep-link)"
         );
     }
 
@@ -4136,10 +4132,10 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        assert_eq!(outcome, opened_only(link_id), "без echo на reply");
+        assert_eq!(outcome, opened_only(link_id), "no echo on reply");
         assert!(
             registry.get(&link_id).unwrap().last_inbound > inserted_inbound,
-            "last_inbound освежён reply'ем"
+            "last_inbound refreshed by the reply"
         );
     }
 
@@ -4187,7 +4183,7 @@ mod link_context_tests {
         assert_eq!(
             registry.get(&link_id).unwrap().last_inbound,
             inserted_inbound,
-            "probe на initiator-стороне не освежает last_inbound"
+            "a probe on the initiator side does not refresh last_inbound"
         );
     }
 
@@ -4227,20 +4223,19 @@ mod link_context_tests {
         // `PKT-F10d` G1: previously this held `outcome == default` ('G8 v1 does not
         // mutate the outcome, there is no consumer'). A consumer appeared —
         // the propagation sync — and the REQUEST must reach `node_loop`.
-        let (out_link, request_id, out_req) = outcome
-            .request
-            .expect("REQUEST должен доехать до node_loop");
+        let (out_link, request_id, out_req) =
+            outcome.request.expect("REQUEST must reach node_loop");
         assert_eq!(out_link, link_id);
         assert_eq!(out_req, req);
         assert_eq!(
             request_id,
             min_packet::request::truncated_hash(&req.pack()),
-            "request_id считается по тем же байтам, что у отправителя"
+            "request_id is computed over the same bytes as the sender's"
         );
         assert_eq!(
             registry.verified_identity(&link_id),
             None,
-            "REQUEST не должен трогать identity-слот"
+            "REQUEST must not touch the identity slot"
         );
     }
 
@@ -4274,7 +4269,7 @@ mod link_context_tests {
             &no_stamp_gate(),
         );
 
-        let (out_link, out_resp) = outcome.response.expect("RESPONSE доезжает до node_loop");
+        let (out_link, out_resp) = outcome.response.expect("RESPONSE reaches node_loop");
         assert_eq!(out_link, link_id);
         assert_eq!(out_resp, resp);
         assert_eq!(registry.verified_identity(&link_id), None);
@@ -4354,7 +4349,7 @@ mod warm_up_tests {
 
         let entry = table
             .get(&dest.hash)
-            .expect("путь поднят из core-only записи");
+            .expect("path raised from a core-only record");
         assert_eq!(entry.hops, 3);
         assert_eq!(entry.transport_id, Some([0x42; ADDRESS_LEN]));
         // The keys match ⇒ the classic path (encryption to the peer, signature check) is ready.
@@ -4389,7 +4384,7 @@ mod warm_up_tests {
         let mut table = PathTable::new();
         warm_up_path_table(clock, &store, &mut table);
 
-        let entry = table.get(&dest.hash).expect("путь поднят");
+        let entry = table.get(&dest.hash).expect("path raised");
         assert!(entry.is_pq_bound());
         assert_eq!(entry.identity_hash(), Some(dest.identity_hash));
     }
@@ -4426,20 +4421,20 @@ mod path_admission_tests {
         let mut table = PathTable::new();
         assert!(
             handle_incoming_announce(clock, &over, &mut table, Some(&store)).is_none(),
-            "hops = 255 за потолком — путь писать нельзя"
+            "hops = 255 beyond the ceiling — the path must not be written"
         );
         assert!(table.get(&over_dest.hash).is_none());
         assert_eq!(
             store.known_dest_load_all().unwrap().len(),
             0,
-            "на диск такая запись тоже не уходит"
+            "such a record does not go to disk either"
         );
 
         let other = PrivateIdentity::generate();
         let (at_limit, at_dest) = announce_with_hops(&other, crate::relay::MAX_HOPS);
         assert!(
             handle_incoming_announce(clock, &at_limit, &mut table, Some(&store)).is_some(),
-            "ровно по потолку — принимается"
+            "exactly at the ceiling — accepted"
         );
         assert!(table.get(&at_dest.hash).is_some());
     }
@@ -4475,19 +4470,19 @@ mod path_admission_tests {
         assert_eq!(
             store.known_dest_load_all().unwrap().len(),
             6,
-            "справка об исполнении: на диске действительно шесть строк"
+            "execution proof: there really are six rows on disk"
         );
 
         let mut table = PathTable::with_cap(4);
         warm_up_path_table(clock, &store, &mut table);
 
-        assert_eq!(table.len(), 4, "потолок соблюдён");
+        assert_eq!(table.len(), 4, "the ceiling is respected");
         for (i, dest) in dests.iter().enumerate() {
             let kept = table.get(&dest.hash).is_some();
             assert_eq!(
                 kept,
                 i >= 2,
-                "запись #{i} (возраст {} мин) — kept = {kept}, а должно быть {}",
+                "record #{i} (age {} min) — kept = {kept}, but should be {}",
                 6 - i,
                 i >= 2
             );
@@ -4527,7 +4522,7 @@ mod path_admission_tests {
         warm_up_path_table(clock, &store, &mut table);
 
         let left = store.known_dest_load_all().unwrap();
-        assert_eq!(left.len(), 1, "просроченная строка удалена, а не пропущена");
+        assert_eq!(left.len(), 1, "expired row deleted, not skipped");
         let live_dest =
             Destination::single_input(&live_peer.public(), "lxmf", &["delivery"]).unwrap();
         assert_eq!(left[0].dest_hash, live_dest.hash);
@@ -4603,12 +4598,17 @@ mod slim_announce_tests {
 
         assert!(
             handle_incoming_announce(clock, &forged, &mut table, Some(&store)).is_none(),
-            "визитка с чужими core-ключами на адрес известного пира обязана быть отвергнута"
+            "a card with foreign core keys for a known peer's address must be rejected"
         );
-        let entry = table.get(&victim_dest.hash).expect("путь жертвы на месте");
-        assert!(entry.is_pq_bound(), "PQ-ключ жертвы не потерян");
+        let entry = table
+            .get(&victim_dest.hash)
+            .expect("the victim's path is in place");
+        assert!(entry.is_pq_bound(), "the victim's PQ key was not lost");
         assert_eq!(entry.public_identity.to_bytes(), victim.public().to_bytes());
-        assert_eq!(entry.transport_id, None, "next_hop не уведён на атакующего");
+        assert_eq!(
+            entry.transport_id, None,
+            "next_hop not diverted to the attacker"
+        );
     }
 
     /// The other side of the same coin, and the **accepted cost of slimming**: for an
@@ -4625,14 +4625,14 @@ mod slim_announce_tests {
 
         let mut table = PathTable::new();
         let outcome = handle_incoming_announce(clock, &announce, &mut table, Some(&store))
-            .expect("визитка незнакомца — валидный путь");
+            .expect("a stranger's card is a valid path");
         assert_eq!(outcome.destination_hash, dest.hash);
         assert_eq!(
             outcome.identity_hash, None,
-            "проверенной identity ещё нет — правдоподобный не-адрес наружу не отдаём"
+            "there is no verified identity yet — we do not expose a plausible non-address outward"
         );
 
-        let entry = table.get(&dest.hash).expect("путь записан");
+        let entry = table.get(&dest.hash).expect("path written");
         assert!(!entry.is_pq_bound());
         let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
         assert!(!row.is_pq_bound());
@@ -4668,22 +4668,22 @@ mod slim_announce_tests {
             AnnouncePacket::build(&peer, &dest, crate::handlers::past_stamp(0x33), b"");
         announce.hops = 2;
         let outcome = handle_incoming_announce(clock, &announce, &mut table, Some(&store))
-            .expect("подлинная визитка известного пира принимается");
+            .expect("a genuine card from a known peer is accepted");
         assert_eq!(
             outcome.identity_hash,
             Some(dest.identity_hash),
-            "у проверенного пира identity_hash есть и это адресный хеш"
+            "a verified peer has an identity_hash and it is an address hash"
         );
 
-        let entry = table.get(&dest.hash).expect("путь");
-        assert_eq!(entry.hops, 2, "путевые поля освежились");
-        assert!(entry.is_pq_bound(), "PQ-ключ пережил визитку");
+        let entry = table.get(&dest.hash).expect("path");
+        assert_eq!(entry.hops, 2, "path fields refreshed");
+        assert!(entry.is_pq_bound(), "the PQ key survived the card");
         let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
         assert!(row.is_pq_bound());
         assert_eq!(
             row.prekey.map(|p| p.mlkem_ek),
             Some(vec![7u8; 1568]),
-            "офлайн пре-ключ из бандла не стёрт визиткой с prekey_len = 0"
+            "the offline pre-key from the bundle was not erased by a card with prekey_len = 0"
         );
     }
 
@@ -4720,44 +4720,50 @@ mod slim_announce_tests {
         let mut table = PathTable::new();
         assert!(
             handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_some(),
-            "предусловие: честная визитка принята, путь заведён"
+            "precondition: honest card accepted, path created"
         );
-        let seeded = table.get(&victim_dest.hash).expect("путь заведён");
+        let seeded = table.get(&victim_dest.hash).expect("path created");
         assert!(
             !seeded.is_pq_bound(),
-            "предусловие сцены: запись core-only — иначе тест меряет уже закрытый гейт A5"
+            "scene precondition: record core-only — otherwise the test measures the already \
+                closed A5 gate"
         );
         assert_eq!(
             seeded.transport_id,
             Some([0xAA; ADDRESS_LEN]),
-            "предусловие: маршрут ведёт через честный релей"
+            "precondition: the route goes through an honest relay"
         );
 
         // Forgery: foreign core keys for the same address, an honest self-signature,
         // an emission stamp ABOVE the honest one — the replay rule will not filter it out,
         // so only the key-to-address binding can reject it.
         let forged = forge_announce_for(&attacker, &victim_dest);
-        assert!(forged.verify(None).is_ok(), "подпись подделки безупречна");
+        assert!(
+            forged.verify(None).is_ok(),
+            "the forgery's signature is flawless"
+        );
         assert_eq!(
             forged.transport_id,
             Some([0xEE; ADDRESS_LEN]),
-            "заготовка: подделка называет СВОЙ next_hop"
+            "fixture: the forgery names ITS OWN next_hop"
         );
 
         assert!(
             handle_incoming_announce(clock, &forged, &mut table, Some(&store)).is_none(),
-            "визитка с чужим core-ключом на занятый адрес обязана быть отвергнута"
+            "a card with a foreign core key for an occupied address must be rejected"
         );
-        let entry = table.get(&victim_dest.hash).expect("путь жертвы на месте");
+        let entry = table
+            .get(&victim_dest.hash)
+            .expect("the victim's path is in place");
         assert_eq!(
             entry.transport_id,
             Some([0xAA; ADDRESS_LEN]),
-            "маршрут в RAM уведён на атакующего"
+            "route in RAM diverted to the attacker"
         );
         assert_eq!(
             entry.public_identity.to_bytes(),
             victim.public().to_bytes(),
-            "ключ жертвы на месте (закрыто ранее — контроль сцены)"
+            "victim's key in place (closed earlier — scene control)"
         );
         let row = store
             .known_dest_get(victim_dest.hash)
@@ -4766,7 +4772,7 @@ mod slim_announce_tests {
         assert_eq!(
             row.next_hop,
             Some([0xAA; ADDRESS_LEN]),
-            "маршрут на диске уведён на атакующего"
+            "route on disk diverted to the attacker"
         );
     }
 
@@ -4793,11 +4799,11 @@ mod slim_announce_tests {
         let mut table = PathTable::new();
         assert!(
             handle_incoming_announce(clock, &first, &mut table, Some(&store)).is_some(),
-            "предусловие: первая визитка принята"
+            "precondition: first card accepted"
         );
         assert!(
             !table.get(&dest.hash).unwrap().is_pq_bound(),
-            "предусловие сцены: запись core-only"
+            "scene precondition: record core-only"
         );
 
         // The same peer, the same core key, an emission stamp above, a DIFFERENT relay.
@@ -4807,23 +4813,23 @@ mod slim_announce_tests {
         moved.transport_id = Some([0xBB; ADDRESS_LEN]);
         assert!(
             handle_incoming_announce(clock, &moved, &mut table, Some(&store)).is_some(),
-            "штатное обновление пути сломано: свою же визитку пир протолкнуть не может"
+            "the normal path update is broken: a peer cannot push even its own card through"
         );
 
-        let entry = table.get(&dest.hash).expect("путь");
+        let entry = table.get(&dest.hash).expect("path");
         assert_eq!(
             entry.transport_id,
             Some([0xBB; ADDRESS_LEN]),
-            "RAM: маршрут обязан поехать за пиром"
+            "RAM: the route must follow the peer"
         );
-        assert_eq!(entry.hops, 3, "RAM: hops освежились");
+        assert_eq!(entry.hops, 3, "RAM: hops refreshed");
         let row = store.known_dest_get(dest.hash).unwrap().expect("persist");
         assert_eq!(
             row.next_hop,
             Some([0xBB; ADDRESS_LEN]),
-            "диск: маршрут обязан поехать за пиром"
+            "disk: the route must follow the peer"
         );
-        assert_eq!(row.hops, 3, "диск: hops освежились");
+        assert_eq!(row.hops, 3, "disk: hops refreshed");
     }
 
     /// **Second control arm, aimed at the cure itself.** Binding a key to a slot
@@ -4850,12 +4856,12 @@ mod slim_announce_tests {
         let mut table = PathTable::new();
         assert!(
             handle_incoming_announce(clock, &squat, &mut table, Some(&store)).is_some(),
-            "предусловие: о свободном адресе проверять нечего, визитка принята"
+            "precondition: nothing to check for a free address, card accepted"
         );
         assert_eq!(
             table.get(&victim_dest.hash).unwrap().transport_id,
             Some([0xEE; ADDRESS_LEN]),
-            "предусловие: слот занят захватчиком"
+            "precondition: slot occupied by the squatter"
         );
 
         // The real owner cannot get through at this moment — that is by design,
@@ -4869,7 +4875,7 @@ mod slim_announce_tests {
         honest.transport_id = Some([0xAA; ADDRESS_LEN]);
         assert!(
             handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_none(),
-            "предусловие: пока слот занят, чужой core-ключ его не сменяет"
+            "precondition: while the slot is occupied, a foreign core key does not replace it"
         );
 
         // The bundle arrived and did not match the address — proof of error.
@@ -4878,19 +4884,19 @@ mod slim_announce_tests {
             store
                 .known_dest_forget_unverified(victim_dest.hash)
                 .unwrap(),
-            "непроверенная строка обязана удаляться — иначе схождения нет"
+            "an unverified row must be deleted — otherwise there is no convergence"
         );
-        assert!(table.remove(&victim_dest.hash), "RAM-зеркало тоже очищено");
+        assert!(table.remove(&victim_dest.hash), "RAM mirror also cleared");
 
         // The slot is open: the next card registers the address anew.
         assert!(
             handle_incoming_announce(clock, &honest, &mut table, Some(&store)).is_some(),
-            "после документированного забывания слот обязан открыться"
+            "after documented forgetting the slot must open"
         );
         assert_eq!(
             table.get(&victim_dest.hash).unwrap().transport_id,
             Some([0xAA; ADDRESS_LEN]),
-            "сеть сошлась на настоящем владельце"
+            "the network converged on the real owner"
         );
         let row = store
             .known_dest_get(victim_dest.hash)
@@ -4900,7 +4906,7 @@ mod slim_announce_tests {
         assert_eq!(
             row.identity_pub,
             victim.public().to_bytes().to_vec(),
-            "и ключ в строке теперь принадлежит владельцу адреса"
+            "and the key in the row now belongs to the address owner"
         );
     }
 }
@@ -4935,7 +4941,7 @@ mod pq_binding_gate_tests {
         let core_only = PublicIdentity::from_bytes(&core[..]).expect("core-only 64B");
         assert!(
             !core_only.is_pq_bound(),
-            "предусловие сцены: псевдоним обязан быть НЕ привязан"
+            "scene precondition: the alias must NOT be bound"
         );
         let dest = Destination::single_input(&core_only, "lxmf", &["delivery"]).unwrap();
         (core_only, dest)
@@ -4957,7 +4963,7 @@ mod pq_binding_gate_tests {
         let sig_at = min_lxmf::DESTINATION_LEN * 2;
         wire[src_at..sig_at].copy_from_slice(&claimed_source);
         let payload = min_lxmf::signed_payload(&wire[LXMF_HEADER_LEN..])
-            .expect("payload разбирается")
+            .expect("payload parses")
             .into_owned();
         let mut hashed_part = Vec::with_capacity(sig_at + payload.len());
         hashed_part.extend_from_slice(&wire[..sig_at]);
@@ -4993,7 +4999,7 @@ mod pq_binding_gate_tests {
             );
             assert!(
                 handle_incoming_announce(clock, &announce, &mut table, Some(&store)).is_some(),
-                "самосогласованная слим-визитка принимается как подсказка о пути"
+                "a self-consistent slim card is accepted as a path hint"
             );
             (alias_dest.hash, core_only)
         } else {
@@ -5007,20 +5013,20 @@ mod pq_binding_gate_tests {
             (bound_dest.hash, att.public())
         };
 
-        let entry = table.get(&source_dest).expect("путь отправителя поднят");
+        let entry = table.get(&source_dest).expect("sender's path raised");
         assert_eq!(
             entry.public_identity.is_pq_bound(),
             !hold_gate_scene,
-            "предусловие сцены: привязка у записи ровно та, которую сцена обещает"
+            "scene precondition: the record's binding is exactly the one the scene promises"
         );
 
         let wire = wire_claiming_source(&att, my_lxmf.hash, source_dest, 1700.0, b"alias body");
         // **Instrument of the send**: the letter is self-consistent — the signature and the address
         // match in a separate call. Without this the test could turn green on a
         // broken signature and say nothing about the binding.
-        let parsed = min_lxmf::parse(&wire).expect("wire разбирается");
+        let parsed = min_lxmf::parse(&wire).expect("wire parses");
         min_lxmf::verify(&parsed, &source_pub, &wire)
-            .expect("предусловие сцены: min_lxmf::verify сходится на этом отправителе");
+            .expect("scene precondition: min_lxmf::verify converges on this sender");
 
         let (data, mut pairs) = under_test_pair(&me, my_lxmf.hash, source_dest, &wire);
         let out = handle_incoming_data_paired(
@@ -5044,16 +5050,13 @@ mod pq_binding_gate_tests {
         let (out, _) = feed_alias_message(true);
         assert!(
             out.needs_bundle.is_some(),
-            "core-only псевдоним обязан быть придержан до привязки: подпись \
-             сходится, но адрес не коммитит к PQ-ключу"
+            "a core-only alias must be held until binding: the signature converges, but the \
+                address does not commit to the PQ key"
         );
-        assert!(
-            out.lxmf.is_none(),
-            "наверх непроверенный псевдоним не отдаётся"
-        );
+        assert!(out.lxmf.is_none(), "an unverified alias is not handed up");
         assert!(
             out.proofs.is_empty(),
-            "proof'а быть не может: сообщение не принято"
+            "there can be no proof: the message was not accepted"
         );
     }
 
@@ -5063,12 +5066,12 @@ mod pq_binding_gate_tests {
     #[test]
     fn pq_bound_sender_is_still_verified() {
         let (out, _) = feed_alias_message(false);
-        let lxmf = out.lxmf.expect("привязанный отправитель принимается");
-        assert!(lxmf.verified, "подпись привязанного отправителя проверена");
+        let lxmf = out.lxmf.expect("the bound sender is accepted");
+        assert!(lxmf.verified, "the bound sender's signature was verified");
         assert_eq!(lxmf.content, b"alias body");
         assert!(
             out.needs_bundle.is_none(),
-            "бандл тянуть не за чем — он уже привязан"
+            "no reason to fetch the bundle — it is already bound"
         );
         // There are TWO of them, and this is not a typo: the transport one (`ProofKind::Packet`)
         // and the LXMF one (`ProofKind::Lxmf`) go out as a pair — exactly as the
@@ -5077,7 +5080,7 @@ mod pq_binding_gate_tests {
         assert_eq!(
             out.proofs.len(),
             2,
-            "принятому сообщению уходит пара proof'ов: транспортный и LXMF-овый"
+            "an accepted message gets a pair of proofs: transport and LXMF"
         );
     }
 }

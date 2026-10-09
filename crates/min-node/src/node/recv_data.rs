@@ -156,7 +156,7 @@ pub(super) async fn on_link_data<T: Transport>(
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 wanted = %hex::encode(wanted),
-                "A3b: этот бандл на этом Link'е уже отдан, дубль игнорируем"
+                "A3b: this bundle was already sent on this Link, duplicate ignored"
             );
         } else if let Some(retry_after) = answer.as_ref().and_then(|answer| {
             super::bundle_relay::serve_busy(
@@ -277,7 +277,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 .remove(&(link_id, wanted, want.to_wire()));
             warn!(
                 link_id = %hex::encode(link_id),
-                "A3b: запрос бандла на Link'е без Resource-контекста, drop"
+                "A3b: bundle request on a Link without Resource context, drop"
             );
         }
     }
@@ -379,7 +379,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 link_id = %hex::encode(link_id),
                 enabled = config.propagation.enabled,
                 is_prop_link,
-                "REQUEST на необслуживаемый путь — drop"
+                "REQUEST for an unserved path — drop"
             );
         }
     }
@@ -582,9 +582,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                     source = %hex::encode(src),
                     ?held,
                     senders = state.awaiting_sender_bundle.len(),
-                    "A5-HOLD: входящее НЕ придержано — \
-                     сообщение ПОТЕРЯНО (повтора у этого \
-                     потока нет)"
+                    "A5-HOLD: inbound NOT held — message LOST (this flow has no retry)"
                 );
             }
         }
@@ -803,8 +801,8 @@ pub(super) async fn on_ratchet_data<T: Transport>(
             tracing::warn!(
                 link = %hex::encode(link_id),
                 misses,
-                "RATCHET-RX: identity-binding спросил адрес \
-                 вне снимка — посылка снимка протухла"
+                "RATCHET-RX: identity binding asked for an address outside the snapshot — the \
+                    snapshot send is stale"
             );
         }
         // ANNOUNCE-A4 (responder side) /
@@ -832,7 +830,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
     } else {
         tracing::debug!(
             link_id = %hex::encode(link_id),
-            "ratchet-data на Link без derived_key, игнор"
+            "ratchet data on a Link without derived_key, ignored"
         );
     }
 }

@@ -825,8 +825,8 @@ fn finish_join(
             group = %hex::encode(&out.group_id),
             in_tree = creds.len(),
             resolved = learned.len(),
-            "часть состава группы не резолвится по path_table — \
-             эти члены в UI пока не появятся",
+            "part of the group roster does not resolve via path_table — these members will not \
+                appear in the UI yet",
         );
     }
     // The carrier stays first: `min-sim/examples/welcome_relay_cost.rs`
@@ -1031,8 +1031,8 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
             tracing::warn!(
                 source = %hex::encode(lxmf.source_hash),
                 len = reassembled.len(),
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: собранная нарезка \
-                 не парсится как LXMF — дроп"
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: assembled slices do not parse as LXMF \
+                    — drop"
             );
             return true;
         };
@@ -1043,16 +1043,16 @@ pub(crate) async fn handle_incoming_group_meta_pushing<T: Transport>(
         else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: собранная нарезка, \
-                 но no path к отправителю для verify — дроп"
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: assembled slices, but no path to the \
+                    sender for verify — drop"
             );
             return true;
         };
         if min_lxmf::verify(&parsed, &sender_pub, &reassembled).is_err() {
             tracing::warn!(
                 source = %hex::encode(lxmf.source_hash),
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: собранная нарезка \
-                 не прошла verify — дроп (форж/повреждение фрагмента)"
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: assembled slices failed verify — drop \
+                    (forgery/fragment corruption)"
             );
             return true;
         }
@@ -1109,7 +1109,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         let Some((sender_dest, _)) = source_resolved.as_ref() else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
-                "GROUP-FS F4: kp_req incoming но no path для sender — silent drop",
+                "GROUP-FS F4: kp_req incoming but no path for sender — silent drop",
             );
             return true;
         };
@@ -1155,7 +1155,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 } else {
                     tracing::debug!(
                         source = %hex::encode(lxmf.source_hash),
-                        "GROUP-FS F4: kp_req incoming но no path для sender — silent drop",
+                        "GROUP-FS F4: kp_req incoming but no path for sender — silent drop",
                     );
                 }
             }
@@ -1172,7 +1172,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         let Some((sender_dest, sender_pub)) = source_resolved.as_ref() else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
-                "GROUP-FS F4: kp_resp incoming но no path для sender — silent drop"
+                "GROUP-FS F4: kp_resp incoming but no path for sender — silent drop"
             );
             return true;
         };
@@ -1196,8 +1196,8 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 warn!(
                     sender = %hex::encode(sender_dest),
                     credential = %hex::encode(&cred),
-                    "GROUP-FS F4: kp_resp несёт чужой KeyPackage — отвергнут \
-                     (credential не совпал с announce-проверенным ключом отправителя)",
+                    "GROUP-FS F4: kp_resp carries a foreign KeyPackage — rejected (credential \
+                        did not match the sender's announce-verified key)",
                 );
                 return true;
             }
@@ -1205,7 +1205,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 warn!(
                     sender = %hex::encode(sender_dest),
                     error = ?e,
-                    "GROUP-FS F4: kp_resp с неразбираемым KeyPackage — отвергнут",
+                    "GROUP-FS F4: kp_resp with an unparseable KeyPackage — rejected",
                 );
                 return true;
             }
@@ -1237,7 +1237,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                             tracing::debug!(
                                 cred = %hex::encode(cred),
                                 group = %hex::encode(&out.group_id),
-                                "F6 fan-out: no path для existing-member — silent drop (S3 retry)",
+                                "F6 fan-out: no path for existing-member — silent drop (S3 retry)",
                             );
                         }
                         resolved
@@ -1263,7 +1263,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 } else {
                     tracing::debug!(
                         source = %hex::encode(lxmf.source_hash),
-                        "GROUP-FS F4: kp_resp processed но no path для welcome — drop",
+                        "GROUP-FS F4: kp_resp processed but no path for welcome — drop",
                     );
                 }
                 burst_targets.extend(existing_targets.iter().cloned());
@@ -1322,7 +1322,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         peer = %hex::encode(dest_hash),
                         group = %hex::encode(&out.group_id),
                         new_epoch = out.new_epoch,
-                        "F6 add-burst: один пакет залпа отправлен opportunistic",
+                        "F6 add-burst: one burst packet sent opportunistically",
                     );
                 }
                 // GROUP-FS F6 S3: record the outstanding fan-outs
@@ -1608,7 +1608,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         tracing::debug!(
                             group = %hex::encode(&out.group_id),
                             redelivered,
-                            "GROUP-FS F6 S3: buffered app-msg'и пере-decrypt'нуты",
+                            "GROUP-FS F6 S3: buffered app-msgs re-decrypted",
                         );
                     } else {
                         tracing::warn!(
@@ -1636,7 +1636,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             Ok(None) => {
                 tracing::debug!(
                     source = %hex::encode(lxmf.source_hash),
-                    "GROUP-FS F6: commit для неизвестной группы / malformed — silent drop",
+                    "GROUP-FS F6: commit for an unknown group / malformed — silent drop",
                 );
             }
             Err(crate::group_session::GroupRegistryError::PastEpoch { group_id, epoch }) => {
@@ -1739,8 +1739,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
-                "GROUP-FS F6 S4: welcome_relay для НЕ-нашей группы — drop \
-                 (forge-protection)",
+                "GROUP-FS F6 S4: welcome_relay for a NOT-our group — drop (forge-protection)",
             );
             return true;
         }
@@ -1763,7 +1762,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 target = %hex::encode(target),
                 group = %hex::encode(group_id),
-                "GROUP-FS F6 S4: welcome_relay forward — no path к target",
+                "GROUP-FS F6 S4: welcome_relay forward — no path to target",
             );
             return true;
         };
@@ -1837,7 +1836,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
-                "GROUP-FS F8 S2: mls_left для не-нашей группы — drop",
+                "GROUP-FS F8 S2: mls_left for a not-our group — drop",
             );
             return true;
         }
@@ -1848,7 +1847,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
-                "SEC-1 F8: mls_left без path для sender — drop (cannot attribute)",
+                "SEC-1 F8: mls_left without path for sender — drop (cannot attribute)",
             );
             return true;
         };
@@ -1857,7 +1856,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 source = %hex::encode(lxmf.source_hash),
                 sender_dest = %hex::encode(sender_dest),
                 group = %hex::encode(group_id),
-                "SEC-1 F8: mls_left от не-члена группы — drop (sender-membership)",
+                "SEC-1 F8: mls_left from a non-member of the group — drop (sender-membership)",
             );
             return true;
         }
@@ -1891,7 +1890,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
-                "GROUP-FS F9 S3: mls_kicked для не-нашей группы — drop",
+                "GROUP-FS F9 S3: mls_kicked for a not-our group — drop",
             );
             return true;
         }
@@ -1911,7 +1910,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 tracing::warn!(
                     source = %hex::encode(lxmf.source_hash),
                     group = %hex::encode(group_id),
-                    "SEC-1 P1: mls_kicked для legacy entry без owner — drop (fail-closed)",
+                    "SEC-1 P1: mls_kicked for a legacy entry without owner — drop (fail-closed)",
                 );
                 return true;
             }
@@ -1957,7 +1956,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
-                "GROUP-ROLES S6c: member_block для не-нашей группы — drop",
+                "GROUP-ROLES S6c: member_block for a not-our group — drop",
             );
             return true;
         }
@@ -1965,7 +1964,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
-                "GROUP-ROLES S6c: member_block без path для sender — drop (cannot attribute)",
+                "GROUP-ROLES S6c: member_block without path for sender — drop (cannot attribute)",
             );
             return true;
         };
@@ -2011,7 +2010,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                 tracing::debug!(
                     group = %hex::encode(group_id),
                     target = %hex::encode(mb.target_dest_hash),
-                    "GROUP-ROLES S6c: member_block no-op (то же состояние / stale-ts / replay)",
+                    "GROUP-ROLES S6c: member_block no-op (same state / stale-ts / replay)",
                 );
             }
             Err(reason) => {
@@ -2040,7 +2039,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
         let Some((scanner_dest, recipient_pub)) = source_resolved.as_ref() else {
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
-                "GROUP-FS F10 S4: qr_invite incoming но no path для sender — drop",
+                "GROUP-FS F10 S4: qr_invite incoming but no path for sender — drop",
             );
             return true;
         };
@@ -2114,7 +2113,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(&app.group_id),
-                "GROUP-FS F5: app_msg для неизвестной группы — drop",
+                "GROUP-FS F5: app_msg for an unknown group — drop",
             );
             return true;
         };
@@ -2140,7 +2139,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
                         group = %hex::encode(&app.group_id),
                         observed_epoch,
                         acked,
-                        "GROUP-FS F6 S3: outstanding fan-out'ы ack'нуты (app-msg)",
+                        "GROUP-FS F6 S3: outstanding fan-outs acked (app-msg)",
                     );
                 }
                 note_group_sender(group_registry, &app.group_id, &sender_cred, store, tx);
@@ -2279,7 +2278,7 @@ async fn dispatch_group_meta_fields<T: Transport>(
             tracing::debug!(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(&ack.group_id),
-                "GROUP-CONTROL-NO-APPLY-ACK: group_ack от неизвестного в группе dest — drop",
+                "GROUP-CONTROL-NO-APPLY-ACK: group_ack from an unknown in group dest — drop",
             );
             return true;
         };
@@ -3011,7 +3010,7 @@ fn emit_lxmf_or_apply_receipt(
                                 warn!(
                                     error = %e,
                                     roster = %roster_id_hex,
-                                    "roster_post_insert failed (post still emit'нется)"
+                                    "roster_post_insert failed (post will still be emitted)"
                                 );
                             }
                             // MSGR-GROUP G-S1: rel_from is valid ONLY if it
@@ -3152,7 +3151,7 @@ fn apply_incoming_delivery_ack(
     let found = match store.outbox_by_msg_hash(&msg_hash, &peer_hash) {
         Ok(v) => v,
         Err(e) => {
-            warn!(error = %e, "MSGR-DELIVERY: lookup по msg_hash сорвался — ACK потерян");
+            warn!(error = %e, "MSGR-DELIVERY: lookup by msg_hash failed — ACK lost");
             return;
         }
     };
@@ -3160,18 +3159,18 @@ fn apply_incoming_delivery_ack(
         debug!(
             peer = %hex::encode(peer_hash),
             msg_hash = %hex::encode(msg_hash),
-            "MSGR-DELIVERY: ACK на неизвестную строку (retention/чужое) — игнор",
+            "MSGR-DELIVERY: ACK for an unknown row (retention/foreign) — ignored",
         );
         return;
     };
     if let Err(e) = store.outbox_mark_delivered(outbox_id, min_store::outbox::ProofKind::Lxmf) {
-        warn!(error = %e, outbox_id, "MSGR-DELIVERY: mark_delivered сорвался");
+        warn!(error = %e, outbox_id, "MSGR-DELIVERY: mark_delivered failed");
         return;
     }
     debug!(
         peer = %hex::encode(peer_hash),
         outbox_id,
-        "MSGR-DELIVERY: доставлено (ACK получателя)",
+        "MSGR-DELIVERY: delivered (recipient's ACK)",
     );
     if let Some(send_id) = send_id {
         emit(
@@ -3378,7 +3377,7 @@ fn apply_incoming_roster_remove(
             roster = %rr.roster_id_hex,
             ?actor_role,
             ?target_role,
-            "roster remove: отправитель не вправе исключать эту цель — drop",
+            "roster remove: sender may not exclude this target — drop",
         );
         return;
     }
@@ -3482,7 +3481,7 @@ fn emit_session_desync(
         peer = %hex::encode(dest_hash),
         own_epoch,
         peer_epoch,
-        "A-S1: сессия разъехалась — подряд не открылось несколько сообщений",
+        "A-S1: session diverged — several messages in a row did not open",
     );
     emit(
         tx,
@@ -3633,12 +3632,12 @@ fn note_relay_duplicate(
             kind = kind.as_str(),
             target = %hex::encode(target),
             tag = %hex::encode(tag),
-            "релей: повтор в окне дедупа, drop"
+            "relay: duplicate within the dedup window, drop"
         ),
         None => tracing::trace!(
             ?from,
             kind = kind.as_str(),
-            "релей: повтор в окне дедупа, drop"
+            "relay: duplicate within the dedup window, drop"
         ),
     }
     if let Some(sink) = events_tx {
@@ -3659,7 +3658,7 @@ fn note_relay_hop_limit(events_tx: &Option<EventSink>, from: TransportAddr, kind
     tracing::trace!(
         ?from,
         kind = kind.as_str(),
-        "релей: исчерпан счётчик хопов, drop"
+        "relay: hop counter exhausted, drop"
     );
     if let Some(sink) = events_tx {
         sink.note_relay_hop_limit(kind);
@@ -3709,7 +3708,7 @@ async fn relay_packet<T: Transport>(
                     }
                 }
                 AnnounceRelay::Unverified(e) => tracing::debug!(?from, error = %e,
-                    "A6: announce не прошёл verify — не ретранслируем"),
+                    "A6: announce failed verify — not relayed"),
                 AnnounceRelay::Duplicate => {
                     note_relay_duplicate(events_tx, from, RelayDupKind::Announce, None)
                 }
@@ -3719,14 +3718,14 @@ async fn relay_packet<T: Transport>(
                 // from a missing one. `warn!` stays here as a signal that the measurement is stale.
                 AnnounceRelay::Unhashable => tracing::warn!(
                     ?from,
-                    "релей: хеш визитки не посчитался — путь считался недостижимым"
+                    "relay: card hash was not computed — path counted as unreachable"
                 ),
                 AnnounceRelay::HopLimit => {
                     note_relay_hop_limit(events_tx, from, RelayHopKind::Announce)
                 }
                 AnnounceRelay::PathResponse => tracing::trace!(
                     ?from,
-                    "PATH-RESPONSE: ответ на чужой path-request не ретранслируем"
+                    "PATH-RESPONSE: response to a foreign path-request is not relayed"
                 ),
                 AnnounceRelay::Oversize { len } => tracing::debug!(
                     ?from,
@@ -3761,7 +3760,7 @@ async fn relay_packet<T: Transport>(
                     tracing::warn!(
                         ?from,
                         len = wire.len(),
-                        "релей: хеш Data не посчитался — путь считался недостижимым"
+                        "relay: Data hash was not computed — path counted as unreachable"
                     );
                     return;
                 };
@@ -3803,7 +3802,7 @@ async fn relay_packet<T: Transport>(
                             },
                             None => tracing::trace!(?from,
                                     link_id = %hex::encode(link_id),
-                                    "S2: пакет Link'а не на нашей цепочке, drop"),
+                                    "S2: Link packet not on our chain, drop"),
                         },
                         // Data addressed to the destination still has no route (no neighbour
                         // in the path table): a flood, as before S2.
@@ -3840,7 +3839,7 @@ async fn relay_packet<T: Transport>(
                 if !relay.path_request_rl.should_relay(from, now) {
                     tracing::trace!(
                         ?from, target = %hex::encode(pr.target_hash),
-                        "релей: всплеск path-request'ов от соседа, drop"
+                        "relay: path-request burst from a neighbour, drop"
                     );
                 } else if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
                     let n = transport.broadcast_except(from, r.to_bytes()).await;
@@ -3940,13 +3939,13 @@ async fn relay_packet<T: Transport>(
                 }
                 LinkProofRelay::NoReversePath => tracing::trace!(?from,
                     link_id = %hex::encode(lp.link_id),
-                    "LinkProof без обратного пути, drop"),
+                    "LinkProof without a return path, drop"),
                 LinkProofRelay::UnknownResponder => tracing::debug!(?from,
                     link_id = %hex::encode(lp.link_id),
-                    "F14: ключей отвечающего нет — LP не пересылаем"),
+                    "F14: no responder keys — LP not forwarded"),
                 LinkProofRelay::Unverified => tracing::warn!(?from,
                     link_id = %hex::encode(lp.link_id),
-                    "F14: подпись LinkProof не сошлась — подделка, drop"),
+                    "F14: LinkProof signature mismatch — forgery, drop"),
                 LinkProofRelay::HopLimit => {
                     note_relay_hop_limit(events_tx, from, RelayHopKind::LinkProof)
                 }
@@ -3970,13 +3969,13 @@ async fn relay_packet<T: Transport>(
                 }
                 ProofRelay::NoReversePath => tracing::trace!(?from,
                         packet_hash = %hex::encode(proof.packet_hash),
-                        "Proof без обратного пути, drop"),
+                        "Proof without a return path, drop"),
                 ProofRelay::UnknownProver => tracing::debug!(?from,
                         packet_hash = %hex::encode(proof.packet_hash),
-                        "ключа адресата Data нет — Proof не пересылаем"),
+                        "no Data recipient key — Proof not forwarded"),
                 ProofRelay::Unverified => tracing::warn!(?from,
                         packet_hash = %hex::encode(proof.packet_hash),
-                        "подпись Proof не сошлась — подделка, drop"),
+                        "Proof signature mismatch — forgery, drop"),
                 ProofRelay::HopLimit => note_relay_hop_limit(events_tx, from, RelayHopKind::Proof),
             }
         }
@@ -4306,7 +4305,8 @@ pub async fn node_loop<T: Transport>(
         if !config.propagation.peers.is_empty() {
             warn!(
                 configured = config.propagation.peers.len(),
-                "propagation.peers задан, но propagation.enabled = false — синка с пирами не будет"
+                "propagation.peers is set, but propagation.enabled = false — no sync with peers \
+                    will happen"
             );
         }
         crate::prop_peer::PeerTable::default()
@@ -4382,7 +4382,7 @@ pub async fn node_loop<T: Transport>(
         from_config = config.announce.capacity_bps,
         effective = announce_capacity,
         cap_percent = config.announce.rate_cap_percent,
-        "ANNOUNCE-CAP-BANDWIDTH: полоса для бюджета announce'ов"
+        "ANNOUNCE-CAP-BANDWIDTH: bandwidth for the announce budget"
     );
     let announce_limiter = AnnounceRateLimiter::new(
         announce_capacity,
@@ -4586,7 +4586,7 @@ pub async fn node_loop<T: Transport>(
                     }
                     if let Err(e) = store.blocked_send_trim_peer(&q.peer, got) {
                         warn!(source = %hex::encode(q.peer), error = %e,
-                            "A5-HOLD: зеркало не усечено по потолку — ОЗУ и диск разошлись");
+                            "A5-HOLD: mirror not truncated to the ceiling — RAM and disk diverged");
                     }
                 }
                 if got == 0 {
@@ -4602,11 +4602,11 @@ pub async fn node_loop<T: Transport>(
             if wires > 0 || refused > 0 {
                 info!(
                     peers = blocked_sends.len(),
-                    wires, refused, "A5-HOLD: придержанные отправки пережили рестарт"
+                    wires, refused, "A5-HOLD: held sends survived a restart"
                 );
             }
         }
-        Err(e) => warn!(error = %e, "A5-HOLD: зеркало придержанных отправок не прочитано"),
+        Err(e) => warn!(error = %e, "A5-HOLD: held-sends mirror not read"),
     }
     match store.held_inbound_load_all() {
         Ok(spooled) => {
@@ -4631,18 +4631,18 @@ pub async fn node_loop<T: Transport>(
                     }
                     if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
                         warn!(source = %hex::encode(q.peer), error = %e,
-                            "A5-HOLD: зеркало входящих не усечено — ОЗУ и диск разошлись");
+                            "A5-HOLD: inbound mirror not truncated — RAM and disk diverged");
                     }
                 }
             }
             if restored > 0 || refused > 0 {
                 info!(
                     restored,
-                    refused, "A5-HOLD: придержанные входящие пережили рестарт"
+                    refused, "A5-HOLD: held inbound survived a restart"
                 );
             }
         }
-        Err(e) => warn!(error = %e, "A5-HOLD: зеркало придержанных входящих не прочитано"),
+        Err(e) => warn!(error = %e, "A5-HOLD: held-inbound mirror not read"),
     }
     // ANNOUNCE-A3b (the responder's side): on which Links the bundle has already been
     // handed out. A repeat request on the same Link is an idempotent no-op, not a
@@ -5133,7 +5133,7 @@ pub async fn node_loop<T: Transport>(
                             tracing::debug!(
                                 ?from,
                                 destination = %hex::encode(a.destination_hash),
-                                "визитка о нашем адресе — не пишем и не ретранслируем"
+                                "card about our address — not written and not relayed"
                             );
                             continue;
                         }
@@ -5421,7 +5421,7 @@ fn note_ratchet_link_closed(
             info!(
                 dest = %hex::encode(dest_hash),
                 link_id = %hex::encode(link_id),
-                "A-S4c2: Link умер — Established-сессия отвязана (resume через restore-LR)"
+                "A-S4c2: Link died — Established session unbound (resume via restore-LR)"
             );
         }
         None => {}
@@ -5601,7 +5601,8 @@ async fn send_ratchet_stage<T: Transport>(
     let Some(rctx) = resource_links.get_mut(&link_id) else {
         warn!(
             link_id = %hex::encode(link_id),
-            "RELAY-DOES-NOT-CHECK-MTU: негабаритная handshake-стадия без Resource-контекста на Link'е, drop"
+            "RELAY-DOES-NOT-CHECK-MTU: oversized handshake stage without Resource context on the \
+                Link, drop"
         );
         return;
     };
@@ -5654,7 +5655,7 @@ async fn announce_a4_gate<T: Transport>(
     }
     info!(
         peer = %hex::encode(peer),
-        "A4: handshake от непроверенной личности — сперва её PQ-бандл"
+        "A4: handshake from an unverified identity — its PQ bundle first"
     );
     // The peer is alive and has just written: the Link must not go stale because we
     // deferred the answer.
@@ -5718,7 +5719,7 @@ async fn apply_ratchet_actions<T: Transport>(
                 // current session.
                 if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
                     warn!(error = %e,
-                        "MSGR-DELIVERY: сброс кадров после establish не удался");
+                        "MSGR-DELIVERY: frame reset after establish failed");
                 }
                 // PKT-F19: this peer's rows are sendable again: lift the backoff
                 // and push them through with the nearest flush tick.
@@ -5907,7 +5908,7 @@ async fn initiate_ratchet_link<T: Transport>(
     if !lr_in_flight && ratchet_registry.clear_orphaned_initiator(&dest_hash) {
         tracing::debug!(
             dest = %hex::encode(dest_hash),
-            "SIM-FIND-9: снят осиротевший PendingInitiator (LR умер по TTL)"
+            "SIM-FIND-9: orphaned PendingInitiator removed (LR died by TTL)"
         );
     }
     match ratchet_registry.start_initiator(dest_hash, me) {
@@ -5917,7 +5918,7 @@ async fn initiate_ratchet_link<T: Transport>(
             // would mean a second handshake to the same peer.
             tracing::debug!(
                 dest = %hex::encode(dest_hash),
-                "handshake уже в полёте — повторный establish пропущен"
+                "handshake already in flight — repeated establish skipped"
             );
             return;
         }
@@ -5995,7 +5996,8 @@ fn note_prekey_intent(
             warn!(
                 dest = %hex::encode(dest_hash),
                 error = %e,
-                "BUNDLE-B-LAZY-PULL: намерение не сохранено (locked store?) — часть Б приедет при следующей встрече"
+                "BUNDLE-B-LAZY-PULL: intent not saved (locked store?) — part B will arrive at \
+                    the next meeting"
             );
         }
     }
@@ -6019,7 +6021,7 @@ async fn initiate_bundle_pull<T: Transport>(
     if bundle_pulls.values().any(|p| p.peer == dest_hash) {
         info!(
             dest = %hex::encode(dest_hash),
-            "A3b: подтяжка бандла уже идёт, идемпотентный игнор"
+            "A3b: bundle pull already in progress, idempotent ignore"
         );
         return;
     }
@@ -6202,7 +6204,7 @@ async fn begin_secure_establish<T: Transport>(
         PqReadiness::NeedsBundle(core_pub) => {
             info!(
                 dest = %hex::encode(dest_hash),
-                "A4: личность пира не проверена — сперва PQ-бандл, handshake после"
+                "A4: peer identity not verified — PQ bundle first, handshake after"
             );
             // The storage node is asked about it too once the owner is past
             // (`FIRST-SEND-NEVER-ASKS-STORAGE-NODE`).
@@ -6287,7 +6289,7 @@ async fn resume_send_after_bundle<T: Transport>(
     }
     info!(
         dest = %hex::encode(peer),
-        "A4: личность проверена бандлом — поднимаем secure-сессию под ждущую отправку"
+        "A4: identity verified by bundle — raising a secure session for the waiting send"
     );
     begin_secure_establish(
         peer,
@@ -6328,14 +6330,14 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
     let rows = match store.spool_list() {
         Ok(r) => r,
         Err(e) => {
-            warn!(error = %e, "FT-net4: spool_list на drain failed — пропуск");
+            warn!(error = %e, "FT-net4: spool_list on drain failed — skipped");
             return events;
         }
     };
     if rows.is_empty() {
         return events;
     }
-    info!(count = rows.len(), "FT-net4: drain inbound spool на unlock");
+    info!(count = rows.len(), "FT-net4: drain inbound spool on unlock");
     for (id, sealed) in rows {
         let rec = match crate::spool::unseal(me, &sealed) {
             Ok(crate::spool::SpoolEntry::Lxmf(r)) => r,
@@ -6351,7 +6353,7 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
-                    "FT-net4: spool unseal/decode failed — удаляю poison-строку");
+                    "FT-net4: spool unseal/decode failed — deleting poison row");
                 if let Err(e2) = store.spool_delete(id) {
                     warn!(error = %e2, spool_id = id, "FT-net4: spool_delete (poison) failed");
                 }
@@ -6382,17 +6384,17 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             Ok(None) => {
                 debug!(
                     spool_id = id,
-                    "drain: дубль входящего — строка снята без emit'а"
+                    "drain: duplicate incoming — row removed without emit"
                 );
                 if let Err(e) = store.spool_delete(id) {
-                    warn!(error = %e, spool_id = id, "spool_delete (дубль) failed");
+                    warn!(error = %e, spool_id = id, "spool_delete (duplicate) failed");
                 }
             }
             Ok(Some(_inbox_id)) => {
                 // insert→delete→emit (idempotency, see the doc above).
                 if let Err(e) = store.spool_delete(id) {
                     warn!(error = %e, spool_id = id,
-                        "FT-net4: spool_delete после insert failed (возможен дубль)");
+                        "FT-net4: spool_delete after insert failed (duplicate possible)");
                 }
                 // reply_quote round trip Vec<u8> → Option<String> for the UI event
                 // (persisted above via &[u8], lossless; invalid UTF-8 → None).
@@ -6424,7 +6426,7 @@ fn drain_inbound_spool_sync(store: &min_store::Store, me: &PrivateIdentity) -> V
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,
-                    "FT-net4: drain inbox_insert failed — оставляю строку для retry");
+                    "FT-net4: drain inbox_insert failed — keeping row for retry");
             }
         }
     }
@@ -6471,7 +6473,7 @@ async fn handle_dek_unlock(
     // unlock is a cheap in-memory operation (restoring the DEK), safe on the
     // executor thread. The heavy drain goes to spawn_blocking below.
     store.unlock(*dek.expose());
-    info!("SEC-9: Store unlocked — at-rest операции возобновлены");
+    info!("SEC-9: Store unlocked — at-rest operations resumed");
     let (store, events) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let evs = drain_inbound_spool_sync(&store, &me);
         (store, evs)
@@ -6539,7 +6541,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         warn!(
             files = files.len(),
             send_id = %send_id,
-            "QUEUE-REBUILD: список вложений длиннее одного — очередь его не переживёт"
+            "QUEUE-REBUILD: attachment list longer than one — the queue will not survive it"
         );
         emit(
             events_tx,
@@ -6580,7 +6582,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         if probe.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
             warn!(
                 len = probe.len(),
-                "PKT-F12-mtu-policy: 1-1 вложение больше Resource MAX_EFFICIENT_SIZE"
+                "PKT-F12-mtu-policy: 1-1 attachment larger than Resource MAX_EFFICIENT_SIZE"
             );
             emit(
                 events_tx,
@@ -6730,7 +6732,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         );
         let msg_hash = min_identity::truncated_hash(&queued_wire);
         if let Err(e) = store.outbox_set_msg_hash(outbox_id, &msg_hash) {
-            warn!(error = %e, outbox_id, "PKT-F9: msg_hash не записан при постановке в очередь");
+            warn!(error = %e, outbox_id, "PKT-F9: msg_hash not recorded when queued");
         }
     }
     let evicted = enforce_secure_send_caps(pending_secure_send, recipient_hash);
@@ -6791,7 +6793,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
             info!(
                 dest = %hex::encode(recipient_hash),
-                "P1b: secure 1-1 send, path MISS — PathRequest broadcast, ждём resolve"
+                "P1b: secure 1-1 send, path MISS — PathRequest broadcast, waiting for resolve"
             );
         }
     }
@@ -6857,7 +6859,7 @@ async fn delivery_tick<T: Transport>(
     let due = match store.outbox_due_unacked(now_ms, DELIVERY_TICK_BATCH) {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "MSGR-DELIVERY: выборка неподтверждённых сорвалась");
+            warn!(error = %e, "MSGR-DELIVERY: fetch of unconfirmed rows failed");
             return (store, registry, needs_establish);
         }
     };
@@ -6877,14 +6879,14 @@ async fn delivery_tick<T: Transport>(
         // call. Each field is read where it is needed.
         if delivery.queue_expired(row.created_at_ms, now_ms) {
             if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
-                warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead сорвался");
+                warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead failed");
                 continue;
             }
             info!(
                 outbox_id = row.id,
                 peer = %hex::encode(row.dest_hash),
                 attempts = row.attempts,
-                "MSGR-DELIVERY: истёк срок очереди — не доставлено",
+                "MSGR-DELIVERY: queue term expired — not delivered",
             );
             if let Some(send_id) = row.send_id.clone() {
                 emit(
@@ -6992,7 +6994,7 @@ async fn delivery_tick<T: Transport>(
                     outbox_id = row.id,
                     peer = %hex::encode(row.dest_hash),
                     reason = why.as_str(),
-                    "hand-off на propagation-ноду не собран — строка остаётся в очереди",
+                    "hand-off to the propagation node not assembled — row stays queued",
                 );
                 // `PREKEY-NO-USER-SURFACE`: the same, outwards. Until this line the state
                 // "the letter is waiting for the addressee" lived only in `debug!` and in the
@@ -7026,7 +7028,7 @@ async fn delivery_tick<T: Transport>(
                 // must remain the moment of the FIRST one.
                 if let Err(e) = store.outbox_mark_waiting_peer(row.id, clock.unix_ms_i64()) {
                     warn!(outbox_id = row.id, error = %e,
-                        "OFFLINE-WAIT: отметка ожидания не легла — пузырь соврёт после рестарта");
+                        "OFFLINE-WAIT: wait mark not written — the bubble will lie after restart");
                 }
             } else {
                 // The reverse transition is the only one that must clear the mark in place:
@@ -7036,7 +7038,7 @@ async fn delivery_tick<T: Transport>(
                 // (status + mark) screens them out.
                 if let Err(e) = store.outbox_clear_waiting_peer(row.id) {
                     warn!(outbox_id = row.id, error = %e,
-                        "OFFLINE-WAIT: отметка ожидания не снята — пузырь застрянет на ожидании");
+                        "OFFLINE-WAIT: wait mark not cleared — the bubble will stay stuck waiting");
                 }
             }
             let handoff = target.ok().zip(load_queued_message(&store, row.id));
@@ -7062,7 +7064,8 @@ async fn delivery_tick<T: Transport>(
                         outbox_id = row.id,
                         peer = %hex::encode(row.dest_hash),
                         attempts = row.attempts,
-                        "PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: молчание ⇒ конверт на propagation-ноду",
+                        "PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: silence ⇒ envelope to the \
+                            propagation node",
                     );
                 }
             }
@@ -7156,15 +7159,15 @@ async fn delivery_tick<T: Transport>(
                             outbox_id = row.id,
                             peer = %hex::encode(row.dest_hash),
                             attempts = row.attempts,
-                            "MSGR-DELIVERY: повтор отправки",
+                            "MSGR-DELIVERY: send retry",
                         );
                     }
                     Err(e) => debug!(
                         error = %e,
                         outbox_id = row.id,
                         peer = %hex::encode(row.dest_hash),
-                        "PKT-F21: сохранённый кадр принадлежит Resource-пути — \
-                         повтор одним пакетом отменён",
+                        "PKT-F21: saved frame belongs to the Resource path — single-packet retry \
+                            cancelled",
                     ),
                 }
             } else if !registry.is_established(&row.dest_hash)
@@ -7183,7 +7186,7 @@ async fn delivery_tick<T: Transport>(
         // into continuous radio noise.
         let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
         if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
-            warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule сорвался");
+            warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule failed");
         }
     }
     (store, registry, needs_establish)
@@ -7282,14 +7285,14 @@ fn load_queued_message(store: &min_store::Store, outbox_id: i64) -> Option<Queue
         Ok(Some(r)) => r,
         Ok(None) => return None,
         Err(e) => {
-            warn!(error = %e, outbox_id, "MSGR-DELIVERY: строка очереди не читается");
+            warn!(error = %e, outbox_id, "MSGR-DELIVERY: queue row unreadable");
             return None;
         }
     };
     let Some(wire_ts) = row.lxmf_timestamp_f64 else {
         debug!(
             outbox_id,
-            "MSGR-DELIVERY: строка без wire-timestamp — пропуск"
+            "MSGR-DELIVERY: row without wire timestamp — skipped"
         );
         return None;
     };
@@ -7373,12 +7376,12 @@ fn fail_upload_attempt(
         Ok(false) => debug!(
             outbox_id,
             reason = store_reason,
-            "PKT-F9: попытка передачи не сложилась — строка остаётся в очереди",
+            "PKT-F9: transfer attempt failed — row stays queued",
         ),
         // The fate of the row is unknown ⇒ stay silent: a `Failed` on a live queue row would
         // be a lie in the UI, while a "Sending" on a dead one will be corrected by the outbox tick.
         Err(e) => warn!(error = %e, outbox_id,
-            "PKT-F9: outbox_mark_dead_unless_queued сорвался"),
+            "PKT-F9: outbox_mark_dead_unless_queued failed"),
     }
 }
 
@@ -7403,7 +7406,7 @@ async fn send_upload_verdict<T: Transport>(
     ) else {
         warn!(
             link_id = %hex::encode(link_id),
-            "PKT-F10b: вердикт по заливке вынесен, но Link уже мёртв — сказать некому"
+            "PKT-F10b: upload verdict reached, but the Link is already dead — nobody to tell"
         );
         return;
     };
@@ -7417,7 +7420,7 @@ async fn send_upload_verdict<T: Transport>(
     info!(
         link_id = %hex::encode(link_id),
         code = format!("0x{:02X}", verdict.to_byte()),
-        "PKT-F10b: исход заливки назван клиенту"
+        "PKT-F10b: upload outcome reported to the client"
     );
 }
 
@@ -7472,7 +7475,7 @@ fn apply_upload_verdict(
     let Some(tracked) = tracked_uploads.get(&link_id) else {
         debug!(
             link_id = %hex::encode(link_id),
-            "PKT-F10b: вердикт на Link'е без нашей заливки — относить не к чему"
+            "PKT-F10b: verdict on a Link without our upload — nothing to attribute it to"
         );
         return;
     };
@@ -7486,8 +7489,8 @@ fn apply_upload_verdict(
         warn!(
             link_id = %hex::encode(link_id),
             outbox_id = tracked.outbox_id,
-            "PKT-F10b: `Accepted` раньше Resource-proof'а заливки — байты ноде \
-             ещё не отданы, строка очереди остаётся в расписании"
+            "PKT-F10b: `Accepted` before the upload's Resource proof — bytes not yet handed to \
+                the node, row stays scheduled"
         );
         return;
     }
@@ -7495,7 +7498,7 @@ fn apply_upload_verdict(
         send_id, outbox_id, ..
     } = tracked_uploads
         .remove(&link_id)
-        .expect("запись только что читалась по этому же ключу");
+        .expect("the record was just read under this same key");
     let reject = match verdict {
         crate::propagation::UploadVerdict::Accepted => {
             // The terminal of the offline path, and it is NOT `Delivered`: the envelope lies on
@@ -7507,10 +7510,10 @@ fn apply_upload_verdict(
                     outbox_id,
                     send_id = %send_id,
                     moved,
-                    "нода приняла заливку на хранение"
+                    "node accepted the upload for storage"
                 ),
                 Err(e) => warn!(error = %e, outbox_id,
-                    "outbox_mark_stored_on_node сорвался"),
+                    "outbox_mark_stored_on_node failed"),
             }
             emit(
                 events_tx,
@@ -7526,10 +7529,10 @@ fn apply_upload_verdict(
     match store.outbox_mark_dead_unless_queued(outbox_id, reject.reason()) {
         Ok(dead) => debug!(
             outbox_id,
-            dead, "PKT-F10b: заливка отвергнута нодой — судьба строки очереди"
+            dead, "PKT-F10b: upload rejected by the node — fate of the queue row"
         ),
         Err(e) => warn!(error = %e, outbox_id,
-            "PKT-F10b: outbox_mark_dead_unless_queued сорвался"),
+            "PKT-F10b: outbox_mark_dead_unless_queued failed"),
     }
     emit(
         events_tx,
@@ -7573,7 +7576,7 @@ fn redrive_delivery_queue(
     let backoff = match store.outbox_redrive_retried(peer_dest, now_ms) {
         Ok(n) => n,
         Err(e) => {
-            warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался");
+            warn!(error = %e, "MSGR-DELIVERY: queue re-drive failed");
             return;
         }
     };
@@ -7581,7 +7584,7 @@ fn redrive_delivery_queue(
         match store.outbox_redrive_unacked(peer_dest, now_ms) {
             Ok(n) => n,
             Err(e) => {
-                warn!(error = %e, "MSGR-DELIVERY: re-drive очереди сорвался");
+                warn!(error = %e, "MSGR-DELIVERY: queue re-drive failed");
                 0
             }
         }
@@ -7596,7 +7599,7 @@ fn redrive_delivery_queue(
             peer = %hex::encode(peer_dest),
             rows_backoff = backoff,
             rows_ack_window = ack_window,
-            "MSGR-DELIVERY: пир вернулся — очередь подтянута",
+            "MSGR-DELIVERY: peer is back — queue pulled up",
         );
     }
 }
@@ -7615,9 +7618,9 @@ fn redrive_after_session_up(store: &min_store::Store, peer_dest: [u8; ADDRESS_LE
         Ok(n) => debug!(
             peer = %hex::encode(peer_dest),
             rows = n,
-            "PKT-F19: сессия поднялась — очередь снята с backoff'а",
+            "PKT-F19: session up — queue removed from backoff",
         ),
-        Err(e) => warn!(error = %e, "PKT-F19: re-drive после establish сорвался"),
+        Err(e) => warn!(error = %e, "PKT-F19: re-drive after establish failed"),
     }
 }
 
@@ -7645,7 +7648,7 @@ async fn send_delivery_acks<T: Transport>(
         if !registry.is_established(&peer_dest) {
             debug!(
                 peer = %hex::encode(peer_dest),
-                "MSGR-DELIVERY: сессия ушла до отправки ACK — отправитель повторит",
+                "MSGR-DELIVERY: session went away before ACK was sent — sender will retry",
             );
             continue;
         }
@@ -7667,7 +7670,7 @@ async fn send_delivery_acks<T: Transport>(
         else {
             warn!(
                 peer = %hex::encode(peer_dest),
-                "MSGR-DELIVERY: encrypt ACK не дал SendOnLink — пропуск",
+                "MSGR-DELIVERY: encrypt ACK did not yield SendOnLink — skipped",
             );
             continue;
         };
@@ -7677,7 +7680,7 @@ async fn send_delivery_acks<T: Transport>(
         ) else {
             warn!(
                 link = %hex::encode(link_id),
-                "MSGR-DELIVERY: Link умер до отправки ACK — отправитель повторит",
+                "MSGR-DELIVERY: Link died before ACK was sent — sender will retry",
             );
             continue;
         };
@@ -7692,7 +7695,7 @@ async fn send_delivery_acks<T: Transport>(
         debug!(
             peer = %hex::encode(peer_dest),
             msg_hash = %hex::encode(msg_hash),
-            "MSGR-DELIVERY: ACK отправлен",
+            "MSGR-DELIVERY: ACK sent",
         );
     }
     (store, registry)
@@ -7834,7 +7837,7 @@ async fn transmit_secure_lxmf<T: Transport>(
     if via_resource && lxmf_wire.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(
             len = lxmf_wire.len(),
-            has_attach, "PKT-F12-mtu-policy: тело больше Resource MAX_EFFICIENT_SIZE"
+            has_attach, "PKT-F12-mtu-policy: body larger than Resource MAX_EFFICIENT_SIZE"
         );
         emit(
             events_tx,
@@ -7858,7 +7861,7 @@ async fn transmit_secure_lxmf<T: Transport>(
     // queue to a returning addressee did not revive at all.
     if let Some(id) = outbox_id {
         if let Err(e) = store.outbox_set_msg_hash(id, &msg_hash) {
-            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: msg_hash не записан");
+            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: msg_hash not recorded");
         }
     }
     // MSGR-DELIVERY (SIM-FIND-8): the Link to the addressee is dead (he has left the
@@ -7875,7 +7878,7 @@ async fn transmit_secure_lxmf<T: Transport>(
     if !link_alive && outbox_id.is_some() {
         debug!(
             peer = %hex::encode(recipient_hash),
-            "MSGR-DELIVERY: Link мёртв — откладываем шифрование до возвращения адресата",
+            "MSGR-DELIVERY: Link dead — deferring encryption until the recipient returns",
         );
         emit(
             events_tx,
@@ -7943,7 +7946,7 @@ async fn transmit_secure_lxmf<T: Transport>(
     // recipient derives the same hash from the decrypted body and returns it in the ACK.
     if let Some((id, delivery)) = outbox {
         if let Err(e) = store.outbox_set_retry_frame(id, &plain, wrapper_flags, &msg_hash) {
-            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: retry-кадр не сохранён — повтор будет требовать re-encrypt");
+            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: retry frame not saved — retry will require re-encrypt");
         }
         // The move to in_flight is needed for rows from the `pending_secure_send` queue
         // (they have stayed pending since they were enqueued); for freshly promoted ones it
@@ -8078,7 +8081,7 @@ async fn transmit_secure_lxmf<T: Transport>(
             link_id = %hex::encode(link_id),
             body = lxmf_len,
             ct = plain.len(),
-            "PKT-F12-mtu-policy: длинное тело → Resource поверх secure-Link"
+            "PKT-F12-mtu-policy: long body → Resource over secure Link"
         );
         emit(
             events_tx,
@@ -8619,7 +8622,7 @@ async fn try_pq_offline_propagation<T: Transport>(
                 send_id = %item.send_id,
                 announced = cost,
                 max = crate::config::MAX_ACCEPTED_STAMP_COST,
-                "PKT-F10d G6: узел просит цену выше потолка — заливка не делается"
+                "PKT-F10d G6: node asks a price above the ceiling — upload not made"
             );
             return false;
         }
@@ -8627,7 +8630,7 @@ async fn try_pq_offline_propagation<T: Transport>(
             info!(
                 announced = cost,
                 configured = propagation_cfg.stamp_cost,
-                "PKT-F10d G6: платим объявленную узлом цену, не свою"
+                "PKT-F10d G6: paying the price the node announced, not our own"
             );
         }
         let material = crate::stamp::envelope_stamp_material(&envelope);
@@ -8735,7 +8738,7 @@ async fn try_pq_offline_propagation<T: Transport>(
                 %send_id,
                 node = %hex::encode(node_dest),
                 ?reason,
-                "P3-C.2: PQ-канал до ноды не поднят — конверт не уехал"
+                "P3-C.2: PQ channel to the node not raised — envelope not sent"
             );
             false
         }
@@ -8960,7 +8963,8 @@ async fn deliver_propagation_queue<T: Transport>(
             dest = %hex::encode(dest_hash),
             deferred,
             cap,
-            "PROP-DELIVERY-FANOUT-UNCAPPED: очередь глубже потолка — остаток ждёт слота"
+            "PROP-DELIVERY-FANOUT-UNCAPPED: queue deeper than the ceiling — remainder waits for \
+                a slot"
         );
     }
     deferred > 0
@@ -9019,7 +9023,7 @@ async fn begin_propagation_sync<T: Transport>(
     // for the upgrade. The question is the same, "is a round already under way?", and the
     // price of the second one grew from 212 B to 16.5 KB.
     if state.client_legs.is_syncing() || !state.sync_links.is_empty() {
-        debug!("PKT-F10d G1: sync к propagation-ноде уже идёт, второй не поднимаем");
+        debug!("PKT-F10d G1: sync to the propagation node already running, not starting a second");
         return;
     }
     let no_node = |reason: &str| {
@@ -9089,7 +9093,7 @@ async fn begin_propagation_sync<T: Transport>(
             info!(
                 node = %hex::encode(node_dest),
                 link_id = %hex::encode(link_id),
-                "PKT-F10d G1: sync-Link к propagation-ноде инициирован (PQ, fail-closed)"
+                "PKT-F10d G1: sync Link to the propagation node initiated (PQ, fail-closed)"
             );
             emit(
                 events_tx,
@@ -9256,7 +9260,7 @@ async fn serve_sync_request<T: Transport>(
         Ok(p) => p,
         Err(e) => {
             warn!(link_id = %hex::encode(link_id), error = %e,
-                "PKT-F10d G1: /get payload не разобран");
+                "PKT-F10d G1: /get payload not parsed");
             throttle.record_reject(vi, now);
             let op = SyncRequest::peek_op(&payload).unwrap_or(SyncOp::List);
             transport
@@ -9273,7 +9277,7 @@ async fn serve_sync_request<T: Transport>(
     if throttle.is_throttled(vi, now) {
         warn!(
             link_id = %hex::encode(link_id),
-            "PROP throttle: /get отклонён — личность временно ограничена"
+            "PROP throttle: /get rejected — identity temporarily limited"
         );
         transport
             .broadcast(respond(SyncResponse::error(parsed.op, SyncStatus::Throttled)).to_bytes())
@@ -9287,7 +9291,7 @@ async fn serve_sync_request<T: Transport>(
             link_id = %hex::encode(link_id),
             dest = %hex::encode(parsed.dest_hash),
             status = ?auth,
-            "PKT-F10d G1: /get отклонён — владение адресом не доказано"
+            "PKT-F10d G1: /get rejected — address ownership not proven"
         );
         throttle.record_reject(vi, now);
         transport
@@ -9332,7 +9336,8 @@ async fn serve_sync_request<T: Transport>(
                 // (`PROP-SYNC-LEGACY-TID`).
                 warn!(
                     skipped = index.skipped_foreign_width,
-                    "PKT-F10d G1: строки очереди с чужой шириной transient_id — синк их не адресует"
+                    "PKT-F10d G1: queue rows with a foreign transient_id width — sync does not \
+                        address them"
                 );
             }
             let entries: Vec<SyncEntry> = index
@@ -9352,7 +9357,7 @@ async fn serve_sync_request<T: Transport>(
                 dest = %hex::encode(parsed.dest_hash),
                 n = entries.len(),
                 in_flight = in_flight.len(),
-                "PKT-F10d G1: /get список отдан клиенту"
+                "PKT-F10d G1: /get list handed to the client"
             );
             transport
                 .broadcast(respond(SyncResponse::list(entries)).to_bytes())
@@ -9376,7 +9381,8 @@ async fn serve_sync_request<T: Transport>(
                 if in_flight.contains(tid.as_slice()) {
                     tracing::debug!(
                         tid = %hex::encode(tid),
-                        "PKT-F10d G1: конверт уже летит по этому Link'у — повтор не заводим"
+                        "PKT-F10d G1: envelope already flying over this Link — not queuing a \
+                            repeat"
                     );
                     continue;
                 }
@@ -9384,7 +9390,7 @@ async fn serve_sync_request<T: Transport>(
                     Ok(Some(envelope)) => to_send.push((tid.to_vec(), envelope)),
                     Ok(None) => tracing::debug!(
                         tid = %hex::encode(tid),
-                        "PKT-F10d G1: запрошенного конверта нет (или он чужой)"
+                        "PKT-F10d G1: requested envelope absent (or foreign)"
                     ),
                     Err(e) => warn!(error = %e, "PKT-F10d G1: propagation_get_for_dest failed"),
                 }
@@ -9407,17 +9413,18 @@ async fn serve_sync_request<T: Transport>(
                         info!(
                             link_id = %hex::encode(link_id),
                             tid = %hex::encode(&tid),
-                            "PKT-F10d G1: конверт отдан по клиентскому запросу (Resource, delete-on-proof)"
+                            "PKT-F10d G1: envelope handed over on client request (Resource, \
+                                delete-on-proof)"
                         );
                     }
                     // RES-OUTGOING-NOT-SERIALIZED measurement: the Link is busy, the envelope
                     // was queued at rctx and starts on its own at the next tick, not a failure.
                     Ok(None) => tracing::debug!(
                         tid = %hex::encode(&tid),
-                        "PKT-F10d G1: start_send_delivery отложен (serialize_outgoing, Link занят)"
+                        "PKT-F10d G1: start_send_delivery deferred (serialize_outgoing, Link busy)"
                     ),
                     Err(e) => warn!(error = %e, tid = %hex::encode(&tid),
-                        "PKT-F10d G1: start_send_delivery на sync-Link'е не собрался"),
+                        "PKT-F10d G1: start_send_delivery on the sync Link did not assemble"),
                 }
             }
         }
@@ -9447,7 +9454,7 @@ async fn advance_sync_response<T: Transport>(
         // the beginning (and so on in a loop).
         tracing::debug!(
             link_id = %hex::encode(link_id),
-            "PKT-F10d G1: RESPONSE с чужим request_id — drop"
+            "PKT-F10d G1: RESPONSE with a foreign request_id — drop"
         );
         return;
     }
@@ -9493,7 +9500,7 @@ async fn advance_sync_response<T: Transport>(
                         if send_sync_request(link_id, &req, transport, clock, state).await {
                             info!(
                                 link_id = %hex::encode(link_id),
-                                "SYNC-IDENTIFY-RETRY: LINKIDENTIFY потерян, переотправлен, синк повторён"
+                                "SYNC-IDENTIFY-RETRY: LINKIDENTIFY lost, re-sent, sync retried"
                             );
                             return;
                         }
@@ -9502,7 +9509,7 @@ async fn advance_sync_response<T: Transport>(
                         return;
                     }
                     Err(e) => warn!(error = %e,
-                        "SYNC-IDENTIFY-RETRY: build_identify_packet failed — честный Failed"),
+                        "SYNC-IDENTIFY-RETRY: build_identify_packet failed — an honest Failed"),
                 }
             }
         }
@@ -9512,7 +9519,7 @@ async fn advance_sync_response<T: Transport>(
         warn!(
             link_id = %hex::encode(link_id),
             status = ?parsed.status,
-            "PKT-F10d G1: нода отказала в синке"
+            "PKT-F10d G1: node refused the sync"
         );
         state.sync_links.remove(&link_id);
         emit(events_tx, fail(parsed.status.reason().to_string()));
@@ -9591,7 +9598,7 @@ async fn advance_sync_response<T: Transport>(
             }
             info!(
                 available,
-                wanted, page_was_full, "PKT-F10d G1: список получен → запрошены тела"
+                wanted, page_was_full, "PKT-F10d G1: list received → bodies requested"
             );
             emit(
                 events_tx,
@@ -9603,7 +9610,7 @@ async fn advance_sync_response<T: Transport>(
         SyncOp::Want => {
             info!(
                 accepted = parsed.accepted,
-                "PKT-F10d G1: нода приняла запрос тел — ждём Resource"
+                "PKT-F10d G1: node accepted the body request — waiting for Resource"
             );
             // `PKT-F10d-G1-SYNC-CAP`: the bodies are already travelling as Resources and will
             // become
@@ -9637,7 +9644,8 @@ async fn advance_sync_response<T: Transport>(
                 warn!(
                     rounds,
                     cap = MAX_SYNC_ROUNDS,
-                    "PKT-F10d G1: потолок страниц одного синка — остаток заберёт продолжение"
+                    "PKT-F10d G1: page ceiling of one sync — the remainder will be taken by the \
+                        continuation"
                 );
                 state.sync_links.remove(&link_id);
                 state.sync_debt.cut_by_cap(tokio::time::Instant::now());
@@ -9662,10 +9670,7 @@ async fn advance_sync_response<T: Transport>(
                 );
                 return;
             }
-            info!(
-                rounds,
-                "PKT-F10d G1: страница была полной → запрошена следующая"
-            );
+            info!(rounds, "PKT-F10d G1: page was full → next one requested");
             emit(
                 events_tx,
                 NodeEvent::PropagationSyncState {
@@ -9740,8 +9745,8 @@ async fn ingest_secure_app_body<T: Transport>(
     if lxmf.needs_bundle {
         warn!(
             peer = %hex::encode(peer_dest),
-            "A5-HOLD: secure-путь отдал непроверяемого отправителя — \
-             инвариант A4 нарушен, сообщение НЕ принято"
+            "A5-HOLD: secure path handed over an unverifiable sender — A4 invariant broken, \
+                message NOT accepted"
         );
         return;
     }
@@ -9895,7 +9900,7 @@ fn prepare_relay_copies(
         warn!(
             roster = %roster_id_hex,
             source = %hex::encode(lxmf.source_hash),
-            "relay: заявленный автор не подписывал это сообщение — drop"
+            "relay: the claimed author did not sign this message — drop"
         );
         return Vec::new();
     }
@@ -9904,7 +9909,7 @@ fn prepare_relay_copies(
     // error of the block table ⇒ fail-closed drop (like the other store errors in this function).
     match store.roster_is_blocked(&rid, &rel_from_bytes) {
         Ok(true) => {
-            warn!(roster = %roster_id_hex, "relay: автор заблокирован owner'ом — drop");
+            warn!(roster = %roster_id_hex, "relay: author blocked by the owner — drop");
             return Vec::new();
         }
         Ok(false) => {}
@@ -10487,7 +10492,7 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
             Ok(e) if !e.is_empty() => e,
             Ok(_) => break,
             Err(e) => {
-                tracing::warn!(error = %e, "не удалось прочитать очередь ожидания транспорта");
+                tracing::warn!(error = %e, "failed to read the transport wait queue");
                 break;
             }
         };
@@ -10498,17 +10503,14 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
                 // insert),
                 // and there is no way to remove it either: the DELETE gate goes by `send_id`. We
                 // complain loudly.
-                tracing::warn!(
-                    outbox_id = entry.id,
-                    "строка ожидания без send_id — пропуск"
-                );
+                tracing::warn!(outbox_id = entry.id, "wait row without send_id — skipped");
                 continue;
             };
             match state.store.outbox_drop_awaiting_transport(&send_id) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(e) => {
-                    tracing::warn!(error = %e, %send_id, "снять строку с ожидания не удалось");
+                    tracing::warn!(error = %e, %send_id, "failed to remove the wait row");
                     continue;
                 }
             }
@@ -10556,7 +10558,7 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
                     ..
                 } = cmd
                 else {
-                    unreachable!("подтверждено паттерном выше")
+                    unreachable!("confirmed by the pattern above")
                 };
                 let (st, reg) = handle_send_lxmf_secure_routed(
                     clock,
@@ -10601,7 +10603,7 @@ async fn drain_awaiting_transport_at_startup<T: Transport>(
         }
     }
     if total > 0 {
-        tracing::info!(total, "разобрана очередь ожидания транспорта (без предела)");
+        tracing::info!(total, "transport wait queue parsed (without limit)");
     }
 }
 
@@ -10650,7 +10652,7 @@ async fn replay_held_inbound<T: Transport>(
         warn!(
             source = %hex::encode(peer),
             error = %e,
-            "A5-HOLD: зеркало придержанных входящих не снято — рестарт разберёт их повторно"
+            "A5-HOLD: held-inbound mirror not removed — restart will re-process them"
         );
     }
     if wires.is_empty() {
@@ -10678,7 +10680,7 @@ async fn replay_held_inbound<T: Transport>(
         if lxmf.needs_bundle {
             warn!(
                 peer = %hex::encode(peer),
-                "A5: придержанное так и не проверяется после привязки — НЕ принято"
+                "A5: held item still not verified after binding — NOT accepted"
             );
             continue;
         }
@@ -10725,7 +10727,7 @@ async fn replay_held_inbound<T: Transport>(
         peer = %hex::encode(peer),
         total,
         parsed,
-        "A5: придержанное разобрано после привязки"
+        "A5: held item parsed after binding"
     );
     for held in released_pairs {
         recv_pair::take_carried_pair(
@@ -10779,13 +10781,13 @@ async fn drive_held_inbound<T: Transport>(
             warn!(
                 source = %hex::encode(peer),
                 error = %e,
-                "A5-HOLD: зеркало протухшего входящего не снято — рестарт воскресит его"
+                "A5-HOLD: stale inbound mirror not removed — restart will revive it"
             );
         }
         warn!(
             source = %hex::encode(peer),
             dropped,
-            "A5-HOLD: визитка отправителя так и не приехала — придержанное ПОТЕРЯНО"
+            "A5-HOLD: sender's card never arrived — held item LOST"
         );
     }
     // `senders()`/`expire()` return an OWNED `Vec`: the borrow of `state` lasts only for the
@@ -10869,8 +10871,8 @@ fn mirror_held_inbound(
         warn!(
             source = %hex::encode(sender),
             error = %e,
-            "A5-HOLD: придержанное входящее не легло в долговечное зеркало — \
-             переживёт удержание, но не рестарт"
+            "A5-HOLD: held inbound not written to the durable mirror — survives the hold, but \
+                not a restart"
         );
     }
 }
@@ -10963,7 +10965,7 @@ async fn drive_blocked_sends<T: Transport>(
             tracing::warn!(
                 dest_hash = %hex::encode(peer),
                 error = %e,
-                "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                "A5-HOLD: held mirror not removed — restart will revive the queue"
             );
         }
         if dropped > 0 {
@@ -10973,7 +10975,7 @@ async fn drive_blocked_sends<T: Transport>(
             tracing::warn!(
                 dest_hash = %hex::encode(peer),
                 dropped,
-                "A5-HOLD: бандл адресата так и не приехал — придержанные отправки ПОТЕРЯНЫ"
+                "A5-HOLD: recipient's bundle never arrived — held sends LOST"
             );
         }
     }
@@ -11008,7 +11010,7 @@ async fn drive_blocked_sends<T: Transport>(
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
                             error = %e,
-                            "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                            "A5-HOLD: held mirror not removed — restart will revive the queue"
                         );
                     }
                     // The second release site, and before `A5-HOLD-NOT-DURABLE-ACROSS-RESTART` it
@@ -11055,7 +11057,7 @@ async fn drive_blocked_sends<T: Transport>(
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
                             error = %e,
-                            "A5-HOLD: зеркало придержанных не снято — рестарт воскресит очередь"
+                            "A5-HOLD: held mirror not removed — restart will revive the queue"
                         );
                     }
                     if !queued.is_empty() {
@@ -11065,7 +11067,7 @@ async fn drive_blocked_sends<T: Transport>(
                         tracing::warn!(
                             dest_hash = %hex::encode(peer),
                             dropped = queued.len(),
-                            "QUEUE-1: путь к пиру потерян — придержанные отправки ПОТЕРЯНЫ"
+                            "QUEUE-1: path to the peer lost — held sends LOST"
                         );
                     }
                 }
@@ -11182,7 +11184,7 @@ pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
         group = %hex::encode(group_id),
         peer = %hex::encode(peer),
         error = %err,
-        "GROUP-SIZE-CEILING-IS-SILENT: групповое управляющее сообщение переросло          поле-носитель — отправка отменена, а не вырезана молча"
+        "GROUP-SIZE-CEILING-IS-SILENT: group control message outgrew the carrier field — send cancelled, not silently cut"
     );
 }
 
@@ -11477,8 +11479,8 @@ async fn push_resource_watched<T: Transport>(
         link_id = %hex::encode(link_id),
         bytes = signed_lxmf.len(),
         what,
-        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета ушла Resource'ом \
-         поверх поднятого Link'а"
+        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: group meta went out as a Resource over the \
+            raised Link"
     );
     true
 }
@@ -11527,8 +11529,8 @@ async fn send_group_meta_segmented<T: Transport>(
             len = signed_lxmf.len(),
             parts = total,
             cap = MAX_GROUP_META_FRAG_PARTS,
-            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета не режется — \
-             частей больше потолка нарезки"
+            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: group meta does not split — more parts \
+                than the slicing ceiling"
         );
         return None;
     }
@@ -11570,8 +11572,8 @@ async fn send_group_meta_segmented<T: Transport>(
                 budget = e.max,
                 index,
                 total,
-                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: ФРАГМЕНТ сам за бюджетом — \
-                 пересчитайте GROUP_META_FRAG_CHUNK_BYTES"
+                "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: the FRAGMENT itself is over budget — \
+                    recompute GROUP_META_FRAG_CHUNK_BYTES"
             );
         }
         // The distinguisher "queue full" versus "no peers": for the first a repeat makes sense, for
@@ -11608,8 +11610,8 @@ async fn send_group_meta_segmented<T: Transport>(
             lost,
             parts = total,
             dropped = transport.dropped_frames().saturating_sub(dropped_before),
-            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: часть фрагментов не ушла \
-             ни к кому — нарезка НЕ СОБЕРЁТСЯ, сообщение потеряно"
+            "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: some fragments went to no one — the \
+                slicing will NOT assemble, message lost"
         );
     }
     tracing::debug!(
@@ -11619,7 +11621,7 @@ async fn send_group_meta_segmented<T: Transport>(
         lost,
         retries,
         chunk = GROUP_META_FRAG_CHUNK_BYTES,
-        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: групповая мета нарезана"
+        "GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET: group meta sliced"
     );
     Some(CutSent {
         packets,
@@ -12398,8 +12400,7 @@ async fn send_opportunistic<T: Transport>(
                 dest_hash = %hex::encode(dest_hash),
                 held = q.len(),
                 cap = MAX_BLOCKED_SENDS_PER_PEER,
-                "QUEUE-1: очередь придержанных к пиру полна — отправка ПОТЕРЯНА \
-                 (повтора у этого потока нет)"
+                "QUEUE-1: held queue for the peer full — send LOST (this flow has no retry)"
             );
             return OpportunisticSend::Dropped;
         }
@@ -12415,14 +12416,14 @@ async fn send_opportunistic<T: Transport>(
             tracing::warn!(
                 dest_hash = %hex::encode(dest_hash),
                 error = %e,
-                "A5-HOLD: придержанная отправка не легла в долговечное зеркало — \
-                 переживёт удержание, но не рестарт"
+                "A5-HOLD: held send not written to the durable mirror — survives the hold, but \
+                    not a restart"
             );
         }
         tracing::debug!(
             dest_hash = %hex::encode(dest_hash),
             held = q.len(),
-            "A5: адресат без PQ-бандла — отправка придержана до привязки"
+            "A5: recipient without PQ bundle — send held until binding"
         );
         return OpportunisticSend::Held;
     }
@@ -12585,8 +12586,8 @@ async fn send_opportunistic<T: Transport>(
             dest_hash = %hex::encode(dest_hash),
             len = e.len,
             budget = e.max,
-            "GROUP-WIRE-NO-SIZE-GATE: opportunistic-пакет за размерным бюджетом — \
-             пройдёт по TCP/BLE, но не по RNS-интерфейсу с MTU 500"
+            "GROUP-WIRE-NO-SIZE-GATE: opportunistic packet over the size budget — will pass over \
+                TCP/BLE, but not over an RNS interface with MTU 500"
         );
     }
     // Observability (the silent-drop class, cf. HDLC frame loss): broadcast returns the number of
@@ -12849,8 +12850,8 @@ fn enforce_secure_send_caps(
                 victim = %hex::encode(v),
                 evicted = n,
                 cap = MAX_PENDING_SECURE_SEND_PEERS,
-                "QUEUE-3: быстрая очередь 1-1 переполнена по числу адресатов — \
-                 самый старый вытеснен на durable-путь"
+                "QUEUE-3: fast 1-1 queue full by number of recipients — oldest evicted to the \
+                    durable path"
             );
         }
     }
@@ -12861,8 +12862,8 @@ fn enforce_secure_send_caps(
         warn!(
             dest = %hex::encode(recipient),
             cap = MAX_PENDING_SECURE_SEND_PER_PEER,
-            "QUEUE-3: быстрая очередь к адресату полна — самое старое сообщение \
-             вытеснено на durable-путь"
+            "QUEUE-3: fast queue to the recipient full — oldest message evicted to the durable \
+                path"
         );
     }
     evicted

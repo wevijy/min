@@ -32,13 +32,16 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
         stamp_cost: 8,
         ..Default::default()
     };
-    assert!(base.peers.is_empty(), "база стража — нода без пиров");
+    assert!(
+        base.peers.is_empty(),
+        "guard baseline — a node without peers"
+    );
 
     let card_alone = propagation_app_data(&base, "pn-a", clock);
 
     // Execution proof: the card was assembled and carries what it should. An empty or
     // unparseable buffer would match itself under any peers.
-    let decoded = crate::pn_announce::decode(&card_alone).expect("PN-визитка разбирается");
+    let decoded = crate::pn_announce::decode(&card_alone).expect("PN card parses");
     assert!(decoded.enabled);
     assert_eq!(decoded.stamp_cost, 8);
     assert_eq!(decoded.name, "pn-a");
@@ -53,7 +56,7 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
     assert_ne!(
         propagation_app_data(&pricier, "pn-a", clock),
         card_alone,
-        "страж слеп: визитка не изменилась даже от цены штампа"
+        "the guard is blind: the card did not change even from the stamp price"
     );
 
     let peer_sets = [vec![peer_hex(0x11)], vec![peer_hex(0x11), peer_hex(0x22)]];
@@ -65,8 +68,8 @@ async fn pn_card_does_not_depend_on_the_peer_list() {
         assert_eq!(
             propagation_app_data(&with_peers, "pn-a", clock),
             card_alone,
-            "F8(а): список пиров ({} шт.) просочился в PN-визитку — пиринг стал \
-             виден в эфире",
+            "F8(a): the peer list ({} items) leaked into the PN card — peering became visible on \
+                air",
             peers.len()
         );
     }
