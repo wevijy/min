@@ -183,12 +183,12 @@ async fn hop_gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Ga
                 packet: Box::new(packet),
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
     }
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let barrier = tokio::time::timeout(Duration::from_secs(60), async {
         while let Some(ev) = events_rx.recv().await {
@@ -201,7 +201,7 @@ async fn hop_gate_delta(mode: TransportMode, packets: Vec<IncomingPacket>) -> Ga
     .await;
     assert!(
         matches!(barrier, Ok(true)),
-        "маркер-барьер не дошёл ({barrier:?}): узел НЕ дообработал {fed} пакетов"
+        "the barrier marker did not arrive ({barrier:?}): the node did NOT finish processing {fed} packets"
     );
 
     cancel.cancel();
@@ -222,7 +222,7 @@ async fn assert_only_gate(idx: usize, packets: Vec<IncomingPacket>) {
     assert_eq!(
         d,
         only(idx),
-        "гейт `{}` обязан сдвинуться ровно на 1, соседи — на 0; получено {}",
+        "gate `{}` must move by exactly 1, neighbors by 0; got {}",
         NAMES[idx],
         show(&d)
     );
@@ -280,7 +280,10 @@ fn signed_link_proof(responder: &PrivateIdentity, link_id: [u8; 16], hops: u8) -
 async fn nothing_fed_moves_no_hop_gate() {
     let d = hop_gate_delta(TransportMode::On, Vec::new()).await;
     println!("   nothing_fed: {}", show(&d));
-    assert_eq!(d, [0; 6], "узел без входа сдвинул счётчик — считает фон");
+    assert_eq!(
+        d, [0; 6],
+        "a node without input moved the counter — it counts background"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -361,8 +364,8 @@ async fn proof_hop_gate_is_counted() {
     let stranger = PrivateIdentity::generate();
     let dest = Destination::single_input(&stranger.public(), "lxmf", &["delivery"]).unwrap();
     let data = DataPacket::new(dest.hash, vec![0x5A; 160], 0);
-    let packet_hash =
-        min_packet::compute_packet_hash(&data.to_bytes()).expect("data-пакет длиннее заголовка");
+    let packet_hash = min_packet::compute_packet_hash(&data.to_bytes())
+        .expect("a data packet longer than the header");
 
     let mut proof = ProofPacket::build(packet_hash, ProofKind::Packet, &stranger);
     proof.hops = OVER_HOP_LIMIT;

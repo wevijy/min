@@ -58,8 +58,8 @@ fn unverified_lxmf_strips_content_and_attachments() {
         table
             .get(&alice_lxmf.hash)
             .is_some_and(|e| e.public_identity.is_pq_bound()),
-        "заготовка теста: ключ обязан быть привязанным, иначе сработает \
-         удержание, а не SEC-5"
+        "test setup: the key must be bound, otherwise the hold fires instead of \
+         SEC-5"
     );
 
     let raw = min_lxmf::build_with_ttl(
@@ -88,10 +88,10 @@ fn unverified_lxmf_strips_content_and_attachments() {
         Some(&mut pairs),
     );
 
-    let lxmf = out.lxmf.expect("LxmfOutcome эмитится и для unverified");
+    let lxmf = out.lxmf.expect("LxmfOutcome is emitted for unverified too");
     assert!(
         !lxmf.verified,
-        "подпись не сходится с ключом ⇒ verified=false"
+        "the signature does not match the key ⇒ verified=false"
     );
     // Metadata is kept (caller-aware of what came from X). source_hash =
     // the sender's delivery-dest (python-LXMF compat), not the identity hash.

@@ -81,12 +81,12 @@ where
                         return v;
                     }
                 }
-                None => panic!("[{label}] канал событий закрылся"),
+                None => panic!("[{label}] the event channel closed"),
             }
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("[{label}] таймаут"))
+    .unwrap_or_else(|_| panic!("[{label}] timeout"))
 }
 
 /// A plain DM from node to node — an ordering fence and an execution proof.
@@ -151,7 +151,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         assert_eq!(
             s.roster_list_members(&rid).unwrap().len(),
             1,
-            "до вступления в roster'е владельца один только он сам",
+            "before the join the owner's roster holds only the owner",
         );
         (rid, sig)
     };
@@ -287,7 +287,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     assert_eq!(
         owner_store.roster_list_members(&rid).unwrap().len(),
         1,
-        "битая подпись прошла диспетчер и не завела члена: в roster'е один владелец",
+        "a broken signature passed the dispatcher and did not create a member: the roster holds only the owner",
     );
 
     // Honest request — the same path; the execution proof is the owner's event.
@@ -313,13 +313,13 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     .await;
     assert_eq!(
         joined_roster, rid_hex,
-        "событие помечено тем самым roster'ом"
+        "the event is marked with that same roster"
     );
     let members = owner_store.roster_list_members(&rid).unwrap();
-    assert_eq!(members.len(), 2, "владелец + вступивший");
+    assert_eq!(members.len(), 2, "the owner + the joiner");
     assert!(
         members.iter().any(|m| m.member_identity == bob_id),
-        "заведён именно Боб, полной hybrid-identity",
+        "exactly Bob was created, with a full hybrid identity",
     );
 
     // --- (4) the owner posts. The member list — from its own database, as
@@ -350,7 +350,10 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
             .unwrap();
         fanned += 1;
     }
-    assert_eq!(fanned, 1, "фан-аут построил ровно одну копию — вступившему");
+    assert_eq!(
+        fanned, 1,
+        "the fan-out built exactly one copy — for the joiner"
+    );
 
     // --- (5) REQUIRED: the joiner by link receives the post ---
     let got = wait_for(
@@ -368,9 +371,9 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
         },
     )
     .await;
-    assert_eq!(got.0, rid_hex, "пост помечен тем самым roster'ом");
-    assert_eq!(got.1, alice_dest, "автор поста — владелец канала");
-    assert_eq!(got.2, POST_AFTER_JOIN, "доехало ровно отправленное");
+    assert_eq!(got.0, rid_hex, "the post is marked with that same roster");
+    assert_eq!(got.1, alice_dest, "the post's author is the channel owner");
+    assert_eq!(got.2, POST_AFTER_JOIN, "exactly what was sent arrived");
 
     cancel_a.cancel();
     cancel_b.cancel();
@@ -384,7 +387,7 @@ async fn member_joined_by_invite_receives_a_post_sent_after_joining() {
     assert_eq!(
         inbox.len(),
         2,
-        "в inbox владельца ровно два DM: ни подделка, ни честный join-request туда не попали",
+        "the owner's inbox holds exactly two DMs: neither the forgery nor the honest join-request landed there",
     );
     let mut contents: Vec<Vec<u8>> = inbox.iter().map(|m| m.content.clone()).collect();
     contents.sort();

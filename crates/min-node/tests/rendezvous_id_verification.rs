@@ -107,7 +107,7 @@ async fn expect_id_matching_dest_resolves_and_verifies() {
         Duration::from_secs(3),
     )
     .await
-    .expect("id из ссылки должен подтвердиться path-response'ом от Bob'а");
+    .expect("the id from the link must be confirmed by a path-response from Bob");
 
     // Execution evidence: the check is not by the fact of Ok(_), but by the concrete
     // content — the returned key must be EXACTLY Bob's key, not
@@ -115,7 +115,7 @@ async fn expect_id_matching_dest_resolves_and_verifies() {
     assert_eq!(
         resolved.to_bytes(),
         bob_pub_bytes,
-        "резолвнутый identity должен совпадать с identity Bob'а"
+        "the resolved identity must match Bob's identity"
     );
     // TASK-207: the address is bound by part A, so the ML-DSA key is known.
     assert!(resolved.is_pq_bound(), "the resolved identity is PQ-bound");
@@ -154,7 +154,7 @@ async fn expect_id_for_unrelated_dest_times_out() {
 
     assert!(
         result.is_err(),
-        "не относящийся к делу id обязан не подтвердиться, а не тихо пройти"
+        "an irrelevant id must fail to confirm, not pass silently"
     );
 
     cancel_b.cancel();

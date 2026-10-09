@@ -76,7 +76,7 @@ fn packed_marker(m: &RestoreMarker) -> Vec<u8> {
     let mut v = m.epoch.to_be_bytes().to_vec();
     v.extend_from_slice(&m.salt);
     v.extend_from_slice(&m.blinded);
-    assert_eq!(v.len(), RESTORE_MARKER_LEN, "раскладка маркера разошлась");
+    assert_eq!(v.len(), RESTORE_MARKER_LEN, "the marker layout diverged");
     v
 }
 
@@ -93,8 +93,8 @@ fn packed_marker(m: &RestoreMarker) -> Vec<u8> {
 fn locate_marker(wire: &[u8], m: &RestoreMarker) -> usize {
     let needle = packed_marker(m);
     find(wire, &needle).expect(
-        "маркер не найден в кадре целиком — либо раскладка провода \
-         разошлась с тестом, либо LR его не несёт",
+        "the marker was not found in the frame at all — either the wire layout \
+         diverged from the test, or the LR does not carry it",
     )
 }
 
@@ -142,7 +142,10 @@ fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
     );
     let wire = built.lr.to_bytes();
 
-    let marker = built.lr.restore_marker.expect("restore-LR несёт маркер");
+    let marker = built
+        .lr
+        .restore_marker
+        .expect("restore-LR carries a marker");
     let at = locate_marker(&wire, &marker);
     let epoch_needle = fp.epoch.to_be_bytes();
     let epoch_read = u64::from_be_bytes(wire[at..at + 8].try_into().unwrap());
@@ -158,7 +161,7 @@ fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
     );
     assert_eq!(
         epoch_read, fp.epoch,
-        "epoch читается из кадра как обычное число — так и задумано"
+        "the epoch is read from the frame as an ordinary number — as intended"
     );
 
     let fingerprint_at = find(&wire, &fp.fingerprint);
@@ -168,8 +171,8 @@ fn epoch_stays_in_clear_but_fingerprint_no_longer_does() {
     );
     assert!(
         fingerprint_at.is_none(),
-        "ЛЕЧЕНИЕ НЕ ПОДТВЕРЖДЕНО: сырые 16 байт fingerprint всё ещё лежат \
-         в кадре как есть на смещении {fingerprint_at:?}"
+        "FIX NOT CONFIRMED: the raw 16 bytes of the fingerprint still lie \
+         in the frame as they are, at offset {fingerprint_at:?}"
     );
 }
 
@@ -186,7 +189,7 @@ fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
     let (fp_a, fp_b, _blob) = real_fingerprint_twice();
     assert_eq!(
         fp_a, fp_b,
-        "справка об исполнении: реконнект действительно читает то же значение"
+        "proof of execution: the reconnect really reads the same value"
     );
 
     let peer = PrivateIdentity::generate();
@@ -202,8 +205,12 @@ fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
         fp_b,
     )
     .lr;
-    let m1 = lr1.restore_marker.expect("первый restore-LR несёт маркер");
-    let m2 = lr2.restore_marker.expect("второй restore-LR несёт маркер");
+    let m1 = lr1
+        .restore_marker
+        .expect("the first restore-LR carries a marker");
+    let m2 = lr2
+        .restore_marker
+        .expect("the second restore-LR carries a marker");
     let w1 = lr1.to_bytes();
     let w2 = lr2.to_bytes();
 
@@ -235,17 +242,17 @@ fn two_reconnects_of_the_same_pair_no_longer_share_marker_bytes() {
     );
     assert_eq!(
         at1, at2,
-        "epoch стоит на одном и том же смещении — так и задумано (пункт 4 схемы)"
+        "the epoch sits at the same offset — as intended (item 4 of the scheme)"
     );
     assert_ne!(
         marker1, marker2,
-        "ЛЕЧЕНИЕ НЕ ПОДТВЕРЖДЕНО: {RESTORE_MARKER_LEN} байт маркера между \
-         реконнектами совпали — коррелятор жив"
+        "FIX NOT CONFIRMED: {RESTORE_MARKER_LEN} bytes of the marker matched between \
+         reconnects — the correlator is alive"
     );
     assert!(
         differing > 32,
-        "справка об исполнении: эфемерные ключи действительно сменились — \
-         различается {differing} байт"
+        "proof of execution: the ephemeral keys really changed — \
+         {differing} bytes differ"
     );
 }
 
@@ -309,8 +316,8 @@ fn epoch_needle_uniqueness_is_not_guaranteed() {
     );
     assert!(
         max_seen >= 1,
-        "справка об исполнении: игла обязана находиться хотя бы раз — \
-         иначе прибор мерит не то"
+        "proof of execution: the needle must be found at least once — \
+         otherwise the instrument measures the wrong thing"
     );
 }
 
@@ -352,11 +359,11 @@ fn a_vanilla_link_request_carries_no_such_repeating_run() {
     );
     assert!(
         longest_shared >= 17,
-        "положительный контроль: заголовок и адрес обязаны совпасть — прибор жив"
+        "positive control: the header and the address must match — the instrument is alive"
     );
     assert!(
         longest_shared < 40,
-        "у vanilla-LR за общим заголовком идут эфемерные ключи, а не \
-         стабильный коррелятор — {longest_shared} байт"
+        "a vanilla LR has ephemeral keys after the common header, not a \
+         stable correlator — {longest_shared} bytes"
     );
 }

@@ -141,25 +141,25 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     assert_eq!(
         would_be_relayed.wire_len(),
         MEASURED_RELAYED_WIRE_BYTES,
-        "длина разошлась с замером зонда на `e622a90` — перепрогони контрфакт",
+        "the length diverged from the probe measurement at `e622a90` — rerun the control arm",
     );
     assert_eq!(
         oversize_for_relay(&would_be_relayed),
         Some(MEASURED_RELAYED_WIRE_BYTES),
-        "превышение обязано быть НАБЛЮДАЕМО, а не только строкой лога",
+        "the overflow must be OBSERVABLE, not only a log line",
     );
     assert!(
         would_be_relayed.wire_len() > RELAY_CEILING_BYTES * 3,
-        "блокер не был «на чуть-чуть»: одного ML-KEM-1024-ключа (1568 Б) уже \
-         втрое больше потолка {RELAY_CEILING_BYTES} Б",
+        "the blocker was not 'just barely': a single ML-KEM-1024 key (1568 B) is already \
+         three times the ceiling {RELAY_CEILING_BYTES} B",
     );
 
     // And that is exactly why the raw relay now drops it: for a length like this the path
     // no longer "gets through raw", but goes as a Resource over the Link.
     assert!(
         prepare_relayed_data(&pkt, our).is_none(),
-        "негабаритный кадр обязан дропаться на голом relay — легитимный \
-         трафик такой длины идёт Resource'ом, а не сырым relay",
+        "an oversize frame must be dropped at the bare relay — legitimate \
+         traffic of that length travels as a Resource, not as a raw relay",
     );
 }
 
@@ -177,7 +177,7 @@ fn the_measured_length_decomposes_without_remainder() {
             mtu::ORIGINATOR_WIRE_MAX,
         ),
         (19, 42, 24, RELAY_CEILING_BYTES, ORIGINATOR_BUDGET_BYTES),
-        "ширины сменились — пересчитай раскладку ниже глазами",
+        "the widths changed — recompute the layout below by eye",
     );
     assert_eq!(
         mtu::HEADER_MINSIZE_LINK
@@ -185,7 +185,7 @@ fn the_measured_length_decomposes_without_remainder() {
             + BUNDLE_REQUEST_WIRE_BYTES
             + mtu::RELAY_GROWTH,
         MEASURED_RELAYED_WIRE_BYTES,
-        "раскладка не сходится с замером зонда",
+        "the layout does not match the probe measurement",
     );
 }
 
@@ -217,10 +217,10 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
         &vec![0x55u8; chunk_len],
     );
 
-    let parsed = min_lxmf::parse(&signed).expect("фрагмент обязан разбираться");
+    let parsed = min_lxmf::parse(&signed).expect("the fragment must parse");
     let frag = parsed
         .group_meta_frag
-        .expect("построен обязан быть именно `min:group_meta_frag`");
+        .expect("the built one must be exactly `min:group_meta_frag`");
     assert_eq!(
         (frag.index, frag.total, frag.chunk.len()),
         (
@@ -228,7 +228,7 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
             min_lxmf::MAX_GROUP_META_FRAG_PARTS - 1,
             chunk_len
         ),
-        "разобрался не тот фрагмент, что строился",
+        "a fragment other than the one built was parsed",
     );
 
     let envelope = seal_under_pair(&recipient.public(), &signed);
@@ -240,26 +240,26 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
     );
     assert!(
         originator_len <= ORIGINATOR_BUDGET_BYTES,
-        "фрагмент нарезки {originator_len} Б вылез за бюджет originator'а \
-         {ORIGINATOR_BUDGET_BYTES} Б — сегментация перестала укладываться в MTU",
+        "the split fragment of {originator_len} B overflowed the originator's budget \
+         {ORIGINATOR_BUDGET_BYTES} B — the segmentation no longer fits the MTU",
     );
 
     let relayed =
-        prepare_relayed_data(&pkt, [1; ADDRESS_LEN]).expect("сегодня релей не роняет ничего");
+        prepare_relayed_data(&pkt, [1; ADDRESS_LEN]).expect("today the relay drops nothing");
     assert_eq!(
         relayed.wire_len(),
         originator_len + mtu::RELAY_GROWTH,
-        "релей дописывает ровно `transport_id`",
+        "the relay appends exactly `transport_id`",
     );
     assert!(
         relayed.wire_len() <= RELAY_CEILING_BYTES,
-        "отрелеенный фрагмент {} Б за потолком {RELAY_CEILING_BYTES} Б — \
-         включённый дроп убил бы групповую мету снова",
+        "the relayed fragment of {} B is beyond the ceiling {RELAY_CEILING_BYTES} B — \
+         with the drop enabled it would kill the group meta again",
         relayed.wire_len(),
     );
     assert_eq!(
         oversize_for_relay(&relayed),
         None,
-        "фрагмент нарезки не имеет права считаться негабаритом",
+        "a split fragment must not count as oversize",
     );
 }

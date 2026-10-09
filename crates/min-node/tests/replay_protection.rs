@@ -101,7 +101,7 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
         &no_stamp_gate(),
     );
     let q1 = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q1.len(), 1, "первый проход — envelope ingested opaque");
+    assert_eq!(q1.len(), 1, "first pass — the envelope ingested as opaque");
 
     // Repeat: a byte-identical DataPacket → the same HMAC-tag → replay-drop BEFORE decrypt.
     handle_incoming_link_data(
@@ -114,7 +114,11 @@ fn replay_of_same_packet_is_dropped_before_decrypt() {
         &no_stamp_gate(),
     );
     let q2 = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q2.len(), 1, "replay не должен пройти ко второму ingest");
+    assert_eq!(
+        q2.len(),
+        1,
+        "a replay must not get through to a second ingest"
+    );
 }
 
 #[test]
@@ -129,7 +133,7 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
     let (envelope2, _) = envelope_for(&bob);
     assert_ne!(
         envelope1, envelope2,
-        "ephemeral keys → разные envelope-bytes"
+        "ephemeral keys → different envelope bytes"
     );
 
     let mut reg = LinkRegistry::new();
@@ -156,11 +160,15 @@ fn legitimate_retransmit_with_fresh_iv_passes_both() {
     );
 
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
-    assert_eq!(q.len(), 2, "две разные envelope-копии хранятся opaque");
+    assert_eq!(
+        q.len(),
+        2,
+        "two different envelope copies are stored opaque"
+    );
     assert_eq!(
         tracker.len(),
         2,
-        "anti-replay-кэш видел два разных nonce_id"
+        "the anti-replay cache saw two different nonce_ids"
     );
 }
 
@@ -201,6 +209,6 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     let q = store.propagation_list_for_dest(&bob_dest).unwrap();
     assert!(
         q.is_empty(),
-        "captured-replay после рестарта блокируется journal-восстановленным кэшем"
+        "a captured replay after a restart is blocked by the journal-restored cache"
     );
 }

@@ -120,16 +120,16 @@ fn assert_no_resurrection(delete: impl FnOnce(&mut Scene)) {
     let pkt = sc.packet(b"once delivered", 1700.0);
 
     sc.deliver(&pkt, &mut tracker);
-    assert_eq!(sc.inbox_len(), 1, "заготовка: сообщение обязано дойти");
+    assert_eq!(sc.inbox_len(), 1, "setup: the message must arrive");
 
     delete(&mut sc);
-    assert_eq!(sc.inbox_len(), 0, "заготовка: строка обязана быть удалена");
+    assert_eq!(sc.inbox_len(), 0, "setup: the row must be deleted");
 
     sc.deliver(&pkt, &mut tracker);
     assert_eq!(
         sc.inbox_len(),
         0,
-        "replay после удаления строки не должен воскрешать сообщение"
+        "a replay after the row delete must not resurrect the message"
     );
 }
 
@@ -137,7 +137,7 @@ fn expire_row(sc: &mut Scene) {
     let id = sc.store.inbox_list(100).unwrap()[0].id;
     sc.store.inbox_set_expires(id, Some(1)).unwrap();
     let purged = sc.store.purge_expired(2).unwrap();
-    assert_eq!(purged, 1, "заготовка: purge_expired обязан снести строку");
+    assert_eq!(purged, 1, "setup: purge_expired must remove the row");
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn replay_after_inbox_gc_does_not_resurrect() {
         assert_eq!(
             sc.store.inbox_gc(0).unwrap(),
             1,
-            "заготовка: кап снёс строку"
+            "setup: the cap removed the row"
         );
     });
 }
@@ -190,8 +190,8 @@ fn counterfactual_tracker_without_memory_does_resurrect() {
     assert_eq!(
         sc.inbox_len(),
         1,
-        "контрфакт: без памяти о nonce сообщение обязано воскреснуть — \
-         иначе тесты выше ничего не различают"
+        "control: without memory of the nonce the message must resurrect — \
+         otherwise the tests above distinguish nothing"
     );
 }
 
@@ -208,7 +208,7 @@ fn distinct_message_after_replay_still_delivered() {
     sc.deliver(&first, &mut tracker); // replay — cut
     sc.deliver(&second, &mut tracker);
 
-    assert_eq!(sc.inbox_len(), 2, "разные сообщения обязаны дойти оба");
+    assert_eq!(sc.inbox_len(), 2, "different messages must both arrive");
 }
 
 /// TASK-224: the nonce cache lives `NonceCache::DEFAULT_TTL_MS` (1 hour); a
@@ -234,7 +234,7 @@ fn replay_beyond_cache_ttl_does_not_resurrect() {
         &mut tracker,
         min_node::Clock::virtual_paused(t0 + ttl / 2),
     );
-    assert_eq!(sc.inbox_len(), 0, "внутри TTL replay обязан резаться");
+    assert_eq!(sc.inbox_len(), 0, "inside the TTL the replay must be cut");
 
     // Past the window the cache forgot it; the pair did not.
     sc.deliver_at(
@@ -273,15 +273,19 @@ fn replay_beyond_cache_capacity_does_not_resurrect() {
     let cap = min_node::nonce_cache::DEFAULT_CAPACITY;
 
     sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0));
-    assert_eq!(sc.inbox_len(), 1, "заготовка: сообщение обязано дойти");
+    assert_eq!(sc.inbox_len(), 1, "setup: the message must arrive");
     expire_row(&mut sc);
-    assert_eq!(sc.inbox_len(), 0, "заготовка: строка обязана быть удалена");
+    assert_eq!(sc.inbox_len(), 0, "setup: the row must be deleted");
 
     // While the nonce is in the cache — it is cut. We barely move the clock: we measure
     // CAPACITY, and
     // not the TTL, and the two arms must not measure the same thing.
     sc.deliver_at(&pkt, &mut tracker, min_node::Clock::virtual_paused(t0 + 1));
-    assert_eq!(sc.inbox_len(), 0, "внутри ёмкости replay обязан резаться");
+    assert_eq!(
+        sc.inbox_len(),
+        0,
+        "inside the replay capacity the replay must be cut"
+    );
 
     // `cap` foreign nonces evict the oldest — and the oldest is ours.
     for i in 0..cap {
@@ -289,14 +293,14 @@ fn replay_beyond_cache_capacity_does_not_resurrect() {
         other[..8].copy_from_slice(&(i as u64).to_be_bytes());
         assert!(
             !tracker.is_replay(&other, t0 as i64 + 2),
-            "заготовка: вытесняющий nonce #{i} обязан быть новым"
+            "setup: the evicting nonce #{i} must be new"
         );
         tracker.record(other, t0 as i64 + 2);
     }
     assert_eq!(
         tracker.len(),
         cap,
-        "заготовка: кэш обязан стоять РОВНО на ёмкости — иначе вытеснения не было"
+        "setup: the cache must sit EXACTLY at capacity — otherwise there was no eviction"
     );
 
     // Past the capacity the cache forgot it; the pair did not.
@@ -325,13 +329,13 @@ fn replay_window_bounds_are_pinned_by_number() {
     assert_eq!(
         min_node::nonce_cache::DEFAULT_CAPACITY,
         10_000,
-        "ёмкость replay-кэша изменилась: назови новую цену (записей в памяти \
-         на каждый принятый пакет) в задаче `REPLAY-WINDOW-IS-CACHE-BOUNDED`"
+        "the replay cache capacity changed: name the new price (records in memory \
+         per accepted packet) in the task `REPLAY-WINDOW-IS-CACHE-BOUNDED`"
     );
     assert_eq!(
         min_node::nonce_cache::DEFAULT_TTL_MS,
         60 * 60 * 1_000,
-        "TTL replay-кэша изменился: назови новое окно в задаче \
+        "the replay cache TTL changed: name the new window in the task \
          `REPLAY-WINDOW-IS-CACHE-BOUNDED`"
     );
 }

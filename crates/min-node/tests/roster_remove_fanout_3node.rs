@@ -89,7 +89,7 @@ where
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{label}: таймаут ожидания события"))
+    .unwrap_or_else(|_| panic!("{label}: timeout waiting for the event"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
@@ -131,7 +131,7 @@ async fn roster_remove_reaches_third_member() {
         assert_eq!(
             s.roster_remove_member(&rid, &bob_id).unwrap(),
             1,
-            "локальное снятие Bob'а у owner'а",
+            "the local removal of Bob at the owner",
         );
         rid
     };
@@ -264,10 +264,10 @@ async fn roster_remove_reaches_third_member() {
         },
     )
     .await;
-    assert_eq!(carol_saw.0, rid_hex, "roster_id доезжает до третьего члена");
+    assert_eq!(carol_saw.0, rid_hex, "roster_id reaches the third member");
     assert_eq!(
         carol_saw.1, bob_wire_hex,
-        "третий член узнаёт ИМЕННО исключённого (core-64 identity)",
+        "the third member recognizes EXACTLY the excluded one (core-64 identity)",
     );
 
     // (2) Regression guard: the removed member still gets its own signal.
@@ -295,11 +295,11 @@ async fn roster_remove_reaches_third_member() {
     let members = s.roster_list_members(&rid).unwrap();
     assert!(
         s.roster_get(&rid).unwrap().is_some(),
-        "у третьего члена roster остаётся живым (удалён член, не roster)",
+        "the third member's roster stays alive (a member was removed, not the roster)",
     );
     assert_eq!(members.len(), 2, "alice(owner) + carol");
     assert!(
         members.iter().all(|m| m.member_identity != bob_id),
-        "Bob снят из копии roster'а третьего члена",
+        "Bob is removed from the third member's copy of the roster",
     );
 }

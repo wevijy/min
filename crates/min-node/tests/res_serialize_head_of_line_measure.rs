@@ -88,7 +88,7 @@ fn run(serialize: bool) -> Outcome {
     let adv_large = a
         .start_send_tracked(&large, &[1, 1, 1, 1], &[2, 2, 2, 2], "large".to_string(), 1)
         .expect("start_send_tracked (large)")
-        .expect("large не может быть отложена — outgoing пуст в начале");
+        .expect("the large one cannot be deferred — outgoing is empty at the start");
 
     // The small untracked transfer — RIGHT after it, the same Link, `outgoing` already
     // occupied by the large one. Under `serialize=false` (today) it goes out in parallel
@@ -99,7 +99,7 @@ fn run(serialize: bool) -> Outcome {
     assert_eq!(
         adv_small_now.is_none(),
         serialize,
-        "queued⇔serialize: под serialize=false малая обязана уйти сразу, под serialize=true — встать в очередь"
+        "queued⇔serialize: with serialize=false the small one must go out at once, with serialize=true it must queue"
     );
 
     let mut to_b: VecDeque<OutPacket> = VecDeque::from([adv_large]);
@@ -115,7 +115,7 @@ fn run(serialize: bool) -> Outcome {
 
     loop {
         if step >= MAX_STEPS {
-            panic!("сцена не сошлась за {MAX_STEPS} шагов (serialize={serialize})");
+            panic!("the scene did not converge in {MAX_STEPS} steps (serialize={serialize})");
         }
         step += 1;
 
@@ -158,7 +158,7 @@ fn run(serialize: bool) -> Outcome {
             // should have caught it first); otherwise — a hang.
             if small_done_at.is_none() || large_done_at.is_none() {
                 panic!(
-                    "обмен встал (step={step}): small_done={:?} large_done={:?} (serialize={serialize})",
+                    "the exchange stalled (step={step}): small_done={:?} large_done={:?} (serialize={serialize})",
                     small_done_at, large_done_at
                 );
             }
@@ -218,10 +218,10 @@ fn measure_small_send_queued_behind_large_send() {
 
     assert!(
         parallel.small_done_at.is_some() && parallel.large_done_at.is_some(),
-        "parallel: обе передачи обязаны собраться"
+        "parallel: both transfers must assemble"
     );
     assert!(
         serialize.small_done_at.is_some() && serialize.large_done_at.is_some(),
-        "serialize: обе передачи обязаны собраться (регрессия-safety: очередь не должна терять передачу)"
+        "serialize: both transfers must assemble (regression safety: the queue must not lose a transfer)"
     );
 }

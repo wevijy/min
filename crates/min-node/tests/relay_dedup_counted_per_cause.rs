@@ -218,12 +218,12 @@ async fn dedup_delta(packets: Vec<IncomingPacket>) -> Dups {
                 packet: Box::new(packet),
             })
             .await
-            .expect("node_loop жив");
+            .expect("node_loop is alive");
     }
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
-        .expect("node_loop жив");
+        .expect("node_loop is alive");
 
     let barrier = tokio::time::timeout(Duration::from_secs(60), async {
         while let Some(ev) = events_rx.recv().await {
@@ -236,7 +236,7 @@ async fn dedup_delta(packets: Vec<IncomingPacket>) -> Dups {
     .await;
     assert!(
         matches!(barrier, Ok(true)),
-        "маркер-барьер не дошёл ({barrier:?}): узел НЕ дообработал {fed} пакетов"
+        "the barrier marker did not arrive ({barrier:?}): the node did NOT finish processing {fed} packets"
     );
 
     cancel.cancel();
@@ -256,7 +256,7 @@ async fn assert_only_dup(idx: usize, packets: Vec<IncomingPacket>) {
     assert_eq!(
         d,
         only(idx),
-        "счётчик повтора `{}` обязан сдвинуться ровно на 1, соседи — на 0; получено {}",
+        "the duplicate counter `{}` must move by exactly 1, neighbors by 0; got {}",
         NAMES[idx],
         show(&d)
     );
@@ -307,7 +307,10 @@ fn link_request_of(dest_hash: [u8; min_identity::ADDRESS_LEN]) -> LinkRequest {
 async fn nothing_fed_moves_no_dedup_counter() {
     let d = dedup_delta(Vec::new()).await;
     println!("   nothing_fed: {}", show(&d));
-    assert_eq!(d, [0; 4], "узел без входа сдвинул счётчик — считает фон");
+    assert_eq!(
+        d, [0; 4],
+        "a node without input moved the counter — it counts background"
+    );
 }
 
 /// Negative control 2, the main one: ONE copy of each type. All four
@@ -331,7 +334,7 @@ async fn single_copy_moves_no_dedup_counter() {
     println!("   single_copy: {}", show(&d));
     assert_eq!(
         d, [0; 4],
-        "одиночная копия сдвинула счётчик повтора — считается не то событие"
+        "a single copy moved the duplicate counter — the wrong event is being counted"
     );
 }
 
@@ -431,7 +434,7 @@ async fn path_request_duplicate_trace_carries_target_and_tag() {
     assert_eq!(
         d,
         [0, 1, 1, 0],
-        "рука не дошла до обеих веток повтора: {}",
+        "the arm did not reach both duplicate branches: {}",
         show(&d)
     );
 
@@ -456,21 +459,21 @@ async fn path_request_duplicate_trace_carries_target_and_tag() {
     assert_eq!(
         with_key.len(),
         1,
-        "ровно одна строка обязана нести target и tag; получено {} из {}",
+        "exactly one line must carry target and tag; got {} of {}",
         with_key.len(),
         lines.len()
     );
     assert!(
         with_key[0].contains("path_request"),
-        "поля повисли не на том типе: {}",
+        "fields hang on the wrong type: {}",
         with_key[0]
     );
     assert!(
         !without_key.is_empty(),
-        "в перехвате нет ни одной строки БЕЗ ключа — сравнивать не с чем, различитель пуст"
+        "there is not a single line WITHOUT a key in the capture — nothing to compare with, the discriminator is empty"
     );
     assert!(
         stray.is_empty(),
-        "ключ приехал типу, у которого его нет: {stray:?}"
+        "a key reached a type that does not have it: {stray:?}"
     );
 }

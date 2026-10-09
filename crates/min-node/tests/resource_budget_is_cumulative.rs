@@ -93,7 +93,7 @@ fn pump_one(
             break;
         }
     }
-    panic!("передача не сошлась и не была отказана — сцена сломана");
+    panic!("the transfer neither converged nor was refused — the scene is broken");
 }
 
 fn fresh_pair() -> (ResourceLinkContext, ResourceLinkContext) {
@@ -109,11 +109,11 @@ fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_
     let declared = {
         let (mut a, mut b) = fresh_pair();
         let mut probe = GlobalRxBudget::unlimited();
-        pump_one(&mut a, &mut b, &mut probe, 0.0, 0).expect("probe: передача прошла")
+        pump_one(&mut a, &mut b, &mut probe, 0.0, 0).expect("probe: the transfer passed")
     };
     assert!(
         declared >= 8192,
-        "объявлено {declared} Б — тело 8 КиБ, не сжалось"
+        "declared {declared} B — the 8 KiB body did not compress"
     );
 
     // Occupancy ceiling = exactly one transfer: occupancy NEVER limits
@@ -135,7 +135,7 @@ fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_
     };
     assert_eq!(
         counterfactual_completed, N,
-        "без ставки все {N} передач проходят — сегодняшняя дыра"
+        "without a stake all {N} transfers pass — today's hole"
     );
 
     // --- Product: refill_bps > 0. Burst = cap = one transfer. ---
@@ -152,28 +152,28 @@ fn a_rate_bucket_stops_repeated_completed_transfers_that_the_occupancy_cap_lets_
             Some(peak) => {
                 assert!(
                     peak <= cap,
-                    "занятость {peak} за передачу не превысила cap {cap}"
+                    "occupancy {peak} per transfer did not exceed the cap {cap}"
                 );
                 burst_completed += 1;
             }
             None => refused += 1,
         }
     }
-    assert_eq!(burst_completed, 1, "burst = cap = одна передача");
-    assert_eq!(refused, N - 1, "остальные отказаны глобальным бюджетом");
+    assert_eq!(burst_completed, 1, "burst = cap = one transfer");
+    assert_eq!(refused, N - 1, "the rest were refused by the global budget");
 
     // Resume phase: occupancy is free (0), but admission stands without tokens;
     // after 1 s the bucket refills by one transfer — admission resumes.
-    assert_eq!(budget.level(), 0, "после сборок занятость свободна");
+    assert_eq!(budget.level(), 0, "after the assemblies occupancy is free");
     assert_eq!(
         pump_one(&mut a, &mut b, &mut budget, 0.0, 200),
         None,
-        "без времени — всё ещё отказ, значит стоял не occupancy"
+        "still a refusal without time — so it was not occupancy that blocked"
     );
     let resumed = pump_one(&mut a, &mut b, &mut budget, 1.0, 201);
     assert!(
         resumed.is_some(),
-        "через 1 с ведро пополнилось на одну передачу — приём возобновился"
+        "after 1 s the bucket refilled by one transfer — reception resumed"
     );
 
     println!(
