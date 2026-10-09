@@ -6,12 +6,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * `BLE-GATT-READ-IGNORES-OFFSET` — арифметика ATT READ_BLOB.
+ * `BLE-GATT-READ-IGNORES-OFFSET` — the ATT READ_BLOB arithmetic.
  *
- * Обработчик `onCharacteristicReadRequest` отдавал ВЕСЬ буфер на любой
- * `offset`, то есть на дочитывание длинного значения клиент получал снова
- * начало. Сам колбэк тянет BLE-стэк, поэтому здесь проверяется вынесенная
- * из него функция сдвига.
+ * The `onCharacteristicReadRequest` handler returned the WHOLE buffer for any
+ * `offset`, so when the client read a long value continuation it got the
+ * beginning again. The callback itself pulls in the BLE stack, so here we check the
+ * offset function extracted from it.
  */
 class AttReadSliceTest {
 
@@ -24,21 +24,21 @@ class AttReadSliceTest {
 
     @Test
     fun blob_read_continues_from_the_offset_not_from_the_start() {
-        // Ровно этот случай и был сломан: раньше ответ был `1,2,3,4,5`.
+        // This exact case was broken: the reply used to be `1,2,3,4,5`.
         assertArrayEquals(byteArrayOf(3, 4, 5), attReadSlice(value, 2))
         assertArrayEquals(byteArrayOf(5), attReadSlice(value, 4))
     }
 
     @Test
     fun offset_at_the_end_is_a_legal_empty_tail() {
-        // ATT: сдвиг, равный длине, — корректное «больше ничего нет».
+        // ATT: an offset equal to the length is the correct "nothing more".
         assertArrayEquals(ByteArray(0), attReadSlice(value, value.size))
     }
 
     @Test
     fun offset_past_the_end_or_negative_is_invalid_not_empty() {
-        // Различаем «конец значения» и «неверный сдвиг»: второе обязано
-        // приехать клиенту как GATT_INVALID_OFFSET.
+        // We distinguish "end of value" from "invalid offset": the second must
+        // reach the client as GATT_INVALID_OFFSET.
         assertNull(attReadSlice(value, value.size + 1))
         assertNull(attReadSlice(value, -1))
     }

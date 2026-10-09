@@ -10,14 +10,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * IDEXPORT #1 — RecoverySession flow-логика (plain-JVM через
- * [LockStore]-шов). Реальный Keystore re-wrap = [IdentityDek]
- * instrumented. Фокус: 🔴 атомарность logout-write (kill-resistant),
- * logout-gated-on-set (Fork C), реактивность `requires`.
+ * IDEXPORT #1 — RecoverySession flow logic (plain JVM through
+ * the [LockStore] seam). The real Keystore re-wrap = [IdentityDek],
+ * instrumented. Focus: 🔴 atomicity of the logout write (kill-resistant),
+ * logout gated on set (Fork C), reactivity of `requires`.
  */
 class RecoverySessionTest {
 
-    /** In-memory [LockStore] + счётчик `write` (проверка атомарности). */
+    /** In-memory [LockStore] + a `write` counter (atomicity check). */
     private class FakeStore : LockStore {
         val strings = mutableMapOf<String, String?>()
         val bools = mutableMapOf<String, Boolean>()
@@ -38,7 +38,7 @@ class RecoverySessionTest {
         }
     }
 
-    /** Тривиальный обратимый sealer — PIN-крипто тестирует [AppLockVaultTest]. */
+    /** A trivial reversible sealer — the PIN crypto is tested by [AppLockVaultTest]. */
     private class FakeSealer : ByteSealer {
         override fun seal(plaintext: ByteArray): String = "fake:" + plaintext.joinToString(",")
         override fun unseal(blob: String): ByteArray? =
@@ -96,7 +96,7 @@ class RecoverySessionTest {
     @Test
     fun logout_is_single_atomic_write_flag_plus_dek_wipe() = runTest {
         val s = FakeStore()
-        // Симулируем: пароль задан + Keystore-wrapped DEK на диске.
+        // Simulate: a password is set + the Keystore-wrapped DEK is on disk.
         s.bools[RecoverySession.KEY_RECOVERY_SET] = true
         s.strings[RecoverySession.KEY_RECOVERY_BLOB] = blobOf("old-pass")
         s.strings[IdentityDek.PREF_DEK_CT] = "ct"
@@ -129,7 +129,7 @@ class RecoverySessionTest {
         assertEquals("completeReauth = один write", before + 1, s.writes)
         assertFalse(s.bools[RecoverySession.KEY_REQUIRES_PASSPHRASE] ?: true)
         assertFalse("requires → false", rs.requires.value)
-        // recovery_set остаётся true (повторный logout возможен).
+        // recovery_set stays true (a repeated logout is possible).
         assertTrue(rs.isSet())
     }
 

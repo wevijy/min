@@ -7,19 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Замер единицы 14: три руки одной сцены. Сцена — человек набирает текст,
- * пять нажатий за 12 секунд, тот же debounce (5 с), что в приложении.
- * Считаем, сколько маркеров ушло бы наружу и виден ли чужой индикатор.
+ * Unit 14 measurement: three arms of one scene. The scene — a person types text,
+ * five key presses over 12 seconds, with the same debounce (5 s) as in the app.
+ * We count how many markers would go out and whether a foreign indicator is visible.
  */
 class TypingPolicyTest {
 
     private val debounce = 5_000L
 
-    /** Пять нажатий на 0, 1, 6, 7 и 12-й секунде. */
+    /** Five presses at seconds 0, 1, 6, 7 and 12. */
     private val keystrokes = listOf(0L, 1_000L, 6_000L, 7_000L, 12_000L)
 
     private fun markersSent(enabled: Boolean): Int {
-        var last = -debounce // «ни разу не отправляли»
+        var last = -debounce // "never sent"
         var sent = 0
         for (t in keystrokes) {
             if (typingMarkerLeaves(enabled, t, last, debounce)) {
@@ -30,14 +30,14 @@ class TypingPolicyTest {
         return sent
     }
 
-    /** РУКА «ДО»: тумблера нет — маркер уходит всегда, ограничен лишь debounce. */
+    /** ARM "BEFORE": there is no toggle — the marker always goes out, limited only by debounce. */
     @Test
     fun arm_before_markers_leave_on_every_debounce_window() {
         assertEquals(3, markersSent(enabled = true))
         assertTrue(peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = false))
     }
 
-    /** РУКА «ПОСЛЕ»: тумблер выключен — та же сцена, наружу ноль. */
+    /** ARM "AFTER": toggle off — the same scene, zero goes out. */
     @Test
     fun arm_after_switch_off_sends_nothing_and_shows_nothing() {
         assertEquals(0, markersSent(enabled = false))
@@ -47,7 +47,7 @@ class TypingPolicyTest {
         )
     }
 
-    /** КОНТРОЛЬ: включённый тумблер не изменил прежнее поведение debounce. */
+    /** CONTROL: the toggle on did not change the previous debounce behaviour. */
     @Test
     fun control_switch_on_keeps_the_old_debounce() {
         assertFalse("второе нажатие в том же окне маркер не шлёт",
@@ -59,8 +59,8 @@ class TypingPolicyTest {
     }
 
     /**
-     * TASK-213 (AUDIT-3): маркер от заблокированного доходил до шапки чата —
-     * его сообщения UI отбрасывает (MSGR-BLOCK), а «печатает…» показывал.
+     * TASK-213 (AUDIT-3): a marker from a blocked contact reached the chat header —
+     * the UI drops its messages (MSGR-BLOCK), yet it showed "typing…".
      */
     @Test
     fun a_blocked_peer_is_never_shown_typing() {
@@ -68,7 +68,7 @@ class TypingPolicyTest {
             "заблокированный не «печатает»: его трафик в UI не доходит",
             peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = true),
         )
-        // Контроль: тот же маркер от незаблокированного виден.
+        // Control: the same marker from a non-blocked contact is visible.
         assertTrue(peerTypingVisible(enabled = true, peerIsTyping = true, peerBlocked = false))
     }
 }
