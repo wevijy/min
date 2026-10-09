@@ -45,27 +45,27 @@ pub(super) async fn on_path_request<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // FT-1: PathRequest на НАШ destination → отвечаем
-    // self-announce'ом. RNS-семантика: запросивший
-    // (напр. отправитель QR-инициированного контакта,
-    // у которого нет нашего pub-identity) так узнаёт
-    // наш ключ → может зашифровать/верифицировать.
-    // Без этого ответа MISS-парк отправителя не
-    // резолвится между периодическими announce-тиками.
-    // Reuse `build_self_announce` ⇒ байт-идентично
-    // тиковому announce (wire не меняется). Флуд-защита
-    // = общий `state.announce_limiter` rate-cap (relay.tag_cache
-    // тут НЕ использовать — relay-блок выше уже мог
-    // consume'нуть тот же (target,tag) при mode≠Off).
+    // FT-1: PathRequest for OUR destination → we answer
+    // with a self-announce.
+    // RNS semantics: the requester
+    // (e.g. the sender of a QR-initiated contact, who has no
+    // pub-identity of ours) learns our key this way → it can encrypt/verify.
+    // Without this answer, the sender's MISS park is not
+    // resolved between the periodic announce ticks.
+    // Reuse `build_self_announce` ⇒ byte-identical to the periodic
+    // announce (the wire does not change). Flood protection
+    // = the shared `state.announce_limiter` rate-cap (do not use
+    // relay.tag_cache here — the relay block above may already have
+    // consumed the same (target,tag) when mode≠Off).
     let now_pr = clock.now();
     let for_delivery = pr.target_hash == my_lxmf_dest.hash;
     let for_propagation = my_propagation_dest
         .as_ref()
         .is_some_and(|d| pr.target_hash == d.hash);
     // `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET`:
-    // ведро ответов спрашиваем ДО сборки визитки —
-    // подпись это самая дорогая часть ответа, и
-    // раньше её покупал любой, кто прислал пакет.
+    // the reply bucket is checked BEFORE the card is assembled —
+    // the signature is the most expensive part of the reply, and
+    // until now anyone who sent a packet could buy it.
     let answer_budget_ok = (for_delivery || for_propagation)
         && state.path_answer_rl.allow(from, pr.target_hash, now_pr);
     if (for_delivery || for_propagation) && !answer_budget_ok {
@@ -76,12 +76,12 @@ pub(super) async fn on_path_request<T: Transport>(
         );
     }
     if answer_budget_ok {
-        // У path-request'а подписи нет вовсе, значит
-        // ждать нечего: допуск и ЕСТЬ событие, и автор
-        // зачитывается сразу. Расщепление
-        // допуск/зачёт заведено ради визиток, где
-        // проверка существует; здесь оно оставляет
-        // поведение этой оси ровно прежним.
+        // A path request carries no signature at all, so
+        // there is nothing to wait for: admission IS the event, and the originator
+        // is credited at once. The split
+        // between admission and credit was introduced for cards, where
+        // a check exists; here it leaves
+        // this axis's behaviour exactly as it was.
         state
             .path_answer_rl
             .charge_originator(pr.target_hash, now_pr);
@@ -92,23 +92,23 @@ pub(super) async fn on_path_request<T: Transport>(
                 .as_ref()
                 .expect("for_propagation ⇒ Some")
         };
-        // `PKT-F10d` G6: ответ на path-request
-        // обязан нести ТЕ ЖЕ поля, что тиковый
-        // announce того же адреса, — иначе визитка
-        // узла зависела бы от того, каким путём
-        // клиент её получил.
+        // `PKT-F10d` G6: the reply to a path request
+        // must carry the SAME fields as the periodic
+        // announce of the same address — otherwise the card
+        // of the node would depend on the route by which
+        // the client got it.
         let pr_app_data = if for_delivery {
             state.announce_app_data.clone()
         } else {
             propagation_app_data(&config.propagation, identity_name, clock)
         };
-        // `PATH-RESPONSE-CONTEXT`: ответ помечается
-        // контекстом `0x0B` (RNS
+        // `PATH-RESPONSE-CONTEXT`: the reply is marked
+        // with context `0x0B` (RNS
         // `announce(path_response=True)`,
-        // `Transport.py:2930`). До этого ответ был
-        // байт-идентичен тиковой визитке, и на
-        // трассе «ответ на запрос пути» был
-        // неотличим от периодического announce.
+        // `Transport.py:2930`). Until now the reply was
+        // byte-identical to the periodic card, and on the
+        // trace, a "reply to a path request" was
+        // indistinguishable from the periodic announce.
         let raw = crate::handlers::announce_wire_observed(
             &build_path_response_announce(me, &pr_app_data, dest, clock),
             "path-response",
@@ -133,15 +133,15 @@ pub(super) async fn on_path_request<T: Transport>(
             );
         }
     } else if !for_delivery && !for_propagation {
-        // PKT-F15: чужой адрес — но путь к нему
-        // можем знать мы. До этого ветка была
-        // «not own — relay-only», и резолюция
-        // работала только пока адресат сам в
-        // эфире; соседи вокруг держали и путь, и
-        // его identity, и не имели способа это
-        // сообщить. Отвечаем не сразу: ставим в
-        // очередь на `PATH_REQUEST_GRACE`, чтобы
-        // не отвечать всей толпой сразу.
+        // PKT-F15: a foreign address — but we may know a path to it
+        // ourselves. Until now this branch was
+        // "not own — relay-only", and resolution
+        // worked only while the addressee itself was on
+        // the air; neighbours around held both the path and
+        // its identity, and had no way of
+        // saying so. We do not answer at once: we queue it for
+        // `PATH_REQUEST_GRACE`, so that
+        // not everyone answers at the same moment.
         match crate::relay::path_answer_from_table(
             &pr,
             state.path_table.get(&pr.target_hash),

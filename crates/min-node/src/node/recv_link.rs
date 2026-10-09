@@ -20,10 +20,10 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    // S6-A4c: pre-Link PQ-handshake. Реассемблим
-    // через guard (DoS-cap+TTL); на Complete →
+    // S6-A4c: pre-Link PQ handshake. We reassemble
+    // through the guard (DoS cap + TTL); on Complete →
     // respond (responder) / finish (initiator) →
-    // регистрируем 64B hybrid-base как Link-сессию.
+    // register the 64B hybrid base as a Link session.
     let now = clock.now();
     let my_delivery = my_lxmf_dest.hash;
     let my_prop = my_propagation_dest.as_ref().map(|d| d.hash);
@@ -37,11 +37,11 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             framed_lp_fragments,
             matched_dest,
         } => {
-            // A4c-followup: тег сессии по тому, какой
-            // наш destination matched в LR. Propagation-
-            // Link демуксится иначе (handlers.rs:835 —
+            // A4c-followup: the session tag comes from which
+            // of our destinations matched in the LR. A propagation
+            // Link is demultiplexed differently (handlers.rs:835 —
             // 0xC0-batch ingest vs delivery-decrypt),
-            // потому хардкод Delivery ронял бы prop-трафик.
+            // so a hardcoded Delivery would break prop traffic.
             let target_kind = if my_prop == Some(matched_dest) {
                 link_state::LinkTargetKind::Propagation
             } else {
@@ -59,25 +59,25 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 awaiting_reply_since: None,
                 verified_identity: None,
                 rtt: None,
-                // PQ-Link: dup-защита LR живёт в
+                // PQ Link: LR duplicate protection lives in
                 // preauth_guard (Replayed), LP-wire
-                // не храним.
+                // not stored.
                 responder_lp_wire: None,
-                // `LINK-CAP-PER-SOURCE`: единственная
-                // responder-конструкция в node.rs —
-                // отсюда и берётся `source`, который
-                // потребляет `responder_victim`.
+                // `LINK-CAP-PER-SOURCE`: the only
+                // responder construction in node.rs —
+                // this is where `source` is taken from, which
+                // is consumed by `responder_victim`.
                 source: Some(from),
                 pq: Default::default(),
             });
             // `LINK-COUNT-UNCAPPED`: PQ-preauth —
-            // ВТОРАЯ дверь к непрошеной responder-
-            // сессии, и она тоже неаутентифицирована.
-            // Пропустить уборку здесь значило бы
-            // оставить ровно ту же утечку
-            // `state.resource_links`, что чинит слайс:
-            // реестр стоял бы в потолке, а карта
-            // росла бы дальше.
+            // A SECOND door to an unsolicited responder
+            // session, and it is unauthenticated too.
+            // Skipping the cleanup here would mean
+            // leaving exactly the same leak of
+            // `state.resource_links` that the slice fixes:
+            // the registry would sit at the ceiling, and the map
+            // would keep growing.
             if let Some(ev) = pq_evicted {
                 if let Some(sink) = events_tx.as_ref() {
                     sink.note_responder_link_evicted();
@@ -96,8 +96,8 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                     "responder cap eviction",
                 );
             }
-            // R4b-integ symmetry: пир может слать
-            // Resource поверх этого PQ-Link'а.
+            // R4b-integ symmetry: the peer may send
+            // a Resource over this PQ Link.
             if let Some(dk) = state.link_registry.derived_key(&link_id) {
                 state.resource_links.entry(link_id).or_insert_with(|| {
                     ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder)
@@ -145,13 +145,13 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 pq: Default::default(),
             });
             // RNS-C2-S3b (LRRTT, Link.py:440): initiator
-            // знает handshake-RTT ⇒ шлёт его responder'у
-            // (питает его Resource-ретрансмиссию). rtt
-            // уже в нашей сессии (поле выше).
-            // `PKT-F6b`: тот же хелпер, что у четырёх
-            // классических сайтов — здесь он был
-            // инлайном и оставался единственной живой
-            // копией механизма на мёртвой ветке.
+            // knows the handshake RTT ⇒ sends it to the responder
+            // (feeding its Resource retransmission). The rtt
+            // is already in our session (field above).
+            // `PKT-F6b`: the same helper as for the four
+            // classic sites — here it was
+            // inline and remained the only live
+            // copy of the mechanism on a dead branch.
             if let Some(rtt) = rtt {
                 note_and_send_link_rtt(transport, link_id, rtt, state).await;
             }
@@ -176,9 +176,9 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
         crate::pq_link::PqDispatch::Pending => {}
         crate::pq_link::PqDispatch::RespondBudgetExhausted => {
             // `PQLINK-RESPOND-AMPLIFIES-TO-
-            // UNAUTHENTICATED-SOURCE`: LR к нашему
-            // destination'у собран, но PQ-ответ за
-            // него в этом окне уже не платим.
+            // UNAUTHENTICATED-SOURCE`: the LR to our
+            // destination is built, but we no longer pay the PQ reply
+            // to it within this window.
             if let Some(sink) = &events_tx {
                 sink.note_pq_respond_budget_exhausted();
             }
@@ -191,8 +191,8 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
         }
         crate::pq_link::PqDispatch::GuardRejected => {
             // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
-            // поведение то же, что у `Pending`
-            // (no-op), считается только факт отказа.
+            // the behaviour is the same as for `Pending`
+            // (no-op); only the fact of the refusal is counted.
             if let Some(sink) = &events_tx {
                 sink.note_preauth_fragment_dropped_guard();
             }
@@ -218,18 +218,18 @@ pub(super) async fn on_link_request<T: Transport>(
                                 link_id = %hex::encode(min_packet::compute_link_id(&lr)),
                                 has_restore_marker = lr.restore_marker.is_some(),
                                 "LR received");
-    // A-S1 S3b: pre-dispatch для restore-LR. Match-
-    // fast-path (resume без BUNDLE) = carry [A-S1-
-    // resume-fast-path]; нет match'а — silent-drop.
-    // Vanilla LR (marker=None) → существующий flow.
+    // A-S1 S3b: pre-dispatch for restore-LR. The match
+    // fast path (resume without BUNDLE) = carry [A-S1-
+    // resume-fast-path]; no match — silent drop.
+    // Vanilla LR (marker=None) → the existing flow.
     //
-    // A-S1-RESTORE-SCAN-PREAUTH: адресат проверяется
-    // ЗДЕСЬ, до lookup'а. Раньше первой же работой на
-    // неаутентифицированном LR был перебор mls_state, а
-    // «этот LR вообще не к нам» выяснялось лишь внутри
-    // handle_incoming_link_request — то есть после. Всё
-    // это тело исполняется синхронно в арме `select!`:
-    // пока оно считает, узел не обслуживает ничего.
+    // A-S1-RESTORE-SCAN-PREAUTH: the addressee is checked
+    // HERE, before the lookup. Previously the first piece of work on
+    // an unauthenticated LR was a scan of mls_state, and
+    // \"this LR is not for us at all\" was found out only inside
+    // handle_incoming_link_request — that is, after. The whole
+    // of this body runs synchronously in the `select!` arm:
+    // while it computes, the node serves nothing.
     let addressed_to_us = lr.destination_hash == my_lxmf_dest.hash
         || my_propagation_dest
             .as_ref()
@@ -245,10 +245,10 @@ pub(super) async fn on_link_request<T: Transport>(
     }
     if let Some(marker) = lr.restore_marker {
         use crate::link_restore::{resolve_restore_marker, RestoreOutcome};
-        // Свести decision к Send-значению ДО любого
-        // await: RestoreOutcome::Match держит
+        // Reduce the decision to a Send value BEFORE any
+        // await: RestoreOutcome::Match holds
         // Box<Session> (min_ratchet::Session !Send) —
-        // удержание через .await сделало бы node_loop
+        // holding across .await would make node_loop
         // future !Send. peer_dest = Send.
         let (outcome, scan_cost) = resolve_restore_marker(&marker, &state.store);
         let resume_peer: Option<[u8; ADDRESS_LEN]> = match outcome {
@@ -269,13 +269,13 @@ pub(super) async fn on_link_request<T: Transport>(
                 }
             }
             RestoreOutcome::NoMatch => {
-                // Никакого UI-события: маркер не
-                // аутентифицирован, а совпадение
-                // одного epoch'а раньше называло
-                // произвольного пира и толкало
-                // автора к ResetRatchet поверх
-                // исправной сессии (см. модульную
-                // документацию link_restore).
+                // No UI event: the marker is not
+                // authenticated, and a match from
+                // one epoch earlier would name
+                // an arbitrary peer and push the
+                // user toward ResetRatchet over a
+                // healthy session (see the module
+                // docs of link_restore).
                 tracing::debug!(
                     ?from,
                     "restore-LR no-match — silent drop \
@@ -290,12 +290,12 @@ pub(super) async fn on_link_request<T: Transport>(
             sessions_decoded = scan_cost.sessions_decoded,
             "restore-LR lookup cost"
         );
-        // RestoreOutcome (Box<Session>) уже dropped —
-        // теперь безопасно await'ить.
+        // RestoreOutcome (Box<Session>) is already dropped —
+        // now it is safe to await.
         if let Some(peer_dest) = resume_peer {
             // A-S1 S3c: full resume. Reuse vanilla
-            // responder-крипто (LP build+send+register),
-            // затем resume session bound к Link'у — без
+            // responder crypto (LP build+send+register),
+            // then the resume session bound to the Link — without
             // BUNDLE.
             if let Some(outcome) = handle_incoming_link_request(
                 clock,
@@ -309,11 +309,11 @@ pub(super) async fn on_link_request<T: Transport>(
             )
             .await
             {
-                // `LINK-COUNT-UNCAPPED`: см.
-                // vanilla-арм ниже — restore-LR
-                // поднимает такую же непрошеную
-                // сессию и так же может выселить
-                // чужую.
+                // `LINK-COUNT-UNCAPPED`: see
+                // the vanilla arm below — a restore-LR
+                // raises the same unsolicited
+                // session and likewise may evict
+                // someone else's.
                 if let Some(ev) = outcome.evicted_link_id {
                     if let Some(sink) = events_tx.as_ref() {
                         sink.note_responder_link_evicted();
@@ -333,8 +333,8 @@ pub(super) async fn on_link_request<T: Transport>(
                     );
                 }
                 if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
-                    // R4b-integ symmetry: пир может
-                    // слать Resource поверх Link'а.
+                    // R4b-integ symmetry: the peer may
+                    // send a Resource over the Link.
                     state
                         .resource_links
                         .entry(outcome.link_id)
@@ -380,12 +380,12 @@ pub(super) async fn on_link_request<T: Transport>(
     )
     .await
     {
-        // `LINK-COUNT-UNCAPPED`: кап реестра
-        // выселил чужую сессию ради этой —
-        // снять её спутников ЗДЕСЬ. Иначе кап
-        // не давал бы ничего: `state.link_registry`
-        // держался бы в потолке, а
-        // `state.resource_links` рос бы дальше.
+        // `LINK-COUNT-UNCAPPED`: the registry cap
+        // evicted someone else's session for this one —
+        // clear its satellites HERE. Otherwise the cap
+        // would give nothing: `state.link_registry`
+        // would sit at the ceiling, and
+        // `state.resource_links` would keep growing.
         if let Some(ev) = outcome.evicted_link_id {
             if let Some(sink) = events_tx.as_ref() {
                 sink.note_responder_link_evicted();
@@ -404,9 +404,9 @@ pub(super) async fn on_link_request<T: Transport>(
                 "responder cap eviction",
             );
         }
-        // R4b-integ: responder готов принять
-        // Resource ADV поверх этого Link (тот
-        // же router, что у initiator'а).
+        // R4b-integ: the responder is ready to accept
+        // a Resource ADV over this Link (the same
+        // router as the initiator's).
         if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
             state
                 .resource_links
@@ -448,7 +448,7 @@ pub(super) fn resume_restored_session(
         row.version,
     ) {
         Ok(()) => {
-            // PKT-F19: см. Established на пути инициатора.
+            // PKT-F19: see Established on the initiator's path.
             redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
             state.delivery_kick = true;
             emit(

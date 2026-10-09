@@ -57,9 +57,9 @@ pub(super) async fn serve_offer_request<T: Transport>(
     transport: &T,
     links: &LinkRegistry,
     peers: &PeerTable,
-    // `&Store` не `Send`, а это плечо `.await`'ит на broadcast — ссылка
-    // живёт через точку ожидания, значит только `&mut` (та же причина, что у
-    // `serve_sync_request` и `begin_propagation_sync`).
+    // `&Store` is not `Send`, yet this arm `.await`s on the broadcast, so the reference
+    // lives across the await point, which forces `&mut` (the same reason as for
+    // `serve_sync_request` and `begin_propagation_sync`).
     store: &mut min_store::Store,
     throttle: &mut PropagationThrottle,
     now: f64,
@@ -696,8 +696,8 @@ mod tests {
     /// that should be read deliberately, not noticed later.
     #[test]
     fn an_offer_with_a_full_page_fits_the_wire() {
-        /// The measured length of a full offer, packet and all. Не оценка:
-        /// снято этим же тестом 2026-09-21, различитель — он сам.
+        /// The measured length of a full offer, packet and all. Not an estimate:
+        /// measured by this same test on 2026-09-21; the discriminator is the test itself.
         const OFFER_FULL_PAGE_WIRE_LEN: usize = 351;
 
         let ids: Vec<[u8; TRANSIENT_ID_LEN]> = (0..MAX_OFFER_IDS as u8).map(tid).collect();

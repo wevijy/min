@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-170 §3.0 step 4в: the node's side of the bundle relay — a client's
+//! TASK-170 §3.0 step 4b: the node's side of the bundle relay — a client's
 //! push taken off its sync Link at the storage node, and at the asker the
 //! questions to its storage node and their answers. The rules live in
 //! [`crate::bundle_relay`]; here only what the Link proved is fed to them.
@@ -206,7 +206,7 @@ fn take_push(
 /// [`crate::bundle_relay::CACHED_ASK_WINDOW`]. Without a live sync Link the
 /// node is asked at the next sync. A peer waits so for a send to it under
 /// a pair, for a send held until its bundle seals it, or for its bundle to
-/// verify a message held from it (TASK-170 (е)).
+/// verify a message held from it (TASK-170 (e)).
 pub(super) async fn ask_storage_node<T: Transport>(
     now: tokio::time::Instant,
     transport: &T,
@@ -326,7 +326,7 @@ fn past_owner(peer: &[u8; ADDRESS_LEN], now: tokio::time::Instant, state: &NodeL
 }
 
 /// §3.0 order item 3: a waiting peer past its owner and its storage node —
-/// for a send or a held message alike (TASK-170 (е)) — is
+/// for a send or a held message alike (TASK-170 (e)) — is
 /// asked of a member of a group shared with it, the nearest with a path, over
 /// a post-quantum Link raised for the purpose (`ClientLeg::BundlePull`).
 /// Peers that pick the same member share one Link; a member with a pull
