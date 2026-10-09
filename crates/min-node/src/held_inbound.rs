@@ -426,9 +426,9 @@ mod tests {
         assert_eq!(
             held.take(&addr(1)),
             vec![b"welcome".to_vec(), b"app-msg".to_vec()],
-            "порядок поступления обязан сохраниться: Welcome разбирается первым"
+            "arrival order must be preserved: Welcome is parsed first"
         );
-        assert!(held.is_empty(), "забранное не остаётся в карте");
+        assert!(held.is_empty(), "taken items do not remain in the map");
     }
 
     /// Startup respects the depth ceiling and returns the NUMBER that landed: the caller
@@ -444,12 +444,12 @@ mod tests {
         let got = held.restore(addr(1), wires, Instant::now());
         assert_eq!(got, MAX_HELD_PER_SENDER);
         let taken = held.take(&addr(1));
-        assert_eq!(taken.len(), got, "сказано одно, положено другое");
+        assert_eq!(taken.len(), got, "one thing was said, another was expected");
         assert_eq!(
             taken[0],
             vec![0u8; 4],
-            "уцелеть обязано НАЧАЛО очереди: усечь зеркало можно только по \
-             первым `id`, и подмножество вместо префикса нечем описать"
+            "the HEAD of the queue must survive: the mirror can only be truncated by the first \
+                `id`s, and nothing can describe a subset instead of a prefix"
         );
     }
 
@@ -465,7 +465,7 @@ mod tests {
             vec![b"small".to_vec(), big, b"tail".to_vec()],
             Instant::now(),
         );
-        assert_eq!(got, 1, "после негодной записи хвост браться не должен");
+        assert_eq!(got, 1, "after a bad record the tail must not be taken");
         assert_eq!(held.take(&addr(1)), vec![b"small".to_vec()]);
     }
 
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(
             expired,
             vec![(addr(1), 1)],
-            "восстановленная очередь пережила свой срок — отметка не перенесена"
+            "the restored queue outlived its term — the mark was not carried over"
         );
     }
 
@@ -496,7 +496,7 @@ mod tests {
             assert_eq!(
                 held.hold(addr(1), vec![i as u8], t0, SenderKnowledge::Unknown),
                 HoldOutcome::Held,
-                "залп отправителя обязан влезать целиком"
+                "a sender's burst must fit entirely"
             );
         }
         assert_eq!(
@@ -505,7 +505,11 @@ mod tests {
         );
         let taken = held.take(&addr(1));
         assert_eq!(taken.len(), MAX_HELD_PER_SENDER);
-        assert_eq!(taken[0], vec![0], "отказ не тронул уже придержанное");
+        assert_eq!(
+            taken[0],
+            vec![0],
+            "the refusal did not touch what was already held"
+        );
     }
 
     /// A control arm for the senders' ceiling: it must refuse a NEW one,
@@ -531,7 +535,7 @@ mod tests {
         assert_eq!(
             held.hold(addr(0), vec![1], t0, SenderKnowledge::PathKnown),
             HoldOutcome::Held,
-            "уже придержанный отправитель не должен упираться в потолок КАРТЫ"
+            "an already held sender must not hit the MAP ceiling"
         );
         assert_eq!(held.len(), MAX_HELD_SENDERS);
     }
@@ -553,7 +557,7 @@ mod tests {
         assert_eq!(
             held.hold(addr(200), vec![0], t0, SenderKnowledge::Unknown),
             HoldOutcome::RefusedSenders,
-            "контроль: до срока годности доля незнакомцев действительно полна"
+            "control: before expiry the share of strangers is indeed full"
         );
 
         let expired = held.expire(t0 + HELD_INBOUND_TTL, HELD_INBOUND_TTL);
@@ -567,7 +571,7 @@ mod tests {
                 SenderKnowledge::Unknown
             ),
             HoldOutcome::Held,
-            "после срока годности приём обязан снова придерживать"
+            "after expiry intake must hold again"
         );
     }
 
@@ -582,13 +586,13 @@ mod tests {
         held.hold(addr(1), vec![1], late, SenderKnowledge::Unknown);
         assert!(
             held.expire(late, HELD_INBOUND_TTL).is_empty(),
-            "контроль: до срока ничего не выбрасывается"
+            "control: before expiry nothing is evicted"
         );
         let expired = held.expire(t0 + HELD_INBOUND_TTL, HELD_INBOUND_TTL);
         assert_eq!(
             expired,
             vec![(addr(1), 2)],
-            "выброшенное считается СООБЩЕНИЯМИ, а не отправителями"
+            "evicted items are counted as MESSAGES, not senders"
         );
     }
 
@@ -647,11 +651,11 @@ mod tests {
                 }
             }
         }
-        assert!(held.bytes() <= MAX_HELD_BYTES, "бюджет обязан держаться");
+        assert!(held.bytes() <= MAX_HELD_BYTES, "the budget must hold");
         assert_eq!(
             n,
             MAX_HELD_BYTES / MAX_HELD_WIRE,
-            "влезть обязано ровно столько, сколько помещается в бюджет"
+            "must fit exactly as much as the budget allows"
         );
         assert_eq!(
             held.hold(

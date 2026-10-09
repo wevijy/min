@@ -349,7 +349,7 @@ impl LinkRegistry {
     /// `#[must_use]` is not for beauty: a swallowed return = a leak of companions
     /// that nothing will pick up any more. Let the compiler enumerate the new call sites
     /// rather than review — exactly how the PQ-preauth door was missed.
-    #[must_use = "вытесненную сессию обязан прибрать caller (forget_link_satellites)"]
+    #[must_use = "the caller must clear the evicted session (forget_link_satellites)"]
     pub fn insert(&mut self, session: LinkSession) -> Option<LinkSession> {
         let evicted = self
             .responder_victim(&session)
@@ -1366,7 +1366,7 @@ mod tests {
             ));
             assert!(
                 evicted.is_some(),
-                "на полном реестре вставка обязана вытеснить (n={n})"
+                "on a full registry the insert must evict (n={n})"
             );
             assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
         }
@@ -1384,16 +1384,19 @@ mod tests {
                 LinkRole::Responder,
                 t0 + Duration::from_secs(99_999),
             ))
-            .expect("реестр полон ⇒ кап сработал");
+            .expect("registry full ⇒ cap triggered");
 
         // The zeroth is silent the longest (last_inbound == t0) — it is the one that leaves.
         assert_eq!(evicted.link_id, link_id_of(0));
-        assert!(reg.get(&link_id_of(0)).is_none(), "жертва снята с реестра");
+        assert!(
+            reg.get(&link_id_of(0)).is_none(),
+            "victim removed from the registry"
+        );
         assert!(
             reg.get(&link_id_of(1)).is_some(),
-            "вторая по молчанию обязана остаться — вытесняем ОДНУ, не пачку"
+            "the second-quietest must remain — we evict ONE, not a batch"
         );
-        assert!(reg.get(&link_id_of(9999)).is_some(), "новая сессия принята");
+        assert!(reg.get(&link_id_of(9999)).is_some(), "new session accepted");
     }
 
     #[test]
@@ -1410,7 +1413,7 @@ mod tests {
                     let _ = reg.insert(session_of(n, LinkRole::Responder, t0));
                 }
                 reg.insert(session_of(9999, LinkRole::Responder, t0))
-                    .expect("кап сработал")
+                    .expect("cap triggered")
                     .link_id
             })
             .collect();
@@ -1421,12 +1424,12 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
             1,
-            "жертва обязана быть воспроизводима: {victims:?}"
+            "the victim must be reproducible: {victims:?}"
         );
         assert_eq!(
             victims[0],
             link_id_of(1),
-            "при ничьей уходит меньший link_id"
+            "on a tie the smaller link_id goes"
         );
     }
 
@@ -1463,13 +1466,13 @@ mod tests {
                 LinkRole::Responder,
                 flood_base + Duration::from_secs(99_999),
             ))
-            .expect("реестр полон ⇒ кап сработал");
+            .expect("registry full ⇒ cap triggered");
 
         // The oldest UNCONFIRMED one left (n=2), not the most silent (n=1).
         assert_eq!(evicted.link_id, link_id_of(2));
         assert!(
             reg.get(&link_id_of(1)).is_some(),
-            "сессия, по которой шёл трафик, обязана пережить флуд"
+            "the session carrying traffic must survive the flood"
         );
     }
 
@@ -1498,16 +1501,16 @@ mod tests {
                 LinkRole::Responder,
                 t0 + Duration::from_secs(99_999),
             ))
-            .expect("кап сработал");
+            .expect("cap triggered");
 
         assert_eq!(
             evicted.link_id,
             link_id_of(MAX_RESPONDER_LINKS as u16 - 1),
-            "уходит самая поздно установленная, а не самая молчащая"
+            "the latest-established goes, not the quietest"
         );
         assert!(
             reg.get(&link_id_of(0)).is_some(),
-            "самая молчащая — она же самая старая — обязана остаться"
+            "the quietest — which is also the oldest — must remain"
         );
     }
 
@@ -1550,16 +1553,16 @@ mod tests {
                 LinkRole::Responder,
                 flood_base + Duration::from_secs(1),
             ))
-            .expect("реестр полон ⇒ кап сработал");
+            .expect("registry full ⇒ cap triggered");
 
         assert_eq!(
             evicted.link_id,
             link_id_of(newest),
-            "жертва обязана быть самой поздней сессией флуда, а не легитимной"
+            "the victim must be the latest flood session, not a legitimate one"
         );
         assert!(
             reg.get(&link_id_of(1)).is_some(),
-            "легитимную сессию нельзя вытеснить лишним пакетом атакующего"
+            "a legitimate session cannot be evicted by an attacker's extra packet"
         );
     }
 
@@ -1601,16 +1604,16 @@ mod tests {
                 flood_base + Duration::from_secs(99_999),
                 Some(addr_a),
             ))
-            .expect("кап сработал");
+            .expect("cap triggered");
 
         assert_eq!(
             evicted.source,
             Some(addr_a),
-            "жертва обязана быть из ТОГО ЖЕ источника, что и флуд, а не B"
+            "the victim must come from the SAME source as the flood, not B"
         );
         assert!(
             reg.get(&link_id_of(1)).is_some(),
-            "молчащий пир другого источника не должен пострадать от чужого флуда"
+            "a quiet peer from another source must not suffer from someone else's flood"
         );
     }
 
@@ -1636,7 +1639,7 @@ mod tests {
                 LinkRole::Responder,
                 t0 + Duration::from_secs(99_999),
             ))
-            .expect("непрошеных ровно потолок ⇒ кап сработал");
+            .expect("unsolicited exactly at the ceiling ⇒ cap triggered");
 
         // The victim is a responder, ALTHOUGH our initiators are silent longer: otherwise
         // a foreign flood would squeeze out our own sessions.
@@ -1644,7 +1647,7 @@ mod tests {
         for n in 0..3u16 {
             assert!(
                 reg.get(&link_id_of(n)).is_some(),
-                "наш исходящий Link {n} обязан пережить чужой LR"
+                "our outgoing Link {n} must survive a foreign LR"
             );
         }
         assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
@@ -1680,7 +1683,7 @@ mod tests {
 
         assert!(evicted.is_none());
         assert_eq!(reg.responder_len(), MAX_RESPONDER_LINKS);
-        assert!(reg.get(&link_id_of(0)).is_some(), "самая молчащая цела");
+        assert!(reg.get(&link_id_of(0)).is_some(), "the quietest is intact");
     }
 
     /// TASK-213: a teardown action carries the Link key; its `Debug` must

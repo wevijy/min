@@ -670,7 +670,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(admitted, 72, "все легитимные multi-hop announces проходят");
+        assert_eq!(admitted, 72, "all legitimate multi-hop announces pass");
     }
 
     #[test]
@@ -684,7 +684,7 @@ mod tests {
         }
         assert!(
             !admit_verified(&mut l, ip(1), dst(7), t0),
-            "11-й от того же автора — отказ"
+            "the 11th from the same author is rejected"
         );
         // Another author via the same neighbour — passes.
         assert!(admit_verified(&mut l, ip(1), dst(8), t0));
@@ -702,7 +702,7 @@ mod tests {
         assert!(admit_verified(&mut l, ip(1), dst(7), t0));
         assert!(
             !admit_verified(&mut l, ip(2), dst(7), t0),
-            "5-я копия автора суммарно по всем соседям — отказ"
+            "the author's 5th copy summed across all neighbours is rejected"
         );
     }
 
@@ -723,7 +723,7 @@ mod tests {
         }
         assert_eq!(
             admitted, PER_NEIGHBOR_ANNOUNCE_CAPACITY,
-            "129-й (сверх cap) отклонён"
+            "the 129th (over the cap) is rejected"
         );
     }
 
@@ -805,19 +805,19 @@ mod tests {
         // out earlier by the external axis — otherwise the arm would be green past the mechanism.
         assert_eq!(
             admitted, forgeries,
-            "все подделки обязаны пройти допуск: их режет verify, а не бюджет жертвы"
+            "all forgeries must pass admission: verify cuts them, not the victim's budget"
         );
 
         // The effect for which it all exists: the victim's genuine card from an honest
         // neighbour passes and is credited to it.
         assert!(
             admit_verified(&mut l, ip(200), victim, t0),
-            "визитка жертвы обязана пройти после потока подделок"
+            "the victim's card must pass after the forgery flood"
         );
         assert_eq!(
             l.tracked_originators(),
             1,
-            "в карте авторов обязан появиться ровно один — проверенный"
+            "exactly one — the verified one — must appear in the author map"
         );
     }
 
@@ -830,12 +830,12 @@ mod tests {
         for i in 0..PER_ORIGINATOR_ANNOUNCE_CAPACITY {
             assert!(
                 admit_verified(&mut l, ip((i % 250) as u8), dst(7), t0),
-                "визитка {i} проверенного автора обязана пройти"
+                "card {i} of the verified author must pass"
             );
         }
         assert!(
             !l.allow(ip(200), dst(7), t0),
-            "исчерпавший окно автор отсекается ДО verify — кап жив"
+            "an author who exhausted the window is cut BEFORE verify — the cap is live"
         );
         // And it is global across neighbours: a change of source does not get around it.
         assert!(!l.allow(ip(201), dst(7), t0));
@@ -852,13 +852,13 @@ mod tests {
         for i in 0..50u32 {
             assert!(
                 l.allow(ip(1), dst((i % 250) as u8), t0),
-                "допуск не зависит от заявленного автора"
+                "admission does not depend on the claimed author"
             );
         }
         assert_eq!(
             l.tracked_originators(),
             0,
-            "ни одно ведро автора не заведено заявлением"
+            "no author bucket is created by a claim"
         );
     }
 
@@ -884,12 +884,12 @@ mod tests {
         assert_eq!(
             effective_capacity_bps(Some(5_000), DEFAULT_CAPACITY_BPS),
             5_000,
-            "медленный интерфейс не даёт шуметь по щедрому конфигу"
+            "a slow interface does not get noisy under a generous config"
         );
         assert_eq!(
             effective_capacity_bps(Some(DEFAULT_CAPACITY_BPS), 5_000),
             5_000,
-            "быстрый интерфейс не отменяет запрет оператора"
+            "a fast interface does not override the operator's ban"
         );
     }
 
@@ -915,13 +915,13 @@ mod tests {
     #[test]
     fn negative_or_nan_cap_percent_silences_the_node() {
         let control = limiter().can_send(Instant::now(), ANNOUNCE_WIRE_BYTES);
-        assert!(control, "контроль: при 2% реальная визитка проходит");
+        assert!(control, "control: at 2% the real card passes");
 
         for percent in [-1.0f32, f32::NAN] {
             let mut l = AnnounceRateLimiter::new(DEFAULT_CAPACITY_BPS, percent, DEFAULT_WINDOW);
             assert!(
                 !l.can_send(Instant::now(), ANNOUNCE_WIRE_BYTES),
-                "percent={percent}: визитка обязана быть зарезана нулевым потолком"
+                "percent={percent}: the card must be cut by a zero ceiling"
             );
         }
     }
@@ -952,7 +952,8 @@ mod tests {
         assert_eq!(
             admitted,
             u32::from(addresses) * PER_NEIGHBOR_ANNOUNCE_CAPACITY,
-            "8 адресов дают ровно 8x потолок одного — по этой оси суммарный расход не ограничен"
+            "8 addresses give exactly 8x the ceiling of one — along this axis total spend is not \
+                bounded"
         );
     }
 
@@ -981,7 +982,8 @@ mod tests {
         }
         assert_eq!(
             admitted, ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-            "8 адресов (без потолка дали бы 1024) всё равно упираются в узловой потолок"
+            "8 addresses (without the ceiling they would give 1024) still hit the node-wide \
+                ceiling"
         );
     }
 
@@ -991,10 +993,13 @@ mod tests {
         let t0 = Instant::now();
         assert!(budget.try_consume(t0));
         assert!(budget.try_consume(t0));
-        assert!(!budget.try_consume(t0), "потолок исчерпан внутри окна");
+        assert!(
+            !budget.try_consume(t0),
+            "ceiling exhausted within the window"
+        );
         assert!(
             budget.try_consume(t0 + Duration::from_secs(61)),
-            "окно истекло — счётчик сброшен"
+            "window expired — counter reset"
         );
     }
 }

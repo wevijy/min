@@ -152,7 +152,10 @@ mod tests {
         let clock = Clock::real();
         let wall_before = SystemTime::now();
         let ms = clock.unix_ms();
-        assert!(ms > 1_500_000_000_000, "unix_ms не похож на эпоху: {ms}");
+        assert!(
+            ms > 1_500_000_000_000,
+            "unix_ms does not look like an epoch: {ms}"
+        );
         let sys = clock.system_now();
         assert!(sys >= wall_before - Duration::from_secs(1));
         // mono is monotonic

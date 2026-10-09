@@ -145,7 +145,7 @@ mod tests {
         for hops in 0u8..=u8::MAX {
             assert!(
                 link_proof_wait(BASE, Some(hops)) > backoff,
-                "hops = {hops}: окно {:?} не вмещает backoff {backoff:?}",
+                "hops = {hops}: window {:?} does not fit backoff {backoff:?}",
                 link_proof_wait(BASE, Some(hops))
             );
         }
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(
             hops_to(&dest, Some(&table), Some(&store)),
             Some(3),
-            "RAM свежее диска"
+            "RAM is fresher than disk"
         );
     }
 }

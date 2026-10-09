@@ -240,12 +240,13 @@ mod tests {
         let marker = restore
             .lr
             .restore_marker
-            .expect("restore-marker должен попасть на wire");
+            .expect("restore-marker must reach the wire");
         assert_eq!(marker.epoch, 42);
         assert_eq!(
             marker.blinded,
             blind_restore_fingerprint(&[0x7Eu8; 16], &marker.salt),
-            "blinded = SHA-256(fingerprint‖salt)[:16] над правильным fingerprint'ом и salt'ом с wire"
+            "blinded = SHA-256(fingerprint‖salt)[:16] over the correct fingerprint and salt from \
+                the wire"
         );
         // Regression for the invariant from A-S1 S2: the marker does NOT contribute to link_id.
         let regular = build_direct_link_request([0x03; ADDRESS_LEN], peer.public().to_bytes());
@@ -259,14 +260,14 @@ mod tests {
         assert_eq!(
             compute_link_id(&without_marker),
             compute_link_id(&with_marker),
-            "marker НЕ contributes в link_id (mirror signalling), A-S1 S2 инвариант"
+            "marker does NOT contribute to link_id (mirror signalling), A-S1 S2 invariant"
         );
         // The restore-LR payload size differs from vanilla.
         let restore_bytes = restore.lr.to_bytes();
         let regular_bytes = regular.lr.to_bytes();
         assert!(
             restore_bytes.len() > regular_bytes.len(),
-            "restore-LR должен быть длиннее vanilla (marker = 40B)"
+            "restore-LR must be longer than vanilla (marker = 40B)"
         );
     }
 

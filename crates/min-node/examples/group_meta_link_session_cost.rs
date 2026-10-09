@@ -211,19 +211,19 @@ fn drive_resource_transfer(payload: &[u8], link_key: [u8; 64], tag: u8) -> Vec<(
             let r = a.route(ctx, &p, now);
             to_b.extend(r.sends);
             if r.delivered.is_some() {
-                let data = assembled.expect("delivered без completed на приёмнике?!");
-                assert_eq!(data, payload, "Resource-груз обязан доехать байт-в-байт");
+                let data = assembled.expect("delivered without completed on the receiver?!");
+                assert_eq!(data, payload, "Resource payload must arrive byte-for-byte");
                 return frames;
             }
         } else {
             panic!(
-                "обе очереди пусты, но delivered не пришёл — transfer завис \
-                 (кадров собрано {})",
+                "both queues are empty but delivered never arrived — transfer stalled (frames \
+                    collected: {})",
                 frames.len()
             );
         }
     }
-    panic!("петля исчерпана (1_000_000 шагов) без delivered");
+    panic!("loop exhausted (1_000_000 steps) without delivered");
 }
 
 /// A frame actually sent onto the "air" — with a label saying what it is, and whether it
@@ -258,7 +258,7 @@ fn send_stage(
         let wire = wrap_for_ratchet(plain, &link_id, dir, wrapper_flags, &link_key);
         let pkt = DataPacket::new_for_link(link_id, wire, CONTEXT_RATCHET);
         frames.push(Frame {
-            label: format!("{stage_name} (raw, fits под LINK_MDU)"),
+            label: format!("{stage_name} (raw, fits under LINK_MDU)"),
             bytes: pkt.to_bytes().len(),
             gates_push,
         });
@@ -333,13 +333,13 @@ fn establish_one_session() -> Vec<Frame> {
     ));
     assert!(
         outcome.is_some(),
-        "handle_incoming_link_request обязан принять валидный LR к своему destination"
+        "handle_incoming_link_request must accept a valid LR for its own destination"
     );
     let sent = tap.drain();
     assert_eq!(
         sent.len(),
         1,
-        "responder обязан отправить ровно один LP-кадр на валидный LR"
+        "responder must send exactly one LP frame for a valid LR"
     );
     let lp_wire = sent.into_iter().next().unwrap();
     frames.push(Frame {
@@ -348,15 +348,15 @@ fn establish_one_session() -> Vec<Frame> {
         gates_push: true,
     });
 
-    let lp = LinkProof::from_bytes(&lp_wire).expect("LP парсится байт-в-байт");
-    let link_key = complete_initiated_link(&built.pending, &lp).expect("LP обязан пройти verify");
+    let lp = LinkProof::from_bytes(&lp_wire).expect("LP parses byte-for-byte");
+    let link_key = complete_initiated_link(&built.pending, &lp).expect("LP must pass verify");
     let link_id = built.pending.expected_link_id;
     let bob_key = bob_links
         .derived_key(&link_id)
-        .expect("bob хранит свой derived_key под тем же link_id");
+        .expect("bob stores its derived_key under the same link_id");
     assert_eq!(
         link_key, *bob_key,
-        "ECDH обязан дать идентичный session key на обеих сторонах"
+        "ECDH must yield an identical session key on both sides"
     );
 
     // --- 2) LRRTT: `node.rs::note_and_send_link_rtt` sends it UNCONDITIONALLY
@@ -364,7 +364,7 @@ fn establish_one_session() -> Vec<Frame> {
     //     `push_group_meta_via_resource` does not ask for it (see the module doc). ---
     let lrrtt_pkt = build_lrrtt_packet(link_id, &link_key, 0.05);
     frames.push(Frame {
-        label: "Lrrtt (авто на инициаторе, НЕ гейт push'а)".into(),
+        label: "Lrrtt (automatic on the initiator, NOT the push gate)".into(),
         bytes: lrrtt_pkt.to_bytes().len(),
         gates_push: false,
     });
@@ -391,7 +391,7 @@ fn establish_one_session() -> Vec<Frame> {
         ..
     } = &acts[0]
     else {
-        panic!("ожидался SendOnLink(BUNDLE_REQUEST)");
+        panic!("expected SendOnLink(BUNDLE_REQUEST)");
     };
     let bundle_req = bundle_req.clone();
     let bundle_flags = *wrapper_flags;
@@ -436,14 +436,14 @@ fn establish_one_session() -> Vec<Frame> {
             &mut store_b,
         )
     }
-    .expect("bob обрабатывает BUNDLE_REQUEST");
+    .expect("bob handles BUNDLE_REQUEST");
     let RatchetAction::SendOnLink {
         wrapper_flags: rf,
         plain: response_kp,
         ..
     } = &bob_acts[0]
     else {
-        panic!("ожидался SendOnLink(RESPONSE_AND_KP)");
+        panic!("expected SendOnLink(RESPONSE_AND_KP)");
     };
     let response_kp = response_kp.clone();
     let response_flags = *rf;
@@ -488,19 +488,19 @@ fn establish_one_session() -> Vec<Frame> {
             &mut store_a,
         )
     }
-    .expect("alice обрабатывает RESPONSE_AND_KP");
+    .expect("alice handles RESPONSE_AND_KP");
 
     assert!(
         alice_acts
             .iter()
             .any(|a| matches!(a, RatchetAction::Established { .. })),
-        "инициатор обязан дойти до Established на этом же вызове — это и есть \
-         `established_link_id`, который читает push_group_meta_via_resource"
+        "the initiator must reach Established within this same call — this is the \
+            `established_link_id` that push_group_meta_via_resource reads"
     );
     assert_eq!(
         alice_ratchet.established_link_id(&bob_hash),
         Some(link_id),
-        "established_link_id обязан указывать на ЭТОТ link_id"
+        "established_link_id must point at THIS link_id"
     );
 
     let welcome = alice_acts.iter().find_map(|a| match a {
@@ -512,7 +512,7 @@ fn establish_one_session() -> Vec<Frame> {
         _ => None,
     });
     let (wf, welcome_plain) =
-        welcome.expect("RESPONSE_AND_KP обязан вернуть SendOnLink(WELCOME) вместе с Established");
+        welcome.expect("RESPONSE_AND_KP must return SendOnLink(WELCOME) together with Established");
 
     let welcome_via_resource = send_stage(
         &mut frames,
@@ -554,12 +554,12 @@ fn establish_one_session() -> Vec<Frame> {
             &mut store_b,
         )
     }
-    .expect("bob обрабатывает WELCOME");
+    .expect("bob handles WELCOME");
     assert!(
         bob_final
             .iter()
             .any(|a| matches!(a, RatchetAction::Established { .. })),
-        "responder тоже обязан дойти до Established после WELCOME"
+        "responder must also reach Established after WELCOME"
     );
 
     frames
@@ -567,8 +567,8 @@ fn establish_one_session() -> Vec<Frame> {
 
 fn main() {
     println!(
-        "LINK_MDU = {} Б (ORIGINATOR_WIRE_MAX = {} Б) — тот же потолок одного \
-         wire-кадра, что читает half (a)",
+        "LINK_MDU = {} B (ORIGINATOR_WIRE_MAX = {} B) — the same single wire-frame ceiling that \
+            half (a) reads",
         min_packet::mtu::LINK_MDU,
         min_packet::mtu::ORIGINATOR_WIRE_MAX,
     );
@@ -581,19 +581,19 @@ fn main() {
 
     for run in 1..=RUNS {
         let frames = establish_one_session();
-        println!("\n=== установление сессии #{run} (свежая пара identity) ===");
+        println!("\n=== session establishment #{run} (fresh identity pair) ===");
         let mut total_bytes = 0usize;
         let mut g_frames = 0usize;
         let mut g_bytes = 0usize;
         for f in &frames {
             println!(
-                "  {}: {} Б{}",
+                "  {}: {} B{}",
                 f.label,
                 f.bytes,
                 if f.gates_push {
                     ""
                 } else {
-                    "  [не гейт push'а]"
+                    "  [not the push gate]"
                 }
             );
             total_bytes += f.bytes;
@@ -603,7 +603,7 @@ fn main() {
             }
         }
         println!(
-            "  итого ПОЛНАЯ операция: {} кадров, {} Б; из них ГЕЙТ push'а: {} кадров, {} Б",
+            "  total FULL operation: {} frames, {} B; of which push GATE: {} frames, {} B",
             frames.len(),
             total_bytes,
             g_frames,
@@ -615,26 +615,28 @@ fn main() {
         gate_bytes.push(g_bytes);
     }
 
-    println!("\n=== итог ({RUNS} независимых установлений сессии, разные identity) ===");
+    println!("\n=== total ({RUNS} independent session establishments, distinct identities) ===");
     println!(
-        "  ГЕЙТ push_group_meta_via_resource (LinkRequest+LinkProof+BUNDLE_REQUEST[+announce]+RESPONSE_AND_KP, \
-         Resource-частями там, где стадия не влезает под LINK_MDU), кадров на участника: min={} max={}; байт: min={} max={}",
+        "  GATE push_group_meta_via_resource \
+            (LinkRequest+LinkProof+BUNDLE_REQUEST[+announce]+RESPONSE_AND_KP, Resource parts \
+            where a stage does not fit under LINK_MDU), frames per member: min={} max={}; \
+            bytes: min={} max={}",
         gate_frames.iter().min().unwrap(),
         gate_frames.iter().max().unwrap(),
         gate_bytes.iter().min().unwrap(),
         gate_bytes.iter().max().unwrap(),
     );
     println!(
-        "  ПОЛНАЯ операция (+ Lrrtt + WELCOME, реально уходят той же операцией, \
-         но не входят в гейт), кадров на участника: min={} max={}; байт: min={} max={}",
+        "  FULL operation (+ Lrrtt + WELCOME, actually sent in the same operation but not part \
+            of the gate), frames per member: min={} max={}; bytes: min={} max={}",
         full_frames.iter().min().unwrap(),
         full_frames.iter().max().unwrap(),
         full_bytes.iter().min().unwrap(),
         full_bytes.iter().max().unwrap(),
     );
     println!(
-        "  Это ЛУЧШИЙ случай (без потерь, без ретрансмита стадии/Resource-части) — \
-         реальная сеть только увеличивает эти числа."
+        "  This is the BEST case (no losses, no retransmit of a stage/Resource part) — a real \
+            network only increases these numbers."
     );
 
     // --- Combination with half (a): a 6- and 12-member group, a short
@@ -653,8 +655,8 @@ fn main() {
     let full_bytes_worst = *full_bytes.iter().max().unwrap();
 
     println!(
-        "\n=== половина (а) + половина (б): каждому участнику отдельным Link'ом, \
-         мета ещё не отправлялась НИКОМУ (холодная группа) ==="
+        "\n=== half (a) + half (b): each member over its own Link, meta not yet sent to ANYONE \
+            (cold group) ==="
     );
     for &n in &[6usize, 12] {
         let cold_gate_frames = n * (gate_frames_worst + HALF_A_FRAMES_PER_META);
@@ -663,24 +665,24 @@ fn main() {
         let cold_full_bytes = n * (full_bytes_worst + HALF_A_BYTES_PER_META);
         let single_packet_baseline_bytes = n * HALF_A_SINGLE_PACKET_BYTES_WORST;
         println!(
-            "  N={n}: холодный старт (сессий нет ни с кем) — гейт-минимум {cold_gate_frames} \
-             кадров / {cold_gate_bytes} Б; с Lrrtt+WELCOME {cold_full_frames} кадров / \
-             {cold_full_bytes} Б."
+            "  N={n}: cold start (no sessions with anyone) — gate minimum {cold_gate_frames} \
+                frames / {cold_gate_bytes} B; with Lrrtt+WELCOME {cold_full_frames} frames / \
+                {cold_full_bytes} B."
         );
         println!(
-            "        для сравнения: тот же груз одним пакетом каждому (без Link, без \
-             Resource) — ~{single_packet_baseline_bytes} Б, {n} кадров."
+            "        for comparison: the same payload as one packet to each (no Link, no \
+                Resource) — ~{single_packet_baseline_bytes} B, {n} frames."
         );
         println!(
-            "        разогретая группа (сессии уже есть) — только половина (а): \
-             {} кадров / {} Б на ЭТОТ мета-объект.",
+            "        warm group (sessions already exist) — half (a) only: {} frames / {} B for \
+                THIS meta object.",
             n * HALF_A_FRAMES_PER_META,
             n * HALF_A_BYTES_PER_META,
         );
     }
     println!(
-        "  Сессия платится ОДИН РАЗ на участника, а не на мета-объект: второй/третий \
-         role_change/member_block к тем же людям уже не несёт кадров половины (б). \
-         Что делать с этими числами — решение, не этого прибора."
+        "  The session is paid ONCE per member, not per meta object: a second or third \
+            role_change/member_block to the same people no longer carries half (b) frames. What \
+            to do with these numbers is a decision, not this instrument's call."
     );
 }

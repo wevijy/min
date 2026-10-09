@@ -90,7 +90,7 @@ fn ctx_label(ctx: u8) -> &'static str {
         other => {
             // Printed only when the class counter refuses — a fresh
             // context byte that is absent from the list above.
-            println!("  !! неизвестный context-байт {other}");
+            println!("  !! unknown context byte {other}");
             "?"
         }
     }
@@ -131,19 +131,19 @@ fn drive_to_completion(payload: &[u8], tag: u8, step: f64) -> Vec<(u8, usize)> {
             if r.delivered.is_some() {
                 // The sender saw the proof — the full circle is complete, exactly what
                 // the caller `push_group_meta_via_resource` is waiting for.
-                let data = assembled.expect("delivered без completed на приёмнике?!");
-                assert_eq!(data, payload, "тело обязано доехать байт-в-байт");
+                let data = assembled.expect("delivered without completed on the receiver?!");
+                assert_eq!(data, payload, "body must arrive byte-for-byte");
                 return frames;
             }
         } else {
             panic!(
-                "обе очереди пусты, но delivered не пришёл — transfer завис \
-                 (кадров собрано {})",
+                "both queues are empty but delivered never arrived — transfer stalled (frames \
+                    collected: {})",
                 frames.len()
             );
         }
     }
-    panic!("петля исчерпана (1_000_000 шагов) без delivered");
+    panic!("loop exhausted (1_000_000 steps) without delivered");
 }
 
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
@@ -183,14 +183,14 @@ fn member_block_cases() -> Vec<Case> {
 
 fn main() {
     println!(
-        "Resource SDU (LINK_MDU) = {} Б; бюджет одного пакета (ORIGINATOR_WIRE_MAX) = {} Б",
+        "Resource SDU (LINK_MDU) = {} B; single-packet budget (ORIGINATOR_WIRE_MAX) = {} B",
         min_resource::consts::SDU,
         mtu::ORIGINATOR_WIRE_MAX,
     );
     assert_eq!(
         min_resource::consts::SDU,
         mtu::LINK_MDU,
-        "SDU Resource'а обязан совпасть с LINK_MDU (тот же инвариант, что в wire_group_meta_budget.rs)"
+        "Resource SDU must match LINK_MDU (the same invariant as in wire_group_meta_budget.rs)"
     );
 
     let mut all_frame_counts: Vec<usize> = Vec::new();
@@ -222,21 +222,21 @@ fn main() {
             all_frame_counts.len() % 5 + 1
         );
         println!(
-            "  signed_lxmf = {} Б; single-packet wire = {} Б; \
-             под бюджетом одного пакета (ORIGINATOR_WIRE_MAX)? {}",
+            "  signed_lxmf = {} B; single-packet wire = {} B; under the single-packet budget \
+                (ORIGINATOR_WIRE_MAX)? {}",
             case.signed_lxmf.len(),
             single_packet_wire.len(),
             under_budget,
         );
         println!(
-            "  Resource (лучший случай, без потерь): {} кадров, {} Б на проводе, состав {:?}",
+            "  Resource (best case, no losses): {} frames, {} B on the wire, composition {:?}",
             frames.len(),
             total_bytes,
             counts,
         );
         println!(
-            "  сравнение: 1 пакет ({} Б, 1 кадр) против Resource ({} кадров) — \
-             ×{:.1} кадров, ×{:.2} байт",
+            "  comparison: 1 packet ({} B, 1 frame) vs Resource ({} frames) — ×{:.1} frames, \
+                ×{:.2} bytes",
             single_packet_wire.len(),
             frames.len(),
             frames.len() as f64 / 1.0,
@@ -245,25 +245,24 @@ fn main() {
 
         assert!(
             under_budget,
-            "{} обязан быть GABARIT-SIZED (short) — иначе это не тот класс, \
-             который задаёт вопрос GROUP-META-SIZE-CLASS-VISIBLE",
+            "{} must be GABARIT-SIZED (short) — otherwise it is not the class that the \
+                GROUP-META-SIZE-CLASS-VISIBLE question is about",
             case.label,
         );
         all_frame_counts.push(frames.len());
     }
 
-    println!("\n=== итог ===");
+    println!("\n=== total ===");
     let min = all_frame_counts.iter().min().unwrap();
     let max = all_frame_counts.iter().max().unwrap();
     println!(
-        "  кадров Resource на короткую мету: min={min} max={max} (n={} прогонов — \
-         member_block, 5 вариантов; сравнение всюду \
-         против 1 кадра/пакета)",
+        "  Resource frames for a short meta: min={min} max={max} (n={} runs — member_block, 5 \
+            variants; comparison everywhere against 1 frame/packet)",
         all_frame_counts.len(),
     );
     println!(
-        "  это ЛУЧШИЙ случай (без потерь, без RTT-ретрансмита) — реальная сеть \
-         только увеличивает это число, а у одного пакета сравнимого механизма \
-         повтора на этом слое нет вовсе."
+        "  this is the BEST case (no losses, no RTT retransmit) — a real network only increases \
+            this number, and a single packet has no comparable retry mechanism at this layer at \
+            all."
     );
 }

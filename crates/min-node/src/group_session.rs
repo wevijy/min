@@ -337,7 +337,7 @@ pub enum GroupRegistryError {
     /// reach the UI**: the administrator presses "remove", and without an event exactly
     /// nothing happens — neither removal nor message.
     /// A string cannot be parsed up the stack, but a variant can.
-    #[error("member dest_hash={member_dest_hash} не сопоставлен MLS-credential'у")]
+    #[error("member dest_hash={member_dest_hash} is not matched to an MLS credential")]
     MemberCredentialUnknown {
         group_id: String,
         member_dest_hash: String,
@@ -349,7 +349,7 @@ pub enum GroupRegistryError {
     /// administrator would advance the epoch locally, and everyone else would reject
     /// his Commit by `can(Admin, Kick, Owner) = false`. The result is not a
     /// removal but a silent split of the group: the initiator alone on the new epoch.
-    #[error("владелец группы не может быть удалён (dest_hash={member_dest_hash})")]
+    #[error("the group owner cannot be removed (dest_hash={member_dest_hash})")]
     MemberIsOwner {
         group_id: String,
         member_dest_hash: String,
@@ -363,7 +363,8 @@ pub enum GroupRegistryError {
     ///
     /// `target_role` = `None` for untargeted actions (`Invite`).
     #[error(
-        "роль {actor_role:?} не даёт права на {action:?} (цель {target_role:?}) в группе {group_id}"
+        "role {actor_role:?} does not grant {action:?} (target {target_role:?}) in group \
+            {group_id}"
     )]
     NotAuthorized {
         group_id: String,
@@ -379,7 +380,7 @@ pub enum GroupRegistryError {
     /// the owner's epoch had moved: no member could follow, and the owner
     /// was left alone on the new epoch without a word.
     #[error(
-        "приглашение в группу {} не влезает в носитель: {refused}",
+        "invitation to group {} does not fit the carrier: {refused}",
         hex::encode(group_id)
     )]
     InviteTooLarge {
@@ -2106,11 +2107,11 @@ impl<'a> Cursor<'a> {
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], GroupRegistryError> {
         let end = self.pos.checked_add(n).ok_or_else(|| {
-            GroupRegistryError::Registry("prejoin blob: длина переполнила usize".into())
+            GroupRegistryError::Registry("prejoin blob: length overflowed usize".into())
         })?;
         if end > self.buf.len() {
             return Err(GroupRegistryError::Registry(format!(
-                "prejoin blob: обрыв на {}..{} из {}",
+                "prejoin blob: truncated at {}..{} of {}",
                 self.pos,
                 end,
                 self.buf.len()
@@ -2177,7 +2178,7 @@ impl<'a> Cursor<'a> {
         let remaining = self.buf.len().saturating_sub(self.pos);
         if n > remaining {
             return Err(GroupRegistryError::Registry(format!(
-                "prejoin blob: заявлено {n} записей при {remaining} байт остатка"
+                "prejoin blob: {n} entries declared with {remaining} bytes left"
             )));
         }
         Ok(n)
@@ -2185,13 +2186,13 @@ impl<'a> Cursor<'a> {
 }
 
 fn put_blob(out: &mut Vec<u8>, bytes: &[u8]) {
-    let n = u32::try_from(bytes.len()).expect("prejoin: кусок влезает в u32");
+    let n = u32::try_from(bytes.len()).expect("prejoin: chunk fits in u32");
     out.extend_from_slice(&n.to_be_bytes());
     out.extend_from_slice(bytes);
 }
 
 fn put_count(out: &mut Vec<u8>, n: usize) {
-    let n = u32::try_from(n).expect("prejoin: число записей влезает в u32");
+    let n = u32::try_from(n).expect("prejoin: entry count fits in u32");
     out.extend_from_slice(&n.to_be_bytes());
 }
 
@@ -2362,7 +2363,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
         PrejoinFormat::V3
     } else {
         return Err(GroupRegistryError::Registry(
-            "prejoin blob: чужая магия — снимок не наш либо другой версии".into(),
+            "prejoin blob: foreign magic — the snapshot is not ours or is another version".into(),
         ));
     };
 
@@ -2371,7 +2372,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
         1 => Some(cur.blob()?),
         other => {
             return Err(GroupRegistryError::Registry(format!(
-                "prejoin blob: неизвестный флаг identity {other}"
+                "prejoin blob: unknown identity flag {other}"
             )))
         }
     };
@@ -2434,7 +2435,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
                     let index = cur.u32()? as usize;
                     table.get(index).cloned().ok_or_else(|| {
                         GroupRegistryError::Registry(format!(
-                            "prejoin blob: ссылка на payload {index} при таблице из {}",
+                            "prejoin blob: payload reference {index} with a table of {}",
                             table.len()
                         ))
                     })?
@@ -2446,7 +2447,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
                 FANOUT_TAG_ROLE_CERT | FANOUT_TAG_ROLE_CHANGE => None,
                 other => {
                     return Err(GroupRegistryError::Registry(format!(
-                        "prejoin blob: неизвестный тег fanout 0x{other:02x}"
+                        "prejoin blob: unknown fanout tag 0x{other:02x}"
                     )))
                 }
             };
@@ -2535,7 +2536,7 @@ fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryErro
 
     if cur.pos != blob.len() {
         return Err(GroupRegistryError::Registry(format!(
-            "prejoin blob: {} лишних байт в хвосте",
+            "prejoin blob: {} extra bytes in the tail",
             blob.len() - cur.pos
         )));
     }
@@ -2944,15 +2945,12 @@ impl GroupRegistry {
             return None;
         }
 
-        let mut buf = self
-            .frag_bufs
-            .remove(&key)
-            .expect("только что вставлен/обновлён");
+        let mut buf = self.frag_bufs.remove(&key).expect("just inserted/updated");
 
         if let Some(gap) = first_missing {
             let mut recovered = buf.chunks[parity_index]
                 .as_ref()
-                .expect("repairable проверил наличие")
+                .expect("repairable checked presence")
                 .clone();
             // The XOR width is the parity length: the sender computes it over the
             // chunks padded with zeros to the full part width.
@@ -2960,7 +2958,7 @@ impl GroupRegistry {
                 if i == gap {
                     continue;
                 }
-                let chunk = chunk.as_ref().expect("стёрта ровно одна часть");
+                let chunk = chunk.as_ref().expect("exactly one part erased");
                 if chunk.len() > recovered.len() {
                     // A part longer than the parity — the split is not the one it claims
                     // to be. Silently returning garbage is not allowed.
@@ -2985,7 +2983,7 @@ impl GroupRegistry {
 
         let mut out = Vec::new();
         for chunk in buf.chunks.into_iter().take(n_data) {
-            out.extend_from_slice(&chunk.expect("все данные на месте или восстановлены"));
+            out.extend_from_slice(&chunk.expect("all data in place or restored"));
         }
         Some(out)
     }
@@ -3513,7 +3511,7 @@ impl GroupRegistry {
         // joined groups and unfinished invites are independent things, and losing the
         // second is no reason to lose the first.
         if let Err(e) = self.restore_prejoin(me, store) {
-            tracing::warn!(error = %e, "GROUP restore: pre-join снимок не поднят — продолжаем без него");
+            tracing::warn!(error = %e, "GROUP restore: pre-join snapshot not restored — continuing without it");
         }
         Ok(restored)
     }
@@ -3730,7 +3728,7 @@ impl GroupRegistry {
         };
         match store.group_prejoin_save(&Self::prejoin_row_key(me), &blob) {
             Ok(version) => {
-                tracing::trace!(version, bytes = blob.len(), "pre-join снимок записан");
+                tracing::trace!(version, bytes = blob.len(), "pre-join snapshot written");
                 self.prejoin_version = version;
                 self.prejoin_unjournaled = false;
                 self.drop_prejoin_journal_row(store);
@@ -3738,13 +3736,13 @@ impl GroupRegistry {
             }
             Err(min_store::StoreError::Locked) => {
                 tracing::debug!(
-                    "pre-join не персистировано: locked DEK — состояние живёт в RAM до разблокировки"
+                    "pre-join not persisted: locked DEK — state lives in RAM until unlock"
                 );
                 self.prejoin_unjournaled = true;
                 false
             }
             Err(e) => {
-                tracing::warn!(error = %e, "pre-join снимок не записан");
+                tracing::warn!(error = %e, "pre-join snapshot not written");
                 false
             }
         }
@@ -3756,7 +3754,7 @@ impl GroupRegistry {
         let identity_state = match self.identity.as_ref().map(|i| i.serialize_state()) {
             Some(Ok(state)) => Some(state),
             Some(Err(e)) => {
-                tracing::warn!(error = ?e, "pre-join: serialize_state failed — снимок не записан");
+                tracing::warn!(error = ?e, "pre-join: serialize_state failed — snapshot not written");
                 return None;
             }
             None => None,
@@ -3877,7 +3875,7 @@ impl GroupRegistry {
             }
             Ok(None) => return Ok(()),
             Err(min_store::StoreError::Locked) => {
-                tracing::debug!("pre-join снимок не читан: locked DEK");
+                tracing::debug!("pre-join snapshot not read: locked DEK");
                 return Ok(());
             }
             Err(e) => {
@@ -3924,7 +3922,7 @@ impl GroupRegistry {
             pending_invites = self.pending_invites.len(),
             issued_keypackages = self.issued_keypackages.len(),
             keypackages_in_pool = self.pending_keypackage_count(),
-            "GROUP pre-join состояние восстановлено"
+            "GROUP pre-join state restored"
         );
         Ok(())
     }
@@ -4072,7 +4070,8 @@ impl GroupRegistry {
             .retain(|minted| now_ms.saturating_sub(*minted) < PENDING_INVITE_TTL_MS);
         if self.mint_window.len() >= min_ratchet::MAX_PENDING_KEY_PACKAGES {
             return Err(GroupRegistryError::Registry(format!(
-                "kp_req от {}: бюджет чеканок исчерпан ({} за окно) —                  отказ, чтобы не вытеснить живое приглашение",
+                "kp_req from {}: mint budget exhausted ({} per window) — refusing so as not to \
+                    evict a live invitation",
                 hex::encode(source),
                 self.mint_window.len(),
             )));
@@ -4119,10 +4118,10 @@ impl GroupRegistry {
         let pending = self
             .pending_invites
             .remove(&key)
-            .expect("ключ только что получен из этой же карты");
+            .expect("key just received from this same map");
         let entry = self.groups.get_mut(&pending.group_id).ok_or_else(|| {
             GroupRegistryError::Registry(format!(
-                "kp_resp matched pending для group_id={} но group отсутствует",
+                "kp_resp matched pending for group_id={} but the group is missing",
                 hex::encode(&pending.group_id)
             ))
         })?;
@@ -4278,7 +4277,7 @@ impl GroupRegistry {
         if let Some(id) = self.identity.as_ref() {
             match id.forget_welcome_keypackages(welcome_bytes) {
                 Ok(freed) => {
-                    tracing::debug!(freed, "kp-cap: освобождены KeyPackage'и после join")
+                    tracing::debug!(freed, "kp-cap: KeyPackages released after join")
                 }
                 Err(e) => tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed"),
             }
@@ -4387,8 +4386,7 @@ impl GroupRegistry {
         // a re-join by a new Welcome goes through.
         if self.groups.contains_key(&group_id) {
             return Err(GroupRegistryError::Registry(format!(
-                "welcome для группы {}, в которой мы уже состоим — отвергнут \
-                 (rollback-protection)",
+                "welcome for group {}, which we are already in — rejected (rollback-protection)",
                 hex::encode(&group_id)
             )));
         }
@@ -4700,7 +4698,7 @@ impl GroupRegistry {
                     group = %hex::encode(&group_id),
                     commit_epoch,
                     our_epoch = entry.session.current_epoch(),
-                    "ROLE-CHANGE-FANOUT-NO-RESYNC: commit из будущего — откладываем",
+                    "ROLE-CHANGE-FANOUT-NO-RESYNC: commit from the future — deferring",
                 );
                 return Ok(CommitStep::Deferred(group_id));
             }
@@ -4803,7 +4801,7 @@ impl GroupRegistry {
                     tracing::warn!(
                         group = %hex::encode(&group_id),
                         error = ?e,
-                        "ROLE-CHANGE-FANOUT-NO-RESYNC: откат сессии не удался — commit забыт",
+                        "ROLE-CHANGE-FANOUT-NO-RESYNC: session rollback failed — commit dropped",
                     );
                     false
                 }
@@ -4819,7 +4817,7 @@ impl GroupRegistry {
                     actor = %hex::encode(actor_dest),
                     error = ?why,
                     rolled_back,
-                    "TASK-127: commit отвергнут вне гейта — сессия откачена",
+                    "TASK-127: commit rejected outside the gate — session rolled back",
                 );
                 return Err(GroupRegistryError::Ratchet(why));
             }
@@ -4827,7 +4825,7 @@ impl GroupRegistry {
                 group = %hex::encode(&group_id),
                 actor = %hex::encode(actor_dest),
                 refusal = ?refusal,
-                "HUNT-C2: входящий commit отклонён — актор не вправе Add/Remove",
+                "HUNT-C2: incoming commit rejected — the actor may not Add/Remove",
             );
             // Every refusal is final — the role is a function of
             // the state the commit applies to, and no later packet changes
@@ -4962,7 +4960,8 @@ impl GroupRegistry {
                         tracing::warn!(
                             group = %hex::encode(group_id),
                             error = ?e,
-                            "ROLE-CHANGE-FANOUT-NO-RESYNC: отложенный commit упал ошибкой — снят",
+                            "ROLE-CHANGE-FANOUT-NO-RESYNC: deferred commit failed with an error \
+                                — dropped",
                         );
                     }
                 }
@@ -4979,7 +4978,7 @@ impl GroupRegistry {
                 group = %hex::encode(group_id),
                 new_epoch = out.new_epoch,
                 still_deferred = self.deferred_count_for_group(group_id),
-                "ROLE-CHANGE-FANOUT-NO-RESYNC: очередь отложенных размотана",
+                "ROLE-CHANGE-FANOUT-NO-RESYNC: deferred queue unwound",
             );
         }
         last
@@ -5380,7 +5379,7 @@ impl GroupRegistry {
                     group_id = %hex::encode(group_id),
                     dest = %hex::encode(dest),
                     cred_len = cred.len(),
-                    "credential пира не найден в MLS-дереве группы — пара отброшена"
+                    "peer credential not found in the group's MLS tree — pair dropped"
                 );
                 continue;
             }
@@ -6365,12 +6364,12 @@ mod tests {
         assert_eq!(
             reg.openness_of(&gid).map(|o| o.to_u8()),
             Some(Openness::Closed.to_u8()),
-            "known группа отдаёт свою openness",
+            "known group reports its openness",
         );
         assert_eq!(
             reg.openness_of(b"nope").map(|o| o.to_u8()),
             None,
-            "unknown группа ⇒ None",
+            "unknown group ⇒ None",
         );
     }
 
@@ -6401,7 +6400,7 @@ mod tests {
         let out = reg
             .handle_kp_response(bob_dest, b"opaque-kp-bytes", &mut store)
             .expect("handle kp_resp");
-        assert!(out.is_none(), "silent drop без pending");
+        assert!(out.is_none(), "silent drop without pending");
     }
 
     #[test]
@@ -6434,7 +6433,7 @@ mod tests {
             .handle_kp_response(bob_source, &bob_kp, &mut alice_store)
             .expect("kp_resp")
             .expect("Some(HandleKpRespOut)");
-        assert_eq!(out.group_id, gid, "тот же group_id, что Alice создала");
+        assert_eq!(out.group_id, gid, "the same group_id that Alice created");
         assert_eq!(alice_reg.pending_count(), 0, "pending consumed");
         assert!(!out.welcome_bytes.is_empty());
 
@@ -6477,15 +6476,15 @@ mod tests {
         reg.record_outstanding(g.clone(), vec![1; 32], dummy_outstanding_kind(), 1, 1_000);
         // Up to 60s — no retry.
         let (retries, expired) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS - 1);
-        assert!(retries.is_empty(), "до 60s не повторяем");
+        assert!(retries.is_empty(), "no retry up to 60s");
         assert!(expired.is_empty());
         // At 60s — retry.
         let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS);
-        assert_eq!(retries.len(), 1, "ровно один retry");
+        assert_eq!(retries.len(), 1, "exactly one retry");
         assert_eq!(retries[0].group_id, g);
         // last_sent_ms updated ⇒ the next retry only after another 60s.
         let (retries, _) = reg.tick_outstanding(1_000 + OUTSTANDING_RETRY_MIN_MS + 1);
-        assert!(retries.is_empty(), "сразу следом не повторяем");
+        assert!(retries.is_empty(), "no immediate repeat");
     }
 
     /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: a retry carries the epoch of its
@@ -6513,7 +6512,11 @@ mod tests {
         let (_, expired) = reg.tick_outstanding(1_000 + OUTSTANDING_EXPIRE_MS);
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].group_id, g);
-        assert_eq!(reg.outstanding_count(), 0, "expired снят из реестра");
+        assert_eq!(
+            reg.outstanding_count(),
+            0,
+            "expired removed from the registry"
+        );
     }
 
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: the single add packet is assembled by
@@ -6534,8 +6537,8 @@ mod tests {
         reg.record_outstanding(g.clone(), vec![2; 32], dummy_outstanding_kind(), 1, 1_000);
         reg.record_outstanding(g.clone(), vec![3; 32], dummy_outstanding_kind(), 2, 1_000);
         let removed = reg.ack_outstanding_for_group(&g, 1);
-        assert_eq!(removed, 2, "epoch=1 outstanding'и сняты");
-        assert_eq!(reg.outstanding_count(), 1, "epoch=2 остался");
+        assert_eq!(removed, 2, "epoch=1 outstandings cleared");
+        assert_eq!(reg.outstanding_count(), 1, "epoch=2 remained");
         let removed = reg.ack_outstanding_for_group(&g, 2);
         assert_eq!(removed, 1);
         assert_eq!(reg.outstanding_count(), 0);
@@ -6575,8 +6578,8 @@ mod tests {
             1_000,
         );
         let removed = reg.ack_outstanding_for_target(&g, &cred_a, 1);
-        assert_eq!(removed, 1, "только cred_a снят");
-        assert_eq!(reg.outstanding_count(), 1, "cred_b всё ещё в очереди");
+        assert_eq!(removed, 1, "only cred_a cleared");
+        assert_eq!(reg.outstanding_count(), 1, "cred_b still queued");
         // cred_b's own ack clears the remaining entry.
         let removed = reg.ack_outstanding_for_target(&g, &cred_b, 1);
         assert_eq!(removed, 1);
@@ -6611,7 +6614,7 @@ mod tests {
                 1_000 + i as i64,
             );
         }
-        assert_eq!(reg.buffered_count(), BUFFER_PER_GROUP_MAX, "кап держится");
+        assert_eq!(reg.buffered_count(), BUFFER_PER_GROUP_MAX, "the cap holds");
         assert_eq!(
             reg.nacks_waiting(),
             5,
@@ -6642,7 +6645,7 @@ mod tests {
         reg.buffer_app_msg(g.clone(), b"ct-2".to_vec(), [2u8; ADDRESS_LEN], 1_001);
         let flushed = reg.flush_buffered_for_group(&g);
         assert_eq!(flushed.len(), 2);
-        assert_eq!(reg.buffered_count(), 0, "queue очищена после flush");
+        assert_eq!(reg.buffered_count(), 0, "queue cleared after flush");
         // sender_hint is kept for diagnostics.
         assert_eq!(flushed[0].sender_hint, [1u8; ADDRESS_LEN]);
         assert_eq!(flushed[1].sender_hint, [2u8; ADDRESS_LEN]);
@@ -6654,8 +6657,11 @@ mod tests {
     fn welcome_dedup_first_hit_returns_false_second_returns_true() {
         let mut reg = GroupRegistry::new();
         let w = b"opaque-welcome-bytes-stub";
-        assert!(!reg.is_welcome_duplicate(w, 1_000), "первый раз — не dup");
-        assert!(reg.is_welcome_duplicate(w, 1_001), "второй раз — dup");
+        assert!(
+            !reg.is_welcome_duplicate(w, 1_000),
+            "first time — not a dup"
+        );
+        assert!(reg.is_welcome_duplicate(w, 1_001), "second time — dup");
         assert_eq!(reg.welcome_dedup_count(), 1);
     }
 
@@ -6673,11 +6679,14 @@ mod tests {
     fn welcome_dedup_expires_after_ttl() {
         let mut reg = GroupRegistry::new();
         assert!(!reg.is_welcome_duplicate(b"old", 1_000));
-        assert!(reg.is_welcome_duplicate(b"old", 1_500), "пока в окне — dup");
+        assert!(
+            reg.is_welcome_duplicate(b"old", 1_500),
+            "within the window — dup"
+        );
         // At TTL+ — NOT a dup (the entry is not gc'd, but the check still works).
         assert!(
             !reg.is_welcome_duplicate(b"old", 1_000 + WELCOME_DEDUP_TTL_MS),
-            "после TTL — НЕ dup (запись обновляется на новый now_ms)"
+            "after TTL — NOT a dup (the entry is refreshed to the new now_ms)"
         );
     }
 
@@ -6688,7 +6697,10 @@ mod tests {
         reg.is_welcome_duplicate(b"new", 1_000 + WELCOME_DEDUP_TTL_MS / 2);
         assert_eq!(reg.welcome_dedup_count(), 2);
         let dropped = reg.gc_expired_welcome_dedup(1_000 + WELCOME_DEDUP_TTL_MS);
-        assert_eq!(dropped, 1, "old (TTL вышел) дропнут, new (в окне) остался");
+        assert_eq!(
+            dropped, 1,
+            "old (TTL expired) dropped, new (in window) kept"
+        );
         assert_eq!(reg.welcome_dedup_count(), 1);
     }
 
@@ -6711,8 +6723,8 @@ mod tests {
         let gid = reg
             .create_group(&me, &[bob_dest], &mut store, 1_000)
             .unwrap();
-        assert!(reg.am_member_of(&gid), "наша группа");
-        assert!(!reg.am_member_of(b"unknown-group-id"), "чужая → false");
+        assert!(reg.am_member_of(&gid), "our group");
+        assert!(!reg.am_member_of(b"unknown-group-id"), "foreign → false");
     }
 
     #[test]
@@ -6727,7 +6739,7 @@ mod tests {
             1_000 + BUFFER_TTL_MS,
         );
         let dropped = reg.gc_expired_buffered(1_000 + BUFFER_TTL_MS);
-        assert_eq!(dropped, 1, "old дропнут (ровно TTL = expired)");
+        assert_eq!(dropped, 1, "old dropped (exactly TTL = expired)");
         assert_eq!(reg.buffered_count(), 1);
         let (nacks, refused) = reg.take_nacks();
         assert_eq!(refused, 0);
@@ -6767,7 +6779,7 @@ mod tests {
             1_000 + FRAG_BUF_TTL_MS,
         );
         let dropped = reg.gc_expired_frag_bufs(1_000 + FRAG_BUF_TTL_MS);
-        assert_eq!(dropped, 1, "old дропнут (ровно TTL = expired)");
+        assert_eq!(dropped, 1, "old dropped (exactly TTL = expired)");
         assert_eq!(reg.frag_bufs_count(), 1);
     }
 
@@ -6796,7 +6808,10 @@ mod tests {
             let mut filler = [0u8; ADDRESS_LEN];
             filler[..8].copy_from_slice(&(i as u64).to_be_bytes());
             let out = reg.record_fragment(filler, &frag, 1_000);
-            assert!(out.is_none(), "buf #{i} неполон — ждём второй чанк");
+            assert!(
+                out.is_none(),
+                "buf #{i} incomplete — waiting for the second chunk"
+            );
         }
         assert_eq!(reg.frag_bufs_count(), MAX_STRANGER_FRAG_BUFS);
 
@@ -6813,7 +6828,7 @@ mod tests {
         assert_eq!(
             reg.record_fragment(source, &too_soon, 1_000 + FRAG_BUF_TTL_MS - 1),
             None,
-            "буфер ещё полон, TTL не наступил",
+            "buffer still full, TTL not yet reached",
         );
         assert_eq!(reg.frag_refused_full(), 1, "the refusal is counted");
 
@@ -6831,7 +6846,7 @@ mod tests {
         assert_eq!(
             out,
             Some(b"honest-reassembly".to_vec()),
-            "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: TTL освободил место",
+            "GROUP-META-FRAG-BUFS-NEVER-EXPIRE: TTL freed the space",
         );
         // 64 expired ones are dropped by the gc inside record_fragment; the new buffer
         // was assembled and at once removed (one-shot) — the map is empty again.
@@ -6950,9 +6965,9 @@ mod tests {
         assert_eq!(
             out,
             Some(b"AAAABBBBCC".to_vec()),
-            "паритет обязан восстановить одну стёртую часть",
+            "parity must restore one erased part",
         );
-        assert_eq!(reg.frag_bufs_count(), 0, "буфер one-shot");
+        assert_eq!(reg.frag_bufs_count(), 0, "buffer one-shot");
     }
 
     #[test]
@@ -6982,9 +6997,9 @@ mod tests {
         assert_eq!(
             out,
             Some(b"AAAABB".to_vec()),
-            "паритет — избыточность, а не данные; в выход он не попадает",
+            "parity is redundancy, not data; it does not reach the output",
         );
-        assert_eq!(reg.frag_bufs_count(), 0, "буфер закрыт без паритета");
+        assert_eq!(reg.frag_bufs_count(), 0, "buffer closed without parity");
     }
 
     #[test]
@@ -7013,9 +7028,13 @@ mod tests {
         assert_eq!(
             reg.record_fragment(source, &frag(3, 4, &par), 1_000),
             None,
-            "двух стёртых паритет не покрывает",
+            "parity does not cover two erased parts",
         );
-        assert_eq!(reg.frag_bufs_count(), 1, "буфер жив, ждёт остальных");
+        assert_eq!(
+            reg.frag_bufs_count(),
+            1,
+            "buffer alive, waiting for the rest"
+        );
     }
 
     #[test]
@@ -7353,7 +7372,7 @@ mod tests {
         assert_eq!(sb, session_stub);
         assert_eq!(m.len(), 2);
         assert_eq!(o, Some(owner));
-        assert_eq!(op, Openness::Closed, "миграция ⇒ Closed по умолчанию");
+        assert_eq!(op, Openness::Closed, "migration ⇒ Closed by default");
     }
 
     #[test]
@@ -7419,7 +7438,7 @@ mod tests {
                 &mut store,
             )
             .expect("block ok");
-        assert_eq!(added, Some(true), "первая блокировка ⇒ Some(true)");
+        assert_eq!(added, Some(true), "first block ⇒ Some(true)");
         assert!(reg.is_blocked(&gid, &target));
 
         // Idempotent repeat of the same state at a newer ts ⇒ ts bump without an event (None).
@@ -7436,9 +7455,9 @@ mod tests {
             .expect("block ok 2");
         assert_eq!(
             added2, None,
-            "повторный block (тот же state) ⇒ None (no event)"
+            "repeated block (same state) ⇒ None (no event)"
         );
-        assert!(reg.is_blocked(&gid, &target), "всё ещё заблокирован");
+        assert!(reg.is_blocked(&gid, &target), "still blocked");
 
         // Reload via decode_entry_blob — we check the persist (blob V6 byte-level).
         let row = store
@@ -7449,7 +7468,7 @@ mod tests {
         assert_eq!(
             blocked.get(&target).map(|(b, _)| *b),
             Some(true),
-            "blocked=true persisted в blob V6"
+            "blocked=true persisted in blob V6"
         );
 
         // Unblock (newer ts ⇒ dominates).
@@ -7464,7 +7483,7 @@ mod tests {
                 &mut store,
             )
             .expect("unblock ok");
-        assert_eq!(removed, Some(false), "unblock смена state ⇒ Some(false)");
+        assert_eq!(removed, Some(false), "unblock state change ⇒ Some(false)");
         assert!(!reg.is_blocked(&gid, &target));
 
         let row2 = store.mls_group_load(&gid).unwrap().unwrap();
@@ -7472,7 +7491,7 @@ mod tests {
         assert_eq!(
             blocked2.get(&target).map(|(b, _)| *b),
             Some(false),
-            "unblock = (false, ts) tombstone, НЕ удаление (нужно для LWW)"
+            "unblock = (false, ts) tombstone, NOT a deletion (needed for LWW)"
         );
     }
 
@@ -7503,7 +7522,7 @@ mod tests {
         let res =
             reg.apply_member_block(&gid, &forger, &forger, &victim, true, 1_000.0, &mut store);
         assert!(matches!(res, Err(MemberBlockReject::NotAuthorized)));
-        assert!(!reg.is_blocked(&gid, &victim), "форж не применён");
+        assert!(!reg.is_blocked(&gid, &victim), "forgery not applied");
     }
 
     #[test]
@@ -7558,7 +7577,7 @@ mod tests {
         );
         assert!(
             reg.is_blocked(&gid, &target),
-            "stale unblock не разблокировал"
+            "stale unblock did not unblock"
         );
     }
 
@@ -7681,7 +7700,7 @@ mod tests {
             .create_group(&me, &[bob_dest], &mut store, 1_000)
             .expect("create_group");
         let res = reg.remove_member(&me, &gid, bob_dest, &mut store);
-        assert!(res.is_err(), "ещё не added member (only pending) → Err");
+        assert!(res.is_err(), "not yet an added member (only pending) → Err");
     }
 
     #[test]
@@ -7724,16 +7743,16 @@ mod tests {
         let out = alice_reg
             .remove_member(&alice, &gid, bob_dest, &mut alice_store)
             .expect("remove ok");
-        assert_eq!(out.new_epoch, 2, "epoch продвинулся (Remove merge'ит)");
+        assert_eq!(out.new_epoch, 2, "epoch advanced (Remove merges)");
         assert!(
             out.fanout_targets.is_empty(),
-            "1:1 после remove → 0 fanout-targets"
+            "1:1 after remove → 0 fanout-targets"
         );
         assert_eq!(out.removed_dest_hash, bob_dest);
 
         // Repeated remove → Err (the map no longer contains bob_dest).
         let again = alice_reg.remove_member(&alice, &gid, bob_dest, &mut alice_store);
-        assert!(again.is_err(), "повторный remove идемпотентно Err");
+        assert!(again.is_err(), "repeated remove is idempotently Err");
     }
 
     #[test]
@@ -7782,7 +7801,7 @@ mod tests {
         let res = bob_reg.session_mut(&gid).unwrap().decrypt(&ct);
         assert!(
             res.is_err(),
-            "forward-secrecy: Bob (старая epoch) НЕ decrypt сообщение Alice (новая epoch)"
+            "forward secrecy: Bob (old epoch) does NOT decrypt Alice's message (new epoch)"
         );
     }
 
@@ -7829,7 +7848,7 @@ mod tests {
         let res = alice_reg.session_mut(&gid).unwrap().decrypt(&ct_stale);
         assert!(
             res.is_err(),
-            "backward: Alice reject app-msg от удалённого Bob'а на старой epoch"
+            "backward: Alice rejects an app message from removed Bob on the old epoch"
         );
     }
 
@@ -7872,20 +7891,23 @@ mod tests {
         assert_eq!(out.fanout_targets[0], bob_cred);
 
         // The local state is gone.
-        assert!(!alice_reg.am_member_of(&gid), "локальный entry дропнут");
+        assert!(!alice_reg.am_member_of(&gid), "local entry dropped");
         assert!(alice_reg.session_mut(&gid).is_none());
 
         // F9 tombstone: the row is kept, the blob is empty, previous_membership=true.
         let row = alice_store
             .mls_group_load(&gid)
             .expect("load")
-            .expect("row остался tombstone'ом");
-        assert!(row.blob.is_empty(), "blob zerorized после leave");
+            .expect("row remained a tombstone");
+        assert!(row.blob.is_empty(), "blob zeroized after leave");
         assert!(row.previous_membership, "previous_membership=true sticky");
 
         // Repeated leave → Err (the in-memory entry is already dropped).
         let again = alice_reg.leave_group(&gid, &mut alice_store);
-        assert!(again.is_err(), "повторный leave Err (entry уже dropped)");
+        assert!(
+            again.is_err(),
+            "repeated leave is Err (entry already dropped)"
+        );
     }
 
     #[test]
@@ -7930,7 +7952,7 @@ mod tests {
             "the blob starts with ENTRY_BLOB_MAGIC_V9"
         );
         let (_, map, _, _, _, _) = decode_entry_blob(&row.blob).expect("decode");
-        assert_eq!(map.len(), 1, "alice persist'нула ровно 1 entry (bob)");
+        assert_eq!(map.len(), 1, "alice persisted exactly 1 entry (bob)");
         assert!(map.contains_key(&bob_dest), "bob_dest → credential");
         // Roles come from the group state: bob is a Member, alice the Owner.
         let alice_dest = my_lxmf_dest_hash_for_owner(&alice);
@@ -7965,20 +7987,23 @@ mod tests {
             .mls_group_load(&gid)
             .unwrap()
             .expect("row exists pre-leave");
-        assert!(!row_before.blob.is_empty(), "blob непустой пока в группе");
-        assert!(!row_before.previous_membership, "prev=false до leave");
+        assert!(
+            !row_before.blob.is_empty(),
+            "blob non-empty while in the group"
+        );
+        assert!(!row_before.previous_membership, "prev=false before leave");
 
         alice_reg.leave_group(&gid, &mut alice_store).unwrap();
 
         let row_after = alice_store
             .mls_group_load(&gid)
             .unwrap()
-            .expect("tombstone остался");
+            .expect("tombstone remained");
         assert!(row_after.blob.is_empty(), "blob=&[] tombstone");
         assert!(row_after.previous_membership, "prev=true sticky");
         assert!(
             row_after.version > row_before.version,
-            "version инкрементирован атомарно через save_cas"
+            "version incremented atomically via save_cas"
         );
     }
 
@@ -8014,7 +8039,7 @@ mod tests {
             .expect("bob row exists");
         assert!(
             !bob_row.previous_membership,
-            "fresh-join: prev=false (никогда не был в группе)"
+            "fresh join: prev=false (never was in the group)"
         );
     }
 
@@ -8084,11 +8109,11 @@ mod tests {
         );
         assert!(
             !row_post_rejoin.blob.is_empty(),
-            "blob непустой после rejoin"
+            "blob non-empty after rejoin"
         );
         assert!(
             row_post_rejoin.version > leave_version,
-            "version продвинут после rejoin (CAS expected=leave_version)"
+            "version advanced after rejoin (CAS expected=leave_version)"
         );
     }
 
@@ -8139,8 +8164,11 @@ mod tests {
             .handle_welcome(&bob, &kp_out2.welcome_bytes, None, &mut bob_store)
             .unwrap();
 
-        assert_eq!(out1.group_id, gid, "первый join group_id == создаваемому");
-        assert_eq!(out2.group_id, gid, "rejoin group_id == первоначальному");
+        assert_eq!(
+            out1.group_id, gid,
+            "first join group_id == the one being created"
+        );
+        assert_eq!(out2.group_id, gid, "rejoin group_id == the original one");
     }
 
     // ===== GROUP-FS F10 S4: QR-invite token =====
@@ -8603,7 +8631,7 @@ mod tests {
         assert_eq!(
             alice_reg.pending_qr_token_count(),
             0,
-            "gc должен удалить просроченный QR-token"
+            "gc must delete the expired QR token"
         );
     }
 
@@ -8675,7 +8703,7 @@ mod tests {
             .expect("save tombstone");
         let mut reg = GroupRegistry::new();
         let n = reg.restore_from_store(&me, &store).expect("restore");
-        assert_eq!(n, 0, "tombstone должен быть skipped");
+        assert_eq!(n, 0, "tombstone must be skipped");
         assert_eq!(reg.group_count(), 0);
     }
 
@@ -8694,8 +8722,8 @@ mod tests {
         let n1 = reg2.restore_from_store(&me, &store).expect("restore-1");
         let n2 = reg2.restore_from_store(&me, &store).expect("restore-2");
         assert_eq!(n1, 1);
-        assert_eq!(n2, 1, "повторный restore тоже видит группу");
-        assert_eq!(reg2.group_count(), 1, "не дублирует, overwrite");
+        assert_eq!(n2, 1, "repeated restore also sees the group");
+        assert_eq!(reg2.group_count(), 1, "no duplicate, overwrite");
     }
 
     // ─── F4-PREJOIN: snapshot codec ─────────────────────────────────────
@@ -8942,7 +8970,7 @@ mod tests {
     #[test]
     fn empty_prejoin_blob_roundtrips() {
         let back = decode_prejoin_blob(&encode_prejoin_blob(&PrejoinSnapshot::default()))
-            .expect("пустой снимок — законное состояние узла до первого kp_req");
+            .expect("an empty snapshot is a legal node state before the first kp_req");
         assert!(back.identity_state.is_none());
         assert!(back.pending_invites.is_empty());
     }
@@ -8963,12 +8991,12 @@ mod tests {
             for cut in 0..blob.len() {
                 assert!(
                     decode_prejoin_blob(&blob[..cut]).is_err(),
-                    "{format:?}: обрыв на {cut} байтах разобрался как валидный снимок"
+                    "{format:?}: truncation at {cut} bytes parsed as a valid snapshot"
                 );
             }
             assert!(
                 decode_prejoin_blob(&blob).is_ok(),
-                "{format:?}: целый — разбирается"
+                "{format:?}: whole — parses"
             );
         }
     }
@@ -8979,7 +9007,7 @@ mod tests {
         blob.push(0x00);
         assert!(
             decode_prejoin_blob(&blob).is_err(),
-            "хвост за концом снимка — признак чужого/битого blob'а"
+            "trailing data past the end of the snapshot — a sign of a foreign or broken blob"
         );
     }
 
@@ -8994,11 +9022,11 @@ mod tests {
         blob[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         let err = match decode_prejoin_blob(&blob) {
             Err(e) => e,
-            Ok(_) => panic!("раздутый счётчик обязан быть отвергнут"),
+            Ok(_) => panic!("an inflated counter must be rejected"),
         };
         assert!(
-            format!("{err}").contains("записей"),
-            "ошибка обязана называть причину, а не быть безымянным обрывом: {err}"
+            format!("{err}").contains("entries"),
+            "the error must name the cause, not be an unnamed truncation: {err}"
         );
     }
 }

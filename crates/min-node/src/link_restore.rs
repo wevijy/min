@@ -158,7 +158,7 @@ pub fn resolve_restore_marker(marker: &RestoreMarker, store: &Store) -> (Restore
             peer = %hex::encode(&cred_pk),
             index_epoch = marker.epoch,
             actual_epoch = fp.epoch,
-            "restore-marker: индекс mls_state разошёлся с blob'ом — NoMatch"
+            "restore-marker: mls_state index diverged from the blob — NoMatch"
         );
         return (RestoreOutcome::NoMatch, cost);
     }
@@ -322,7 +322,11 @@ mod tests {
         };
         let (outcome, cost) = resolve_restore_marker(&marker, &store);
         assert!(matches!(outcome, RestoreOutcome::NoMatch));
-        assert_eq!(cost, ScanCost::default(), "locked store не стоит ни строки");
+        assert_eq!(
+            cost,
+            ScanCost::default(),
+            "a locked store costs not a single row"
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -380,9 +384,9 @@ mod tests {
         let (outcome, cost) = resolve_restore_marker(&marker, &store);
         assert!(
             matches!(outcome, RestoreOutcome::NoMatch),
-            "совпадение по индексу без совпадения по blob'у — не match"
+            "an index match without a blob match — not a match"
         );
-        assert_eq!(cost.sessions_decoded, 1, "проверка стоила один decode");
+        assert_eq!(cost.sessions_decoded, 1, "the check cost one decode");
     }
 
     /// RESTORE-MARKER-UNLINKABLE (wave 4 arm N) — a guard of a NEW invariant,
@@ -427,9 +431,8 @@ mod tests {
             assert_eq!(
                 cost,
                 ScanCost::default(),
-                "N={n} кандидатов на ОДНОМ epoch'е, ни один не matches — \
-                 ноль unseal (rows_examined/blobs_unsealed/sessions_decoded \
-                 все 0)"
+                "N={n} candidates on ONE epoch, none matches — zero unseal \
+                    (rows_examined/blobs_unsealed/sessions_decoded all 0)"
             );
         }
     }
@@ -463,7 +466,7 @@ mod tests {
             assert_eq!(
                 cost,
                 ScanCost::default(),
-                "N={n}: мусорный маркер не должен стоить ни одной расшифровки"
+                "N={n}: a garbage marker must not cost a single decryption"
             );
         }
     }
@@ -479,7 +482,10 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         save_indexed(&mut store, b"innocent-peer", &alice_session);
         let real_epoch = alice_session.state_fingerprint().epoch;
-        assert!(real_epoch < 16, "epoch тривиально перебираем: {real_epoch}");
+        assert!(
+            real_epoch < 16,
+            "epoch is trivially enumerable: {real_epoch}"
+        );
 
         for epoch in 0..16u64 {
             for fp_byte in [0x00u8, 0xFF, 0xAB] {
@@ -497,8 +503,7 @@ mod tests {
                 let (outcome, cost) = resolve_restore_marker(&marker, &store);
                 assert!(
                     matches!(outcome, RestoreOutcome::NoMatch),
-                    "epoch={epoch} fp={fp_byte:#04x}: подобранный epoch не должен \
-                     называть пира"
+                    "epoch={epoch} fp={fp_byte:#04x}: a guessed epoch must not name the peer"
                 );
                 assert_eq!(cost, ScanCost::default());
             }

@@ -878,7 +878,7 @@ impl PropagationConfig {
     /// "Field not set" stays silent: that is the normal configuration.
     pub fn node_dest(&self) -> Option<[u8; ADDRESS_LEN]> {
         let h = self.node_dest_hex.as_ref()?;
-        parse_address_hex(h, "propagation.node_dest_hex", "офлайн-плечо выключено")
+        parse_address_hex(h, "propagation.node_dest_hex", "offline leg disabled")
     }
 
     /// Parsed `allow_unstamped_from`. Unreadable elements are discarded
@@ -888,7 +888,7 @@ impl PropagationConfig {
         self.allow_unstamped_from
             .iter()
             .filter_map(|h| {
-                parse_address_hex(h, "propagation.allow_unstamped_from", "запись игнорируется")
+                parse_address_hex(h, "propagation.allow_unstamped_from", "entry is ignored")
             })
             .collect()
     }
@@ -902,7 +902,7 @@ impl PropagationConfig {
         self.allowed_uploaders
             .iter()
             .filter_map(|h| {
-                parse_address_hex(h, "propagation.allowed_uploaders", "запись игнорируется")
+                parse_address_hex(h, "propagation.allowed_uploaders", "entry is ignored")
             })
             .collect()
     }
@@ -921,7 +921,7 @@ impl PropagationConfig {
     pub fn peer_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.peers
             .iter()
-            .filter_map(|h| parse_address_hex(h, "propagation.peers", "запись игнорируется"))
+            .filter_map(|h| parse_address_hex(h, "propagation.peers", "entry is ignored"))
             .collect()
     }
 }
@@ -933,7 +933,7 @@ fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS
     let bytes = match hex::decode(h) {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!(entry = %h, error = %e, "{field}: не hex — {outcome}");
+            tracing::warn!(entry = %h, error = %e, "{field}: not hex — {outcome}");
             return None;
         }
     };
@@ -944,7 +944,7 @@ fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS
                 entry = %h,
                 got = b.len(),
                 want = ADDRESS_LEN,
-                "{field}: не та ширина хеша — {outcome}"
+                "{field}: wrong hash width — {outcome}"
             );
             None
         }
@@ -1260,7 +1260,7 @@ impl Config {
         let iface = self
             .interface
             .get(*first)
-            .expect("имя сегмента взято из этой же карты");
+            .expect("segment name taken from this same map");
         Ok(Some(IfacContext::new(
             iface.network_name.as_deref(),
             iface.passphrase.as_deref(),
@@ -1383,14 +1383,14 @@ mod tests {
             toml::from_str::<Config>(&format!("[propagation]\npeers = [\"{a}\", \"{b}\"]\n"));
         assert!(
             parsed.is_ok(),
-            "конфиг не принял propagation.peers: {:?}",
+            "config did not accept propagation.peers: {:?}",
             parsed.err()
         );
         let cfg = parsed.unwrap();
         assert_eq!(
             cfg.propagation.peer_hashes(),
             vec![[0xAB; ADDRESS_LEN], [0xCD; ADDRESS_LEN]],
-            "порядок списка оператора обязан сохраниться"
+            "the operator's list order must be preserved"
         );
     }
 
@@ -1407,7 +1407,7 @@ mod tests {
         assert_eq!(
             cfg.propagation.peers.len(),
             3,
-            "сырой список не фильтруется"
+            "the raw list is not filtered"
         );
         assert_eq!(cfg.propagation.peer_hashes(), vec![[0xAB; ADDRESS_LEN]]);
     }
@@ -1808,7 +1808,7 @@ passphrase = "SECRET-BRAVO"
             // Execution proof: the arm asserts that the scene ACTUALLY
             // contains two enabled segments, that is, the `>= 2` branch is reachable,
             // not "did not crash".
-            let parsed: Config = toml::from_str(&text).expect("сцена разбирается");
+            let parsed: Config = toml::from_str(&text).expect("the scene parses");
             let sections = parsed.interface.len();
             let enabled = parsed
                 .interface
@@ -1817,22 +1817,25 @@ passphrase = "SECRET-BRAVO"
                 .count();
             println!("ARM two_ifac sections={sections} ifac_enabled={enabled}");
             assert_eq!(sections, 2, "сцена обязана нести две секции");
-            assert_eq!(enabled, 2, "обе секции обязаны иметь включённый IFAC");
+            assert_eq!(enabled, 2, "both sections must have IFAC enabled");
 
             let err = loaded.expect_err("два IFAC-сегмента обязаны быть отвергнуты");
             let msg = format!("{err:#}");
             println!("ARM two_ifac refusal: {msg}");
 
             for needle in ["wlan0", "eth0", "alpha", "bravo"] {
-                assert!(msg.contains(needle), "в отказе нет `{needle}`: {msg}");
+                assert!(msg.contains(needle), "the refusal has no `{needle}`: {msg}");
             }
             assert!(
                 msg.contains(&format!("{enabled} configured")),
-                "отказ не называет число сегментов: {msg}"
+                "the refusal does not name the segment count: {msg}"
             );
             // The refusal goes to the node log — the segment's passphrase cannot be in it.
             for secret in ["SECRET-ALPHA", "SECRET-BRAVO"] {
-                assert!(!msg.contains(secret), "passphrase утёк в отказ: {msg}");
+                assert!(
+                    !msg.contains(secret),
+                    "passphrase leaked into the refusal: {msg}"
+                );
             }
         }
 
@@ -1868,7 +1871,7 @@ passphrase = "SECRET-BRAVO"
                 let msg = format!(
                     "{:#}",
                     cfg.validate_ifac(Path::new("scene.toml"))
-                        .expect_err("шесть сегментов")
+                        .expect_err("six segments")
                 );
                 seen.push(msg);
             }
@@ -1878,10 +1881,10 @@ passphrase = "SECRET-BRAVO"
                 u.dedup();
                 u.len()
             });
-            assert_eq!(seen.len(), 64, "рука обязана сравнить 64 сообщения");
+            assert_eq!(seen.len(), 64, "the arm must compare 64 messages");
             assert!(
                 seen.windows(2).all(|w| w[0] == w[1]),
-                "текст отказа поехал между разборами: {seen:?}"
+                "refusal text changed between parses: {seen:?}"
             );
             let first = &seen[0];
             assert!(
@@ -1889,18 +1892,18 @@ passphrase = "SECRET-BRAVO"
                     "[interface.if{UNNAMED_INDEX}] network_name={}",
                     Config::UNNAMED_IFAC_SEGMENT
                 )),
-                "сегмент без network_name выпал из отказа: {first}"
+                "a segment without network_name dropped out of the refusal: {first}"
             );
             assert!(
                 !first.contains("only-pass"),
-                "passphrase утёк в отказ: {first}"
+                "passphrase leaked into the refusal: {first}"
             );
             let order: Vec<usize> = (0..6)
-                .map(|i| first.find(&format!("if{i}")).expect("сегмент в тексте"))
+                .map(|i| first.find(&format!("if{i}")).expect("segment in the text"))
                 .collect();
             assert!(
                 order.windows(2).all(|w| w[0] < w[1]),
-                "сегменты перечислены не по имени: {first}"
+                "segments are not listed by name: {first}"
             );
         }
 
@@ -1913,7 +1916,7 @@ passphrase = "SECRET-BRAVO"
             );
             let loaded = Config::load_or_default(&path);
             let _ = std::fs::remove_file(&path);
-            let cfg = loaded.expect("один сегмент грузится");
+            let cfg = loaded.expect("one segment loads");
             let enabled = cfg.interface.values().filter(|i| i.ifac_enabled()).count();
             println!(
                 "ARM one_ifac sections={} ifac_enabled={enabled}",
@@ -1922,11 +1925,11 @@ passphrase = "SECRET-BRAVO"
             assert_eq!(cfg.interface.len(), 1);
             assert_eq!(
                 enabled, 1,
-                "рука обязана пройти ветку ровно одного сегмента"
+                "the arm must take the exactly-one-segment branch"
             );
             assert!(
                 matches!(cfg.resolve_ifac(), Ok(Some(_))),
-                "IFAC обязан остаться включённым"
+                "IFAC must stay enabled"
             );
         }
 
@@ -1941,18 +1944,18 @@ passphrase = "SECRET-BRAVO"
         /// guard stood at load time.
         #[test]
         fn bypass_config_with_two_segments_is_refused_too() {
-            let cfg: Config = toml::from_str(TWO_IFAC_SEGMENTS).expect("сцена разбирается");
+            let cfg: Config = toml::from_str(TWO_IFAC_SEGMENTS).expect("the scene parses");
             let enabled = cfg.interface.values().filter(|i| i.ifac_enabled()).count();
             println!(
                 "ARM bypass sections={} ifac_enabled={enabled}",
                 cfg.interface.len()
             );
-            assert_eq!(enabled, 2, "сцена обязана нести два включённых сегмента");
+            assert_eq!(enabled, 2, "the scene must carry two enabled segments");
 
             // `expect_err` is unavailable here: `IfacContext` is not `Debug` (and must not
             // be — it holds key material), so the parsing is explicit.
             let refusal = match cfg.resolve_ifac() {
-                Ok(_) => panic!("два сегмента обязаны быть отказом, а не выбором"),
+                Ok(_) => panic!("two segments must be a refusal, not a choice"),
                 Err(refusal) => refusal,
             };
             let msg = refusal.to_string();
@@ -1960,10 +1963,13 @@ passphrase = "SECRET-BRAVO"
             assert_eq!(refusal.configured, 2);
             assert_eq!(refusal.supported, Config::MAX_IFAC_SEGMENTS);
             for needle in ["wlan0", "eth0", "alpha", "bravo"] {
-                assert!(msg.contains(needle), "в отказе нет `{needle}`: {msg}");
+                assert!(msg.contains(needle), "the refusal has no `{needle}`: {msg}");
             }
             for secret in ["SECRET-ALPHA", "SECRET-BRAVO"] {
-                assert!(!msg.contains(secret), "passphrase утёк в отказ: {msg}");
+                assert!(
+                    !msg.contains(secret),
+                    "passphrase leaked into the refusal: {msg}"
+                );
             }
         }
 
@@ -1975,9 +1981,9 @@ passphrase = "SECRET-BRAVO"
             let unsupported: Config = toml::from_str(TWO_IFAC_SEGMENTS).unwrap();
             assert!(
                 matches!(absent.resolve_ifac(), Ok(None)),
-                "IFAC не настроен"
+                "IFAC is not configured"
             );
-            assert!(unsupported.resolve_ifac().is_err(), "конфиг неподдержан");
+            assert!(unsupported.resolve_ifac().is_err(), "config not supported");
         }
 
         /// Non-regression: ZERO segments — loading passes, `resolve_ifac` = `None`
@@ -1990,7 +1996,7 @@ passphrase = "SECRET-BRAVO"
             );
             let loaded = Config::load_or_default(&path);
             let _ = std::fs::remove_file(&path);
-            let cfg = loaded.expect("интерфейсы без IFAC грузятся");
+            let cfg = loaded.expect("interfaces without IFAC load");
             let enabled = cfg.interface.values().filter(|i| i.ifac_enabled()).count();
             println!(
                 "ARM zero_ifac sections={} ifac_enabled={enabled}",
@@ -1999,9 +2005,9 @@ passphrase = "SECRET-BRAVO"
             assert_eq!(
                 cfg.interface.len(),
                 2,
-                "две секции без IFAC — законный конфиг"
+                "two sections without IFAC is a legal config"
             );
-            assert_eq!(enabled, 0, "рука обязана пройти ветку нуля сегментов");
+            assert_eq!(enabled, 0, "the arm must take the zero-segments branch");
             assert!(matches!(cfg.resolve_ifac(), Ok(None)));
         }
     }
@@ -2017,16 +2023,16 @@ passphrase = "SECRET-BRAVO"
         #[test]
         fn group_id_comes_from_config_and_defaults_to_rns_constant() {
             let named: Config = toml::from_str("[auto_iface]\ngroup_id = \"alpha\"\n")
-                .expect("секция [auto_iface] обязана разбираться");
+                .expect("the [auto_iface] section must parse");
             println!("ARM auto_iface named={:?}", named.auto_iface.group_id);
             assert_eq!(named.auto_iface_group_id(), b"alpha".to_vec());
 
-            let bare: Config = toml::from_str("").expect("пустой конфиг");
-            assert!(bare.auto_iface.group_id.is_none(), "справка: поле пусто");
+            let bare: Config = toml::from_str("").expect("empty config");
+            assert!(bare.auto_iface.group_id.is_none(), "help: field is empty");
             assert_eq!(
                 bare.auto_iface_group_id(),
                 min_transport::auto_iface::DEFAULT_GROUP_ID.to_vec(),
-                "без секции провод обязан остаться прежним"
+                "without the section the wire must stay as before"
             );
         }
 
@@ -2044,14 +2050,11 @@ passphrase = "SECRET-BRAVO"
             let a = discovery_config_for(&alpha.auto_iface_group_id(), "eth0".into(), 2, addr);
             let b = discovery_config_for(&bravo.auto_iface_group_id(), "eth0".into(), 2, addr);
             println!("ARM auto_iface mcast a={} b={}", a.mcast_addr, b.mcast_addr);
-            assert_ne!(
-                a.mcast_addr, b.mcast_addr,
-                "multicast-адрес обязан разойтись"
-            );
+            assert_ne!(a.mcast_addr, b.mcast_addr, "multicast address must differ");
             assert_ne!(
                 peering_hash(&a.group_id, "fe80::1"),
                 peering_hash(&b.group_id, "fe80::1"),
-                "peering hash обязан разойтись"
+                "peering hash must differ"
             );
 
             // Control: the default config gives exactly the previous wire.
@@ -2097,28 +2100,28 @@ passphrase = "SECRET-BRAVO"
                 // Execution proof: the scene ACTUALLY carries an invalid
                 // value, that is, the checked branch is reachable, and not "did not
                 // crash on an empty config".
-                let parsed: Config = toml::from_str(body).expect("сцена разбирается");
+                let parsed: Config = toml::from_str(body).expect("the scene parses");
                 let seen = parsed.announce.rate_cap_percent;
                 println!("ARM rate_cap tag={tag} parsed={seen}");
                 assert!(
                     !seen.is_finite() || !(0.0..=100.0).contains(&seen),
-                    "сцена {tag} обязана нести негодный процент, а несёт {seen}"
+                    "scene {tag} must carry an invalid percent, but carries {seen}"
                 );
 
                 let path = write_tmp_config(tag, body);
                 let loaded = Config::load_or_default(&path);
                 let _ = std::fs::remove_file(&path);
 
-                let err = loaded.expect_err("негодный процент обязан быть отвергнут");
+                let err = loaded.expect_err("an invalid percent must be rejected");
                 assert!(
                     matches!(err, ConfigError::Unsupported { .. }),
-                    "{tag}: ожидался Unsupported, получено {err:?}"
+                    "{tag}: expected Unsupported, got {err:?}"
                 );
                 let msg = format!("{err:#}");
                 println!("ARM rate_cap refusal {tag}: {msg}");
                 assert!(
                     msg.contains("announce.rate_cap_percent"),
-                    "{tag}: отказ обязан назвать поле — {msg}"
+                    "{tag}: the refusal must name the field — {msg}"
                 );
             }
         }
@@ -2136,7 +2139,7 @@ passphrase = "SECRET-BRAVO"
                 let path = write_tmp_config(tag, body);
                 let loaded = Config::load_or_default(&path);
                 let _ = std::fs::remove_file(&path);
-                let cfg = loaded.unwrap_or_else(|e| panic!("{tag} обязан грузиться: {e:#}"));
+                let cfg = loaded.unwrap_or_else(|e| panic!("{tag} must load: {e:#}"));
                 println!(
                     "ARM rate_cap ok tag={tag} value={}",
                     cfg.announce.rate_cap_percent
