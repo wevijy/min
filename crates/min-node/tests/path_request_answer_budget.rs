@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET` — приёмка ведра ответов на
+//! `PATH-REQUEST-REPLY-EATS-ANNOUNCE-BUDGET` — acceptance of the bucket of replies to
 //! `PathRequest`.
 //!
-//! ## Что было
+//! ## What it was
 //!
-//! Каждый `PathRequest`, назвавший наш delivery-адрес, порождал **свежесобранную
-//! и свежеподписанную** визитку и `transport.broadcast`. Per-source лимитера у
-//! `PathRequest` нет по построению (`SEC-10`), дедуп по `relay.tag_cache`
-//! отвергнут намеренно, а `tag` — 16 случайных байт, поэтому повторить запрос
-//! ничего не стоит. Единственным гейтом был **общий** `announce_limiter`, из
-//! окна которого пьёт и тик собственной визитки: наведённые ответы выжигали
-//! окно, и узел молча переставал объявлять себя.
+//! Every `PathRequest` that named our delivery address produced a **freshly assembled
+//! and freshly signed** card and a `transport.broadcast`. A `PathRequest` has no per-source
+//! limiter by construction (`SEC-10`), dedup through `relay.tag_cache` was rejected
+//! deliberately, and `tag` is 16 random bytes, so repeating a request costs nothing.
+//! The only gate was the **shared** `announce_limiter`, from whose window the node's own
+//! card tick also drinks: the induced replies burned the window, and the node silently
+//! stopped announcing itself.
 //!
-//! ## Различитель
+//! ## The discriminator
 //!
-//! Один рычаг — сколько `PathRequest`'ов пришло; всё остальное у двух рук
-//! совпадает. Считаем `broadcast`-вызовы у мок-транспорта, потому что ответ
-//! уходит именно им, и вычитаем контрольную руку (у неё в эфир идут только
-//! собственные визитки). Дельта = число ответов, и её потолок — ведро.
+//! One lever — how many `PathRequest`s arrived; everything else is the same in the two arms.
+//! We count the `broadcast` calls of the mock transport, because the reply goes out
+//! precisely through them, and subtract the control arm (on its air only the node's
+//! own cards go out). Delta = the number of replies, and its ceiling is the bucket.
 //!
-//! Потолок вбит **литералом 10**, а не через `PER_ORIGINATOR_ANNOUNCE_CAPACITY`:
-//! привязка по имени ехала бы за значением константы и от смены капа не
-//! покраснела бы.
+//! The ceiling is hard-coded as the **literal 10**, not through `PER_ORIGINATOR_ANNOUNCE_CAPACITY`:
+//! a binding by name would follow the value of the constant, and would not turn
+//! red when the cap changes.
 //!
-//! **Ноль ответов приёмкой не считается.** Зелень при дельте 0 означала бы, что
-//! рука не дошла до арма вовсе, поэтому нижняя граница стоит в `assert`, а не в
-//! комментарии.
+//! **Zero replies is not counted as acceptance.** Green with a delta of 0 would mean that
+//! the arm did not reach the arm at all, so the lower bound sits in an `assert`, not in a
+//! comment.
 
 #![allow(clippy::print_stdout)]
 
@@ -44,19 +44,19 @@ use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// Сколько запросов кидает атакующая рука. Заведомо больше ведра и заведомо
-/// больше, чем влезает в объявленную ниже полосу.
+/// How many requests the attacking arm throws. Surely more than the bucket and surely
+/// more than fits into the band declared below.
 const FLOOD: usize = 120;
 
-/// Потолок ответов за окно — литерал-трипвайр (см. докблок модуля).
+/// The ceiling of replies per window — a literal tripwire (see the module doc block).
 const ANSWER_CAP: usize = 10;
 
-/// Полоса узкая настолько, что в 2% от неё влезает пара десятков визиток:
-/// без ведра ответы выжигают окно и собственная визитка перестаёт уходить.
-/// 26 000 бит/с × 2% × 60 с / 8 ≈ 3 900 байт.
+/// The band is narrow enough that a couple of dozen cards fit into 2% of it:
+/// without the bucket the replies burn the window and the node's own card stops going out.
+/// 26 000 bit/s × 2% × 60 s / 8 ≈ 3 900 bytes.
 const NARROW_BAND_BPS: u64 = 26_000;
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 struct CountingTransport {
     rx: mpsc::Receiver<TransportEvent>,
@@ -79,17 +79,17 @@ impl Transport for CountingTransport {
     }
 }
 
-// -------------------------------------------------------------------- сцена
+// -------------------------------------------------------------------- scene
 
 struct Arm {
-    /// Сколько раз узел позвал `broadcast`.
+    /// How many times the node called `broadcast`.
     broadcasts: usize,
-    /// Сколько собственных визиток срезал общий bandwidth-кап.
+    /// How many of its own cards were cut by the shared bandwidth cap.
     announce_tx_capped: u64,
 }
 
-/// Прогнать узел, скормив ему `requests` штук `PathRequest` на СВОЙ
-/// delivery-адрес, и вернуть оба счётчика.
+/// Run the node, feeding it `requests` `PathRequest`s to ITS OWN
+/// delivery address, and return both counters.
 async fn arm(requests: usize) -> Arm {
     let me = PrivateIdentity::generate();
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
@@ -97,8 +97,8 @@ async fn arm(requests: usize) -> Arm {
     let store = Store::open_in_memory().expect("in-memory store");
 
     let mut config = Config::default();
-    // Тик визитки — раз в секунду: без него «узел перестал объявлять себя»
-    // нечем наблюдать, кап собственных визиток просто не за что цеплять.
+    // The card tick — once per second: without it 'the node stopped announcing itself'
+    // cannot be observed, the own-card cap simply has nothing to attach to.
     config.announce.self_interval_secs = 1;
     config.announce.capacity_bps = NARROW_BAND_BPS;
 
@@ -142,8 +142,8 @@ async fn arm(requests: usize) -> Arm {
     };
 
     for n in 0..requests {
-        // `tag` у каждого запроса СВОЙ: он случайный по спецификации, поэтому
-        // никакой дедуп по нему не помогает и рука это воспроизводит.
+        // The `tag` of each request is ITS OWN: it is random by specification, therefore
+        // no dedup on it helps, and the arm reproduces this.
         let mut tag = [0u8; min_packet::path::TAG_LEN];
         tag[..8].copy_from_slice(&(n as u64).to_be_bytes());
         transport_tx
@@ -158,9 +158,9 @@ async fn arm(requests: usize) -> Arm {
             .expect("node_loop жив");
     }
 
-    // Маркер-барьер: `node_loop` разбирает события строго по одному, поэтому
-    // приход `PeerConnected` означает, что все запросы дообработаны. Без
-    // барьера счётчики читать нельзя — ноль был бы «не успели посмотреть».
+    // Marker barrier: `node_loop` handles events strictly one by one, so
+    // the arrival of `PeerConnected` means that all requests have been processed. Without a
+    // barrier the counters cannot be read — zero would be 'there was no time to look'.
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
@@ -179,8 +179,8 @@ async fn arm(requests: usize) -> Arm {
         "маркер-барьер не дошёл ({barrier:?}): узел НЕ дообработал {requests} запросов"
     );
 
-    // Дать тику визитки отработать несколько раз ПОСЛЕ флуда: предмет строки —
-    // именно то, что после наведённых ответов узел перестаёт объявлять себя.
+    // Let the card tick run several times AFTER the flood: the subject of the line is
+    // exactly that after the induced replies the node stops announcing itself.
     tokio::time::sleep(Duration::from_millis(2_500)).await;
 
     cancel.cancel();

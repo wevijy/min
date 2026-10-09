@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! NET-RENDEZVOUS item 2 (§3.8.4 п.6): `min-cli run --server --expect-id`
-//! опирается на [`resolve_via_path_request_with_retries`] — тот же механизм,
-//! которым `min send --to` без `--to-pub` уже резолвит публичный ключ
-//! получателя. Этот тест проверяет сам механизм на реальном TCP, а не только
-//! то, что `min-cli` его вызывает: путь через одиночный `TcpAnnounceClient`
-//! (а не полный `node_loop`) нигде в остальном тест-парке не покрыт —
-//! `path_request_answer_2node.rs` проверяет ту же станцию-ответчика, но
-//! резолвер со стороны клиента там не участвует.
+//! NET-RENDEZVOUS item 2 (§3.8.4 item 6): `min-cli run --server --expect-id`
+//! relies on [`resolve_via_path_request_with_retries`] — the same mechanism by which
+//! `min send --to` without `--to-pub` already resolves the public key of the
+//! recipient. This test checks the mechanism itself over real TCP, not only the fact that
+//! `min-cli` calls it: the path through a single `TcpAnnounceClient`
+//! (rather than a full `node_loop`) is not covered anywhere else in the test suite —
+//! `path_request_answer_2node.rs` checks the same answering station, but the
+//! resolver on the client side does not take part there.
 //!
-//! ## Сценарий
+//! ## Scenario
 //!
-//! Bob поднят полным `node_loop` (единственный способ ответить на
-//! PathRequest собственным self-announce'ом — эта логика внутри node_loop, а
-//! не в `TcpAnnounceClient`). Периодический self-announce заглушён
-//! (`self_interval_secs` = 1 час), иначе тест позеленел бы и без
-//! PathRequest-ответа — та же изоляция, что в `path_request_answer_2node.rs`.
+//! Bob is brought up with a full `node_loop` (the only way to answer a
+//! PathRequest with Bob's own self-announce — this logic is inside node_loop, and
+//! not in `TcpAnnounceClient`). The periodic self-announce is muted
+//! (`self_interval_secs` = 1 hour), otherwise the test would turn green even without a
+//! PathRequest answer — the same isolation as in `path_request_answer_2node.rs`.
 //!
-//! Alice — голый `TcpAnnounceClient::connect`, ровно то, чем `min-cli`
-//! пользуется в `run_client`/`send`, а не `node_loop`.
+//! Alice is a bare `TcpAnnounceClient::connect`, exactly what `min-cli`
+//! uses in `run_client`/`send`, and not `node_loop`.
 //!
-//! Два случая:
-//! - `id` совпадает с dest_hash Bob'а → резолвится, вернувшийся
-//!   `PublicIdentity` соответствует его identity.
-//! - `id` — случайный, никем не занятый hash → таймаут (fail-closed): именно
-//!   это `run_client` превращает в отказ подключения с видимой ошибкой.
+//! Two cases:
+//! - `id` matches Bob's dest_hash → it resolves, and the returned
+//!   `PublicIdentity` matches Bob's identity.
+//! - `id` is a random hash that nobody holds → a timeout (fail-closed): exactly
+//!   this is what `run_client` turns into a connection refusal with a visible error.
 
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Заглушить периодический self-announce — см. шапку файла и
+/// Mute the periodic self-announce — see the header of the file and
 /// `path_request_answer_2node.rs::no_periodic_announce_config`.
 fn no_periodic_announce_config() -> Config {
     let mut c = Config::default();
@@ -46,8 +46,8 @@ fn no_periodic_announce_config() -> Config {
     c
 }
 
-/// `PrivateIdentity` намеренно не `Clone` (SEC-4, zeroize) — наружу отдаём
-/// только байты публичного ключа, их и сверяем в тесте.
+/// `PrivateIdentity` is deliberately not `Clone` (SEC-4, zeroize) — outward we hand
+/// only the bytes of the public key, and those are compared in the test.
 async fn spawn_bob() -> (
     String,
     [u8; 64],
@@ -92,7 +92,7 @@ async fn spawn_node(
     (bob_addr, bob_pub_bytes, cancel_b)
 }
 
-/// Успешный случай: `id` из ссылки совпадает с тем, кто ответил.
+/// Success case: the `id` from the link matches whoever answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn expect_id_matching_dest_resolves_and_verifies() {
     let (bob_addr, bob_pub_bytes, bob_dest_hash, cancel_b) = spawn_bob().await;
@@ -109,9 +109,9 @@ async fn expect_id_matching_dest_resolves_and_verifies() {
     .await
     .expect("id из ссылки должен подтвердиться path-response'ом от Bob'а");
 
-    // Справка об исполнении: сверка не по факту Ok(_), а по конкретному
-    // содержимому — вернувшийся ключ должен быть ИМЕННО ключом Bob'а, не
-    // просто "какой-то верифицированный announce".
+    // Execution evidence: the check is not by the fact of Ok(_), but by the concrete
+    // content — the returned key must be EXACTLY Bob's key, not
+    // just 'some verified announce'.
     assert_eq!(
         resolved.to_bytes(),
         bob_pub_bytes,
@@ -130,9 +130,9 @@ async fn expect_id_matching_dest_resolves_and_verifies() {
     cancel_b.cancel();
 }
 
-/// Fail-closed случай: `id` не принадлежит никому на связи → таймаут, не
-/// тихое "продолжаем без проверки". Именно это `run_client` превращает в
-/// `anyhow::bail!` ("узел не подтверждён").
+/// Fail-closed case: the `id` belongs to no one on the link → a timeout, not a
+/// silent 'continue without checking'. This is exactly what `run_client` turns into
+/// `anyhow::bail!` ('node not confirmed').
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn expect_id_for_unrelated_dest_times_out() {
     let (bob_addr, _bob, _bob_dest_hash, cancel_b) = spawn_bob().await;
@@ -141,8 +141,8 @@ async fn expect_id_for_unrelated_dest_times_out() {
         .await
         .expect("alice connect");
 
-    // Hash, для которого никто на линии не отвечает: не dest Bob'а, и Bob не
-    // relay'ит announce'ы третьих лиц в этом сценарии (их и нет).
+    // A hash that nobody on the line answers: not Bob's dest, and Bob does not
+    // relay third parties' announces in this scenario (there are none).
     let unrelated_hash = [0x42u8; min_identity::ADDRESS_LEN];
 
     let result = resolve_via_path_request_with_retries(

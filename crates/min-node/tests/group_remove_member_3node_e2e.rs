@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
-//! GROUP-FS F8 S1 load-bearing gate: **remove-from-existing-group через 3
-//! ПОЛНЫХ `node_loop` поверх loopback-TCP**, с MIN-доказательством
+//! GROUP-FS F8 S1 load-bearing gate: **remove-from-existing-group through 3
+//! FULL `node_loop`s over loopback TCP**, with MIN evidence of the
 //! Commit fan-out (Remove) HIT-only.
 //!
-//! Топология (mirror `group_add_member_3node_e2e.rs`):
+//! Topology (mirror of `group_add_member_3node_e2e.rs`):
 //!   Bob   = TCP-server, `transport.mode=On` (relay-hub)
 //!   Alice = TCP-client → Bob
 //!   Carol = TCP-client → Bob
 //!
-//! Сценарий:
+//! Scenario:
 //! 1. Mutual discovery Alice↔Bob↔Carol.
 //! 2. F4: Alice creates {Bob} → epoch=1.
 //! 3. F6 S2: Alice add Carol → epoch=2 (A+B+C).
-//! 4. **F8 S1**: Alice removes Bob → epoch=3 (A+C; B вне группы).
+//! 4. **F8 S1**: Alice removes Bob → epoch=3 (A+C; B is outside the group).
 //!    - Alice: `GroupMemberRemoved{member=bob, new_epoch=3}`.
-//!    - Carol: `GroupCommitApplied{epoch=3}` (Bob удалён из её TreeKEM).
-//!    - Bob: получает Commit для remove-self; либо `GroupCommitApplied`,
-//!      либо ошибка apply (sed-инвариант: его session не на epoch=3).
-//!      Это сторонняя диагностика; gate-инвариант ниже.
-//! 5. Carol sends app-msg на epoch=3:
-//!    - Alice decrypt byte-equal (positive). Это honest gate Remove.
-//!    - Bob НЕ получает (Carol fan-out'ит только по `other_members_
-//!      credentials`, в котором Bob'а уже нет).
+//!    - Carol: `GroupCommitApplied{epoch=3}` (Bob removed from her TreeKEM).
+//!    - Bob: receives the Commit for remove-self; either `GroupCommitApplied`,
+//!      or an apply error (sed-invariant: its session is not on epoch=3).
+//!      This is third-party diagnostics; the gate invariant is below.
+//! 5. Carol sends an app-msg on epoch=3:
+//!    - Alice decrypts byte-equal (positive). This is the honest gate of Remove.
+//!    - Bob does NOT receive it (Carol fans out only over `other_members_
+//!      credentials`, in which Bob is no longer present).
 //!
-//! Forward-secrecy + backward доказаны в unit'ах `remove_member_*` в
-//! `crates/min-node/src/group_session.rs` (на crypto-level через прямой
-//! Session API). Здесь — wire-уровень: Commit fan-out + epoch advance.
+//! Forward secrecy + backward are proven in the unit tests `remove_member_*` in
+//! `crates/min-node/src/group_session.rs` (at the crypto level via the direct
+//! Session API). Here — the wire level: Commit fan-out + epoch advance.
 
 use std::time::Duration;
 
@@ -91,8 +91,8 @@ async fn remove_member_3node_loopback() {
     // --- Bob (hub, mode=On) ---
     let (evb_tx, evb_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_b, cmd_rx_b) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evb_rx = common::events_answering_invites(evb_rx, cmd_tx_b.clone());
     let ctx_b = NodeContext {
         clock: Default::default(),
@@ -116,8 +116,8 @@ async fn remove_member_3node_loopback() {
         .expect("alice connect");
     let (eva_tx, eva_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_a, cmd_rx_a) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut eva_rx = common::events_answering_invites(eva_rx, cmd_tx_a.clone());
     let ctx_a = NodeContext {
         clock: Default::default(),
@@ -141,8 +141,8 @@ async fn remove_member_3node_loopback() {
         .expect("carol connect");
     let (evc_tx, evc_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx_c, cmd_rx_c) = mpsc::channel::<NodeCommand>(16);
-    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: приглашение без пина стало
-    // вопросом, и сцене нужен тот, кто на него отвечает.
+    // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation without a pin became
+    // a question, and the scene needs someone to answer it.
     let mut evc_rx = common::events_answering_invites(evc_rx, cmd_tx_c.clone());
     let ctx_c = NodeContext {
         clock: Default::default(),
@@ -217,13 +217,13 @@ async fn remove_member_3node_loopback() {
         })
         .await
         .unwrap();
-    // Alice/Carol/Bob эмитят add-events; ждём ключевой — Carol GroupCreated.
+    // Alice/Carol/Bob emit add-events; we wait for the key one — Carol GroupCreated.
     let _carol_gid = wait_for(&mut evc_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCreated { group_id, .. } => Some(group_id.clone()),
         _ => None,
     })
     .await;
-    // Bob применил Commit (epoch 1→2).
+    // Bob applied the Commit (epoch 1→2).
     wait_for(&mut evb_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCommitApplied {
             group_id,
@@ -232,7 +232,7 @@ async fn remove_member_3node_loopback() {
         _ => None,
     })
     .await;
-    // Alice увидела GroupMemberAdded{Carol, epoch=2}.
+    // Alice saw GroupMemberAdded{Carol, epoch=2}.
     wait_for(&mut eva_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupMemberAdded {
             group_id,
@@ -267,7 +267,7 @@ async fn remove_member_3node_loopback() {
     assert_eq!(alice_removed.0, bob_dest);
     assert_eq!(alice_removed.1, 3, "Alice epoch 2→3 после remove Bob");
 
-    // 4b. Carol applied Commit (Bob удалён из её TreeKEM); epoch=3.
+    // 4b. Carol applied the Commit (Bob removed from her TreeKEM); epoch=3.
     wait_for(&mut evc_rx, E2E_STAGE_TIMEOUT, |ev| match ev {
         NodeEvent::GroupCommitApplied {
             group_id,
@@ -277,10 +277,10 @@ async fn remove_member_3node_loopback() {
     })
     .await;
 
-    // 5. Carol sends app-msg на epoch=3 → Alice decrypt byte-equal.
-    //    Bob fan-out не получит (Carol's other_members_credentials больше
-    //    Bob'а не содержит после apply_commit). Положительный конец
-    //    Remove-цикла: оставшиеся продолжают общаться.
+    // 5. Carol sends an app-msg on epoch=3 → Alice decrypts byte-equal.
+    //    Bob's fan-out will not receive it (Carol's other_members_credentials no longer
+    //    contains Bob after apply_commit). The positive end of the
+    //    Remove cycle: the remaining members keep talking.
     let plaintext = b"alice & carol on epoch 3 (bob removed)".to_vec();
     cmd_tx_c
         .send(NodeCommand::SendGroupMessage {

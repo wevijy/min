@@ -1,27 +1,27 @@
 #![allow(clippy::print_stdout)]
 // SPDX-License-Identifier: Apache-2.0
-//! `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE` — красно-зелёная пара.
+//! `HELD-INBOUND-KEYED-ON-UNVERIFIED-SOURCE` — a red-green pair.
 //!
-//! Запись подана с ярлыком `UNCONFIRMED`: «заполнение карты одним плечом
-//! прогоном не снималось». Здесь оно снято, и двумя руками, потому что
-//! утверждений в записи два и они независимы.
+//! The entry was filed with the label `UNCONFIRMED`: 'filling the map by one arm was
+//! not ruled out by a run'. Here it is ruled out, and by two arms, because the
+//! claims in the entry are two, and they are independent.
 //!
-//! 1. **Достижимость.** Ключ карты придержанных — `lxmf.source_hash` из
-//!    wire'а, чью подпись проверить не удалось. Значит ключ выбирает
-//!    отправитель. Рука подаёт `MAX_HELD_SENDERS` пакетов **одним** ключом
-//!    атакующего, подменяя в каждом только эти 24 байта — подпись даже не
-//!    пересчитывается, её на этом пути не проверяет никто, — и считает,
-//!    сколько РАЗЛИЧНЫХ ключей карты получилось. Справка об исполнении:
-//!    каждый пакет обязан вернуть `needs_bundle`, и ключ обязан совпасть
-//!    ровно с тем, что написал атакующий.
-//! 2. **Эффект.** Карта, занятая таким потоком, отказывает честному
-//!    отправителю, чью визитку мы слышали. До лечения — `RefusedSenders`
-//!    (замер: 64 сквоттера ⇒ отказ), после — `Held`.
+//! 1. **Reachability.** The key of the held map is `lxmf.source_hash` from the
+//!    wire, whose signature could not be verified. So the key is chosen by the
+//!    sender. The arm feeds `MAX_HELD_SENDERS` packets with ONE attacker key,
+//!    substituting only these 24 bytes in each — the signature is not even recomputed,
+//!    nobody checks it on this path — and counts how many DIFFERENT map keys came out.
+//!    Execution evidence:
+//!    each packet must return `needs_bundle`, and the key must match
+//!    exactly what the attacker wrote.
+//! 2. **Effect.** A map occupied by such a flow refuses an honest
+//!    sender whose card we heard. Before the fix — `RefusedSenders`
+//!    (measured: 64 squatters ⇒ refusal), after — `Held`.
 //!
-//! Граница названа: отправитель, чей адрес нам **вовсе** неизвестен, этой
-//! правкой не защищён и защищён быть не может — от анонима его не отличает
-//! ничто. Третья рука читает именно этот второй исход, чтобы «зелено» не
-//! читалось шире, чем есть.
+//! The boundary is named: a sender whose address is entirely UNKNOWN to us is not
+//! protected by this fix and cannot be protected — nothing distinguishes it from an anonymous one.
+//! The third arm reads exactly this second outcome, so that 'green' is not read
+//! as wider than it is.
 
 mod common;
 
@@ -43,9 +43,9 @@ fn no_stamp_gate() -> PropagationGate {
     })
 }
 
-/// Wire с ПОДМЕНЁННЫМ `source_hash`. Подпись не пересчитывается намеренно:
-/// на этом пути её не проверяет никто (отправитель неизвестен), и цена
-/// подделки для атакующего ровно нулевая — это и есть предмет строки.
+/// Wire with a SUBSTITUTED `source_hash`. The signature is deliberately not recomputed:
+/// nobody checks it on this path (the sender is unknown), and the cost of
+/// the forgery to the attacker is exactly zero — this is the subject of the entry.
 fn wire_claiming_source(
     att: &PrivateIdentity,
     dest: [u8; ADDRESS_LEN],
@@ -58,8 +58,8 @@ fn wire_claiming_source(
     wire
 }
 
-/// Адрес сквоттера номер `i`. Различаются только байтами, которые атакующий
-/// пишет сам.
+/// The address of squatter number `i`. They differ only in the bytes
+/// the attacker writes themselves.
 fn squatter(i: usize) -> [u8; ADDRESS_LEN] {
     let mut a = [0u8; ADDRESS_LEN];
     a[0] = i as u8;
@@ -67,8 +67,8 @@ fn squatter(i: usize) -> [u8; ADDRESS_LEN] {
     a
 }
 
-/// Достижимость: один ключ атакующего даёт `MAX_HELD_SENDERS` различных
-/// ключей карты, и каждый из них — то, что он написал в пакете.
+/// Reachability: one attacker key yields `MAX_HELD_SENDERS` different
+/// map keys, and each of them is exactly what the attacker wrote in the packet.
 #[test]
 fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
     let me = PrivateIdentity::generate();
@@ -120,10 +120,10 @@ fn one_attacker_key_reaches_the_map_with_as_many_keys_as_it_writes() {
     );
 }
 
-/// Эффект: поток подделанных `source_hash` больше не съедает слоты тех, чью
-/// визитку мы слышали.
+/// Effect: the flow of forged `source_hash` values no longer eats the slots of those whose
+/// card we heard.
 ///
-/// ДО лечения тот же прогон давал `RefusedSenders` — карта была одна на всех.
+/// BEFORE the fix the same run gave `RefusedSenders` — the map was one for everyone.
 #[test]
 fn a_flood_of_forged_sources_no_longer_starves_a_sender_whose_card_we_heard() {
     let mut held = HeldInbound::default();
@@ -137,7 +137,7 @@ fn a_flood_of_forged_sources_no_longer_starves_a_sender_whose_card_we_heard() {
             _ => refused += 1,
         }
     }
-    // Справка об исполнении: поток исполнен целиком, и его исход разложен.
+    // Execution evidence: the flow was run in full, and its outcome is broken down.
     assert_eq!(
         squatted + refused,
         MAX_HELD_SENDERS,
@@ -161,11 +161,11 @@ fn a_flood_of_forged_sources_no_longer_starves_a_sender_whose_card_we_heard() {
     );
 }
 
-/// Второй исход, названный вслух: незнакомец под потоком по-прежнему теряет
-/// сообщение, и это не недоделка, а граница различителя.
+/// The second outcome, named aloud: a stranger under the flow still loses its
+/// message, and this is not an omission but the boundary of the discriminator.
 ///
-/// Рука существует затем, чтобы зелёная предыдущая не читалась как «удержание
-/// защищено»: защищена ровно та половина, которую отличает путь.
+/// The arm exists so that the previous green is not read as 'holding is
+/// protected': exactly the half that the path distinguishes is protected.
 #[test]
 fn a_wholly_unknown_stranger_is_still_starved_and_that_is_the_named_limit() {
     let mut held = HeldInbound::default();
@@ -186,19 +186,19 @@ fn a_wholly_unknown_stranger_is_still_starved_and_that_is_the_named_limit() {
     );
 }
 
-/// Байтовая ось разделена так же, как ось слотов.
+/// The byte axis is divided the same way as the slot axis.
 ///
-/// Без этой руки предыдущие были бы обойдены на Resource-плече: `hold`
-/// проверяет байты ПЕРВЫМ, и поток крупных тел выбрал бы весь
-/// `MAX_HELD_BYTES` раньше, чем кончились бы 48 слотов.
+/// Without this arm the previous ones would be bypassed on the Resource leg: `hold`
+/// checks the bytes FIRST, and the flow of large bodies would take the whole
+/// `MAX_HELD_BYTES` before the 48 slots ran out.
 #[test]
 fn the_byte_budget_is_split_along_the_same_line() {
     use min_node::held_inbound::{MAX_HELD_BYTES, MAX_HELD_UNKNOWN_BYTES, MAX_HELD_WIRE};
     let mut held = HeldInbound::default();
     let now = tokio::time::Instant::now();
 
-    // Поток крупных тел от неизвестных: 48 отправителей × 8 сообщений по 8 КБ
-    // = 3 МБ заявки при потолке доли 768 КБ.
+    // A flow of large bodies from unknown senders: 48 senders × 8 messages of 8 KB
+    // = 3 MB of requests at a share cap of 768 KB.
     let mut bytes_admitted = 0usize;
     for i in 0..MAX_HELD_UNKNOWN_SENDERS {
         for _ in 0..8 {

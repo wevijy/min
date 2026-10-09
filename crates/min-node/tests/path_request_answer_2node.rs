@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-//! FT-1 — 2-node loopback integ-test для PathRequest-answer + ResolveContact.
+//! FT-1 — 2-node loopback integ test for PathRequest-answer + ResolveContact.
 //!
-//! ## Что проверяем
+//! ## What we check
 //!
-//! Корневая причина FT-1: контакт, добавленный через QR, несёт только
-//! dest_hash (без pub-ключа). Отправитель не может разрешить path/identity
-//! получателя, пока не придёт его announce; периодический announce-тик может
-//! разойтись по времени с первой отправкой → сообщение парк'ится в MISS →
-//! получатель не получает ничего.
+//! The root cause of FT-1: a contact added via QR carries only
+//! dest_hash (without a pub key). The sender cannot resolve the path/identity of the
+//! recipient until its announce arrives; the periodic announce tick may
+//! drift in time against the first send → the message gets parked in MISS →
+//! the recipient receives nothing.
 //!
-//! Фикс (две части, обе здесь):
-//! - **ResolveContact** (Alice): broadcast PathRequest к Bob'у при QR-add.
-//! - **own-dest PathRequest-answer** (Bob): нода, получив PathRequest на СВОЙ
-//!   destination, отвечает self-announce'ом (RNS-семантика). Без этого ответа
-//!   PathRequest Alice оставался бы без реакции (раньше: "relay-only, no
+//! The fix (two parts, both here):
+//! - **ResolveContact** (Alice): broadcast a PathRequest to Bob on QR-add.
+//! - **own-dest PathRequest-answer** (Bob): the node, on receiving a PathRequest for ITS OWN
+//!   destination, answers with a self-announce (RNS semantics). Without this answer,
+//!   Alice's PathRequest would go without any reaction (before: "relay-only, no
 //!   response", node.rs).
 //!
-//! ## Изоляция теста
+//! ## Test isolation
 //!
-//! Периодический self-announce заглушён (`self_interval_secs` огромный),
-//! чтобы ЕДИНСТВЕННЫЙ способ для Alice узнать Bob'а был — Bob отвечает на
-//! PathRequest. Если бы тик работал, тест прошёл бы и без фикса (false-green).
+//! The periodic self-announce is muted (`self_interval_secs` is huge), so that the ONLY way
+//! for Alice to learn about Bob is that Bob answers the
+//! PathRequest. If the tick worked, the test would pass even without the fix (a false green).
 //!
-//! ## Сценарий
+//! ## Scenario
 //!
-//! 1. Поднять node-B (server) + node-A (client) поверх loopback-TCP, БЕЗ
-//!    периодических announce'ов.
-//! 2. Alice шлёт `ResolveContact{bob_dest}` → broadcast PathRequest.
-//! 3. Bob получает PathRequest на свой dest → отвечает self-announce'ом.
-//! 4. Assert: Alice видит `AnnounceReceived{destination_hash == bob_dest}`
-//!    (path HIT) в течение таймаута. Без фикса — timeout (PathRequest без
-//!    ответа, тик не сработал).
+//! 1. Bring up node-B (server) + node-A (client) over loopback TCP, WITHOUT
+//!    periodic announces.
+//! 2. Alice sends `ResolveContact{bob_dest}` → broadcast of a PathRequest.
+//! 3. Bob receives the PathRequest for its own dest → answers with a self-announce.
+//! 4. Assert: Alice sees `AnnounceReceived{destination_hash == bob_dest}`
+//!    (path HIT) within the timeout. Without the fix — a timeout (a PathRequest without
+//!    an answer, the tick did not fire).
 
 use std::time::Duration;
 
@@ -45,8 +45,8 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Заглушить периодический self-announce: только PathRequest-answer может
-/// доставить announce Bob'а к Alice в окне теста.
+/// Mute the periodic self-announce: only a PathRequest-answer may
+/// deliver Bob's announce to Alice within the test window.
 fn no_periodic_announce_config() -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 3600;
@@ -81,16 +81,16 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
         commands: None,
     };
     let join_b = tokio::spawn(async move { node_loop(server, ctx_b).await });
-    // Дренируем события Bob'а, чтобы канал не заполнялся.
+    // Drain Bob's events so that the channel does not fill up.
     let bdrain = tokio::spawn(async move { while evb_rx.recv().await.is_some() {} });
 
-    // Изоляция: дать Bob'у пройти immediate-announce-тик БЕЗ подключённых
-    // пиров (0 receivers → skip), чтобы Alice его НЕ услышала. Дальше тик не
-    // фаерится 3600s → единственный путь учить Bob'а = PathRequest-answer.
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3 — но это **ложная
-    // зелень, а не улика**. Запас держит ИЗОЛЯЦИЮ сцены (см. шапку: если
-    // Alice услышит тиковый announce Bob'а, тест пройдёт и без фикса), а
-    // снятие меняет предмет теста, а не только его длительность.
+    // Isolation: let Bob pass the immediate announce tick WITHOUT connected
+    // peers (0 receivers → skip), so that Alice does NOT hear it. After that the tick does not
+    // fire for 3600 s → the only way to teach Bob = the PathRequest-answer.
+    // `TEST-SLEEP-W2` (measured 2026-08-10): without it 3 of 3 — but this is **a false
+    // green, not a clue**. The margin holds the scene's ISOLATION (see the header: if
+    // Alice hears Bob's tick announce, the test would pass even without the fix), and
+    // removing it changes the subject of the test, not only its duration.
     tokio::time::sleep(Duration::from_millis(600)).await;
 
     // --- node-A (client) ---
@@ -116,13 +116,13 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
     };
     let join_a = tokio::spawn(async move { node_loop(alice_client, ctx_a).await });
 
-    // Дать обоим нодам подняться + установить TCP-сессию (peer connect).
-    // `TEST-SLEEP-W2` (замер 2026-08-10): без него 3 из 3, но снятие
-    // отправляет PathRequest в ещё не установленную TCP-сессию — зелень
-    // держится на скорости машины, а не на инварианте.
+    // Let both nodes come up + establish the TCP session (peer connect).
+    // `TEST-SLEEP-W2` (measured 2026-08-10): without it 3 of 3, but removing it
+    // sends a PathRequest into a TCP session that is not yet established — the green
+    // rests on the speed of the machine, not on an invariant.
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // Alice добавляет Bob'а "по QR": ResolveContact → broadcast PathRequest.
+    // Alice adds Bob 'by QR': ResolveContact → broadcast PathRequest.
     cmd_tx
         .send(NodeCommand::ResolveContact {
             dest_hash: bob_dest_hash,
@@ -130,7 +130,7 @@ async fn path_request_for_own_dest_triggers_self_announce_reply() {
         .await
         .expect("send ResolveContact");
 
-    // Assert: Alice узнаёт Bob'а ТОЛЬКО через PathRequest-answer (тик заглушён).
+    // Assert: Alice learns about Bob ONLY via the PathRequest-answer (the tick is muted).
     let saw_bob = async {
         loop {
             match eva_rx.recv().await {

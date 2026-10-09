@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: `min:kp_resp` вклеивает в группу
-//! лист **только своего отправителя**.
+//! `KP-RESP-CREDENTIAL-NOT-BOUND-TO-SENDER`: `min:kp_resp` splices into the group
+//! a leaf of **only its own sender**.
 //!
-//! Механизм строки. `handle_kp_response` добавляет любой присланный
-//! KeyPackage и привязывает его credential к адресу приславшего;
-//! `min_ratchet::Session::add_member` проверяет лишь самоподпись KP, то есть
-//! «этот KeyPackage подлинный», а не «он принадлежит тому, кто прислал».
-//! Чужой KeyPackage добывается одним `min:kp_req` к жертве — `handle_kp_request`
-//! его выдаёт кому угодно.
+//! The mechanism of the line. `handle_kp_response` adds any KeyPackage it is sent
+//! and binds its credential to the address of the sender;
+//! `min_ratchet::Session::add_member` checks only the self-signature of the KP, i.e.
+//! 'this KeyPackage is genuine', not 'it belongs to whoever sent it'.
+//! A foreign KeyPackage is obtained by one `min:kp_req` to the victim — `handle_kp_request`
+//! hands it out to anyone.
 //!
-//! Последствие, которое здесь и проверяется: приглашённый Боб отвечает
-//! владельцу KeyPackage'ом **Кэрол**, которая ни в какой группе не состоит.
-//! Владелец вклеивает лист Кэрол, fan-out резолвит её credential в её адрес
-//! ⇒ непричастный человек получает шифротекст группы и её `group_id`;
-//! настоящее приглашение Боба при этом умирает молча (приватной половины
-//! init-key нет ни у кого), а карта владельца отравлена ровно так, как
-//! запрещает докстринг `learn_member_credentials`.
+//! The consequence that is checked here: the invited Bob answers the owner with the
+//! KeyPackage of **Carol**, who is in no group.
+//! The owner splices in Carol's leaf, and fan-out resolves her credential to her address
+//! ⇒ an uninvolved person receives the group's ciphertext and its `group_id`;
+//! Bob's genuine invitation meanwhile dies silently (no one holds the private half of
+//! the init key), and the owner's map is poisoned exactly as
+//! the doc comment of `learn_member_credentials` forbids.
 //!
-//! Рука бьёт по **продакшн-пути** (`handle_incoming_group_meta`), а не по
-//! реестру напрямую: announce-проверенный ключ отправителя живёт в
-//! `path_table`, и гейт может стоять только там, где он доступен.
+//! The arm strikes the **production path** (`handle_incoming_group_meta`), not
+//! the registry directly: the announce-verified sender key lives in
+//! `path_table`, and the gate can stand only where it is available.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
@@ -83,9 +83,9 @@ fn lxmf_dest(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Собрать подписанный `min:kp_resp` от `sender` к `to` с указанными
-/// KeyPackage-байтами и превратить его в `LxmfOutcome` так же, как это
-/// делает приёмный тракт.
+/// Build a signed `min:kp_resp` from `sender` to `to` with the given
+/// KeyPackage bytes and turn it into an `LxmfOutcome` the same way that
+/// the receiving path does.
 fn kp_resp_outcome(sender: &PrivateIdentity, to: [u8; ADDRESS_LEN], kp: &[u8]) -> LxmfOutcome {
     let wire = min_lxmf::build_kp_response(sender, to, 2.0, kp);
     let parsed = min_lxmf::parse(&wire).expect("parse kp_resp");
@@ -93,8 +93,8 @@ fn kp_resp_outcome(sender: &PrivateIdentity, to: [u8; ADDRESS_LEN], kp: &[u8]) -
     LxmfOutcome::from_parsed(parsed, /* verified = */ true)
 }
 
-/// Сцена: Алиса-владелец пригласила Боба; Кэрол ни при чём, но её
-/// KeyPackage добыт. Возвращает всё, что нужно обеим рукам.
+/// Scene: Alice the owner invited Bob; Carol has nothing to do with it, but her
+/// KeyPackage has been obtained. Returns everything both arms need.
 struct Scene {
     alice: PrivateIdentity,
     alice_reg: GroupRegistry,
@@ -113,8 +113,8 @@ fn scene() -> Scene {
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
 
-    // `source_hash` входящего LXMF = delivery-dest отправителя, и
-    // `path_table` ключёван им же — сцена обязана совпадать с продакшном.
+    // The `source_hash` of the incoming LXMF = the sender's delivery-dest, and
+    // `path_table` is keyed by it too — the scene must match production.
     let bob_src = lxmf_dest(&bob);
     let carol_src = lxmf_dest(&carol);
 
@@ -129,7 +129,7 @@ fn scene() -> Scene {
         .handle_kp_request(&bob, lxmf_dest(&alice), 1_000)
         .expect("bob kp_req");
 
-    // Кэрол отдаёт KeyPackage тому, кто спросил, — этого и хватает атакующему.
+    // Carol hands out her KeyPackage to whoever asks — and that is enough for the attacker.
     let mut carol_reg = GroupRegistry::new();
     let carol_kp = carol_reg
         .handle_kp_request(&carol, bob_src, 1_000)
@@ -177,11 +177,11 @@ async fn feed_kp_resp(s: &mut Scene, outcome: &LxmfOutcome) -> bool {
     .await
 }
 
-/// Красная рука. На дереве ДО правки эта сцена давала: в группе Алисы
-/// появлялся лист Кэрол (`other_members_credentials` = 1 запись, её
-/// credential), карта Алисы связывала адрес **Боба** с credential'ом
-/// **Кэрол**, а pending-приглашение Боба потреблялось (`pending_count` 1 → 0)
-/// — то есть настоящее приглашение умирало молча.
+/// Red arm. On the tree BEFORE the fix this scene gave: in Alice's group
+/// Carol's leaf appeared (`other_members_credentials` = 1 entry, her
+/// credential), Alice's map linked the address of **Bob** with the credential of
+/// **Carol**, and Bob's pending invitation was consumed (`pending_count` 1 → 0)
+/// — i.e. the genuine invitation died silently.
 #[tokio::test]
 async fn kp_resp_with_a_third_partys_keypackage_is_rejected() {
     let mut s = scene();
@@ -218,9 +218,9 @@ async fn kp_resp_with_a_third_partys_keypackage_is_rejected() {
     );
 }
 
-/// Положительный контроль на той же сцене: гейт не режет честный ответ.
-/// Без него «ничего не вклеилось» доказывало бы лишь то, что путь не
-/// исполнялся вовсе.
+/// A positive control on the same scene: the gate does not cut the honest response.
+/// Without it, 'nothing was spliced in' would prove only that the path did not
+/// execute at all.
 #[tokio::test]
 async fn kp_resp_with_the_senders_own_keypackage_still_joins() {
     let mut s = scene();

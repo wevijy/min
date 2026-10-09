@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PQ-BODY-1 **P3-D**: приём офлайн PQ-конверта (ver=3) на получателе. Замыкает
-//! полный офлайн-путь PQ 1-1: раньше (P2-A.2) B по факту сборки Resource слал
-//! proof, но конверт открыть НЕ мог (`0xC0` opaque). Теперь B распознаёт ver=3,
-//! `open_offline_envelope` (статич. ML-KEM dk + долговременный X25519) → LXMF-wire
-//! → `ingest_link_lxmf` → `LxmfReceived` в UI.
+//! PQ-BODY-1 **P3-D**: receipt of an offline PQ envelope (ver=3) at the recipient. It closes the
+//! full offline PQ 1-1 path: previously (P2-A.2) B, on assembling the Resource, sent a
+//! proof, but could NOT open the envelope (`0xC0` opaque). Now B recognises ver=3,
+//! `open_offline_envelope` (static ML-KEM dk + long-term X25519) → LXMF wire
+//! → `ingest_link_lxmf` → `LxmfReceived` in the UI.
 //!
-//! Топология = зеркало `propagation_resource_delivery_e2e.rs` (2 полных
-//! `node_loop`), но конверт запечатан ver=3 к РЕАЛЬНЫМ пре-ключам B:
-//!   node-C = propagation-нода (server), store pre-seeded ver=3 конвертом для B;
-//!   node-B = получатель (client), само-анонсится → C инициирует delivery-Link,
-//!            заливает Resource; B открывает конверт и эмитит `LxmfReceived`.
+//! The topology mirrors `propagation_resource_delivery_e2e.rs` (2 full
+//! `node_loop`s), but the envelope is sealed ver=3 to REAL prekeys of B:
+//!   node-C = propagation node (server), store pre-seeded with a ver=3 envelope for B;
+//!   node-B = recipient (client), self-announces → C initiates the delivery Link,
+//!            uploads the Resource; B opens the envelope and emits `LxmfReceived`.
 //!
-//! Чтобы `min_lxmf::verify` прошёл (иначе SEC-5 срезает plaintext), B'шный store
-//! предварительно засеян identity отправителя A (`known_dest_upsert`) — на boot
-//! `warm_up_path_table` кладёт его в PathTable.
+//! So that `min_lxmf::verify` passes (otherwise SEC-5 strips the plaintext), B's store
+//! is pre-seeded with the identity of sender A (`known_dest_upsert`) — at boot
+//! `warm_up_path_table` puts it into the PathTable.
 //!
-//! Assert: (1) B эмитит `LxmfReceived{ verified=true, content=<A→B тело> }`;
-//! (2) очередь C для B пуста (delete-on-proof по-прежнему работает).
+//! Assert: (1) B emits `LxmfReceived{ verified=true, content=<A→B body> }`;
+//! (2) C's queue for B is empty (delete-on-proof still works).
 
 use std::time::Duration;
 
@@ -40,19 +40,19 @@ fn fast_announce_config() -> Config {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
-    let bob = PrivateIdentity::generate(); // B — офлайн-получатель (потом онлайн)
-    let alice = PrivateIdentity::generate(); // A — исходный отправитель конверта
+    let bob = PrivateIdentity::generate(); // B — the offline recipient (later online)
+    let alice = PrivateIdentity::generate(); // A — the original sender of the envelope
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let bob_dest = bob_lxmf.hash;
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
 
-    // Тело A→B — полный подписанный LXMF-wire (как строит sender в P3-C.2).
+    // The A→B body — the full signed LXMF wire (as the sender builds it in P3-C.2).
     let content = b"pq-offline-hello-from-alice".to_vec();
     let lxmf_raw = min_lxmf::build(&alice, bob_dest, 1_700.0, &content);
     let tid = min_lxmf::transient_id(&lxmf_raw);
 
-    // ver=3 PQ-конверт к СТАТИЧЕСКИМ пре-ключам B (его announce-профиль):
-    // X25519 = долговременный enc-ключ, ML-KEM ek = derive_static_mlkem_from_seed.
+    // ver=3 PQ envelope to B's STATIC prekeys (its announce profile):
+    // X25519 = the long-term enc key, ML-KEM ek = derive_static_mlkem_from_seed.
     let bob_x25519_pub = bob.public().encryption_pub_bytes();
     let (_bob_dk, bob_mlkem_ek) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
@@ -75,7 +75,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
         envelope.len()
     );
 
-    // --- node-C: propagation-нода (server), pre-seeded ver=3 конвертом для B ---
+    // --- node-C: propagation node (server), pre-seeded with a ver=3 envelope for B ---
     let c_db = tmp_db("c");
     {
         let s = Store::open(&c_db, None).unwrap();
@@ -107,7 +107,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
     };
     let jc = tokio::spawn(async move { node_loop(server, ctx_c).await });
 
-    // --- node-B: получатель (client). Store засеян identity A → verify пройдёт.
+    // --- node-B: recipient (client). Store seeded with identity A → verify will pass.
     let b_db = tmp_db("b");
     {
         let s = Store::open(&b_db, None).unwrap();
@@ -141,7 +141,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
         .expect("bob connect to C");
     let jb = tokio::spawn(async move { node_loop(b_client, ctx_b).await });
 
-    // Ждём, пока B откроет ver=3 конверт и эмитит LxmfReceived с телом A→B.
+    // Wait until B opens the ver=3 envelope and emits LxmfReceived with the A→B body.
     let wait_recv = async {
         loop {
             match evb_rx.recv().await {
@@ -161,10 +161,10 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
     assert_eq!(got_content, content, "расшифрованное тело A→B");
     assert!(verified, "подпись A проверена (source засеян в path_table)");
 
-    // Settle-запас для proof→delete на C перед снятием.
-    // `TEST-SLEEP-W2` (замер 2026-08-10): НЕ карго-культ — без него 1 из 3.
-    // Сторожит ту же гонку proof→delete, что и в `propagation_pull_e2e`.
-    // Settle-запас для proof→delete на C перед снятием.
+    // Settle margin for proof→delete on C before the pickup.
+    // `TEST-SLEEP-W2` (measured 2026-08-10): NOT cargo cult — without it 1 out of 3.
+    // It guards the same proof→delete race as in `propagation_pull_e2e`.
+    // Settle margin for proof→delete on C before the pickup.
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     cancel_c.cancel();
@@ -172,7 +172,7 @@ async fn pq_offline_delivery_ver3_opened_and_delivered_to_ui() {
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), jb).await;
 
-    // Delete-on-proof (P2-A.2 не сломан P3-D): после доставки очередь C пуста.
+    // Delete-on-proof (P2-A.2 not broken by P3-D): after delivery C's queue is empty.
     let store_c = Store::open(&c_db, None).unwrap();
     let q = store_c
         .propagation_list_for_dest(&bob_dest)
