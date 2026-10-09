@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Модульные тесты `node.rs`.
+//! Unit tests of `node.rs`.
 //!
-//! Вынесены из `node.rs` без изменений: файл был 19567 строк, из них 3373 —
-//! тесты. `use super::*` ниже нужен, чтобы 11 объявлений `use super::…`
-//! внутри вынесенных модулей продолжали означать `node`, а не `node::tests`.
+//! Moved out of `node.rs` unchanged: the file was 19567 lines, of which 3373 —
+//! tests. `use super::*` below is needed so that the 11 `use super::…` declarations
+//! inside the moved modules keep meaning `node`, and not `node::tests`.
 
 use super::*;
 
@@ -71,10 +71,10 @@ fn seal_under_scene_pair(
     min_crypto::pair_envelope::seal(recipient, &seed, wire)
 }
 
-/// `QUEUE-1`: очередь придержанных отправок теряла сообщения молча в ДВУХ
-/// местах, и ни одно из них не исполнялось ни одним тестом — грепом по
-/// `crates/min-node/tests/` покрытия `blocked_sends` не было вовсе. То есть
-/// ноль потерь в отчётах означал «различить нечем», а не «потерь нет».
+/// `QUEUE-1`: the queue of held sends lost messages silently in TWO
+/// places, and not one of them was exercised by any test — by grep over
+/// `crates/min-node/tests/` there was no coverage of `blocked_sends` at all. That is,
+/// zero losses in the reports meant "nothing to tell it apart with", not "no losses".
 #[cfg(test)]
 mod queue1_blocked_send_drops {
     use super::{
@@ -87,9 +87,9 @@ mod queue1_blocked_send_drops {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    /// Store в памяти: этим тестам нужна не долговечность, а лишь адресат
-    /// для зеркала — они меряют потолки очереди, а не переживание рестарта.
-    /// Тот живёт в `tests/blocked_sends_restart.rs`, на настоящем файле.
+    /// An in-memory Store: these tests need not durability but only an addressee
+    /// for the mirror — they measure the queue ceilings, not the survival of a restart.
+    /// That one lives in `tests/blocked_sends_restart.rs`, on a real file.
     fn mem_store() -> min_store::Store {
         min_store::Store::open(":memory:", None).unwrap()
     }
@@ -110,17 +110,17 @@ mod queue1_blocked_send_drops {
         }
     }
 
-    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: своя identity, которой
-    /// `send_opportunistic` подписывает фрагменты нарезки. Сцены этого модуля
-    /// меряют очередь придержанных, а не нарезку, поэтому identity одна на
-    /// модуль и генерируется однажды.
+    /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: an identity of its own, which
+    /// `send_opportunistic` uses to sign the fragments of the slicing. The scenes of this module
+    /// measure the held queue, not the slicing, so the identity is one per
+    /// module and is generated once.
     fn test_me() -> &'static PrivateIdentity {
         static ME: std::sync::OnceLock<PrivateIdentity> = std::sync::OnceLock::new();
         ME.get_or_init(PrivateIdentity::generate)
     }
 
-    /// Адресат, известный ТОЛЬКО по core-ключам: ровно то состояние, ради
-    /// которого очередь придержанных и существует (`ANNOUNCE-A5`).
+    /// An addressee known ONLY by core keys: exactly the state for which
+    /// the held queue exists at all (`ANNOUNCE-A5`).
     fn core_only_peer() -> ([u8; ADDRESS_LEN], PublicIdentity) {
         let id = PrivateIdentity::generate();
         let core = id.public().to_bytes();
@@ -142,9 +142,9 @@ mod queue1_blocked_send_drops {
         )
     }
 
-    /// `drive_blocked_sends` берёт `state: &mut NodeLoopState` целиком —
-    /// свежий минимум по образцу `promote_bob_to_admin` (`command.rs`), с
-    /// пятью полями этого модуля параметризованными, остальными — дефолт.
+    /// `drive_blocked_sends` takes `state: &mut NodeLoopState` whole —
+    /// a fresh minimum modeled on `promote_bob_to_admin` (`command.rs`), with the
+    /// five fields of this module parameterised, the rest defaulted.
     fn scene_state(
         blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
         bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], super::BundlePull>,
@@ -219,10 +219,10 @@ mod queue1_blocked_send_drops {
         }
     }
 
-    /// Девятая отправка исчезала неотличимо от восьмой: тот же `debug!`, тот
-    /// же `held`, тот же `false`. Контрольная рука здесь обязательна — без
-    /// проверки, что ВОСЬМАЯ ещё `Held`, счётчик, считающий вообще всё, был бы
-    /// неотличим от счётчика переполнения.
+    /// The ninth send vanished indistinguishably from the eighth: the same `debug!`, the
+    /// same `held`, the same `false`. A control arm is mandatory here — without
+    /// a check that the EIGHTH is still `Held`, a counter counting everything would be
+    /// indistinguishable from the overflow counter.
     #[tokio::test]
     async fn overflow_is_counted_and_the_last_fitting_send_is_still_held() {
         let mut store = mem_store();
@@ -252,7 +252,7 @@ mod queue1_blocked_send_drops {
                 ),
             )
             .await;
-            // Контрольная рука: пока кап не выбран, исход обязан быть `Held`.
+            // Control arm: until the cap is chosen, the outcome must be `Held`.
             if i < MAX_BLOCKED_SENDS_PER_PEER {
                 assert_eq!(
                     outcome,
@@ -283,20 +283,20 @@ mod queue1_blocked_send_drops {
         );
     }
 
-    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS`: капа два, и по
-    /// значению одного счётчика они были неразличимы — «этот собеседник шумит»
-    /// и «мы захлебнулись адресатами» лечатся по-разному, а читались одинаково.
+    /// `OPPORTUNISTIC-OVERFLOW-COUNTER-CONFLATES-TWO-CAPS`: there are two caps, and by
+    /// the value of one counter they were indistinguishable — "this correspondent is noisy"
+    /// and "we choked on addressees" are cured differently, but read the same.
     /// Since TASK-256 only the depth cap drops; past the peer cap a send waits
     /// for its bundle.
     ///
-    /// Обе руки в ОДНОМ тесте намеренно: различает их только сравнение —
-    /// «здесь вырос этот, а тот остался нулём».
+    /// Both arms in ONE test deliberately: only a comparison tells them apart —
+    /// "here this one grew, and that one stayed at zero".
     #[tokio::test]
     async fn the_depth_cap_drops_and_the_peer_cap_waits() {
         let mut store = mem_store();
         let t = NullTransport;
 
-        // Рука 1: глубина очереди К ОДНОМУ пиру (`QUEUE-1`).
+        // Arm 1: queue depth TO ONE peer (`QUEUE-1`).
         let (dest, peer) = core_only_peer();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
@@ -331,7 +331,7 @@ mod queue1_blocked_send_drops {
             "сумма обязана остаться сопоставимой с прежними прогонами кампаний"
         );
 
-        // Рука 2: число РАЗНЫХ адресатов (`QUEUE-3`).
+        // Arm 2: the number of DIFFERENT addressees (`QUEUE-3`).
         let (events_tx2, metrics2) = sink_with_metrics();
         let mut blocked2: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
         let mut peers = Vec::new();
@@ -393,8 +393,8 @@ mod queue1_blocked_send_drops {
         assert_eq!(m2.opportunistic_dropped_overflow, 0);
     }
 
-    /// Второй сайт того же класса, этажом выше: путь к пиру пропал ⇒
-    /// `drive_blocked_sends` уничтожал очередь `remove`'ом молча.
+    /// The second site of the same class, one floor up: the path to a peer vanished ⇒
+    /// `drive_blocked_sends` destroyed the queue with `remove` silently.
     #[tokio::test]
     async fn queue_death_by_lost_path_counts_sends_not_peers() {
         let mut store = mem_store();
@@ -425,8 +425,8 @@ mod queue1_blocked_send_drops {
         }
         assert_eq!(blocked.get(&dest).map(Vec::len), Some(3));
 
-        // Пустые таблица путей и store ⇒ `PqReadiness::Unknown`: о пире не
-        // известно ничего, держать нечего.
+        // Empty path table and store ⇒ `PqReadiness::Unknown`: nothing is
+        // known about the peer, there is nothing to hold.
         let path_table = PathTable::new();
         let store = min_store::Store::open_in_memory().unwrap();
         let bundle_pulls = HashMap::new();
@@ -451,8 +451,8 @@ mod queue1_blocked_send_drops {
         assert_eq!(m.opportunistic_dropped_overflow, 0);
     }
 
-    /// `QUEUE-3`: глубина очереди на пира была капнута, а ЧИСЛО ПИРОВ — нет,
-    /// то есть реальная граница карты была `8 × |адресатов| × кадр`.
+    /// `QUEUE-3`: the depth of the queue per peer was capped, but the NUMBER OF PEERS was not,
+    /// that is, the real bound of the map was `8 × |addressees| × frame`.
     #[tokio::test]
     async fn blocked_sends_is_capped_by_peer_count_too() {
         let mut store = mem_store();
@@ -460,7 +460,7 @@ mod queue1_blocked_send_drops {
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
         let t = NullTransport;
 
-        // Ровно кап разных адресатов — все обязаны пройти.
+        // Exactly the cap of different addressees — all must pass.
         for _ in 0..super::MAX_BLOCKED_SEND_PEERS {
             let (dest, peer) = core_only_peer();
             assert_eq!(
@@ -488,8 +488,8 @@ mod queue1_blocked_send_drops {
         assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
         assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 0);
 
-        // Следующий НОВЫЙ адресат не влезает. Не вытеснение: оно уничтожило
-        // бы уже принятую очередь ради ещё не принятой. Since TASK-256 it
+        // The next NEW addressee does not fit. Not an eviction: it would destroy
+        // an already accepted queue for the sake of one not yet accepted. Since TASK-256 it
         // waits for its bundle instead of being dropped.
         let (extra, extra_pub) = core_only_peer();
         assert_eq!(
@@ -516,8 +516,8 @@ mod queue1_blocked_send_drops {
         assert_eq!(blocked.len(), super::MAX_BLOCKED_SEND_PEERS);
         assert_eq!(metrics.snapshot().opportunistic_dropped_overflow, 0);
 
-        // Контрольная рука: адресат, УЖЕ имеющий очередь, каптом по числу
-        // пиров не задет — иначе кап заодно ломал бы штатный первый контакт.
+        // Control arm: an addressee that ALREADY has a queue, capped by the number
+        // of peers, is not affected — otherwise the cap would also break the regular first contact.
         let existing = *blocked.keys().next().unwrap();
         let (_, some_pub) = core_only_peer();
         assert_eq!(
@@ -627,8 +627,8 @@ mod queue1_blocked_send_drops {
         );
     }
 
-    /// Контрольная рука к предыдущему: путь пропал, но держать было нечего.
-    /// Без неё счётчик, срабатывающий на каждый `Unknown`, прошёл бы тест.
+    /// Control arm to the previous one: the path vanished, but there was nothing to hold.
+    /// Without it, a counter firing on every `Unknown` would pass the test.
     #[tokio::test]
     async fn lost_path_with_empty_queue_is_not_a_loss() {
         let (dest, _peer) = core_only_peer();
@@ -654,12 +654,13 @@ mod queue1_blocked_send_drops {
         assert_eq!(metrics.snapshot().opportunistic_dropped_no_path, 0);
     }
 
-    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: пир известен, а бандла нет и нет.
-    /// Раньше эта очередь не кончалась никогда: подтяжка умирала по
-    /// `PQ_BUNDLE_PULL_TTL` и тут же запускалась снова, до конца процесса.
+    /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: the peer is known, but the bundle is absent and stays
+    /// absent.
+    /// Previously this queue never ended: the pull died by
+    /// `PQ_BUNDLE_PULL_TTL` and was started again at once, until the end of the process.
     ///
-    /// Рука до срока годности — контрольная: без неё «очередь снята по TTL»
-    /// было бы неотличимо от «снята вообще любым проходом двигателя».
+    /// The arm before the expiry is a control: without it, "the queue was removed by TTL"
+    /// would be indistinguishable from "removed by any pass of the engine at all".
     #[tokio::test(start_paused = true)]
     async fn a_queue_whose_peer_never_binds_expires_and_says_so() {
         let mut store = mem_store();
@@ -688,8 +689,8 @@ mod queue1_blocked_send_drops {
             .await;
         }
 
-        // Пир известен по core-ключам — то есть НЕ `Unknown`: путь на месте,
-        // не приезжает именно бандл.
+        // The peer is known by core keys — that is, NOT `Unknown`: the path is in place,
+        // only the bundle does not arrive.
         let mut path_table = PathTable::new();
         path_table.record(
             &min_packet::AnnouncePacket {
@@ -713,8 +714,9 @@ mod queue1_blocked_send_drops {
         use super::BLOCKED_SEND_TTL;
         use std::time::Duration;
 
-        // Первый проход датирует очередь; последний перед сроком — контрольная
-        // рука, без неё «снято по сроку» неотличимо от «снято любым проходом».
+        // The first pass dates the queue; the last one before the deadline is a control
+        // arm, without which "removed by the deadline" is indistinguishable from "removed by any
+        // pass".
         for at in [t0, t0 + BLOCKED_SEND_TTL - Duration::from_secs(1)] {
             drive_blocked_sends(test_me(), &t, &events_tx, 0, at, &mut state).await;
             assert_eq!(
@@ -754,8 +756,8 @@ mod queue1_blocked_send_drops {
         );
     }
 
-    // ---- `QUEUE-3`: потолки быстрой очереди 1-1 (единственная карта узла,
-    // держащая plaintext-тела) ----
+    // ---- `QUEUE-3`: ceilings of the fast 1-1 queue (the only node map
+    // holding plaintext bodies) ----
 
     use super::{
         enforce_secure_send_caps, PendingSecureSend, MAX_PENDING_SECURE_SEND_PEERS,
@@ -777,9 +779,9 @@ mod queue1_blocked_send_drops {
         }
     }
 
-    /// Жертва — САМАЯ СТАРАЯ по постановке, а не первая попавшаяся в обходе
-    /// `HashMap`: обход недетерминирован (`SIM-FIND-2`), и вытеснение по нему
-    /// было бы невоспроизводимо от прогона к прогону.
+    /// The victim is the OLDEST by enqueue, not the first one met in the walk of the
+    /// `HashMap`: the walk is nondeterministic (`SIM-FIND-2`), and an eviction by it
+    /// would not be reproducible from run to run.
     #[tokio::test(start_paused = true)]
     async fn secure_send_peer_cap_evicts_the_oldest_not_an_arbitrary_one() {
         let mut pending: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
@@ -805,8 +807,8 @@ mod queue1_blocked_send_drops {
         assert_eq!(pending.len(), MAX_PENDING_SECURE_SEND_PEERS);
     }
 
-    /// Контрольная рука: под капом не вытесняется ничего. Без неё кап,
-    /// срабатывающий всегда, был бы неотличим от корректного.
+    /// Control arm: under the cap nothing is evicted. Without it, a cap
+    /// that always fires would be indistinguishable from a correct one.
     #[tokio::test(start_paused = true)]
     async fn secure_send_under_the_cap_evicts_nothing() {
         let mut pending: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>> = HashMap::new();
@@ -821,7 +823,7 @@ mod queue1_blocked_send_drops {
         assert_eq!(pending.len(), MAX_PENDING_SECURE_SEND_PEERS);
     }
 
-    /// Вторая ось того же капа — глубина на одного адресата.
+    /// The second axis of the same cap — the depth per addressee.
     #[tokio::test(start_paused = true)]
     async fn secure_send_per_peer_cap_holds_the_newest() {
         let dest = [0x77; ADDRESS_LEN];
@@ -848,11 +850,11 @@ mod node_helper_tests {
     use crate::clock::Clock;
     use min_identity::ADDRESS_LEN;
 
-    /// `serve_sync_request`/`advance_sync_response` берут `state: &mut
-    /// NodeLoopState` целиком — минимум по образцу
-    /// `queue1_blocked_send_drops::scene_state`, поля этого модуля
-    /// параметризованы `my_dest`, остальное дефолт, каждый тест правит нужные
-    /// поля после конструирования.
+    /// `serve_sync_request`/`advance_sync_response` take `state: &mut
+    /// NodeLoopState` whole — a minimum modeled on
+    /// `queue1_blocked_send_drops::scene_state`, the fields of this module
+    /// are parameterised by `my_dest`, the rest defaulted; each test edits the needed
+    /// fields after construction.
     fn sync_scene_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
             path_table: min_path::PathTable::new(),
@@ -927,18 +929,18 @@ mod node_helper_tests {
 
     #[test]
     fn ttl_deadline_some_is_now_plus_secs_in_ms() {
-        // 3600s → +3_600_000ms (from-send, своя копия).
+        // 3600s → +3_600_000ms (from-send, its own copy).
         assert_eq!(ttl_deadline(1_000, Some(3600)), Some(3_601_000));
     }
 
     #[test]
     fn ttl_deadline_zero_is_immediate() {
-        // Some(0) = «сжечь сразу»: дедлайн == now → sweep (строгий `<`)
-        // удалит на следующем тике после now. Граничный, но валидный.
+        // Some(0) = "burn at once": the deadline == now → sweep (strict `<`)
+        // removes it on the next tick after now. A boundary, but valid.
         assert_eq!(ttl_deadline(5_000, Some(0)), Some(5_000));
     }
 
-    // PROD-OBS-CRASH Part 2 — emit() считает rx/tx/dropped/spooled по варианту.
+    // PROD-OBS-CRASH Part 2 — emit() counts rx/tx/dropped/spooled by variant.
     #[test]
     fn emit_counts_metrics_by_variant() {
         use super::{emit, EventSink, Metrics};
@@ -946,7 +948,7 @@ mod node_helper_tests {
         use std::sync::Arc;
         use tokio::sync::mpsc;
 
-        // events-полоса capacity=1 ⇒ второй LxmfReceived переполнит (dropped).
+        // The events lane has capacity=1 ⇒ the second LxmfReceived will overflow it (dropped).
         let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
         let (receipts_tx, _receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
         let metrics = Arc::new(Metrics::default());
@@ -965,7 +967,7 @@ mod node_helper_tests {
             via_relay: false,
         };
 
-        // tx + spooled идут в reliable-полосу (unbounded) — не дропаются.
+        // tx + spooled go into the reliable lane (unbounded) — they are not dropped.
         emit(
             &sink,
             NodeEvent::SendReceipt {
@@ -979,7 +981,7 @@ mod node_helper_tests {
                 source_hash: [0x44; ADDRESS_LEN],
             },
         );
-        // Не-Sending receipt не должен инкрементить tx.
+        // A non-Sending receipt must not increment tx.
         emit(
             &sink,
             NodeEvent::SendReceipt {
@@ -987,7 +989,7 @@ mod node_helper_tests {
                 status: SendStatus::Queued,
             },
         );
-        // Первый rx помещается, второй переполняет events-полосу.
+        // The first rx fits, the second overflows the events lane.
         emit(&sink, rx_event());
         emit(&sink, rx_event());
 
@@ -998,7 +1000,7 @@ mod node_helper_tests {
         assert_eq!(m.dropped, 1, "второй rx переполнил bounded events-полосу");
     }
 
-    // FT-net4 bug-2/7 — drain_inbound_spool (private, тесты в crate).
+    // FT-net4 bug-2/7 — drain_inbound_spool (private, tests in the crate).
     #[test]
     fn drain_inbound_spool_moves_to_inbox_and_clears() {
         let me = min_identity::PrivateIdentity::generate();
@@ -1011,7 +1013,7 @@ mod node_helper_tests {
             ttl_secs: None,
             reply_quote: Some(b"q".to_vec()),
             lxmf_timestamp: 1.5,
-            // FT-net4 follow-up: запись с inline-картинкой дренится без ошибки.
+            // FT-net4 follow-up: a record with an inline picture is drained without error.
             image: Some(("image/png".to_string(), vec![1, 2, 3])),
             file: None,
             msg_hash: Some([0xD1; 16]),
@@ -1037,8 +1039,8 @@ mod node_helper_tests {
     fn drain_skips_corrupt_row_keeps_others() {
         let me = min_identity::PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
-        // Битая строка (не валидный sealed-blob) — drain должен её удалить,
-        // не блокируя доставку валидной.
+        // A broken row (not a valid sealed blob) — drain must delete it,
+        // without blocking the delivery of a valid one.
         store.spool_append(b"garbage-not-sealed", 1_000).unwrap();
         let rec = crate::spool::SpoolRecord {
             source_hash: [0x22; ADDRESS_LEN],
@@ -1069,10 +1071,10 @@ mod node_helper_tests {
         assert_eq!(inbox[0].content, b"good");
     }
 
-    // C1: drain большого спула не паникует и сохраняет порядок (FIFO по
-    // spool-id). Это sync-часть, что уходит в spawn_blocking — тест гоняет её
-    // напрямую (blocking-обёртку не проверяем: она — тонкий spawn_blocking +
-    // emit, требует tokio-рантайма и ничего не меняет в семантике drain'а).
+    // C1: draining a large spool does not panic and preserves order (FIFO by
+    // spool-id). This is the sync part that goes into spawn_blocking — the test runs it
+    // directly (the blocking wrapper is not checked: it is a thin spawn_blocking +
+    // emit, it requires a tokio runtime and changes nothing in the semantics of the drain).
     #[test]
     fn drain_large_spool_preserves_order_no_panic() {
         let me = min_identity::PrivateIdentity::generate();
@@ -1089,7 +1091,7 @@ mod node_helper_tests {
                 lxmf_timestamp: i as f64,
                 image: None,
                 file: None,
-                // Разный хэш на строку — иначе дедуп схлопнул бы их в одну.
+                // A different hash per row — otherwise dedup would collapse them into one.
                 msg_hash: Some([i as u8; 16]),
             };
             let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
@@ -1115,10 +1117,10 @@ mod node_helper_tests {
     }
 
     // MSGR-CHANNEL C-S2 — channel-post dispatcher unit tests.
-    // emit_lxmf_or_apply_receipt — private, поэтому тесты сидят рядом
-    // (тот же crate). Тест прокачивает только sender-verify ветку
-    // (drain rx — ChannelPostReceived должен прийти; forged sender →
-    // ничего; unknown roster → ничего).
+    // emit_lxmf_or_apply_receipt — private, so the tests sit next to it
+    // (the same crate). The test exercises only the sender-verify branch
+    // (drain rx — ChannelPostReceived must arrive; forged sender →
+    // nothing; unknown roster → nothing).
 
     use super::emit_lxmf_or_apply_receipt;
     use super::EventSink;
@@ -1128,8 +1130,8 @@ mod node_helper_tests {
     use min_store::roster::RosterPolicy;
     use tokio::sync::mpsc;
 
-    /// MSGR-DELIVERY: meta-LXMF «доставлено» — пустые content/title,
-    /// verified (SEC-5 обнулил бы ack на неверифицированном).
+    /// MSGR-DELIVERY: a meta-LXMF "delivered" — empty content/title,
+    /// verified (SEC-5 would zero the ack on an unverified one).
     fn fake_outcome_delivery_ack(
         source_hash: [u8; ADDRESS_LEN],
         msg_hash: [u8; min_lxmf::DELIVERY_ACK_LEN],
@@ -1141,10 +1143,10 @@ mod node_helper_tests {
         o
     }
 
-    /// `source_hash` подписавшего = его LXMF delivery-dest (не identity-hash).
-    /// Ровно то, что кладёт в wire `min_lxmf::build` и что проверяет
-    /// `min_lxmf::verify`, — сцена обязана считать его той же функцией, что и
-    /// прод, иначе сверка автора зеленела бы на совпадении двух ошибок.
+    /// `source_hash` of the signer = its LXMF delivery dest (not the identity hash).
+    /// Exactly what `min_lxmf::build` puts on the wire and what
+    /// `min_lxmf::verify` checks — the scene must compute it with the same function as
+    /// prod, otherwise the author check would turn green on a coincidence of two errors.
     fn author_delivery_hash(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])
             .unwrap()
@@ -1205,9 +1207,9 @@ mod node_helper_tests {
     }
 
     // A-S4-group-wire S2.5: channel-relay rel_from = 32B Ed25519 (64 hex).
-    // Регрессионный пин против пред-существующего дефекта: rel_from слался
-    // 2016B-hybrid hex (4032 char) → parse дропал → relay мёртв; а 64-char
-    // rel_from вызывал бы slice-OOB panic в (старом) `for i in 0..64`.
+    // A regression pin against a pre-existing defect: rel_from was sent as a
+    // 2016B-hybrid hex (4032 chars) → parse dropped it → the relay was dead; while a 64-char
+    // rel_from would call a slice-OOB panic in the (old) `for i in 0..64`.
     #[test]
     fn channel_relay_rel_from_32b_no_panic_and_attributes() {
         let owner = PrivateIdentity::generate();
@@ -1231,18 +1233,18 @@ mod node_helper_tests {
                 .unwrap();
         }
 
-        // rel_from = 32B Ed25519 автора (64 hex) — канон после фикса S2.5.
+        // rel_from = the 32B Ed25519 of the author (64 hex) — the canon after the S2.5 fix.
         let author_hex = hex::encode(author.public().sign_pub_bytes());
-        // `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: сцена стала честной. Здесь
-        // стоял `source_hash = [7u8; ADDRESS_LEN]` — адрес, не принадлежащий
-        // НИ ОДНОМУ участнику сцены, — и релей всё равно отрабатывал: тест
-        // исполнял ровно тот путь, которым исполнялась подделка авторства.
-        // Теперь отправитель и заявленный автор — одно лицо.
+        // `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: the scene became honest. Here
+        // there stood `source_hash = [7u8; ADDRESS_LEN]` — an address belonging to
+        // NONE of the scene's participants — and the relay still ran: the test
+        // exercised exactly the path through which the authorship forgery ran.
+        // Now the sender and the claimed author are one person.
         let author_src = author_delivery_hash(&author);
         let mut lxmf = fake_outcome_channel(author_src, &rid_hex, b"relayed hello");
         lxmf.relayed_from = Some(author_hex.clone());
 
-        // No panic + re-fanout на остальных members (КРОМЕ owner и author).
+        // No panic + re-fanout to the other members (EXCEPT owner and author).
         let pkts = super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner);
         assert_eq!(
             pkts.len(),
@@ -1274,7 +1276,7 @@ mod node_helper_tests {
 
     #[test]
     fn channel_relay_forged_rel_from_not_member_dropped() {
-        // forge-защита цела после S2.5: rel_from не-член → пустой relay.
+        // forge protection intact after S2.5: rel_from not a member → an empty relay.
         let owner = PrivateIdentity::generate();
         let member = PrivateIdentity::generate();
         let outsider = PrivateIdentity::generate();
@@ -1301,12 +1303,12 @@ mod node_helper_tests {
         );
     }
 
-    /// `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: подделка авторства ВНУТРИ
-    /// канала. Оба участника — законные члены, оба не заблокированы, обе
-    /// прежние проверки зелёные; лжёт только соответствие «кто подписал» ↔
-    /// «кто назван автором». Владелец пересобирал такой пост своей подписью и
-    /// рассылал всем: получатели видели «Bob: …», которого Bob не писал, а
-    /// модерация обходилась сменой заявленного автора.
+    /// `CHANNEL-RELAY-TRUSTS-CLAIMED-AUTHOR`: an authorship forgery INSIDE
+    /// a channel. Both participants are legitimate members, neither is blocked, both
+    /// earlier checks are green; only the match "who signed" ↔
+    /// "who is named as author" lies. The owner re-signed such a post with his signature and
+    /// sent it to all: recipients saw "Bob: …", which Bob did not write, and moderation
+    /// was evaded by changing the claimed author.
     #[test]
     fn channel_relay_author_must_be_the_signer() {
         let owner = PrivateIdentity::generate();
@@ -1330,8 +1332,8 @@ mod node_helper_tests {
                 .unwrap();
         }
 
-        // Контроль сцены: от своего имени Mallory ретранслируется — значит
-        // красное ниже про атрибуцию, а не про сломанный релей вообще.
+        // Scene control: Mallory is relayed on her own behalf — so the red below
+        // is about the attribution, not about a broken relay in general.
         let mut honest =
             fake_outcome_channel(author_delivery_hash(&mallory), &rid_hex, b"post by mallory");
         honest.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
@@ -1341,7 +1343,7 @@ mod node_helper_tests {
             "предусловие сцены: честный пост Mallory ретранслируется на bob+other",
         );
 
-        // Тот же отправитель, тот же roster, но автором назван Bob.
+        // The same sender, the same roster, but Bob is named as the author.
         let mut forged = honest.clone();
         forged.relayed_from = Some(hex::encode(bob.public().sign_pub_bytes()));
         assert!(
@@ -1349,8 +1351,8 @@ mod node_helper_tests {
             "член, назвавшийся другим членом, не ретранслируется",
         );
 
-        // Обратная сторона: подпись Bob'а под постом, названным постом
-        // Mallory, — тоже подделка, и тоже дропается.
+        // The reverse: Bob's signature under a post named as Mallory's
+        // post is also a forgery, and is also dropped.
         let mut swapped =
             fake_outcome_channel(author_delivery_hash(&bob), &rid_hex, b"post by mallory");
         swapped.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
@@ -1359,8 +1361,8 @@ mod node_helper_tests {
             "перестановка отправителя и автора — та же подделка",
         );
 
-        // Непроверенный исход не ретранслируется вовсе: атрибуция стоит на
-        // подписи, а у него её нет.
+        // An unverified outcome is not relayed at all: the attribution rests on
+        // the signature, and it has none.
         let mut unverified = honest.clone();
         unverified.verified = false;
         assert!(
@@ -1371,8 +1373,8 @@ mod node_helper_tests {
 
     #[test]
     fn channel_relay_blocked_author_not_refanned() {
-        // A-S4-group-wire S3 (D4): owner блокирует автора → re-fanout пуст;
-        // unblock возвращает ретрансляцию.
+        // A-S4-group-wire S3 (D4): the owner blocks the author → re-fanout is empty;
+        // unblock restores the relay.
         let owner = PrivateIdentity::generate();
         let author = PrivateIdentity::generate();
         let other = PrivateIdentity::generate();
@@ -1398,21 +1400,21 @@ mod node_helper_tests {
             fake_outcome_channel(author_delivery_hash(&author), &rid_hex, b"blocked post");
         lxmf.relayed_from = Some(hex::encode(author_ed));
 
-        // Sanity: до блока пост ретранслируется на `other`.
+        // Sanity: before the block, the post is relayed to `other`.
         assert_eq!(
             super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
             1,
             "до блока — re-fanout на other",
         );
 
-        // Owner блокирует автора → re-fanout пуст (block-check ДО fan-out).
+        // The owner blocks the author → re-fanout is empty (block check BEFORE fan-out).
         store.roster_block_author(&rid, &author_ed, 100).unwrap();
         assert!(
             super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).is_empty(),
             "заблокированный автор не ретранслируется (S3 owner-модерация)",
         );
 
-        // Unblock → ретрансляция восстановлена.
+        // Unblock → the relay is restored.
         store.roster_unblock_author(&rid, &author_ed).unwrap();
         assert_eq!(
             super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
@@ -1543,8 +1545,8 @@ mod node_helper_tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // source_hash = LXMF delivery-dest владельца (python-LXMF compat),
-        // не identity-hash — owner-verify сверяет именно dest-hash.
+        // source_hash = the owner's LXMF delivery dest (python-LXMF compat),
+        // not the identity hash — the owner-verify compares exactly the dest hash.
         let owner_dest =
             min_identity::Destination::single_input(&owner.public(), "lxmf", &["delivery"])
                 .unwrap()
@@ -1789,9 +1791,9 @@ mod node_helper_tests {
         );
     }
 
-    /// MSGR-DELIVERY: очередь сдаётся ТОЛЬКО по TTL. Контракт
-    /// `retry::next_backoff` (None после MAX_ATTEMPTS) здесь намеренно не
-    /// применяется — иначе 7-дневная очередь умирала бы через ~5 часов.
+    /// MSGR-DELIVERY: the queue is given up ONLY by TTL. The contract of
+    /// `retry::next_backoff` (None after MAX_ATTEMPTS) is deliberately not
+    /// applied here — otherwise a 7-day queue would die after about 5 hours.
     #[test]
     fn delivery_backoff_grows_and_never_gives_up() {
         let first = super::delivery_backoff_ms(1);
@@ -1824,9 +1826,9 @@ mod node_helper_tests {
         assert!(p.queue_expired(0, 60_000));
     }
 
-    /// MSGR-DELIVERY (SIM-FIND-8): входящий ACK переводит строку очереди в
-    /// «доставлено» и адресует событие нужному пузырю по `send_id`.
-    /// Дубль ACK'а статус не меняет (идемпотентность класса SIM-FIND-4).
+    /// MSGR-DELIVERY (SIM-FIND-8): an incoming ACK moves the queue row into
+    /// "delivered" and addresses the event to the right bubble by `send_id`.
+    /// A duplicate ACK does not change the status (idempotence of the SIM-FIND-4 class).
     #[test]
     fn delivery_ack_marks_row_delivered_and_is_idempotent() {
         let me = PrivateIdentity::generate();
@@ -1873,7 +1875,7 @@ mod node_helper_tests {
             min_store::outbox::Status::DeliveredLxmf,
         );
 
-        // Дубль: статус тот же, откатов нет.
+        // A duplicate: the status is the same, no rollbacks.
         emit_lxmf_or_apply_receipt(
             Clock::real(),
             &sink,
@@ -1887,8 +1889,8 @@ mod node_helper_tests {
         );
     }
 
-    /// ACK на неизвестный хэш (строку вычистил retention / чужое подтверждение)
-    /// — тихий no-op, без события и без паники.
+    /// An ACK for an unknown hash (the row was cleaned by retention / someone else's confirmation)
+    /// — a silent no-op, with no event and no panic.
     #[test]
     fn delivery_ack_for_unknown_hash_is_silent_noop() {
         let me = PrivateIdentity::generate();
@@ -1916,7 +1918,7 @@ mod node_helper_tests {
         let rid_hex = hex::encode(rid);
         let attacker = PrivateIdentity::generate();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // attacker.hash != owner.hash, но channel_id корректен — forge.
+        // attacker.hash != owner.hash, but channel_id is correct — a forgery.
         let outcome = fake_outcome_channel(attacker.public().hash(), &rid_hex, b"evil");
         emit_lxmf_or_apply_receipt(
             Clock::real(),
@@ -1936,7 +1938,7 @@ mod node_helper_tests {
         let me = PrivateIdentity::generate();
         let store = min_store::Store::open_in_memory().unwrap();
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // Roster в store нет.
+        // There is no roster in the store.
         let outcome = fake_outcome_channel([7u8; ADDRESS_LEN], "00".repeat(16).as_str(), b"x");
         emit_lxmf_or_apply_receipt(
             Clock::real(),
@@ -1967,7 +1969,7 @@ mod node_helper_tests {
 
     // ---------------- GROUP-leave-wire / GROUP-remove-wire S2 ----------------
 
-    /// owner получает leave от member'а — member пропадает из roster_members.
+    /// The owner receives a leave from a member — the member disappears from roster_members.
     #[test]
     fn roster_leave_owner_removes_member_emits_left() {
         let owner = PrivateIdentity::generate();
@@ -1988,8 +1990,8 @@ mod node_helper_tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // source_hash = delivery-dest члена (python-LXMF compat), не identity-hash —
-        // roster_leave сверяет dest-hash против roster-members.
+        // source_hash = the member's delivery dest (python-LXMF compat), not the identity hash —
+        // roster_leave checks the dest hash against the roster members.
         let member_dest =
             min_identity::Destination::single_input(&member.public(), "lxmf", &["delivery"])
                 .unwrap()
@@ -2013,16 +2015,16 @@ mod node_helper_tests {
             other => panic!("ожидали RosterMemberLeft, получили {other:?}"),
         }
         let members = store.roster_list_members(&rid).unwrap();
-        // Только owner остался (он автодобавлен в roster_create).
+        // Only the owner is left (he is auto-added in roster_create).
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].member_identity, owner_id);
     }
 
-    /// SEC-5: from_parsed обнуляет roster_leave/roster_remove при !verified
-    /// (атакер не может выгнать member'а из чужой группы / не может
-    /// фальсифицировать remove от имени owner'а). Тест построен на реальном
-    /// build_roster_leave/build_roster_remove → parse round-trip, чтобы не
-    /// конструировать LxmfMessage руками (часть полей приватны).
+    /// SEC-5: from_parsed zeroes roster_leave/roster_remove when !verified
+    /// (an attacker cannot expel a member from someone else's group / cannot
+    /// forge a remove on behalf of the owner). The test is built on the real
+    /// build_roster_leave/build_roster_remove → parse round-trip, so as not to
+    /// construct an LxmfMessage by hand (some fields are private).
     #[test]
     fn from_parsed_strips_roster_meta_on_unverified() {
         let alice = PrivateIdentity::generate();
@@ -2053,7 +2055,7 @@ mod node_helper_tests {
         assert_eq!(rr.member_identity_hex, mid_hex);
     }
 
-    /// sender_hash не matches ни одного member → silent drop (forge-protection).
+    /// sender_hash matches no member → silent drop (forge protection).
     #[test]
     fn roster_leave_forged_sender_not_member_silent_drop() {
         let owner = PrivateIdentity::generate();
@@ -2065,9 +2067,9 @@ mod node_helper_tests {
             .unwrap();
         let rid_hex = hex::encode(rid);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // Тот же класс, что `ROSTER-REMOVE-RECV-IDHASH`: подделку надо
-        // проверять ПРАВИЛЬНЫМ видом хеша. С identity-хешем дроп получался бы
-        // от несовпадения видов, а не от «отправитель не член».
+        // The same class as `ROSTER-REMOVE-RECV-IDHASH`: the forgery must be
+        // checked with the CORRECT kind of hash. With the identity hash the drop would come
+        // from a mismatch of kinds, and not from "the sender is not a member".
         let outcome = fake_outcome_roster_leave(sender_source_hash(&attacker), &rid_hex, true);
         emit_lxmf_or_apply_receipt(
             Clock::real(),
@@ -2079,11 +2081,11 @@ mod node_helper_tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// `ROSTER-REMOVE-RECV-IDHASH`: `source_hash` входящего LXMF — это
-    /// **delivery-dest** отправителя (`min_lxmf::lxmf_source_hash`), а не его
-    /// identity-hash. Считаем его здесь через `Destination::single_input`, а
-    /// не через продуктовый `lxmf_dest_hash_of`, — иначе тест соглашался бы с
-    /// кодом по построению и не поймал бы повторение той же подмены.
+    /// `ROSTER-REMOVE-RECV-IDHASH`: the `source_hash` of an incoming LXMF is
+    /// the sender's **delivery dest** (`min_lxmf::lxmf_source_hash`), not its
+    /// identity hash. We compute it here via `Destination::single_input`, and
+    /// not via the product `lxmf_dest_hash_of` — otherwise the test would agree
+    /// with the code by construction and would not catch a repeat of the same substitution.
     fn sender_source_hash(who: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         min_identity::Destination::single_input(&who.public(), "lxmf", &["delivery"])
             .unwrap()
@@ -2105,7 +2107,7 @@ mod node_helper_tests {
             .roster_add_member(&rid, &me_id, min_store::roster::RosterRole::Member, 1_000)
             .unwrap();
         let rid_hex = hex::encode(rid);
-        // S8c: remove-wire несёт CORE 64B (self-check по core, prefix-match).
+        // S8c: the remove wire carries the CORE 64B (self-check by core, prefix-match).
         let me_id_hex = hex::encode(&me_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(sender_source_hash(&owner), &rid_hex, &me_id_hex);
@@ -2122,11 +2124,11 @@ mod node_helper_tests {
             }
             other => panic!("ожидали RosterRemovedSelf, получили {other:?}"),
         }
-        // Roster удалён локально (cascade snimet members через FK).
+        // The roster is deleted locally (cascade removes members via FK).
         assert!(store.roster_get(&rid).unwrap().is_none());
     }
 
-    /// Другой member удалён → roster_remove_member + RosterMemberRemoved.
+    /// Another member removed → roster_remove_member + RosterMemberRemoved.
     #[test]
     fn roster_remove_other_emits_removed() {
         let owner = PrivateIdentity::generate();
@@ -2146,7 +2148,7 @@ mod node_helper_tests {
             .roster_add_member(&rid, &bob_id, min_store::roster::RosterRole::Member, 1_000)
             .unwrap();
         let rid_hex = hex::encode(rid);
-        // S8c: remove-wire несёт CORE 64B (prefix-match против 2016B storage).
+        // S8c: the remove wire carries CORE 64B (prefix-match against the 2016B storage).
         let bob_id_hex = hex::encode(&bob_id[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(sender_source_hash(&owner), &rid_hex, &bob_id_hex);
@@ -2167,19 +2169,20 @@ mod node_helper_tests {
             }
             other => panic!("ожидали RosterMemberRemoved, получили {other:?}"),
         }
-        // Roster жив, но Bob убран; me + owner остались.
+        // The roster is alive, but Bob is removed; me + owner remain.
         let members = store.roster_list_members(&rid).unwrap();
         assert_eq!(members.len(), 2);
         assert!(members.iter().all(|m| m.member_identity != bob_id));
     }
 
-    /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: резолв credential'ов по
-    /// announce-проверенному `path_table`.
+    /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: resolving credentials by the
+    /// announce-verified `path_table`.
     ///
-    /// Это ровно та половина, ради которой был отвергнут дешёвый обход
-    /// («учить пару у отправителя пакета»): здесь ключ, которым подписан
-    /// announce, и ключ-credential — один и тот же, поэтому связь адреса с
-    /// членом группы доказана, а не предположена.
+    /// This is exactly the half for whose sake the cheap workaround was rejected
+    /// ("learn the pair from the packet's sender"): here the key with which the
+    /// announce is signed and the credential key are one and the same, so the link between the
+    /// address and
+    /// the group member is proven, not assumed.
     #[test]
     fn credentials_resolve_only_through_announce_verified_keys() {
         let alice = PrivateIdentity::generate();
@@ -2206,7 +2209,7 @@ mod node_helper_tests {
         let creds = vec![
             alice.public().sign_pub_bytes().to_vec(),
             bob.public().sign_pub_bytes().to_vec(),
-            // Этого в path_table нет — он и не должен резолвиться.
+            // This is not in the path_table — and it must not resolve.
             stranger.public().sign_pub_bytes().to_vec(),
         ];
         let got = super::resolve_members_via_path_table(&pt, &creds);
@@ -2224,8 +2227,8 @@ mod node_helper_tests {
         );
     }
 
-    /// `ROSTER-ADMIN-REMOVE-DEAD`: сцена «владелец, админ, двое рядовых».
-    /// Возвращает `(store, rid, rid_hex, me, admin, bob, owner)`.
+    /// `ROSTER-ADMIN-REMOVE-DEAD`: a scene "owner, admin, two ordinary members".
+    /// Returns `(store, rid, rid_hex, me, admin, bob, owner)`.
     #[allow(clippy::type_complexity)]
     fn roster_with_an_admin() -> (
         min_store::Store,
@@ -2271,10 +2274,10 @@ mod node_helper_tests {
         (store, rid, rid_hex, me, admin, bob, owner)
     }
 
-    /// `ROSTER-ADMIN-REMOVE-DEAD`: роль `Admin` существовала в модели, в
-    /// store и в FFI — и не значила на проводе ничего: приёмник сверял
-    /// отправителя ТОЛЬКО с владельцем, поэтому admin-remove не применял ни
-    /// один получатель. Теперь применяет.
+    /// `ROSTER-ADMIN-REMOVE-DEAD`: the `Admin` role existed in the model, in the
+    /// store and in the FFI — and meant nothing on the wire: the receiver checked the
+    /// sender ONLY against the owner, so no admin-remove was applied by any recipient.
+    /// Now it is applied.
     #[test]
     fn roster_admin_remove_is_honored() {
         let (store, rid, rid_hex, me, admin, bob, _owner) = roster_with_an_admin();
@@ -2301,13 +2304,13 @@ mod node_helper_tests {
             .all(|m| m.member_identity != bob.public_hybrid_bytes()));
     }
 
-    /// Контрольная рука к предыдущему: «применилось» не должно означать
-    /// «применяется от кого угодно». Рядовой член права `Kick` не имеет, и
-    /// его remove по-прежнему молча дропается.
+    /// A control arm to the previous one: "applied" must not mean
+    /// "applied from anyone". An ordinary member has no `Kick` right, and
+    /// his remove is still silently dropped.
     #[test]
     fn roster_plain_member_remove_still_dropped() {
         let (store, rid, rid_hex, me, _admin, bob, _owner) = roster_with_an_admin();
-        // Отправитель — сам Боб (рядовой член), цель — другой рядовой (me).
+        // The sender is Bob himself (an ordinary member), the target is another ordinary one (me).
         let me_id_hex = hex::encode(&me.public_hybrid_bytes()[..64]);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
         let outcome = fake_outcome_roster_remove(sender_source_hash(&bob), &rid_hex, &me_id_hex);
@@ -2322,8 +2325,8 @@ mod node_helper_tests {
         assert!(store.roster_get(&rid).unwrap().is_some(), "roster на месте");
     }
 
-    /// Иерархия та же, что у групп: `can(Admin, Kick, Owner)` = false.
-    /// Без этого «оживление» роли отдало бы админу право снести владельца.
+    /// The hierarchy is the same as for groups: `can(Admin, Kick, Owner)` = false.
+    /// Without this, "reviving" the role would give the admin the right to remove the owner.
     #[test]
     fn roster_admin_cannot_remove_the_owner() {
         let (store, rid, rid_hex, me, admin, _bob, owner) = roster_with_an_admin();
@@ -2364,10 +2367,10 @@ mod node_helper_tests {
         let rid_hex = hex::encode(rid);
         let me_id_hex = hex::encode(me_id);
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
-        // Подделка проверяется ПРАВИЛЬНЫМ видом хеша: чужой delivery-dest
-        // против owner'ского. Раньше здесь стоял identity-hash, и «дроп»
-        // получался бы от несовпадения ВИДОВ хеша, а не от чужого автора, —
-        // то есть тест прошёл бы и на сломанной проверке.
+        // The forgery is checked with the CORRECT kind of hash: someone else's delivery dest
+        // against the owner's. Previously the identity hash stood here, and the "drop"
+        // would come from a mismatch of hash KINDS, and not from a foreign author —
+        // that is, the test would pass on a broken check too.
         let outcome =
             fake_outcome_roster_remove(sender_source_hash(&attacker), &rid_hex, &me_id_hex);
         emit_lxmf_or_apply_receipt(
@@ -2378,27 +2381,27 @@ mod node_helper_tests {
             outcome,
         );
         assert!(rx.try_recv().is_err());
-        // Roster и me целы.
+        // The roster and me are intact.
         assert!(store.roster_get(&rid).unwrap().is_some());
         assert_eq!(store.roster_list_members(&rid).unwrap().len(), 2);
     }
 
-    // PQ-BODY-1 P3-C.2: secure establish тайм-аут + известный статич. ML-KEM
-    // пре-ключ получателя → `try_pq_offline_propagation` запечатывает PQ
-    // офлайн-конверт и инициирует upload-Link к propagation-ноде. Проверяем:
-    // (1) конверт адресован B и нода прочитать его НЕ может (red-line);
-    // (2) B со своим статич. dk расшифровывает тело байт-в-байт;
-    // (3) broadcast LinkRequest к ноде + outbox promoted
-    //     (row жив, НЕ mark_dead — fail-closed PQ, а не classic opportunistic).
+    // PQ-BODY-1 P3-C.2: secure establish timeout + the recipient's known static ML-KEM
+    // prekey → `try_pq_offline_propagation` seals a PQ
+    // offline envelope and initiates an upload Link to the propagation node. We check:
+    // (1) the envelope is addressed to B and the node CANNOT read it (red-line);
+    // (2) B decrypts the body byte for byte with its static dk;
+    // (3) a broadcast LinkRequest to the node + the outbox row promoted
+    //     (the row is alive, NOT mark_dead — fail-closed PQ, not classic opportunistic).
     //
-    // `PKT-F10b` добавил вторую ось — чем платим за заливку. Обе руки гоняются
-    // одним телом (`run_pq_offline_propagation`), потому что расходятся они
-    // ровно в двух местах: версия конверта и `identify_on_up`.
+    // `PKT-F10b` added a second axis — what we pay for the upload. Both arms run on
+    // one body (`run_pq_offline_propagation`), because they differ in exactly
+    // two places: the envelope version and `identify_on_up`.
     #[tokio::test]
     async fn pq_offline_propagation_seals_stamped_ver4_by_default() {
         let (envelope, broadcasts) = run_pq_offline_propagation(
             crate::config::PropagationConfig {
-                // Дешёвая работа: тест про механизм, а не про цену перебора.
+                // Cheap work: the test is about the mechanism, not about the cost of brute force.
                 stamp_cost: 4,
                 ..Default::default()
             },
@@ -2420,9 +2423,9 @@ mod node_helper_tests {
         assert_eq!(broadcasts, 1, "один LinkRequest broadcast");
     }
 
-    /// `PKT-F10b`, вторая рука: `upload_auth = "identify"` — конверт `ver=3`
-    /// даром, но по поднявшемуся Link'у уйдёт `LINKIDENTIFY`. Флаг ставится
-    /// здесь; отправка самого пакета живёт в LP-ветке `node_loop`.
+    /// `PKT-F10b`, the second arm: `upload_auth = "identify"` — the envelope `ver=3`
+    /// for free, but a `LINKIDENTIFY` goes out on the Link once it is up. The flag is set
+    /// here; the sending of the packet itself lives in the LP branch of `node_loop`.
     #[tokio::test]
     async fn pq_offline_propagation_identify_arm_seals_unstamped_ver3() {
         let (envelope, _broadcasts) = run_pq_offline_propagation(
@@ -2442,12 +2445,12 @@ mod node_helper_tests {
         );
     }
 
-    /// `PKT-F10d` **G1**: кому нода отдаёт почту.
+    /// `PKT-F10d` **G1**: to whom the node gives mail.
     ///
-    /// Адрес в запросе — заявление. Доказательство одно: `LINKIDENTIFY` плюс
-    /// связка «адрес ↔ ядро ключей» из подписанной визитки. Четыре исхода
-    /// проверяются вместе, потому что дыра здесь означает не «неудобно», а
-    /// «чужую почту забирает кто угодно и удаляет её у владельца».
+    /// The address in the request is a claim. The proof is one thing: `LINKIDENTIFY` plus
+    /// the link "address ↔ core key set" from the signed card. Four outcomes
+    /// are checked together, because a hole here means not "inconvenient", but
+    /// "anyone takes someone else's mail and deletes it from the owner".
     #[test]
     fn sync_authorization_needs_both_a_name_and_a_binding() {
         use super::authorize_sync_dest;
@@ -2465,16 +2468,17 @@ mod node_helper_tests {
         let stranger = PrivateIdentity::generate();
         let path_table = PathTable::new();
         let store = min_store::Store::open_in_memory().unwrap();
-        // Дефолт — Open: допуск никого не отсекает, все прежние исходы прежние.
+        // The default is Open: admission rejects nobody, all the earlier outcomes are as before.
         let open = PropagationGate::from_config(&PropagationConfig::default());
 
-        // (1) Не назвался — отказ раньше всех прочих проверок.
+        // (1) Did not identify itself — a refusal before all other checks.
         assert_eq!(
             authorize_sync_dest(bob_dest, None, None, &path_table, &store, &open),
             SyncStatus::NoIdentity
         );
-        // (2) Назвался, но связки «адрес ↔ ключи» узел не знает: визитки не
-        // слышал. Проверить владение нечем ⇒ NotFound, а не «ладно, верю».
+        // (2) Identified, but the node does not know the "address ↔ keys" link: it did not
+        // hear the card. There is nothing to check ownership with ⇒ NotFound, not "fine, I
+        // believe".
         assert_eq!(
             authorize_sync_dest(
                 bob_dest,
@@ -2498,7 +2502,7 @@ mod node_helper_tests {
             })
             .unwrap();
 
-        // (3) Связка есть и ядро ключей совпало — свой адрес.
+        // (3) The link exists and the core key set matches — its own address.
         assert_eq!(
             authorize_sync_dest(
                 bob_dest,
@@ -2510,7 +2514,7 @@ mod node_helper_tests {
             ),
             SyncStatus::Ok
         );
-        // (4) Чужак доказал СВОЙ ключ, но просит почту Боба — отказ.
+        // (4) A stranger proved HIS key but asks for Bob's mail — a refusal.
         assert_eq!(
             authorize_sync_dest(
                 bob_dest,
@@ -2524,9 +2528,9 @@ mod node_helper_tests {
             "доказать свой ключ ≠ владеть чужим адресом"
         );
 
-        // (5) `PROP-NO-ADMISSION-NO-THROTTLE`: приватная нода (`AllowList`) с
-        // Бобом в списке. Рычаг сцены — членство: владелец адреса, НО не
-        // допущенный, отвергается ДО проверки владения; допущенный проходит.
+        // (5) `PROP-NO-ADMISSION-NO-THROTTLE`: a private node (`AllowList`) with
+        // Bob in the list. The lever of the scene is membership: the owner of the address, BUT not
+        // admitted, is rejected BEFORE the ownership check; the admitted one passes.
         let bob_core = hex::encode(
             PublicIdentity::from_bytes(&bob.public_bytes())
                 .unwrap()
@@ -2537,7 +2541,7 @@ mod node_helper_tests {
             allowed_uploaders: vec![bob_core],
             ..PropagationConfig::default()
         });
-        // Боб допущен и владеет адресом ⇒ Ok (та же связка, что в (3)).
+        // Bob is admitted and owns the address ⇒ Ok (the same link as in (3)).
         assert_eq!(
             authorize_sync_dest(
                 bob_dest,
@@ -2549,8 +2553,9 @@ mod node_helper_tests {
             ),
             SyncStatus::Ok
         );
-        // Чужак доказал свой ключ, но НЕ в списке допуска ⇒ NoAccess раньше
-        // проверки владения (у него и так чужой адрес, но отказ — по допуску).
+        // The stranger proved his key, but is NOT on the admission list ⇒ NoAccess before
+        // the ownership check (he has someone else's address anyway, but the refusal is by
+        // admission).
         assert_eq!(
             authorize_sync_dest(
                 bob_dest,
@@ -2640,19 +2645,19 @@ mod node_helper_tests {
         );
     }
 
-    /// `PROP-SYNC-WANT-RESTARTS-BODIES`: повторный `want` на тот же
-    /// `transient_id` заводил ВТОРУЮ передачу того же конверта.
+    /// `PROP-SYNC-WANT-RESTARTS-BODIES`: a repeated `want` for the same
+    /// `transient_id` started a SECOND transfer of the same envelope.
     ///
-    /// Арм `List` фильтрует страницу по `delivery_in_flight_ids()`; арм
-    /// `Want`, лежащий на сорок строк ниже, фильтра не имел вовсе. Хранимую
-    /// строку сносит только proof, то есть конверт доступен неограниченно, а
-    /// каждый вызов клал `ResourceSender` в `outgoing` без капа и держал копию
-    /// конверта с его bz2-потоком до `TxTick::Failed` — целый retry-цикл.
-    /// Запрос на 16 id весит ~92 Б и поднимал до 16 передач по ~1 МиБ.
+    /// The `List` arm filters the page by `delivery_in_flight_ids()`; the
+    /// `Want` arm, forty lines lower, had no filter at all. A stored
+    /// row is removed only by a proof, so the envelope is available without limit, and
+    /// each call put a `ResourceSender` into `outgoing` without a cap and held a copy
+    /// of the envelope with its bz2 stream until `TxTick::Failed` — a whole retry cycle.
+    /// A request for 16 ids weighs about 92 B and raised up to 16 transfers of about 1 MiB each.
     ///
-    /// Счётчик — `delivery_in_flight_ids().count()`: при исправном фильтре 1,
-    /// при прежнем коде 2. Это не «не упало», а число передач, реально
-    /// заведённых на Link'е.
+    /// The counter — `delivery_in_flight_ids().count()`: with a working filter 1,
+    /// with the old code 2. This is not "did not crash", but the number of transfers actually
+    /// opened on the Link.
     #[tokio::test]
     async fn repeated_want_for_the_same_envelope_starts_one_transfer() {
         use super::serve_sync_request;
@@ -2689,8 +2694,8 @@ mod node_helper_tests {
         const LINK_ID: [u8; min_packet::LINK_ID_LEN] = [0x71; min_packet::LINK_ID_LEN];
         const TID: [u8; TRANSIENT_ID_LEN] = [0xA5; TRANSIENT_ID_LEN];
 
-        // Клиент забирает СВОЮ почту: связка «адрес ↔ ключи» на диске, а
-        // `LINKIDENTIFY` уже доказал ядро ключей.
+        // The client collects ITS OWN mail: the "address ↔ keys" link is on disk, and
+        // `LINKIDENTIFY` has already proven the core key set.
         let bob = PrivateIdentity::generate();
         let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
             .unwrap()
@@ -2773,18 +2778,18 @@ mod node_helper_tests {
         }
     }
 
-    /// `PKT-F10d-G1-SYNC-CAP`: нода, которая на список отвечает НЕ списком, не
-    /// может водить клиента по кругу.
+    /// `PKT-F10d-G1-SYNC-CAP`: a node that answers the list NOT with a list must not
+    /// lead the client around in circles.
     ///
-    /// Плечо продолжения выбирается по `op` **из ответа ноды** — по полю,
-    /// которое она заполняет сама. Нода, всегда отвечающая `op=Want`, держит
-    /// клиента в want-плече; если счётчик страниц живёт в чужом (list) плече,
-    /// он не двигается никогда, а `send_sync_request` каждый раз обновляет
-    /// `awaiting_since`, так что и таймаут молчания не срабатывает. Тел при
-    /// этом нет вообще: `accepted = 0`.
+    /// The continuation branch is chosen by `op` **from the node's reply** — by a field
+    /// that it fills itself. A node that always answers `op=Want` keeps the
+    /// client in the want branch; if the page counter lives in the other (list) branch,
+    /// it never moves, and `send_sync_request` updates `awaiting_since` each time,
+    /// so the silence timeout does not fire either. There are no bodies at all:
+    /// `accepted = 0`.
     ///
-    /// Проверяется точное число раундов, а не «когда-нибудь остановится»:
-    /// потолок — это и есть проверяемая величина.
+    /// The exact number of rounds is checked, not "it will stop someday":
+    /// the ceiling is exactly the checkable quantity.
     #[tokio::test]
     async fn a_node_that_never_answers_with_a_list_cannot_loop_the_client() {
         use super::{advance_sync_response, SyncLinkState};
@@ -2820,10 +2825,10 @@ mod node_helper_tests {
         let now = tokio::time::Instant::now();
 
         let mut link_registry = crate::link_state::LinkRegistry::new();
-        // `LINK-COUNT-UNCAPPED`: `insert` помечен `#[must_use]` именно затем,
-        // чтобы вытеснение нельзя было проглотить молча. Здесь его не должно
-        // быть по двум независимым причинам — реестр пуст и роль Initiator
-        // вне капа, — поэтому утверждаем это, а не глушим `let _`.
+        // `LINK-COUNT-UNCAPPED`: `insert` is marked `#[must_use]` precisely so that
+        // an eviction cannot be swallowed silently. Here there must be none for two independent
+        // reasons — the registry is empty and the role is Initiator
+        // outside the ceiling — so we assert this rather than silence it with `let _`.
         let evicted = link_registry.insert(crate::link_state::LinkSession {
             link_id,
             derived_key: Zeroizing::new([0x33u8; 64]),
@@ -2854,8 +2859,8 @@ mod node_helper_tests {
                 awaiting_since: now,
                 response_wait: Duration::from_secs(30),
                 requested: HashSet::new(),
-                // Как будто первая страница пришла полной — именно с этого
-                // места клиент и начинает просить продолжение.
+                // As if the first page had come in full — from exactly this
+                // point the client starts asking for the continuation.
                 list_rounds: 0,
                 more_expected: true,
                 last_request: None,
@@ -2902,12 +2907,13 @@ mod node_helper_tests {
         );
     }
 
-    /// `BUNDLE-B-LAZY-PULL`: решение «догонять ли часть Б перед отправкой».
+    /// `BUNDLE-B-LAZY-PULL`: the decision "whether to catch up on part B before sending".
     ///
-    /// Три входа — три разных ответа, и их нельзя схлопывать: «ключ уже есть»
-    /// и «личность ещё не проверена» оба дают `None`, но по противоположным
-    /// причинам, и во втором случае намерение обязано остаться записанным —
-    /// иначе обычная подтяжка приедет без части Б.
+    /// Three inputs — three different answers, and they must not be collapsed: "the key is already
+    /// there"
+    /// and "the identity is not yet verified" both give `None`, but for opposite
+    /// reasons, and in the second case the intent must stay recorded —
+    /// otherwise an ordinary fetch will arrive without part B.
     #[test]
     fn top_up_is_planned_only_for_a_bound_peer_whose_prekey_is_missing() {
         use super::{note_prekey_intent, plan_prekey_top_up, PullIntent};
@@ -2922,9 +2928,9 @@ mod node_helper_tests {
         let store = min_store::Store::open_in_memory().unwrap();
         let noted = |s: &min_store::Store| note_prekey_intent(s, dest, PullIntent::ToSend);
 
-        // (1) Личность не проверена (core-only): часть Б просить нельзя —
-        // `verify` вернул бы `PeerNotBound`. Но намерение записано, и его
-        // подхватит подтяжка части А.
+        // (1) The identity is not verified (core-only): part B must not be requested —
+        // `verify` would return `PeerNotBound`. But the intent is recorded, and
+        // the part-A fetch will pick it up.
         let core = PublicIdentity::from_bytes(&peer_pub.to_bytes()).unwrap();
         assert!(!core.is_pq_bound());
         let mut core_only = PathTable::new();
@@ -2949,9 +2955,9 @@ mod node_helper_tests {
              приедет и с обычной подтяжкой"
         );
 
-        // (2) Личность проверена, пре-ключа нет — ровно тот случай, ради
-        // которого догон существует: нам написали первыми, бандл тянули
-        // `ToVerify`, теперь отвечаем сами.
+        // (2) The identity is verified, the prekey is absent — exactly the case for which
+        // the catch-up exists: they wrote to us first, the bundle was fetched
+        // as `ToVerify`, now we answer ourselves.
         let mut bound = PathTable::new();
         bound.seed(
             dest,
@@ -2967,7 +2973,8 @@ mod node_helper_tests {
         let n = noted(&store);
         assert!(plan_prekey_top_up(dest, &store, &bound, n).is_some());
 
-        // (3) Ключ уже есть — догонять нечего, второй Link не поднимаем.
+        // (3) The key is already there — there is nothing to catch up on, we do not bring up a
+        // second Link.
         store
             .known_dest_upsert(&min_store::known_dest::KnownDest {
                 dest_hash: dest,
@@ -2986,9 +2993,10 @@ mod node_helper_tests {
         assert!(plan_prekey_top_up(dest, &store, &bound, n).is_none());
     }
 
-    /// `PKT-F10d` **G6**: узел, объявивший «почту не храню», перестаёт быть
-    /// офлайн-целью. До G6 сказать это было нечем, и клиент грузил бы в него
-    /// до тайм-аута.
+    /// `PKT-F10d` **G6**: a node that declared "I do not hold mail" stops
+    /// being an offline target. Before G6 there was nothing to say this with, and the client would
+    /// upload
+    /// into it until the timeout.
     #[test]
     fn node_that_announced_propagation_off_is_not_an_offline_target() {
         use super::{offline_target, OfflineDecline};
@@ -3029,21 +3037,22 @@ mod node_helper_tests {
             "узел сказал, что не пропагирует — заливать туда нечего"
         );
 
-        // Контроль: тот же узел с `enabled = true` отваливается уже по
-        // ДРУГОЙ причине (нет пре-ключа получателя), а не по этой, — то есть
-        // предыдущий отказ дал именно флаг, а не общая недостача данных.
-        // `BUNDLE-B-LAZY-PULL`: раньше обе ветки возвращали неразличимый
-        // `None`, и «по другой причине» держалось на комментарии; теперь
-        // различие проверяемо.
+        // Control: the same node with `enabled = true` drops out already for a
+        // DIFFERENT reason (no recipient prekey), not for this one — that is,
+        // the previous refusal gave exactly the flag, not a general lack of data.
+        // `BUNDLE-B-LAZY-PULL`: previously both branches returned an indistinguishable
+        // `None`, and "for another reason" rested on a comment; now the
+        // difference is checkable.
         let mut on = PathTable::new();
         on.seed(
             node_prop,
             entry(crate::pn_announce::encode(true, 1, 10, "c")),
         );
-        // Адресата кладём в таблицу явно: иначе отказ наступил бы РАНЬШЕ, на
-        // `RecipientUnknown`, и контроль доказывал бы не то. Прежний
-        // комментарий «отваливается по другой причине (нет пре-ключа)» был
-        // именно этой ошибкой — неразличимый `None` её и прятал.
+        // The addressee is put into the table explicitly: otherwise the refusal would happen
+        // EARLIER, at
+        // `RecipientUnknown`, and the control would prove something else. The former
+        // comment "drops out for another reason (no prekey)" was exactly
+        // this error — the indistinguishable `None` was what hid it.
         on.seed(
             peer_dest,
             PathEntry {
@@ -3061,18 +3070,18 @@ mod node_helper_tests {
         );
     }
 
-    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: **все пять причин достижимы,
-    /// и ни один вход не уходит в две.**
+    /// `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: **all five reasons are reachable,
+    /// and no input goes into two.**
     ///
-    /// Барьер к разложенному счётчику. Сцена `offline_wait_user_surface`
-    /// меряет то же самое живым узлом, но по одной руке на прогон; здесь
-    /// таблица целиком, и стоит она миллисекунды.
+    /// A barrier to the broken-down counter. The scene `offline_wait_user_surface`
+    /// measures the same thing on a live node, but one arm per run; here
+    /// is the whole table, and it takes milliseconds.
     ///
-    /// Вторая половина теста — про то, что разложение отвечает НЕ на тот
-    /// вопрос, на который его тянет прочитать. `offline_target` — линейная
-    /// цепочка `?`, поэтому классифицируется ПЕРВЫЙ непройденный пререквизит,
-    /// а поздние маскируются. Ноль в клетке значит «до этой проверки не
-    /// дошли», а не «этот пререквизит в порядке».
+    /// The second half of the test is about the breakdown answering NOT the question
+    /// it tempts one to read it for. `offline_target` is a linear chain of `?`,
+    /// so the FIRST unmet prerequisite is classified, while the later ones are masked.
+    /// A zero in a cell means "this check was not reached", and
+    /// not "this prerequisite is in order".
     #[test]
     fn every_decline_reason_is_reachable_and_the_first_one_wins() {
         use super::{offline_target, OfflineDecline};
@@ -3108,19 +3117,19 @@ mod node_helper_tests {
             );
         };
 
-        // (1) Ноды в конфиге нет — дефолт свежей установки.
+        // (1) There is no node in the config — the default of a fresh install.
         assert_eq!(
             offline_target(peer_dest, &PathTable::new(), &store, &no_node, &None).unwrap_err(),
             OfflineDecline::NoNode
         );
 
-        // (2) Нода названа, но её визитки мы не слышали.
+        // (2) A node is named, but we did not hear its card.
         assert_eq!(
             offline_target(peer_dest, &PathTable::new(), &store, &with_node, &None).unwrap_err(),
             OfflineDecline::NodeUnreachable
         );
 
-        // (3) Слышали, и она сказала «почту не храню».
+        // (3) We heard it, and it said "I do not hold mail".
         let mut declines = PathTable::new();
         seed(
             &mut declines,
@@ -3133,9 +3142,9 @@ mod node_helper_tests {
             OfflineDecline::NodeDeclines
         );
 
-        // (4) Нода в порядке, а об адресате не известно ключей. Пустой
-        // `app_data` = визитки PN нет вовсе; проверку «не пропагирует» это
-        // проходит, и отказ обязан наступить дальше по цепочке.
+        // (4) The node is in order, but no keys are known for the addressee. An empty
+        // `app_data` = there is no PN card at all; the check "does not propagate" passes
+        // this, and the refusal must happen further down the chain.
         let mut node_ok = PathTable::new();
         seed(&mut node_ok, node_prop, node.public(), Vec::new());
         assert_eq!(
@@ -3143,7 +3152,7 @@ mod node_helper_tests {
             OfflineDecline::RecipientUnknown
         );
 
-        // (5) Адресат известен, пре-ключа нет.
+        // (5) The addressee is known, the prekey is absent.
         let mut known = PathTable::new();
         seed(&mut known, node_prop, node.public(), Vec::new());
         seed(&mut known, peer_dest, peer.public(), Vec::new());
@@ -3152,18 +3161,18 @@ mod node_helper_tests {
             OfflineDecline::NoPrekey
         );
 
-        // --- Маскирование: у входа отсутствуют СРАЗУ несколько -------------
-        // Тот же вход, что в (5), но ноды в конфиге нет. Пре-ключа по-прежнему
-        // нет — и всё-таки причина названа `NoNode`, потому что до пре-ключа
-        // проверка не дошла. Отсюда и оговорка в доке счётчиков: нулевая
-        // клетка не отвечает «этот пререквизит в порядке».
+        // --- Masking: several inputs are missing AT ONCE -------------
+        // The same input as in (5), but there is no node in the config. The prekey is still
+        // absent — and yet the reason is named `NoNode`, because the check did not reach
+        // the prekey. Hence the caveat in the counters' doc: a zero
+        // cell does not answer "this prerequisite is in order".
         assert_eq!(
             offline_target(peer_dest, &known, &store, &no_node, &None).unwrap_err(),
             OfflineDecline::NoNode,
             "маскирование сломано: поздняя причина перебила раннюю"
         );
-        // И то же на шаг глубже. Вход отличается от (2) тем, что адресат
-        // ЗДЕСЬ известен: маскирует не пустота таблицы, а порядок проверок.
+        // The same one step deeper. The input differs from (2) in that the addressee
+        // is known HERE: what masks it is not an empty table, but the order of the checks.
         let mut peer_only = PathTable::new();
         seed(&mut peer_only, peer_dest, peer.public(), Vec::new());
         assert_eq!(
@@ -3172,40 +3181,42 @@ mod node_helper_tests {
         );
     }
 
-    /// `PKT-F10d` **G6**: цену штампа задаёт УЗЕЛ своей визиткой, а не наш
-    /// конфиг.
+    /// `PKT-F10d` **G6**: the stamp cost is set by the NODE through its card, not by our
+    /// config.
     ///
-    /// Конфиг говорит `8`, узел объявил `2`. Различитель — БАЙТЫ штампа, а не
-    /// вердикт проверки: кандидаты перебираются счётчиком
-    /// ([`crate::stamp::generate_envelope_stamp`], не `OsRng`), поэтому по
-    /// материалу конверта штамп восстанавливается однозначно, и «наш штамп =
-    /// намайненный на объявленной `2`» отвечает ровно на вопрос «чьё число мы
-    /// взяли». До G6 клиент всегда платил своё, и узел, поднявший цену, молча
-    /// отвергал заливки старых клиентов.
+    /// The config says `8`, the node declared `2`. The distinguisher is the BYTES of the stamp, not
+    /// the
+    /// verdict of the check: candidates are enumerated by a counter
+    /// ([`crate::stamp::generate_envelope_stamp`], not `OsRng`), so from the
+    /// envelope material the stamp is recovered unambiguously, and "our stamp =
+    /// mined at the declared `2`" answers exactly the question of "whose number we
+    /// took". Before G6 the client always paid its own, and a node that raised the price
+    /// silently rejected uploads from old clients.
     ///
-    /// **Почему не «на 8 не сходится»** (`TEST-STAMP-COST-FLAKE-1-IN-80`):
-    /// это была ложная посылка теста, и он краснел на ВЕРНОМ коде ~1 раз из
-    /// 80. Порог у обеих стоимостей один и тот же —
-    /// `sha256(wb‖stamp) <= 2^(256-cost)`, поэтому штамп, найденный на `2`,
-    /// удовлетворяет и `8` с вероятностью `2^-6`. Замерено: граничный штамп
-    /// строится перебором материалов (27-й материал, nonce 4) и старый
-    /// `assert!` на нём краснеет; на 400 материалах совпало 8 (2.0%).
+    /// **Why not "does not match at 8"** (`TEST-STAMP-COST-FLAKE-1-IN-80`):
+    /// that was a false premise of the test, and it turned red on a CORRECT code about 1 time in
+    /// 80. The threshold is the same for both costs —
+    /// `sha256(wb‖stamp) <= 2^(256-cost)`, so a stamp found at `2`
+    /// also satisfies `8` with probability `2^-6`. Measured: a boundary stamp
+    /// is built by enumerating materials (material 27, nonce 4), and the old
+    /// `assert!` turns red on it; over 400 materials 8 matched (2.0%).
     ///
-    /// **Почему сцена ОТБРАКОВЫВАЕТСЯ, а не закрепляется.** На тех же ~1/64
-    /// материалов обе цены дают ОДИН И ТОТ ЖЕ штамп — там артефакт не
-    /// различает цены в принципе, и байтовое сравнение молча зеленело бы на
-    /// сломанном коде. Закрепить материал нечем: эфемерный X25519 и ML-KEM ct
-    /// берутся из `OsRng` внутри seal-пути (`min-ratchet/src/pqxdh.rs:358`),
-    /// параметра RNG у публичного API нет — замерено, 20 пар вызовов с
-    /// побайтово одинаковыми входами дали 20 разных материалов. Поэтому
-    /// материал не закрепляется, а ПРОВЕРЯЕТСЯ: сцена, на которой цены
-    /// неразличимы, разыгрывается заново. Слепота уходит в ноль по
-    /// построению, а не «до 1/64».
+    /// **Why the scene is DISCARDED rather than pinned.** On the same ~1/64
+    /// materials both prices give ONE AND THE SAME stamp — there the artifact
+    /// does not distinguish the prices in principle, and a byte comparison would silently go green
+    /// on
+    /// broken code. There is nothing to pin the material with: the ephemeral X25519 and ML-KEM ct
+    /// are taken from `OsRng` inside the seal path (`min-ratchet/src/pqxdh.rs:358`),
+    /// the public API has no RNG parameter — measured, 20 pairs of calls with
+    /// byte-identical inputs gave 20 different materials. So the
+    /// material is not pinned but CHECKED: a scene on which the prices
+    /// are indistinguishable is drawn again. Blindness goes to zero by
+    /// construction, not "down to 1/64".
     #[tokio::test]
     async fn announced_stamp_cost_wins_over_local_config() {
-        /// Сколько сцен подряд позволено оказаться неразличимыми, прежде чем
-        /// это перестанет быть невезением: `(1/64)^8 ≈ 3e-15`. Красный здесь —
-        /// не флейк, а сообщение, что порог перестал работать как порог.
+        /// How many scenes in a row may turn out indistinguishable before
+        /// this stops being bad luck: `(1/64)^8 ≈ 3e-15`. A red here is
+        /// not a flake, but a message that the threshold has stopped working as a threshold.
         const SCENE_TRIES: usize = 8;
 
         let mut scenes = 0usize;
@@ -3226,8 +3237,8 @@ mod node_helper_tests {
                     .expect("залитый конверт разбирается");
                 crate::stamp::envelope_stamp_material(outer.stamp_material)
             };
-            // Годится ли сцена: на объявленной и на конфигурной цене штампы
-            // обязаны РАЗЛИЧАТЬСЯ, иначе сравнивать нечего.
+            // Is the scene usable: at the declared and at the config price the stamps
+            // must DIFFER, otherwise there is nothing to compare.
             let at_announced = crate::stamp::generate_envelope_stamp(&material, 2);
             let at_configured = crate::stamp::generate_envelope_stamp(&material, 8);
             if at_announced != at_configured {
@@ -3249,9 +3260,9 @@ mod node_helper_tests {
             crate::stamp::validate_envelope_stamp(&envelope, 2),
             "нода примет: работа сходится на объявленной ею стоимости"
         );
-        // Чьё число взяли. Сцена уже проверена на различимость, поэтому
-        // равенство краснеет на конфигурной цене ВСЕГДА, а не в 63 случаях
-        // из 64.
+        // Whose number was taken. The scene is already checked for distinguishability, so
+        // the equality turns red on the config price ALWAYS, not in 63 cases
+        // out of 64.
         let outer = min_crypto::propagation::parse_envelope_outer(&envelope)
             .expect("залитый конверт разбирается");
         assert_eq!(
@@ -3262,19 +3273,19 @@ mod node_helper_tests {
         );
     }
 
-    /// `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: клиент платил цену,
-    /// объявленную ЧУЖИМ узлом, и не ограничивал её ничем.
+    /// `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: the client paid the price
+    /// declared by a FOREIGN node and did not limit it in any way.
     ///
-    /// Выше 256 это не «дорого», а невыполнимо: `stamp::stamp_valid` при
-    /// `target_cost > 256` ложен **безусловно**, а `generate_envelope_stamp` —
-    /// `loop` без предела итераций. Поток `spawn_blocking` жёг бы ядро
-    /// навсегда, и `node_loop` встал бы на его `.await` — на первом же
-    /// офлайн-сообщении к враждебной ноде. Отменить `spawn_blocking` нельзя,
-    /// поэтому лечится вход.
+    /// Above 256 this is not "expensive" but impossible: `stamp::stamp_valid` with
+    /// `target_cost > 256` is false **unconditionally**, and `generate_envelope_stamp` is
+    /// a `loop` without an iteration limit. A `spawn_blocking` thread would burn a core
+    /// forever, and `node_loop` would stop on its `.await` — on the very first
+    /// offline message to a hostile node. A `spawn_blocking` cannot be cancelled,
+    /// so the input is what gets cured.
     ///
-    /// Три руки на одной сцене: контроль (дешёвая объявленная цена платится),
-    /// потолок + 1 (дорого — отказ) и 300 (невозможно — отказ). Без контроля
-    /// красное не отличить от «офлайн-плечо сломано целиком».
+    /// Three arms on one scene: the control (a cheap declared price is paid), the
+    /// ceiling + 1 (expensive — refusal) and 300 (impossible — refusal). Without the control
+    /// a red cannot be told apart from "the offline shoulder is broken entirely".
     #[tokio::test]
     async fn announced_stamp_cost_above_the_ceiling_is_refused() {
         let cheap = crate::config::PropagationConfig {
@@ -3302,13 +3313,14 @@ mod node_helper_tests {
         );
     }
 
-    /// Общее тело обеих рук: возвращает конверт из ждущего плеча и
-    /// число broadcast'ов. Проверки, не зависящие от способа оплаты (адресат,
-    /// расшифровка получателем, судьба outbox-строки), сделаны здесь — иначе
-    /// они разъехались бы между руками.
-    /// `None` ⇒ заливки не было (`try_pq_offline_propagation` вернул `false`);
-    /// полнота отказа проверяется тут же, чтобы отказная рука не проверяла её
-    /// заново.
+    /// The common body of both arms: returns the envelope from the waiting shoulder and the
+    /// number of broadcasts. The checks that do not depend on the payment method (the addressee,
+    /// decryption by the recipient, the fate of the outbox row) are done here — otherwise
+    /// they would drift apart between the arms.
+    /// `None` ⇒ there was no upload (`try_pq_offline_propagation` returned `false`);
+    /// the completeness of the refusal is checked right here, so that the refusal arm does not
+    /// check it
+    /// again.
     async fn run_pq_offline_propagation(
         propagation_cfg: crate::config::PropagationConfig,
         node_stamp_cost: Option<u32>,
@@ -3341,9 +3353,9 @@ mod node_helper_tests {
             }
         }
 
-        let me = PrivateIdentity::generate(); // отправитель A
-        let bob = PrivateIdentity::generate(); // получатель B (офлайн)
-        let node = PrivateIdentity::generate(); // propagation-нода C
+        let me = PrivateIdentity::generate(); // sender A
+        let bob = PrivateIdentity::generate(); // recipient B (offline)
+        let node = PrivateIdentity::generate(); // propagation node C
 
         let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
             .unwrap()
@@ -3352,8 +3364,8 @@ mod node_helper_tests {
             .unwrap()
             .hash;
 
-        // B's статический ML-KEM пре-ключ — как его вычисляет node_loop на старте
-        // (детерминированно из mlkem_derivation_seed).
+        // B's static ML-KEM prekey — as node_loop computes it at startup
+        // (deterministically from mlkem_derivation_seed).
         let (bob_dk, bob_ek) = derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
 
         let mut store = Store::open_in_memory().unwrap();
@@ -3376,10 +3388,10 @@ mod node_helper_tests {
         let transport = CaptureTransport {
             sent: Arc::clone(&sent),
         };
-        // `LINK-PQ-ALL-LEGS`: плечо отказывается от ноды, чей ключ не
-        // привязан к её адресу (`PROP-NODE-KEY-TOFU`), поэтому сцена обязана
-        // дать ноде привязанную строку — иначе «отказ» в тесте означал бы не
-        // то, что тест про него думает.
+        // `LINK-PQ-ALL-LEGS`: the shoulder refuses a node whose key is not
+        // bound to its address (`PROP-NODE-KEY-TOFU`), so the scene must
+        // give the node a bound row — otherwise a "refusal" in the test would mean
+        // something other than what the test is about.
         store
             .known_dest_upsert(&min_store::known_dest::KnownDest {
                 dest_hash: node_prop,
@@ -3415,9 +3427,9 @@ mod node_helper_tests {
         )
         .await;
         if !pushed {
-            // Отказ обязан быть полным: ни ждущего плеча, ни ушедших байт,
-            // ни промоушена строки очереди — иначе «не залили» означало бы
-            // «залили наполовину».
+            // The refusal must be complete: neither a waiting shoulder, nor bytes sent,
+            // nor a promotion of the queue row — otherwise "not uploaded" would mean
+            // "uploaded halfway".
             assert!(state.client_legs.is_empty(), "отказ не оставляет плеча");
             assert!(
                 sent.lock().unwrap().is_empty(),
@@ -3431,8 +3443,8 @@ mod node_helper_tests {
             return None;
         }
 
-        // Ровно одно ждущее плечо заливки, и конверт — внутри него: до
-        // апгрейда байты не уходят никуда.
+        // Exactly one waiting upload shoulder, and the envelope is inside it: before
+        // the upgrade the bytes go nowhere.
         assert_eq!(state.client_legs.len(), 1, "одно плечо заливки");
         let link_id = state.client_legs.link_ids()[0];
         let envelope = match state.client_legs.take(&link_id) {
@@ -3447,15 +3459,15 @@ mod node_helper_tests {
             other => panic!("ожидалось плечо заливки, получено {other:?}"),
         };
 
-        // Нода C прочитать НЕ может (нет B's dk) — структурно; B может.
-        // Открывается и `ver=3`, и `ver=4`: штамп в AEAD-хвост не входит.
+        // Node C CANNOT read it (no B's dk) — structurally; B can.
+        // Both `ver=3` and `ver=4` open: the stamp is not part of the AEAD tail.
         let (got_dest, body) =
             open_offline_envelope(&bob, &bob_dk, &envelope).expect("B расшифровывает конверт");
         assert_eq!(got_dest, bob_dest, "конверт адресован B");
         let parsed = min_lxmf::parse(&body).expect("тело = валидный подписанный LXMF");
         assert_eq!(parsed.content, b"offline PQ body", "контент байт-в-байт");
 
-        // Outbox-row промоутнут в in_flight (жив, НЕ mark_dead).
+        // The outbox row is promoted to in_flight (alive, NOT mark_dead).
         let pending = store.outbox_list_pending(2_000_000_000_000, 10).unwrap();
         assert!(
             pending.iter().all(|e| e.id != outbox_id),
@@ -3466,18 +3478,18 @@ mod node_helper_tests {
         Some((envelope, broadcasts))
     }
 
-    /// PKT-F9, половина первая: **отказ upload-плеча не убивает строку
-    /// долговременной очереди.** Точная последовательность прод-пути P3-C.2:
-    /// строка secure-очереди → `try_pq_offline_propagation` (конверт залит на
-    /// propagation-ноду) → `LinkProof` не пришёл за `RESOURCE_LINK_TTL` → GC.
-    /// Раньше GC звал безусловный `outbox_mark_dead`, и сообщение умирало
-    /// через 10 секунд — то есть настроенная нода делала доставку ХУЖЕ, чем
-    /// её отсутствие (там строка ждёт возвращения адресата семь суток).
+    /// PKT-F9, the first half: **a refusal of the upload shoulder does not kill the row
+    /// of the long-term queue.** The exact sequence of the prod path of P3-C.2:
+    /// the secure-queue row → `try_pq_offline_propagation` (the envelope uploaded to the
+    /// propagation node) → no `LinkProof` came within `RESOURCE_LINK_TTL` → GC.
+    /// Previously GC called an unconditional `outbox_mark_dead`, and the message died
+    /// after 10 seconds — that is, a configured node made delivery WORSE than its
+    /// absence (there the row waits for the addressee to return for seven days).
     ///
-    /// Контрольная рука в том же тесте — одноразовая отправка (без метки
-    /// очереди): для неё исход обязан остаться прежним, `dead` + `Failed`.
-    /// Без неё правка «никого не хоронить» прошла бы тест и оставила бы UI
-    /// висеть в «отправляется» навсегда.
+    /// The control arm in the same test is a one-off send (without a queue mark):
+    /// for it the outcome must stay as before, `dead` + `Failed`.
+    /// Without it, the change "bury nobody" would pass the test and leave the UI
+    /// hanging in "sending" forever.
     #[tokio::test]
     async fn upload_failure_spares_queue_row_but_still_kills_one_shot() {
         use super::{fail_upload_attempt, EventSink};
@@ -3495,14 +3507,14 @@ mod node_helper_tests {
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(16);
         let events = Some(EventSink::test(tx));
 
-        // Строка secure-очереди: метка `msg_hash` + in_flight с ACK-дедлайном —
-        // ровно то, что делает `handle_send_lxmf_secure_routed`.
+        // The secure-queue row: the `msg_hash` mark + in_flight with the ACK deadline —
+        // exactly what `handle_send_lxmf_secure_routed` does.
         let queued = store.outbox_insert(bob_dest, &[], 1_000).unwrap();
         store.outbox_set_msg_hash(queued, &[0x11; 16]).unwrap();
         store
             .outbox_promote_to_in_flight_until(queued, 31_000)
             .unwrap();
-        // Одноразовая отправка: та же ветка кода, метки нет.
+        // A one-off send: the same code branch, no mark.
         let one_shot = store.outbox_insert(bob_dest, b"wire", 1_000).unwrap();
 
         fail_upload_attempt(
@@ -3522,7 +3534,7 @@ mod node_helper_tests {
             "Resource-Link handshake timeout (no LinkProof)",
         );
 
-        // Строка очереди цела и по-прежнему принадлежит delivery-тику.
+        // The queue row is intact and still belongs to the delivery tick.
         let row = store.outbox_get(queued).unwrap().unwrap();
         assert_eq!(
             row.status,
@@ -3534,16 +3546,16 @@ mod node_helper_tests {
             1,
             "и осталась ровно одна ждущая ACK — сама очередь"
         );
-        // Одноразовая — мертва, как и раньше.
+        // The one-off one is dead, as before.
         assert_eq!(
             store.outbox_get(one_shot).unwrap().unwrap().status,
             min_store::outbox::Status::Dead,
             "одноразовая отправка хоронится честно"
         );
 
-        // В UI ушёл РОВНО один Failed — про одноразовую. Строка очереди
-        // остаётся «отправляется»: «не доставлено» вправе сказать только
-        // delivery-тик по истечении TTL.
+        // EXACTLY one Failed went to the UI — about the one-off. The queue row
+        // stays "sending": "not delivered" may be said only
+        // by the delivery tick on TTL expiry.
         let mut failed_ids = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             if let NodeEvent::SendReceipt {
@@ -3557,23 +3569,24 @@ mod node_helper_tests {
         assert_eq!(failed_ids, vec!["s-oneshot".to_string()]);
     }
 
-    /// PKT-F9, половина вторая: **строка, поставленная в очередь до первой
-    /// сессии, обязана быть видна триггеру возвращения адресата.**
+    /// PKT-F9, the second half: **a row queued before the first
+    /// session must be visible to the trigger of the addressee's return.**
     ///
-    /// Метку принадлежности к очереди (`msg_hash`) ставил только
-    /// `handle_send_secure`, то есть первое УСПЕШНОЕ шифрование. Сообщение к
-    /// пиру, которого в сети ещё ни разу не было, до него не доходит: сессии
-    /// нет, RAM-запись снимает `SECURE_SEND_ESTABLISH_TTL`, а строка остаётся
-    /// без метки — и `outbox_has_unacked` (по нему announce вернувшегося
-    /// адресата решает поднимать сессию) её не видит. Строка честно лежала в
-    /// очереди все семь суток и молча умирала: пережить отказ upload-плеча ей
-    /// было мало, оживить её было некому.
+    /// The queue-membership mark (`msg_hash`) was set only by
+    /// `handle_send_secure`, that is, by the first SUCCESSFUL encryption. A message to a
+    /// peer that had never been on the network does not reach it: there is no
+    /// session, the RAM record is removed by `SECURE_SEND_ESTABLISH_TTL`, and the row stays
+    /// without a mark — and `outbox_has_unacked` (on which the announce of the returned
+    /// addressee decides whether to bring up a session) does not see it. The row honestly lay in
+    /// the
+    /// queue for all seven days and died silently: surviving the refusal of the upload shoulder
+    /// was not enough for it, and there was no one to revive it.
     ///
-    /// Проверяем не наличие «какого-то» хэша, а то, что это ПРАВИЛЬНЫЙ ключ
-    /// сопоставления: собираем wire тем же билдером и с тем же
-    /// `lxmf_timestamp_f64`, что записан в строке (так его пересобирает
-    /// `reencrypt_and_send_queued`), и ищем строку по хэшу через
-    /// `outbox_by_msg_hash` — путь входящего delivery-ACK'а.
+    /// We check not the presence of "some" hash, but that this is the CORRECT matching key:
+    /// we assemble the wire with the same builder and the same
+    /// `lxmf_timestamp_f64` that is recorded in the row (the way
+    /// `reencrypt_and_send_queued` reassembles it), and look the row up by hash via
+    /// `outbox_by_msg_hash` — the path of an incoming delivery ACK.
     #[tokio::test]
     async fn queued_before_first_session_row_is_visible_to_peer_return() {
         use super::{handle_send_lxmf_secure_routed, DeliveryPolicy, SendRequest};
@@ -3610,9 +3623,9 @@ mod node_helper_tests {
 
         let store = Store::open_in_memory().unwrap();
         let registry = RatchetRegistry::new(alice_dest);
-        // `sync_scene_state`: path_table/link_registry/pending_* уже пустые
-        // по умолчанию — именно то, что этот тест строил руками (адресата в
-        // сети не было ни разу ⇒ ветка «enqueue + PathRequest»).
+        // `sync_scene_state`: path_table/link_registry/pending_* are already empty
+        // by default — exactly what this test built by hand (the addressee was never
+        // on the network ⇒ the "enqueue + PathRequest" branch).
         let mut state = sync_scene_state(alice_dest);
         let delivery = DeliveryPolicy::from_config(&crate::config::OutboxConfig::default());
 
@@ -3645,13 +3658,13 @@ mod node_helper_tests {
             "сообщение встало в RAM-очередь (сессии нет)"
         );
 
-        // Главное: announce вернувшегося B поднимет под эту строку сессию.
+        // The main point: the announce of the returned B will bring up a session for this row.
         assert!(
             store.outbox_has_unacked(bob_dest).unwrap(),
             "строка очереди видна триггеру возвращения адресата"
         );
 
-        // И метка — тот самый ключ, который приедет во входящем delivery-ACK.
+        // And the mark — exactly the key that will arrive in the incoming delivery ACK.
         let rows = store.outbox_list(10).unwrap();
         let row = rows.iter().find(|r| r.dest_hash == bob_dest).unwrap();
         let wire_ts = row
@@ -3679,9 +3692,9 @@ mod node_helper_tests {
     }
 
     /// `ACK-MATCHES-ROW-WITHOUT-CHECKING-SENDER`: `apply_incoming_delivery_ack`
-    /// получает `peer_hash` отправителя ACK'а и обязан им пользоваться, а не
-    /// только логировать. Строка очереди к Бобу не имеет права закрываться
-    /// подтверждением, пришедшим от Мэллори с тем же `msg_hash`.
+    /// receives the ACK sender's `peer_hash` and must use it, not
+    /// merely log it. A queue row to Bob has no right to be closed
+    /// by a confirmation that came from Mallory with the same `msg_hash`.
     #[test]
     fn delivery_ack_from_stranger_does_not_close_row() {
         use super::apply_incoming_delivery_ack;
@@ -3711,7 +3724,7 @@ mod node_helper_tests {
             "ACK от постороннего закрыл строку, адресованную Бобу"
         );
 
-        // Положительный контроль: путь живой, ACK самого Боба строку закрывает.
+        // A positive control: the path is alive, Bob's own ACK closes the row.
         apply_incoming_delivery_ack(&None, &store, bob, msg_hash);
         assert_eq!(
             store.outbox_get(id).unwrap().unwrap().status,
@@ -3774,8 +3787,8 @@ mod node_helper_tests {
     }
 }
 
-/// PROD-FFI-DROP-PATHS #2: reliable receipts-полоса `EventSink` не теряет
-/// статус-события при переполнении droppable `events`-полосы.
+/// PROD-FFI-DROP-PATHS #2: the reliable receipts lane of `EventSink` does not lose
+/// status events when the droppable `events` lane overflows.
 #[cfg(test)]
 mod receipt_lane_tests {
     use super::{emit, mpsc, EventSink};
@@ -3783,14 +3796,14 @@ mod receipt_lane_tests {
     use crate::NodeEvent;
     use min_identity::ADDRESS_LEN;
 
-    /// Главная гарантия: при ПОЛНОМ events-буфере reliable-события
-    /// (`SendReceipt`/`BackgroundMessageSpooled`) всё равно доставляются
-    /// через unbounded receipts-полосу.
+    /// The main guarantee: when the events buffer is FULL, reliable events
+    /// (`SendReceipt`/`BackgroundMessageSpooled`) are still delivered
+    /// through the unbounded receipts lane.
     #[tokio::test]
     async fn reliable_event_bypasses_full_events_buffer() {
         let (etx, _erx) = mpsc::channel::<NodeEvent>(1);
         let (rtx, mut rrx) = mpsc::unbounded_channel::<NodeEvent>();
-        // Забиваем events-полосу под завязку (cap=1) напрямую клоном sender'а.
+        // We fill the events lane to the brim (cap=1) directly with a clone of the sender.
         etx.try_send(NodeEvent::SendReceipt {
             send_id: "filler".into(),
             status: SendStatus::Queued,
@@ -3798,7 +3811,7 @@ mod receipt_lane_tests {
         .unwrap();
         let sink = Some(EventSink::new(etx, rtx));
 
-        // events-буфер полон, но reliable-события уходят в receipts-полосу.
+        // The events buffer is full, but the reliable events go to the receipts lane.
         emit(
             &sink,
             NodeEvent::SendReceipt {
@@ -3823,8 +3836,8 @@ mod receipt_lane_tests {
         ));
     }
 
-    /// Fallback: `EventSink::test` (receipts == None) ⇒ reliable-события
-    /// падают в events-полосу (существующие тесты наблюдают один канал).
+    /// Fallback: `EventSink::test` (receipts == None) ⇒ reliable events
+    /// fall into the events lane (the existing tests observe one channel).
     #[tokio::test]
     async fn test_sink_routes_reliable_into_events_lane() {
         let (etx, mut erx) = mpsc::channel::<NodeEvent>(4);
@@ -3840,27 +3853,27 @@ mod receipt_lane_tests {
     }
 }
 
-/// R4b-integ-restart: startup-replay НЕ должен broadcast'ить resource-строку
-/// (payload = сырой LXMF wire, НЕ DataPacket) как одиночный пакет — это
-/// мусор на wire + вечный `in_flight` («Sending» навсегда). Ожидание:
-/// mark_dead + честный `Failed` (fail-closed, зеркало empty-payload MISS-строк).
+/// R4b-integ-restart: the startup replay must NOT broadcast a resource row
+/// (payload = the raw LXMF wire, NOT a DataPacket) as a single packet — that is
+/// garbage on the wire + an eternal `in_flight` ("Sending" forever). Expected:
+/// mark_dead + an honest `Failed` (fail-closed, mirroring the empty-payload MISS rows).
 #[cfg(test)]
 mod lr_retransmit_tests {
 
     use super::*;
 
-    /// SIM-FIND-6: расписание backoff'а 1s/2s/4s, не больше MAX попыток.
+    /// SIM-FIND-6: the backoff schedule 1s/2s/4s, no more than MAX attempts.
     #[test]
     fn lr_retransmit_due_schedule() {
         let t0 = tokio::time::Instant::now();
-        // Попытка 0: due через BASE (1s).
+        // Attempt 0: due after BASE (1s).
         assert!(!lr_retransmit_due(t0 + Duration::from_millis(999), t0, 0));
         assert!(lr_retransmit_due(t0 + Duration::from_secs(1), t0, 0));
-        // Попытка 1: через 2×BASE; попытка 2: через 4×BASE.
+        // Attempt 1: after 2×BASE; attempt 2: after 4×BASE.
         assert!(!lr_retransmit_due(t0 + Duration::from_millis(1999), t0, 1));
         assert!(lr_retransmit_due(t0 + Duration::from_secs(2), t0, 1));
         assert!(lr_retransmit_due(t0 + Duration::from_secs(4), t0, 2));
-        // Исчерпано: попытка MAX не уходит никогда.
+        // Exhausted: attempt MAX never goes out.
         assert!(!lr_retransmit_due(
             t0 + Duration::from_secs(3600),
             t0,
@@ -3868,20 +3881,20 @@ mod lr_retransmit_tests {
         ));
     }
 
-    /// SIM-FIND-10: зазор для копий на ТОМ ЖЕ расстоянии обязан быть строго
-    /// меньше САМОГО КОРОТКОГО ретрансмита в системе.
+    /// SIM-FIND-10: the gap for copies at the SAME distance must be strictly
+    /// less than the SHORTEST retransmit in the system.
     ///
-    /// Ошибка, которую пинит этот тест (допущена и найдена 2026-07-26): окно
-    /// было выставлено по дедлайну outbox-ACK (30s) и оказалось шире
-    /// `HS_RETRANSMIT_BASE` (1s). Ретрансмит стадии handshake'а через
-    /// relay-хаб съедался, участник группы не получал промежуточный commit и
-    /// падал в `Wrong Epoch` — то есть амплификацию вылечили, а надёжность
-    /// сломали. Сравнивать надо с МИНИМУМОМ по всем ретрансмитам, а не с тем,
-    /// который первым попался.
+    /// The error this test pins (made and found 2026-07-26): the window
+    /// had been set by the outbox-ACK deadline (30s) and turned out wider than
+    /// `HS_RETRANSMIT_BASE` (1s). The handshake stage's retransmit through the
+    /// relay hub was eaten, a group member did not get the intermediate commit and
+    /// fell into `Wrong Epoch` — that is, the amplification was cured, but reliability was
+    /// broken. One must compare with the MINIMUM over all retransmits, not with the one
+    /// that happened to come first.
     ///
-    /// SIM-FIND-13 добавил в этот список `LR_ANNOUNCE_RESEND_MIN_GAP`: с
-    /// переводом relay'а LR на критерий по хопам зазор стал общим для `Data`,
-    /// announce и `LinkRequest`, а значит и сторожить его надо в одном месте.
+    /// SIM-FIND-13 added `LR_ANNOUNCE_RESEND_MIN_GAP` to this list: with the
+    /// transfer of the relay's LR to a hop-based criterion the gap became common to `Data`,
+    /// announce and `LinkRequest`, so it must be guarded in one place.
     #[test]
     fn same_hops_gap_is_under_shortest_retransmit() {
         let shortest = [
@@ -3901,15 +3914,15 @@ mod lr_retransmit_tests {
         );
     }
 
-    /// SIM-FIND-10: обратный путь должен переживать окно ожидания ответа —
-    /// иначе LP/Proof придут к релею с уже истёкшей записью и будут
-    /// дропнуты вместо доставки.
+    /// SIM-FIND-10: the return path must outlive the wait window for the reply —
+    /// otherwise LP/Proof will reach the relay with an already expired record and will be
+    /// dropped instead of delivered.
     ///
-    /// `PKT-F16`: сторожим не базис, а **максимум** окна — с масштабированием
-    /// по хопам оно больше не одно число. Это же и есть вторая причина, по
-    /// которой потолок [`crate::link_budget::LINK_PROOF_WAIT_MAX`] существует:
-    /// ждать LP дольше, чем у релея живёт запись обратного пути, значит ждать
-    /// пакет, который уже некуда вернуть.
+    /// `PKT-F16`: we guard not the base but the **maximum** of the window — with scaling
+    /// by hops it is no longer a single number. This is also the second reason why
+    /// the ceiling [`crate::link_budget::LINK_PROOF_WAIT_MAX`] exists:
+    /// to wait for LP longer than the relay keeps the return-path record alive means waiting
+    /// for a packet that has nowhere left to be returned to.
     #[test]
     fn reverse_path_ttl_outlives_answer_windows() {
         assert!(crate::relay::REVERSE_PATH_TTL >= crate::link_budget::LINK_PROOF_WAIT_MAX);
@@ -3966,9 +3979,9 @@ mod outbox_replay_resource_tests {
         (store, failed)
     }
 
-    /// Собрать реальную resource-строку: payload = сырой подписанный LXMF
-    /// wire (начинается с dest_hash — дискриминатор by construction),
-    /// как её кладёт большой-attach путь (node.rs `outbox_insert_full`
+    /// Assemble a real resource row: payload = the raw signed LXMF
+    /// wire (starts with the dest_hash — a discriminator by construction),
+    /// the way the large-attach path puts it (node.rs `outbox_insert_full`
     /// c `payload: &lxmf_wire`).
     fn raw_lxmf_row(me: &PrivateIdentity, dest_hash: [u8; ADDRESS_LEN]) -> Vec<u8> {
         min_lxmf::build_with_attachments(
@@ -4002,16 +4015,16 @@ mod outbox_replay_resource_tests {
         let (store, failed) = replay(store).await;
 
         assert_eq!(failed, vec!["resource-transfer-interrupted".to_string()]);
-        // Строка мертва — повторный replay её не подберёт.
+        // The row is dead — a repeated replay will not pick it up.
         assert!(
             store.outbox_list_pending(i64::MAX, 10).unwrap().is_empty(),
             "resource-строка должна быть mark_dead, не pending"
         );
     }
 
-    /// R4b-replay-gate-envelope: envelope-строка (`0xC0||ver=3||dest_hash||…`,
-    /// как её кладёт `try_pq_offline_propagation` через `outbox_update_payload`
-    /// + promote-to-in_flight) после рестарта так же mark_dead + Failed.
+    /// R4b-replay-gate-envelope: an envelope row (`0xC0||ver=3||dest_hash||…`,
+    /// as put by `try_pq_offline_propagation` via `outbox_update_payload`
+    /// + promote-to-in_flight) after a restart likewise gets mark_dead + Failed.
     #[tokio::test]
     async fn replay_marks_envelope_row_dead() {
         let me = PrivateIdentity::generate();
@@ -4115,20 +4128,20 @@ mod resource_refusal_metric_tests {
     use super::{EventSink, Metrics};
     use std::sync::Arc;
 
-    /// `RES-INCOMING-UNCAPPED`: три причины отказа доезжают до снапшота ПО
-    /// СВОИМ полям.
+    /// `RES-INCOMING-UNCAPPED`: the three refusal reasons reach the snapshot
+    /// through THEIR OWN fields.
     ///
-    /// Рука на первый взгляд лишняя — проводка счётчика механическая. Но у
-    /// трёх однотипных полей, заполняемых одним вызовом, отказ ровно один и
-    /// тот же: перепутать их местами, и каждое по отдельности продолжит расти,
-    /// а диагноз станет обратным («нас заливают крошечными» вместо «нам
-    /// объявили по мегабайту»). Различаются они только несовпадающими
-    /// числами, поэтому числа здесь заведомо разные.
+    /// At first glance the arm is superfluous — the wiring of the counter is mechanical. But for
+    /// three fields of one type, filled by one call, the refusal is exactly one and the
+    /// same: swap them, and each would keep growing on its own, and the diagnosis
+    /// would turn the other way ("we are flooded with tiny ones" instead of "we were
+    /// announced a megabyte each"). They differ only by non-coinciding numbers, so the numbers
+    /// here are deliberately distinct.
     ///
-    /// Вторая причина её существования названа прямо: поле снапшота, которого
-    /// не называет ни один `assert`, — украшение, а не прибор. Механизменные
-    /// руки живут в `resource_session` и читают `RouterOut`; до снапшота они
-    /// не дотягиваются.
+    /// The second reason for its existence is named directly: a snapshot field that
+    /// no `assert` names is decoration, not an instrument. The mechanism-level arms
+    /// live in `resource_session` and read `RouterOut`; up to the snapshot
+    /// they do not reach.
     #[test]
     fn the_three_refusal_reasons_reach_the_snapshot_each_in_its_own_field() {
         let metrics = Arc::new(Metrics::default());
@@ -4144,9 +4157,9 @@ mod resource_refusal_metric_tests {
         assert_eq!(snap.resource_rx_refused_global, 7);
     }
 
-    /// Ноль по всем трём причинам не должен трогать счётчики: сайт зовётся на
-    /// КАЖДЫЙ входящий Resource-пакет, и без этой отсечки «отказов не было»
-    /// было бы неотличимо от «вызов не дошёл».
+    /// Zero for all three reasons must not touch the counters: the site is called on
+    /// EVERY incoming Resource packet, and without this cut "there were no refusals" would be
+    /// indistinguishable from "the call did not arrive".
     #[test]
     fn a_packet_without_refusals_leaves_the_counters_alone() {
         let metrics = Arc::new(Metrics::default());
@@ -4171,10 +4184,10 @@ mod resource_watchdog_period_tests {
     use super::RESOURCE_WATCHDOG_PERIOD;
     use crate::link_state;
 
-    /// PKT-F7: watchdog Resource'а обязан опрашивать `tick` не грубее самого
-    /// КОРОТКОГО part-таймаута, который ему предстоит разрешить. Иначе окно
-    /// округляется вверх до кратного периоду, и ARQ едет медленнее собственных
-    /// констант (цена измерена в `min-resource`,
+    /// PKT-F7: the Resource watchdog must poll `tick` no more coarsely than the
+    /// SHORTEST part timeout it has to resolve. Otherwise the window is rounded up to a multiple
+    /// of the period, and ARQ runs slower than its own constants (measured in `min-resource`,
+    /// see there).
     /// `driver_period_coarser_than_timeout_inflates_the_retry_window`).
     #[test]
     fn resource_watchdog_period_resolves_the_shortest_part_timeout() {
@@ -4187,9 +4200,9 @@ mod resource_watchdog_period_tests {
         );
     }
 
-    /// PKT-F7: два watchdog'а RNS — это два РАЗНЫХ периода, а не один.
-    /// Регрессия, которую тест ловит: Resource-цикл снова сажают на Link'овый
-    /// таймер (так и было — одна `tokio::time::interval` на всё).
+    /// PKT-F7: the two RNS watchdogs are two DIFFERENT periods, not one.
+    /// The regression the test catches: the Resource cycle is again put on the Link
+    /// timer (it was so — one `tokio::time::interval` for everything).
     #[test]
     fn resource_watchdog_is_finer_than_the_link_watchdog() {
         assert!(
@@ -4201,11 +4214,11 @@ mod resource_watchdog_period_tests {
     }
 }
 
-/// PKT-F19: `delivery_tick` обязан НАЗЫВАТЬ пира, у которого строка дошла до
-/// дедлайна, а сессии нет. Пока он этого не делал, повторный establish зависел
-/// от входящего announce адресата — и тот пропадал впустую, если заставал в
-/// реестре мёртвый `Pending*`, ещё не собранный gc-тиком. В `line_conv_L8` при
-/// 237 мс/хоп промах был 341 мс и стоил 11 сообщений из 12.
+/// PKT-F19: `delivery_tick` must NAME the peer whose row reached
+/// its deadline with no session. Until it did so, the repeat establish depended on
+/// the incoming announce of the addressee — and that was wasted if it caught a dead `Pending*` in
+/// the registry not yet collected by the gc tick. In `line_conv_L8` at
+/// 237 ms/hop the miss was 341 ms and cost 11 messages out of 12.
 #[cfg(test)]
 mod delivery_tick_establish_tests {
     use super::{delivery_tick, DeliveryPolicy, EventSink};
@@ -4239,10 +4252,10 @@ mod delivery_tick_establish_tests {
             .hash
     }
 
-    /// `delivery_tick` берёт `state: &mut NodeLoopState` целиком — минимум по
-    /// образцу `node_helper_tests::sync_scene_state`: пусто везде, кроме
-    /// `ratchet_registry` (нужен `my_dest`); нужные поля правит вызывающий
-    /// после конструирования.
+    /// `delivery_tick` takes `state: &mut NodeLoopState` whole — a minimum modeled
+    /// on `node_helper_tests::sync_scene_state`: empty everywhere except
+    /// `ratchet_registry` (needs `my_dest`); the needed fields are edited by the caller
+    /// after construction.
     pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
             path_table: min_path::PathTable::new(),
@@ -4310,8 +4323,8 @@ mod delivery_tick_establish_tests {
         }
     }
 
-    /// `due` = дедлайн ACK'а в прошлом; `!due` = подтверждения ещё ждём.
-    /// Сессии с пиром нет ни в том, ни в другом случае.
+    /// `due` = the ACK deadline in the past; `!due` = the confirmation is still awaited.
+    /// There is no session with the peer in either case.
     async fn needs_establish_for(due: bool) -> Vec<[u8; ADDRESS_LEN]> {
         let me = PrivateIdentity::generate();
         let peer = PrivateIdentity::generate();
@@ -4356,9 +4369,9 @@ mod delivery_tick_establish_tests {
         );
     }
 
-    /// Анти-шторм: пока дедлайн строки не наступил, тик о ней не заявляет —
-    /// иначе «пир офлайн неделю» превратился бы в LR каждые 10 с. Частоту
-    /// повторов задаёт backoff строки (30 с → 60 с → … → час), а не тик.
+    /// Anti-storm: while the row's deadline has not come, the tick does not claim about it —
+    /// otherwise "the peer offline for a week" would turn into an LR every 10 s. The frequency
+    /// the repeats are set by the row's backoff (30 s → 60 s → … → an hour), not by the tick.
     #[tokio::test]
     async fn row_not_yet_due_asks_for_nothing() {
         assert!(
@@ -4369,20 +4382,20 @@ mod delivery_tick_establish_tests {
 
     // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER ────────────────────────────
 
-    /// Прогнать delivery-тик над одной просроченной строкой, за которой ровно
-    /// ОДНА безответная попытка, при заданном пороге передачи; вернуть число
-    /// заведённых upload-Link'ов к propagation-ноде.
+    /// Run the delivery tick over one overdue row, behind which there is exactly
+    /// ONE unanswered attempt, at a given transfer threshold; return the number of
+    /// upload Links to the propagation node that were opened.
     ///
-    /// Варьируется порог, а не число попыток: `attempts` у строки двигает
-    /// только store (`promote` ставит 1, `reschedule` инкрементит), и
-    /// подгонять его из теста значило бы дублировать эту арифметику здесь.
+    /// The threshold is varied, not the number of attempts: the row's `attempts` is moved
+    /// only by the store (`promote` sets 1, `reschedule` increments), and
+    /// adjusting it from the test would mean duplicating that arithmetic here.
     async fn uploads_after_tick(handoff_after: u32) -> usize {
         uploads_after_tick_with_verdict_pending(handoff_after, false).await
     }
 
-    /// То же, но с рычагом «по этой строке уже залит конверт, ждём вердикт
-    /// ноды» (`PROP-UPLOAD-REPEATS-STORED-ENVELOPE`). Ровно это состояние
-    /// живёт в `tracked_uploads` и ни в одной другой карте.
+    /// The same, but with the lever "an envelope is already uploaded for this row, we await the
+    /// node's verdict" (`PROP-UPLOAD-REPEATS-STORED-ENVELOPE`). Exactly this state
+    /// lives in `tracked_uploads` and in no other map.
     async fn uploads_after_tick_with_verdict_pending(
         handoff_after: u32,
         verdict_pending: bool,
@@ -4399,8 +4412,8 @@ mod delivery_tick_establish_tests {
         let clock = Clock::real();
         let now_ms = clock.unix_ms_i64();
         let store = min_store::Store::open_in_memory().unwrap();
-        // Строка секьюрной очереди: тело в `content`, зафиксированный wire-ts,
-        // метка принадлежности очереди (`msg_hash`) — как её кладёт
+        // The secure-queue row: the body in `content`, the fixed wire ts,
+        // the queue-membership mark (`msg_hash`) — as it is put by
         // `handle_send_lxmf_secure_routed`.
         let outbox_id = store
             .outbox_insert_full(min_store::outbox::OutboxInsertFull {
@@ -4421,13 +4434,13 @@ mod delivery_tick_establish_tests {
             })
             .unwrap();
         store.outbox_set_msg_hash(outbox_id, &[0xA7; 16]).unwrap();
-        // `promote` засчитывает первую попытку ⇒ у строки `attempts = 1`.
+        // `promote` counts the first attempt ⇒ the row has `attempts = 1`.
         assert!(store
             .outbox_promote_to_in_flight_until(outbox_id, now_ms - 1_000)
             .unwrap());
 
-        // Пререквизиты офлайн-плеча: нода в path_table, пре-ключ адресата
-        // в known_destinations.
+        // Prerequisites of the offline shoulder: the node in path_table, the addressee's prekey
+        // in known_destinations.
         let mut path_table = min_path::PathTable::new();
         path_table.record(
             &min_packet::AnnouncePacket {
@@ -4464,15 +4477,16 @@ mod delivery_tick_establish_tests {
 
         let propagation_cfg = crate::config::PropagationConfig {
             node_dest_hex: Some(hex::encode(node_dest)),
-            // Штамп в тесте не считаем: `stamp_cost` перебирает 2^cost хешей
-            // в РЕАЛЬНОМ времени, а меряем мы здесь не процессор.
+            // We do not count the stamp in the test: `stamp_cost` enumerates 2^cost hashes
+            // in REAL time, and we are not measuring the processor here.
             stamp_cost: 0,
             ..Default::default()
         };
 
-        // Транспорт заливки уже отработал: привязки в `resource_links` нет
-        // (proof её снял), а запись «ждём вердикт» — есть. Ключ карты — link_id
-        // той заливки; какой именно, роли не играет, гейт смотрит на outbox_id.
+        // The upload transport has already run: there is no binding in `resource_links`
+        // (the proof removed it), but the "awaiting verdict" record is there. The map key is the
+        // link_id
+        // of that upload; which one exactly does not matter, the gate looks at outbox_id.
         let mut tracked: std::collections::HashMap<
             [u8; min_packet::LINK_ID_LEN],
             super::TrackedUpload,
@@ -4483,8 +4497,9 @@ mod delivery_tick_establish_tests {
                 super::TrackedUpload {
                     send_id: "s-handoff".into(),
                     outbox_id,
-                    // Proof заливки уже пришёл — сцена именно про окно между
-                    // ним и вердиктом ноды.
+                    // The proof of the upload has already arrived — the scene is exactly about the
+                    // window between
+                    // it and the node's verdict.
                     bytes_delivered: true,
                 },
             );
@@ -4511,21 +4526,21 @@ mod delivery_tick_establish_tests {
             &mut state,
         )
         .await;
-        // `LINK-PQ-ALL-LEGS`: заливка ждёт теперь апгрейда, а не `LinkProof`,
-        // и считать её надо там, где она ждёт.
+        // `LINK-PQ-ALL-LEGS`: the upload now waits for the upgrade, not for a `LinkProof`,
+        // and it must be counted where it waits.
         state.client_legs.len()
     }
 
-    /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: конверт уже уехал на ноду, и
-    /// нода ещё не сказала, взяла ли она его. Второй заливки в этом окне быть
-    /// не должно — она стоит отправителю целого повторного тела (а при
-    /// `upload_auth = "stamp"` ещё и второго PoW), и на ноде оседает вторым
-    /// конвертом того же сообщения.
+    /// `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: the envelope has already gone to the node, and
+    /// the node has not yet said whether it took it. A second upload in this window must
+    /// not happen — it costs the sender a whole repeated body (and with
+    /// `upload_auth = "stamp"`, a second PoW as well), and on the node it settles as a second
+    /// envelope of the same message.
     ///
-    /// Окно не гипотетическое: `resource_links` теряет привязку на
-    /// Resource-proof'е, а `stored_on_node` строка получает только с приходом
-    /// вердикта — между этими двумя событиями строка `in_flight`, просрочена,
-    /// и до этой правки её брал каждый тик.
+    /// The window is not hypothetical: `resource_links` loses the binding on the
+    /// Resource proof, while the `stored_on_node` row gets it only with the arrival of
+    /// the verdict — between these two events the row is `in_flight`, overdue,
+    /// and before this fix every tick took it.
     #[tokio::test]
     async fn upload_awaiting_verdict_is_not_repeated() {
         assert_eq!(
@@ -4535,9 +4550,9 @@ mod delivery_tick_establish_tests {
         );
     }
 
-    /// Контрольная рука: тот же порог, та же строка, та же сцена — снят ровно
-    /// один рычаг (вердикта не ждём). Без неё «не заливать никогда» прошло бы
-    /// тест выше, и гейт молча превратился бы в запрет офлайн-плеча.
+    /// Control arm: the same threshold, the same row, the same scene — exactly one lever is removed
+    /// (the verdict is not awaited). Without it, "never upload again" would pass
+    /// the test above, and the gate would silently turn into a ban on the offline shoulder.
     #[tokio::test]
     async fn the_same_row_is_handed_off_when_no_verdict_is_pending() {
         assert_eq!(
@@ -4547,10 +4562,11 @@ mod delivery_tick_establish_tests {
         );
     }
 
-    /// Молчание длиной в порог ⇒ сообщение дополнительно уезжает конвертом на
-    /// propagation-ноду. Раньше этой ветки не было вовсе: единственный вызов
-    /// `try_pq_offline_propagation` стоял на выселении из `pending_secure_send`,
-    /// куда сообщение к УЖЕ знакомому пиру не попадает никогда.
+    /// Silence for the length of the threshold ⇒ the message additionally goes as an envelope to
+    /// the
+    /// propagation node. Previously this branch did not exist at all: the single call of
+    /// `try_pq_offline_propagation` stood on the eviction from `pending_secure_send`,
+    /// where a message to an ALREADY known peer never lands.
     #[tokio::test]
     async fn silent_row_is_handed_to_propagation_node() {
         assert_eq!(
@@ -4560,9 +4576,11 @@ mod delivery_tick_establish_tests {
         );
     }
 
-    /// Контрфакт: до порога плечо молчит. Без него тест выше проходил бы и при
-    /// «отдаём ноде всё подряд с первой же секунды» — то есть не проверял бы
-    /// ничего, кроме того, что код компилируется.
+    /// Counter-fact: before the threshold the shoulder is silent. Without it, the test above would
+    /// pass
+    /// also under "hand the node everything in a row from the very first second" — that is, it
+    /// would check
+    /// nothing except that the code compiles.
     #[tokio::test]
     async fn row_below_threshold_is_not_handed_off() {
         assert_eq!(
@@ -4573,15 +4591,15 @@ mod delivery_tick_establish_tests {
     }
 }
 
-/// `PREKEY-ROTATION` S3: `on_prekey_rotation` — гейт 1 («нет периодического
-/// тика, ротация только при загрузке узла и по чужому запросу части Б»).
+/// `PREKEY-ROTATION` S3: `on_prekey_rotation` — gate 1 ("there is no periodic
+/// tick; rotation happens only at node load and on someone else's request for part B").
 ///
-/// Логику `rotate_if_due`/`rotate_own_prekeys` покрывают
-/// `crates/min-node/src/pq_bundle_session.rs` (S1/S2/S3) — здесь проверяется
-/// ровно ТИКОВЫЙ ОБЁРТЧИК: что `ticks::on_prekey_rotation` действительно
-/// берёт `state.store` (а не какое-то другое поле) и ротирует переданный
-/// `own_prekeys`, БЕЗ единого чужого запроса части Б — то самое, что до S3
-/// не происходило вовсе.
+/// The logic of `rotate_if_due`/`rotate_own_prekeys` is covered by
+/// `crates/min-node/src/pq_bundle_session.rs` (S1/S2/S3) — here we check exactly
+/// the TICK WRAPPER: that `ticks::on_prekey_rotation` really takes
+/// `state.store` (and not some other field) and rotates the passed
+/// `own_prekeys`, WITHOUT a single foreign request for part B — the very thing that before S3
+/// did not happen at all.
 #[cfg(test)]
 mod prekey_rotation_tick_tests {
     use super::ticks::on_prekey_rotation;
@@ -4592,8 +4610,8 @@ mod prekey_rotation_tick_tests {
     use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
     use min_transport::TransportAddr;
 
-    /// Минимум по образцу `delivery_tick_establish_tests::minimal_state`:
-    /// тику нужен только `state.store`, остальное — дефолт.
+    /// Minimum modeled on `delivery_tick_establish_tests::minimal_state`:
+    /// the tick needs only `state.store`, the rest is the default.
     fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
             path_table: min_path::PathTable::new(),
@@ -4661,9 +4679,9 @@ mod prekey_rotation_tick_tests {
         }
     }
 
-    /// Узел простаивает (ни одного чужого запроса части Б) дольше `T`: без
-    /// тика эпоха осталась бы висеть overdue до следующей загрузки. Тик —
-    /// единственное действующее лицо здесь.
+    /// The node is idle (not a single foreign request for part B) for longer than `T`: without
+    /// the tick the epoch would stay overdue until the next load. The tick is
+    /// the only acting party here.
     #[tokio::test]
     async fn idle_node_still_rotates_on_the_tick_alone() {
         const T0: u64 = 1_700_000_000;
@@ -4700,8 +4718,8 @@ mod prekey_rotation_tick_tests {
         // is responsible for.
     }
 
-    /// Контрфакт: до срока тик ничего не трогает — иначе «ротирует» было бы
-    /// неотличимо от «ротирует ВСЕГДА, независимо от срока».
+    /// Counter-fact: before the deadline the tick touches nothing — otherwise "rotates" would be
+    /// indistinguishable from "rotates ALWAYS, regardless of the deadline".
     #[tokio::test]
     async fn a_fresh_epoch_is_not_rotated_early() {
         const T0: u64 = 1_700_000_000;
@@ -4729,24 +4747,24 @@ mod prekey_rotation_tick_tests {
     }
 }
 
-/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: рука, **исполняющая**
-/// `apply_upload_verdict`, а не соседняя с ним.
+/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: the arm that **executes**
+/// `apply_upload_verdict`, and not a neighbour of it.
 ///
-/// Строка держалась открытой не из-за отсутствия лечения (оно в дереве), а
-/// из-за отсутствия различителя: рядом лежит
-/// `crates/min-node/tests/propagation_upload_reject_e2e.rs`, и засчитать его
-/// значило бы принять «похоже» за «исполнено». Здесь путь зовётся напрямую,
-/// и обе ветки гейта наблюдаемы по РАЗНЫМ следам:
-/// - преждевременный `Accepted` (байты ноде не отданы) обязан оставить и
-///   строку в `in_flight`, и запись в карте заливок — то есть право честного
-///   вердикта прийти позже;
-/// - `Accepted` после Resource-proof'а обязан перевести строку в
-///   `stored_on_node` и снять запись.
+/// The row stayed open not for lack of a cure (it is in the tree), but
+/// for lack of a distinguisher: next to it lies
+/// `crates/min-node/tests/propagation_upload_reject_e2e.rs`, and counting it
+/// would mean taking "looks similar" for "executed". Here the path is called directly,
+/// and both branches of the gate are observable through DIFFERENT traces:
+/// - a premature `Accepted` (the bytes not yet handed to the node) must leave both
+///   the row in `in_flight` and the record in the upload map — that is, the right of the honest
+///   verdict to come later;
+/// - an `Accepted` after the Resource proof must move the row into
+///   `stored_on_node` and remove the record.
 ///
-/// Справка об исполнении: `moved == true` во второй ветке достижимо ТОЛЬКО
-/// через `outbox_mark_stored_on_node`, чей SQL требует предыдущего
-/// `in_flight`; сохранившаяся запись карты в первой — только через `return`
-/// до `remove`. Ни один из двух следов не появляется от «не упало».
+/// Execution proof: `moved == true` in the second branch is reachable ONLY
+/// through `outbox_mark_stored_on_node`, whose SQL requires the previous
+/// `in_flight`; the surviving map record in the first — only through `return`
+/// before `remove`. Neither of the two traces appears from "did not crash".
 #[cfg(test)]
 mod prop_verdict_accepted_needs_upload_proof {
     use super::*;
@@ -4754,7 +4772,7 @@ mod prop_verdict_accepted_needs_upload_proof {
 
     const LINK: [u8; min_packet::LINK_ID_LEN] = [7u8; min_packet::LINK_ID_LEN];
 
-    /// Сцена: одна строка очереди в `in_flight` и одна отслеживаемая заливка.
+    /// The scene: one queue row in `in_flight` and one tracked upload.
     fn scene(bytes_delivered: bool) -> (min_store::Store, HashMap<[u8; 16], TrackedUpload>, i64) {
         let store = min_store::Store::open(":memory:", None).unwrap();
         let id = store
@@ -4792,7 +4810,7 @@ mod prop_verdict_accepted_needs_upload_proof {
             .status
     }
 
-    /// Красная половина пары: до Resource-proof'а `Accepted` бессилен.
+    /// The red half of the pair: before the Resource proof, `Accepted` is powerless.
     #[tokio::test]
     async fn accepted_before_upload_proof_leaves_the_row_in_flight() {
         let (store, mut tracked, id) = scene(false);
@@ -4819,8 +4837,8 @@ mod prop_verdict_accepted_needs_upload_proof {
         );
     }
 
-    /// Зелёная половина: тот же вердикт после proof'а обязан сработать. Без
-    /// неё гейт «не принимать Accepted никогда» прошёл бы тест выше.
+    /// The green half: the same verdict after the proof must work. Without
+    /// it, the gate "never accept `Accepted`" would pass the test above.
     #[tokio::test]
     async fn accepted_after_upload_proof_moves_the_row_and_clears_the_entry() {
         let (store, mut tracked, id) = scene(true);
@@ -4847,10 +4865,10 @@ mod prop_verdict_accepted_needs_upload_proof {
         ));
     }
 
-    /// Отказ гейтом не трогается: байтов у него нет по построению (нода
-    /// отвергает конверт, не получив его), и хоронить попытку он обязан
-    /// сразу. Третья ветка того же вызова — без неё правка читалась бы как
-    /// «вердикт вообще не применяется без proof'а».
+    /// A refusal by the gate is not touched: it has no bytes by construction (the node
+    /// rejects the envelope without receiving it), and it must bury the attempt
+    /// at once. The third branch of the same call — without it the change would read as
+    /// "the verdict is not applied at all without a proof".
     #[tokio::test]
     async fn rejected_is_applied_without_any_upload_proof() {
         let (store, mut tracked, _id) = scene(false);
@@ -4873,20 +4891,21 @@ mod prop_verdict_accepted_needs_upload_proof {
     }
 }
 
-/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: список вложений длиннее
-/// одного отвергается **на входе**, а не усекается молча.
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: an attachment list longer than
+/// one is rejected **on input**, and not silently truncated.
 ///
-/// Расхождение хэшей уже замерено отдельной рукой
-/// (`crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`): один
-/// и тот же билдер при одном `wire_ts` даёт разные `truncated_hash` для «два
-/// файла» и «первый файл». Здесь проверяется другое — что до строки очереди
-/// такое сообщение больше не доходит.
+/// The hash divergence is already measured by a separate arm
+/// (`crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`): the same
+/// builder with the same `wire_ts` gives different `truncated_hash` values for "two
+/// files" and "the first file". Here something else is checked — that such a message
+/// no longer reaches the queue row.
 ///
-/// Справка об исполнении: обе руки идут ОДНИМ путём
-/// (`handle_send_lxmf_secure_routed`) и различаются только длиной списка;
-/// отличает их **число строк в outbox** (0 против 1) и текст отказа. Ноль
-/// строк здесь читается как «отказано», а не «не видно», потому что
-/// контрольная рука на той же сцене даёт 1.
+/// Execution proof: both arms go through ONE path
+/// (`handle_send_lxmf_secure_routed`) and differ only in the length of the list;
+/// what distinguishes them is the **number of rows in the outbox** (0 versus 1) and the refusal
+/// text. Zero
+/// rows here reads as "refused", not as "not visible", because
+/// the control arm on the same scene gives 1.
 #[cfg(test)]
 mod queue_rebuild_refuses_multi_file {
     use super::*;
@@ -4914,9 +4933,9 @@ mod queue_rebuild_refuses_multi_file {
         }
     }
 
-    /// `handle_send_lxmf_secure_routed` берёт `state: &mut NodeLoopState`
-    /// целиком — минимум по образцу `node_helper_tests::sync_scene_state`:
-    /// пусто везде, кроме `ratchet_registry` (нужен `my_dest`).
+    /// `handle_send_lxmf_secure_routed` takes `state: &mut NodeLoopState`
+    /// whole — a minimum modeled on `node_helper_tests::sync_scene_state`:
+    /// empty everywhere except `ratchet_registry` (needed for `my_dest`).
     pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
         NodeLoopState {
             path_table: PathTable::new(),
@@ -4984,8 +5003,8 @@ mod queue_rebuild_refuses_multi_file {
         }
     }
 
-    /// Отправить сообщение с `files` и вернуть `(строк в outbox, последний
-    /// статус отправки)`.
+    /// Send a message with `files` and return `(rows in the outbox, the last
+    /// send status)`.
     async fn send_with_files(files: Vec<(String, Vec<u8>)>) -> (usize, Option<SendStatus>) {
         let me = PrivateIdentity::generate();
         let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
@@ -5048,9 +5067,9 @@ mod queue_rebuild_refuses_multi_file {
         }
     }
 
-    /// Контроль на той же сцене: один файл проходит. Без него гейт «отказывать
-    /// всегда, когда есть вложение» прошёл бы тест выше, и ноль строк читался
-    /// бы как отказ, а не как поломанное плечо вложений.
+    /// Control on the same scene: one file passes. Without it, the gate "always refuse
+    /// when there is an attachment" would pass the test above, and zero rows would read
+    /// as a refusal, not as a broken attachment shoulder.
     #[tokio::test]
     async fn one_file_still_reaches_the_queue() {
         let (rows, status) = send_with_files(vec![f("a.txt")]).await;
@@ -5062,21 +5081,22 @@ mod queue_rebuild_refuses_multi_file {
     }
 }
 
-/// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: снимок под `spawn_blocking`
-/// перестал зависеть от размера таблицы путей.
+/// `RATCHET-RX-SNAPSHOTS-PATH-TABLE-PRE-AUTH`: the snapshot under `spawn_blocking`
+/// stopped depending on the size of the path table.
 ///
-/// Различитель структурный, а не по часам: **мощность снимка** против
-/// независимого счёта записей в таблице. Замер на этой сцене — 64 записи в
-/// таблице, снимок 1; до правки снимок был бы 64 (`path_table.destinations()`
-/// целиком), и именно это число тест печатает в сообщении отказа. Часы здесь
-/// не годятся вовсе: машина под шестью параллельными агентами.
+/// The distinguisher is structural, not by the clock: the **power of the snapshot** against an
+/// independent count of records in the table. The measurement on this scene — 64 records in the
+/// table, snapshot 1; before the fix the snapshot would be 64 (all of `path_table.destinations()`),
+/// and this very number the test prints in the refusal message. Clocks are not suitable here at
+/// all:
+/// the machine is under six parallel agents.
 #[cfg(test)]
 mod ratchet_rx_snapshot_is_pointwise {
     use super::*;
     use min_identity::PrivateIdentity;
     use min_path::PathTable;
 
-    /// Таблица из `n` адресатов; возвращает её и адрес последнего.
+    /// A table of `n` addressees; returns it and the address of the last one.
     fn table_of(n: usize) -> (PathTable, [u8; ADDRESS_LEN], [u8; 32]) {
         let mut pt = PathTable::new();
         let mut last = ([0u8; ADDRESS_LEN], [0u8; 32]);
@@ -5106,8 +5126,8 @@ mod ratchet_rx_snapshot_is_pointwise {
     #[test]
     fn snapshot_holds_one_entry_no_matter_how_big_the_table_is() {
         let (pt, dest, sign_pub) = table_of(64);
-        // Справка об исполнении: сцена действительно наполнена, иначе «1 из 1»
-        // ничего не отличало бы от «1 из 1».
+        // Execution proof: the scene is really filled, otherwise "1 of 1"
+        // would distinguish nothing from "1 of 1".
         assert_eq!(pt.len(), 64, "сцена не наполнилась — сравнивать не с чем");
 
         let snap = ratchet_peer_pub_snapshot(&pt, Some(dest));
@@ -5125,9 +5145,9 @@ mod ratchet_rx_snapshot_is_pointwise {
         );
     }
 
-    /// Контроль: без известного адресата снимок пуст, а не «весь стол».
-    /// Единственная ветка, где `peer_pub_lookup` вообще не спрашивают
-    /// (`BUNDLE_REQUEST` только заводит связь `link_id → dest`).
+    /// Control: without a known addressee the snapshot is empty, not "the whole table".
+    /// The only branch where `peer_pub_lookup` is not asked at all
+    /// (`BUNDLE_REQUEST` only establishes the `link_id → dest` link).
     #[test]
     fn unknown_link_gives_an_empty_snapshot() {
         let (pt, _dest, _pub) = table_of(8);
@@ -5135,9 +5155,10 @@ mod ratchet_rx_snapshot_is_pointwise {
         assert!(ratchet_peer_pub_snapshot(&pt, None).is_empty());
     }
 
-    /// Контроль обратной стороны: адресат назван, но пути к нему нет — снимок
-    /// пуст. Без этой руки «1 из 64» проходило бы и у снимка, который берёт
-    /// запись мимо таблицы.
+    /// Control of the reverse side: the addressee is named, but there is no path to it — the
+    /// snapshot
+    /// is empty. Without this arm "1 of 64" would also pass for a snapshot that takes the
+    /// record past the table.
     #[test]
     fn dest_without_a_path_gives_an_empty_snapshot() {
         let (pt, _dest, _pub) = table_of(4);
@@ -5146,23 +5167,23 @@ mod ratchet_rx_snapshot_is_pointwise {
     }
 }
 
-/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` часть 2: негабаритная групповая
-/// мета уезжает Resource'ом там, где Link к адресату уже поднят, — и это
-/// снято числом, а не выведено из наличия кода.
+/// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: an oversized group
+/// meta travels as a Resource where a Link to the addressee is already up — and this is
+/// measured by a number, not inferred from the presence of code.
 ///
-/// Различитель у руки один и тот же на обе стороны развилки: **чему адресован
-/// каждый порождённый кадр**. Нарезка части 1 порождает SINGLE-кадры к адресу
-/// получателя; Resource — LINK-кадры к `link_id`. Поэтому две руки этого
-/// модуля отличаются ровно одним аргументом (`push`), а ожидание у них
-/// зеркальное: с контекстом — ноль SINGLE-кадров, без него — их несколько.
-/// Пара обязательна: одиночная зелёная рука «есть LINK-кадры» была бы верна и
-/// у сцены, где нарезка молча уехала вдобавок.
+/// The distinguisher of the arm is the same on both sides of the fork: **to whom
+/// each generated frame is addressed**. Splitting of part 1 generates SINGLE frames to the address
+/// of the recipient; the Resource — LINK frames to the `link_id`. Therefore the two arms of this
+/// module differ by exactly one argument (`push`), and their expectation is
+/// mirrored: with the context — zero SINGLE frames, without it — several of them.
+/// The pair is mandatory: a single green arm "there are LINK frames" would be correct
+/// also for a scene where the splitting had silently gone off as well.
 ///
-/// Замер 2026-09-02 на одном и том же грузе (`mls_commit`, signed-wire
-/// **3148 Б**): Resource — **9 кадров, максимум 475 Б**; нарезка — **16
-/// кадров, максимум 473 Б**. 475 — это ровно `ORIGINATOR_WIRE_MAX`, то есть
-/// Resource-путь садится на потолок без зазора, и запаса на будущий рост
-/// LINK-заголовка у него нет.
+/// The measurement of 2026-09-02 on the same payload (`mls_commit`, signed wire
+/// **3148 B**): the Resource — **9 frames, max 475 B**; splitting — **16
+/// frames, max 473 B**. 475 is exactly `ORIGINATOR_WIRE_MAX`, that is,
+/// the Resource path sits on the ceiling without a margin, and it has no reserve for future growth
+/// of the LINK header.
 #[cfg(test)]
 mod group_meta_resource_push {
     use super::*;
@@ -5170,8 +5191,8 @@ mod group_meta_resource_push {
     use min_packet::{DataPacket, DataTarget};
     use std::sync::{Arc, Mutex};
 
-    /// Транспорт-отвод: кадр никуда не едет, но остаётся в списке. Длину не
-    /// режет — рука меряет РАЗМЕР, а не потерю.
+    /// A transport tap: the frame goes nowhere, but stays in the list. It does not cut the
+    /// length — the arm measures the SIZE, not the loss.
     struct TapTransport {
         sent: Arc<Mutex<Vec<Vec<u8>>>>,
     }
@@ -5202,12 +5223,12 @@ mod group_meta_resource_push {
         (pid, dest, pub32)
     }
 
-    /// Полный MLS-handshake ровно до состояния `Established` у ОТПРАВИТЕЛЯ:
-    /// именно его читает `RatchetRegistry::established_link_id`, то есть
-    /// именно он и есть «Link к адресату поднят» в терминах узла. Сцена
-    /// собирается настоящим handshake'ом, а не вставкой записи в реестр:
-    /// подделанная запись сказала бы «да» и тогда, когда у узла её быть не
-    /// может.
+    /// A full MLS handshake up to the `Established` state on the SENDER's side:
+    /// exactly this is what `RatchetRegistry::established_link_id` reads, that is,
+    /// exactly this is "the Link to the addressee is up" in the node's terms. The scene
+    /// is assembled by a real handshake, not by inserting a record into the registry:
+    /// a forged record would say "yes" even at a time when the node
+    /// cannot have one.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn established_sender(
         alice_pid: &PrivateIdentity,
@@ -5301,9 +5322,9 @@ mod group_meta_resource_push {
         alice
     }
 
-    /// Живая сессия Link'а под тем же ключом, апгрейженная к `peer`: из неё
-    /// Resource-путь берёт ключ, роль и RTT. Мета едет Resource'ом только по
-    /// апгрейженному Link'у (TASK-229).
+    /// A live session of the Link under the same key, upgraded to `peer`: from it the
+    /// Resource path takes the key, the role and the RTT. Meta travels as a Resource only over
+    /// an upgraded Link (TASK-229).
     fn upgraded_link_session(
         link_id: [u8; 16],
         link_key: [u8; 64],
@@ -5349,17 +5370,18 @@ mod group_meta_resource_push {
         reg
     }
 
-    /// Групповая мета заведомо за бюджетом одного кадра: `mls_commit` на
-    /// 3000 Б. Число выбрано не «покрупнее», а под гейт: оно ниже
-    /// `MAX_COMMIT_BYTES` (иначе поле вырезалось бы молча) и выше
-    /// `ORIGINATOR_WIRE_MAX`, то есть ветка превышения ОБЯЗАНА исполниться.
+    /// Group meta is certainly over the budget of one frame: `mls_commit` at
+    /// 3000 B. The number was chosen not "larger" but for the gate: it is below
+    /// `MAX_COMMIT_BYTES` (otherwise the field would be cut silently) and above
+    /// `ORIGINATOR_WIRE_MAX`, so the overrun branch MUST execute.
     fn oversize_group_meta(me: &PrivateIdentity, dest: [u8; ADDRESS_LEN]) -> Vec<u8> {
-        // Начинка НЕсжимаемая, и это не украшение: `min-resource` жмёт груз
-        // перед нарезкой, и повторяющийся байт схлопывал бы 3000 Б в одну
-        // часть — рука отчиталась бы «Resource уложился в бюджет», ни разу
-        // не пройдя многочастную ветку. Замер до правки: `frames=2`,
-        // `max=285`. Генератор детерминированный: сцена обязана быть одной и
-        // той же от прогона к прогону.
+        // The filling is NOT compressible, and this is not decoration: `min-resource` compresses
+        // the payload
+        // before splitting, and a repeating byte would collapse 3000 B into one
+        // part — the arm would report "the Resource fit the budget" without ever
+        // passing through the multi-part branch. The measurement before the fix: `frames=2`,
+        // `max=285`. The generator is deterministic: the scene must be the same
+        // from run to run.
         let commit = incompressible(3000);
         assert!((commit.len() as u64) < min_lxmf::MAX_COMMIT_BYTES);
         let wire = min_lxmf::build_mls_commit(me, dest, 1.0, &commit).expect("fits the cap");
@@ -5534,23 +5556,23 @@ mod group_meta_resource_push {
         ));
     }
 
-    /// Кадр разобрать и сказать, кому он адресован. `None` — это не Data
-    /// (в этих сценах не встречается, но молчаливое «не Single» было бы
-    /// ложью в пользу лечения).
+    /// Parse the frame and say to whom it is addressed. `None` — this is not Data
+    /// (it does not occur in these scenes, but a silent "not Single" would be
+    /// a lie in favour of the cure).
     fn target_of(frame: &[u8]) -> DataTarget {
         DataPacket::from_bytes(frame)
             .expect("каждый кадр этих сцен — Data")
             .target
     }
 
-    /// Рука с контекстом: Link поднят ⇒ мета уезжает Resource'ом, ни одного
-    /// SINGLE-кадра не порождено, и КАЖДЫЙ кадр обеих сторон передачи влезает
-    /// в бюджет originator'а.
+    /// The arm with the context: the Link is up ⇒ the meta travels as a Resource, not a single
+    /// SINGLE frame is generated, and EVERY frame of both sides of the transfer fits
+    /// into the originator's budget.
     ///
-    /// Справка об исполнении здесь двойная и обе половины обязательны:
-    /// приёмник СОБРАЛ ровно тот байтовый wire, который отправляли (значит
-    /// путь пройден целиком, а не оборвался на объявлении), и число
-    /// измеренных кадров больше одного (значит мерили не только ADV).
+    /// The execution proof here is double, and both halves are mandatory:
+    /// the receiver ASSEMBLED exactly the byte wire that was sent (so the path
+    /// was traversed in full, and did not break off at the announcement), and the number of
+    /// measured frames is more than one (so not only the ADV was measured).
     #[tokio::test]
     async fn oversize_meta_goes_by_resource_when_a_link_is_up() {
         let (alice_pid, alice_dest, alice_pub) = ident("lxmf");
@@ -5600,10 +5622,10 @@ mod group_meta_resource_push {
         .await;
         assert_eq!(outcome, OpportunisticSend::Sent);
 
-        // Догоняем передачу до конца тем же способом, каким её гоняет
-        // `node_loop`: ответы приёмника заворачиваем в `new_for_link`, кадры
-        // считаем по дороге. Без этого рука померила бы один ADV и объявила
-        // бюджет соблюдённым, ничего не зная о частях.
+        // We drive the transfer to the end the same way `node_loop` does:
+        // the receiver's replies are wrapped in `new_for_link`, the frames are
+        // counted along the way. Without this the arm would measure one ADV and declare
+        // the budget respected, knowing nothing about the parts.
         let mut rx =
             ResourceLinkContext::new(link_key, link_id, crate::events::LinkRole::Responder);
         let mut frames: Vec<Vec<u8>> = Vec::new();
@@ -5640,8 +5662,8 @@ mod group_meta_resource_push {
             Some(&wire[..]),
             "справка об исполнении: приёмник обязан собрать ровно отправленный wire"
         );
-        // Порог не «больше одного»: у однокадровой передачи бюджет частей не
-        // измерялся бы вовсе. Замер этой сцены — 9 кадров при wire 3148 Б.
+        // The threshold is not "more than one": a single-frame transfer would have no
+        // part budget measured at all. The measurement of this scene — 9 frames at wire 3148 B.
         assert!(
             frames.len() >= 4,
             "справка об исполнении: частей почти не было (кадров {}) — груз              сжался, и многочастная ветка не пройдена",
@@ -5670,17 +5692,18 @@ mod group_meta_resource_push {
         );
     }
 
-    /// `GROUP-SIZE-CEILING-IS-SILENT`: мета, которую видит ТОЛЬКО разбор
-    /// носителя. Welcome между двумя потолками (за `MAX_WELCOME_BYTES`, под
-    /// `MAX_WELCOME_CARRIED_BYTES`) — ровно тот класс, ради которого шаг 2 и
-    /// делался.
+    /// `GROUP-SIZE-CEILING-IS-SILENT`: meta that ONLY the carrier's parse sees. A Welcome between
+    /// two
+    /// ceilings (above `MAX_WELCOME_BYTES`, below `MAX_WELCOME_CARRIED_BYTES`) — exactly the class
+    /// `MAX_WELCOME_CARRIED_BYTES`) — exactly the class for whose sake step 2
+    /// was done.
     ///
-    /// Рука сторожит send-половину: гейт нарезки разбирает СОБСТВЕННЫЙ wire,
-    /// и разбери он его потолками одиночного пакета — `is_segmentable_group_meta`
-    /// вернул бы `false`, нарезка не состоялась бы, и негабарит уехал бы
-    /// одним кадром. Различитель — не «ушло», а ЧИСЛО кадров за бюджетом.
+    /// The arm guards the send half: the splitting gate parses its OWN wire,
+    /// and if it parsed it with the single-packet ceilings — `is_segmentable_group_meta`
+    /// would return `false`, the splitting would not take place, and the oversize would go
+    /// as one frame. The distinguisher is not "sent", but the NUMBER of frames over the budget.
     fn carried_group_meta(me: &PrivateIdentity, dest: [u8; ADDRESS_LEN]) -> Vec<u8> {
-        // Несжимаемая начинка по той же причине, что у `oversize_group_meta`.
+        // An incompressible filling for the same reason as in `oversize_group_meta`.
         let welcome: Vec<u8> = (0..12_000u32)
             .map(|i| {
                 let mut x = i.wrapping_mul(2_654_435_761);
@@ -5695,8 +5718,8 @@ mod group_meta_resource_push {
             "предусловие сцены: Welcome обязан лежать МЕЖДУ двумя потолками"
         );
         let wire = min_lxmf::build_mls_welcome(me, dest, 1.0, &welcome).expect("under carried cap");
-        // Предусловие, которым рука и отличает два разбора: строгий не видит
-        // здесь групповой меты вовсе, разбор носителя — видит.
+        // A precondition by which the arm tells the two parses apart: the strict one does not see
+        // group meta here at all, the carrier parse sees it.
         assert!(
             !is_segmentable_group_meta(&min_lxmf::parse(&wire).expect("parse")),
             "предусловие сцены: потолок одиночного пакета обязан вырезать поле"
@@ -5745,9 +5768,9 @@ mod group_meta_resource_push {
         assert_eq!(outcome, OpportunisticSend::Sent);
 
         let frames = sent.lock().expect("mutex").clone();
-        // Справка об исполнении: нарезка wire'а 12 КБ по чанку
-        // `GROUP_META_FRAG_CHUNK_BYTES` обязана дать десятки кадров, а не
-        // один. Один кадр — это ровно тот исход, который даёт строгий разбор.
+        // Execution proof: splitting a 12 KB wire by a chunk of
+        // `GROUP_META_FRAG_CHUNK_BYTES` must give dozens of frames, not
+        // one. One frame is exactly the outcome that the strict parse gives.
         assert!(
             frames.len() > 40,
             "нарезка не исполнилась: кадров {} при wire {} Б",
@@ -5767,12 +5790,12 @@ mod group_meta_resource_push {
         );
     }
 
-    /// Контрфактная рука: тот же самый вызов с ВЫКЛЮЧЕННЫМ Resource-контекстом
-    /// (`push = None`). Пол части 1 обязан остаться на месте — мета уезжает
-    /// нарезкой SINGLE-кадров, и ни один из них не за бюджетом.
+    /// The counterfactual arm: the same call with the Resource context SWITCHED OFF
+    /// (`push = None`). The floor of part 1 must remain in place — the meta goes
+    /// by splitting into SINGLE frames, and none of them is over the budget.
     ///
-    /// Без этой руки зелёная соседка означала бы лишь «что-то уехало»: она не
-    /// отличила бы лечение от подмены одного пути другим.
+    /// Without this arm the green neighbour would mean only "something went out": it would not
+    /// tell the cure apart from swapping one path for another.
     #[tokio::test]
     async fn without_a_link_the_same_meta_still_goes_segmented() {
         let (alice_pid, alice_dest, _alice_pub) = ident("lxmf");
@@ -5810,7 +5833,7 @@ mod group_meta_resource_push {
         assert_eq!(outcome, OpportunisticSend::Sent);
 
         let frames = sent.lock().expect("mutex").clone();
-        // Замер этой сцены — 16 кадров при wire 3148 Б и чанке
+        // The measurement of this scene — 16 frames at wire 3148 B and a chunk
         // `GROUP_META_FRAG_CHUNK_BYTES`.
         assert!(
             frames.len() >= 4,
@@ -6694,7 +6717,7 @@ mod role_change_delivery {
         assert!(bob.may_invite(&gid), "Bob invites as an admin");
     }
 
-    /// TASK-170 (т): Carol waits for her part B while Alice sends one group
+    /// TASK-170 (t): Carol waits for her part B while Alice sends one group
     /// message and makes two Commits; the message waits as plaintext, the
     /// Commits as signed LXMFs, and the release puts the Commits first.
     /// Whichever order Carol takes them in, the message opens: a catch-up
@@ -9276,7 +9299,7 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().pair_unproven_bytes, 2);
     }
 
-    /// §7.3, acceptance (б): B lost the pair and shows life — the message
+    /// §7.3, acceptance (b): B lost the pair and shows signs of life — the message
     /// goes unproven, the pair is dropped, and the group message goes again
     /// as a catch-up under a new seed. B's ack starts the backoff over.
     #[tokio::test]
@@ -9327,7 +9350,7 @@ mod pair_carry_direct_tests {
         );
     }
 
-    /// TASK-231, acceptance (б) at the node: B lost the pair *and* the Link
+    /// TASK-231, acceptance (b) at the node: B lost the pair *and* the Link
     /// the resend rode — it restarted. The resend goes unacked while B shows
     /// life: it goes again, on a new Link rather than the one B forgot, and
     /// a second miss on the same SPK makes it stale.
@@ -9421,7 +9444,7 @@ mod pair_carry_direct_tests {
         );
     }
 
-    /// §7.3, acceptance (б′): B offline — no sign of life, no verdict; the
+    /// §7.3, acceptance (b'): B offline — no sign of life, no verdict; the
     /// pair stays and so does the message.
     #[tokio::test]
     async fn an_offline_peer_keeps_its_pair() {
@@ -9511,7 +9534,7 @@ mod pair_carry_direct_tests {
         assert!(scene.out.take().is_empty(), "nothing sent");
     }
 
-    /// §7.3 dead SPK, acceptance (м) at the node: two transfers on B's SPK
+    /// §7.3 dead SPK, acceptance (m) at the node: two transfers on B's SPK
     /// go unacked while B shows life. The SPK is stale: their messages and
     /// the next one wait, part B is pulled from B, and B's part B releases
     /// all three as one catch-up.
@@ -9556,7 +9579,7 @@ mod pair_carry_direct_tests {
         assert_eq!(bodies, [&b"one"[..], &b"two"[..], &b"three"[..]]);
     }
 
-    /// §7.3 dead SPK, acceptance (б′): B offline — no sign of life, the SPK
+    /// §7.3 dead SPK, acceptance (b'): B offline — no sign of life, the SPK
     /// stays fit and the next message goes on it.
     #[tokio::test]
     async fn an_offline_peer_keeps_its_spk() {
@@ -9949,7 +9972,7 @@ mod pair_carry_direct_tests {
     }
 }
 
-/// TASK-170 §3.0 step 4в: a storage node takes its clients' own bundles off
+/// TASK-170 §3.0 step 4b: a storage node takes its clients' own bundles off
 /// their sync Links and serves them from its cache to anyone with a Link.
 mod bundle_relay_node_tests {
     use super::delivery_tick_establish_tests::minimal_state;
@@ -10929,7 +10952,7 @@ mod bundle_relay_node_tests {
             .is_some_and(|row| row.is_pq_bound() && row.prekey.is_some()));
     }
 
-    /// TASK-170 (е): a message held until its sender's bundle verifies it,
+    /// TASK-170 (e): a message held until its sender's bundle verifies it,
     /// and a send held until its peer's bundle seals it, are asked of a
     /// member of a shared group past the owner and the storage node, as a
     /// send under a pair is; the member's answer binds the peer and the
@@ -11347,7 +11370,7 @@ mod bundle_relay_node_tests {
             "on to the storage node"
         );
     }
-    /// TASK-170 (е): a message held until its sender's bundle verifies it,
+    /// TASK-170 (e): a message held until its sender's bundle verifies it,
     /// and a send held until its addressee's bundle seals it, wait on the
     /// storage node as a send under a pair does. Found at scale: 30 members
     /// invited behind one relay all pulled the owner's bundle directly, the
@@ -11448,7 +11471,7 @@ mod bundle_relay_node_tests {
             assert!(row.is_pq_bound(), "{waits}: B's bundle is bound");
         }
     }
-    /// TASK-170 (е): the owner's "busy" holds every retry loop of a direct
+    /// TASK-170 (e): the owner's "busy" holds every retry loop of a direct
     /// pull — the send wait's, the held message's and the held sends' —
     /// off the owner until the time it named. Found at scale: 30 members
     /// restarted pulls of each other's bundles as each pull died, up to 405
@@ -11532,7 +11555,7 @@ mod bundle_relay_node_tests {
         }
     }
 
-    /// TASK-170 (е): the owner's "busy" holds a one-shot pull too — the one
+    /// TASK-170 (e): the owner's "busy" holds a one-shot pull too — the one
     /// an inbound message, a handshake, a command, a Link upgrade or a send's
     /// prekey top-up starts — as it holds the retry loops: every direct pull
     /// starts in `initiate_bundle_pull`.
@@ -11567,7 +11590,7 @@ mod bundle_relay_node_tests {
         }
     }
 
-    /// TASK-170 (е): a pull the owner answered "busy" stops repeating its
+    /// TASK-170 (e): a pull the owner answered "busy" stops repeating its
     /// request on that Link. The repeat is for a request lost on the way;
     /// a "busy" proves it arrived, and each repeat would ask the owner again
     /// before the time it named.
@@ -11626,10 +11649,10 @@ mod bundle_relay_node_tests {
         assert_eq!(requests, 0, "no request repeated to a busy owner");
     }
 
-    /// TASK-170 (е): a message that comes as a Link Resource from a sender
+    /// TASK-170 (e): a message that comes as a Link Resource from a sender
     /// whose bundle this node lacks starts the pull of that bundle, as a
     /// single packet does — also when it is too big to hold, so the copy is
-    /// lost but the sender's resend verifies. Found by scene (п) under load:
+    /// lost but the sender's resend verifies. Found by scene (p) under load:
     /// B, back from a restart that lost A's binding, refused A's 60 000 B
     /// messages 24 times and never pulled A's bundle; the co-member pre-pull
     /// this change removed used to hide it. A sender that said "busy" is not
@@ -11694,7 +11717,7 @@ mod bundle_relay_node_tests {
         }
     }
 
-    /// TASK-170 (е): the kp_req retry pulls an invitee's bundle every
+    /// TASK-170 (e): the kp_req retry pulls an invitee's bundle every
     /// `KP_REQ_RETRY_INTERVAL` while it is missing, so it too waits out the
     /// owner's "busy" before asking again.
     #[tokio::test(start_paused = true)]
