@@ -32,10 +32,10 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * UI-REDESIGN M1: Telegram-style folder-tabs над лентой (design-track).
- * Фильтрует unified-feed по типу [FeedItem]. «Все» = всё; «Личные» = Direct;
- * «Группы» = Group; «Каналы» = Channel. Активная вкладка — teal-подчёркивание
- * + filled-бейдж счётчика.
+ * UI-REDESIGN M1: Telegram-style folder tabs over the feed (design track).
+ * Filters the unified feed by [FeedItem] type. "All" = all; "Personal" = Direct;
+ * "Groups" = Group; "Channels" = Channel. The active tab has a teal underline
+ * + a filled counter badge.
  */
 enum class ChatFolder(val labelRes: Int) {
     All(R.string.folder_all),

@@ -2,7 +2,7 @@
 package org.min.android
 
 /**
- * TASK-182 п. 13: «Без уведомлений» for groups and channels. Keys are
+ * TASK-182 item 13: "Mute notifications" for groups and channels. Keys are
  * `FeedItem.groupKey` / `FeedItem.channelKey` (`"g:<group_id>"`,
  * `"c:<roster_id>"`). A 1:1 chat keeps its own mute in [ContactStore]
  * (`contact.<hash>.muted`), which predates this store and is not moved.

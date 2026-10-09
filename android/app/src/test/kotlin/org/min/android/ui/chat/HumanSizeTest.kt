@@ -10,7 +10,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * TASK-190: sizes were written with units fixed in code — "МБ/КБ" in the
+ * TASK-190: sizes were written with units fixed in code — "MB/KB" in the
  * image dialog whatever the language, "KB" on file and voice chips even in
  * Russian. A size now reads in the language of the device.
  */

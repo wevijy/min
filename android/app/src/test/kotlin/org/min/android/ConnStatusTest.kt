@@ -5,16 +5,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * CONN-STATUS-1: единый источник истины статуса связи для UI.
- * Чистая логика — plain JVM. Раньше ChatScreen показывал статичное
- * «via Wi-Fi» независимо от реального состояния (конфликт с NetworkBanner).
+ * CONN-STATUS-1: a single source of truth for the connection status in the UI.
+ * Pure logic — plain JVM. Previously ChatScreen showed a static
+ * "via Wi-Fi" regardless of the real state (conflict with NetworkBanner).
  */
 class ConnStatusTest {
 
     @Test
     fun peer_connected_is_connected() {
         assertEquals(ConnStatus.CONNECTED, connStatusOf(peers = 1, nodeRunning = true))
-        // Пир есть → CONNECTED, даже если флаг nodeRunning почему-то false.
+        // A peer exists → CONNECTED, even if the nodeRunning flag is somehow false.
         assertEquals(ConnStatus.CONNECTED, connStatusOf(peers = 3, nodeRunning = false))
     }
 
