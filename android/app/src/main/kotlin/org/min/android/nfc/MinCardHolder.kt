@@ -2,38 +2,38 @@
 package org.min.android.nfc
 
 /**
- * ONBOARD-1-NFC: что именно отдаёт HCE-сервис прямо сейчас.
+ * ONBOARD-1-NFC: what exactly the HCE service hands out right now.
  *
- * HCE-сервис поднимает СИСТЕМА, а не мы: `HostApduService` живёт в нашем
- * процессе, но инстанцируется NFC-стеком в момент касания. Передать ему
- * аргумент неоткуда — отсюда общий на процесс держатель.
+ * The HCE service is started by the SYSTEM, not by us: `HostApduService` lives in our
+ * process, but the NFC stack instantiates it at the moment of a tap. There is no way to
+ * pass it an argument — hence a per-process holder.
  *
- * **Дефолт — не отдавать.** Сервис зарегистрирован в манифесте постоянно, и
- * без этого флага телефон раздавал бы визитку любому ридеру, пока экран
- * включён и разблокирован. Пустой держатель = `6985` в ответ на SELECT.
+ * **Default — hand nothing out.** The service is registered in the manifest permanently, and
+ * without this flag the phone would hand the card to any reader while the screen is
+ * on and unlocked. An empty holder = `6985` in response to SELECT.
  *
- * Байты визитки не секретны (тот же публичный материал уходит по запросу
- * бандла), поэтому вопрос тут не в утечке ключей, а в том, что визитка
- * связывает адрес с ФИЗИЧЕСКИМ присутствием: молчаливая раздача превращала
- * бы карман в маячок.
+ * The card bytes are not secret (the same public material goes out on a bundle request),
+ * so the concern is not a key leak but that the card ties the address to PHYSICAL
+ * presence: silent handing-out would turn a pocket into
+ * a beacon.
  */
 object MinCardHolder {
 
     @Volatile
     private var card: ByteArray? = null
 
-    /** Включить режим «показать»: с этого момента SELECT получает визитку. */
+    /** Enable "show" mode: from this moment SELECT gets the card. */
     fun arm(card: ByteArray) {
         this.card = card
     }
 
     /**
-     * Собрать визитку через [build] и взвести держатель, только если процесс
-     * всё ещё на переднем плане (TASK-213). Сборка идёт на IO и может
-     * пережить ON_STOP: тот снимает пустой держатель, и взведение после него
-     * раздавало бы визитку в фоне. Вызывать с главного потока — там же
-     * приходит ON_STOP, поэтому проверка [inForeground] и `arm` идут одним
-     * шагом. `true` — взведён.
+     * Build the card via [build] and arm the holder, only if the process
+     * is still in the foreground (TASK-213). The build runs on IO and may
+     * outlive ON_STOP: that clears the empty holder, and arming after it would
+     * hand the card out in the background. Call from the main thread — ON_STOP
+     * also arrives there, so the [inForeground] check and `arm` run in one
+     * step. `true` — armed.
      */
     suspend fun armAfter(build: suspend () -> ByteArray?, inForeground: () -> Boolean): Boolean {
         val built = build() ?: return false
@@ -42,14 +42,14 @@ object MinCardHolder {
         return true
     }
 
-    /** Выключить режим «показать». Вызывать при уходе с экрана. */
+    /** Disable "show" mode. Call when leaving the screen. */
     fun disarm() {
         card = null
     }
 
-    /** Визитка, если режим «показать» включён; иначе `null`. */
+    /** The card, if "show" mode is on; otherwise `null`. */
     fun armedCard(): ByteArray? = card
 
-    /** Включён ли режим «показать» — для индикации в UI. */
+    /** Whether "show" mode is on — for the UI indicator. */
     val isArmed: Boolean get() = card != null
 }

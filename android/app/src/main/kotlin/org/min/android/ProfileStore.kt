@@ -4,38 +4,38 @@ package org.min.android
 import org.min.android.ui.components.AvatarColor
 
 /**
- * MSGR-PROFILE: персистентный **локальный** профиль пользователя — статус-
- * текст, выбранный акцент аватара (hue-override) и локально выбранное фото
- * (content-URI). Все значения device-local UI-метки (как alias в
- * [ContactStore]) — НЕ сетевой артефакт; выкладка профиля пирам по wire —
- * отдельная отложенная фича (LXMF profile exchange).
+ * MSGR-PROFILE: the persistent **local** user profile — status
+ * text, the chosen avatar accent (hue override) and a locally chosen photo
+ * (content URI). All values are device-local UI labels (like the alias in
+ * [ContactStore]) — NOT a network artifact; publishing it to peers is
+ * a separate deferred feature (LXMF profile exchange).
  *
- * Backing — тот же [ContactPrefs]-шов, что у [ContactStore], обёрнутый
- * [SealingContactPrefs] (SEC-1c, Keystore AES-256-GCM) на call-site. Ключи
- * привязаны к **активной identity** (namespace "profile.<id>.*") — у каждой
- * identity свой профиль. При переименовании профиль переносится на новое
- * имя ([migrate], вызывается из `IdentityViewModel.renameProfile`).
+ * Backing is the same [ContactPrefs] seam as [ContactStore], wrapped in
+ * [SealingContactPrefs] (SEC-1c, Keystore AES-256-GCM) at the call site. Keys are
+ * bound to the **active identity** (namespace "profile.<id>.*") — each identity has its own
+ * profile. On rename the profile is moved to the new name ([migrate], called from
+ * `IdentityViewModel.renameProfile`).
  *
- * Фото хранится **байтами** (WebP, base64 в sealed-prefs). Прежняя схема —
- * строка content-URI — измерена и опровергнута единицей 16: URI из
- * photo-picker'а выдаётся с ВРЕМЕННЫМ грантом, и после перезапуска
- * приложения чтение падает (`SecurityException: does not have permission to
- * access picker uri`), а фото молча превращается обратно в инициал. Те же
- * байты уезжают пиру (`min:avatar`), поэтому источник у фото один.
+ * The photo is stored as **bytes** (WebP, base64 in the sealed prefs). The previous scheme —
+ * a content-URI string — was measured and refuted by unit 16: a URI from the
+ * photo picker is issued with a TEMPORARY grant, and after an app restart reading
+ * fails (`SecurityException: does not have permission to
+ * access picker uri`), and the photo silently turns back into the initial. The same
+ * bytes go to the peer (`min:avatar`), so the photo has one source.
  */
 class ProfileStore(private val prefs: ContactPrefs) {
 
     private fun statusKey(id: String) = "profile.$id.status"
     private fun hueKey(id: String) = "profile.$id.hue"
     private fun colorKey(id: String) = "profile.$id.color"
-    /// Ключ прежней (опровергнутой) схемы — остался ради очистки в [clear].
+    /// Key of the previous (refuted) scheme — kept for cleanup in [clear].
     private fun avatarUriKey(id: String) = "profile.$id.avatar_uri"
     private fun avatarPhotoKey(id: String) = "profile.$id.avatar_webp"
 
-    /** Статус-текст профиля, либо `null` если не задан. */
+    /** The profile status text, or `null` if not set. */
     fun statusText(id: String): String? = prefs.getString(statusKey(id))
 
-    /** Задать/очистить статус. blank/`null` (после trim) — удалить запись. */
+    /** Set/clear the status. Blank/`null` (after trim) — remove the entry. */
     fun setStatusText(id: String, text: String?) {
         val trimmed = text?.trim()
         if (trimmed.isNullOrEmpty()) {
@@ -46,14 +46,14 @@ class ProfileStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * Выбранный акцент аватара (hue 0..359), либо `null` = авто (цвет
-     * деривится из имени, см. [org.min.android.ui.components.Avatar]). Битое
-     * значение → `null` (guard, без исключения).
+     * The chosen avatar accent (hue 0..359), or `null` = auto (the colour is
+     * derived from the name, see [org.min.android.ui.components.Avatar]). A broken
+     * value → `null` (a guard, without an exception).
      */
     fun avatarHueOverride(id: String): Int? =
         prefs.getString(hueKey(id))?.toIntOrNull()?.takeIf { it in 0..359 }
 
-    /** Задать/очистить hue-override. `null` или вне 0..359 — удалить (= авто). */
+    /** Set/clear the hue override. `null` or outside 0..359 — remove (= auto). */
     fun setAvatarHueOverride(id: String, hue: Int?) {
         if (hue != null && hue in 0..359) {
             prefs.putString(hueKey(id), hue.toString())
@@ -86,15 +86,15 @@ class ProfileStore(private val prefs: ContactPrefs) {
     private fun AvatarColor.isValid() = h in 0..359 && s in 0..100 && l in 0..100
 
     /**
-     * Фото профиля байтами (WebP ≤ потолка провода) либо `null`. Битая
-     * base64-строка читается как «фото нет» — экран не роняем.
+     * The profile photo as bytes (WebP ≤ the wire ceiling) or `null`. A broken
+     * base64 string is read as "no photo" — the screen is not crashed.
      */
     fun avatarPhoto(id: String): ByteArray? {
         val raw = prefs.getString(avatarPhotoKey(id)) ?: return null
         return runCatching { java.util.Base64.getDecoder().decode(raw) }.getOrNull()
     }
 
-    /** Задать/очистить фото профиля. `null`/пустой массив — удалить запись. */
+    /** Set/clear the profile photo. `null`/empty array — remove the entry. */
     fun setAvatarPhoto(id: String, bytes: ByteArray?) {
         if (bytes == null || bytes.isEmpty()) {
             prefs.remove(avatarPhotoKey(id))
@@ -103,7 +103,7 @@ class ProfileStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Стереть весь профиль активной identity (статус, акцент, фото). */
+    /** Wipe the whole profile of the active identity (status, accent, photo). */
     fun clear(id: String) {
         prefs.remove(statusKey(id))
         prefs.remove(hueKey(id))
@@ -113,10 +113,10 @@ class ProfileStore(private val prefs: ContactPrefs) {
     }
 
     /**
-     * MSGR-PROFILE: перенести профиль (статус/акцент/фото) со старого имени
-     * на новое после `identity_rename`. Ключи привязаны к имени, поэтому без
-     * миграции профиль «пропадает» при переименовании. Копирует только
-     * заданные поля, затем стирает старые. No-op при [oldId] == [newId].
+     * MSGR-PROFILE: move the profile (status/accent/photo) from the old name
+     * to the new one after `identity_rename`. The keys are bound to the name, so without a
+     * migration the profile "disappears" on rename. Copies only the set fields,
+     * then erases the old ones. No-op when [oldId] == [newId].
      */
     fun migrate(oldId: String, newId: String) {
         if (oldId == newId) return

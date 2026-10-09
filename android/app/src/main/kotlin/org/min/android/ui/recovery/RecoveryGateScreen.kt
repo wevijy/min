@@ -47,24 +47,24 @@ import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.theme.minColors
 
 /**
- * IDEXPORT #1 — экран re-auth (B2). Перекрывает ВЕСЬ UI пока
- * `RecoverySession.requires == true` (после logout'а). MainActivity
- * ставит этот gate ПЕРЕД APPLOCK LockGate (recovery фундаментальнее:
- * нет DEK → узел не работает → PIN не релевантен).
+ * IDEXPORT #1 — re-auth screen (B2). Covers the WHOLE UI while
+ * `RecoverySession.requires == true` (after a logout). MainActivity
+ * puts this gate BEFORE the APPLOCK LockGate (recovery is more fundamental:
+ * no DEK → the node does not work → the PIN is not relevant).
  *
- * Успех: FFI `recoveryUnwrapDek` → DEK → [IdentityDek.store] (re-wrap
- * живым Keystore-мастером, B2-инвариант: DEK байт-идентичен) →
- * [RecoverySession.completeReauth] (снять флаг) → авто-unlock APPLOCK
- * ([AppContainer.setUnlocked] — recovery-пароль строго сильнее
- * 4-12-цифр PIN) → [onReauthed] (Activity: startNodeService+bind).
+ * Success: FFI `recoveryUnwrapDek` → DEK → [IdentityDek.store] (re-wrap
+ * with the live Keystore master, B2 invariant: the DEK is byte-identical) →
+ * [RecoverySession.completeReauth] (clear the flag) → auto-unlock APPLOCK
+ * ([AppContainer.setUnlocked] — the recovery password is strictly stronger than
+ * a 4–12-digit PIN) → [onReauthed] (Activity: startNodeService+bind).
  *
- * Throttle = [RecoverySession.throttledReauth] по кривой
- * [AppLockCrypto.throttleDelayMs]; счётчик persistent (TASK-213: в
- * `remember` он обнулялся перезапуском приложения). Модель угроз: blob
- * Argon2id+Keystore-sealed, throttle тормозит лишь runtime-перебор.
+ * Throttle = [RecoverySession.throttledReauth] along the curve
+ * [AppLockCrypto.throttleDelayMs]; the counter is persistent (TASK-213: in
+ * `remember` it was reset by an app restart). Threat model: blob
+ * Argon2id+Keystore-sealed; the throttle only slows runtime brute force.
  *
- * Honest: recovery самого пароля НЕТ — забыл = вход невозможен,
- * но сообщения целы (SEC-1 шифрует их отдельно).
+ * Honest: there is NO recovery of the password itself — forgetting it = no login,
+ * but messages survive (SEC-1 encrypts them separately).
  */
 @Composable
 fun RecoveryGateScreen(
@@ -103,7 +103,7 @@ fun RecoveryGateScreen(
                         MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, password)
                     }
                 } catch (_: Exception) {
-                    // Любая ошибка FFI = «неверный пароль» (S2 From-маппинг).
+                    // Any FFI error = "wrong password" (S2 From mapping).
                     null
                 }
             }
@@ -114,15 +114,15 @@ fun RecoveryGateScreen(
                 busy = false
                 return@launch
             }
-            // Re-wrap под живой Keystore-мастер ДО снятия флага: краш
-            // между ними → next boot снова RecoveryGate, store идемпотентен.
+            // Re-wrap under the live Keystore master BEFORE clearing the flag: a crash
+            // in between → next boot shows RecoveryGate again, the store is idempotent.
             withContext(Dispatchers.IO) { IdentityDek.store(ctx, dek) }
             session.completeReauth()
-            AppContainer.setUnlocked(true) // recovery > PIN → авто-unlock APPLOCK
-            // SEC-9: recovery-путь тоже возрождает DEK в Rust-стороне (parallel
-            // с PIN-разблокировкой в MainActivity.onUnlocked). Свежеsтор'енный
-            // dek используем напрямую — повторный IdentityDek.load = тот же
-            // байт-в-байт.
+            AppContainer.setUnlocked(true) // recovery > PIN → auto-unlock APPLOCK
+            // SEC-9: the recovery path also revives the DEK on the Rust side (in parallel
+            // with PIN unlock in MainActivity.onUnlocked). The freshly stored
+            // dek is used directly — a repeat IdentityDek.load is the same
+            // byte for byte.
             MinApp.from(ctx).unlockNodeDekAsync(dek)
             onReauthed()
         }
@@ -165,9 +165,9 @@ fun RecoveryGateScreen(
             singleLine = true,
             enabled = !locked && !busy,
             visualTransformation = PasswordVisualTransformation(),
-            // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: без keyboardType
-            // сторонняя клавиатура получает recovery-пароль как обычный текст
-            // и вправе его запоминать — маскировка на это не влияет.
+            // `KEY-MATERIAL-TO-IME-NO-PASSWORD-KEYBOARD`: without keyboardType a
+            // third-party keyboard receives the recovery password as plain text
+            // and may remember it — masking has no effect on that.
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth(),
         )

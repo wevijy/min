@@ -7,17 +7,17 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 /**
- * MSGR-APPLOCK A1 — крипто-ядро app-lock'а. Чистые функции, БЕЗ
- * Android Keystore (sealing = A2 [AppLockVault]) и БЕЗ UI — полностью
- * plain-JVM unit-тестируемо.
+ * MSGR-APPLOCK A1 — the crypto core of app lock. Pure functions, WITHOUT
+ * the Android Keystore (sealing = A2 [AppLockVault]) and WITHOUT UI — fully
+ * plain-JVM unit-testable.
  *
- * Модель угроз: app-lock = deterrent против физического доступа к
- * РАЗблокированному устройству, поверх SEC-1 (at-rest-шифрование =
- * задача SEC-1, НЕ app-lock'а). PIN низкоэнтропийный (4–12 цифр) ⇒
- * хеш = **PBKDF2WithHmacSHA256, iters=100k** (defense-in-depth если
- * sealed-blob когда-нибудь утечёт; индустриальный стандарт для
- * low-entropy секретов), сам blob дополнительно Keystore-sealed в A2.
- * Сравнение — **константно-временное** ([MessageDigest.isEqual]).
+ * Threat model: app lock = a deterrent against physical access to an
+ * UNLOCKED device, on top of SEC-1 (at-rest encryption =
+ * the SEC-1 task, NOT the app lock's). The PIN is low-entropy (4–12 digits) ⇒
+ * the hash = **PBKDF2WithHmacSHA256, iters=100k** (defence in depth if the
+ * sealed blob ever leaks; the industry standard for low-entropy secrets),
+ * and the blob itself is additionally Keystore-sealed in A2.
+ * The comparison is **constant-time** ([MessageDigest.isEqual]).
  */
 object AppLockCrypto {
     private const val PBKDF2_ALGO = "PBKDF2WithHmacSHA256"
@@ -26,24 +26,24 @@ object AppLockCrypto {
     private const val HASH_LEN = HASH_BITS / 8 // 32
     private const val SALT_LEN = 16
 
-    /** Минимальная/максимальная длина PIN. 4 = UX-минимум (numpad), */
-    /** 12 = верхняя граница для security-conscious пользователя. */
+    /** Minimum/maximum PIN length. 4 = UX minimum (numpad), */
+    /** 12 = the upper bound for a security-conscious user. */
     private const val PIN_MIN = 4
     private const val PIN_MAX = 12
 
     private val rng = SecureRandom()
 
-    /** PIN валиден = только ASCII-цифры, длина [PIN_MIN]..[PIN_MAX]. */
+    /** A PIN is valid = ASCII digits only, length [PIN_MIN]..[PIN_MAX]. */
     fun isValidPin(pin: String): Boolean =
         pin.length in PIN_MIN..PIN_MAX && pin.all { it in '0'..'9' }
 
-    /** Свежая криптослучайная соль ([SALT_LEN] байт). */
+    /** A fresh cryptographically random salt ([SALT_LEN] bytes). */
     fun newSalt(): ByteArray = ByteArray(SALT_LEN).also { rng.nextBytes(it) }
 
     /**
-     * PBKDF2-хеш PIN'а с солью. `pin.toCharArray()` (не `String`) —
-     * `PBEKeySpec` зануляет переданный массив через `clearPassword()`,
-     * минимизируя время жизни секрета в куче.
+     * PBKDF2 hash of the PIN with the salt. `pin.toCharArray()` (not `String`) —
+     * `PBEKeySpec` zeroes the passed array via `clearPassword()`,
+     * minimising the secret's lifetime on the heap.
      */
     fun hashPin(pin: String, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, HASH_BITS)
@@ -55,9 +55,9 @@ object AppLockCrypto {
     }
 
     /**
-     * Проверить PIN против `salt ‖ hash`-credential'а. Сравнение
-     * константно-временное ([MessageDigest.isEqual]) — без утечки по
-     * времени о количестве совпавших байт.
+     * Check a PIN against a `salt ‖ hash` credential. The comparison is
+     * constant-time ([MessageDigest.isEqual]) — with no timing leak about the
+     * number of matching bytes.
      */
     fun verifyPin(pin: String, credential: ByteArray): Boolean {
         val unpacked = unpack(credential) ?: return false
@@ -65,36 +65,36 @@ object AppLockCrypto {
         return MessageDigest.isEqual(hashPin(pin, salt), expected)
     }
 
-    /** Упаковать `salt(16) ‖ hash(32)` в один blob (для seal'а в A2). */
+    /** Pack `salt(16) ‖ hash(32)` into one blob (for sealing in A2). */
     fun pack(salt: ByteArray, hash: ByteArray): ByteArray = salt + hash
 
-    /** Распаковать credential. `null` = битая длина (порча/подмена). */
+    /** Unpack a credential. `null` = a bad length (corruption/tampering). */
     fun unpack(credential: ByteArray): Pair<ByteArray, ByteArray>? {
         if (credential.size != SALT_LEN + HASH_LEN) return null
         return credential.copyOfRange(0, SALT_LEN) to
             credential.copyOfRange(SALT_LEN, SALT_LEN + HASH_LEN)
     }
 
-    /** Создать credential для нового PIN (свежая соль + хеш, упаковано). */
+    /** Create a credential for a new PIN (a fresh salt + hash, packed). */
     fun makeCredential(pin: String): ByteArray {
         val salt = newSalt()
         return pack(salt, hashPin(pin, salt))
     }
 
     /**
-     * Задержка lockout'а перед следующей попыткой после
-     * `failedAttempts` подряд неверных вводов. Exp-backoff с
-     * потолком: 0→0, 1→1s, 2→5s, 3→30s, ≥4→60s.
+     * The lockout delay before the next attempt after
+     * `failedAttempts` consecutive wrong entries. Exponential backoff with
+     * a ceiling: 0→0, 1→1s, 2→5s, 3→30s, ≥4→60s.
      *
-     * Tradeoff (security↔UX): агрессивный lockout сильнее тормозит
-     * перебор 10^4 комбинаций, но штрафует fat-finger. Кривая
-     * щадит 1–2 промаха (типовая опечатка), резко растёт с 3-го.
+     * Tradeoff (security ↔ UX): an aggressive lockout slows brute force of 10^4
+     * combinations more, but penalises fat-finger errors. The curve
+     * spares 1–2 misses (a typical typo) and rises sharply from attempt 3 on.
      *
-     * Счётчик persistent (BUG-NEW-5): хранится в [SharedPreferences]
-     * и инкрементируется ДО самой проверки PIN'а (на verify-стороне
-     * в [AppLockVault.verify]). Это закрывает ADB-loop bypass — атакующий
-     * с `am force-stop` + re-spawn не может сбросить счётчик: значение
-     * закоммичено sync'но до того, как process успеет упасть.
+     * The counter is persistent (BUG-NEW-5): it is stored in [SharedPreferences]
+     * and incremented BEFORE the PIN check itself (on the verify side
+     * in [AppLockVault.verify]). This closes the ADB-loop bypass — an attacker
+     * with `am force-stop` + re-spawn cannot reset the counter: the value
+     * is committed synchronously before the process can die.
      */
     fun throttleDelayMs(failedAttempts: Int): Long = when {
         failedAttempts <= 0 -> 0L
