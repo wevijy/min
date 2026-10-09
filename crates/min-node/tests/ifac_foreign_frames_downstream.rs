@@ -1,40 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` — СТРАЖ закрытой дыры.
+//! `IFAC-NO-SEGMENT-PARSES-FOREIGN-FRAMES` — a GUARD for a closed hole.
 //!
-//! **Чем файл был.** Замером №2: прибор №1
-//! (`min-transport/tests/ifac_foreign_frames.rs`) показал, что 6.93% кадров
-//! соседа С IFAC-сегментом разбираются на узле БЕЗ сегмента, и вопрос был —
-//! какой путь исполняется дальше в настоящем `node_loop`. Гейт чужого сегмента
-//! (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`, `d2ff9ff`) срезал почти всё, но
-//! **не всё**: ветка маркера pre-auth стояла ВЫШЕ гейта и была его безусловным
-//! обходом для кадров, чей замаскированный первый байт совпал с `0xFF`
-//! (≈1 из 256, замер — 55 из 8000). Такие кадры уезжали наверх
-//! `PreauthFragment`'ом и попадали в pre-auth сборку.
+//! **What the file was.** Measurement #2: instrument #1
+//! (`min-transport/tests/ifac_foreign_frames.rs`) showed that 6.93% of frames from a
+//! neighbour WITH an IFAC segment are parsed on a node WITHOUT the segment, and the question was
+//! which path then runs in the real `node_loop`. The foreign-segment gate
+//! (`IFAC-NO-SEGMENT-RELAYS-FOREIGN-FRAMES`, `d2ff9ff`) cut almost everything, but
+//! **not everything**: the pre-auth marker branch stood ABOVE the gate and was its unconditional
+//! bypass for frames whose masked first byte matched `0xFF`
+//! (≈1 in 256, measured — 55 of 8000). Such frames went up as a
+//! `PreauthFragment` and entered the pre-auth assembly.
 //!
-//! **Что изменилось.** `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` увёл маркер на
-//! `0x0A` (бита 7 нет) и поставил гейт ПЕРВЫМ. Обхода не осталось: замер на
-//! 10 000 кадрах даёт **0 разборов**. Побочно закрыт и вход в pre-auth сборку
-//! для чужого мусора — это не было целью лечения и обнаружилось прогоном.
+//! **What changed.** `IFAC-WRAP-NOT-ROUNDTRIP-FOR-BIT7` moved the marker to
+//! `0x0A` (bit 7 is absent) and put the gate FIRST. No bypass remains: the measurement on
+//! 10 000 frames gives **0 parses**. As a side effect the entry into the pre-auth assembly
+//! for foreign garbage is also closed — this was not the goal of the fix and was found by the run.
 //!
-//! Ноль здесь обязан быть отличим от «прибор не исполнился», поэтому рядом
-//! стоит положительный контроль: тот же конвейер на СВОИХ кадрах обязан
-//! разбирать их все.
+//! A zero here must be distinguishable from "the instrument did not execute", so next to it
+//! stands a positive control: the same pipeline on OWN frames must
+//! parse all of them.
 //!
-//! Прибор — гистограмма `tracing`-событий узла плюс счётчики вызовов
-//! транспорта. Он видит ЛЮБУЮ ветку, которая что-нибудь пишет или шлёт, а не
-//! только ожидаемую: ноль в нём — это «узел на такой пакет ничего не сделал»,
-//! и отличить его от «прибор не исполнился» позволяет маркер-барьер
-//! (`PeerConnected` после последнего пакета: `node_loop` разбирает события
-//! строго по одному, поэтому его приход = все пакеты дообработаны).
+//! The instrument is a histogram of the node's `tracing` events plus call counters of the
+//! transport. It sees ANY branch that writes or sends something, not only the expected one:
+//! a zero in it means "the node did nothing with such a packet", and the marker barrier
+//! lets one tell it from "the instrument did not execute"
+//! (`PeerConnected` after the last packet: `node_loop` processes events
+//! strictly one at a time, so its arrival = all packets are processed).
 //!
-//! Две руки, обе читаются:
-//! * `transport.mode = Off` — только диспетчер;
-//! * `transport.mode = On`  — диспетчер + `relay_packet`.
-//!   Разность рук приписывает ветку релею, а не диспетчеру.
+//! Two arms, both read:
+//! * `transport.mode = Off` — the dispatcher only;
+//! * `transport.mode = On`  — the dispatcher + `relay_packet`.
+//!   The difference between the arms attributes the branch to the relay, not to the dispatcher.
 
-// Печать в stdout/stderr здесь — НАЗНАЧЕНИЕ файла (замерный стенд), а не
-// отладочный след. Правило «в библиотеке только tracing» (workspace-линт
-// print_stdout) к нему не относится, поэтому снято адресно, а не глобально.
+// Printing to stdout/stderr here is the PURPOSE of the file (a measurement stand),
+// not a debug trace.
+// The rule "only tracing in the library" (workspace lint print_stdout) does not apply to it,
+// so it is lifted targeted, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod common;
@@ -60,12 +61,12 @@ use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::Layer;
 
-/// Сколько кадров соседа построить. При доле разбора ≈6.9% это ≈690 пакетов,
-/// то есть ≈170 на каждую из четырёх комбинаций (target × hop-гейт) — хватает,
-/// чтобы ноль в любой из них читался как «ветки нет», а не как «не выпало».
+/// How many neighbour frames to build. At a parse share of ≈6.9% this is ≈690 packets,
+/// i.e. ≈170 for each of the four combinations (target × hop gate) — enough
+/// that a zero in any of them reads as "no branch", not as "did not come up".
 const FRAMES: usize = 10_000;
 
-// ---------------------------------------------------------------- сбор логов
+// ---------------------------------------------------------------- log collection
 
 type Histogram = Arc<Mutex<BTreeMap<String, usize>>>;
 
@@ -96,7 +97,7 @@ impl<S: tracing::Subscriber> Layer<S> for MessageCollector {
     }
 }
 
-// ------------------------------------------------------------ мок-транспорт
+// ------------------------------------------------------------ mock transport
 
 #[derive(Default, Debug)]
 struct Calls {
@@ -128,9 +129,9 @@ impl Transport for CountingTransport {
     }
 }
 
-// --------------------------------------------------------------- сцена
+// --------------------------------------------------------------- scene
 
-/// Кадр соседа С сегментом, уже прошедший `apply_outbound`.
+/// A neighbour frame WITH a segment, already passed through `apply_outbound`.
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
@@ -138,9 +139,9 @@ fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     apply_outbound(Some(tx_ifac), &raw).into_owned()
 }
 
-/// Сырые байты тех кадров, которые узел БЕЗ сегмента разберёт как пакет.
-/// Собираются один раз и переиспользуются обеими руками (пакет не `Clone`,
-/// байты — да), поэтому обе руки видят ОДНУ сцену.
+/// Raw bytes of those frames that the node WITHOUT a segment will parse as a packet.
+/// Built once and reused by both arms (the packet is not `Clone`,
+/// the bytes are), so both arms see ONE scene.
 fn parsable_foreign_frames(frames: usize) -> (usize, Vec<Vec<u8>>) {
     let theirs = IfacContext::new(Some("alpha"), Some("pw"), 16);
     let mut out = Vec::new();
@@ -154,10 +155,10 @@ fn parsable_foreign_frames(frames: usize) -> (usize, Vec<Vec<u8>>) {
     (frames, out)
 }
 
-/// Положительный контроль прибора: СВОИ кадры через тот же конвейер.
+/// Positive control of the instrument: OWN frames through the same pipeline.
 ///
-/// Строится тем же `wrapped_announce`, но БЕЗ чужого сегмента, поэтому байты
-/// идут как есть и обязаны разбираться все до одного.
+/// Built with the same `wrapped_announce`, but WITHOUT a foreign segment, so the bytes
+/// pass through as they are and must all parse.
 fn own_frames_that_parse(frames: usize) -> usize {
     let mut parsed = 0usize;
     for _ in 0..frames {
@@ -172,8 +173,8 @@ fn own_frames_that_parse(frames: usize) -> usize {
     parsed
 }
 
-/// Из чего состоит сцена. Печатается, чтобы счёт веток ниже сходился без
-/// остатка, а не «примерно».
+/// What the scene consists of. It is printed so that the branch count below adds up without a
+/// remainder, not "roughly".
 fn classify(raws: &[Vec<u8>]) -> BTreeMap<&'static str, usize> {
     let mut m: BTreeMap<&'static str, usize> = BTreeMap::new();
     for raw in raws {
@@ -207,11 +208,12 @@ struct ArmOutcome {
     fed: usize,
 }
 
-/// Прогнать `raws` через настоящий `node_loop` при заданном режиме релея.
+/// Run `raws` through a real `node_loop` with the given relay mode.
 ///
-/// Возвращает гистограмму логов узла и счётчики транспорта. **Падает**, если
-/// маркер-барьер не пришёл: без него нули в гистограмме означали бы «прибор не
-/// исполнился», и читать их было бы нельзя.
+/// Returns the node's log histogram and the transport counters. **Panics** if the
+/// marker barrier did not arrive: without it zeros in the histogram would mean
+/// "the instrument did not
+/// execute", and they could not be read.
 async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmOutcome {
     hist.lock().unwrap().clear();
 
@@ -222,8 +224,8 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
 
     let mut config = Config::default();
     config.transport.mode = mode;
-    // Собственный announce-тик не должен шуметь в гистограмме чаще, чем раз
-    // за прогон, и не должен конкурировать за очередь.
+    // The node's own announce tick must not make noise in the histogram more than once
+    // per run, and must not compete for the queue.
     config.announce.self_interval_secs = 3600;
 
     let cancel = CancellationToken::new();
@@ -270,12 +272,12 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
         fed += 1;
     }
 
-    // ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ. Тот же путь диспетчера (`node.rs:7435` →
-    // `handlers::handle_incoming_data`), но пакет адресован НАМ. Если бы
-    // молчание на 307 чужих Single-пакетах означало «диспетчер туда не
-    // ходит», этот кадр молчал бы тоже. Он обязан породить строку изнутри
-    // `handle_incoming_data` — тогда молчание остальных приписывается
-    // адресному гейту (`handlers.rs:396-398`), а не мёртвому прибору.
+    // POSITIVE CONTROL. The same dispatcher path (`node.rs:7435` →
+    // `handlers::handle_incoming_data`), but the packet is addressed to US. If
+    // silence on 307 foreign Single packets meant "the dispatcher does not go
+    // there", this frame would be silent too. It must produce a line from inside
+    // `handle_incoming_data` — then the silence of the others is attributed to the
+    // address gate (`handlers.rs:396-398`), not to a dead instrument.
     let control = DataPacket::new(control_dest, vec![0x5Au8; 160], 0);
     transport_tx
         .send(TransportEvent::Packet {
@@ -285,8 +287,8 @@ async fn run_arm(raws: &[Vec<u8>], mode: TransportMode, hist: Histogram) -> ArmO
         .await
         .expect("node_loop жив");
 
-    // Маркер-барьер: `node_loop` разбирает события по одному, поэтому его
-    // приход означает, что ВСЕ пакеты выше уже дообработаны.
+    // Marker barrier: `node_loop` processes events one at a time, so its
+    // arrival means that ALL packets above are already processed.
     transport_tx
         .send(TransportEvent::PeerConnected(from))
         .await
@@ -355,9 +357,9 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
         raws.len(),
         100.0 * raws.len() as f64 / fed_frames as f64
     );
-    // Положительный контроль: тот же `apply_inbound(None, …)` + тот же
-    // `try_parse_packet` на СВОИХ кадрах. Без него ноль выше неотличим от
-    // «сцена ничего не построила» или «парсер сломан».
+    // Positive control: the same `apply_inbound(None, …)` + the same
+    // `try_parse_packet` on OWN frames. Without it the zero above is indistinguishable from
+    // "the scene built nothing" or "the parser is broken".
     let control = own_frames_that_parse(64);
     println!("контроль (свои кадры)    : {control} из 64 разобралось");
     assert_eq!(
@@ -366,11 +368,12 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
          ноль на чужих кадрах ничего не значит"
     );
 
-    // Руки Off/On существуют затем, чтобы при РЕГРЕССЕ отчёт называл ветку —
-    // диспетчер это или релей. В норме кормить их нечем, и гонять их вхолостую
-    // значило бы держать в гейте полторы минуты ради нулей. Порядок такой:
-    // сначала диагностика, потом вердикт, — иначе стенд стал бы мёртвым кодом,
-    // который сам себя не проверит.
+    // The Off/On arms exist so that on a REGRESSION the report names the branch —
+    // the dispatcher or the relay. Normally there is nothing to feed them, and running them
+    // for nothing
+    // would mean holding the gate for a minute and a half for zeros. The order is this:
+    // diagnostics first, then the verdict — otherwise the stand would become dead code
+    // that does not check itself.
     if raws.is_empty() {
         println!("\nдо узла не доходит ни один чужой кадр — диагностировать нечего");
     } else {

@@ -1,30 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `LINK-BUDGET-PRODUCT` — прибор ДОСТИЖИМОСТИ: сколько из
-//! `MAX_RESPONDER_LINKS` непрошеных сессий противник реально доводит до
-//! `accept` через **боевой** путь узла — реестр, handshake, вытеснение.
+//! `LINK-BUDGET-PRODUCT` — the REACHABILITY instrument: how many of
+//! `MAX_RESPONDER_LINKS` unsolicited sessions the adversary actually drives to
+//! `accept` through the **production** node path — registry, handshake, eviction.
 //!
-//! Отдельный вопрос от `link_markup_budget.rs`. Тот считает, во что обходится
-//! состояние (619.5 КиБ на Link, 154.9 МиБ на 256); этот — **достижимо ли оно
-//! вообще**. Замер стоимости строил 256 приёмников напрямую, минуя реестр;
-//! здесь каждая сессия проходит `handle_incoming_link_request` (тот же вызов,
-//! что `node.rs`) и `on_link_packet` (тот же, что приём Resource'а в тике), а
-//! реестр сам вытесняет лишнее по `responder_victim`.
+//! A separate question from `link_markup_budget.rs`. That one counts what the
+//! state costs (619.5 KiB per Link, 154.9 MiB for 256); this one asks **whether it is
+//! reachable at all**. The cost measurement built 256 receivers directly, bypassing the registry;
+//! here every session goes through `handle_incoming_link_request` (the same call as
+//! `node.rs`) and `on_link_packet` (the same as Resource reception in the tick), and
+//! the registry evicts the excess itself by `responder_victim`.
 //!
-//! # Пред-регистрация (оба исхода названы ДО прогона)
+//! # Pre-registration (both outcomes named BEFORE the run)
 //!
-//! · до `accept` доходит **ровно `MAX_RESPONDER_LINKS`** одновременных
-//!   приёмников, и пик разметки растёт с их числом ⇒ произведение
-//!   ДОСТИЖИМО через живой узел, посылка слайса подтверждена, лечение нужно;
-//! · доходит **существенно меньше** (реестр душит раньше, вытеснение роняет
-//!   спутников агрессивнее ожидаемого) ⇒ посылка слайса ослаблена, и прежде
-//!   чем строить бюджет, надо пересмотреть, что именно он ловит.
+//! · up to `accept` **exactly `MAX_RESPONDER_LINKS`** simultaneous receivers arrive,
+//!   and the peak markup grows with their number ⇒ the product is
+//!   REACHABLE through a live node, the slice premise is confirmed, the fix is needed;
+//! · **substantially fewer** arrive (the registry chokes earlier, eviction drops
+//!   the satellites more aggressively than expected) ⇒ the slice premise is weakened, and before
+//!   building a budget, one must reconsider what exactly it catches.
 //!
-//! Это ЗАМЕР дефекта, а не приёмка лечения. Сегодня глобального бюджета нет,
-//! поэтому рука утверждает СЕГОДНЯШНЕЕ (уязвимое) поведение: все 256 сессий
-//! сосуществуют. Когда бюджет встанет, число упадёт — и рука покраснеет с
-//! текстом «правится ЗАМЕР»: это и будет приёмка лечения, на отдельном дереве.
+//! This is a MEASUREMENT of the defect, not an acceptance of the fix. Today there is no
+//! global budget,
+//! so the arm asserts TODAY's (vulnerable) behaviour: all 256 sessions coexist. When the budget
+//! is in place the number will drop — and the arm will turn red with the text
+//! "the MEASUREMENT is to be corrected": that will be the acceptance of the fix, on a
+//! separate tree.
 
-// Печать в stdout — назначение файла (замерный стенд).
+// Printing to stdout is the purpose of the file (the measurement stand).
 #![allow(clippy::print_stdout)]
 
 use min_identity::{Destination, PrivateIdentity};
@@ -69,9 +71,9 @@ fn from_addr() -> TransportAddr {
     TransportAddr::Tcp("127.0.0.1:4242".parse().unwrap())
 }
 
-/// Объявление на `size` байт; `m` пуст — самая дешёвая для противника форма,
-/// тела не будет. `tag` разводит resource-hash'и, иначе приёмник счёл бы их
-/// одним Resource'ом.
+/// A declaration of `size` bytes; `m` is empty — the cheapest form for the adversary,
+/// with no body. `tag` separates the resource hashes, otherwise the receiver would consider them
+/// one Resource.
 fn advertisement(size: usize, tag0: u8, tag1: u8) -> ResourceAdvertisement {
     ResourceAdvertisement {
         t: size as u64,
@@ -101,18 +103,18 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
     let transport = MockTransport { sent: sent.clone() };
     let mut registry = LinkRegistry::new();
 
-    // Спутник реестра, которым владеет node_loop: карта Resource-контекстов по
-    // link_id. При вытеснении node_loop роняет её запись
-    // (`forget_link_satellites`) — воспроизводим это здесь, иначе прибор
-    // померил бы состояние, которого у живого узла не бывает.
+    // A companion of the registry owned by node_loop: a map of Resource contexts by
+    // link_id. On eviction node_loop drops its entry
+    // (`forget_link_satellites`) — we reproduce that here, otherwise the instrument would
+    // measure a state that a live node never has.
     let mut resource_links: HashMap<[u8; 16], ResourceLinkContext> = HashMap::new();
 
     const EXTRA: usize = 64;
     let flood = MAX_RESPONDER_LINKS + EXTRA;
     let mut evictions = 0u64;
 
-    // Фаза 1 — handshake-флуд. Только поднимаем сессии; реестр вытесняет
-    // лишнее сам. Ключ каждой живой сессии кладём рядом с её контекстом.
+    // Phase 1 — handshake flood. We only bring sessions up; the registry evicts the
+    // excess itself. Each live session's key is stored alongside its context.
     let mut keys: HashMap<[u8; 16], [u8; 64]> = HashMap::new();
     for _ in 0..flood {
         let built = build_direct_link_request(dest.hash, responder.public().to_bytes());
@@ -145,10 +147,10 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
         );
     }
 
-    // Фаза 2 — на КАЖДОМ выжившем Link'е набить байтовый бюджет мелкими
-    // объявлениями. Это форма нападения, максимизирующая РАЗМЕТКУ (много
-    // частей), а не форма, максимизирующая объявленные тела. Каждое ADV идёт
-    // тем же `on_link_packet`, что боевой приём.
+    // Phase 2 — on EVERY surviving Link fill the byte budget with small
+    // announcements. This is an attack shape maximizing the MARKUP (many parts),
+    // not the shape maximizing declared bodies. Each ADV goes through the same
+    // `on_link_packet` as production reception.
     let each = MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES;
     let mut accepted_total = 0u64;
     let mut refused_total = 0u64;
@@ -166,7 +168,7 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
         }
     }
 
-    // Пик одновременных: живые приёмники по всем живым Link'ам.
+    // Peak of simultaneous: live receivers across all live Links.
     let live_links = resource_links.len();
     let live_receivers: usize = resource_links.values().map(|c| c.incoming_count()).sum();
     let declared: usize = resource_links
@@ -193,23 +195,23 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
         markup as f64 / 1048576.0
     );
 
-    // Справка об исполнении: без неё ноль ниже неотличим от «прибор не
-    // прогнал путь». На каждый LR обязан уйти LP.
+    // Proof of execution: without it a zero below is indistinguishable from "the instrument did
+    // not run the path". Each LR must have an LP sent.
     assert_eq!(
         *sent.lock().unwrap(),
         flood,
         "не на каждый LR ушёл LinkProof — handshake-путь исполнён не полностью"
     );
-    // Реестр встаёт РОВНО в потолок и держит его под продолжающимся флудом.
+    // The registry settles EXACTLY at the cap and holds it under continuing flood.
     assert_eq!(
         registry.responder_len(),
         MAX_RESPONDER_LINKS,
         "реестр не зафиксировался на потолке"
     );
 
-    // Главное число: столько непрошеных приёмников СОСУЩЕСТВУЕТ у живого узла.
-    // Сегодня — все до одного (256 Link'ов × 144 приёмника), потому что
-    // глобального бюджета нет; per-Link кап каждый из них пропускает.
+    // The main number: how many unsolicited receivers COEXIST in the live node.
+    // Today — all of them (256 Links × 144 receivers), because
+    // there is no global budget; the per-Link cap lets each of them through.
     let expected = MAX_RESPONDER_LINKS * MAX_INCOMING_RESOURCES;
     assert_eq!(
         live_links, MAX_RESPONDER_LINKS,
@@ -221,47 +223,47 @@ async fn how_many_unsolicited_sessions_reach_accept_through_a_live_node() {
          посылка слайса ослаблена; если этот assert покраснел ПОСЛЕ постройки \
          бюджета — правится ЗАМЕР, это приёмка лечения"
     );
-    // Разметка достижима и совпадает с независимым замером стоимости
-    // (link_markup_budget: 154.9 МиБ), с точностью до нижней границы формулы.
+    // The markup is reachable and matches the independent measurement of cost
+    // (link_markup_budget: 154.9 MiB), up to the lower bound of the formula.
     assert!(
         markup >= 140 * 1024 * 1024,
         "разметка {markup} Б < 140 МиБ — произведение через живой узел \
          недостижимо в ожидаемом объёме, посылка слайса под вопросом"
     );
-    // Ни один приёмник не должен упереться в бюджет БАЙТ: каждый на своём
-    // Link'е один и укладывается в MAX_INCOMING_BYTES. Отказы, если и есть, —
-    // не по байтам (это подтверждает, что 256 сессий держатся именно числом
-    // Link'ов, а не тем, что байтовый кап их срезал).
+    // No receiver must hit the BYTE budget: each one, on its own Link, fits into
+    // MAX_INCOMING_BYTES. Refusals, if any, are not due to bytes (this confirms that
+    // the 256 sessions are held up precisely by the NUMBER of Links,
+    // not by the byte cap cutting them down).
     assert!(
         declared <= live_links * MAX_INCOMING_BYTES,
         "объявленные байты превысили сумму per-Link бюджетов — сцена сломана"
     );
 }
 
-/// Кап держит произведение И не течёт при вытеснении.
+/// The cap holds the product AND does not leak when the registry evicts.
 ///
-/// Две руки, различающиеся ОДНИМ рычагом — возвращается ли бюджет на смерти
-/// Link'а (то, что `node.rs` делает в `forget_link_satellites`). Это
-/// исполняемая пред-регистрация самого опасного места слайса:
+/// Two arms differing by ONE lever — whether the budget is returned on the death of a
+/// Link (what `node.rs` does in `forget_link_satellites`). This is the executable
+/// pre-registration of the most dangerous spot of the slice:
 ///
-/// · **рука `with_release`** (боевая) — `level` бюджета отслеживает живую
-///   карту: принято ≈ cap, и `level == Σ живых declared`;
-/// · **рука `without_release`** (контрфакт) — бюджет НЕ возвращается на
-///   вытеснение. `level` НЕ уходит выше капа (его держит `can_admit` ПЕРЕД
-///   списанием), а **застревает НА капе**, пока живая карта пустеет: байты
-///   вытесненных Link'ов остаются занятыми навсегда, и новые легитимные Link'и
-///   голодают — их ADV отвергаются полным бюджетом. Ровно та утечка, что
-///   превратила бы потолок в постоянный отказ ценой 256 пакетов по 94 Б.
+/// · **the `with_release` arm** (production) — the budget `level` tracks the live map:
+///   admitted ≈ cap, and `level == Σ live declared`;
+/// · **the `without_release` arm** (counterfactual) — the budget is NOT returned on eviction.
+///   `level` does NOT go above the cap (it is held by `can_admit` BEFORE the debit), but
+///   **gets stuck AT the cap** while the live map empties: the bytes of evicted Links stay
+///   occupied forever, and new legitimate Links starve — their ADVs are rejected by the full
+///   budget. Exactly the leak that would turn the ceiling into a permanent refusal
+///   at the cost of 256 packets of 94 B.
 ///
-/// Контрфакт обязан показать утечку — иначе рука `with_release` ничего не
-/// доказывает (оба зелёных значили бы, что возврат ни на что не влияет).
-/// ⚠️ Пред-регистрация была переписана замером: сначала ждал `level > cap`,
-/// но `can_admit` гейтит до списания — `level` физически не превышает cap.
-/// Утечка не в «поле выше капа», а в «поле застряло, карта голодает».
+/// The counterfactual must show the leak — otherwise the `with_release` arm proves nothing
+/// (both green would mean that the return affects nothing).
+/// ⚠️ The pre-registration was rewritten by measurement: at first it waited for `level > cap`,
+/// but `can_admit` gates before the debit — `level` physically does not exceed the cap.
+/// The leak is not in "the field above the cap" but in "the field is stuck, the map starves".
 #[tokio::test]
 async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
-    // Кап заведомо ниже произведения (2 ГиБ) и ниже даже одного полного Link'а
-    // × 8, чтобы вытеснение реально происходило под нагрузкой.
+    // The cap is certainly below the product (2 GiB) and even below one full Link
+    // × 8, so that eviction really takes place under load.
     const CAP: usize = 64 * 1024 * 1024;
 
     async fn run_arm(cap: usize, release_on_evict: bool) -> (usize, usize, u64) {
@@ -296,8 +298,8 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
 
             if let Some(ev) = outcome.evicted_link_id {
                 if let Some(victim) = resource_links.remove(&ev) {
-                    // node.rs делает это в forget_link_satellites; контрфакт —
-                    // «забыли вернуть».
+                    // node.rs does this in forget_link_satellites; the counterfactual is
+                    // "forgot to return".
                     if release_on_evict {
                         budget.release(victim.incoming_declared_bytes());
                     }
@@ -310,8 +312,8 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
             keys.insert(outcome.link_id, *dk);
             let mut rctx =
                 ResourceLinkContext::new(dk.clone(), outcome.link_id, LinkRole::Responder);
-            // Набить бюджет этого Link'а мелкими объявлениями через боевой
-            // budgeted-путь: глобальный кап решает, сколько из них примут.
+            // Fill this Link's budget with small announcements via the production
+            // budgeted path: the global cap decides how many of them are admitted.
             for adv_no in 0..MAX_INCOMING_RESOURCES {
                 let adv = advertisement(each, link_no as u8, adv_no as u8);
                 let sealed = min_crypto::seal_link(
@@ -346,9 +348,9 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
     println!("рука without_release level   : {without_level}");
     println!("рука without_release живьём  : {without_declared}");
 
-    // Боевая рука: `level` бюджета НЕ выше капа (его держит `can_admit`) и
-    // сошёлся с фактической суммой по карте — инкрементальное поле не
-    // разошлось (тот же инвариант, что стережёт `reconcile` в node.rs).
+    // Production arm: the budget `level` is NOT above the cap (it is held by `can_admit`) and
+    // matches the actual sum over the map — the incremental field has not diverged
+    // (the same invariant that `reconcile` in node.rs guards).
     assert!(
         with_level <= CAP,
         "бюджет выше капа ({with_level} > {CAP}) — учёт сломан"
@@ -357,8 +359,8 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
         with_level, with_declared,
         "level {with_level} разошёлся с картой {with_declared} — поле соврало"
     );
-    // Кап реально срезал произведение: живьём принято на два порядка меньше
-    // 2 ГиБ, и узел ПРОДОЛЖАЕТ обслуживать (живая нагрузка ≈ cap, не ноль).
+    // The cap really cut the product: live admitted is two orders of magnitude less than
+    // 2 GiB, and the node KEEPS serving (live load ≈ cap, not zero).
     assert!(
         with_declared <= CAP,
         "живьём {with_declared} > cap {CAP}: кап не сработал"
@@ -372,16 +374,16 @@ async fn a_cap_holds_the_product_and_does_not_leak_when_the_registry_evicts() {
         "ни одного отказа по глобальному бюджету — кап не включился"
     );
 
-    // Контрфакт: `level` НЕ выше капа (can_admit), но ЗАСТРЯЛ на нём при
-    // пустеющей карте — поле разошлось с картой ВВЕРХ. Это и есть утечка,
-    // которую чинит release в forget_link_satellites.
+    // Counterfactual: `level` is NOT above the cap (can_admit), but it GOT STUCK on it while
+    // the map empties — the field diverged from the map UPWARD. This is the leak that
+    // release in forget_link_satellites repairs.
     assert!(
         without_level > without_declared,
         "контрфакт не показал утечку: поле {without_level} = карта {without_declared}, \
          значит возврат ни на что не влияет и рука with_release ничего не доказывает"
     );
-    // Следствие утечки — голод: новые легитимные Link'и почти ничего не
-    // принимают, потому что бюджет застрял на байтах давно вытесненных.
+    // The consequence of the leak is starvation: new legitimate Links accept almost nothing,
+    // because the budget is stuck on the bytes of long-evicted ones.
     assert!(
         without_declared < with_declared,
         "без возврата живая нагрузка обязана быть МЕНЬШЕ ({without_declared} \

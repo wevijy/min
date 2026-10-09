@@ -1,73 +1,73 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RELAY-DOES-NOT-CHECK-MTU` — блокер снят, релей роняет негабарит.
+//! `RELAY-DOES-NOT-CHECK-MTU` — the blocker is lifted, the relay drops the oversized frame.
 //!
-//! Строка ждала двух предшественников. Первым была несегментированная
-//! групповая мета (4040 Б одним кадром); её сняла send-половина сегментации
-//! (`3f96fc1`). Вторым и последним был 1-1 PQXDH/MLS handshake поверх Link'а
-//! (PQXDH → MLS, `min_node::ratchet_session`) — контрфакт на рамке `e622a90`
-//! показал, что после первого предшественника из живого трафика негабарит
-//! производит ровно он: **4 срабатывания в `ble_relay_e2e`**, все одного
-//! класса (`target=link_id`, `context=0x10` = [`CONTEXT_RATCHET`]):
+//! The row waited for two predecessors. The first was the unsegmented
+//! group meta (4040 B in one frame); the send half of segmentation removed it
+//! (`3f96fc1`). The second and last was the 1-1 PQXDH/MLS handshake over a Link
+//! (PQXDH → MLS, `min_node::ratchet_session`) — a counterfactual on the frame of `e622a90`
+//! showed that after the first predecessor, the oversized frame from live traffic is produced
+//! by exactly it: **4 triggers in `ble_relay_e2e`**, all of one
+//! class (`target=link_id`, `context=0x10` = [`CONTEXT_RATCHET`]):
 //!
-//! | длина на релее | токен | адресат | контекст |
+//! | length at relay | token | addressee | context |
 //! |---|---|---|---|
-//! | 988 Б | 945 | `link_id` | `0x10` |
-//! | 1711 Б ×2 | 1668 | `link_id` | `0x10` |
-//! | 2052 Б | 2009 | `link_id` | `0x10` |
+//! | 988 B | 945 | `link_id` | `0x10` |
+//! | 1711 B ×2 | 1668 | `link_id` | `0x10` |
+//! | 2052 B | 2009 | `link_id` | `0x10` |
 //!
-//! Групповая мета в этом списке не встречается: адресуется destination'у
-//! (`target=single`), и с `3f96fc1` плюс `e622a90` она режется на фрагменты,
-//! которые проходят relay штатно (см. [`group_meta_fragment_now_fits_the_relay_ceiling`]).
+//! The group meta does not appear in this list: it is addressed to a destination
+//! (`target=single`), and with `3f96fc1` plus `e622a90` it is cut into fragments,
+//! which pass the relay normally (see [`group_meta_fragment_now_fits_the_relay_ceiling`]).
 //!
-//! # Решение (R): Resource поверх уже поднятого Link'а
+//! # Decision (R): a Resource over the already-raised Link
 //!
-//! Средняя строка таблицы раскладывается без остатка и без единого «примерно»
-//! (проверяется рукой [`the_measured_length_decomposes_without_remainder`]):
+//! The middle row of the table decomposes without remainder and without a single "approximately"
+//! (verified by the arm [`the_measured_length_decomposes_without_remainder`]):
 //!
 //! ```text
-//!   1 + 32 + 1568  = 1601   PQXDH-бандл: ML-KEM-1024 encapsulation key
-//!   1 + 24 + 1601  = 1626   BUNDLE_REQUEST (subtype + dest_hash + бандл)
+//!   1 + 32 + 1568  = 1601   PQXDH bundle: ML-KEM-1024 encapsulation key
+//!   1 + 24 + 1601  = 1626   BUNDLE_REQUEST (subtype + dest_hash + bundle)
 //!        1626 + 42 = 1668   + LINK_ENVELOPE_OVERHEAD (`seal_link`)
-//!          19 + .. = 1687   HEADER_1 к `link_id`
-//!        1687 + 24 = 1711   + `transport_id`, дописанный релеем
+//!          19 + .. = 1687   HEADER_1 to `link_id`
+//!        1687 + 24 = 1711   + `transport_id`, appended by the relay
 //! ```
 //!
-//! Потолок 499 Б меньше одного только ML-KEM-1024-ключа (1568 Б) — втрое: это
-//! не «чуть-чуть не влезло», а структурная невозможность. PQ-гибрид у нас
-//! базовый (`WIRE-CRYPTO-2`), ключ такой длины на проводе будет всегда, и
-//! никакая фрагментация СЫРОГО relayed-кадра это не лечит (относить сюда
-//! `min_transport::preauth_frag`/`PreauthFragmenter` — мимо: он стоит на
-//! pre-Link-пути, а не на этом).
+//! The 499 B cap is smaller than the ML-KEM-1024 key (1568 B) alone — threefold: this is
+//! not "a little bit did not fit", but a structural impossibility. The PQ hybrid is our
+//! baseline (`WIRE-CRYPTO-2`): a key of this length will always be on the wire, and
+//! no fragmentation of the RAW relayed frame cures it (do not count here
+//! `min_transport::preauth_frag`/`PreauthFragmenter` — beside the point: it sits on
+//! the pre-Link path, not on this one).
 //!
-//! Лечение — тот же приём, что и у групповой меты, но на уровень выше: не
-//! резать, а переносить негабаритные handshake-стадии на Resource-транспорт
-//! (`min-resource`) поверх уже установленного Link'а
+//! The cure is the same device as for the group meta, but one level higher: not to
+//! cut, but to carry the oversized handshake stages over the Resource transport
+//! (`min-resource`) on top of an already established Link
 //! (`min_node::node::send_ratchet_stage`,
 //! `min_node::ratchet_session::wrap_handshake_resource`). BUNDLE_REQUEST —
-//! единственная стадия, адресованная стороне без ещё-заведённого
-//! `dest_for_link`, поэтому перед ним на Link уходит пустой raw-маркер
-//! (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`), сообщающий получателю «жди
-//! Resource-груз здесь»; RESPONSE_AND_KP и WELCOME маркера не требуют — они
-//! всегда ответ на что-то, уже знающее свой `link_id`.
+//! is the only stage addressed to a side without a yet-set-up
+//! `dest_for_link`, so before it an empty raw marker goes out on the Link
+//! (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`), telling the recipient "wait for a
+//! Resource payload here"; RESPONSE_AND_KP and WELCOME do not require the marker — they
+//! are always a response to something that already knows its `link_id`.
 //!
-//! Две другие длины (988 и 2052) — остальные два субтипа того же
-//! handshake'а по форме их кодеков (`WELCOME` = `1 + 4 + welcome`,
-//! `RESPONSE_AND_KP` = `1 + 1601 + 4 + psk_id + 4 + key_package`); субтип на
-//! релее не наблюдаем — там уже шифротекст, — поэтому раскладкой ниже пинится
-//! только тот, чья длина ФИКСИРОВАНА конструкцией.
+//! The other two lengths (988 and 2052) are the other two subtypes of the same
+//! handshake by the shape of their codecs (`WELCOME` = `1 + 4 + welcome`,
+//! `RESPONSE_AND_KP` = `1 + 1601 + 4 + psk_id + 4 + key_package`); a subtype on the
+//! relay is not observable — there it is already ciphertext — so the layout below pins
+//! only the one whose length is FIXED by construction.
 //!
-//! # Чем эти руки краснеют
+//! # What these arms turn red on
 //!
-//! Первая ([`pq_handshake_over_link_no_longer_takes_the_raw_relay_path`])
-//! пинит и раскладку длины (чтобы она не потерялась вместе с историей), и сам
-//! дроп на голом relay для кадра такой длины — покраснеет, если дроп когда-
-//! нибудь уберут, не сняв Resource-замену.
+//! The first ([`pq_handshake_over_link_no_longer_takes_the_raw_relay_path`])
+//! pins the length layout (so it is not lost together with the history), and the
+//! drop on the bare relay for a frame of this length — it turns red if the drop is ever
+//! removed without the Resource replacement being put in its place.
 //!
-//! Третья ([`group_meta_fragment_now_fits_the_relay_ceiling`]) сторожит уже
-//! снятую половину: что штатный групповой путь негабарита не производит.
-//! Первая про неё ничего не знает, и одна другую не заменяет.
+//! The third ([`group_meta_fragment_now_fits_the_relay_ceiling`]) guards the already
+//! lifted half: that the standard group path does not produce oversized frames.
+//! The first knows nothing about it, and neither replaces the other.
 
-// Руки печатают снятые длины: это и есть содержание замера.
+// The arms print the captured lengths: that is the content of the measurement.
 #![allow(clippy::print_stdout)]
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
@@ -80,23 +80,23 @@ fn seal_under_pair(recipient: &PublicIdentity, plaintext: &[u8]) -> Vec<u8> {
     min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plaintext)
 }
 
-/// Потолок отрелеенного кадра, вбитый ЛИТЕРАЛОМ (`MTU(500) - IFAC(1)`).
-/// Привязка по имени константы следовала бы за её значением и от смены
-/// потолка не покраснела бы; расхождение литерала с модулем бюджета ловит
+/// The cap of the relayed frame, hardcoded as a LITERAL (`MTU(500) - IFAC(1)`).
+/// Binding by a constant's name would follow its value, and on a change of the cap
+/// would not turn red; a mismatch between the literal and the budget module is caught by
 /// [`the_measured_length_decomposes_without_remainder`].
 const RELAY_CEILING_BYTES: usize = 499;
 
-/// Бюджет кадра originator'а, вбитый литералом по той же причине.
+/// The originator's frame budget, hardcoded as a literal for the same reason.
 const ORIGINATOR_BUDGET_BYTES: usize = 475;
 
-/// Длина `BUNDLE_REQUEST` на проводе — первого сообщения PQXDH-handshake'а:
-/// `1 (subtype) + 24 (dest_hash) + 1601 (бандл = 1 + 32 + 1568)`.
+/// The length of `BUNDLE_REQUEST` on the wire — the first message of the PQXDH handshake:
+/// `1 (subtype) + 24 (dest_hash) + 1601 (bundle = 1 + 32 + 1568)`.
 ///
-/// Литерал, а не `min_ratchet::handshake::BUNDLE_REQUEST_WIRE_LEN`: рука
-/// обязана краснеть от смены значения, а не молча следовать за ним.
+/// A literal, not `min_ratchet::handshake::BUNDLE_REQUEST_WIRE_LEN`: the arm
+/// must turn red on a change of value, not silently follow it.
 const BUNDLE_REQUEST_WIRE_BYTES: usize = 1626;
 
-/// Замер зонда на `e622a90`: столько весит отрелеенная копия этого кадра.
+/// The probe measurement on `e622a90`: this is how much the relayed copy of this frame weighs.
 const MEASURED_RELAYED_WIRE_BYTES: usize = 1711;
 
 fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
@@ -105,30 +105,30 @@ fn lxmf_dest(identity: &PublicIdentity) -> [u8; ADDRESS_LEN] {
         .hash
 }
 
-/// Кадр `CONTEXT_RATCHET` к `link_id` с handshake-нагрузкой `plain_len`,
-/// собранный как его собирает `sender::send_ratchet_over_link`: нагрузка
-/// уходит под `seal_link`, то есть длиннее ровно на
+/// A `CONTEXT_RATCHET` frame to `link_id` with handshake payload `plain_len`,
+/// built as `sender::send_ratchet_over_link` builds it: the payload
+/// goes under `seal_link`, i.e. it is longer by exactly
 /// [`mtu::LINK_ENVELOPE_OVERHEAD`].
 fn ratchet_link_packet(plain_len: usize) -> DataPacket {
     let token = vec![0xA5u8; plain_len + mtu::LINK_ENVELOPE_OVERHEAD];
     DataPacket::new_for_link([0x7C; LINK_ID_LEN], token, CONTEXT_RATCHET)
 }
 
-/// **Блокер снят:** первое сообщение PQXDH-handshake'а по-прежнему не влезло
-/// бы в плечо с честным MTU 500 (раскладка ниже всё ещё верна — ни при какой
-/// сегментации групповой меты это число не станет меньше), но этим путём оно
-/// больше и не едет. `RELAY-DOES-NOT-CHECK-MTU` (R): негабаритные
-/// handshake-стадии уходят Resource'ом по уже поднятому Link'у
-/// (`node::send_ratchet_stage`), а голый relay (`relay::prepare_relayed_data`)
-/// честно роняет то, что не влезает, вместо того чтобы проносить сырым.
+/// **Blocker lifted:** the first PQXDH handshake message still would not fit
+/// into a link at an honest MTU of 500 (the layout below is still true — under no
+/// segmentation of the group meta would this number become smaller), but this path
+/// no longer carries it. `RELAY-DOES-NOT-CHECK-MTU` (R): oversized
+/// handshake stages go out as a Resource over the already-raised Link
+/// (`node::send_ratchet_stage`), and the raw relay (`relay::prepare_relayed_data`)
+/// honestly drops what does not fit, instead of carrying it raw.
 #[test]
 fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     let our = [1; ADDRESS_LEN];
     let pkt = ratchet_link_packet(BUNDLE_REQUEST_WIRE_BYTES);
 
-    // Раскладка длины всё ещё верна: если бы эта стадия релеилась сырым
-    // кадром (чего она больше не делает), он весил бы ровно
-    // MEASURED_RELAYED_WIRE_BYTES и превышал потолок втрое.
+    // The length layout is still true: if this stage were relayed as a raw frame
+    // (which it no longer does), it would weigh exactly
+    // MEASURED_RELAYED_WIRE_BYTES and exceed the cap threefold.
     let mut would_be_relayed = pkt.clone();
     would_be_relayed.hops = would_be_relayed.hops.saturating_add(1);
     would_be_relayed.transport_id = Some(our);
@@ -154,8 +154,8 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
          втрое больше потолка {RELAY_CEILING_BYTES} Б",
     );
 
-    // И именно поэтому голый relay теперь его роняет: для такой длины путь
-    // больше не «проехать сырым», а Resource по Link'у.
+    // And that is exactly why the raw relay now drops it: for a length like this the path
+    // no longer "gets through raw", but goes as a Resource over the Link.
     assert!(
         prepare_relayed_data(&pkt, our).is_none(),
         "негабаритный кадр обязан дропаться на голом relay — легитимный \
@@ -163,9 +163,9 @@ fn pq_handshake_over_link_no_longer_takes_the_raw_relay_path() {
     );
 }
 
-/// Раскладка длины без остатка: 1711 собирается из объявленных ширин, а не
-/// повторяет замер. Без этой руки предыдущая зеленела бы и на случайно
-/// совпавшем числе, а литералы разъехались бы с модулем бюджета молча.
+/// The length layout without remainder: 1711 is assembled from the declared widths, not
+/// by repeating the measurement. Without this arm the previous one would turn green even on a
+/// coincidentally matching number, and the literals would silently drift from the budget module.
 #[test]
 fn the_measured_length_decomposes_without_remainder() {
     assert_eq!(
@@ -189,16 +189,16 @@ fn the_measured_length_decomposes_without_remainder() {
     );
 }
 
-/// **Снятая половина:** штатный групповой путь негабарита больше не
-/// производит — фрагмент нарезки проходит релей с запасом.
+/// **The split half:** the standard group path no longer produces oversized frames —
+/// the cut fragment passes the relay with margin.
 ///
-/// Меряется САМЫЙ ДЛИННЫЙ фрагмент, а не средний: `index`/`total` от 128
-/// стоят в msgpack'е на байт дороже каждый и от 256 — ещё на байт, поэтому
-/// длинная нарезка вылезла бы за бюджет только на своих последних частях.
+/// The LONGEST fragment is measured, not the average: `index`/`total` from 128 on
+/// cost one byte more each in msgpack, and from 256 another byte, so a long
+/// split would overflow the budget only in its last parts.
 ///
-/// Справка об исполнении обязательна: собранный wire разбирается обратно и
-/// обязан оказаться `min:group_meta_frag` с теми же `index`/`total`/длиной
-/// чанка. Без неё «пролез» означало бы «нечего было мерить».
+/// A proof of execution is mandatory: the assembled wire is parsed back and
+/// must turn out to be `min:group_meta_frag` with the same `index`/`total`/length of
+/// the chunk. Without it, "it fit" would mean "there was nothing to measure".
 #[test]
 fn group_meta_fragment_now_fits_the_relay_ceiling() {
     let sender = PrivateIdentity::generate();

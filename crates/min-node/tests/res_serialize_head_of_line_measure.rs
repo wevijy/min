@@ -1,46 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `RES-OUTGOING-NOT-SERIALIZED` измерение (не постоянный регресс-тест):
-//! прямая цена head-of-line blocking на `ResourceLinkContext`, если один
-//! Link когда-либо несёт ОБА — большую tracked-передачу (тело/вложение) и
-//! маленькую untracked-передачу (форма ответа с PQ-бандлом, ANNOUNCE-A3b) —
-//! под рычагом `min_node::resource_session::set_serialize_outgoing_measurement`.
+//! `RES-OUTGOING-NOT-SERIALIZED` measurement (not a permanent regression test):
+//! the direct price of head-of-line blocking on `ResourceLinkContext` if one
+//! Link ever carries BOTH a large tracked transfer (body/attachment) and a
+//! small untracked transfer (a reply shape with a PQ bundle, ANNOUNCE-A3b) —
+//! under the lever `min_node::resource_session::set_serialize_outgoing_measurement`.
 //!
-//! # Почему НЕ через `min-sim` (см. `crates/min-sim/tests/
-//! res_serialize_contention_sim.rs`, диагностика там же)
+//! # Why NOT through `min-sim` (see `crates/min-sim/tests/
+//! res_serialize_contention_sim.rs`, diagnostics there as well)
 //!
-//! Прогон полной сцены `min-sim` с первым контактом двух узлов показал: ADV
-//! бандл-ответа (`ANNOUNCE-A3b`, `start_send_untracked`) и ADV тела LXMF
-//! (`start_send_tracked`/`via_resource`) НИКОГДА не делят один
-//! `ResourceLinkContext` при первом контакте — архитектурно. Подтяжка бандла
-//! поднимает СВОЙ отдельный «классический» Link (`node.rs`, doc
-//! `initiate_bundle_pull`: «курицы-с-яйцом не создаёт» — ML-KEM/ratchet ещё
-//! нет, тело же едет по ratchet-сессии, для которой бандл как раз и нужен).
-//! Link ID криптографически различны (эфемерные ключи каждого хендшейка),
-//! поэтому `state.resource_links.get_mut(&link_id)` в обработчике A3b
-//! (node.rs, ~7259) физически не может найти rctx с чужим телом внутри — на
-//! ЭТОМ конкретном пути (первый контакт) коллизия из бэклог-строки
-//! НЕДОСТИЖИМА, рычаг там никогда не сработает (в диагностике сим-сцены
-//! `RES-SERIALIZE` не сработал ни разу под `serialize=true`).
+//! A run of the full `min-sim` scene with the first contact of two nodes showed: the ADV
+//! of the bundle reply (`ANNOUNCE-A3b`, `start_send_untracked`) and the ADV of the LXMF body
+//! (`start_send_tracked`/`via_resource`) NEVER share one
+//! `ResourceLinkContext` at first contact — architecturally. The bundle fetch
+//! opens its OWN separate "classic" Link (`node.rs`, doc of
+//! `initiate_bundle_pull`: "chicken-and-egg does not create" — ML-KEM/ratchet are not yet
+//! there, and the body travels over a ratchet session, for which the bundle is precisely needed).
+//! Link IDs are cryptographically distinct (each handshake's ephemeral keys),
+//! so `state.resource_links.get_mut(&link_id)` in the A3b handler
+//! (node.rs, ~7259) physically cannot find an rctx with a foreign body inside — on
+//! THIS specific path (first contact) the collision from the backlog row is
+//! UNREACHABLE; the lever there never fires (in the diagnostics of the sim scene
+//! `RES-SERIALIZE` never fired once under `serialize=true`).
 //!
-//! Это НЕ закрывает `RES-OUTGOING-NOT-SERIALIZED` целиком: `.entry(link_id)
-//! .or_insert_with(...)` реюз ОДНОГО Link'а для НЕСКОЛЬКИХ исходящих
-//! Resource'ов встречается на других сайтах (`PKT-F12-mtu-policy`
-//! node.rs:11114, mail-sync `PKT-F10d G1` node.rs:12508+) — там несколько
-//! tracked/delivery передач ДЕЙСТВИТЕЛЬНО делят один `outgoing`. Этот файл
-//! меряет именно ТУ форму коллизии напрямую на `ResourceLinkContext` — тем
-//! же слоем, каким её видит код, без гонки за тем, соберёт ли `min-sim`
-//! сцену, где два реальных Link-хендшейка совпадут по `link_id` (не
-//! совпадут никогда — id эфемерный).
+//! This does NOT close `RES-OUTGOING-NOT-SERIALIZED` as a whole: `.entry(link_id)
+//! .or_insert_with(...)` reuse of ONE Link for SEVERAL outgoing
+//! Resources does occur at other sites (`PKT-F12-mtu-policy`
+//! node.rs:11114, mail-sync `PKT-F10d G1` node.rs:12508+) — there several
+//! tracked/delivery transfers DO share one `outgoing`. This file
+//! measures precisely THAT form of collision directly on `ResourceLinkContext` — at
+//! the same layer the code sees it, without racing for whether `min-sim` will assemble
+//! a scene where two real Link handshakes coincide by `link_id` (they never
+//! coincide — the id is ephemeral).
 //!
-//! # Метод
-//! Один `ResourceLinkContext` (`a`, Initiator) держит ОБЕ передачи к `b`
-//! (Responder): сперва большое tracked-тело (32 КиБ, как `PKT-F12-mtu-policy`
-//! реально гоняет вложения), затем — сразу следом, БЕЗ ожидания — маленькое
-//! untracked-сообщение (300 Б, тот же порядок величины, что и реальный ответ
-//! A3b: сцена `res_serialize_contention_sim.rs` замерила ADV бандл-ответа в
-//! 191–468 Б). Прогоняется до сборки ОБЕИХ сторон на `b`; `step` — синтетический
-//! счётчик обменов пакетами (не виртуальные мс — cравнение режимов
-//! относительное, абсолютные секунды здесь ничего не значат).
+//! # Method
+//! One `ResourceLinkContext` (`a`, Initiator) holds BOTH transfers to `b`
+//! (Responder): first the large tracked body (32 KiB, as `PKT-F12-mtu-policy`
+//! really runs attachments), then — right after it, WITHOUT waiting — a small
+//! untracked message (300 B, the same order of magnitude as the real reply
+//! A3b: the scene `res_serialize_contention_sim.rs` measured the bundle-reply ADV at
+//! 191–468 B). It is run until BOTH sides are assembled on `b`; `step` is a synthetic
+//! counter of packet exchanges (not virtual ms — the comparison of modes
+//! is relative; absolute seconds mean nothing here).
 #![allow(clippy::print_stdout)]
 
 use min_node::events::LinkRole;
@@ -52,8 +52,8 @@ use std::collections::VecDeque;
 const DK: [u8; 64] = [0x91u8; 64];
 const LINK_ID: [u8; 16] = [0x2Du8; 16];
 
-/// Несжимаемое тело — как в `resource_budget_is_cumulative.rs`, чтобы
-/// объявленный размер не схлопнулся bz2 и передача реально многочастная.
+/// An incompressible body — as in `resource_budget_is_cumulative.rs`, so that
+/// the declared size is not collapsed by bz2 and the transfer really is multi-part.
 fn incompressible(len: usize, seed: u32) -> Vec<u8> {
     let mut v = vec![0u8; len];
     let mut s = seed;
@@ -65,12 +65,12 @@ fn incompressible(len: usize, seed: u32) -> Vec<u8> {
 }
 
 struct Outcome {
-    /// Синтетический шаг, на котором `b` собрал малую передачу (`None` —
-    /// не собралась за `MAX_STEPS`, сцена сломана).
+    /// Synthetic step at which `b` assembled the small transfer (`None` —
+    /// not assembled within `MAX_STEPS`, the scene is broken).
     small_done_at: Option<u32>,
-    /// Синтетический шаг, на котором `b` собрал большую передачу.
+    /// Synthetic step at which `b` assembled the large transfer.
     large_done_at: Option<u32>,
-    /// Итоговый шаг (когда обе стороны замолчали — обе передачи сошлись).
+    /// Final step (when both sides fell silent — both transfers converged).
     total_steps: u32,
 }
 
@@ -84,15 +84,15 @@ fn run(serialize: bool) -> Outcome {
     let large = incompressible(32_768, 0xA11C_E000);
     let small = incompressible(300, 0xB0DE_11E5);
 
-    // Большая tracked-передача уходит первой (как тело LXMF при отправке).
+    // The large tracked transfer goes out first (like an LXMF body on send).
     let adv_large = a
         .start_send_tracked(&large, &[1, 1, 1, 1], &[2, 2, 2, 2], "large".to_string(), 1)
         .expect("start_send_tracked (large)")
         .expect("large не может быть отложена — outgoing пуст в начале");
 
-    // Малая untracked-передача — СРАЗУ следом, тот же Link, `outgoing` уже
-    // занят большой. Под `serialize=false` (сегодня) уходит параллельно
-    // (`Some`); под `serialize=true` — встаёт в очередь (`None`).
+    // The small untracked transfer — RIGHT after it, the same Link, `outgoing` already
+    // occupied by the large one. Under `serialize=false` (today) it goes out in parallel
+    // (`Some`); under `serialize=true` it is queued (`None`).
     let adv_small_now = a
         .start_send_untracked(&small, &[3, 3, 3, 3], &[4, 4, 4, 4])
         .expect("start_send_untracked (small)");
@@ -111,7 +111,7 @@ fn run(serialize: bool) -> Outcome {
     let mut small_done_at = None;
     let mut large_done_at = None;
     let mut step = 0u32;
-    let now = || 0.0f64; // синтетическая шкала — см. doc файла
+    let now = || 0.0f64; // synthetic clock — see the file's doc
 
     loop {
         if step >= MAX_STEPS {
@@ -138,8 +138,8 @@ fn run(serialize: bool) -> Outcome {
             to_b.extend(r.sends);
         }
 
-        // Тик обеих сторон каждый шаг — только тут срабатывает дозапуск
-        // отложенной под serialize передачи (`ResourceLinkContext::tick`).
+        // Tick both sides each step — only here does a deferred transfer under serialize
+        // get re-launched (`ResourceLinkContext::tick`).
         let ta = a.tick(now());
         let tb = b.tick(now());
         if !ta.sends.is_empty() || !tb.sends.is_empty() {
@@ -153,9 +153,9 @@ fn run(serialize: bool) -> Outcome {
             break;
         }
         if !progressed && to_a.is_empty() && to_b.is_empty() {
-            // Обе очереди пусты и тик ничего не дал — сцена встала. Если обе
-            // передачи уже собраны, это штатное завершение (проверка выше
-            // должна была его поймать первой); иначе — зависание.
+            // Both queues are empty and the tick gave nothing — the scene stalled. If both
+            // transfers are already assembled, this is the normal completion (the check above
+            // should have caught it first); otherwise — a hang.
             if small_done_at.is_none() || large_done_at.is_none() {
                 panic!(
                     "обмен встал (step={step}): small_done={:?} large_done={:?} (serialize={serialize})",
@@ -174,9 +174,9 @@ fn run(serialize: bool) -> Outcome {
     }
 }
 
-/// `RES-OUTGOING-NOT-SERIALIZED` измерение само: цена head-of-line
-/// blocking для маленькой передачи, вставшей в очередь позади большой на
-/// ОДНОМ Link'е. Вердикт не выносится — числа для решения пользователя
+/// The `RES-OUTGOING-NOT-SERIALIZED` measurement itself: the price of head-of-line
+/// blocking for a small transfer queued behind a large one on
+/// ONE Link. No verdict is issued — the numbers are for the decision
 /// (`RES-OUTGOING-NOT-SERIALIZED`).
 #[test]
 fn measure_small_send_queued_behind_large_send() {

@@ -1,44 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `OFFLINE-WAIT-NOT-DURABLE`: **«письмо ждёт адресата» переживает рестарт.**
+//! `OFFLINE-WAIT-NOT-DURABLE`: **"the letter waits for the recipient" survives a restart.**
 //!
-//! Соседняя сцена `offline_wait_user_surface` доказала, что состояние вообще
-//! выходит наружу. Она же и показывает, где оно живёт: в СОБЫТИИ
-//! `SendReceipt { WaitingForPeer }`, которое узел эмитит на каждом отказе
-//! офлайн-плеча. В базе такой строки нет — она честно `in_flight`, ровно как
-//! отправляемая. Историю чата UI поднимает из базы, поэтому после рестарта
-//! пузырь показывает «отправляется».
+//! The neighbouring scene `offline_wait_user_surface` proved that the state reaches
+//! the outside at all. It also shows where it lives: in the EVENT
+//! `SendReceipt { WaitingForPeer }`, which the node emits on every refusal of the
+//! offline arm. There is no such row in the database — it is honestly `in_flight`, just as
+//! a sending one is. The UI rebuilds the chat history from the database, so after a restart
+//! the bubble shows "sending".
 //!
-//! # Что здесь меряется, и почему это ЗАМЕР, а не цитата
+//! # What is measured here, and why it is a MEASUREMENT, not a quote
 //!
-//! Величина «окно лжи» в бэклоге записана как «30 с … до часа», и оба числа
-//! сняты из кода, а не измерены. На деле это не константа, а **остаток
-//! backoff'а на момент старта**: следующая попытка гейтится
-//! `next_attempt_at_ms`, и до неё переэмитить событие некому.
+//! The "lie window" quantity in the backlog is recorded as "30 s … up to an hour", and both numbers
+//! are taken from the code, not measured. In fact it is not a constant, but the **remainder
+//! of the backoff at the moment of start**: the next attempt is gated by
+//! `next_attempt_at_ms`, and until then there is no one to re-emit the event.
 //!
-//! Сцена ставит `next_attempt_at_ms` руками при погашенном узле и меряет ДВА
-//! пути на одном прогоне:
+//! The scene sets `next_attempt_at_ms` by hand with the node shut down and measures TWO
+//! paths in one run:
 //!
-//! | путь | чем чинится пузырь | окно |
+//! | path | what fixes the bubble | window |
 //! |---|---|---|
-//! | событие (как было) | переэмит на следующей попытке | ≈ остаток backoff'а |
-//! | база (эта правка) | отметка в строке, читается сразу | 0 |
+//! | event (as it was) | re-emit on the next attempt | ≈ backoff remainder |
+//! | database (this fix) | the mark on the row, readable at once | 0 |
 //!
-//! Точек по T две (3 с и 8 с), а не одна, ровно затем, чтобы отличить «окно
-//! равно остатку» от «окно — константа около трёх секунд». Час не гоняем:
-//! величину 3600 с даёт `retry::next_backoff`, у которого свои юниты, и
-//! смешивать «окно равно остатку» с «остаток бывает часом» в одну руку
-//! значило бы час её и гонять.
+//! There are two points for T (3 s and 8 s), not one, precisely so as to tell apart "window
+//! equals the remainder" from "window is a constant of about three seconds". We do not run an hour:
+//! the 3600 s value comes from `retry::next_backoff`, which has its own units, and
+//! mixing "window equals the remainder" with "the remainder can be an hour" in one arm
+//! would mean running the hour for it.
 //!
 //! # Honest-boundary
 //!
-//! Провод — loopback-TCP, крипто и проводка узла настоящие. Пузырь как
-//! таковой здесь не рисуется: пара «статус + отметка» → `MsgStatus`
-//! проверяется юнитами `min-ffi`, отрисовка — Kotlin-юнитом
-//! `StatusMappingTest`. Здесь доказывается, что паре есть из чего собраться
-//! после рестарта.
+//! The wire is loopback-TCP; the crypto and the node wiring are real. The bubble as
+//! such is not drawn here: the pair "status + mark" → `MsgStatus`
+//! is checked by the `min-ffi` unit tests, the rendering by the Kotlin unit
+//! `StatusMappingTest`. Here it is proven that the pair has what to assemble from
+//! after a restart.
 
-// Печать в stdout — назначение файла: числа окна надо видеть, а не выводить
-// из зелёного прогона.
+// Printing to stdout is the purpose of the file: the window numbers must be seen, not
+// inferred from a green run.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::sync::Arc;
@@ -56,13 +56,13 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// Сколько ждём появления первой отметки. Отказ офлайн-плеча случается на
-/// первом же тике очереди (`offline_handoff_after_attempts = 0`), так что
-/// это запас, а не расчётное время.
+/// How long we wait for the first mark to appear. The offline arm's refusal happens on
+/// the very first queue tick (`offline_handoff_after_attempts = 0`), so
+/// this is a margin, not a computed time.
 const WAIT_MARK: Duration = Duration::from_secs(20);
 
-/// Личность роли, восстановимая столько раз, сколько нужно: рестарт обязан
-/// поднять узел С ТЕМ ЖЕ ключом, а `PrivateIdentity` не `Clone`.
+/// The role's identity, recoverable as many times as needed: a restart must
+/// bring the node up WITH THE SAME key, and `PrivateIdentity` is not `Clone`.
 fn ident(tag: &str, role: u8) -> PrivateIdentity {
     let mut seed = [0u8; 32];
     let b = tag.as_bytes();
@@ -71,8 +71,8 @@ fn ident(tag: &str, role: u8) -> PrivateIdentity {
     PrivateIdentity::from_seeds(seed, seed)
 }
 
-/// Конфиг Алисы. `node_dest_hex` — единственный рычаг: `None` = дефолт свежей
-/// установки, при котором сдать письмо некому.
+/// Alice's config. `node_dest_hex` is the only lever: `None` = the default of a fresh
+/// install, under which there is no one to hand the letter to.
 fn alice_config(node_dest_hex: Option<String>) -> Config {
     let mut c = Config::default();
     c.announce.self_interval_secs = 1;
@@ -89,13 +89,13 @@ struct Alice {
     cancel: CancellationToken,
     commands: mpsc::Sender<NodeCommand>,
     events: mpsc::Receiver<NodeEvent>,
-    /// Приёмник событий обязан жить, даже когда рука его не читает.
+    /// The event receiver must stay alive even when the arm does not read it.
     #[allow(dead_code)]
     metrics: Arc<Metrics>,
 }
 
-/// Поднять Алису на УЖЕ СУЩЕСТВУЮЩЕМ пути к БД: вся сцена держится на том,
-/// что до и после рестарта это один Store.
+/// Bring Alice up on an ALREADY EXISTING database path: the whole scene rests on
+/// the fact that before and after the restart it is one Store.
 async fn boot_alice(
     db: &std::path::Path,
     me: PrivateIdentity,
@@ -130,7 +130,7 @@ async fn boot_alice(
     }
 }
 
-/// Отметка ожидания у строки `send_id`, если она есть.
+/// The wait mark of the `send_id` row, if there is one.
 fn mark_of(db: &std::path::Path, send_id: &str) -> Option<i64> {
     Store::open(db, None)
         .unwrap()
@@ -139,7 +139,7 @@ fn mark_of(db: &std::path::Path, send_id: &str) -> Option<i64> {
         .and_then(|e| e.waiting_peer_since_ms)
 }
 
-/// Дождаться, пока отметка появится. Возвращает её значение.
+/// Wait until the mark appears. Returns its value.
 async fn await_mark(db: &std::path::Path, send_id: &str) -> i64 {
     let deadline = tokio::time::Instant::now() + WAIT_MARK;
     loop {
@@ -155,8 +155,8 @@ async fn await_mark(db: &std::path::Path, send_id: &str) -> i64 {
     }
 }
 
-/// Сколько времени от старта узла до первого `WaitingForPeer` по нашему
-/// `send_id`. `None` = за `limit` не пришло.
+/// How long from the node's start to the first `WaitingForPeer` for our
+/// `send_id`. `None` = nothing arrived within `limit`.
 async fn window_until_event(
     ev: &mut mpsc::Receiver<NodeEvent>,
     send_id: &str,
@@ -181,10 +181,10 @@ async fn window_until_event(
     }
 }
 
-/// Один прогон при заданном остатке backoff'а `t`.
+/// One run for a given backoff remainder `t`.
 ///
-/// Возвращает `(окно события, отметка сразу после старта, отметка до
-/// рестарта)`.
+/// Returns `(event window, mark right after start, mark before
+/// the restart)`.
 async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
     let alice = ident(tag, 1);
     let bob = ident(tag, 2);
@@ -195,9 +195,9 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
     let db = tmp_db(&format!("alice-{tag}"));
     let send_id = format!("offline-wait-{tag}");
 
-    // Боб известен по визитке (адрес и ключи есть), но в сети его нет, а
-    // propagation-нода не настроена — дефолт свежей установки. Сдать письмо
-    // некому, и плечо честно отказывает на первом тике.
+    // Bob is known from his announce (address and keys are present), but he is not online, and
+    // no propagation node is configured — the default of a fresh install. There is no one
+    // to hand the letter to, and the arm honestly refuses on the first tick.
     {
         let s = Store::open(&db, None).unwrap();
         let (_dk, ek) =
@@ -253,8 +253,8 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
     a.cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), a.join).await;
 
-    // Остаток backoff'а задаём руками: ждать настоящих 30 с ради числа,
-    // которое и так параметр, — плата ни за что.
+    // We set the backoff remainder by hand: waiting a real 30 s for a number
+    // that is already a parameter is a cost for nothing.
     {
         let s = Store::open(&db, None).unwrap();
         let id = s
@@ -262,10 +262,10 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
             .unwrap()
             .expect("строка на месте")
             .id;
-        // Строка после отказа офлайн-плеча лежит `in_flight` — ровно то, что
-        // требует `outbox_reschedule_unacked`. Побочный `attempts += 1` тут
-        // безвреден: он влияет на СЛЕДУЮЩИЙ backoff, а меряем мы окно до
-        // ближайшего события.
+        // After the offline arm's refusal the row sits `in_flight` — exactly what
+        // `outbox_reschedule_unacked` requires. The side effect `attempts += 1` here
+        // is harmless: it affects the NEXT backoff, while we measure the window up to
+        // the nearest event.
         assert!(
             s.outbox_reschedule_unacked(id, min_store::now_ms() + t.as_millis() as i64)
                 .expect("остаток backoff'а выставлен"),
@@ -282,8 +282,8 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
         alice_config(None),
     )
     .await;
-    // Читаем БАЗУ первым делом: это и есть «что покажет пузырь в момент
-    // открытия чата», а не «что покажет через секунду».
+    // Read the DATABASE first thing: this is "what the bubble shows at the moment
+    // the chat opens", not "what it shows a second later".
     let at_boot = mark_of(&db, &send_id);
     let window = window_until_event(&mut a2.events, &send_id, t + Duration::from_secs(12)).await;
 
@@ -292,11 +292,11 @@ async fn run(tag: &str, t: Duration) -> (Option<Duration>, Option<i64>, i64) {
     (window, at_boot, before_restart)
 }
 
-/// Главная рука: **база права сразу, событие — только со следующей попыткой.**
+/// The main arm: **the database is right at once, the event only from the next attempt.**
 ///
-/// Обе точки по T в одном тесте намеренно: сравнивать их надо друг с другом,
-/// а не с числом в голове. Одна точка не отличила бы «окно равно остатку
-/// backoff'а» от «окно — константа».
+/// Both points for T in one test are deliberate: they must be compared with each other,
+/// not with a number in the head. A single point would not tell apart "window equals the remainder
+/// of the backoff" from "window is a constant".
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_database_is_right_at_boot_while_the_event_waits_out_the_backoff() {
     let (w3, boot3, before3) = run("t3", Duration::from_secs(3)).await;
@@ -304,7 +304,7 @@ async fn the_database_is_right_at_boot_while_the_event_waits_out_the_backoff() {
     println!("T = 3 с: окно события {w3:?}, отметка при старте {boot3:?}");
     println!("T = 8 с: окно события {w8:?}, отметка при старте {boot8:?}");
 
-    // --- Собственно правка: база права в НУЛЕВОЙ момент -----------------
+    // --- The fix itself: the database is right at the ZERO moment -----------------
     assert_eq!(
         boot3,
         Some(before3),
@@ -313,9 +313,9 @@ async fn the_database_is_right_at_boot_while_the_event_waits_out_the_backoff() {
     );
     assert_eq!(boot8, Some(before8), "то же при T = 8 с");
 
-    // --- Замер окна старого пути ----------------------------------------
-    // Он и объясняет, зачем правка нужна: событие не врёт, оно просто
-    // приходит поздно, и «поздно» — величина, а не эпитет.
+    // --- Measurement of the window of the old path ----------------------------------------
+    // It also explains why the fix is needed: the event does not lie, it simply
+    // arrives late, and "late" is a quantity, not an epithet.
     let w3 = w3.expect("переэмит обязан прийти хотя бы со следующей попыткой");
     let w8 = w8.expect("то же при T = 8 с");
     assert!(
@@ -334,15 +334,15 @@ async fn the_database_is_right_at_boot_while_the_event_waits_out_the_backoff() {
     );
 }
 
-/// Вторая рука: **отметка снимается, когда hand-off наконец собирается.**
+/// The second arm: **the mark is cleared when the hand-off finally assembles.**
 ///
-/// Самая нужная из четырёх и единственная, которая ловит наивную реализацию
-/// «выставили и забыли». Такая проходит главную руку целиком и врёт потом:
-/// доставленное письмо после следующего рестарта снова заявит ожидание.
+/// The most needed of the four, and the only one that catches the naive implementation
+/// "set and forget". Such an implementation passes the main arm entirely and then lies:
+/// a delivered letter will again claim to be waiting after the next restart.
 ///
-/// Различитель — ЧТЕНИЕ КОЛОНКИ, а не статуса. Строка к этому моменту
-/// `stored_on_node`, то есть по статусу ожидание и так не показалось бы;
-/// проверка по статусу была бы зелёной при не снятой отметке.
+/// The discriminator is READING THE COLUMN, not the status. By this moment the row is
+/// `stored_on_node`, so by status the wait would not have shown anyway;
+/// a status check would be green with the mark not cleared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
     let tag = "clear";
@@ -381,7 +381,7 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
         .unwrap();
     }
 
-    // --- Фаза 1: ноды нет, плечо отказывает, отметка встаёт --------------
+    // --- Phase 1: no node, the arm refuses, the mark is set --------------
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
     let a = boot_alice(
         &db,
@@ -411,7 +411,7 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
     let _ = tokio::time::timeout(Duration::from_secs(5), a.join).await;
     println!("фаза 1: отметка стоит, since = {marked}");
 
-    // --- Фаза 2: нода появилась, hand-off собирается ---------------------
+    // --- Phase 2: the node appears, the hand-off assembles ---------------------
     let mut c_config = Config::default();
     c_config.announce.self_interval_secs = 1;
     c_config.propagation.enabled = true;
@@ -446,8 +446,8 @@ async fn the_mark_is_cleared_once_the_hand_off_finally_works() {
     )
     .await;
 
-    // Отметка обязана быть на месте, пока плечо не собралось: иначе рука
-    // «сняли» была бы зелёной оттого, что снимать было нечего.
+    // The mark must be in place while the arm has not assembled: otherwise the arm
+    // "cleared it" would be green only because there was nothing to clear.
     assert_eq!(
         mark_of(&db, &send_id),
         Some(marked),
