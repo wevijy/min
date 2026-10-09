@@ -1,18 +1,18 @@
 <!doctype html>
 <!--
-  min-sim viewer — SIM-1 S5. Standalone, zero-deps, без build-step.
+  min-sim viewer — SIM-1 S5. Standalone, zero-deps, no build step.
 
-  Вход: артефакты run_scenario (контракт min_sim::trace, schema_version=1; выход — schema_version=6):
-    summary.json  — топология + агрегаты;
-    trace.ndjson  — поток событий (node_up/link_up/link_down/pkt/
+  Input: run_scenario artifacts (contract min_sim::trace, schema_version=1; output — schema_version=6):
+    summary.json  — topology + aggregates;
+    trace.ndjson  — event stream (node_up/link_up/link_down/pkt/
                     lxmf_sent/lxmf_delivered/announce_rx).
 
-  Загрузка данных:
-    1) http-сервер из корня репо:  python -m http.server
+  Loading data:
+    1) http server from the repo root:  python -m http.server
        → http://localhost:8000/viz/?dir=../target/sim-out/line_convergence
-    2) file:// — кнопка «файлы…» или drag&drop обоих файлов на страницу.
+    2) file:// — the "files…" button or drag&drop of both files onto the page.
 
-  Контракт менять только с инкрементом SCHEMA_VERSION (см. trace.rs).
+  Change the contract only with an increment of SCHEMA_VERSION (see trace.rs).
 -->
 <html lang="ru">
 <head>
@@ -20,7 +20,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>min-sim viewer</title>
 <style>
-  /* Палитра — референс dataviz (validated); свап light/dark в одном месте. */
+  /* Palette — dataviz reference (validated); swap light/dark in one place. */
   :root {
     --surface: #fcfcfb; --page: #f9f9f7;
     --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
@@ -150,7 +150,7 @@
 
 <script>
 "use strict";
-/* ---------- категории событий: цвет по сущности, порядок фиксирован ---------- */
+/* ---------- event categories: color by entity, fixed order ---------- */
 const CATS = [
   { key: "pkt_ok",    label: "пакет доставлен", cssVar: "--s-blue"    },
   { key: "announce",  label: "announce принят", cssVar: "--s-violet"  },
@@ -169,22 +169,22 @@ function catOf(ev) {
     case "lxmf_sent":     return "sent";
     case "lxmf_delivered":return "delivered";
     case "link_up": case "link_down": return "link";
-    default: return null; // node_up — служебное
+    default: return null; // node_up — internal
   }
 }
 
-/* ---------- состояние ---------- */
+/* ---------- state ---------- */
 const S = {
-  summary: null, events: [],        // отсортированы по t
-  nodes: [], edges: [],             // layout + модель
+  summary: null, events: [],        // sorted by t
+  nodes: [], edges: [],             // layout + model
   tCur: 0, playing: false, lastFrame: 0,
-  colors: {},                       // resolved CSS vars (тема)
+  colors: {},                       // resolved CSS vars (theme)
   hoverEdge: null, hoverNode: null,
 };
 const $ = id => document.getElementById(id);
 const gCan = $("graph"), hCan = $("hist");
 const gCtx = gCan.getContext("2d");
-const hCtx = hCan.getContext("2d", { willReadFrequently: true }); // needle через getImageData
+const hCtx = hCan.getContext("2d", { willReadFrequently: true }); // needle via getImageData
 
 function resolveColors() {
   const cs = getComputedStyle(document.documentElement);
@@ -197,7 +197,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
   resolveColors(); renderLegend(); drawHist(); requestDraw();
 });
 
-/* ---------- загрузка данных ---------- */
+/* ---------- loading data ---------- */
 async function loadFromDir(dir) {
   const clean = dir.replace(/\/+$/, "");
   const [sr, tr] = await Promise.all([
@@ -236,20 +236,20 @@ function parseTrace(text) {
   const out = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    try { out.push(JSON.parse(line)); } catch { /* битая строка — пропуск */ }
+    try { out.push(JSON.parse(line)); } catch { /* broken line — skipped */ }
   }
   out.sort((x, y) => x.t - y.t);
   return out;
 }
 
-/* ---------- layout: pos из summary либо детерминированный force ---------- */
+/* ---------- layout: pos from summary or a deterministic force ---------- */
 function layout() {
   const n = S.summary.node_meta.length;
   const hasPos = S.summary.node_meta.every(m => m.pos);
   if (hasPos) {
     S.nodes = S.summary.node_meta.map(m => ({ ...m, x: m.pos[0], y: m.pos[1] }));
   } else {
-    // круг → пружины: детерминизм без RNG (инициализация по углу).
+    // circle → springs: determinism without RNG (initialization by angle).
     const nodes = S.summary.node_meta.map((m, i) => {
       const a = (2 * Math.PI * i) / n;
       return { ...m, x: Math.cos(a), y: Math.sin(a) };
@@ -259,12 +259,12 @@ function layout() {
       const fx = new Float64Array(n), fy = new Float64Array(n);
       for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
         const dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y;
-        const d2 = dx * dx + dy * dy + 1e-6, f = 0.08 / d2; // отталкивание
+        const d2 = dx * dx + dy * dy + 1e-6, f = 0.08 / d2; // repulsion
         fx[i] += dx * f; fy[i] += dy * f; fx[j] -= dx * f; fy[j] -= dy * f;
       }
       for (const [a, b] of adj) {
         const dx = nodes[b].x - nodes[a].x, dy = nodes[b].y - nodes[a].y;
-        const d = Math.hypot(dx, dy) + 1e-9, f = 0.02 * (d - 0.9); // пружина к 0.9
+        const d = Math.hypot(dx, dy) + 1e-9, f = 0.02 * (d - 0.9); // spring towards 0.9
         fx[a] += dx / d * f; fy[a] += dy / d * f;
         fx[b] -= dx / d * f; fy[b] -= dy / d * f;
       }
@@ -276,7 +276,7 @@ function layout() {
   const xs = S.nodes.map(p => p.x), ys = S.nodes.map(p => p.y);
   S.bbox = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
 
-  // рёбра summary (подняты с t=0) + schedule-переключения из трейса
+  // summary edges (raised from t=0) + schedule switches from the trace
   const key = (a, b) => a < b ? `${a}-${b}` : `${b}-${a}`;
   const map = new Map();
   for (const e of S.summary.edges) map.set(key(e.a, e.b), { ...e, toggles: [] });
@@ -297,13 +297,13 @@ function edgeUpAt(e, t) {
 
 /* ---------- init ---------- */
 function init(summary, traceText) {
-  // Схема 2 добавила summary.node_metrics — вьюер её не рисует, но и не ломается.
-  // 4 = SIM-FIND-10: pkt.class link → link_request/link_proof. Вьюер этого
-  // поля не читает (цвет берётся из ev.ev/ev.outcome), поэтому 4 совместима.
-  // 5 (pkt.ctx + transport.tx_by_ctx) и 6 (medium.airtime_share_by_ctx_pct) —
-  // чисто аддитивные: вьюер этих полей не читает и не ломается на них.
-  // Порог поднят до 6, иначе предупреждение печаталось бы на КАЖДОМ свежем
-  // артефакте и перестало бы что-либо значить.
+  // Schema 2 added summary.node_metrics — the viewer does not draw it, but does not break either.
+  // 4 = SIM-FIND-10: pkt.class link → link_request/link_proof. The viewer
+  // does not read this field (color comes from ev.ev/ev.outcome), so 4 is compatible.
+  // 5 (pkt.ctx + transport.tx_by_ctx) and 6 (medium.airtime_share_by_ctx_pct) —
+  // purely additive: the viewer does not read these fields and does not break on them.
+  // The threshold was raised to 6, otherwise the warning would be printed on EVERY fresh
+  // artifact and would stop meaning anything.
   if (summary.schema_version > 6)
     console.warn("viewer писался под schema_version<=4, получено", summary.schema_version);
   S.summary = summary;
@@ -348,7 +348,7 @@ function renderLegend() {
   ).join("");
 }
 
-/* ---------- гистограмма таймлайна (перерисовка на данные/тему/resize) ---------- */
+/* ---------- timeline histogram (redraw on data/theme/resize) ---------- */
 function drawHist() {
   if (!S.summary) return;
   const dpr = devicePixelRatio || 1;
@@ -373,9 +373,9 @@ function drawHist() {
     let y = h - 1;
     for (const c of CATS) {
       if (!b[c.key]) continue;
-      const hh = Math.max(1, Math.sqrt(b[c.key] / maxN) * (h - 6)); // sqrt: читаемый хвост
+      const hh = Math.max(1, Math.sqrt(b[c.key] / maxN) * (h - 6)); // sqrt: readable tail
       hCtx.fillStyle = S.colors[c.key];
-      hCtx.fillRect(i * bw + 1, y - hh, Math.max(1, bw - 2), hh); // 1px спейсер
+      hCtx.fillRect(i * bw + 1, y - hh, Math.max(1, bw - 2), hh); // 1px spacer
       y -= hh + 1;
     }
   });
@@ -403,7 +403,7 @@ hCan.addEventListener("pointerdown", e => {
   addEventListener("pointerup", () => removeEventListener("pointermove", move), { once: true });
 });
 
-/* ---------- граф ---------- */
+/* ---------- graph ---------- */
 const NODE_R = 13;
 function projector() {
   const w = gCan.clientWidth, h = gCan.clientHeight, pad = 46;
@@ -414,8 +414,8 @@ function projector() {
   const cx = (w - s * (x1 - x0)) / 2, cy = (h - s * (y1 - y0)) / 2;
   return p => [cx + (p.x - x0) * s, cy + (p.y - y0) * s];
 }
-/* Визуальная длительность анимаций в виртуальных мс: короткие delay иначе
-   невидимы. Только визуализация — на метрики не влияет. */
+/* Visual duration of animations in virtual ms: short delays otherwise
+      are invisible. Visualization only — it does not affect metrics. */
 const PKT_VIS_MS = 350, PULSE_MS = 600;
 
 function draw() {
@@ -428,7 +428,7 @@ function draw() {
   const P = projector();
   const t = S.tCur;
 
-  /* рёбра */
+  /* edges */
   for (const e of S.edges) {
     const [x1, y1] = P(S.nodes[e.a]), [x2, y2] = P(S.nodes[e.b]);
     const up = edgeUpAt(e, t);
@@ -439,7 +439,7 @@ function draw() {
     gCtx.stroke(); gCtx.setLineDash([]);
   }
 
-  /* активные анимации: пакеты в полёте + пульсы узлов */
+  /* active animations: packets in flight + node pulses */
   const pulses = new Map(); // nodeId -> {color, phase}
   for (const ev of S.events) {
     if (ev.t > t) break;
@@ -447,7 +447,7 @@ function draw() {
       const dur = Math.max(ev.delay_ms, PKT_VIS_MS);
       if (t < ev.t + dur) {
         const frac = (t - ev.t) / dur;
-        // недоставленные гибнут на части пути
+        // undelivered ones die part-way along the path
         const dieAt = { loss: 0.55, mtu_drop: 0.25, parse_drop: 0.9 }[ev.outcome];
         if (dieAt !== undefined && frac > dieAt) continue;
         const [x1, y1] = P(S.nodes[ev.from]), [x2, y2] = P(S.nodes[ev.to]);
@@ -465,13 +465,13 @@ function draw() {
       }
     }
   }
-  /* узлы */
+  /* nodes */
   gCtx.font = "600 11px system-ui, sans-serif";
   gCtx.textAlign = "center"; gCtx.textBaseline = "middle";
   for (const n of S.nodes) {
     const [x, y] = P(n);
     const pulse = pulses.get(n.id);
-    if (pulse) { // расходящееся кольцо
+    if (pulse) { // expanding ring
       gCtx.beginPath(); gCtx.arc(x, y, NODE_R + 3 + pulse.phase * 14, 0, 7);
       gCtx.globalAlpha = 1 - pulse.phase;
       gCtx.lineWidth = 2.5; gCtx.strokeStyle = pulse.color; gCtx.stroke();
@@ -534,7 +534,7 @@ gCan.addEventListener("pointerleave", () => {
   S.hoverNode = S.hoverEdge = null; tooltip.style.display = "none"; requestDraw();
 });
 
-/* ---------- side-панели ---------- */
+/* ---------- side panels ---------- */
 function evLine(ev) {
   const c = catOf(ev), col = c ? S.colors[c] : S.colors.muted;
   let txt;
@@ -552,12 +552,12 @@ function evLine(ev) {
          `<span><span class="dot" style="background:${col}"></span>${txt}</span></div>`;
 }
 function renderSide() {
-  // верхняя граница событий ≤ t (бинарный поиск)
+  // upper bound of events ≤ t (binary search)
   let lo = 0, hi = S.events.length;
   while (lo < hi) { const m = (lo + hi) >> 1; (S.events[m].t <= S.tCur) ? lo = m + 1 : hi = m; }
   $("log-rows").innerHTML = S.events.slice(Math.max(0, lo - 40), lo).map(evLine).reverse().join("");
 
-  // в полёте: sent без delivered ≤ t
+  // in flight: sent without delivered ≤ t
   const delivered = new Set(), sent = [];
   for (let i = 0; i < lo; i++) {
     const ev = S.events[i];
@@ -603,7 +603,7 @@ addEventListener("keydown", e => {
   if (e.code === "ArrowLeft") setT(S.tCur - (e.shiftKey ? 1000 : 100));
 });
 
-/* ---------- автозагрузка по ?dir= ---------- */
+/* ---------- autoload via ?dir= ---------- */
 resolveColors();
 const dirParam = new URLSearchParams(location.search).get("dir");
 if (dirParam) loadFromDir(dirParam).catch(err => {

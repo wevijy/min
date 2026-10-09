@@ -1,5 +1,5 @@
-# Доставка под потерями: 2 узла напрямую, WAN-канал.
-# Sweep потерь: --set link.loss_p=0.0 … 0.3 (несколько прогонов).
+# Delivery under losses: 2 nodes directly, WAN link.
+# Loss sweep: --set link.loss_p=0.0 … 0.3 (several runs).
 schema_version = 1
 name = "lossy_sweep"
 seed = 3
