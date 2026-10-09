@@ -1013,7 +1013,7 @@ mod tests {
                 assert_eq!(a.proof_payload.len(), 64);
                 assert_eq!(&a.proof_payload[..32], adv.h.as_slice());
             }
-            AssembleOutcome::Corrupt => panic!("должно собраться"),
+            AssembleOutcome::Corrupt => panic!("must assemble"),
         }
     }
 
@@ -1071,7 +1071,7 @@ mod tests {
         }
         match rx.assemble(|s| Some(s.to_vec())).unwrap() {
             AssembleOutcome::Complete(a) => assert_eq!(a.data, payload),
-            AssembleOutcome::Corrupt => panic!("compressed round-trip должен собраться"),
+            AssembleOutcome::Corrupt => panic!("compressed round-trip must assemble"),
         }
     }
 
@@ -1081,7 +1081,7 @@ mod tests {
     fn sender_compress_then_receiver_decompress_symmetric() {
         let payload: Vec<u8> = (0..5000u32).map(|x| (x % 13) as u8).collect();
         let (stream, compressed) = crate::compress::auto_compress(&payload);
-        assert!(compressed, "повторяющийся payload zstd сожмёт");
+        assert!(compressed, "a repeated zstd payload will compress");
         let restored = decompress_bombguarded(&stream, AUTO_COMPRESS_MAX_SIZE).unwrap();
         assert_eq!(restored, payload, "round-trip auto_compress→decompress");
     }
@@ -1136,23 +1136,23 @@ mod tests {
         let bomb = zstd::encode_all(&vec![0u8; BOMB_PLAIN][..], 19).unwrap();
         assert!(
             bomb.len() <= DECLARED,
-            "бомба обязана влезать в объявленные {DECLARED} Б, иначе сцена другая"
+            "the bomb must fit into the declared {DECLARED} B, otherwise the scene is different"
         );
 
         // With the fix: ceiling = min(d, MAX_EFFICIENT_SIZE) + slack ⇒ the guard fires.
         assert_eq!(
             decompress_bombguarded(&bomb, decompress_ceiling(DECLARED)),
             Err(ReceiverError::DecompressionBomb),
-            "потолок от объявленного размера обязан отвергнуть бомбу"
+            "the ceiling from the declared size must reject the bomb"
         );
 
         // Control arm — the old ceiling (a sender-side constant).
         let unguarded = decompress_bombguarded(&bomb, AUTO_COMPRESS_MAX_SIZE)
-            .expect("прежний потолок пропускал");
+            .expect("the previous ceiling let it through");
         assert_eq!(unguarded.len(), BOMB_PLAIN);
         assert!(
             unguarded.len() / DECLARED > 500,
-            "усиление прежнего потолка: {} из объявленных {DECLARED}",
+            "amplification of the previous ceiling: {} of declared {DECLARED}",
             unguarded.len()
         );
 
@@ -1179,16 +1179,12 @@ mod tests {
             rx.on_part(p);
             fed += 1;
         }
-        assert_eq!(
-            fed,
-            parts.len(),
-            "справка об исполнении: скормлены все part'ы"
-        );
-        assert_eq!(rx.progress(), 1.0, "приём обязан дойти до сборки");
+        assert_eq!(fed, parts.len(), "execution note: all parts fed");
+        assert_eq!(rx.progress(), 1.0, "reception must reach assembly");
         assert_eq!(
             rx.assemble(|s| Some(s.to_vec())).unwrap(),
             AssembleOutcome::Corrupt,
-            "лживое объявление обязано умереть на страже бомбы"
+            "a false announcement must die on the bomb guard"
         );
 
         // Control arm: a compressed resource with an HONEST `d` is assembled.
@@ -1204,7 +1200,7 @@ mod tests {
         }
         match rx_ok.assemble(|s| Some(s.to_vec())).unwrap() {
             AssembleOutcome::Complete(a) => assert_eq!(a.data.len(), plain.len()),
-            AssembleOutcome::Corrupt => panic!("честное объявление обязано собраться"),
+            AssembleOutcome::Corrupt => panic!("an honest announcement must assemble"),
         }
     }
 
@@ -1244,14 +1240,14 @@ mod tests {
         adv.m.clear(); //         adv.m.clear(); // a hostile calling card: no map at all
 
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
-        assert_eq!(rx.hashmap_height, 0, "сцена: карта обязана быть пустой");
-        let req = rx.take_request().expect("REQ обязан быть сформирован");
-        let decoded = unpack_resource_req(&req).expect("REQ обязан разбираться");
+        assert_eq!(rx.hashmap_height, 0, "scene: the map must be empty");
+        let req = rx.take_request().expect("REQ must be formed");
+        let decoded = unpack_resource_req(&req).expect("REQ must parse");
         assert!(
             !decoded.wants_more_hashmap,
-            "без якоря флаг EXHAUSTED ставить нечем"
+            "without an anchor there is nothing to set the EXHAUSTED flag with"
         );
-        assert_eq!(decoded.hash, adv.h, "hash обязан лечь на своё место");
+        assert_eq!(decoded.hash, adv.h, "hash must land in its place");
         assert!(decoded.requested_hashes.is_empty());
 
         // ── Control arm: with a NON-empty map the flag is still set
@@ -1260,7 +1256,7 @@ mod tests {
         let (mut adv2, parts2) = make_plain(&big, sdu);
         assert!(
             adv2.n as usize > HASHMAP_MAX_LEN,
-            "сцена: part'ов {} обязано быть больше одного сегмента карты",
+            "scene: parts {} must exceed one map segment",
             adv2.n
         );
         adv2.m.truncate(HASHMAP_MAX_LEN * MAPHASH_LEN); // as `pack(0)`
@@ -1276,19 +1272,19 @@ mod tests {
             let Some(bytes) = rx2.take_request() else {
                 break;
             };
-            let d = unpack_resource_req(&bytes).expect("REQ обязан разбираться");
+            let d = unpack_resource_req(&bytes).expect("REQ must parse");
             if d.wants_more_hashmap {
                 exhausted_req = Some(d);
                 break;
             }
         }
-        assert!(fed > 0, "справка об исполнении: part'ов скормлено {fed}");
-        let decoded2 = exhausted_req.expect("приёмник обязан дойти до края карты");
+        assert!(fed > 0, "execution note: parts fed {fed}");
+        let decoded2 = exhausted_req.expect("receiver must reach the edge of the map");
         assert!(
             decoded2.last_map_hash.is_some(),
-            "флаг EXHAUSTED обязан ехать с якорем"
+            "EXHAUSTED flag must travel with the anchor"
         );
-        assert_eq!(decoded2.hash, adv2.h, "hash обязан лечь на своё место");
+        assert_eq!(decoded2.hash, adv2.h, "hash must land in its place");
     }
 
     /// `RES-SEGMENT-OFFSET-UNCHECKED`: `segment` arrives from the wire as a `u64`
@@ -1312,10 +1308,10 @@ mod tests {
             rx.on_hashmap_update(segment, &[0xAA; MAPHASH_LEN]);
             applied += 1;
         }
-        assert_eq!(applied, 3, "справка об исполнении: путь пройден трижды");
+        assert_eq!(applied, 3, "execution note: path traversed three times");
         assert_eq!(
             rx.hashmap_height, before,
-            "сегмент вне карты не имеет права её менять"
+            "a segment outside the map must not change it"
         );
 
         // Control arm: a legitimate segment 0 DOES change the map — otherwise the test
@@ -1324,7 +1320,7 @@ mod tests {
         rx2.hashmap[0] = None;
         rx2.hashmap_height = 0;
         rx2.on_hashmap_update(0, &[0xAA; MAPHASH_LEN]);
-        assert_eq!(rx2.hashmap_height, 1, "сегмент 0 обязан примениться");
+        assert_eq!(rx2.hashmap_height, 1, "segment 0 must be applied");
     }
 
     /// `RES-PART-FANOUT-ONE-PACKET-FILLS-WINDOW`: one packet lands in ONE
@@ -1350,14 +1346,14 @@ mod tests {
         let (filled, total) = rx.parts();
         assert_eq!(
             filled, 1,
-            "один пакет обязан занять один слот из {total}, занял {filled}"
+            "one packet must occupy one slot of {total}, occupied {filled}"
         );
 
         // Scene discriminator: the window is LARGER than one slot, else "1" comes out
         // by itself and mean nothing.
         assert!(
             rx.window > 1,
-            "сцена обязана иметь окно > 1, иначе фанаут негде наблюдать"
+            "the scene must have a window > 1, otherwise there is nowhere to observe the fan-out"
         );
 
         // Control arm: an honest map — the same packet is still accepted.
@@ -1365,7 +1361,7 @@ mod tests {
         let mut rx_ok = ResourceReceiver::accept(&adv_ok, sdu).unwrap();
         rx_ok.take_request();
         assert_eq!(rx_ok.on_part(&parts_ok[0]), PartOutcome::InFlight);
-        assert_eq!(rx_ok.parts().0, 1, "честный приём не пострадал");
+        assert_eq!(rx_ok.parts().0, 1, "honest reception was not harmed");
     }
 
     /// `RESOURCE-PART-RTX-TIMEOUT-UNBOUNDED-ABOVE`: the timeout comes FROM THE PEER
@@ -1393,7 +1389,7 @@ mod tests {
         assert!(
             (MAX_RETRIES as f64 + 1.0) * MAX_PART_RTX_TIMEOUT + MAX_EXTRA_WAIT
                 <= LINK_STALE_HORIZON,
-            "потолок обязан быть выведен из горизонта Link'а с учётом отката"
+            "the ceiling must be derived from the Link horizon, accounting for rollback"
         );
 
         // Production path: a receiver to which the peer assigned "wait forever" must
@@ -1422,23 +1418,23 @@ mod tests {
             ticks += 1;
             now += step;
         }
-        let failed_at = failed_at.expect("зажатый таймаут обязан довести до Failed");
+        let failed_at = failed_at.expect("a clamped timeout must lead to Failed");
         assert!(
             ticks >= MAX_RETRIES as usize,
-            "справка об исполнении: тиков пройдено {ticks}"
+            "execution note: ticks passed {ticks}"
         );
         // The upper bound = the budget itself plus the driver's rounding, one
         // period for each of the `MAX_RETRIES + 1` windows.
         let driver_rounding = (MAX_RETRIES as f64 + 1.0) * step;
         assert!(
             failed_at <= LINK_STALE_HORIZON + driver_rounding,
-            "отказ обязан наступить в пределах жизни Link'а, а не на {failed_at} с"
+            "refusal must come within the Link's lifetime, not at {failed_at} s"
         );
         // And the lower one: the budget must be SPENT, otherwise the clamp would catch
         // "an arbitrarily large timeout" by turning it into an instant failure.
         assert!(
             failed_at >= LINK_STALE_HORIZON * 0.9,
-            "зажатый цикл обязан выбрать почти весь горизонт, а не {failed_at} с"
+            "a clamped cycle must choose almost the whole horizon, not {failed_at} s"
         );
     }
 
@@ -1461,8 +1457,8 @@ mod tests {
         // Progress happened BEFORE the first tick (part[0]): the snapshot counted it,
         // so the next silence window ⇒ re-request.
         match rx.tick(crate::consts::PART_RTX_TIMEOUT + 0.5) {
-            RxTick::Request(req) => assert!(!req.is_empty(), "re-request непустой"),
-            other => panic!("ожидался Request, получено {other:?}"),
+            RxTick::Request(req) => assert!(!req.is_empty(), "re-request is non-empty"),
+            other => panic!("expected Request, got {other:?}"),
         }
     }
 
@@ -1499,25 +1495,25 @@ mod tests {
                     return now;
                 }
             }
-            panic!("пере-запрос не случился за {MAX_DRIVER_STEPS} тиков по {period} с");
+            panic!("re-request did not happen in {MAX_DRIVER_STEPS} ticks of {period} s");
         }
 
         // The tick from `Resource.py` resolves the window exactly: the cost is zero.
         assert_eq!(
             first_rerequest_at(crate::consts::WATCHDOG_MAX_SLEEP),
             PART_RTX_TIMEOUT,
-            "тик 1 с обязан пере-запросить ровно на PART_RTX_TIMEOUT"
+            "tick 1 s must re-request exactly at PART_RTX_TIMEOUT"
         );
         // The tick from `Link.py` rounds the same window up to 10 s.
         let coarse = first_rerequest_at(LINK_WATCHDOG_MAX_SLEEP);
         assert!(
             coarse > PART_RTX_TIMEOUT,
-            "5-секундный тик обязан раздуть 6-секундное окно, получено {coarse}"
+            "a 5-second tick must inflate the 6-second window, got {coarse}"
         );
         assert_eq!(
             coarse,
             (PART_RTX_TIMEOUT / LINK_WATCHDOG_MAX_SLEEP).ceil() * LINK_WATCHDOG_MAX_SLEEP,
-            "раздутие = округление вверх до кратного периоду драйвера"
+            "inflation = rounding up to a multiple of the driver period"
         );
     }
 
@@ -1557,12 +1553,12 @@ mod tests {
             }
             now += STEP;
         }
-        assert_eq!(at.len(), 3, "ожидались три пере-запроса, получено {at:?}");
+        assert_eq!(at.len(), 3, "three re-requests were expected, got {at:?}");
 
         // The first — from the adaptive window (this half worked before the fix).
         assert!(
             (at[0] - FAST_RTX).abs() < STEP * 1.5,
-            "первый пере-запрос обязан прийти по измеренному RTT, а не по {PART_RTX_TIMEOUT}: {at:?}"
+            "the first re-request must come by the measured RTT, not by {PART_RTX_TIMEOUT}: {at:?}"
         );
         // The second and third — the very retry path. BEFORE the fix the interval here
         // jumped to the constant 6 s. The base is still measured, but to it
@@ -1573,8 +1569,7 @@ mod tests {
             let expected = FAST_RTX + crate::consts::retry_extra_wait(n as u32 + 1);
             assert!(
                 (gap - expected).abs() < STEP * 1.5,
-                "интервал retry {gap} обязан быть {expected} (измеренный \
-                 {FAST_RTX} + откат), а не константа {PART_RTX_TIMEOUT}: {at:?}"
+                "retry interval {gap} must be {expected} (measured {FAST_RTX} + rollback), not the constant {PART_RTX_TIMEOUT}: {at:?}"
             );
         }
     }
@@ -1617,14 +1612,14 @@ mod tests {
             }
             now += STEP;
         }
-        let failed_at = failed_at.expect("молчащий пир обязан довести до Failed");
+        let failed_at = failed_at.expect("a silent peer must lead to Failed");
         // Production evidence: the path was traversed, not "did not crash."
         assert_eq!(
             at.len(),
             MAX_RETRIES as usize,
-            "пере-запросов обязано быть MAX_RETRIES, получено {at:?}"
+            "re-requests must be MAX_RETRIES, got {at:?}"
         );
-        assert!(ticks > 600, "тиков прогнано: {ticks}");
+        assert!(ticks > 600, "ticks driven: {ticks}");
 
         // Each window is longer than the previous one by exactly PER_RETRY_DELAY.
         for (k, w) in at.windows(2).enumerate() {
@@ -1632,7 +1627,7 @@ mod tests {
             let expected = PART_RTX_TIMEOUT + (k as f64 + 1.0) * PER_RETRY_DELAY;
             assert!(
                 (gap - expected).abs() < STEP,
-                "окно #{k} обязано быть {expected} с, получено {gap} с: {at:?}"
+                "window #{k} must be {expected} s, got {gap} s: {at:?}"
             );
         }
 
@@ -1640,16 +1635,15 @@ mod tests {
         let without_backoff = (MAX_RETRIES as f64 + 1.0) * PART_RTX_TIMEOUT;
         assert!(
             (without_backoff - 102.0).abs() < f64::EPSILON,
-            "ДО: {without_backoff} с ровным темпом"
+            "BEFORE: {without_backoff} s at an even pace"
         );
         assert!(
             (failed_at - 170.0).abs() < STEP,
-            "ПОСЛЕ: {failed_at} с с нарастающим окном"
+            "AFTER: {failed_at} s with a growing window"
         );
         assert!(
             (failed_at - without_backoff - MAX_EXTRA_WAIT).abs() < STEP,
-            "разница обязана быть ровно MAX_EXTRA_WAIT = {MAX_EXTRA_WAIT} с, \
-             получено {}",
+            "the difference must be exactly MAX_EXTRA_WAIT = {MAX_EXTRA_WAIT} s, got {}",
             failed_at - without_backoff
         );
     }
@@ -1677,7 +1671,7 @@ mod tests {
             }
             now += step;
         }
-        assert!(failed, "приёмник обязан провалиться после MAX_RETRIES");
+        assert!(failed, "receiver must fail after MAX_RETRIES");
     }
 
     /// `PKT-F1`: the TIME_WAIT trace answers a KNOCK and only it.
@@ -1692,33 +1686,36 @@ mod tests {
         let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
         let sdu = 128;
         let (adv, parts) = make_plain(&payload, sdu);
-        assert!(parts.len() > 1, "нужен многочастевой ресурс");
+        assert!(parts.len() > 1, "a multi-part resource is needed");
         let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
         for p in &parts {
             rx.on_part(p);
         }
         let AssembleOutcome::Complete(a) = rx.assemble(|s| Some(s.to_vec())).unwrap() else {
-            panic!("ресурс обязан собраться");
+            panic!("resource must assemble");
         };
 
-        let mut echo = rx.into_proof_echo(a.proof_payload.clone()).expect("след");
+        let mut echo = rx.into_proof_echo(a.proof_payload.clone()).expect("trace");
         assert_eq!(echo.proof_payload(), a.proof_payload.as_slice());
         assert!(
             echo.matches(parts.last().expect("last")),
-            "стук последним part'ом обязан быть узнан"
+            "a knock with the last part must be recognized"
         );
         assert!(
             !echo.matches(&parts[0]),
-            "не-последний part стуком не считается"
+            "a non-last part does not count as a knock"
         );
         assert!(!echo.matches(b"chunk from another resource entirely"));
 
         // TIME_WAIT: the first tick sets the reference point (as for the receiver).
-        assert!(!echo.tick(100.0), "первый tick только ставит дедлайн");
-        assert!(!echo.tick(100.0 + PROOF_ECHO_TIME_WAIT - 0.1), "ещё живой");
+        assert!(!echo.tick(100.0), "the first tick only sets the deadline");
+        assert!(
+            !echo.tick(100.0 + PROOF_ECHO_TIME_WAIT - 0.1),
+            "still alive"
+        );
         assert!(
             echo.tick(100.0 + PROOF_ECHO_TIME_WAIT),
-            "след обязан истечь"
+            "the trace must expire"
         );
     }
 
@@ -1749,9 +1746,9 @@ mod tests {
             rx.on_part(p);
         }
         let AssembleOutcome::Complete(a) = rx.assemble(|s| Some(s.to_vec())).unwrap() else {
-            panic!("ресурс обязан собраться");
+            panic!("resource must assemble");
         };
-        let echo = rx.into_proof_echo(a.proof_payload).expect("след");
+        let echo = rx.into_proof_echo(a.proof_payload).expect("trace");
 
         let last = parts.last().expect("last");
         let echoes = (0..ARRIVALS).filter(|_| echo.matches(last)).count();
@@ -1759,14 +1756,14 @@ mod tests {
         assert_eq!(
             echoes,
             crate::consts::MAX_PROOF_KNOCKS as usize,
-            "эхо обязано быть ограничено бюджетом стуков, а не числом прибытий"
+            "the echo must be bounded by the knock budget, not by the number of arrivals"
         );
         // Control "before": the check was clean ⇒ it would answer all 20.
         assert!(
             echoes < ARRIVALS,
-            "до правки эх было ровно столько же, сколько прибытий ({ARRIVALS})"
+            "before the fix there were exactly as many echoes as arrivals ({ARRIVALS})"
         );
-        assert_eq!(echo.answers_left(), 0, "бюджет израсходован");
+        assert_eq!(echo.answers_left(), 0, "budget spent");
     }
 
     /// `PKT-F1b`: an exhausted trace must expire immediately — otherwise it
@@ -1782,18 +1779,18 @@ mod tests {
             rx.on_part(p);
         }
         let AssembleOutcome::Complete(a) = rx.assemble(|s| Some(s.to_vec())).unwrap() else {
-            panic!("ресурс обязан собраться");
+            panic!("resource must assemble");
         };
-        let mut echo = rx.into_proof_echo(a.proof_payload).expect("след");
+        let mut echo = rx.into_proof_echo(a.proof_payload).expect("trace");
 
-        assert!(!echo.tick(0.0), "свежий след живёт");
+        assert!(!echo.tick(0.0), "a fresh trace lives");
         let last = parts.last().expect("last");
         for _ in 0..crate::consts::MAX_PROOF_KNOCKS {
             assert!(echo.matches(last));
         }
         assert!(
             echo.tick(0.0),
-            "истратив бюджет, след обязан истечь сразу, а не через TIME_WAIT"
+            "having spent the budget, the trace must expire at once, not after TIME_WAIT"
         );
     }
 
@@ -1806,7 +1803,7 @@ mod tests {
             crate::consts::MAX_PROOF_KNOCKS as f64 * crate::consts::PART_RTX_TIMEOUT;
         assert!(
             PROOF_ECHO_TIME_WAIT > last_knock_at,
-            "TIME_WAIT {PROOF_ECHO_TIME_WAIT} не покрывает последний стук на {last_knock_at}"
+            "TIME_WAIT {PROOF_ECHO_TIME_WAIT} does not cover the last knock at {last_knock_at}"
         );
     }
 
@@ -1835,11 +1832,11 @@ mod tests {
         // A genuine no-op: the window and progress did not move.
         assert_eq!(
             rx.window, window_before,
-            "чужой part не должен растить window"
+            "a foreign part must not grow the window"
         );
         assert_eq!(
             rx.window_min, window_min_before,
-            "чужой part не должен растить window_min"
+            "a foreign part must not grow window_min"
         );
         assert_eq!(rx.progress_marker, progress_before);
         assert_eq!(rx.received_count, 0);
@@ -1871,7 +1868,7 @@ mod tests {
                 stream
             },
         )
-        .expect("на самой границе отправитель обязан собраться");
+        .expect("at the very boundary the sender must assemble");
         adv
     }
 
@@ -1894,19 +1891,16 @@ mod tests {
         let t = adv.t as usize;
         assert!(
             t > crate::consts::MAX_EFFICIENT_SIZE,
-            "поток не набрал ничего поверх нагрузки ({t} <= {}) — значит эта \
-             рука больше не сторожит расхождение двух величин, ради которого \
-             написана",
+            "the stream gained nothing above the load ({t} <= {}) — so this arm no longer guards the discrepancy between two quantities it was written for",
             crate::consts::MAX_EFFICIENT_SIZE
         );
         assert!(
             t <= crate::consts::MAX_TRANSFER_SIZE,
-            "честный максимум {t} перерос собственный потолок {} — the stream \
-             grew, STREAM_OVERHEAD_MAX is out of date",
+            "honest maximum {t} outgrew its own ceiling {} — the stream grew, STREAM_OVERHEAD_MAX is out of date",
             crate::consts::MAX_TRANSFER_SIZE
         );
         ResourceReceiver::accept(&adv, crate::consts::SDU)
-            .expect("честный максимум обязан приниматься");
+            .expect("honest maximum must be accepted");
     }
 
     /// One byte over the ceiling — a refusal. A pair to the arm above: it holds the lower
@@ -1917,10 +1911,10 @@ mod tests {
         let mut adv = advertisement_at_the_segmentation_boundary();
         adv.t = (crate::consts::MAX_TRANSFER_SIZE + 1) as u64;
         let err = ResourceReceiver::accept(&adv, crate::consts::SDU)
-            .expect_err("размер сверх потолка обязан быть отвергнут");
+            .expect_err("a size above the ceiling must be rejected");
         assert!(
             matches!(err, ReceiverError::InvalidAdvertisement(w) if w.contains("transfer size")),
-            "отказ обязан назвать ПРИЧИНУ: {err}"
+            "refusal must name the REASON: {err}"
         );
     }
 
@@ -1940,16 +1934,14 @@ mod tests {
         let honest = honest_parts * per_part;
         let widest = crate::consts::MAX_PARTS * per_part;
 
-        assert_eq!(honest_parts, 2533, "честный максимум частей при SDU = 414");
+        assert_eq!(honest_parts, 2533, "honest maximum of parts at SDU = 414");
         assert!(
             widest / honest >= 6,
-            "вторичный потолок перестал быть шире первичного ({widest} против \
-             {honest}) — значит роли стражей смешались"
+            "the secondary ceiling is no longer wider than the primary ({widest} vs {honest}) — so the guard roles got mixed"
         );
         assert!(
             honest < 128 * 1024,
-            "приёмник до первого байта стоит {honest} Б — потолок на `t` \
-             больше не держит цену"
+            "the receiver holds {honest} B before the first byte — the ceiling on `t` no longer holds the price"
         );
     }
 }

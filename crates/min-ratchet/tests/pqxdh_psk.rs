@@ -92,6 +92,6 @@ fn psk_mismatch_breaks_join() {
     // Welcome processing at Bob must fail because of the PSK mismatch.
     assert!(
         Session::join_from_welcome(bob_id, &artifacts.welcome).is_err(),
-        "mismatched PSK secret должен валить join"
+        "mismatched PSK secret must fail the join"
     );
 }

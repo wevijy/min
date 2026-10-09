@@ -165,7 +165,7 @@ mod tests {
 
         // Earlier ts → LWW cuts it off, no-op.
         let n2 = s.inbox_set_edit(peer, ts, b"older", 150).unwrap();
-        assert_eq!(n2, 0, "earlier edit_at_ms должно отсечься");
+        assert_eq!(n2, 0, "earlier edit_at_ms must be cut off");
 
         // Later ts → updates.
         let n3 = s.inbox_set_edit(peer, ts, b"newest", 300).unwrap();
@@ -189,9 +189,9 @@ mod tests {
 
         // Edit after delete = no-op (deleted is final).
         let n2 = s.inbox_set_edit(peer, ts, b"too late", 600).unwrap();
-        assert_eq!(n2, 0, "edit на deleted-row должно быть no-op");
+        assert_eq!(n2, 0, "edit on a deleted row must be a no-op");
         let (ec, _, _) = read_edit(&s, "inbox");
-        assert!(ec.is_none(), "edit_content должен остаться NULL");
+        assert!(ec.is_none(), "edit_content must remain NULL");
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(
             s.outbox_set_edit(dest, ts, b"after-del", 300).unwrap(),
             0,
-            "edit на deleted outbox-row тоже no-op"
+            "edit on a deleted outbox row is also a no-op"
         );
     }
 
@@ -281,7 +281,7 @@ mod tests {
             .unwrap();
         assert!(
             min_crypto::at_rest::is_sealed(&raw),
-            "edit_content должен быть sealed под DEK"
+            "edit_content must be sealed under DEK"
         );
         drop(s);
         let _ = std::fs::remove_file(&path);

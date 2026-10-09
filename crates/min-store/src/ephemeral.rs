@@ -82,8 +82,8 @@ mod tests {
 
         let deleted = s.purge_expired(1_000).unwrap();
 
-        assert_eq!(deleted, 2, "по одному истёкшему из outbox и inbox");
-        assert_eq!(count(&s, "outbox"), 2, "NULL+future выжили");
+        assert_eq!(deleted, 2, "by one expired from outbox and inbox");
+        assert_eq!(count(&s, "outbox"), 2, "NULL+future survived");
         assert_eq!(count(&s, "inbox"), 2);
     }
 
@@ -114,10 +114,6 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         seed_inbox(&s, 10, Some(100));
         assert_eq!(s.purge_expired(1_000).unwrap(), 1);
-        assert_eq!(
-            s.purge_expired(1_000).unwrap(),
-            0,
-            "повторный sweep — no-op"
-        );
+        assert_eq!(s.purge_expired(1_000).unwrap(), 0, "repeated sweep — no-op");
     }
 }

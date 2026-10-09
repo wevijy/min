@@ -646,7 +646,7 @@ mod tests {
                 }
             }
         }
-        let a = assembled.expect("transfer не сошёлся (петля исчерпана)");
+        let a = assembled.expect("transfer did not converge (loop exhausted)");
         assert_eq!(a.data, payload, "round-trip payload byte-exact");
         // proof → sender COMPLETE
         assert!(sender.on_proof(&a.proof_payload), "proof must validate");
@@ -710,7 +710,7 @@ mod tests {
             }
             now += crate::consts::PART_RTX_TIMEOUT + 0.5;
         }
-        assert!(failed, "sender обязан провалиться при молчащем peer'е");
+        assert!(failed, "sender must fail when the peer is silent");
         assert!(sender.is_failed());
         // Idempotency: any further tick stays Idle (no repeated Failed).
         assert_eq!(sender.tick(now + 100.0), TxTick::Idle);
@@ -806,13 +806,13 @@ mod tests {
     #[test]
     fn a_replayed_request_no_longer_disarms_the_retry_fuse() {
         let (mut sender, mut rx) = multipart_scene();
-        let req_bytes = rx.take_request().expect("первый REQ");
+        let req_bytes = rx.take_request().expect("first REQ");
         let req = unpack_resource_req(&req_bytes).expect("decode REQ");
 
         // The first REQ is real progress: the parts go out for the first time.
         let first = sender.on_request(&req);
-        assert!(!first.parts.is_empty(), "первый REQ обязан отдать part'ы");
-        assert!(!first.awaiting_proof, "ресурс отдан не целиком");
+        assert!(!first.parts.is_empty(), "first REQ must return the parts");
+        assert!(!first.awaiting_proof, "resource not delivered in full");
 
         // After that, the BYTE-FOR-BYTE same REQ in every silence window.
         let mut now = 0.0f64;
@@ -835,17 +835,17 @@ mod tests {
         }
         assert!(
             failed,
-            "повтор REQ обязан оставить предохранитель взведённым              (повторов {replays}, до {now} с)"
+            "a repeated REQ must leave the fuse armed (replays {replays}, up to {now} s)"
         );
         assert!(
             replays >= MAX_RETRIES as usize,
-            "справка об исполнении: путь пройден {replays} раз, а не пропущен"
+            "execution note: path traversed {replays} times, not skipped"
         );
         // The amplification remains (ARQ is like that by nature), but it is BOUNDED
         // by the failure horizon, not unbounded.
         assert!(
             replay_egress > 0,
-            "повтор по-прежнему обслуживается: это штатное восстановление потери"
+            "a repeat is still served: this is the normal loss recovery"
         );
 
         // ── Control arm: a receiver that moves lives on. ──
@@ -870,7 +870,7 @@ mod tests {
             assert_ne!(
                 sender.tick(now),
                 TxTick::Failed,
-                "живая передача не имеет права упасть на {now} с (раунд {rounds})"
+                "a live transfer must not fall over at {now} s (round {rounds})"
             );
             now += PART_RTX_TIMEOUT + 0.5;
             if act.awaiting_proof {
@@ -879,7 +879,7 @@ mod tests {
         }
         assert!(
             rounds >= 2,
-            "справка об исполнении: контрольная рука прошла {rounds} раундов"
+            "execution note: control arm went through {rounds} rounds"
         );
     }
 
@@ -898,7 +898,10 @@ mod tests {
         // would distinguish nothing.
         let greedy: Vec<u8> = sender.hashmap[..COLLISION_GUARD_SIZE * MAPHASH_LEN].to_vec();
         let asked = greedy.len() / MAPHASH_LEN;
-        assert_eq!(asked, COLLISION_GUARD_SIZE, "сцена: просим всю полосу");
+        assert_eq!(
+            asked, COLLISION_GUARD_SIZE,
+            "scene: we request the whole band"
+        );
 
         let act = sender.on_request(&ResourceReq {
             wants_more_hashmap: false,
@@ -908,13 +911,13 @@ mod tests {
         });
         assert!(
             act.parts.len() <= WINDOW_MAX,
-            "ответ {} part'ов на запрос {asked}: окно {WINDOW_MAX} не удержало",
+            "answer of {} parts to request {asked}: window {WINDOW_MAX} did not hold",
             act.parts.len()
         );
         assert_eq!(
             act.parts.len(),
             WINDOW_MAX,
-            "и он обязан быть ровно окном: меньше значило бы, что сцена              не дотянулась до потолка"
+            "and it must be exactly the window: less would mean the scene did not reach the ceiling"
         );
         // Discriminator: before the fix the same request pulled the whole band. The check
         // is compile-time — the quantities are constant, and an arm without the inequality
@@ -944,7 +947,7 @@ mod tests {
         let mut rx = ResourceReceiver::accept(&wire, crate::consts::SDU).expect("accept");
         let req = unpack_resource_req(&rx.take_request().expect("first REQ")).expect("decode REQ");
         let act = sender.on_request(&req);
-        assert!(act.awaiting_proof, "один part ⇒ сразу AWAITING_PROOF");
+        assert!(act.awaiting_proof, "one part ⇒ AWAITING_PROOF immediately");
         sender
     }
 
@@ -981,38 +984,47 @@ mod tests {
                 match sender.tick(now) {
                     TxTick::Failed => return (now, knocks),
                     TxTick::KnockProof(part) => {
-                        assert!(!part.is_empty(), "стук — это part, а не пустышка");
+                        assert!(!part.is_empty(), "a knock is a part, not a dummy");
                         knocks += 1;
                     }
-                    TxTick::Readvertise => panic!("в AWAITING_PROOF повтор ADV бессмыслен"),
+                    TxTick::Readvertise => panic!("in AWAITING_PROOF a repeated ADV is pointless"),
                     TxTick::Idle => {}
                 }
                 now += crate::consts::WATCHDOG_MAX_SLEEP;
             }
-            panic!("отправитель не провалился за 1000 тиков");
+            panic!("the sender did not fail within 1000 ticks");
         }
 
         let (off_at, off_knocks) = death_at(0);
         let (on_at, on_knocks) = death_at(crate::consts::MAX_PROOF_KNOCKS);
 
-        assert_eq!(off_knocks, 0, "cap=0 — механизма нет вовсе (контрфакт)");
+        assert_eq!(
+            off_knocks, 0,
+            "cap=0 — the mechanism is absent entirely (counterfactual)"
+        );
         assert_eq!(
             on_knocks,
             crate::consts::MAX_PROOF_KNOCKS as usize,
-            "стуков ровно по потолку"
+            "knocks exactly at the ceiling"
         );
         assert_eq!(
             on_at, off_at,
-            "стук не имеет права сдвигать момент отказа — иначе замер мерит две правки"
+            "a knock must not shift the moment of refusal — otherwise the measurement measures two edits"
         );
         let ideal = crate::consts::PART_RTX_TIMEOUT * (MAX_RETRIES + 1) as f64
             + crate::consts::MAX_EXTRA_WAIT;
-        assert_eq!(ideal, 170.0, "непрерывный идеал: окна тишины плюс их откат");
-        assert_eq!(off_at, 174.0, "цена одноразового proof'а на сетке драйвера");
+        assert_eq!(
+            ideal, 170.0,
+            "continuous ideal: silence windows plus their rollback"
+        );
+        assert_eq!(
+            off_at, 174.0,
+            "the cost of a one-off proof on the driver grid"
+        );
         assert!(
             ideal <= off_at
                 && off_at < ideal + MAX_RETRIES as f64 * crate::consts::WATCHDOG_MAX_SLEEP,
-            "{off_at} обязано быть идеалом {ideal} плюс округление до сетки, не больше"
+            "{off_at} must be the ideal {ideal} plus rounding to the grid, no more"
         );
     }
 
@@ -1022,16 +1034,16 @@ mod tests {
     #[test]
     fn knock_is_always_the_last_part() {
         let mut sender = sender_awaiting_proof(crate::consts::MAX_PROOF_KNOCKS);
-        let expected = sender.parts.last().expect("part есть").data.clone();
+        let expected = sender.parts.last().expect("part is present").data.clone();
         let mut now = 0.0f64;
         let mut seen = 0usize;
         while seen < crate::consts::MAX_PROOF_KNOCKS as usize {
             if let TxTick::KnockProof(part) = sender.tick(now) {
-                assert_eq!(part, expected, "стучим последним part'ом");
+                assert_eq!(part, expected, "knocking with the last part");
                 seen += 1;
             }
             now += crate::consts::WATCHDOG_MAX_SLEEP;
-            assert!(now < 1000.0, "стуки не пришли");
+            assert!(now < 1000.0, "knocks did not arrive");
         }
     }
 
@@ -1063,12 +1075,15 @@ mod tests {
             }
             now += STEP;
             ticks += 1;
-            assert!(ticks < 1000, "отправитель не отстучал за 1000 тиков");
+            assert!(
+                ticks < 1000,
+                "the sender did not knock out within 1000 ticks"
+            );
         }
         assert_eq!(
             knock_at.len(),
             crate::consts::MAX_PROOF_KNOCKS as usize,
-            "справка об исполнении: снято меток {} за {ticks} тиков",
+            "execution note: marks removed {} over {ticks} ticks",
             knock_at.len()
         );
 
@@ -1078,14 +1093,14 @@ mod tests {
             .collect();
         assert_eq!(
             windows, expected,
-            "каждое следующее окно длиннее предыдущего на PER_RETRY_DELAY"
+            "each next window is longer than the previous one by PER_RETRY_DELAY"
         );
         // Control: constant windows would give exactly [6.0, 6.0, 6.0] — the arm
         // must tell them apart, otherwise it would be green before the fix too.
         assert_ne!(
             windows,
             vec![crate::consts::PART_RTX_TIMEOUT; windows.len()],
-            "различитель жив: окна не константны"
+            "discriminator alive: windows are not constant"
         );
     }
 }

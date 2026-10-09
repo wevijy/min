@@ -44,8 +44,11 @@ mod tests {
         // A repeating stream: zstd will shrink it many times over.
         let data = vec![0xABu8; 8000];
         let (stream, compressed) = auto_compress(&data);
-        assert!(compressed, "повторяющиеся данные должны сжаться");
-        assert!(stream.len() < data.len(), "сжатое строго меньше сырого");
+        assert!(compressed, "repeated data must compress");
+        assert!(
+            stream.len() < data.len(),
+            "compressed is strictly smaller than raw"
+        );
     }
 
     #[test]
@@ -58,7 +61,7 @@ mod tests {
             *b = (s >> 24) as u8;
         }
         let (stream, compressed) = auto_compress(&data);
-        assert!(!compressed, "несжимаемые данные остаются сырыми");
-        assert_eq!(stream, data, "сырой поток возвращается без изменений");
+        assert!(!compressed, "incompressible data stays raw");
+        assert_eq!(stream, data, "a raw stream returns unchanged");
     }
 }

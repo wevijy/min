@@ -45,7 +45,7 @@ fn ratchet_advances_each_message() {
 
     let ct1 = alice.encrypt(b"same payload").expect("ct1");
     let ct2 = alice.encrypt(b"same payload").expect("ct2");
-    assert_ne!(ct1, ct2, "ratchet должен продвигаться между сообщениями");
+    assert_ne!(ct1, ct2, "ratchet must advance between messages");
 
     let pt1 = bob.decrypt(&ct1).expect("pt1");
     let pt2 = bob.decrypt(&ct2).expect("pt2");
@@ -70,6 +70,6 @@ fn corrupted_envelope_rejected() {
     ct[0] ^= 0xFF;
     assert!(
         bob.decrypt(&ct).is_err(),
-        "corrupt envelope-byte должен быть отклонён без паники"
+        "corrupted envelope byte must be rejected without a panic"
     );
 }

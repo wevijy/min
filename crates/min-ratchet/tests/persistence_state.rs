@@ -17,7 +17,7 @@ fn serialize_then_restore_yields_identical_storage_map() {
     let restored = Identity::restore_state(&blob).expect("restore_state");
 
     let again = restored.serialize_state().expect("re-serialize");
-    assert_eq!(blob, again, "double round-trip должен быть detrministic");
+    assert_eq!(blob, again, "double round-trip must be deterministic");
 }
 
 /// E2E: A↔B handshake → A.serialize → drop A → restore A → a new ratchet
@@ -62,7 +62,7 @@ fn corrupted_magic_rejected() {
     let mut blob = identity.serialize_state().expect("serialize");
     blob[0] ^= 0xff; // corrupt magic
     let err = Identity::restore_state(&blob);
-    assert!(err.is_err(), "ожидался Err при искажённом magic");
+    assert!(err.is_err(), "expected Err on a corrupted magic");
 }
 
 /// Session::snapshot self-contained: the blob contains group_id + identity state
@@ -111,5 +111,5 @@ fn truncated_blob_rejected() {
     let cutoff = blob.len() / 2;
     let truncated = &blob[..cutoff];
     let err = Identity::restore_state(truncated);
-    assert!(err.is_err(), "ожидался Err при truncated blob");
+    assert!(err.is_err(), "expected Err on a truncated blob");
 }

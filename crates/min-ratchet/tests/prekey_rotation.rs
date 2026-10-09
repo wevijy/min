@@ -45,7 +45,7 @@ fn legacy() -> (
 }
 
 fn seal_to(slot: &PrekeyPublic, body: &[u8]) -> Vec<u8> {
-    seal_offline_envelope(&DEST, &slot.x25519_pub, &slot.mlkem_ek, body).expect("seal к слоту")
+    seal_offline_envelope(&DEST, &slot.x25519_pub, &slot.mlkem_ek, body).expect("seal to a slot")
 }
 
 /// MAIN ARM. One envelope goes through all three states of the epoch, and every
@@ -64,7 +64,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     assert_eq!(
         epoch1.valid_until,
         T0 + PREKEY_ROTATION_PERIOD_SECS,
-        "срок текущей эпохи обязан быть ровно T от выпуска"
+        "the current epoch's lifetime must be exactly T from issue"
     );
 
     let env1 = seal_to(&epoch1, b"epoch-1 letter");
@@ -72,7 +72,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     // ── State 1: the key is fresh ⇒ accepted (control, and the baseline) ──
     let opened = store
         .open_offline_envelope(leg(), &env1)
-        .expect("свежий ключ обязан открывать");
+        .expect("fresh key must open");
     assert_eq!(opened.epoch, PREKEY_EPOCH_FIRST);
     assert_eq!(opened.dest_hash, DEST);
     assert_eq!(opened.body, b"epoch-1 letter");
@@ -91,7 +91,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     let early = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS - 1);
     assert!(
         !early.rotated(),
-        "ротация до срока: rotated_to={:?}",
+        "rotation before the deadline: rotated_to={:?}",
         early.rotated_to
     );
     assert_eq!(store.live_epochs(), vec![1]);
@@ -101,9 +101,12 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     assert_eq!(
         rotated.rotated_to,
         Some(2),
-        "переход ротации НЕ исполнен на границе срока"
+        "rotation transition NOT executed at the deadline boundary"
     );
-    assert!(rotated.pruned.is_empty(), "рано полоть: grace не истёк");
+    assert!(
+        rotated.pruned.is_empty(),
+        "too early to prune: grace has not expired"
+    );
     assert_eq!(store.live_epochs(), vec![1, 2]);
 
     let epoch2 = store.current();
@@ -112,11 +115,11 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     // would hang on a single primitive.
     assert_ne!(
         epoch2.mlkem_ek, epoch1.mlkem_ek,
-        "ML-KEM-половина не сменилась"
+        "ML-KEM half did not change"
     );
     assert_ne!(
         epoch2.x25519_pub, epoch1.x25519_pub,
-        "X25519-половина не сменилась"
+        "X25519 half did not change"
     );
 
     let env2 = seal_to(&epoch2, b"epoch-2 letter");
@@ -124,23 +127,23 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     // ── State 2: the old key is in the grace window ⇒ still accepted ──
     let in_grace = store
         .open_offline_envelope(leg(), &env1)
-        .expect("эпоха 1 обязана открывать в пределах grace");
+        .expect("epoch 1 must open within grace");
     assert_eq!(
         in_grace.epoch, PREKEY_EPOCH_FIRST,
-        "открылось не той эпохой ⇒ сцена не та"
+        "opened with the wrong epoch ⇒ the scene is wrong"
     );
     // Control on the same scene: the fresh one is always accepted.
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env2)
-            .expect("свежий ключ")
+            .expect("fresh key")
             .epoch,
         2
     );
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env2)
-            .expect("свежий ключ")
+            .expect("fresh key")
             .x25519_pub,
         epoch2.x25519_pub,
         "each slot names its own SPK"
@@ -150,13 +153,13 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     let still = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS - 1);
     assert!(
         still.pruned.is_empty(),
-        "эпоха 1 прополота ДО конца grace: {:?}",
+        "epoch 1 pruned BEFORE the end of grace: {:?}",
         still.pruned
     );
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env1)
-            .expect("grace ещё не истёк")
+            .expect("grace has not expired yet")
             .epoch,
         PREKEY_EPOCH_FIRST
     );
@@ -166,11 +169,11 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     assert_eq!(
         pruned.pruned,
         vec![PREKEY_EPOCH_FIRST],
-        "прополка НЕ исполнена на границе grace"
+        "prune NOT executed at the grace boundary"
     );
     assert!(
         !store.live_epochs().contains(&PREKEY_EPOCH_FIRST),
-        "эпоха 1 осталась живой: {:?}",
+        "epoch 1 remained alive: {:?}",
         store.live_epochs()
     );
 
@@ -178,13 +181,13 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     // forward secrecy: not "the key changed" but "the earlier one is not readable". ──
     let err = store
         .open_offline_envelope(leg(), &env1)
-        .expect_err("конверт эпохи, вышедшей за grace, обязан НЕ открываться");
+        .expect_err("an envelope of an epoch that left grace must NOT open");
     let msg = err.to_string();
     // Zero openings is backed by the examined-count: how many epochs were tried.
     // Without it "did not open" is indistinguishable from "there was nothing to try".
     assert!(
         msg.contains("перебрано 2"),
-        "в отказе нет счётчика рассмотренного: {msg}"
+        "the refusal has no count of inspected items: {msg}"
     );
 
     // ── LIVE CONTROL of the negative outcome: on the same scene, with the same call,
@@ -192,7 +195,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env2)
-            .expect("эпоха 2 жива")
+            .expect("epoch 2 alive")
             .epoch,
         2
     );
@@ -201,7 +204,7 @@ fn rotation_transition_by_deadline_grace_then_refusal() {
     assert_eq!(
         store
             .open_offline_envelope(leg(), &env_fresh)
-            .expect("свежий ключ принимается всегда")
+            .expect("a fresh key is always accepted")
             .epoch,
         fresh.epoch
     );
@@ -217,9 +220,12 @@ fn own_prekey_slots_are_not_derivable_from_identity_seed() {
     let slot = store.current();
     assert_ne!(
         slot.mlkem_ek, legacy_ek,
-        "слот совпал с identity-производным"
+        "the slot matched the identity-derived one"
     );
-    assert_ne!(slot.x25519_pub, legacy_x, "X25519 слота — ключ личности");
+    assert_ne!(
+        slot.x25519_pub, legacy_x,
+        "the slot's X25519 is the identity key"
+    );
 
     // An identity RESTORED from the same two seeds (exactly what the
     // recovery mnemonic gives), and its epoch-0 key.
@@ -228,21 +234,21 @@ fn own_prekey_slots_are_not_derivable_from_identity_seed() {
         derive_static_mlkem_from_seed(&restored.mlkem_derivation_seed());
     assert_eq!(
         restored_ek, legacy_ek,
-        "восстановление не воспроизвело ключ эпохи 0 ⇒ сцена не та"
+        "recovery did not reproduce the epoch 0 key ⇒ the scene is wrong"
     );
 
     let env_slot = seal_to(&slot, b"after-rotation");
     assert!(
         open_offline_envelope(&restored, &restored_dk, &env_slot).is_err(),
-        "мнемоника открыла конверт, запечатанный к слоту ⇒ FS отсутствует"
+        "mnemonic opened an envelope sealed to the slot ⇒ FS absent"
     );
 
     // CONTROL: the same restored key on the same scene opens the envelope of
     // epoch 0. The negation above is about the slot, not about a broken instrument.
     let env_legacy = seal_offline_envelope(&DEST, &legacy_x, &legacy_ek, b"before-rotation")
-        .expect("seal эпохи 0");
+        .expect("seal of epoch 0");
     let (dh, body) = open_offline_envelope(&restored, &restored_dk, &env_legacy)
-        .expect("контроль: эпоха 0 обязана открываться восстановленной личностью");
+        .expect("control: epoch 0 must open with the recovered identity");
     assert_eq!(dh, DEST);
     assert_eq!(body, b"before-rotation");
 }
@@ -255,7 +261,7 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
     let mut store = OfflinePrekeyStore::new(T0);
 
     let env_legacy = seal_offline_envelope(&DEST, &legacy_x, &legacy_ek, b"parked-on-node")
-        .expect("seal эпохи 0");
+        .expect("seal of epoch 0");
 
     let opened = store
         .open_offline_envelope(
@@ -265,10 +271,10 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
             },
             &env_legacy,
         )
-        .expect("эпоха 0 обязана открывать");
+        .expect("epoch 0 must open");
     assert_eq!(
         opened.epoch, PREKEY_EPOCH_LEGACY,
-        "открылось не фолбэком ⇒ читаем не тот путь"
+        "opened not via fallback ⇒ we are reading the wrong path"
     );
     assert_eq!(opened.body, b"parked-on-node");
     assert_eq!(opened.accept_until, 0, "epoch 0 bounds no pair");
@@ -289,7 +295,7 @@ fn epoch_zero_stays_decrypt_only_through_the_store() {
                 },
                 &env_legacy,
             )
-            .expect("эпоха 0 жива после ротации")
+            .expect("epoch 0 alive after rotation")
             .epoch,
         PREKEY_EPOCH_LEGACY
     );
@@ -304,7 +310,7 @@ fn store_bytes_round_trip_preserves_live_epochs() {
     let mut store = OfflinePrekeyStore::new(T0);
     let env1 = seal_to(&store.current(), b"before-restart");
     let rotated = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS);
-    assert_eq!(rotated.rotated_to, Some(2), "сцена: ротация не исполнена");
+    assert_eq!(rotated.rotated_to, Some(2), "scene: rotation not executed");
 
     let bytes = store.to_bytes();
     // Format: ver(1) ‖ opk_count(1) ‖ count(2) ‖ 2 × [epoch(4) ‖ issued_at(8) ‖ seed(32)]
@@ -327,7 +333,7 @@ fn store_bytes_round_trip_preserves_live_epochs() {
             },
             &env1,
         )
-        .expect("конверт эпохи 1 открывается после загрузки")
+        .expect("epoch 1 envelope opens after reload")
         .epoch,
         PREKEY_EPOCH_FIRST
     );
@@ -341,7 +347,7 @@ fn store_bytes_are_fail_closed() {
     // Control: uncorrupted bytes parse: the instrument is alive.
     assert_eq!(
         OfflinePrekeyStore::from_bytes(&good)
-            .expect("контроль")
+            .expect("control")
             .live_epoch_count(),
         1
     );
@@ -373,9 +379,9 @@ fn store_bytes_are_fail_closed() {
 /// edit of them and would not turn red on a change of decision.
 #[test]
 fn rotation_period_and_grace_match_the_decision() {
-    assert_eq!(PREKEY_ROTATION_PERIOD_SECS, 604_800, "T обязан быть 7 дней");
-    assert_eq!(PREKEY_GRACE_SECS, 1_209_600, "G обязан быть 14 дней");
-    assert_eq!(PREKEY_OPK_COUNT, 0, "N обязан быть 0 (решение 2)");
+    assert_eq!(PREKEY_ROTATION_PERIOD_SECS, 604_800, "T must be 7 days");
+    assert_eq!(PREKEY_GRACE_SECS, 1_209_600, "G must be 14 days");
+    assert_eq!(PREKEY_OPK_COUNT, 0, "N must be 0 (decision 2)");
 }
 
 /// `plans/pq-pair-envelope.md` §3.0 "B's clock went backwards": a slot issued

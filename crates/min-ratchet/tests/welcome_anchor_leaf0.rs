@@ -51,7 +51,7 @@ fn creator_is_first_while_they_are_still_in_the_group() {
     assert_eq!(
         b.other_members_credentials()[0],
         alice_cred,
-        "вступивший обязан видеть создателя первым, пока тот в группе"
+        "the joiner must see the creator first, while the creator is in the group"
     );
 }
 
@@ -99,12 +99,10 @@ fn after_the_creator_is_removed_the_first_credential_is_an_ordinary_member() {
     let first = &d.other_members_credentials()[0];
     assert_ne!(
         first, &alice_cred,
-        "создателя в группе больше нет — первым он быть не может"
+        "the creator is no longer in the group — they cannot be first"
     );
     assert_eq!(
         first, &bob_cred,
-        "первым идёт занявший младший лист рядовой член: ИЗМЕРЕНО, что \
-         `other_members_credentials().next()` перестаёт означать «создатель», \
-         как только создателя удалили"
+        "the regular member who took the lower leaf comes first: MEASURED that `other_members_credentials().next()` stops meaning 'creator' as soon as the creator is removed"
     );
 }

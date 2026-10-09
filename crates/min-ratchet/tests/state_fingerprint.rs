@@ -25,7 +25,7 @@ fn synced_peers_compute_identical_fingerprint() {
         fp_alice, fp_bob,
         "synced peers must produce identical fingerprints (drift-detection invariant)"
     );
-    assert_eq!(fp_alice.epoch, 1, "после первого add — epoch=1");
+    assert_eq!(fp_alice.epoch, 1, "after the first add — epoch=1");
 }
 
 #[test]
@@ -45,11 +45,11 @@ fn fingerprint_changes_when_epoch_advances() {
 
     assert_ne!(
         fp_after_bob.epoch, fp_after_carol.epoch,
-        "epoch продвинулся после второго Commit'а"
+        "epoch advanced after the second Commit"
     );
     assert_ne!(
         fp_after_bob.fingerprint, fp_after_carol.fingerprint,
-        "fingerprint меняется на каждой epoch — основа drift-detection"
+        "fingerprint changes on every epoch — the basis of drift detection"
     );
 }
 
@@ -71,7 +71,7 @@ fn drift_detection_pre_apply_commit() {
     assert_eq!(
         alice.state_fingerprint(),
         bob.state_fingerprint(),
-        "до drift'а fingerprint'ы совпадают"
+        "before drift the fingerprints match"
     );
 
     // Alice adds Carol: epoch 1→2 on Alice's side, Bob is still on 1.
@@ -79,7 +79,7 @@ fn drift_detection_pre_apply_commit() {
     assert_ne!(
         alice.state_fingerprint(),
         bob.state_fingerprint(),
-        "drift detected: разные epoch'и"
+        "drift detected: different epochs"
     );
 
     // Bob applies the commit from Alice: they synchronize again.
@@ -88,7 +88,7 @@ fn drift_detection_pre_apply_commit() {
     assert_eq!(
         alice.state_fingerprint(),
         bob.state_fingerprint(),
-        "после apply_commit fingerprint'ы снова совпадают"
+        "after apply_commit the fingerprints match again"
     );
 }
 
@@ -106,7 +106,7 @@ fn fingerprint_is_deterministic_on_same_state() {
     let fp2 = alice.state_fingerprint();
     assert_eq!(
         fp1, fp2,
-        "stateless: повторный вызов даёт тот же fingerprint"
+        "stateless: a repeated call gives the same fingerprint"
     );
 }
 

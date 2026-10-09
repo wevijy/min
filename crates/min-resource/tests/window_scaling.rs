@@ -89,7 +89,7 @@ fn scene(target_parts: usize) -> (Vec<u8>, ResourceSender, ResourceReceiver) {
     assert_eq!(
         rx.parts().1,
         target_parts,
-        "сцена обязана дать ровно {target_parts} part'ов"
+        "scene must yield exactly {target_parts} parts"
     );
     (payload, sender, rx)
 }
@@ -133,7 +133,7 @@ fn transfer(target_parts: usize, rate: f64, adaptive: bool) -> Transfer {
             let window_max = rx.window().1;
             match rx.assemble(|s| Some(s.to_vec())).expect("assemble") {
                 AssembleOutcome::Complete(a) => {
-                    assert_eq!(a.data, payload, "передача обязана быть byte-exact");
+                    assert_eq!(a.data, payload, "transfer must be byte-exact");
                     return Transfer {
                         rounds,
                         parts_sent,
@@ -144,7 +144,7 @@ fn transfer(target_parts: usize, rate: f64, adaptive: bool) -> Transfer {
             }
         }
     }
-    panic!("передача не сошлась: rounds={rounds} parts={parts_sent}");
+    panic!("transfer did not converge: rounds={rounds} parts={parts_sent}");
 }
 
 /// `PKT-F3`, backlog premise: "a bundle = 17 parts, the rounds hit exactly
@@ -160,13 +160,13 @@ fn seventeen_parts_never_touch_the_ceiling() {
     let before = transfer(17, RATE_LINK_FAST, false);
     let after = transfer(17, RATE_LINK_FAST, true);
 
-    assert_eq!(before.rounds, 4, "17 частей = 4 раунда (окно 4,5,6,2)");
+    assert_eq!(before.rounds, 4, "17 parts = 4 rounds (window 4,5,6,2)");
     assert_eq!(
         (after.rounds, after.parts_sent),
         (before.rounds, before.parts_sent),
-        "на 17 частях тиринг обязан быть НУЛЕВОЙ дельтой: {before:?} vs {after:?}"
+        "with 17 parts tiering must have a ZERO delta: {before:?} vs {after:?}"
     );
-    assert_eq!(before.parts_sent, 17, "лишних передач нет ни в одной руке");
+    assert_eq!(before.parts_sent, 17, "no extra transfers in any arm");
 }
 
 /// `PKT-F3`: where the ceiling actually binds. The ramp 4,5,…,10
@@ -177,14 +177,14 @@ fn the_ceiling_binds_only_past_fifty_parts() {
     let before = transfer(400, RATE_LINK_FAST, false);
     let after = transfer(400, RATE_LINK_FAST, true);
 
-    assert_eq!(before.window_max, WINDOW_MAX_SLOW, "рука «до»: потолок 10");
     assert_eq!(
-        after.window_max, WINDOW_MAX_FAST,
-        "рука «после»: потолок 75"
+        before.window_max, WINDOW_MAX_SLOW,
+        "'before' arm: ceiling 10"
     );
+    assert_eq!(after.window_max, WINDOW_MAX_FAST, "'after' arm: ceiling 75");
     assert!(
         after.rounds < before.rounds,
-        "подъём потолка обязан сократить раунды: {before:?} vs {after:?}"
+        "raising the ceiling must cut rounds: {before:?} vs {after:?}"
     );
     // The scene's numbers — the report quotes them.
     assert_eq!((before.rounds, before.parts_sent), (45, 400));
@@ -201,14 +201,13 @@ fn a_very_slow_link_lowers_the_ceiling_instead() {
     let after = transfer(400, RATE_LINK_VERY_SLOW, true);
     assert_eq!(
         after.window_max, WINDOW_MAX_VERY_SLOW,
-        "медленный линк обязан опустить потолок, а не поднять"
+        "a slow link must lower the ceiling, not raise it"
     );
     // Lowering is not a write to a field: the window does not go above the ceiling.
     let before = transfer(400, RATE_LINK_VERY_SLOW, false);
     assert!(
         after.rounds > before.rounds,
-        "опущенный потолок обязан СТОИТЬ раундов (иначе он ни на что не влияет): \
-         {before:?} vs {after:?}"
+        "a lowered ceiling must COST rounds (otherwise it affects nothing): {before:?} vs {after:?}"
     );
     assert_eq!((before.rounds, after.rounds), (45, 103));
 }
@@ -230,7 +229,7 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
     while rx.window().1 != WINDOW_MAX_FAST {
         now += LATENCY;
         let Some(req) = rx.take_request_at(now) else {
-            panic!("передача кончилась раньше подъёма потолка")
+            panic!("the transfer ended before the ceiling was raised")
         };
         let act = sender.on_request(&unpack_resource_req(&req).expect("REQ"));
         if let Some(hmu) = &act.hmu {
@@ -241,7 +240,7 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
             now += p.len() as f64 / RATE_LINK_FAST;
             rx.on_part_at(p, now);
         }
-        assert!(now < 1e6, "потолок так и не поднялся");
+        assert!(now < 1e6, "the ceiling never rose");
     }
     let (window_at_peak, ceiling_at_peak) = rx.window();
     assert_eq!(ceiling_at_peak, WINDOW_MAX_FAST);
@@ -256,21 +255,21 @@ fn a_raised_ceiling_comes_back_down_under_loss() {
         shrinks += 1;
     }
     let (window_after, ceiling_after) = rx.window();
-    assert!(shrinks >= 5, "нужно хотя бы несколько окон тишины");
+    assert!(shrinks >= 5, "at least several silence windows are needed");
     assert!(
         ceiling_after < ceiling_at_peak,
-        "потолок обязан опускаться при потерях: {ceiling_at_peak} -> {ceiling_after}"
+        "the ceiling must go down under loss: {ceiling_at_peak} -> {ceiling_after}"
     );
     assert!(
         window_after < window_at_peak,
-        "окно обязано сжиматься при потерях: {window_at_peak} -> {window_after}"
+        "the window must shrink under loss: {window_at_peak} -> {window_after}"
     );
     // Double ceiling step (`Resource.py:617-620`): for each fired
     // window step the ceiling makes TWO, while the slack is wider than WINDOW_FLEXIBILITY.
     assert_eq!(
         ceiling_at_peak - ceiling_after,
         2 * (window_at_peak - window_after),
-        "потолок обязан идти вниз вдвое быстрее окна"
+        "the ceiling must fall twice as fast as the window"
     );
     // Measured: 75 -> 69 and 8 -> 5. The shrink hits `window_min` (RNS gates
     // the whole branch by `window > window_min`), so of 10 silence windows
@@ -372,8 +371,7 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
         let act = sender.on_request(&unpack_resource_req(&req).expect("decode REQ"));
         assert!(
             act.hmu.is_none(),
-            "сцена обязана умещать hashmap в advertisement: на HMU-раунде \
-             контрольная рука перестаёт быть точной"
+            "the scene must fit the hashmap into the advertisement: on the HMU round the control arm stops being exact"
         );
 
         let (mut ready, mut need_request) = (false, false);
@@ -399,7 +397,7 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
             let rate_rounds = rx.rate_rounds();
             match rx.assemble(|s| Some(s.to_vec())).expect("assemble") {
                 AssembleOutcome::Complete(a) => {
-                    assert_eq!(a.data, payload, "передача обязана быть byte-exact");
+                    assert_eq!(a.data, payload, "transfer must be byte-exact");
                     return LossyTransfer {
                         rounds,
                         timeout_rounds,
@@ -427,7 +425,7 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
             silence_windows += 1;
             match rx.tick(now) {
                 RxTick::Idle => continue,
-                RxTick::Failed => panic!("сцена не обязана проваливаться: {rounds} раундов"),
+                RxTick::Failed => panic!("the scene need not fail: {rounds} rounds"),
                 RxTick::Request(priced) => {
                     timeout_rounds += 1;
                     let out = if priced_tick {
@@ -435,10 +433,10 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
                     } else {
                         let unpriced = rx
                             .take_request()
-                            .expect("бесчасовая пере-выдача обязана дать тот же REQ");
+                            .expect("a clockless re-issue must give the same REQ");
                         assert_eq!(
                             unpriced, priced,
-                            "руки обязаны отличаться ТОЛЬКО часами, а не содержимым REQ"
+                            "the arms must differ ONLY in clocks, not in REQ content"
                         );
                         unpriced
                     };
@@ -450,10 +448,10 @@ fn lossy_transfer(rate: f64, drop_every: usize, priced_tick: bool) -> LossyTrans
         }
         assert!(
             pending.is_some(),
-            "part-таймаут не выдал пере-запрос за {MAX_SILENCE_WINDOWS} окон тишины"
+            "part timeout issued no re-request within {MAX_SILENCE_WINDOWS} silence windows"
         );
     }
-    panic!("передача не сошлась: rounds={rounds} parts={parts_sent}");
+    panic!("transfer did not converge: rounds={rounds} parts={parts_sent}");
 }
 
 /// `RES-TICK-UNPRICED-ROUND`, control arm: where there are NO part timeouts,
@@ -475,13 +473,16 @@ fn without_losses_the_clocked_tick_changes_nothing() {
     let before = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_NONE, false);
     let after = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_NONE, true);
 
-    assert_eq!(before.timeout_rounds, 0, "без потерь part-таймаутов нет");
-    assert_eq!(before.silence_windows, 0, "и окон тишины тоже");
-    assert_eq!(before, after, "нулевая дельта: {before:?} vs {after:?}");
+    assert_eq!(
+        before.timeout_rounds, 0,
+        "without loss there are no part timeouts"
+    );
+    assert_eq!(before.silence_windows, 0, "nor are there silence windows");
+    assert_eq!(before, after, "zero delta: {before:?} vs {after:?}");
     assert_eq!(
         (before.rounds, before.parts_sent),
         (15, LOSSY_PARTS),
-        "сцена без потерь: 60 частей за 15 раундов, лишних передач нет"
+        "lossless scene: 60 parts in 15 rounds, no extra transfers"
     );
 }
 
@@ -511,24 +512,24 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     assert_eq!(
         (fast_before.rounds, fast_before.timeout_rounds),
         (39, 20),
-        "20 из 39 раундов закрывает пере-запрос по таймауту"
+        "20 of 39 rounds are closed by a re-request on timeout"
     );
 
     // Discriminator: how many rounds were actually paid.
     assert_eq!(
         (fast_before.rate_rounds, slow_before.rate_rounds),
         ((0, 0), (0, 0)),
-        "рука «до»: тарифицировано НОЛЬ раундов — тиринг мёртв на обеих скоростях"
+        "'before' arm: ZERO rounds billed — tiering is dead at both speeds"
     );
     assert_eq!(
         fast_after.rate_rounds,
         (FAST_RATE_THRESHOLD, 0),
-        "рука «после»: быстрый тир добирает свою норму раундов"
+        "'after' arm: the fast tier makes up its own round quota"
     );
     assert_eq!(
         slow_after.rate_rounds,
         (0, VERY_SLOW_RATE_THRESHOLD),
-        "и медленный — свою"
+        "and the slow one — its own"
     );
 
     // Consequence for the ceiling: 2 (one loss shrink) against the real tier.
@@ -539,7 +540,7 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     assert_eq!(
         (slow_before.window_max, slow_after.window_max),
         (WINDOW_MIN, WINDOW_MIN),
-        "на медленном тир опускает потолок туда же, куда его уже смолол лосс"
+        "on a slow link the tier lowers the ceiling to where the loss had already ground it"
     );
 
     // But the air on this scene does NOT get cheaper: a pin of the negative result.
@@ -566,7 +567,7 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
             assert_eq!(
                 (arm.rounds, arm.parts_sent, arm.silence_windows),
                 (39, 81, silence),
-                "цена сцены ({link}) одинакова в обеих руках: {arm:?}"
+                "the scene's cost ({link}) is the same in both arms: {arm:?}"
             );
         }
     }
@@ -592,24 +593,24 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     assert_eq!(
         before.rate_rounds,
         (0, 0),
-        "рука «до» опять не платит ни разу"
+        "the 'before' arm again pays nothing"
     );
     assert_eq!(after.rate_rounds, (FAST_RATE_THRESHOLD, 0));
 
     assert_eq!(
         (before.parts_sent, after.parts_sent),
         (115, 106),
-        "передач в эфир: 115 -> 106"
+        "transmissions on air: 115 -> 106"
     );
     assert_eq!(
         (before.silence_windows, after.silence_windows),
         (76, 70),
-        "окон part-таймаута: 76 -> 70"
+        "part-timeout windows: 76 -> 70"
     );
     assert_eq!(
         (before.rounds, after.rounds),
         (58, 58),
-        "раунды при этом поровну — экономия идёт передачами, а не REQ'ами"
+        "rounds are equal — the saving goes into transmissions, not REQs"
     );
     assert_eq!((before.window_max, after.window_max), (WINDOW_MIN, 37));
 }
@@ -636,18 +637,18 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     assert_eq!(
         (before.rate_rounds, after.rate_rounds),
         ((0, VERY_SLOW_RATE_THRESHOLD), (0, VERY_SLOW_RATE_THRESHOLD)),
-        "порог добирают обе руки — различается только момент"
+        "both arms reach the threshold — only the moment differs"
     );
-    assert_eq!((before.rounds, after.rounds), (19, 30), "раунды: 19 -> 30");
+    assert_eq!((before.rounds, after.rounds), (19, 30), "rounds: 19 -> 30");
     assert_eq!(
         (before.parts_sent, after.parts_sent),
         (68, 70),
-        "передач почти столько же: 68 -> 70"
+        "transmissions nearly the same: 68 -> 70"
     );
     assert_eq!(
         (before.silence_windows, after.silence_windows),
         (14, 14),
-        "окон тишины поровну — лишние раунды идут не из таймаутов"
+        "silence windows are equal — extra rounds do not come from timeouts"
     );
 }
 

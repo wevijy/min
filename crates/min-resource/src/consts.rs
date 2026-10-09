@@ -483,7 +483,7 @@ mod tests {
                 .iter()
                 .position(|l| l.starts_with(&needle))
                 .unwrap_or_else(|| {
-                    panic!("константа {name} не найдена: список разошёлся с файлом")
+                    panic!("constant {name} not found: the list diverged from the file")
                 });
             // Walk up its doc block.
             let mut i = at;
@@ -498,13 +498,13 @@ mod tests {
                     break;
                 }
             }
-            assert!(marked, "у {name} нет маркера мёртвой константы");
+            assert!(marked, "{name} has no dead-constant marker");
             checked += 1;
         }
         assert_eq!(
             checked,
             DEAD_TRANSCRIBED.len(),
-            "справка об исполнении: проверено имён"
+            "execution note: names checked"
         );
 
         let markers = lines
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(
             markers,
             DEAD_TRANSCRIBED.len(),
-            "маркеров в файле {markers}, имён в списке {}: карта разошлась с деревом",
+            "markers in file {markers}, names in list {}: the map diverged from the tree",
             DEAD_TRANSCRIBED.len()
         );
     }
@@ -542,7 +542,7 @@ mod tests {
         let relayed = own + mtu::RELAY_GROWTH;
         assert!(
             relayed <= mtu::MTU,
-            "отрелеенный part {relayed} Б не влезает в MTU {}",
+            "relayed part {relayed} B does not fit into MTU {}",
             mtu::MTU
         );
 
@@ -552,7 +552,7 @@ mod tests {
             mtu::HEADER_MINSIZE_LINK + mtu::LINK_ENVELOPE_OVERHEAD + 431 + mtu::RELAY_GROWTH;
         assert!(
             rns_relayed > mtu::MTU,
-            "сцена обязана различать 431 и {}: иначе тест не сторожит ничего",
+            "scene must distinguish 431 and {}: otherwise the test guards nothing",
             super::SDU
         );
 
@@ -645,31 +645,28 @@ mod tests {
 
         let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
-            .expect("у крейта обязан быть родитель")
+            .expect("crate must have a parent")
             .to_path_buf();
         assert!(
             crates_dir.join("min-resource/src/consts.rs").is_file(),
-            "прибор не нашёл дерева крейтов в {crates_dir:?} — это отказ, \
-             а не пустой результат"
+            "the instrument found no crate tree in {crates_dir:?} — that is a refusal, not an empty result"
         );
         let mut files = Vec::new();
         collect_rs(&crates_dir, &mut files);
         assert!(
             files.len() >= FILES_FLOOR,
-            "справка об исполнении: файлов .rs просмотрено {}",
+            "execution note: .rs files inspected {}",
             files.len()
         );
 
         // The universe of names — only the LIVE part of the file (up to `#[cfg(test)]`).
         let src = include_str!("consts.rs");
-        let prod_end = src
-            .find("#[cfg(test)]")
-            .expect("тестовый блок обязан существовать");
+        let prod_end = src.find("#[cfg(test)]").expect("test block must exist");
         let prod: Vec<&str> = src[..prod_end].lines().collect();
         let universe: HashSet<String> = prod.iter().filter_map(|l| pub_item(l)).collect();
         assert!(
             universe.len() > 40,
-            "справка об исполнении: публичных имён разобрано {}",
+            "execution note: public names parsed {}",
             universe.len()
         );
 
@@ -682,7 +679,7 @@ mod tests {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(f) else {
-                panic!("прибор не смог прочитать {f:?}");
+                panic!("the instrument could not read {f:?}");
             };
             for line in text.lines() {
                 scanned_lines += 1;
@@ -695,7 +692,7 @@ mod tests {
         }
         assert!(
             scanned_lines > 10_000 && !alive.is_empty(),
-            "справка об исполнении: строк {scanned_lines}, живых найдено {}",
+            "execution note: lines {scanned_lines}, live found {}",
             alive.len()
         );
 
@@ -741,8 +738,7 @@ mod tests {
         assert_eq!(
             measured,
             listed,
-            "карту мёртвых констант надо ПЕРЕСЧИТАТЬ: в дереве мёртвых {}, \
-             в списке {}",
+            "the dead-constant map must be RECOUNTED: dead in tree {}, in list {}",
             measured.len(),
             listed.len()
         );

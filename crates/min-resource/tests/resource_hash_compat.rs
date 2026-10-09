@@ -19,7 +19,7 @@ const V: &str = include_str!("../../../tests/interop/resource_vectors.json");
 fn resource_hash_algo_golden_byte_exact() {
     let root: Value = serde_json::from_str(V).expect("resource_vectors.json parse");
     let vectors = root["hashes"].as_array().expect("hashes array");
-    assert!(!vectors.is_empty(), "пустой golden");
+    assert!(!vectors.is_empty(), "empty golden");
 
     for v in vectors {
         let name = v["name"].as_str().unwrap();
@@ -29,7 +29,7 @@ fn resource_hash_algo_golden_byte_exact() {
         assert_eq!(
             hex::encode(resource_hash(&data, &rh)),
             v["resource_hash_hex"].as_str().unwrap(),
-            "'{name}': resource_hash НЕ byte-exact vs RNS.Identity.full_hash"
+            "'{name}': resource_hash NOT byte-exact vs RNS.Identity.full_hash"
         );
         assert_eq!(
             hex::encode(resource_truncated_hash(&data, &rh)),
