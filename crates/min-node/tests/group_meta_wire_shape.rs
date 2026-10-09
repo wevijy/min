@@ -144,7 +144,7 @@ fn burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec<u8>)> 
     let bob_dest = lxmf_dest(&inv.bob);
     let bob_pub = inv.bob.public();
 
-    [("залп→новичок", inv.carol_dest), ("залп→старый", bob_dest)]
+    [("burst→newcomer", inv.carol_dest), ("burst→old", bob_dest)]
         .into_iter()
         .map(|(class, dest)| {
             let wire = on_the_wire(
@@ -179,7 +179,7 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
 
     vec![
         (
-            "welcome→новичок",
+            "welcome→newcomer",
             inv.carol_dest,
             on_the_wire(
                 &bob_pub,
@@ -189,7 +189,7 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
             ),
         ),
         (
-            "commit→старый",
+            "commit→old",
             bob_dest,
             on_the_wire(
                 &bob_pub,
@@ -199,7 +199,7 @@ fn legacy_burst_wires(inv: &Invite) -> Vec<(&'static str, [u8; ADDRESS_LEN], Vec
             ),
         ),
         (
-            "relay→старый",
+            "relay→old",
             bob_dest,
             on_the_wire(
                 &bob_pub,
@@ -287,9 +287,9 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     // 1-1 message looks the same. Everything else on the list is already about the group.
     let hunt = |wire: &[u8], addressee: [u8; ADDRESS_LEN]| -> Vec<&'static str> {
         let needles: Vec<(&'static str, Vec<u8>)> = vec![
-            ("адрес новичка", inv.carol_dest.to_vec()),
-            ("адрес старого члена", bob_dest.to_vec()),
-            ("адрес владельца", alice_dest.to_vec()),
+            ("newcomer address", inv.carol_dest.to_vec()),
+            ("old member address", bob_dest.to_vec()),
+            ("owner address", alice_dest.to_vec()),
             ("group_id", inv.group_id.clone()),
             ("welcome_bytes[..32]", inv.welcome[..32].to_vec()),
             ("commit_bytes[..32]", inv.commit[..32].to_vec()),
@@ -339,7 +339,7 @@ fn a_relay_without_keys_finds_nothing_of_the_group_in_the_wire() {
     for (what, needle) in [
         ("group_id", inv.group_id.clone()),
         ("welcome_bytes[..32]", inv.welcome[..32].to_vec()),
-        ("адрес новичка", inv.carol_dest.to_vec()),
+        ("newcomer address", inv.carol_dest.to_vec()),
     ] {
         assert!(
             plain.windows(needle.len()).any(|w| w == needle.as_slice()),
@@ -799,7 +799,7 @@ fn the_retry_pair_no_longer_sorts_its_recipients_either() {
     let legacy = legacy_burst_wires(&inv);
     let legacy_retry: Vec<usize> = legacy
         .iter()
-        .filter(|(class, _, _)| *class == "welcome→новичок" || *class == "commit→старый")
+        .filter(|(class, _, _)| *class == "welcome→newcomer" || *class == "commit→old")
         .map(|(_, _, w)| w.len())
         .collect();
     assert_eq!(legacy_retry.len(), 2, "the repeat pair — two classes");

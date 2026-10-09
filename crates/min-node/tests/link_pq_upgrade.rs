@@ -4385,7 +4385,7 @@ async fn s3_a_peer_refusing_the_upgrade_gets_no_bundle() {
         "the upgrade failed after LP"
     );
     let why = why.unwrap();
-    assert!(why.contains("PQ-апгрейд"), "{why}");
+    assert!(why.contains("PQ upgrade"), "{why}");
     assert_eq!(
         tap.sent(Dir::IToR, Class::Link(min_packet::CONTEXT_RATCHET)),
         0,

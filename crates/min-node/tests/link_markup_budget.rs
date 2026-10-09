@@ -180,13 +180,13 @@ fn markup_alone_costs_this_much_per_link() {
 
     // Arm A — large transfers: few receivers, many parts.
     let a = fill_budget(MAX_TRANSFER_SIZE);
-    report("рука A: объявления по MAX_TRANSFER_SIZE", &a);
+    report("arm A: announcements at MAX_TRANSFER_SIZE", &a);
 
     // Arm B — small: receivers as many as the COUNT cap lets through.
     // Discriminator: if markup depends on the number of receivers rather than on the sum
     // of declared bytes, the arms will diverge.
     let b = fill_budget(MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES);
-    report("рука B: объявления по бюджет/потолок-числа", &b);
+    report("arm B: announcements at budget/count-ceiling", &b);
 
     println!("\n=== pre-registration verdict ===");
     let worst = a.held_bytes.max(b.held_bytes);
@@ -262,8 +262,8 @@ fn markup_alone_costs_this_much_per_link() {
     // Over-stating is safe — it is merely more conservative.
     println!("\n-- formula vs allocator --");
     for (name, arm, each) in [
-        ("рука A", &a, MAX_TRANSFER_SIZE),
-        ("рука B", &b, MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES),
+        ("arm A", &a, MAX_TRANSFER_SIZE),
+        ("arm B", &b, MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES),
     ] {
         let predicted = min_node::resource_session::markup_bytes_for(arm.declared, SDU);
         let ratio = predicted as f64 / arm.held_bytes as f64;

@@ -387,11 +387,11 @@ async fn no_foreign_ifac_frame_reaches_the_parser_any_more() {
         }
 
         let off = run_arm(&raws, TransportMode::Off, Arc::clone(&hist)).await;
-        dump("рука A: transport.mode = Off (только диспетчер)", &off);
+        dump("arm A: transport.mode = Off (dispatcher only)", &off);
 
         let on = run_arm(&raws, TransportMode::On, Arc::clone(&hist)).await;
         dump(
-            "рука B: transport.mode = On (диспетчер + relay_packet)",
+            "arm B: transport.mode = On (dispatcher + relay_packet)",
             &on,
         );
 
