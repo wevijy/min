@@ -569,8 +569,9 @@ envelope (§8.2) combines a fresh X25519 exchange with a pair secret that
 travelled once under ML-KEM-1024. A Link that is not upgraded rests on X25519
 alone.
 
-AES-256-CBC + HMAC-SHA256 (the RNS "Token") still exists in the code in one
-role, and it is not a wire suite: at-rest sealing (§10).
+AES-256-CBC + HMAC-SHA256 (the RNS "Token") is not a wire suite. It survives
+only as the version 1 at-rest format, which is read by `unseal_legacy_v1` and
+no longer written (§10).
 
 A Resource stream is additionally XORed with an XChaCha20 keystream under a
 key derived from the Link key and a nonce taken from the resource hash. That
@@ -773,10 +774,13 @@ in [prekey-rotation.md](prekey-rotation.md).
   python-rns order.
   - The file is written with mode `0600`, in a `0700` directory, with fsync.
   - It is not overwritten without an explicit force flag.
-- **Sealed blobs**: `"MNK1" ‖ version(1) = 1 ‖ Token`, where Token is
-  AES-256-CBC + HMAC-SHA256 with a 64-byte key.
-  - The key is HKDF(DEK, salt = domain, info = empty).
+- **Sealed blobs**: `"MNK1" ‖ version(1) = 2 ‖ AEAD wire`, where the AEAD is
+  XChaCha20-Poly1305 (§8.1). The AAD binds the header, the domain and the
+  place (a table and column, or a file role) the blob lives in.
+  - The key is HKDF(DEK, salt = domain, info = `"min-at-rest-v2-key"`, L = 32).
   - The DEK is 32 bytes.
+  - Version 1 (a Token: AES-256-CBC + HMAC-SHA256 with a 64-byte key) is only
+    read, by `unseal_legacy_v1`; `unseal` rejects it.
   - Domains keep uses apart: `"min-identity-at-rest-v1"` for the identity,
     `"min-store-blob-v1"` for store columns, and `"min-store-own-prekeys-v1"`
     for the prekey sidecar.
@@ -817,8 +821,9 @@ in [prekey-rotation.md](prekey-rotation.md).
 - **Profile codec residue.** The announce profile format still has an ML-KEM
   prekey field. Senders always leave it empty, and receivers do not use it. A
   1568-byte key would not fit in the 512-byte app_data limit anyway.
-- **At-rest suite.** At-rest sealing still uses AES-256-CBC + HMAC-SHA256, not
-  the wire AEAD.
+- **At-rest legacy.** Version 1 at-rest blobs (AES-256-CBC + HMAC-SHA256) are
+  still readable through `unseal_legacy_v1`; new blobs use the XChaCha20-Poly1305
+  AEAD.
 
 ## 13. Code map
 
@@ -837,7 +842,7 @@ in [prekey-rotation.md](prekey-rotation.md).
 | Pair transfer, lifetime, registry | `min_ratchet::pair_secret::{PAIR_BODY_MAGIC, PAIR_BODY_VER, PAIR_CLOCK_SKEW_SECS, PAIR_LIFETIME_SECS, prekey_fits_pair}`; `min_ratchet::pair_registry::{INBOUND_PAIR_MAX, INBOUND_PAIRS_PER_SENDER}` |
 | Pair on the node | `min_node::pair_send` (seal funnel), `min_node::pair_intake` (taking a transfer), `open_under_pair` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
 | Link encryption | `min_crypto::link` |
-| At-rest sealing | `min_crypto::at_rest::DEK_LEN`, [crates/min-crypto/src/at_rest.rs](../../crates/min-crypto/src/at_rest.rs); prekey sidecar domain `min_store::own_prekeys::OWN_PREKEYS_DOMAIN` |
+| At-rest sealing | `min_crypto::at_rest::DEK_LEN`, [crates/min-crypto/src/at_rest.rs](../../crates/min-crypto/src/at_rest.rs); prekey sidecar domain `min_store::cells::OWN_PREKEYS_DOMAIN` |
 | Announce | `min_packet::announce::{MIN_ANNOUNCE_LEN_HEADER1, MAX_APP_DATA_LEN, CONTEXT_NONE, CONTEXT_PATH_RESPONSE}` in [crates/min-packet/src/announce.rs](../../crates/min-packet/src/announce.rs) |
 | Core-key pinning | `pinned_core_key` in [crates/min-node/src/handlers.rs](../../crates/min-node/src/handlers.rs) |
 | PQ bundle wire | `min_ratchet::pq_bundle::{PQ_BUNDLE_REQUEST_PREFIX, PQ_BUNDLE_REQUEST_VER, PQ_BUNDLE_SPLIT_VER, PQ_BUNDLE_PART_A_PREFIX, PQ_BUNDLE_PART_B_PREFIX, PQ_BUNDLE_PART_A_WIRE_LEN, PQ_BUNDLE_PART_B_VER, PQ_BUNDLE_PART_B_WIRE_LEN, PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN, FRESHNESS_LEN, VALID_UNTIL_LEN, SPK_X25519_LEN, PQ_BUNDLE_CACHED_PREFIX, PQ_BUNDLE_CACHED_WIRE_LEN, PQ_BUNDLE_BUSY_PREFIX, PQ_BUNDLE_BUSY_WIRE_LEN, PqBundleWant, PqBundleCached}` |
