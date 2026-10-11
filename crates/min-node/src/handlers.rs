@@ -85,7 +85,7 @@ fn open_under_pair(
 /// host's wall clock it stood still for a whole run of `min-sim`, and an
 /// announce was no sign of life.
 fn emission_now_secs(clock: Clock) -> u64 {
-    clock.unix_ms() / 1000
+    clock.unix_secs()
 }
 
 /// Test `random_hash` whose emission stamp lies in the past (TASK-205 refuses
@@ -901,7 +901,7 @@ pub fn handle_incoming_data_paired(
         // open.
         let under_pair = match pairs {
             Some(registry) if dest_is_delivery => {
-                open_under_pair(me, &data.encrypted_token, registry, clock.unix_ms() / 1000)
+                open_under_pair(me, &data.encrypted_token, registry, clock.unix_secs())
             }
             _ => PairOpen::NotPair,
         };

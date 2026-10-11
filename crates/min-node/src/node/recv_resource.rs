@@ -270,7 +270,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             &raw,
                             checked,
                             config.propagation.enabled,
-                            clock.unix_ms() / 1000,
+                            clock.unix_secs(),
                             state,
                         );
                     }

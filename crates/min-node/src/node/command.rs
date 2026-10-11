@@ -398,7 +398,7 @@ pub(super) async fn on_command<T: Transport>(
             )
             .await;
             // TASK-170 §6: a node booted locked reads its pair sidecar now.
-            state.pairs.load(&state.store, clock.unix_ms() / 1000);
+            state.pairs.load(&state.store, clock.unix_secs());
             // TASK-252: group state a locked store refused reaches the disk.
             state.group_registry.persist_unsaved(&mut state.store);
             state.group_registry.persist_prejoin(me, &mut state.store);

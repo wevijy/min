@@ -134,7 +134,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 &wanted,
                 link_id,
                 config.propagation.enabled,
-                clock.unix_ms() / 1000,
+                clock.unix_secs(),
                 state,
             ),
             None => None,
@@ -199,7 +199,7 @@ pub(super) async fn on_link_data<T: Transport>(
                         own_dest,
                         own_prekeys,
                         &state.store,
-                        clock.unix_ms() / 1000,
+                        clock.unix_secs(),
                         challenge,
                     )
                 }
@@ -209,7 +209,7 @@ pub(super) async fn on_link_data<T: Transport>(
                         own_dest,
                         own_prekeys,
                         &state.store,
-                        clock.unix_ms() / 1000,
+                        clock.unix_secs(),
                         challenge,
                     )
                 }

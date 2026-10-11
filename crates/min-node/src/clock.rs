@@ -116,6 +116,11 @@ impl Clock {
         }
     }
 
+    /// Wall time: whole seconds since the Unix epoch (truncated).
+    pub fn unix_secs(&self) -> u64 {
+        self.unix_ms() / 1000
+    }
+
     /// Wall time: seconds since the Unix epoch as `f64` (LXMF timestamp format).
     pub fn unix_secs_f64(&self) -> f64 {
         self.unix_ms() as f64 / 1000.0

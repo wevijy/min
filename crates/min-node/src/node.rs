@@ -4184,9 +4184,8 @@ pub async fn node_loop<T: Transport>(
             // load, rotate if due, persist — before anything can serve part B.
             // TASK-170 4g: on a locked store the slots live in memory only
             // until unlock (`own_prekeys_unsaved`).
-            let own_prekeys =
-                crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_ms() / 1000);
-            let pairs = crate::pair_store::NodePairs::boot(&store, clock.unix_ms() / 1000);
+            let own_prekeys = crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_secs());
+            let pairs = crate::pair_store::NodePairs::boot(&store, clock.unix_secs());
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
             let nonce_load = store
@@ -5368,7 +5367,7 @@ pub async fn node_loop<T: Transport>(
 /// pair taken within the debounce before a stop would not survive it.
 async fn flush_pairs(clock: Clock, state: &mut NodeLoopState) {
     let now = tokio::time::Instant::now();
-    if let Some(sealed) = state.pairs.seal(&state.store, clock.unix_ms() / 1000, now) {
+    if let Some(sealed) = state.pairs.seal(&state.store, clock.unix_secs(), now) {
         state.pairs.write(sealed, now).await;
     }
 }

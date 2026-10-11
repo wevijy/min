@@ -57,7 +57,7 @@ pub(super) fn on_prekey_rotation(
     own_unsaved: &mut bool,
     state: &mut NodeLoopState,
 ) {
-    let now_secs = clock.unix_ms() / 1000;
+    let now_secs = clock.unix_secs();
     if *own_unsaved
         && crate::pq_bundle_session::settle_own_prekeys(own_prekeys, &state.store, now_secs)
     {
@@ -94,7 +94,7 @@ pub(super) fn on_prekey_rotation(
 /// part of `rotate_own_prekeys`, which returns early when nothing is due; the
 /// sidecar write follows from the dirty mark.
 pub(super) fn on_pair_prune(clock: Clock, state: &mut NodeLoopState) {
-    state.pairs.registry.prune(clock.unix_ms() / 1000);
+    state.pairs.registry.prune(clock.unix_secs());
 }
 
 /// `nonce_persist_tick`: journals pending nonces and expires old ones.
@@ -115,7 +115,7 @@ pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
         warn!(error = %e, "nonce_journal purge_expired failed");
     }
     // TASK-224: what a pair opened is kept while the pair lives.
-    if let Err(e) = state.store.pair_seen_purge_expired(clock.unix_ms() / 1000) {
+    if let Err(e) = state.store.pair_seen_purge_expired(clock.unix_secs()) {
         warn!(error = %e, "pair_seen purge failed");
     }
 }
@@ -1005,7 +1005,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             );
         }
     }
-    super::channel::on_tick(now, clock.unix_ms() / 1000, transport, events_tx, state).await;
+    super::channel::on_tick(now, clock.unix_secs(), transport, events_tx, state).await;
     // TASK-170 §3.1: the envelopes of a Link raised to carry them that got
     // no proof in time go to the storage node; a proved one that is gone is
     // forgotten.

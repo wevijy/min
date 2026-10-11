@@ -304,7 +304,7 @@ pub(super) async fn host<T: Transport>(
             (h.posts, h.last_seq, h.membership, dropped)
         })
         .unwrap_or_default();
-    let now_s = clock.unix_ms() / 1000;
+    let now_s = clock.unix_secs();
     let mut membership = match parsed.kind {
         ChannelKind::Private => Some(membership.unwrap_or_else(|| Membership::new(now_s))),
         ChannelKind::Public => None,
@@ -426,7 +426,7 @@ pub(super) fn publish(
     };
     let publisher_hash = publisher.hash();
     let seq = hosted.last_seq.get(&publisher_hash).copied().unwrap_or(0) + 1;
-    let created_at = clock.unix_ms() / 1000;
+    let created_at = clock.unix_secs();
     let sealed = match &hosted.membership {
         Some(membership) => channel_post::seal_post_with_key(
             &hosted.parsed,
@@ -541,7 +541,7 @@ pub(super) async fn pull<T: Transport>(
     let token = channel_readers::week_token(
         &channel_readers::reader_secret(me),
         &channel,
-        channel_readers::week_of(clock.unix_ms() / 1000),
+        channel_readers::week_of(clock.unix_secs()),
     );
     let Some(request) = channel_post::encode_posts_request(&channel, cursor, Some(&token)) else {
         return fail("the cursor is too long".into());
@@ -731,7 +731,7 @@ pub(super) fn remove_member(
         );
         return;
     };
-    let event = if membership.remove(member, clock.unix_ms() / 1000) {
+    let event = if membership.remove(member, clock.unix_secs()) {
         info!(channel = %hex::encode(channel), "CHANNEL-S5: member removed, key rotated");
         let members = membership.member_count();
         store_state(&channel, state);
@@ -931,7 +931,7 @@ pub(super) async fn on_request<T: Transport>(
     if !paths.contains(&req.path_hash) {
         return false;
     }
-    let week = channel_readers::week_of(clock.unix_ms() / 1000);
+    let week = channel_readers::week_of(clock.unix_secs());
     let answer = match state.link_registry.get(&link_id).map(|s| s.target_kind) {
         Some(link_state::LinkTargetKind::Channel { dest }) => {
             let Some(hosted) = state.channels.hosted.get(&dest) else {
@@ -1213,7 +1213,7 @@ pub(super) async fn on_resource<T: Transport>(
             }
         }
         Purpose::Readers { node } => {
-            let now_s = clock.unix_ms() / 1000;
+            let now_s = clock.unix_secs();
             readers_arrived(channel, node, &raw, now_s, events_tx, state)
         }
     }
@@ -1244,7 +1244,7 @@ pub(super) async fn count_readers<T: Transport>(
         return fail("the channel is not hosted here".into());
     }
     let Some(node) = from else {
-        let week = channel_readers::week_of(clock.unix_ms() / 1000);
+        let week = channel_readers::week_of(clock.unix_secs());
         return emit(events_tx, readers_counted(channel, week, &state.channels));
     };
     let Some(link_key) = state
@@ -1330,7 +1330,7 @@ async fn join_upload<T: Transport>(
         debug!(channel = %hex::encode(channel), "CHANNEL-S5: join to a public channel — drop");
         return;
     };
-    let answer = membership.answer(raw, &hosted.parsed, clock.unix_ms() / 1000);
+    let answer = membership.answer(raw, &hosted.parsed, clock.unix_secs());
     info!(
         channel = %hex::encode(channel),
         members = membership.member_count(),

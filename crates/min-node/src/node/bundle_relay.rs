@@ -36,7 +36,7 @@ pub(super) async fn take_cached<T: Transport>(
         link_id,
         raw,
         propagation,
-        clock.unix_ms() / 1000,
+        clock.unix_secs(),
         events_tx,
         state,
     )
@@ -82,7 +82,7 @@ async fn take_answer<T: Transport>(
                 &bound.row,
                 from_owner,
                 propagation,
-                clock.unix_ms() / 1000,
+                clock.unix_secs(),
                 state,
             );
             info!(

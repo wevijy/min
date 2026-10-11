@@ -5901,7 +5901,7 @@ mod group_meta_resource_push {
             fn new(link: bool, prekey: bool) -> Self {
                 let (alice, alice_dest, alice_pub) = ident("lxmf");
                 let (bob, bob_dest, bob_pub) = ident("lxmf");
-                let now = Clock::real().unix_ms() / 1000;
+                let now = Clock::real().unix_secs();
                 let ratchet = if link {
                     established_sender(
                         &alice, alice_dest, alice_pub, &bob, bob_dest, bob_pub, LINK_ID, LINK_KEY,
@@ -7300,7 +7300,7 @@ mod pair_transfer_node_tests {
     #[tokio::test]
     async fn a_pair_is_recorded_acked_once_per_interval_and_confirmed_at_a() {
         let clock = Clock::real();
-        let now = clock.unix_ms() / 1000;
+        let now = clock.unix_secs();
         let mut a = Side::new();
         let mut b = Side::new();
         b.knows(&a);
@@ -7377,7 +7377,7 @@ mod pair_transfer_node_tests {
 
     #[tokio::test]
     async fn a_legacy_epoch_or_an_unverified_message_gets_no_pair() {
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         let a = Side::new();
         let mut b = Side::new();
         let out = Capture::default();
@@ -7401,7 +7401,7 @@ mod pair_transfer_node_tests {
 
     #[tokio::test]
     async fn a_message_whose_signature_does_not_check_gets_no_pair() {
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         let a = Side::new();
         let mut b = Side::new();
         // B holds another key under A's address: the message is unverified.
@@ -7449,7 +7449,7 @@ mod pair_transfer_node_tests {
     #[tokio::test]
     async fn a_held_pair_tells_a_its_spk_lives_without_confirming_the_pair() {
         let clock = Clock::real();
-        let now = clock.unix_ms() / 1000;
+        let now = clock.unix_secs();
         let mut a = Side::new();
         let mut b = Side::new();
         a.state.pairs.registry.start_outbound(
@@ -7547,7 +7547,7 @@ mod pair_transfer_node_tests {
 
     #[tokio::test]
     async fn a_pair_held_with_its_message_is_taken_when_the_message_is_released() {
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         let a = Side::new();
         let mut b = Side::new();
         let out = Capture::default();
@@ -7571,7 +7571,7 @@ mod pair_transfer_node_tests {
 
     #[tokio::test]
     async fn a_held_pair_is_lost_when_its_own_message_does_not_verify_on_release() {
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         let a = Side::new();
         let mut b = Side::new();
         let out = Capture::default();
@@ -7613,7 +7613,7 @@ mod pair_transfer_node_tests {
 
     #[tokio::test]
     async fn a_held_pair_goes_when_its_message_expires_unreleased() {
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         let a = Side::new();
         let mut b = Side::new();
         let out = Capture::default();
@@ -7696,7 +7696,7 @@ mod pair_transfer_node_tests {
     #[tokio::test(start_paused = true)]
     async fn the_acks_of_a_senders_pairs_are_repeated_over_its_link_once_per_interval() {
         let clock = Clock::virtual_paused(Clock::real().unix_ms());
-        let now = clock.unix_ms() / 1000;
+        let now = clock.unix_secs();
         let a = Side::new();
         let mut b = Side::new();
         b.knows(&a);
@@ -7806,7 +7806,7 @@ mod pair_transfer_node_tests {
         let a = Side::new();
         let mut b = Side::new();
         let out = Capture::default();
-        pair_of_at_b(&mut b, &a, clock.unix_ms() / 1000);
+        pair_of_at_b(&mut b, &a, clock.unix_secs());
         upgraded_link_from(&mut b, &a, SWITCHED, [0x3C; 64]);
         done_flight_at_b(
             &mut b,
@@ -7846,7 +7846,7 @@ mod pair_transfer_node_tests {
         let a = Side::new();
         let mut b = Side::new();
         let out = Capture::default();
-        pair_of_at_b(&mut b, &a, clock.unix_ms() / 1000);
+        pair_of_at_b(&mut b, &a, clock.unix_secs());
         upgraded_link_from(&mut b, &a, SWITCHED, [0x3C; 64]);
         let long_ago = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(60))
@@ -7927,7 +7927,7 @@ mod pair_carry_direct_tests {
                 Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
             let bob = PrivateIdentity::generate();
             let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
-            let bob_prekeys = OfflinePrekeyStore::new(Clock::real().unix_ms() / 1000);
+            let bob_prekeys = OfflinePrekeyStore::new(Clock::real().unix_secs());
             let state = minimal_state(alice_dest.hash);
             let slot = bob_prekeys.current();
             state
@@ -8032,7 +8032,7 @@ mod pair_carry_direct_tests {
         fn confirm_pair(&mut self) {
             use min_crypto::pair_envelope::{pair_ack, PAIR_SEED_LEN};
             let seed = [0x5E; PAIR_SEED_LEN];
-            let now = Clock::real().unix_ms() / 1000;
+            let now = Clock::real().unix_secs();
             self.state.pairs.registry.start_outbound(
                 self.bob_dest.hash,
                 min_ratchet::pair_registry::OutboundPair {
@@ -8197,7 +8197,7 @@ mod pair_carry_direct_tests {
                 &self.bob_dest.hash,
                 &self.alice_dest.hash,
                 &wire,
-                Clock::real().unix_ms() / 1000,
+                Clock::real().unix_secs(),
             );
             let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_NONE);
             self.take_single(data).await;
@@ -8217,7 +8217,7 @@ mod pair_carry_direct_tests {
                 &self.bob_dest.hash,
                 &self.alice_dest.hash,
                 &wire,
-                Clock::real().unix_ms() / 1000,
+                Clock::real().unix_secs(),
             );
             let data = DataPacket::new(self.alice_dest.hash, token, min_packet::CONTEXT_NONE);
             let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
@@ -8248,7 +8248,7 @@ mod pair_carry_direct_tests {
 
         /// B acks the pair A holds pending to it.
         async fn bob_acks(&mut self) {
-            let now = Clock::real().unix_ms() / 1000;
+            let now = Clock::real().unix_secs();
             let seed = self
                 .state
                 .pairs
@@ -8336,7 +8336,7 @@ mod pair_carry_direct_tests {
             let data = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_NONE);
             let config = crate::config::Config::default();
             let gate = crate::propagation::PropagationGate::from_config(&config.propagation);
-            let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_ms() / 1000);
+            let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_secs());
             super::recv_data::on_link_data(
                 data,
                 TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
@@ -8535,7 +8535,7 @@ mod pair_carry_direct_tests {
         );
         let assembled = scene.assemble_at_b(link_id, b_key);
         assert_eq!(assembled.len(), 2, "both envelopes arrived");
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         let seed = scene
             .state
             .pairs
@@ -8782,7 +8782,7 @@ mod pair_carry_direct_tests {
         let second = scene.message(b"second");
         scene.state.pairs.carry.forget_open(&scene.bob_dest.hash);
         let envelope = {
-            let now = Clock::real().unix_ms() / 1000;
+            let now = Clock::real().unix_secs();
             let prekey = scene
                 .state
                 .store
@@ -8837,7 +8837,7 @@ mod pair_carry_direct_tests {
         let (link_id, b_key) = scene.prove_at_a(&lr).await;
         assert_eq!(scene.assemble_at_b(link_id, b_key).len(), 1, "the carry");
 
-        let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_ms() / 1000);
+        let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_secs());
         let own =
             crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
         scene.state.bundle_relay.own = Some(own.clone());
@@ -8883,7 +8883,7 @@ mod pair_carry_direct_tests {
             "the node holds this part B"
         );
 
-        own_prekeys.rotate_if_due(Clock::real().unix_ms() / 1000 + PREKEY_ROTATION_PERIOD_SECS);
+        own_prekeys.rotate_if_due(Clock::real().unix_secs() + PREKEY_ROTATION_PERIOD_SECS);
         let rotated =
             crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
         scene.state.bundle_relay.own = Some(rotated.clone());
@@ -9324,7 +9324,7 @@ mod pair_carry_direct_tests {
         scene.judge(life + PAIR_PROOF_WAIT).await;
         let m = scene.metrics.snapshot();
         assert_eq!((m.pair_dead, m.pair_resent), (1, 1));
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         assert!(
             scene
                 .state
@@ -9467,7 +9467,7 @@ mod pair_carry_direct_tests {
             .await;
         let m = scene.metrics.snapshot();
         assert_eq!((m.pair_dead, m.pair_resent), (0, 0));
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         assert!(scene
             .state
             .pairs
@@ -9485,7 +9485,7 @@ mod pair_carry_direct_tests {
         use crate::pair_proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         // One clock read: a stamp taken twice can cross a second.
-        let now = Clock::real().unix_ms() / 1000;
+        let now = Clock::real().unix_secs();
         scene.bob_announces(now - 100, 0x01).await;
         scene.group_message_under_the_pair().await;
         scene.bob_announces(now - 100, 0x02).await;
@@ -10039,7 +10039,7 @@ mod bundle_relay_node_tests {
     }
 
     fn now_s() -> u64 {
-        Clock::real().unix_ms() / 1000
+        Clock::real().unix_secs()
     }
 
     impl Node {
