@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the pass marker of gate.sh — the record a Stop hook reads to tell
+"the full gate passed on THIS tree" from "I said it was green".
+
+Run: python3 -m unittest discover -s scripts -p 'test_*.py'
+"""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+GATE = Path(__file__).with_name("gate.sh")
+
+
+def git(tree, *args):
+    return subprocess.run(
+        ["git", "-C", str(tree), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class MarkerCase(unittest.TestCase):
+    def setUp(self):
+        self.tree = Path(tempfile.mkdtemp(prefix="gate-marker-"))
+        self.addCleanup(shutil.rmtree, self.tree, ignore_errors=True)
+        git(self.tree, "init", "-q")
+        git(self.tree, "config", "user.email", "t@example.org")
+        git(self.tree, "config", "user.name", "t")
+        (self.tree / "scripts").mkdir()
+        shutil.copy(GATE, self.tree / "scripts" / "gate.sh")
+        self.stub("clean-temp.py", "pass")
+        (self.tree / ".gitignore").write_text("ignored.txt\n")
+        (self.tree / "a.txt").write_text("one\n")
+        git(self.tree, "add", "-A")
+        git(self.tree, "commit", "-q", "-m", "init")
+
+    def stub(self, name, body):
+        (self.tree / "scripts" / name).write_text(body + "\n")
+
+    def gate(self, mode):
+        return subprocess.run(
+            ["bash", str(self.tree / "scripts" / "gate.sh"), mode],
+            cwd=self.tree, capture_output=True, text=True,
+        )
+
+    def tree_id(self):
+        run = self.gate("tree-id")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout.strip()
+
+    def marker(self, mode):
+        return Path(git(self.tree, "rev-parse", "--absolute-git-dir")) / "gate-pass" / f"{mode}.json"
+
+
+class TreeId(MarkerCase):
+    def test_clean_tree_is_the_head_tree(self):
+        self.assertEqual(self.tree_id(), git(self.tree, "rev-parse", "HEAD^{tree}"))
+
+    def test_tracked_edit_changes_it(self):
+        before = self.tree_id()
+        (self.tree / "a.txt").write_text("two\n")
+        self.assertNotEqual(self.tree_id(), before)
+
+    def test_untracked_file_changes_it(self):
+        before = self.tree_id()
+        (self.tree / "new.txt").write_text("x\n")
+        self.assertNotEqual(self.tree_id(), before)
+
+    def test_ignored_file_does_not(self):
+        before = self.tree_id()
+        (self.tree / "ignored.txt").write_text("x\n")
+        self.assertEqual(self.tree_id(), before)
+
+    def test_real_index_is_untouched(self):
+        (self.tree / "new.txt").write_text("x\n")
+        self.tree_id()
+        self.assertEqual(git(self.tree, "diff", "--cached", "--name-only"), "")
+
+
+class PassMarker(MarkerCase):
+    def test_pass_writes_marker_for_its_mode(self):
+        run = self.gate("temp")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        record = json.loads(self.marker("temp").read_text())
+        self.assertEqual(record["mode"], "temp")
+        self.assertEqual(record["tree"], self.tree_id())
+        self.assertEqual(record["head"], git(self.tree, "rev-parse", "HEAD"))
+        self.assertTrue(record["clean"])
+        self.assertIn(f"tree={record['tree']}", run.stdout)
+
+    def test_dirty_tree_is_recorded_as_such(self):
+        (self.tree / "a.txt").write_text("two\n")
+        self.gate("temp")
+        self.assertFalse(json.loads(self.marker("temp").read_text())["clean"])
+
+    def test_fail_writes_no_marker(self):
+        self.stub("check-mods.py", "raise SystemExit(1)")
+        run = self.gate("mods")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(self.marker("mods").exists())
+
+    def test_tree_changed_during_the_run_writes_no_marker(self):
+        self.stub("clean-temp.py", "open('during.txt', 'w').write('x')")
+        run = self.gate("temp")
+        self.assertFalse(self.marker("temp").exists())
+        self.assertIn("tree changed during the run", run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

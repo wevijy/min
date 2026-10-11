@@ -22,6 +22,13 @@
 #   scripts/gate.sh metrics  MetricsSnapshot counters that no test reads
 #   scripts/gate.sh supply   deny + maven — the whole supply chain
 #   scripts/gate.sh all      rust, then android
+#   scripts/gate.sh tree-id  the id of the working tree a pass marker names
+#
+# A pass writes <git-dir>/gate-pass/<mode>.json naming the working tree it ran
+# on (`tree-id`), so "the full gate passed on THIS tree" can be checked rather
+# than claimed — a Stop hook compares it with the tree at the moment of "green".
+# No marker when the tree changed during the run: the verdict is then about
+# neither state.
 #
 # `deny`, `maven` and `supply` are NOT part of `rust`/`all`: both stages go to the network
 # (the RustSec advisory DB, api.osv.dev), and offline they would go red for no reason.
@@ -272,6 +279,40 @@ android_gate() {
       python3 "$TREE/scripts/check-compose-registers.py"
 }
 
+# The working tree as `git add -A` would commit it: tracked edits plus
+# untracked, not ignored files. Built in a throwaway copy of the index, because
+# the real one is shared with parallel sessions (AGENTS.md §Gotchas).
+tree_id() {
+  local index
+  index="$(mktemp)" || return 1
+  cp "$(git -C "$TREE" rev-parse --path-format=absolute --git-path index)" "$index" \
+    2>/dev/null || rm -f "$index"
+  ( cd "$TREE" && GIT_INDEX_FILE="$index" git add -A &&
+      GIT_INDEX_FILE="$index" git write-tree )
+  local rc=$?
+  rm -f "$index"
+  return $rc
+}
+
+write_pass_marker() {
+  local tree_at_end head clean=false dir
+  tree_at_end="$(tree_id)" || return 1
+  if [ "$tree_at_end" != "$TREE_AT_START" ]; then
+    echo "gate: tree changed during the run — no pass marker ($TREE_AT_START -> $tree_at_end)" >&2
+    return 0
+  fi
+  head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" || head=""
+  [ -n "$head" ] && [ "$(git -C "$TREE" rev-parse "HEAD^{tree}")" = "$tree_at_end" ] && clean=true
+  dir="$(git -C "$TREE" rev-parse --absolute-git-dir)/gate-pass"
+  mkdir -p "$dir" || return 1
+  printf '{"mode": "%s", "tree": "%s", "head": "%s", "clean": %s, "finished": "%s"}\n' \
+    "$MODE" "$tree_at_end" "$head" "$clean" "$(date -Iseconds)" > "$dir/$MODE.json"
+  echo "gate: marker $MODE tree=$tree_at_end head=$head clean=$clean"
+}
+
+if [ "$MODE" = tree-id ]; then tree_id; exit $?; fi
+TREE_AT_START="$(tree_id)" || { echo "gate: cannot compute the tree id" >&2; exit 2; }
+
 case "$MODE" in
   fmt)     rust_fmt ;;
   mods)    rust_mods ;;
@@ -292,9 +333,9 @@ case "$MODE" in
   metrics)  metrics_asserted ;;
   supply)  cargo_deny && maven_cve ;;
   all)     temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && licenses_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
-  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|licenses|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all}" >&2; exit 2 ;;
+  *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|licenses|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all|tree-id}" >&2; exit 2 ;;
 esac
 RC=$?
 
-if [ $RC -eq 0 ]; then echo "gate: PASS ($MODE)"; else echo "gate: FAIL ($MODE), exit $RC" >&2; fi
+if [ $RC -eq 0 ]; then write_pass_marker; echo "gate: PASS ($MODE)"; else echo "gate: FAIL ($MODE), exit $RC" >&2; fi
 exit $RC
