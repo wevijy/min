@@ -73,7 +73,6 @@ use command::{handle_command, on_command};
 use event_sink::emit;
 pub use event_sink::EventSink;
 pub use metrics::{Metrics, MetricsSnapshot};
-use recv::{on_path_request, on_proof};
 use recv_announce::{on_announce, request_node_path_at_start};
 use recv_data::{on_link_data, on_nonlink_data, on_ratchet_data};
 use recv_link::{on_link_request, on_preauth_fragment};
@@ -4131,6 +4130,25 @@ struct NodeLoopState {
     bundle_serve: crate::bundle_serve::ServeBudget,
 }
 
+/// What `node_loop` hands its arm handlers besides `NodeLoopState`: fixed
+/// for the life of the loop. The transport is not here — its `recv` holds
+/// `&mut` in the loop's `select!`, so handlers take it as `&T` beside this.
+#[derive(Clone, Copy)]
+struct LoopEnv<'a> {
+    clock: Clock,
+    config: &'a Config,
+    delivery_policy: DeliveryPolicy,
+    identity_name: &'a str,
+    our_transport_id: [u8; ADDRESS_LEN],
+    me: &'a Arc<PrivateIdentity>,
+    my_lxmf_dest: &'a Destination,
+    my_propagation_dest: &'a Option<Destination>,
+    pathfinder_cfg: &'a PathfinderConfig,
+    legacy_offline_dk: &'a min_ratchet::pqxdh::OfflineDecapKey,
+    propagation_gate: &'a crate::propagation::PropagationGate,
+    events_tx: &'a Option<EventSink>,
+}
+
 /// Run the node on `transport` until `ctx`'s cancel token fires or its
 /// `seconds` run out. There is no failure exit: trouble inside is logged and
 /// counted, and the loop goes on. The error type is `Infallible`, so a caller
@@ -4820,17 +4838,21 @@ pub async fn node_loop<T: Transport>(
     ));
     channel::restore(&events_tx, &mut state);
 
-    drain_awaiting_transport_at_startup(
+    let env = LoopEnv {
         clock,
-        &me,
-        &my_lxmf_dest,
-        &transport,
-        &events_tx,
-        &pathfinder_cfg,
+        config: &config,
         delivery_policy,
-        &mut state,
-    )
-    .await;
+        identity_name: &identity_name,
+        our_transport_id,
+        me: &me,
+        my_lxmf_dest: &my_lxmf_dest,
+        my_propagation_dest: &my_propagation_dest,
+        pathfinder_cfg: &pathfinder_cfg,
+        legacy_offline_dk: &legacy_offline_dk,
+        propagation_gate: &propagation_gate,
+        events_tx: &events_tx,
+    };
+    drain_awaiting_transport_at_startup(&env, &transport, &mut state).await;
 
     loop {
         let deadline_fut = async {
@@ -4882,17 +4904,7 @@ pub async fn node_loop<T: Transport>(
 
         tokio::select! {
         _ = announce_tick.tick() => {
-            on_announce_tick(
-                clock,
-                &config,
-                &identity_name,
-                &me,
-                &my_lxmf_dest,
-                &my_propagation_dest,
-                &transport,
-                &events_tx,
-                &mut state,
-            )
+            on_announce_tick(&env, &transport, &mut state)
             .await;
         }
 
@@ -4901,20 +4913,7 @@ pub async fn node_loop<T: Transport>(
                 // TASK-170 4g: an unlock owes the store the epoch issued while
                 // it was locked, and the rotation that waited for it.
                 let unlocking = matches!(command, NodeCommand::DekUnlock { .. });
-                on_command(
-                    command,
-                    clock,
-                    &config,
-                    delivery_policy,
-                    &identity_name,
-                    &me,
-                    &my_lxmf_dest,
-                    &my_propagation_dest,
-                    &pathfinder_cfg,
-                    &transport,
-                    &events_tx,
-                    &mut state,
-                )
+                on_command(command, &env, &transport, &mut state)
                 .await;
                 if unlocking {
                     on_prekey_rotation(
@@ -4962,7 +4961,7 @@ pub async fn node_loop<T: Transport>(
         }
 
         _ = group_pending_tick.tick() => {
-            on_group_pending(clock, &me, &transport, &events_tx, &mut state).await;
+            on_group_pending(&env, &transport, &mut state).await;
         }
 
         _ = path_retry_tick.tick() => {
@@ -4978,15 +4977,15 @@ pub async fn node_loop<T: Transport>(
                 &mut state,
             )
             .await;
-            on_sync_debt(clock, &config, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
+            on_sync_debt(&env, &transport, &mut state).await;
         }
 
         _ = watchdog_tick.tick() => {
-            on_watchdog(clock, &transport, &events_tx, &mut state).await;
+            on_watchdog(&env, &transport, &mut state).await;
         }
 
         _ = resource_watchdog_tick.tick() => {
-            on_resource_watchdog(clock, &config, &transport, &events_tx, &mut state).await;
+            on_resource_watchdog(&env, &transport, &mut state).await;
         }
 
         _ = path_gc_tick.tick() => {
@@ -5008,16 +5007,7 @@ pub async fn node_loop<T: Transport>(
         }
 
         _ = secure_flush_tick.tick() => {
-            on_secure_flush(
-                clock,
-                &config,
-                delivery_policy,
-                &me,
-                &my_lxmf_dest,
-                &transport,
-                &events_tx,
-                &mut state,
-            )
+            on_secure_flush(&env, &transport, &mut state)
             .await;
         }
 
@@ -5055,22 +5045,12 @@ pub async fn node_loop<T: Transport>(
         _ = tokio::time::sleep_until(peer_sync_at), if !state.peer_table.is_empty() => {
             peer_sync_at = tokio::time::Instant::now()
                 + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
-            peer_sync::on_peer_sync_tick(
-                clock,
-                &my_lxmf_dest,
-                &my_propagation_dest,
-                &transport,
-                &events_tx,
-                &mut state,
-            )
+            peer_sync::on_peer_sync_tick(&env, &transport, &mut state)
             .await;
         }
 
         _ = held_announce_tick.tick() => {
-            recv_announce::on_held_announce_release(
-                clock, &config, delivery_policy, &me, &my_lxmf_dest, &transport, &events_tx,
-                &mut state,
-            )
+            recv_announce::on_held_announce_release(&env, &transport, &mut state)
             .await;
         }
 
@@ -5085,264 +5065,15 @@ pub async fn node_loop<T: Transport>(
                 TransportEvent::PeerConnected(addr) => {
                     info!(?addr, "peer connected");
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
-                    request_node_path_at_start(&config, &transport, &mut state).await;
+                    request_node_path_at_start(&env, &transport, &mut state).await;
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {
-                    // SEC-10: pre-verify rate limit on announces per transport source. It stops the
-                    // CPU vector (Ed25519 verify) and the IO vector (relay broadcast) before
-                    // dispatch.
-                    // It does not limit Data/PathRequest/Link*: those have their own defences
-                    // (proof_index, LinkRegistry, and for a path request since 2026-09-04
-                    // `relay.tag_cache` PLUS the burst detector `relay::PathRequestRelayLimiter`
-                    // inside `relay_packet`).
-                    if let IncomingPacket::Announce(a) = &*packet {
-                        // P0: count BEFORE the limiter, the basis of the share of service traffic.
-                        if let Some(sink) = &events_tx {
-                            sink.note_announce_rx();
-                        }
-                        // `SELF-ANNOUNCE-RECORDED-AND-RELAYED`: an announce about OUR OWN address:
-                        // either
-                        // our own copy that came back round the loop, or a foreign reply to a path
-                        // request
-                        // about us. It may be neither written into the table nor relayed: the
-                        // record takes
-                        // a slot and puts on disk a row with a FOREIGN `next_hop` (a path "to self
-                        // via a
-                        // neighbour"), and the relay is wasted air.
-                        //
-                        // In RNS these are two independent gates (`Transport.py:1695-1700` on the
-                        // relay and
-                        // `:1736-1738` on the record). Here there is one, standing BEFORE both
-                        // consumers:
-                        // `relay_packet` below and `handle_incoming_announce` in the arm. The reply
-                        // to a
-                        // path request about our address is not affected by this: it lives in the
-                        // `PathRequest` arm, not here (checked by hand with
-                        // `path_request_answer_2node`).
-                        let ours = a.destination_hash == my_lxmf_dest.hash
-                            || my_propagation_dest
-                                .as_ref()
-                                .is_some_and(|d| d.hash == a.destination_hash)
-                            || state.channels.hosts(&a.destination_hash);
-                        if ours {
-                            tracing::debug!(
-                                ?from,
-                                destination = %hex::encode(a.destination_hash),
-                                "card about our address — not written and not relayed"
-                            );
-                            continue;
-                        }
-                        // SIM-FIND-5: hybrid per-neighbour + per-originator (destination_hash is
-                        // parsed
-                        // pre-verify for free).
-                        if !state.announce_per_source_rl.allow(
-                            from,
-                            a.destination_hash,
-                            clock.now(),
-                        ) {
-                            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
-                            if let Some(sink) = &events_tx {
-                                sink.note_announce_rx_rate_limited();
-                            }
-                            recv_announce::hold_refused_announce(a, from, &mut state);
-                            continue;
-                        }
-                        // `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`,
-                        // verify-budget remnant: the per-source gate above
-                        // has no node-wide axis, so an attacker presenting N
-                        // distinct transport addresses gets N ×
-                        // `PER_NEIGHBOR_ANNOUNCE_CAPACITY` worth of verify()
-                        // admitted. This checks a SECOND, keyless axis in
-                        // addition to (not instead of) the gate above; a
-                        // refusal here is held exactly the same way.
-                        if !state.announce_verify_budget.try_consume(clock.now()) {
-                            tracing::trace!(?from, "ANNOUNCE-VERIFY-BUDGET: node-wide budget spent");
-                            if let Some(sink) = &events_tx {
-                                sink.note_announce_rx_rate_limited();
-                            }
-                            recv_announce::hold_refused_announce(a, from, &mut state);
-                            continue;
-                        }
-                    }
-                    // `TRANSPORT-BATTERY-AWARE`: `TransportMode::Off` still
-                    // wins outright; `On` additionally defers to the gentle-
-                    // relay power gate (no-op for `Platform::NoBattery`).
-                    if crate::power::should_relay(
-                        config.transport.mode,
-                        &state.power_state,
-                        Duration::from_secs(config.power.stale_after_mins * 60),
-                        clock.now(),
-                    ) {
-                        relay_packet(
-                            &transport,
-                            &events_tx,
-                            from,
-                            &packet,
-                            clock.now(),
-                            &mut state,
-                        )
+                    recv::on_packet(from, packet, &env, &mut own_prekeys, &transport, &mut state)
                         .await;
-                    }
-
-                    match *packet {
-                        IncomingPacket::Announce(announce) => {
-                            on_announce(
-                                announce,
-                                from,
-                                clock,
-                                &config,
-                                delivery_policy,
-                                &me,
-                                &my_lxmf_dest,
-                                &transport,
-                                &events_tx,
-                                &mut state,
-                            )
-                            .await;
-                        }
-                        IncomingPacket::Data(data) => {
-                            tracing::debug!(?from, "data from peer");
-                            if let Some(link_id) = data.target.as_link().copied() {
-                                // `LINK-PQ-UPGRADE`: the quarantine and the
-                                // upgrade's own `0x13` come before every
-                                // other dispatch (§3.6 I2).
-                                if pq_upgrade::intercept(
-                                    &data,
-                                    link_id,
-                                    clock,
-                                    &transport,
-                                    &events_tx,
-                                    &my_propagation_dest,
-                                    &mut state,
-                                )
-                                .await
-                                {
-                                    // Consumed by the upgrade.
-                                // A-S4c2: RATCHET-context peek BEFORE the Resource
-                                // (the new dedicated 0x10, which does not overlap).
-                                } else if is_ratchet_context(data.context) {
-                                    on_ratchet_data(
-                                        data, link_id, clock, &me, &transport, &events_tx,
-                                        &mut state,
-                                    )
-                                    .await;
-                                } else if is_resource_context(data.context)
-                                    && state.resource_links.contains_key(&link_id)
-                                {
-                                    on_resource_data(
-                                        data,
-                                        link_id,
-                                        clock,
-                                        &config,
-                                        &me,
-                                        &my_propagation_dest,
-                                        &legacy_offline_dk,
-                                        &own_prekeys,
-                                        &propagation_gate,
-                                        &transport,
-                                        &events_tx,
-                                        &mut state,
-                                    )
-                                    .await;
-                                } else {
-                                    on_link_data(
-                                        data,
-                                        from,
-                                        clock,
-                                        &config,
-                                        &me,
-                                        &my_lxmf_dest,
-                                        &my_propagation_dest,
-                                        &mut own_prekeys,
-                                        &propagation_gate,
-                                        &transport,
-                                        &events_tx,
-                                        &mut state,
-                                    )
-                                    .await;
-                                }
-                            } else {
-                                on_nonlink_data(
-                                    data,
-                                    from,
-                                    clock,
-                                    &me,
-                                    &my_lxmf_dest,
-                                    &my_propagation_dest,
-                                    &propagation_gate,
-                                    &transport,
-                                    &events_tx,
-                                    &mut state,
-                                )
-                                .await;
-                            }
-                        }
-                        IncomingPacket::LinkRequest(lr) => {
-                            on_link_request(
-                                lr,
-                                from,
-                                clock,
-                                &me,
-                                &my_lxmf_dest,
-                                &my_propagation_dest,
-                                &transport,
-                                &events_tx,
-                                &mut state,
-                            )
-                            .await;
-                        }
-                        IncomingPacket::PathRequest(pr) => {
-                            on_path_request(
-                                pr,
-                                from,
-                                clock,
-                                &config,
-                                &identity_name,
-                                our_transport_id,
-                                &me,
-                                &my_lxmf_dest,
-                                &my_propagation_dest,
-                                &transport,
-                                &events_tx,
-                                &mut state,
-                            )
-                            .await;
-                        }
-                        IncomingPacket::LinkProof(lp) => {
-                            on_link_proof(
-                                lp,
-                                from,
-                                clock,
-                                &me,
-                                &my_lxmf_dest,
-                                &transport,
-                                &events_tx,
-                                &mut state,
-                            )
-                            .await;
-                        }
-                        IncomingPacket::Proof(proof) => {
-                            on_proof(proof, &events_tx, &mut state);
-                        }
-                        IncomingPacket::PreauthFragment(frag) => {
-                            on_preauth_fragment(
-                                frag,
-                                from,
-                                clock,
-                                &me,
-                                &my_lxmf_dest,
-                                &my_propagation_dest,
-                                &transport,
-                                &events_tx,
-                                &mut state,
-                            )
-                            .await;
-                        }
-                    }
                 }
             }
         }
@@ -10479,17 +10210,20 @@ fn prepare_replay(store: &mut min_store::Store, now_ms: i64) -> Vec<(String, Out
 /// branch, green with it). A copy of the decision "`channel_id_hex==None` ⇒ secure" is unavoidable
 /// here (P1b lives elsewhere, inline in `select!`), but it repeats ITS condition literally: look
 /// for a divergence from the `select!` branch by this same condition there.
-#[allow(clippy::too_many_arguments)]
 async fn drain_awaiting_transport_at_startup<T: Transport>(
-    clock: Clock,
-    me: &PrivateIdentity,
-    my_lxmf_dest: &Destination,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
-    pathfinder_cfg: &PathfinderConfig,
-    delivery_policy: DeliveryPolicy,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        delivery_policy,
+        me,
+        my_lxmf_dest,
+        pathfinder_cfg,
+        events_tx,
+        ..
+    } = *env;
     const BATCH: usize = 256;
     let mut total = 0usize;
     loop {

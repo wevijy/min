@@ -8,18 +8,21 @@ use super::*;
 
 /// `IncomingPacket::PreauthFragment`: reassembles the pre-Link PQ handshake and registers the
 /// resulting Link session.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_preauth_fragment<T: Transport>(
     frag: Vec<u8>,
     from: TransportAddr,
-    clock: Clock,
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
-    my_propagation_dest: &Option<Destination>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        events_tx,
+        ..
+    } = *env;
     // S6-A4c: pre-Link PQ handshake. We reassemble
     // through the guard (DoS cap + TTL); on Complete →
     // respond (responder) / finish (initiator) →
@@ -202,18 +205,21 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
 
 /// `IncomingPacket::LinkRequest`: the restore-LR fast path and the responder side of Link
 /// establishment for our destinations.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_link_request<T: Transport>(
     lr: min_packet::LinkRequest,
     from: TransportAddr,
-    clock: Clock,
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
-    my_propagation_dest: &Option<Destination>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        events_tx,
+        ..
+    } = *env;
     info!(?from,
                                 link_id = %hex::encode(min_packet::compute_link_id(&lr)),
                                 has_restore_marker = lr.restore_marker.is_some(),

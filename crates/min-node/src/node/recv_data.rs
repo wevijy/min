@@ -675,12 +675,16 @@ pub(super) async fn on_nonlink_data<T: Transport>(
 pub(super) async fn on_ratchet_data<T: Transport>(
     data: DataPacket,
     link_id: [u8; 16],
-    clock: Clock,
-    me: &Arc<PrivateIdentity>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        me,
+        events_tx,
+        ..
+    } = *env;
     // §16.5 D5 (R): a ratchet session binds only to an upgraded Link. Without
     // this, a dishonest initiator's classical BUNDLE would bind R's session
     // to a classical Link, and R's own messages would ride it. It also closes

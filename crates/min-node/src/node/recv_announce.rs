@@ -23,10 +23,11 @@ use super::*;
 /// time. If this one request goes unanswered, the node's own announce still
 /// starts the sync when it comes.
 pub(super) async fn request_node_path_at_start<T: Transport>(
-    config: &Config,
+    env: &LoopEnv<'_>,
     transport: &T,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv { config, .. } = *env;
     if state.node_path_requested {
         return;
     }
@@ -441,17 +442,20 @@ pub(super) fn hold_refused_announce(
 /// announce takes — relay when the transport mode relays, then [`on_announce`], whose verify
 /// decides. The limiter is not asked again: it already refused this announce once, and the
 /// release pacing is what bounds the extra verify work.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_held_announce_release<T: Transport>(
-    clock: Clock,
-    config: &Config,
-    delivery_policy: DeliveryPolicy,
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        delivery_policy,
+        me,
+        my_lxmf_dest,
+        events_tx,
+        ..
+    } = *env;
     let Some((announce, from)) = state.held_announces.release(clock.now()) else {
         return;
     };

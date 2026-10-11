@@ -30,21 +30,24 @@ pub(super) fn on_proof(
 
 /// `IncomingPacket::PathRequest`: answers requests for our own destinations with a path-response
 /// announce and queues answers for foreign ones we have a path to.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_path_request<T: Transport>(
     pr: PathRequest,
     from: TransportAddr,
-    clock: Clock,
-    config: &Config,
-    identity_name: &str,
-    our_transport_id: [u8; ADDRESS_LEN],
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
-    my_propagation_dest: &Option<Destination>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        identity_name,
+        our_transport_id,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        events_tx,
+        ..
+    } = *env;
     // FT-1: PathRequest for OUR destination → we answer
     // with a self-announce.
     // RNS semantics: the requester
@@ -172,6 +175,222 @@ pub(super) async fn on_path_request<T: Transport>(
                 reason = ?other,
                 "PathRequest received (not own, nothing to answer with)",
             ),
+        }
+    }
+}
+
+/// `TransportEvent::Packet` from `node_loop`: the announce gates, the relay,
+/// then the dispatch by packet kind to the leaf handlers.
+pub(super) async fn on_packet<T: Transport>(
+    from: TransportAddr,
+    packet: Box<IncomingPacket>,
+    env: &LoopEnv<'_>,
+    own_prekeys: &mut min_ratchet::prekey_rotation::OfflinePrekeyStore,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let LoopEnv {
+        clock,
+        config,
+        delivery_policy,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        legacy_offline_dk,
+        propagation_gate,
+        events_tx,
+        ..
+    } = *env;
+    // SEC-10: pre-verify rate limit on announces per transport source. It stops the
+    // CPU vector (Ed25519 verify) and the IO vector (relay broadcast) before
+    // dispatch.
+    // It does not limit Data/PathRequest/Link*: those have their own defences
+    // (proof_index, LinkRegistry, and for a path request since 2026-09-04
+    // `relay.tag_cache` PLUS the burst detector `relay::PathRequestRelayLimiter`
+    // inside `relay_packet`).
+    if let IncomingPacket::Announce(a) = &*packet {
+        // P0: count BEFORE the limiter, the basis of the share of service traffic.
+        if let Some(sink) = events_tx {
+            sink.note_announce_rx();
+        }
+        // `SELF-ANNOUNCE-RECORDED-AND-RELAYED`: an announce about OUR OWN address:
+        // either
+        // our own copy that came back round the loop, or a foreign reply to a path
+        // request
+        // about us. It may be neither written into the table nor relayed: the
+        // record takes
+        // a slot and puts on disk a row with a FOREIGN `next_hop` (a path "to self
+        // via a
+        // neighbour"), and the relay is wasted air.
+        //
+        // In RNS these are two independent gates (`Transport.py:1695-1700` on the
+        // relay and
+        // `:1736-1738` on the record). Here there is one, standing BEFORE both
+        // consumers:
+        // `relay_packet` below and `handle_incoming_announce` in the arm. The reply
+        // to a
+        // path request about our address is not affected by this: it lives in the
+        // `PathRequest` arm, not here (checked by hand with
+        // `path_request_answer_2node`).
+        let ours = a.destination_hash == my_lxmf_dest.hash
+            || my_propagation_dest
+                .as_ref()
+                .is_some_and(|d| d.hash == a.destination_hash)
+            || state.channels.hosts(&a.destination_hash);
+        if ours {
+            tracing::debug!(
+                ?from,
+                destination = %hex::encode(a.destination_hash),
+                "card about our address — not written and not relayed"
+            );
+            return;
+        }
+        // SIM-FIND-5: hybrid per-neighbour + per-originator (destination_hash is
+        // parsed
+        // pre-verify for free).
+        if !state
+            .announce_per_source_rl
+            .allow(from, a.destination_hash, clock.now())
+        {
+            tracing::trace!(?from, "SEC-10: announce rate-limited per-source");
+            if let Some(sink) = events_tx {
+                sink.note_announce_rx_rate_limited();
+            }
+            recv_announce::hold_refused_announce(a, from, state);
+            return;
+        }
+        // `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`,
+        // verify-budget remnant: the per-source gate above
+        // has no node-wide axis, so an attacker presenting N
+        // distinct transport addresses gets N ×
+        // `PER_NEIGHBOR_ANNOUNCE_CAPACITY` worth of verify()
+        // admitted. This checks a SECOND, keyless axis in
+        // addition to (not instead of) the gate above; a
+        // refusal here is held exactly the same way.
+        if !state.announce_verify_budget.try_consume(clock.now()) {
+            tracing::trace!(?from, "ANNOUNCE-VERIFY-BUDGET: node-wide budget spent");
+            if let Some(sink) = events_tx {
+                sink.note_announce_rx_rate_limited();
+            }
+            recv_announce::hold_refused_announce(a, from, state);
+            return;
+        }
+    }
+    // `TRANSPORT-BATTERY-AWARE`: `TransportMode::Off` still
+    // wins outright; `On` additionally defers to the gentle-
+    // relay power gate (no-op for `Platform::NoBattery`).
+    if crate::power::should_relay(
+        config.transport.mode,
+        &state.power_state,
+        Duration::from_secs(config.power.stale_after_mins * 60),
+        clock.now(),
+    ) {
+        relay_packet(transport, events_tx, from, &packet, clock.now(), state).await;
+    }
+
+    match *packet {
+        IncomingPacket::Announce(announce) => {
+            on_announce(
+                announce,
+                from,
+                clock,
+                config,
+                delivery_policy,
+                me,
+                my_lxmf_dest,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        IncomingPacket::Data(data) => {
+            tracing::debug!(?from, "data from peer");
+            if let Some(link_id) = data.target.as_link().copied() {
+                // `LINK-PQ-UPGRADE`: the quarantine and the
+                // upgrade's own `0x13` come before every
+                // other dispatch (§3.6 I2).
+                if pq_upgrade::intercept(&data, link_id, env, transport, state).await {
+                    // Consumed by the upgrade.
+                    // A-S4c2: RATCHET-context peek BEFORE the Resource
+                    // (the new dedicated 0x10, which does not overlap).
+                } else if is_ratchet_context(data.context) {
+                    on_ratchet_data(data, link_id, env, transport, state).await;
+                } else if is_resource_context(data.context)
+                    && state.resource_links.contains_key(&link_id)
+                {
+                    on_resource_data(
+                        data,
+                        link_id,
+                        clock,
+                        config,
+                        me,
+                        my_propagation_dest,
+                        legacy_offline_dk,
+                        own_prekeys,
+                        propagation_gate,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
+                } else {
+                    on_link_data(
+                        data,
+                        from,
+                        clock,
+                        config,
+                        me,
+                        my_lxmf_dest,
+                        my_propagation_dest,
+                        own_prekeys,
+                        propagation_gate,
+                        transport,
+                        events_tx,
+                        state,
+                    )
+                    .await;
+                }
+            } else {
+                on_nonlink_data(
+                    data,
+                    from,
+                    clock,
+                    me,
+                    my_lxmf_dest,
+                    my_propagation_dest,
+                    propagation_gate,
+                    transport,
+                    events_tx,
+                    state,
+                )
+                .await;
+            }
+        }
+        IncomingPacket::LinkRequest(lr) => {
+            on_link_request(lr, from, env, transport, state).await;
+        }
+        IncomingPacket::PathRequest(pr) => {
+            on_path_request(pr, from, env, transport, state).await;
+        }
+        IncomingPacket::LinkProof(lp) => {
+            on_link_proof(
+                lp,
+                from,
+                clock,
+                me,
+                my_lxmf_dest,
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
+        }
+        IncomingPacket::Proof(proof) => {
+            on_proof(proof, events_tx, state);
+        }
+        IncomingPacket::PreauthFragment(frag) => {
+            on_preauth_fragment(frag, from, env, transport, state).await;
         }
     }
 }

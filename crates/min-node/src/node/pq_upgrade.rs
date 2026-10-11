@@ -404,12 +404,16 @@ pub(super) async fn start_on_proved_link<T: Transport>(
 pub(super) async fn intercept<T: Transport>(
     data: &DataPacket,
     link_id: [u8; 16],
-    clock: Clock,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
-    my_propagation_dest: &Option<Destination>,
     state: &mut NodeLoopState,
 ) -> bool {
+    let LoopEnv {
+        clock,
+        my_propagation_dest,
+        events_tx,
+        ..
+    } = *env;
     match Phase::of(state, &link_id) {
         Phase::Gone => false,
         Phase::Classical => {

@@ -90,21 +90,24 @@ pub(super) async fn request_secure_session<T: Transport>(
 
 /// A `NodeCommand` from `node_loop`'s command arm: handles the commands that need loop-local state
 /// or an owned `Store`/`RatchetRegistry`, and passes the rest to [`handle_command`].
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_command<T: Transport>(
     command: NodeCommand,
-    clock: Clock,
-    config: &Config,
-    delivery_policy: DeliveryPolicy,
-    identity_name: &str,
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
-    my_propagation_dest: &Option<Destination>,
-    pathfinder_cfg: &PathfinderConfig,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        delivery_policy,
+        identity_name,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        pathfinder_cfg,
+        events_tx,
+        ..
+    } = *env;
     match command {
         // `LINK-PQ-UPGRADE`: the initiator's entry (§9 boundary). It needs the
         // node's propagation destination and the upgrade engine, which

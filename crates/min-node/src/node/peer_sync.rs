@@ -42,13 +42,17 @@ fn count(events_tx: &Option<EventSink>, counter: PeerSyncCounter) {
 /// (`LXMRouter.py:2027-2081`) would only make the order harder to read against
 /// what the operator wrote.
 pub(super) async fn on_peer_sync_tick<T: Transport>(
-    clock: Clock,
-    my_lxmf_dest: &Destination,
-    my_propagation_dest: &Option<Destination>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        my_lxmf_dest,
+        my_propagation_dest,
+        events_tx,
+        ..
+    } = *env;
     let now_ms = clock.unix_ms_i64().max(0) as u64;
     let peers: Vec<[u8; ADDRESS_LEN]> = state.peer_table.iter().map(|p| *p.dest_hash()).collect();
     for peer in peers {

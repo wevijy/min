@@ -122,11 +122,13 @@ pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
 
 /// `watchdog_tick`: Link keepalive probes and teardown of stale Links.
 pub(super) async fn on_watchdog<T: Transport>(
-    clock: Clock,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock, events_tx, ..
+    } = *env;
     let actions = state.link_registry.tick(clock.now());
     for action in actions {
         match action {
@@ -202,12 +204,16 @@ pub(super) async fn on_watchdog<T: Transport>(
 
 /// `resource_watchdog_tick`: Resource retransmits, timeouts and receive-budget reconciliation.
 pub(super) async fn on_resource_watchdog<T: Transport>(
-    clock: Clock,
-    config: &Config,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        events_tx,
+        ..
+    } = *env;
     // RESOURCE-RETRY (roadmap §2.2): a tick over all Resource-Link
     // sessions — re-REQ of lost parts + fail of hung
     // transfers (a faithful bounded watchdog port).
@@ -498,17 +504,20 @@ pub(super) async fn on_outbox_tick<T: Transport>(
 }
 
 /// `secure_flush_tick`: drains deferred secure 1-1 sends to Established peers and expires the rest.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_secure_flush<T: Transport>(
-    clock: Clock,
-    config: &Config,
-    delivery_policy: DeliveryPolicy,
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        delivery_policy,
+        me,
+        my_lxmf_dest,
+        events_tx,
+        ..
+    } = *env;
     // PQ-BODY-1 P1b: flush of the queue of deferred secure 1-1 messages.
     // (1) dests that became Established → drain the queue via
     // handle_send_secure (size-gate + MLS encrypt + Link-broadcast,
@@ -674,18 +683,21 @@ pub(super) async fn on_secure_flush<T: Transport>(
 }
 
 /// `announce_tick`: rate-capped self-announce (and the propagation node's own announce).
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_announce_tick<T: Transport>(
-    clock: Clock,
-    config: &Config,
-    identity_name: &str,
-    me: &Arc<PrivateIdentity>,
-    my_lxmf_dest: &Destination,
-    my_propagation_dest: &Option<Destination>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        identity_name,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        events_tx,
+        ..
+    } = *env;
     let raw = crate::handlers::announce_wire_observed(
         &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
         "self-tick",
@@ -1359,12 +1371,16 @@ pub(super) async fn on_path_retry<T: Transport>(
 /// `group_pending_tick`: expires pending invites, retries or expires outstanding group fan-outs and
 /// GCs the group buffers.
 pub(super) async fn on_group_pending<T: Transport>(
-    clock: Clock,
-    me: &Arc<PrivateIdentity>,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        me,
+        events_tx,
+        ..
+    } = *env;
     // GROUP-FS F4: prune expired pending-invites (TTL=1h).
     // For each expired one we emit GroupMemberInviteFailed —
     // the UI draws "could not invite X".
@@ -1646,13 +1662,17 @@ pub(super) async fn on_group_pending<T: Transport>(
 /// is running and the node's path is known: without a path the retry would
 /// only report `NoNode`, and the path's return starts a sync by itself.
 pub(super) async fn on_sync_debt<T: Transport>(
-    clock: Clock,
-    config: &Config,
-    my_lxmf_dest: &Destination,
+    env: &LoopEnv<'_>,
     transport: &T,
-    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let LoopEnv {
+        clock,
+        config,
+        my_lxmf_dest,
+        events_tx,
+        ..
+    } = *env;
     let ready = !state.client_legs.is_syncing()
         && state.sync_links.is_empty()
         && config
