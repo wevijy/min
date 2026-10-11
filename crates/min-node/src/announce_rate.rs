@@ -21,29 +21,6 @@ use std::time::{Duration, Instant};
 
 use min_transport::TransportAddr;
 
-/// Sliding window for counting bandwidth. The reference RNS uses ~60s.
-/// The real default is supplied by the caller from `config.announce.window_secs` —
-/// this constant exists for documentation and tests.
-#[allow(dead_code)]
-pub const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
-/// If no capacity is set, we assume 1 Mbps (reasonable for Wi-Fi/Ethernet).
-/// For BLE/LoRa the caller must pass the real capacity via the config.
-/// The real default is supplied by the caller from `config.announce.capacity_bps`.
-///
-/// `ANNOUNCE-CAP-BANDWIDTH`, first half: a channel for the real bandwidth
-/// now exists — [`min_transport::Transport::capacity_bps`] — and the budget
-/// is computed via [`effective_capacity_bps`]. The former carry (`SIM-FIND-7`)
-/// described exactly its absence: on LoRa (5 kbit/s) the allowed 2% of the
-/// implied 1 Mbit/s = 20 kbit/s, i.e. **four times the whole channel
-/// bandwidth** — the limiter constrained nothing exactly where it was needed.
-///
-/// The second half is still open: no production transport reports its bandwidth yet
-/// (all answer `None` explicitly, with the reasoning why), so for now it comes from config.
-/// So today the value still comes from the config. A number proving that the limit triggers
-/// is also not there yet — the simulator scene provides it.
-#[allow(dead_code)]
-pub const DEFAULT_CAPACITY_BPS: u64 = 1_000_000;
-
 /// `ANNOUNCE-CAP-BANDWIDTH`: the bandwidth from which the announce budget is computed.
 ///
 /// We take the **smaller** of what the transport reported and what stands in the
@@ -478,6 +455,10 @@ impl AnnounceVerifyBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DEFAULT_ANNOUNCE_CAPACITY_BPS as DEFAULT_CAPACITY_BPS;
+
+    const DEFAULT_WINDOW: Duration =
+        Duration::from_secs(crate::config::DEFAULT_ANNOUNCE_WINDOW_SECS);
 
     /// A6: the numbers in the tests below are in units of a REAL card. Before A5 here
     /// stood "announce ~ 240 B", which understated it twice even then (the real

@@ -409,9 +409,6 @@ enum Entry {
         /// establishment. It also addresses the peer's `mls_state` row — it goes into
         /// `SessionDesyncDetected`, so the UI knows what to reset.
         peer_credential: Vec<u8>,
-        /// Which side we are. Carry: a possible UI nuance A-S4d.
-        #[allow(dead_code)]
-        role: LinkRole,
         /// A-S1-persist S3: monotonic version known to the store. On every
         /// state-mutating operation the registry calls `mls_state_save_cas` with
         /// `expected=persisted_version`; on success it increments.
@@ -1116,7 +1113,6 @@ impl RatchetRegistry {
                                 session,
                                 link_id,
                                 peer_credential: peer_cred,
-                                role: LinkRole::Initiator,
                                 // Existing row (e.g. a broken snapshot →
                                 // vanilla handshake) is legitimately replaced —
                                 // the CAS chain continues from its version.
@@ -1205,7 +1201,6 @@ impl RatchetRegistry {
                                 session,
                                 link_id: lid,
                                 peer_credential: peer_cred,
-                                role: LinkRole::Responder,
                                 // Existing row (our restart + peer re-
                                 // bundle before restore) is legitimately replaced —
                                 // the CAS chain continues from its version.
@@ -1286,7 +1281,6 @@ impl RatchetRegistry {
                         session,
                         link_id: rk_lid,
                         peer_credential: peer_cred,
-                        role: LinkRole::Responder,
                         persisted_version: None,
                         unsaved: false,
                         rekey: None,
@@ -1475,7 +1469,6 @@ impl RatchetRegistry {
         peer_dest: [u8; ADDRESS_LEN],
         snapshot_blob: &[u8],
         link_id: [u8; 16],
-        role: LinkRole,
         persisted_version: u64,
     ) -> Result<(), RatchetSessionError> {
         let session = Session::from_snapshot(snapshot_blob).map_err(RatchetSessionError::from)?;
@@ -1488,7 +1481,6 @@ impl RatchetRegistry {
                 session,
                 link_id,
                 peer_credential,
-                role,
                 persisted_version: Some(persisted_version),
                 unsaved: false,
                 rekey: None,
@@ -3180,13 +3172,7 @@ mod tests {
 
         let mut alice_resumed = RatchetRegistry::new(alice_dest);
         alice_resumed
-            .restore_established(
-                bob_dest,
-                &row.blob,
-                link_id,
-                LinkRole::Initiator,
-                row.version,
-            )
+            .restore_established(bob_dest, &row.blob, link_id, row.version)
             .expect("restore");
 
         // Post-restart: Alice encrypt → Bob decrypts.
@@ -3644,26 +3630,14 @@ mod tests {
         let new_link_key = [0x42u8; 64];
         let row_a = store_a.mls_state_load(&bob_dest).unwrap().expect("snap-a");
         alice
-            .restore_established(
-                bob_dest,
-                &row_a.blob,
-                new_link_id,
-                LinkRole::Initiator,
-                row_a.version,
-            )
+            .restore_established(bob_dest, &row_a.blob, new_link_id, row_a.version)
             .expect("alice restore");
         let row_b = store_b
             .mls_state_load(&alice_dest)
             .unwrap()
             .expect("snap-b");
-        bob.restore_established(
-            alice_dest,
-            &row_b.blob,
-            new_link_id,
-            LinkRole::Responder,
-            row_b.version,
-        )
-        .expect("bob restore");
+        bob.restore_established(alice_dest, &row_b.blob, new_link_id, row_b.version)
+            .expect("bob restore");
 
         let RatchetAction::SendOnLink { plain: app_ct, .. } = alice
             .encrypt_app(&bob_dest, b"after-detach", &mut store_a)

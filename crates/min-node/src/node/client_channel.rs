@@ -366,13 +366,10 @@ async fn start_chat<T: Transport>(
         // A-S1 S3c: the persisted session is bound to this fresh Link and no
         // BUNDLE is exchanged; R resumes on its own `Upgraded`, which comes
         // first — M4 is its answer to M3.
-        match state.ratchet_registry.restore_established(
-            peer_dest,
-            &rp.blob,
-            link_id,
-            crate::events::LinkRole::Initiator,
-            rp.version,
-        ) {
+        match state
+            .ratchet_registry
+            .restore_established(peer_dest, &rp.blob, link_id, rp.version)
+        {
             Ok(()) => {
                 // PKT-F19: see Established on the initiator path.
                 redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());

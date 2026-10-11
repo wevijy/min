@@ -5264,24 +5264,6 @@ impl GroupRegistry {
         })
     }
 
-    /// ANNOUNCE-A5: credentials of all members of all our groups, except self.
-    ///
-    /// This is needed because after the slim, opportunistic sending requires the recipient's
-    /// fetched PQ bundle (`min_crypto::pair_envelope::seal` salts the key with the
-    /// address), and group members are exactly the list we must be able to write to:
-    /// commits, Welcome relay, roles, blocks. Otherwise the very first fan-out would hit an
-    /// unbound neighbour and be silently skipped.
-    pub fn all_other_member_credentials(&self) -> Vec<Vec<u8>> {
-        let mut out: Vec<Vec<u8>> = self
-            .groups
-            .values()
-            .flat_map(|e| e.session.other_members_credentials())
-            .collect();
-        out.sort();
-        out.dedup();
-        out
-    }
-
     /// Credentials (Ed25519 sign pubkey) of all members of the group EXCEPT self —
     /// the fan-out targets. Unknown group ⇒ an empty vector.
     pub fn other_members_credentials(&self, group_id: &[u8]) -> Vec<Vec<u8>> {

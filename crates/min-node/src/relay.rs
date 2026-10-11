@@ -219,12 +219,10 @@ impl TagCache {
             .retain(|_, t| now.saturating_duration_since(*t) <= ttl);
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.seen.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
     }
@@ -541,7 +539,6 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         self.entries.len()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -1283,16 +1280,6 @@ impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
             max_samples: PATH_REQUEST_FREQ_SAMPLES,
             min_samples: PATH_REQUEST_FREQ_MIN_SAMPLES,
             max_sources: PATH_REQUEST_MAX_SOURCES,
-        }
-    }
-
-    /// Test injection of thresholds: the production call is always [`Self::new`].
-    pub fn with_thresholds(burst_freq_hz: f64, hold: Duration, decay: Duration) -> Self {
-        Self {
-            burst_freq_hz,
-            hold,
-            decay,
-            ..Self::new()
         }
     }
 

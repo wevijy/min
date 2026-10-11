@@ -439,13 +439,10 @@ pub(super) fn resume_restored_session(
         );
         return;
     };
-    match state.ratchet_registry.restore_established(
-        peer_dest,
-        &row.blob,
-        link_id,
-        crate::events::LinkRole::Responder,
-        row.version,
-    ) {
+    match state
+        .ratchet_registry
+        .restore_established(peer_dest, &row.blob, link_id, row.version)
+    {
         Ok(()) => {
             // PKT-F19: see Established on the initiator's path.
             redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());

@@ -23,8 +23,21 @@ pub const DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS: u64 = 240;
 /// Default `rate_cap_percent`: 2% bandwidth. Mirrors `Reticulum.py:ANNOUNCE_CAP = 2.0`.
 pub const DEFAULT_ANNOUNCE_RATE_CAP_PERCENT: f32 = 2.0;
 /// Default `capacity_bps` for the rate cap. 1 Mbps is reasonable for Wi-Fi/Ethernet.
+/// For BLE/LoRa the caller must pass the real capacity via the config.
+///
+/// `ANNOUNCE-CAP-BANDWIDTH`, first half: a channel for the real bandwidth
+/// now exists — [`min_transport::Transport::capacity_bps`] — and the budget
+/// is computed via [`crate::announce_rate::effective_capacity_bps`]. The former carry (`SIM-FIND-7`)
+/// described exactly its absence: on LoRa (5 kbit/s) the allowed 2% of the
+/// implied 1 Mbit/s = 20 kbit/s, i.e. **four times the whole channel
+/// bandwidth** — the limiter constrained nothing exactly where it was needed.
+///
+/// The second half is still open: no production transport reports its bandwidth yet
+/// (all answer `None` explicitly, with the reasoning why), so for now it comes from config.
+/// So today the value still comes from the config. A number proving that the limit triggers
+/// is also not there yet — the simulator scene provides it.
 pub const DEFAULT_ANNOUNCE_CAPACITY_BPS: u64 = 1_000_000;
-/// Default `window_secs` for the rolling-window byte counter.
+/// Default `window_secs` for the rolling-window byte counter. The reference RNS uses ~60 s.
 pub const DEFAULT_ANNOUNCE_WINDOW_SECS: u64 = 60;
 /// Default `[path] ttl_secs`: 7 days. Mirrors `Transport.py:DESTINATION_TIMEOUT = 7*24*60*60`.
 pub const DEFAULT_PATH_TTL_SECS: u64 = 7 * 24 * 60 * 60;
