@@ -7,18 +7,27 @@ Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 GATE = Path(__file__).with_name("gate.sh")
 
 
+def own_env():
+    """The environment minus GIT_*: run from a hook, git exports the hooked
+    repo's GIT_INDEX_FILE, and a scratch repo must not write into it."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(tree, *args):
     return subprocess.run(
-        ["git", "-C", str(tree), *args], check=True, capture_output=True, text=True
+        ["git", "-C", str(tree), *args], check=True, capture_output=True, text=True,
+        env=own_env(),
     ).stdout.strip()
 
 
@@ -43,7 +52,7 @@ class MarkerCase(unittest.TestCase):
     def gate(self, mode):
         return subprocess.run(
             ["bash", str(self.tree / "scripts" / "gate.sh"), mode],
-            cwd=self.tree, capture_output=True, text=True,
+            cwd=self.tree, capture_output=True, text=True, env=own_env(),
         )
 
     def tree_id(self):
@@ -107,6 +116,25 @@ class PassMarker(MarkerCase):
         run = self.gate("temp")
         self.assertFalse(self.marker("temp").exists())
         self.assertIn("tree changed during the run", run.stderr)
+
+
+class InsideACommitHook(MarkerCase):
+    """pre-commit runs with GIT_INDEX_FILE naming the commit's temporary index.
+    Inherited by these tests, their scratch repo's `git add -A` wrote its blobs
+    into min's commit index, and the commit died on objects min never had
+    (2026-10-11)."""
+
+    def setUp(self):
+        self.foreign_index = Path(tempfile.mkdtemp(prefix="foreign-index-")) / "index"
+        self.addCleanup(shutil.rmtree, self.foreign_index.parent, ignore_errors=True)
+        patcher = mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(self.foreign_index)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        super().setUp()
+
+    def test_the_inherited_index_is_never_written(self):
+        self.gate("temp")
+        self.assertFalse(self.foreign_index.exists())
 
 
 if __name__ == "__main__":
