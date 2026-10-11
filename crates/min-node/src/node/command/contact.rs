@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Contact commands: resolve, forget, reset the ratchet, pull the PQ
+//! bundle, open a PQ-Link.
+
+use super::*;
+
+/// [`NodeCommand::ForgetContact`].
+pub(super) fn forget(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
+    // Contact-delete S2: atomic hard-wipe of the per-peer state
+    // (Store + state.path_table + state.ratchet_registry). Step by step, not
+    // transactionally across all three (the Store transaction guarantees its own
+    // atomicity; the in-memory state inherits the Store outcome);
+    // partial failure (Locked Store) → in-memory cleanup is still done
+    // anyway, so that the peer does not "come back to life" via a path hit.
+    let store_stats = match state.store.forget_contact(&peer_hash) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            warn!(
+                peer = %hex::encode(peer_hash),
+                error = %e,
+                "ForgetContact: Store wipe failed (locked?); in-memory cleanup happens \
+                    anyway"
+            );
+            None
+        }
+    };
+    let path_removed = state.path_table.remove(&peer_hash);
+    let ratchet_removed = state.ratchet_registry.remove(&peer_hash);
+    info!(
+        peer = %hex::encode(peer_hash),
+        inbox = ?store_stats.map(|s| s.inbox_deleted),
+        outbox = ?store_stats.map(|s| s.outbox_deleted),
+        known_dest = ?store_stats.map(|s| s.known_dest_deleted),
+        path_removed,
+        ratchet_removed,
+        "Contact-delete S2: ForgetContact complete"
+    );
+}
+
+/// [`NodeCommand::ResetRatchet`].
+pub(super) fn reset_ratchet(state: &mut NodeLoopState, peer_credential_pk: Vec<u8>) {
+    // A-S1 S4a: user-initiated reset of the persisted MLS state after
+    // SessionDesyncDetected. Idempotent: no row → Ok(false), not an
+    // error. Locked Store → silent log + drop (the UI will get a fresh
+    // drift event at the next restore-LR attempt).
+    match state.store.mls_state_delete(&peer_credential_pk) {
+        Ok(true) => info!(
+            cred = %hex::encode(&peer_credential_pk),
+            "A-S1 S4a: mls_state deleted (ResetRatchet); the UI must call \
+                EstablishSecureSession for a fresh handshake"
+        ),
+        Ok(false) => info!(
+            cred = %hex::encode(&peer_credential_pk),
+            "A-S1 S4a: ResetRatchet — no persisted mls_state, idempotent ok"
+        ),
+        Err(e) => warn!(
+            cred = %hex::encode(&peer_credential_pk),
+            error = %e,
+            "A-S1 S4a: ResetRatchet failed (Store error)"
+        ),
+    }
+}
+
+/// [`NodeCommand::RequestPqBundle`].
+pub(super) async fn request_pq_bundle<T: Transport>(
+    cx: CommandCtx<'_, T>,
+    state: &mut NodeLoopState,
+    dest_hash: [u8; ADDRESS_LEN],
+) {
+    let CommandCtx {
+        transport,
+        events_tx,
+        ..
+    } = cx;
+    // ANNOUNCE-A3b: the peer's core keys are needed both for the Link (verify LP), and
+    // for checking the bundle. Taken from the path table (RAM) or from
+    // `known_destinations` (disk) — the second branch matters: after the slim-down
+    // (A5) a peer record may well be core-only and survive a
+    // restart. A peer about whom nothing is known is an honest refusal, and not
+    // a PathRequest: fetching the bundle is for someone we have already seen
+    // (lazy trigger on send — A4).
+    let peer_pub = state
+        .path_table
+        .get(&dest_hash)
+        .map(|e| e.public_identity.clone())
+        .or_else(|| {
+            state
+                .store
+                .known_dest_get(dest_hash)
+                .ok()
+                .flatten()
+                .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
+        });
+    match peer_pub {
+        Some(p) => {
+            // An explicit command "give me this peer's keys" is a conscious
+            // action of the user (QR/NFC/"add to contacts",
+            // `meet_over_air` in the scenes). The full set, including
+            // part B.
+            let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
+            initiate_bundle_pull(
+                dest_hash,
+                p,
+                PqBundleWant::Verify,
+                noted,
+                transport,
+                &state.bundle_relay,
+                &mut state.bundle_pulls,
+                events_tx,
+            )
+            .await
+        }
+        None => {
+            warn!(
+                dest = %hex::encode(dest_hash),
+                "A3b: RequestPqBundle for an unknown peer — no core keys"
+            );
+            emit(
+                events_tx,
+                NodeEvent::PqBundleFailed {
+                    dest_hash,
+                    reason: "peer identity unknown".to_string(),
+                },
+            );
+        }
+    }
+}
+
+/// [`NodeCommand::InitiatePqLink`].
+pub(super) async fn initiate_pq_link<T: Transport>(
+    cx: CommandCtx<'_, T>,
+    state: &mut NodeLoopState,
+    dest_hash: [u8; ADDRESS_LEN],
+    responder_pub64: [u8; 64],
+    responder_mldsa_pub: Option<Box<[u8; min_identity::ML_DSA_65_PUB_LEN]>>,
+) {
+    let CommandCtx {
+        clock, transport, ..
+    } = cx;
+    // S6-A4c: build the PQ-LR (X25519+ML-KEM-1024), slice it into
+    // framed fragments under a random hs_id, broadcast it. The responder
+    // reassembles → respond_pq_link → sends LP fragments back;
+    // on their reassembly the initiator finishes the session (see the recv arm).
+    let hs_id: [u8; 16] = {
+        use rand::Rng;
+        let mut h = [0u8; 16];
+        rand::rng().fill_bytes(&mut h);
+        h
+    };
+    let init = state.pq_link_state.initiate(
+        dest_hash,
+        responder_pub64,
+        responder_mldsa_pub,
+        hs_id,
+        clock.now(),
+    );
+    for f in init.framed_fragments {
+        transport.broadcast(f).await;
+    }
+    info!(
+        dest = %hex::encode(dest_hash),
+        link_id = %hex::encode(init.expected_link_id),
+        "S6-A4c: PQ-Link initiated (suite 0x02, fragmented)"
+    );
+}
+
+/// [`NodeCommand::ResolveContact`].
+pub(super) async fn resolve<T: Transport>(
+    cx: CommandCtx<'_, T>,
+    state: &mut NodeLoopState,
+    dest_hash: [u8; ADDRESS_LEN],
+) {
+    let CommandCtx {
+        clock,
+        me,
+        my_lxmf_dest,
+        transport,
+        events_tx,
+        ..
+    } = cx;
+    // FT-1: bootstrap of the identity exchange at QR-add. (1) self-announce —
+    // the peer learns our pub-key (verify on the incoming one); (2) PathRequest —
+    // we learn the path/identity of the peer (it will answer with a self-announce
+    // via the own-dest PathRequest handler). If a HIT already exists → no PathRequest
+    // is needed (path known), but the self-announce is still useful, so that the peer
+    // learns us if it does not yet. Lightweight: does NOT bring up a Link.
+    // Self-announce via the shared `state.announce_limiter` (invariant "rate-cap
+    // shared", node.rs tick/propagation) — we do not spawn uncapped announces.
+    let now_rc = clock.now();
+    let raw = crate::handlers::announce_wire_observed(
+        &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
+        "resolve-contact",
+    );
+    let bytes = raw.len() as u64;
+    let n_ann = if state.announce_limiter.can_send(now_rc, bytes) {
+        let n = transport.broadcast(raw).await;
+        state.announce_limiter.record_sent(now_rc, bytes);
+        n
+    } else {
+        if let Some(sink) = &events_tx {
+            sink.note_announce_tx_capped();
+        }
+        tracing::debug!("ResolveContact self-announce skipped (announce rate-cap)");
+        0
+    };
+    let had_path = state.path_table.get(&dest_hash).is_some();
+    if !had_path {
+        broadcast_path_request(dest_hash, transport).await;
+    }
+    // `BUNDLE-B-LAZY-PULL`: adding to contacts is exactly the conscious
+    // action for which the offline pre-key is needed. The intent is noted here;
+    // part B arrives either at once (identity already verified ⇒ catch-up),
+    // or attached to the first bundle fetch.
+    // There is no "pull the key" button in the UI on purpose: the meaning of the action is
+    // "this is my correspondent", not "download 5003 bytes".
+    let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
+    if let Some((bound_pub, noted)) =
+        plan_prekey_top_up(dest_hash, &state.store, &state.path_table, noted)
+    {
+        initiate_bundle_pull(
+            dest_hash,
+            bound_pub,
+            PqBundleWant::Prekey,
+            noted,
+            transport,
+            &state.bundle_relay,
+            &mut state.bundle_pulls,
+            events_tx,
+        )
+        .await;
+    }
+    info!(
+        dest = %hex::encode(dest_hash),
+        announce_receivers = n_ann,
+        had_path,
+        "ResolveContact: self-announce + (MISS) PathRequest broadcast + prekey intent"
+    );
+}
