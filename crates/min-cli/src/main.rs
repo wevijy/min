@@ -528,8 +528,19 @@ fn store_path(name: &str) -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .context("failed to determine config directory")?;
     let dir = base.join("min").join(name);
-    std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    create_private_dir(&dir)?;
     Ok(dir.join("messages.db"))
+}
+
+/// Make `dir` and its missing parents owner-only (TASK-270 NEW-9): the
+/// default mode left the node's directory listable by everyone.
+fn create_private_dir(dir: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .with_context(|| format!("mkdir {}", dir.display()))
 }
 
 /// Where it is allowed to print the 12-word mnemonic. Redirected stdout
@@ -1703,7 +1714,19 @@ mod tests {
         assert_eq!(load_or_create_db_key(&path).unwrap(), made);
     }
 
-    /// A key file the group or others can read is refused, not used.
+    /// The node's directory and the parents made for it are owner-only.
+    #[test]
+    fn store_dirs_are_created_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch_dir("private-dir");
+        let dir = base.join("min").join("alice");
+        create_private_dir(&dir).unwrap();
+        for made in [base.join("min"), dir] {
+            let mode = std::fs::metadata(&made).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", made.display());
+        }
+    }
+
     #[test]
     fn db_key_readable_by_others_is_refused() {
         use std::os::unix::fs::PermissionsExt;

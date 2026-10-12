@@ -344,7 +344,13 @@ impl ResourceLinkState {
             out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
             return;
         }
-        if self.incoming_declared_bytes() + adv.t as usize > MAX_INCOMING_BYTES {
+        // TASK-270 NEW-5: `adv.t` is the sender's number; a plain sum overflows
+        // on it (a panic in debug, a wrap in release).
+        let over_budget = usize::try_from(adv.t)
+            .ok()
+            .and_then(|t| self.incoming_declared_bytes().checked_add(t))
+            .is_none_or(|total| total > MAX_INCOMING_BYTES);
+        if over_budget {
             out.refused_bytes += 1;
             out.sends.push((RESOURCE_RCL_CONTEXT, rhash));
             return;
@@ -2697,6 +2703,25 @@ mod tests {
             "Link with an incoming Resource declared free: a proof on the outgoing half would \
                 tear the context down together with the receiver"
         );
+    }
+
+    /// TASK-270 NEW-5: a declared size near `u64::MAX` on top of an accepted
+    /// Resource is refused by the byte budget, not a panic of the sum.
+    #[test]
+    fn a_huge_declared_size_is_refused_without_overflow() {
+        let dk = [0x5Au8; 64];
+        let link_id = [0xA5u8; 16];
+        let a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+        let first = advertisement_declaring(4096, 0x21);
+        let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &a.outer_seal(&first.pack(0)), 0.0);
+        assert_eq!(r.accepted, 1, "the sum needs a nonzero first term");
+
+        let mut huge = advertisement_declaring(4096, 0x22);
+        huge.t = u64::MAX;
+        let r = b.on_link_packet(RESOURCE_ADV_CONTEXT, &a.outer_seal(&huge.pack(0)), 0.0);
+        assert_eq!(r.refused_bytes, 1);
+        assert_eq!(b.incoming_count(), 1);
     }
 
     /// A stream of announces hits the count cap, not the byte budget.

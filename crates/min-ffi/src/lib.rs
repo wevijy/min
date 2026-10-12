@@ -580,11 +580,22 @@ pub struct BackupContent {
     pub db: Vec<u8>,
 }
 
+/// TASK-270 NEW-8: an identity name is a directory name; past this many bytes
+/// the file system refuses it anyway (NAME_MAX is 255), and well before that
+/// the name stops being a name.
+const MAX_IDENTITY_NAME_BYTES: usize = 128;
+
 fn validate_identity_name(name: &str) -> Result<(), FfiError> {
     // SEC: "."/".." — path traversal (config_dir/../x) bypassing the separator filter.
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return Err(FfiError::InvalidArgument(format!(
             "identity name must be non-empty and not contain path separators: {name:?}"
+        )));
+    }
+    if name.len() > MAX_IDENTITY_NAME_BYTES {
+        return Err(FfiError::InvalidArgument(format!(
+            "identity name longer than {MAX_IDENTITY_NAME_BYTES} bytes: {}",
+            name.len()
         )));
     }
     Ok(())
