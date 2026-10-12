@@ -1737,17 +1737,32 @@ mod backup_tests {
         assert_eq!(p.db, b"db-bytes");
     }
 
+    /// A 12-word identity is written as V2 too, and a V1 bundle (the
+    /// pre-SEC-17 layout, no `entropy_len`) is refused (TASK-174).
     #[test]
-    fn bundle_v1_layout_byte_identical_for_16byte_entropy() {
-        // SEC-17 regression: the 12-word path must produce a byte-identical
-        // pre-SEC-17 V1 layout (otherwise backups created by users
-        // before the upgrade will not match on load). Contract: the first byte = 1
-        // (not 2); followed by 16 bytes of entropy WITHOUT an entropy_len byte.
+    fn a_12_word_bundle_is_v2_and_v1_is_refused() {
         let e = ent();
         let dek = [0x42u8; 32];
         let blob = backup_bundle_encode(&e, &dek, "alice", b"x").unwrap();
-        assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V1);
-        assert_eq!(&blob[1..1 + mnemonic::ENTROPY_LEN], &e[..]);
+        assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V2);
+        assert_eq!(blob[1] as usize, mnemonic::ENTROPY_LEN);
+        assert_eq!(backup_bundle_decode(&blob).unwrap().entropy, e, "control");
+
+        const RETIRED_V1: u8 = 1;
+        let name = b"alice";
+        let v1 = [
+            &[RETIRED_V1][..],
+            &e,
+            &dek,
+            &(name.len() as u16).to_be_bytes(),
+            name,
+            b"x",
+        ]
+        .concat();
+        assert!(matches!(
+            backup_bundle_decode(&v1).unwrap_err(),
+            FfiError::InvalidArgument(m) if m.contains("unsupported backup bundle version 1")
+        ));
     }
 
     #[test]
@@ -1755,7 +1770,7 @@ mod backup_tests {
         // PROD-FFI-PANIC: an unsupported entropy length → `Err`, not `panic!`
         // (a panic at the boundary is caught, but arrives as an `InternalException`).
         let dek = [0x42u8; 32];
-        let bad = [0u8; 24]; // neither 16 (V1) nor 32 (V2)
+        let bad = [0u8; 24]; // neither 16 nor 32
         assert!(matches!(
             backup_bundle_encode(&bad, &dek, "alice", b"x").unwrap_err(),
             FfiError::InvalidArgument(_)
@@ -1768,9 +1783,9 @@ mod backup_tests {
         let dek = [1u8; 32];
         let good = backup_bundle_encode(&e, &dek, "bob", b"x").unwrap();
 
-        // truncated V1 header
+        // truncated header
         assert!(matches!(
-            backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD_V1 - 1]).unwrap_err(),
+            backup_bundle_decode(&good[..BACKUP_BUNDLE_HEAD_V2_MIN - 1]).unwrap_err(),
             FfiError::InvalidArgument(_)
         ));
         // unsupported version
@@ -1782,7 +1797,7 @@ mod backup_tests {
         ));
         // name_len > BACKUP_NAME_MAX (anti-DoS)
         let mut huge = good.clone();
-        let nl_off = 1 + mnemonic::ENTROPY_LEN + 32;
+        let nl_off = 2 + mnemonic::ENTROPY_LEN + 32;
         huge[nl_off..nl_off + 2].copy_from_slice(&((BACKUP_NAME_MAX as u16) + 1).to_be_bytes());
         assert!(matches!(
             backup_bundle_decode(&huge).unwrap_err(),
