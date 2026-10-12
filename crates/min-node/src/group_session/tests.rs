@@ -827,26 +827,33 @@ fn encode_decode_entry_blob_roundtrip_empty_map() {
     assert!(o.is_none());
 }
 
+/// Only V9 decodes: a raw session snapshot and every older magic are
+/// rejected, not migrated (TASK-174).
 #[test]
-fn decode_entry_blob_falls_back_to_legacy_raw_snapshot() {
-    // Legacy F4–F6 format: raw bytes without a header. The decoder must
-    // return the raw bytes as session_blob, map=empty (carry-friendly, without a
-    // forced migration of dev states).
-    let legacy = b"legacy-raw-session-without-magic";
-    let (sb, m, b, o, _op, _) = decode_entry_blob(legacy).expect("legacy fallback");
-    assert_eq!(sb, legacy);
-    assert!(m.is_empty());
-    assert!(b.is_empty());
-    assert!(o.is_none(), "legacy raw blob ⇒ owner=None");
-}
-
-#[test]
-fn decode_entry_blob_rejects_truncated_v1() {
-    // Magic is present, but the payload is truncated → Err.
-    let mut bad = ENTRY_BLOB_MAGIC_V1.to_vec();
-    bad.extend_from_slice(&[0u8; 2]); // n: only 2 bytes instead of 4
-    let res = decode_entry_blob(&bad);
-    assert!(res.is_err(), "truncated v1 → Err");
+fn decode_entry_blob_rejects_everything_but_v9() {
+    let v9 = encode_entry_blob(
+        b"snapshot",
+        &HashMap::new(),
+        &BlockTable::new(),
+        None,
+        Openness::Closed,
+        None,
+    );
+    assert!(decode_entry_blob(&v9).is_ok(), "control: V9 decodes");
+    let body = &v9[ENTRY_BLOB_MAGIC_V9.len()..];
+    let decoded: Vec<String> = (1..=8)
+        .map(|v| format!("min-ge-v{v}\0"))
+        .filter(|magic| {
+            let mut blob = magic.as_bytes().to_vec();
+            blob.extend_from_slice(body);
+            decode_entry_blob(&blob).is_ok()
+        })
+        .collect();
+    assert!(decoded.is_empty(), "older magics decoded: {decoded:?}");
+    assert!(
+        decode_entry_blob(b"legacy-raw-session-without-magic").is_err(),
+        "a raw snapshot without a magic is rejected"
+    );
 }
 
 // ===== F10 S1 entry_blob v2 + block/unblock unit tests =====
@@ -877,28 +884,6 @@ fn f10_encode_decode_entry_blob_v2_roundtrip_with_blocked() {
     assert_eq!(b.get(&[9u8; ADDRESS_LEN]), Some(&(true, 5.0)));
 }
 
-#[test]
-fn f10_decode_v1_blob_has_empty_blocked() {
-    // Forward compat: a V1 blob without the F10 section is read as blocked=empty.
-    let mut map = HashMap::new();
-    map.insert([5u8; ADDRESS_LEN], vec![0xCC; 16]);
-    // Build a v1 blob by hand (encode writes V2, to emulate legacy).
-    let mut v1 = ENTRY_BLOB_MAGIC_V1.to_vec();
-    v1.extend_from_slice(&1u32.to_be_bytes()); // n_map=1
-    v1.extend_from_slice(&[5u8; ADDRESS_LEN]);
-    v1.extend_from_slice(&16u32.to_be_bytes());
-    v1.extend_from_slice(&[0xCC; 16]);
-    let session_stub = b"v1-snapshot-bytes";
-    v1.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
-    v1.extend_from_slice(session_stub);
-    let (sb, m, b, o, _op, _) = decode_entry_blob(&v1).expect("decode v1");
-    assert_eq!(sb, session_stub);
-    assert_eq!(m.len(), 1);
-    assert!(b.is_empty(), "v1 blocked = empty by definition");
-    assert!(o.is_none(), "v1 ⇒ owner=None (legacy)");
-    let _ = map;
-}
-
 // ===== SEC-1 P1 entry_blob V3 + owner_dest_hash unit tests =====
 
 #[test]
@@ -917,20 +902,6 @@ fn sec1_encode_decode_entry_blob_v3_roundtrip_with_owner() {
     let (sb, _m, _b, o, _op, _) = decode_entry_blob(&blob).expect("decode v9");
     assert_eq!(sb, session_stub);
     assert_eq!(o, owner, "owner_dest_hash round-trip");
-}
-
-#[test]
-fn sec1_decode_v2_blob_has_owner_none() {
-    // V2 blob (pre-SEC-1) — the decoder returns owner=None for fail-closed.
-    let mut v2 = ENTRY_BLOB_MAGIC_V2.to_vec();
-    v2.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
-    v2.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
-    let session_stub = b"v2-snapshot";
-    v2.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
-    v2.extend_from_slice(session_stub);
-    let (sb, _m, _b, o, _op, _) = decode_entry_blob(&v2).expect("decode v2");
-    assert_eq!(sb, session_stub);
-    assert!(o.is_none(), "V2 ⇒ owner=None (legacy fail-closed)");
 }
 
 // ===== GROUP-ROLES entry_blob: openness (V8) and legacy role sections =====
@@ -956,8 +927,8 @@ fn entry_blob_v8_round_trips_owner_and_openness() {
     assert_eq!(op, Openness::Open, "openness round-trip");
 }
 
-/// The sole voucher round-trips through V9, a V8 blob decodes
-/// without one, and no strict prefix of a V9 blob decodes.
+/// The sole voucher round-trips through V9, and no strict prefix of a
+/// V9 blob decodes.
 #[test]
 fn entry_blob_v9_carries_the_sole_voucher() {
     let session_stub = b"v9-snapshot";
@@ -985,133 +956,6 @@ fn entry_blob_v9_carries_the_sole_voucher() {
     assert!(
         decoded_truncations.is_empty(),
         "v9 blob prefixes of these lengths decoded: {decoded_truncations:?}",
-    );
-
-    // A V8 blob is the V9 layout with no voucher byte.
-    let none = encode_entry_blob(
-        session_stub,
-        &HashMap::new(),
-        &BlockTable::new(),
-        Some([0x10; ADDRESS_LEN]),
-        Openness::Closed,
-        None,
-    );
-    let tail = 4 + session_stub.len();
-    let mut v8 = ENTRY_BLOB_MAGIC_V8.to_vec();
-    v8.extend_from_slice(&none[ENTRY_BLOB_MAGIC_V9.len()..none.len() - tail - 1]);
-    v8.extend_from_slice(&none[none.len() - tail..]);
-    let (sb, _m, _b, o, _op, sole) = decode_entry_blob(&v8).expect("decode v8");
-    assert_eq!(sb, session_stub);
-    assert_eq!(o, Some([0x10; ADDRESS_LEN]));
-    assert!(sole.is_none(), "V8 carries no voucher");
-}
-
-/// A V7 blob decodes with its role table and certificate state
-/// stepped over, and no strict prefix of it decodes.
-#[test]
-fn entry_blob_v7_decodes_past_the_role_and_certificate_state() {
-    let session_stub = b"v7-certs-snapshot";
-    let v8 = encode_entry_blob(
-        session_stub,
-        &HashMap::new(),
-        &BlockTable::new(),
-        Some([0x10; ADDRESS_LEN]),
-        Openness::Open,
-        None,
-    );
-    // The encoder writes V9: drop its empty voucher byte to get the V8
-    // prefix V7 shares.
-    let tail = 4 + session_stub.len();
-    let mut v7 = ENTRY_BLOB_MAGIC_V7.to_vec();
-    v7.extend_from_slice(&v8[ENTRY_BLOB_MAGIC_V9.len()..v8.len() - tail - 1]);
-    v7.extend_from_slice(&1u32.to_be_bytes()); // n_roles=1
-    v7.extend_from_slice(&[0x21; ADDRESS_LEN]);
-    v7.push(Role::Admin.to_u8());
-    v7.extend_from_slice(&1_700_000_000.5f64.to_bits().to_le_bytes());
-    v7.push(1); // own certificate present
-    v7.extend_from_slice(&[0x5A; V7_ROLE_CERT_LEN]);
-    v7.extend_from_slice(&2u32.to_be_bytes()); // n_pending=2
-    v7.extend_from_slice(&[0x31; ADDRESS_LEN]);
-    v7.extend_from_slice(&[0x32; ADDRESS_LEN]);
-    v7.extend_from_slice(&v8[v8.len() - tail..]);
-
-    let (sb, _m, _b, o, op, _) = decode_entry_blob(&v7).expect("decode v7");
-    assert_eq!(sb, session_stub);
-    assert_eq!(o, Some([0x10; ADDRESS_LEN]));
-    assert_eq!(op, Openness::Open);
-
-    let decoded_truncations: Vec<usize> = (ENTRY_BLOB_MAGIC_V7.len()..v7.len())
-        .filter(|len| decode_entry_blob(&v7[..*len]).is_ok())
-        .collect();
-    assert!(
-        decoded_truncations.is_empty(),
-        "v7 blob prefixes of these lengths decoded: {decoded_truncations:?}",
-    );
-}
-
-#[test]
-fn roles_s1_v3_blob_decodes_as_closed() {
-    // A hand-built V3 blob: owner=X, map={A,B}. It decodes with
-    // openness=Closed; roles are no longer synthesized.
-    let owner = [0x7A; ADDRESS_LEN];
-    let a = [0x01; ADDRESS_LEN];
-    let b = [0x02; ADDRESS_LEN];
-    let mut v3 = ENTRY_BLOB_MAGIC_V3.to_vec();
-    v3.extend_from_slice(&2u32.to_be_bytes()); // n_map=2
-    for dh in [a, b] {
-        v3.extend_from_slice(&dh);
-        v3.extend_from_slice(&4u32.to_be_bytes());
-        v3.extend_from_slice(&[0xCC; 4]);
-    }
-    v3.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
-    v3.push(1u8); // owner_present=1
-    v3.extend_from_slice(&owner);
-    let session_stub = b"v3-migrate-snapshot";
-    v3.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
-    v3.extend_from_slice(session_stub);
-
-    let (sb, m, _b, o, op, _) = decode_entry_blob(&v3).expect("decode v3");
-    assert_eq!(sb, session_stub);
-    assert_eq!(m.len(), 2);
-    assert_eq!(o, Some(owner));
-    assert_eq!(op, Openness::Closed, "migration ⇒ Closed by default");
-}
-
-#[test]
-fn roles_s1_v4_role_section_is_stepped_over() {
-    // A V4 role section, reserved role byte included, is read past and
-    // discarded: the blob still decodes to its session.
-    let mut v4 = ENTRY_BLOB_MAGIC_V4.to_vec();
-    v4.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
-    v4.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
-    v4.push(0u8); // owner_present=0
-    v4.push(Openness::Closed.to_u8()); // openness
-    v4.extend_from_slice(&2u32.to_be_bytes()); // n_roles=2
-    v4.extend_from_slice(&[0x55; ADDRESS_LEN]);
-    v4.push(3u8); // reserved/unknown → skip
-    v4.extend_from_slice(&[0x66; ADDRESS_LEN]);
-    v4.push(Role::Admin.to_u8()); // known → kept
-    let session_stub = b"fwd-compat";
-    v4.extend_from_slice(&(session_stub.len() as u32).to_be_bytes());
-    v4.extend_from_slice(session_stub);
-
-    let (sb, _m, _b, _o, _op, _) = decode_entry_blob(&v4).expect("decode v4 fwd");
-    assert_eq!(sb, session_stub);
-}
-
-#[test]
-fn roles_s1_v4_rejects_truncated_role_entry() {
-    // n_roles=1, but the record is truncated (no role byte) → Err.
-    let mut bad = ENTRY_BLOB_MAGIC_V4.to_vec();
-    bad.extend_from_slice(&0u32.to_be_bytes()); // n_map=0
-    bad.extend_from_slice(&0u32.to_be_bytes()); // n_blocked=0
-    bad.push(0u8); // owner_present=0
-    bad.push(0u8); // openness=Closed
-    bad.extend_from_slice(&1u32.to_be_bytes()); // n_roles=1
-    bad.extend_from_slice(&[0x55; 16]); // dest_hash, but the role byte is missing
-    assert!(
-        decode_entry_blob(&bad).is_err(),
-        "truncated role entry → Err"
     );
 }
 
@@ -2626,61 +2470,19 @@ fn prejoin_blob_roundtrips_every_section() {
     );
 }
 
-/// A snapshot written before the role messages were retired
-/// still decodes; its role-change and certificate retries are dropped and
-/// the rows after them are read in place.
+/// A snapshot from a development build in v3 is rejected whole, not
+/// migrated (TASK-174).
 #[test]
-fn prejoin_blob_drops_retired_role_fanouts() {
-    let snap = populated_snapshot();
-    // Retired rows exist only in snapshots written before v4.
-    let blob = encode_prejoin_blob_as(&snap, PrejoinFormat::V3);
-    let cred = [0xC2u8; 32];
-    let at = blob
-        .windows(cred.len())
-        .position(|w| w == cred)
-        .expect("the commit row's target_cred")
-        + cred.len();
-    assert_eq!(blob[at], FANOUT_TAG_COMMIT, "control: the row's tag byte");
-
-    for retired in [FANOUT_TAG_ROLE_CHANGE, FANOUT_TAG_ROLE_CERT] {
-        let mut legacy = blob.clone();
-        legacy[at] = retired;
-        let back = decode_prejoin_blob(&legacy).expect("decode legacy");
-        let (_, queue) = &back.outstanding_fanouts[0];
-        assert_eq!(
-            queue.len(),
-            1,
-            "tag 0x{retired:02x}: the retired row is dropped"
-        );
-        assert!(matches!(&queue[0].kind, FanoutKind::Welcome(_)));
-        assert_eq!(
-            back.recent_welcomes, snap.recent_welcomes,
-            "later rows read in place"
-        );
-        assert_eq!(back.unverified_owner_groups, snap.unverified_owner_groups);
-    }
+fn prejoin_blob_rejects_v3() {
+    let mut blob = encode_prejoin_blob(&populated_snapshot());
+    assert!(decode_prejoin_blob(&blob).is_ok(), "control: v4 decodes");
+    let v3 = b"min-gp-v3\0";
+    blob[..v3.len()].copy_from_slice(v3);
+    assert!(decode_prejoin_blob(&blob).is_err());
 }
 
-/// A node upgraded from a v3 snapshot keeps its queue: the format
-/// changed, the sections did not.
-#[test]
-fn prejoin_blob_reads_v3() {
-    let snap = populated_snapshot();
-    let v3 = encode_prejoin_blob_as(&snap, PrejoinFormat::V3);
-    assert_eq!(&v3[..PREJOIN_BLOB_MAGIC_V3.len()], PREJOIN_BLOB_MAGIC_V3);
-    let back = decode_prejoin_blob(&v3).expect("decode v3");
-    let (_, queue) = &back.outstanding_fanouts[0];
-    let (_, want) = &snap.outstanding_fanouts[0];
-    assert_eq!(queue.len(), want.len());
-    for (got, want) in queue.iter().zip(want) {
-        assert_eq!(got.kind, want.kind);
-        assert_eq!(got.target_cred, want.target_cred);
-    }
-    assert_eq!(back.unverified_owner_groups, snap.unverified_owner_groups);
-}
-
-/// One invite's Commit goes to every existing member. v3 wrote it once
-/// per row, so the snapshot grew as n × commit(n); v4 writes it once and
+/// One invite's Commit goes to every existing member. Written once per
+/// row, the snapshot would grow as n × commit(n); v4 writes it once and
 /// the rows come back sharing one `Arc`.
 #[test]
 fn prejoin_blob_writes_a_shared_commit_once() {
@@ -2702,10 +2504,6 @@ fn prejoin_blob_writes_a_shared_commit_once() {
     };
 
     let v4 = encode_prejoin_blob(&snap);
-    let v3 = encode_prejoin_blob_as(&snap, PrejoinFormat::V3);
-    // Control: the old format does carry n copies, so the bound below
-    // is a statement about v4 and not about a small commit.
-    assert!(v3.len() > TARGETS * COMMIT_LEN, "v3: {} bytes", v3.len());
     assert!(
         v4.len() < 2 * COMMIT_LEN,
         "v4 must hold the commit once, got {} bytes for {TARGETS} rows",
@@ -2765,19 +2563,14 @@ fn prejoin_blob_rejects_foreign_magic() {
 fn prejoin_blob_rejects_truncation_at_every_length() {
     // Truncation at ANY length must be an error, not half a snapshot:
     // a partially parsed snapshot would silently lose invitations.
-    for format in [PrejoinFormat::V3, PrejoinFormat::V4] {
-        let blob = encode_prejoin_blob_as(&populated_snapshot(), format);
-        for cut in 0..blob.len() {
-            assert!(
-                decode_prejoin_blob(&blob[..cut]).is_err(),
-                "{format:?}: truncation at {cut} bytes parsed as a valid snapshot"
-            );
-        }
+    let blob = encode_prejoin_blob(&populated_snapshot());
+    for cut in 0..blob.len() {
         assert!(
-            decode_prejoin_blob(&blob).is_ok(),
-            "{format:?}: whole — parses"
+            decode_prejoin_blob(&blob[..cut]).is_err(),
+            "truncation at {cut} bytes parsed as a valid snapshot"
         );
     }
+    assert!(decode_prejoin_blob(&blob).is_ok(), "whole — parses");
 }
 
 #[test]

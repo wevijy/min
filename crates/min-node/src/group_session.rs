@@ -48,8 +48,8 @@ use crate::roles::{can, Action, GroupCtx, GroupKind, Openness, Role};
 /// serialisation.
 type BlockTable = BTreeMap<[u8; ADDRESS_LEN], (bool, f64)>;
 
-/// An entry of the `blocked` table (and the legacy `role_table` V5-V7) in the entry blob:
-/// `dest_hash ‖ u8 (blocked|role) ‖ f64-bits LE`.
+/// An entry of the `blocked` table in the entry blob:
+/// `dest_hash ‖ u8 blocked ‖ f64-bits LE`.
 ///
 /// Expressed through [`ADDRESS_LEN`], not a number: before the 16→24 cutover this held
 /// 25 (`16+1+8`); the width change did not touch it, and the capacity estimate drifted.
@@ -62,13 +62,6 @@ const ENTRY_TABLE_REC_LEN: usize = ADDRESS_LEN + 1 + 8;
 /// when decoding: otherwise an `n` from an untrusted blob would allocate gigabytes.
 const ENTRY_MAP_REC_MIN_LEN: usize = ADDRESS_LEN + 4;
 
-/// GROUP-ROLES S6c: migration of the legacy `blocked` (a bare `BTreeSet` of dest_hash from
-/// blob V1-V5, where LWW did not exist yet) → [`BlockTable`]: each = `(true, 0.0)`
-/// (blocked, baseline ts ⇒ any real signed action with `ts>0`
-/// overrides it).
-fn migrate_blocked_set(set: BTreeSet<[u8; ADDRESS_LEN]>) -> BlockTable {
-    set.into_iter().map(|dh| (dh, (true, 0.0))).collect()
-}
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 mod entry_blob;
@@ -762,7 +755,7 @@ struct GroupEntry {
     /// — NO LONGER per-node-local: the signed `min:member_block` syncs
     /// between nodes, and convergence is by the signed ts (like S6a role_change).
     /// `(true, ts)` = blocked, `(false, ts)` = unblock tombstone. Persisted
-    /// in blob V6; legacy V1-V5 are migrated via [`migrate_blocked_set`].
+    /// in the entry blob.
     blocked: BlockTable,
     /// SEC-1 P1: the LXMF dest_hash of the group's creator (owner).
     ///
@@ -773,7 +766,7 @@ struct GroupEntry {
     ///   (the sender of the welcome is only the owner in the current F4/F6 model,
     ///   with forge protection SEC-5 strip verified before the handler).
     ///
-    /// `None` for legacy entries read from a V1/V2 blob (see
+    /// `None` for an entry stored without one (`owner_present = 0`, see
     /// [`decode_entry_blob`]). The Mls_kicked handler in `node.rs` (F9 S3)
     /// is **fail-closed** on `None` — it drops the kicked hint instead of an
     /// unsafe fall-back to "any verified member".
@@ -1835,7 +1828,7 @@ impl GroupRegistry {
     /// Returns:
     /// - `Some([u8; ADDRESS_LEN])` — for a fresh entry (created by `create_group` or
     ///   `handle_welcome` after SEC-1 P1).
-    /// - `None` — for legacy V1/V2 blobs (the decoder put owner=None) OR
+    /// - `None` — for an entry stored without an owner OR
     ///   for an unknown group_id. The caller (the mls_kicked handler in node.rs) does
     ///   fail-closed on `None`.
     pub fn group_owner_dest_hash(&self, group_id: &[u8]) -> Option<[u8; ADDRESS_LEN]> {

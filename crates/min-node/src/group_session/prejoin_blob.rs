@@ -5,34 +5,16 @@
 use super::*;
 
 /// The magic of the pre-join state snapshot. The version is in the magic itself: a foreign/old blob
-/// is rejected whole, not parsed halfway. Earlier versions are not
-/// enumerated here: a snapshot with a foreign magic is not read, and parsing it
-/// halfway is exactly what the version in the magic does not allow.
+/// is rejected whole, not parsed halfway. Snapshots that development builds
+/// wrote in older versions are rejected, not migrated (TASK-174).
 ///
-/// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: v3, because the snapshot now also carries
-/// the questions awaiting a human answer (together with the Welcome bytes by which the
-/// answer is executed), and groups whose owner nobody verified. A v2 snapshot
-/// must be rejected whole, not read as v3 with an empty queue:
-/// read that way, a restart would lose the questions while leaving alive the private
-/// init-keys they belong to — which is the silent half of the defect being cured.
-pub(super) const PREJOIN_BLOB_MAGIC_V3: &[u8] = b"min-gp-v3\0";
-
-/// v4 changes only the outstanding section: each group's distinct payloads
-/// are written once in a table, and a queue row names its payload by index.
-/// In v3 every row carried its own copy, so one Commit fanned out to n
-/// members was written n times. A v3 snapshot is still read — the sections
-/// are the same, so reading it is not reading half of something else.
+/// The snapshot carries the questions awaiting a human answer (together with the
+/// Welcome bytes by which the answer is executed) and the groups whose owner
+/// nobody verified (`GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`). The outstanding
+/// section writes each group's distinct payloads once in a table, and a queue
+/// row names its payload by index, so one Commit fanned out to n members is
+/// written once.
 pub(super) const PREJOIN_BLOB_MAGIC_V4: &[u8] = b"min-gp-v4\0";
-
-/// On-disk layout of the outstanding section; the rest of the snapshot is
-/// the same in both.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum PrejoinFormat {
-    /// Payload inline in every row.
-    V3,
-    /// Payload table per group, rows reference it by `u32` index.
-    V4,
-}
 
 /// The read cursor of the snapshot. A separate type, because there are seven fields and manual
 /// `p += …` arithmetic on each of them is exactly the class where a slice drifts
@@ -141,12 +123,7 @@ fn put_count(out: &mut Vec<u8>, n: usize) {
 /// The variant tag of [`FanoutKind`] on disk. Numbers, not strings: a separator from
 /// a string literal has already once drifted onto a trailing space.
 const FANOUT_TAG_WELCOME: u8 = 0x01;
-pub(super) const FANOUT_TAG_COMMIT: u8 = 0x02;
-/// Retired tags of the two role fan-outs. A snapshot written
-/// before the cutover can still hold such a row; it is read past and
-/// dropped, the role now travelling in a commit.
-pub(super) const FANOUT_TAG_ROLE_CHANGE: u8 = 0x03;
-pub(super) const FANOUT_TAG_ROLE_CERT: u8 = 0x04;
+const FANOUT_TAG_COMMIT: u8 = 0x02;
 
 /// The order of the snapshot's sections. Changing it ⇒ the magic changes, otherwise an old blob
 /// would parse as the new one and yield plausible garbage.
@@ -164,18 +141,8 @@ pub(super) struct PrejoinSnapshot {
 }
 
 pub(super) fn encode_prejoin_blob(snap: &PrejoinSnapshot) -> Vec<u8> {
-    encode_prejoin_blob_as(snap, PrejoinFormat::V4)
-}
-
-/// The format is a parameter only so that tests can write the v3 snapshot
-/// that a node upgraded from it will read; production writes v4.
-pub(super) fn encode_prejoin_blob_as(snap: &PrejoinSnapshot, format: PrejoinFormat) -> Vec<u8> {
-    let magic = match format {
-        PrejoinFormat::V3 => PREJOIN_BLOB_MAGIC_V3,
-        PrejoinFormat::V4 => PREJOIN_BLOB_MAGIC_V4,
-    };
-    let mut out = Vec::with_capacity(magic.len() + 512);
-    out.extend_from_slice(magic);
+    let mut out = Vec::with_capacity(PREJOIN_BLOB_MAGIC_V4.len() + 512);
+    out.extend_from_slice(PREJOIN_BLOB_MAGIC_V4);
 
     match snap.identity_state.as_deref() {
         Some(state) => {
@@ -204,11 +171,9 @@ pub(super) fn encode_prejoin_blob_as(snap: &PrejoinSnapshot, format: PrejoinForm
     for (group_id, queue) in &snap.outstanding_fanouts {
         put_blob(&mut out, group_id);
         let table = fanout_payload_table(queue);
-        if format == PrejoinFormat::V4 {
-            put_count(&mut out, table.len());
-            for payload in &table {
-                put_blob(&mut out, payload);
-            }
+        put_count(&mut out, table.len());
+        for payload in &table {
+            put_blob(&mut out, payload);
         }
         put_count(&mut out, queue.len());
         for f in queue {
@@ -218,16 +183,11 @@ pub(super) fn encode_prejoin_blob_as(snap: &PrejoinSnapshot, format: PrejoinForm
                 FanoutKind::Commit(b) => (FANOUT_TAG_COMMIT, b),
             };
             out.push(tag);
-            match format {
-                PrejoinFormat::V3 => put_blob(&mut out, payload),
-                PrejoinFormat::V4 => {
-                    let index = table
-                        .iter()
-                        .position(|t| same_payload(t, payload))
-                        .expect("prejoin: the table was built from this queue");
-                    put_count(&mut out, index);
-                }
-            }
+            let index = table
+                .iter()
+                .position(|t| same_payload(t, payload))
+                .expect("prejoin: the table was built from this queue");
+            put_count(&mut out, index);
             out.extend_from_slice(&f.target_epoch.to_be_bytes());
             out.extend_from_slice(&(f.last_sent_ms as u64).to_be_bytes());
             out.extend_from_slice(&(f.expires_at_ms as u64).to_be_bytes());
@@ -296,18 +256,11 @@ fn same_payload(a: &Arc<[u8]>, b: &Arc<[u8]>) -> bool {
 
 pub(super) fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupRegistryError> {
     let mut cur = Cursor::new(blob);
-    // Both magics have one length; the assert keeps the single `take` honest.
-    const _: () = assert!(PREJOIN_BLOB_MAGIC_V3.len() == PREJOIN_BLOB_MAGIC_V4.len());
-    let magic = cur.take(PREJOIN_BLOB_MAGIC_V4.len())?;
-    let format = if magic == PREJOIN_BLOB_MAGIC_V4 {
-        PrejoinFormat::V4
-    } else if magic == PREJOIN_BLOB_MAGIC_V3 {
-        PrejoinFormat::V3
-    } else {
+    if cur.take(PREJOIN_BLOB_MAGIC_V4.len())? != PREJOIN_BLOB_MAGIC_V4 {
         return Err(GroupRegistryError::Registry(
             "prejoin blob: foreign magic — the snapshot is not ours or is another version".into(),
         ));
-    };
+    }
 
     let identity_state = match cur.u8()? {
         0 => None,
@@ -355,38 +308,26 @@ pub(super) fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupR
     let mut outstanding_fanouts = Vec::with_capacity(n);
     for _ in 0..n {
         let group_id = cur.blob()?;
-        let table: Vec<Arc<[u8]>> = match format {
-            PrejoinFormat::V3 => Vec::new(),
-            PrejoinFormat::V4 => {
-                let t = cur.count()?;
-                let mut table = Vec::with_capacity(t);
-                for _ in 0..t {
-                    table.push(Arc::from(cur.blob()?));
-                }
-                table
-            }
-        };
+        let t = cur.count()?;
+        let mut table: Vec<Arc<[u8]>> = Vec::with_capacity(t);
+        for _ in 0..t {
+            table.push(Arc::from(cur.blob()?));
+        }
         let m = cur.count()?;
         let mut queue = Vec::with_capacity(m);
         for _ in 0..m {
             let target_cred = cur.blob()?;
             let tag = cur.u8()?;
-            let payload: Arc<[u8]> = match format {
-                PrejoinFormat::V3 => Arc::from(cur.blob()?),
-                PrejoinFormat::V4 => {
-                    let index = cur.u32()? as usize;
-                    table.get(index).cloned().ok_or_else(|| {
-                        GroupRegistryError::Registry(format!(
-                            "prejoin blob: payload reference {index} with a table of {}",
-                            table.len()
-                        ))
-                    })?
-                }
-            };
+            let index = cur.u32()? as usize;
+            let payload = table.get(index).cloned().ok_or_else(|| {
+                GroupRegistryError::Registry(format!(
+                    "prejoin blob: payload reference {index} with a table of {}",
+                    table.len()
+                ))
+            })?;
             let kind = match tag {
-                FANOUT_TAG_WELCOME => Some(FanoutKind::Welcome(payload)),
-                FANOUT_TAG_COMMIT => Some(FanoutKind::Commit(payload)),
-                FANOUT_TAG_ROLE_CERT | FANOUT_TAG_ROLE_CHANGE => None,
+                FANOUT_TAG_WELCOME => FanoutKind::Welcome(payload),
+                FANOUT_TAG_COMMIT => FanoutKind::Commit(payload),
                 other => {
                     return Err(GroupRegistryError::Registry(format!(
                         "prejoin blob: unknown fanout tag 0x{other:02x}"
@@ -396,7 +337,6 @@ pub(super) fn decode_prejoin_blob(blob: &[u8]) -> Result<PrejoinSnapshot, GroupR
             let target_epoch = cur.u64()?;
             let last_sent_ms = cur.i64()?;
             let expires_at_ms = cur.i64()?;
-            let Some(kind) = kind else { continue };
             queue.push(OutstandingFanout {
                 target_cred,
                 kind,
