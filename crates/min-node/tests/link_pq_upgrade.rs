@@ -2815,25 +2815,45 @@ fn delivery_starting_with(first: u8) -> PrivateIdentity {
     panic!("no address starting with {first:#04x} in 4096 draws");
 }
 
-/// What a plain LXMF Resource did at the node: the mail that came up, and the
-/// two counters that tell its drops apart.
+/// What a plain LXMF Resource did at the node: the mail that came up, the
+/// two counters that tell its drops apart, and the Resource proofs it sent.
 struct PlainLxmfOutcome {
     mail: Option<Vec<u8>>,
     quarantine_drops: u64,
     classic_lxmf_drop: u64,
+    proofs: usize,
 }
 
 /// A plain LXMF from a PQ-bound Alice, sent as a Resource over a delivery
 /// Link to a node whose address starts with `first_byte`. With `upgrade`,
 /// Alice upgrades the Link first. The first byte of the wire is the
-/// recipient's address, so the address is what the scene picks.
-async fn plain_lxmf_on_link(first_byte: u8, upgrade: bool) -> PlainLxmfOutcome {
+/// recipient's address, so the address is what the scene picks. With
+/// `store_refuses`, the node's store file is read-only: every write fails
+/// with an SQLite error.
+async fn plain_lxmf_on_link(
+    first_byte: u8,
+    upgrade: bool,
+    store_refuses: bool,
+) -> PlainLxmfOutcome {
+    use std::os::unix::fs::PermissionsExt;
     let me = delivery_starting_with(first_byte);
     let alice = Client::new();
     let alice_row = bound_row(alice.delivery.hash, &alice.me);
-    let mut node = Node::start("r", me, Config::default(), false, move |store| {
+    let db = common::tmp_db("r");
+    {
+        let store = Store::open(&db, None).expect("a store of its own file");
         store.known_dest_upsert(&alice_row).unwrap();
-    });
+    }
+    if store_refuses {
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    let store = Store::open(&db, None).expect("the same file");
+    assert_eq!(
+        store.pair_seen_insert(&[0u8; 32], 0).is_err(),
+        store_refuses,
+        "the scene did not assemble: the store writes iff it should"
+    );
+    let mut node = Node::start_with_store("r", me, Config::default(), false, store);
     let dest = node.ids.lxmf.hash;
     assert_eq!(dest[0], first_byte);
     let mut frames = Frames::of(&mut node);
@@ -2857,6 +2877,8 @@ async fn plain_lxmf_on_link(first_byte: u8, upgrade: bool) -> PlainLxmfOutcome {
         .start_send_untracked(&body, &nonce4(), &nonce4())
         .expect("the transfer starts")
         .expect("not deferred");
+    // The upgrade's own transfers are proven too; only the mail's count.
+    let handled_before = link.handled.len();
     node.feed(
         link.me_at,
         &DataPacket::new_for_link(link.link_id, payload, context).to_bytes(),
@@ -2883,17 +2905,22 @@ async fn plain_lxmf_on_link(first_byte: u8, upgrade: bool) -> PlainLxmfOutcome {
     node.barrier().await;
     let snapshot = node.snapshot();
     node.stop();
+    let proofs = link.handled[handled_before..]
+        .iter()
+        .filter(|(context, _)| *context == min_packet::RESOURCE_PRF_CONTEXT)
+        .count();
     PlainLxmfOutcome {
         mail,
         quarantine_drops: snapshot.link_pq_quarantine_drops,
         classic_lxmf_drop: snapshot.link_pq_classic_lxmf_drop,
+        proofs,
     }
 }
 
 /// N12: an LXMF whose first byte is the upgrade's magic, over an upgraded
 /// delivery Link, is delivered and not taken for an upgrade message.
 async fn n12_scene(first_byte: u8) {
-    let outcome = plain_lxmf_on_link(first_byte, true).await;
+    let outcome = plain_lxmf_on_link(first_byte, true, false).await;
     assert_eq!(
         outcome.mail.as_deref(),
         Some(&b"n12 mail"[..]),
@@ -2901,6 +2928,7 @@ async fn n12_scene(first_byte: u8) {
     );
     assert_eq!(outcome.quarantine_drops, 0);
     assert_eq!(outcome.classic_lxmf_drop, 0);
+    assert_eq!(outcome.proofs, 1, "the stored mail is proven");
 }
 
 /// TASK-281: a plain LXMF Resource from a PQ-bound contact on a classical
@@ -2910,9 +2938,20 @@ async fn n12_scene(first_byte: u8) {
 /// counter proves the drop is this gate, not a lost transfer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_plain_lxmf_resource_on_a_classical_link_is_dropped() {
-    let outcome = plain_lxmf_on_link(0x00, false).await;
+    let outcome = plain_lxmf_on_link(0x00, false, false).await;
     assert_eq!(outcome.mail, None, "delivered on a classical Link");
     assert_eq!(outcome.classic_lxmf_drop, 1, "the drop is counted");
+}
+
+/// TASK-282: a plain LXMF Resource the store refused is not proven. The
+/// proof used to go out at assembly, and the sender took a message nothing
+/// kept as delivered. N12 is the control: the same scene on a store that
+/// writes proves once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_lxmf_resource_the_store_refused_is_not_proven() {
+    let outcome = plain_lxmf_on_link(0x00, true, true).await;
+    assert_eq!(outcome.proofs, 0, "a mail nothing kept was proven");
+    assert_eq!(outcome.mail, None, "a mail nothing kept went up");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

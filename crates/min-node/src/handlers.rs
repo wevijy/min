@@ -1117,16 +1117,13 @@ pub fn handle_incoming_data_paired(
     // and which the recipient returns in the delivery ACK.
     let msg_hash = min_identity::truncated_hash(&plaintext);
     let mut duplicate = false;
+    // TASK-282: the store refused the row and the spool did not take it.
+    let mut not_stored = false;
     if verified {
-        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: both proofs — the transport one and
-        // the LXMF one — go out HERE, that is, after `parse` and after the
-        // sender's signature has matched. Their order in `out.proofs` is unchanged.
-        push_delivery_proofs(&mut out, packet_hash, me);
-        nonce_tracker.mark_proven(&single_nonce);
         // MSGR-READ/REACT: meta messages (empty content+title + either
         // min:read_to, or min:react_*) do NOT get into the inbox — node.rs
-        // applies them to the outbox/inbox through its own dispatcher. The PROOF above has
-        // already been sent (let the sender know we got it).
+        // applies them to the outbox/inbox through its own dispatcher. The PROOF below
+        // goes out all the same (let the sender know we got it).
         // MSGR-CHANNEL C-S2: a channel post (`min:channel` set) is also NOT
         // in the inbox (it is roster history, not a DM thread). Otherwise the subscriber
         // would get BOTH ChannelPostReceived AND LxmfReceived with the same
@@ -1170,7 +1167,7 @@ pub fn handle_incoming_data_paired(
                 }) {
                     Ok(Some(_inbox_id)) => {}
                     // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
-                    // inbox. PROOF above has already been sent — and that is correct:
+                    // inbox. PROOF below goes out — and that is correct:
                     // silence on a duplicate would mean loss for the sender.
                     Ok(None) => {
                         duplicate = true;
@@ -1205,11 +1202,26 @@ pub fn handle_incoming_data_paired(
                                 received_at,
                                 msg_hash,
                             );
+                            not_stored = !spooled;
                         }
                     }
                 }
             }
         }
+        // TASK-282: a DM nothing kept is neither proven nor shown. The proof
+        // used to go out before the write, and a refused row reached the
+        // sender as "delivered": no retry, and the message gone after a
+        // restart.
+        if not_stored {
+            warn!("DM not stored — proof withheld, the sender will resend");
+            return out;
+        }
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: both proofs — the transport one and
+        // the LXMF one — go out HERE, that is, after `parse`, after the
+        // sender's signature has matched, and after the write. Their order in
+        // `out.proofs` is unchanged.
+        push_delivery_proofs(&mut out, packet_hash, me);
+        nonce_tracker.mark_proven(&single_nonce);
     }
 
     // SEC-5: with verified=false the plaintext content does NOT go up
@@ -1277,6 +1289,8 @@ pub fn ingest_link_lxmf(
     // is the same on both receive paths.
     let msg_hash = min_identity::truncated_hash(raw_signed_lxmf);
     let mut duplicate = false;
+    // TASK-282: see `LxmfOutcome::not_stored`.
+    let mut not_stored = false;
 
     // source_hash = the sender's delivery-dest → direct lookup in path_table.
     let source_pub: Option<PublicIdentity> = table
@@ -1389,6 +1403,7 @@ pub fn ingest_link_lxmf(
                                 received_at,
                                 msg_hash,
                             );
+                            not_stored = !spooled;
                         }
                     }
                 }
@@ -1403,6 +1418,7 @@ pub fn ingest_link_lxmf(
     // remove the progress-bar placeholder).
     outcome.resource_rhash_hex = resource_rhash_hex;
     outcome.duplicate = duplicate;
+    outcome.not_stored = not_stored;
     // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
     // `data.hops`, the number of hops THIS packet went through. A payload
     // assembled by a Resource has no such number at all: the hops sit on the
@@ -3510,6 +3526,99 @@ mod channel_post_tests {
             0,
             "Locked + bg OFF ⇒ drop, spool empty"
         );
+    }
+
+    /// A file store opened again after its file was made read-only: every
+    /// write fails with an SQLite error, which is not `Locked`. The guard
+    /// write proves the scene before a test leans on it.
+    pub(crate) fn read_only_store(tag: &str) -> (min_store::Store, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!(
+            "min-ro-{tag}-{}-{}.db",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        drop(min_store::Store::open(&path, None).expect("a store of its own file"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let store = min_store::Store::open(&path, None).expect("the same file, read-only");
+        assert!(
+            matches!(
+                store.pair_seen_insert(&[0u8; 32], 0),
+                Err(min_store::StoreError::Sqlite(_))
+            ),
+            "the scene did not assemble: a write did not fail with an SQLite error"
+        );
+        (store, path)
+    }
+
+    /// TASK-282: a DM the store refused (an error other than `Locked`) is
+    /// neither proven nor handed up. The proof told the sender it was
+    /// delivered while nothing kept it; without one the sender resends. The
+    /// control arm proves the same packet on a store that writes.
+    #[test]
+    fn a_dm_the_store_refused_is_not_proven() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+        let raw = min_lxmf::build_with_fields(&alice, bob_lxmf.hash, 1.0, b"refused", None, None);
+        let run = |store: &min_store::Store| {
+            let (data, mut pairs) = under_test_pair(
+                &bob,
+                bob_lxmf.hash,
+                make_announce(&alice).destination_hash,
+                &raw,
+            );
+            handle_incoming_data_paired(
+                Clock::real(),
+                &data,
+                &bob,
+                &bob_lxmf.hash,
+                None,
+                &table,
+                Some(store),
+                true,
+                &no_stamp_gate(),
+                &mut NonceTracker::new(),
+                Some(&mut pairs),
+            )
+        };
+
+        let control = run(&min_store::Store::open_in_memory().unwrap());
+        assert!(!control.proofs.is_empty(), "control: a stored DM is proven");
+        assert!(control.lxmf.is_some(), "control: a stored DM goes up");
+
+        let (store, path) = read_only_store("refused-dm");
+        let refused = run(&store);
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.proofs.is_empty(), "a DM nothing kept was proven");
+        assert!(refused.lxmf.is_none(), "a DM nothing kept went up live");
+        assert_eq!(store.spool_count().unwrap(), 0, "not Locked: no spool");
+    }
+
+    /// TASK-282, the Resource half: `ingest_link_lxmf` names a DM the store
+    /// refused, so the caller can withhold the Resource proof.
+    #[test]
+    fn a_resource_dm_the_store_refused_is_named() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let mut table = PathTable::new();
+        table.record(&make_announce(&alice), alice.public());
+        let raw = min_lxmf::build_with_fields(&alice, bob_lxmf.hash, 1.0, b"refused", None, None);
+
+        let store = min_store::Store::open_in_memory().unwrap();
+        let control = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        assert!(!control.not_stored, "control: the inbox took it");
+
+        let (store, path) = read_only_store("refused-resource");
+        let refused = ingest_link_lxmf(Clock::real(), &raw, &table, Some(&store), &bob, true, None)
+            .expect("parsed");
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.verified, "the scene: a verified DM");
+        assert!(refused.not_stored, "a DM the store refused is not named");
     }
 
     /// FT-net4 bug-2/7 regression: group-meta (kp_req, empty content) with a

@@ -1511,6 +1511,12 @@ pub struct LxmfOutcome {
     /// `true` ⇒ this outcome must NOT be passed up: its body is stripped by SEC-5, and the
     /// user would see an empty bubble instead of the message.
     pub needs_bundle: bool,
+    /// TASK-282: a verified DM the store refused and the spool did not take
+    /// (an error other than `Locked`, or `Locked` with background delivery
+    /// off). Nothing kept it, so the caller must neither prove nor
+    /// acknowledge it, nor show it: the sender's retry is the copy that
+    /// lands.
+    pub not_stored: bool,
     /// MSGR-REPLY R2: the decoded quote (`lxmf.reply_quote`).
     pub reply_quote: Option<String>,
     /// MSGR-ATTACH R4b: `lxmf.image` (`fields[0x06]`).
@@ -1742,6 +1748,7 @@ impl LxmfOutcome {
                 content: lxmf.content,
                 verified: true,
                 needs_bundle: false,
+                not_stored: false,
                 reply_quote: lxmf.reply_quote,
                 image: lxmf.image,
                 files: lxmf.files,
@@ -1789,6 +1796,7 @@ impl LxmfOutcome {
                 content: Vec::new(),
                 verified: false,
                 needs_bundle: false,
+                not_stored: false,
                 reply_quote: None,
                 image: None,
                 files: Vec::new(),

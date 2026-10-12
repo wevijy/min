@@ -214,6 +214,12 @@ impl ResourceLinkState {
         }
     }
 
+    /// TASK-282: drop the TIME_WAIT trace of an assembled Resource whose
+    /// proof was withheld, so a knock does not fetch it.
+    pub fn forget_proof_echo(&mut self, rhash: &[u8]) {
+        self.echoes.remove(rhash);
+    }
+
     /// PKT-F1: the knock cap for the proof (see [`Self::proof_knocks`]).
     /// `0` switches the mechanism off entirely — this is the counterfactual arm of the measurement.
     pub fn set_proof_knocks(&mut self, knocks: u32) {
@@ -1169,6 +1175,11 @@ impl ResourceLinkContext {
     /// `set_rtt` — the driver calls both before the tick and before routing.
     pub fn set_proof_knocks(&mut self, knocks: u32) {
         self.state.set_proof_knocks(knocks);
+    }
+
+    /// TASK-282: see [`ResourceLinkState::forget_proof_echo`].
+    pub fn forget_proof_echo(&mut self, rhash: &[u8]) {
+        self.state.forget_proof_echo(rhash);
     }
 
     /// S4 outer Link layer: XChaCha20-Poly1305 seal of the outgoing resource payload

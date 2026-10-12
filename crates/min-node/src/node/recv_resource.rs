@@ -20,6 +20,18 @@ pub(super) fn is_offline_envelope_to(raw: &[u8], me: &[u8; ADDRESS_LEN]) -> bool
             .is_some_and(|v| min_ratchet::offline_envelope::is_offline_envelope_version(*v))
 }
 
+/// TASK-282: send the held proof of an assembled transfer, if any.
+async fn send_completion_proof<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    proof: Option<Vec<u8>>,
+    transport: &T,
+) {
+    if let Some(proof) = proof {
+        let pkt = DataPacket::new_for_link(link_id, proof, min_packet::RESOURCE_PRF_CONTEXT);
+        transport.broadcast(pkt.to_bytes()).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn on_resource_data<T: Transport>(
     data: DataPacket,
@@ -126,6 +138,24 @@ pub(super) async fn on_resource_data<T: Transport>(
             bp.note_progress(tokio::time::Instant::now());
         }
     }
+    // TASK-282: the proof of an assembled transfer waits until the payload
+    // is taken. Sent at assembly, it told the sender "delivered" for an LXMF
+    // the store then refused: no retry, and the message gone. Only the arm
+    // that stores an LXMF decides on it; every other arm sends it first
+    // thing, as before — an upload's verdict must not overtake its proof.
+    // An echo proof answers a knock on a transfer already taken and goes at
+    // once.
+    let mut completion_proof = None;
+    if r.completed_lxmf.is_some() {
+        if let Some(i) = r
+            .sends
+            .iter()
+            .position(|(ctx, _)| *ctx == min_packet::RESOURCE_PRF_CONTEXT)
+        {
+            completion_proof = Some(r.sends.remove(i).1);
+        }
+    }
+    let mut proof_withheld = false;
     for (ctx, payload) in std::mem::take(&mut r.sends) {
         let pkt = DataPacket::new_for_link(link_id, payload, ctx);
         transport.broadcast(pkt.to_bytes()).await;
@@ -228,6 +258,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             .map(|p| (p.peer, p.challenge))
             .filter(|_| is_part_a || is_part_b);
         if let Some((peer, challenge)) = awaited_peer {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
             // The pre-key is the last thing we
             // need from the peer. TASK-170 §3.0: part A
             // this pull bound completes the bundle
@@ -668,6 +699,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             && state.link_registry.get(&link_id).map(|s| s.target_kind)
                 == Some(link_state::LinkTargetKind::Propagation)
         {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
             let vi = state.link_registry.verified_identity(&link_id);
             let now_s = clock.unix_secs_f64();
             // `PROP-NO-ADMISSION-NO-THROTTLE`:
@@ -758,6 +790,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         else if state.ratchet_registry.dest_for_link(&link_id).is_some()
             && crate::ratchet_session::unwrap_secure_resource(&raw).is_some()
         {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
             let ct = crate::ratchet_session::unwrap_secure_resource(&raw)
                 .expect("checked by the branch condition");
             let rhash_hex = r.completed_rhash_hex.clone();
@@ -855,6 +888,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         else if state.ratchet_registry.accepts_resource_handshake(&link_id)
             && crate::ratchet_session::unwrap_handshake_resource(&raw).is_some()
         {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
             let plain_owned = crate::ratchet_session::unwrap_handshake_resource(&raw)
                 .expect("checked by the branch condition")
                 .to_vec();
@@ -1020,6 +1054,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                     state.device.background_delivery,
                     rhash_hex,
                 );
+                // TASK-282: nothing kept it — no proof, and nothing shown;
+                // the sender's retry is the copy that lands.
+                if ingested.as_ref().is_some_and(|lxmf| lxmf.not_stored) {
+                    proof_withheld = true;
+                }
+                let ingested = ingested.filter(|lxmf| !lxmf.not_stored);
                 // A message held for its sender's bundle keeps its pair
                 // (§3.2 step 3): the pair goes with it into the hold below.
                 let held_back = ingested.as_ref().is_some_and(|lxmf| lxmf.needs_bundle);
@@ -1188,6 +1228,21 @@ pub(super) async fn on_resource_data<T: Transport>(
                     }
                 }
             }
+        }
+    }
+    if let Some(proof) = completion_proof {
+        if proof_withheld {
+            // A knock must not fetch the proof from the TIME_WAIT trace either.
+            if let (Some(ctx), Some(rh)) = (
+                state.resources.resource_links.get_mut(&link_id),
+                r.completed_rhash_hex
+                    .as_deref()
+                    .and_then(|h| hex::decode(h).ok()),
+            ) {
+                ctx.forget_proof_echo(&rh);
+            }
+        } else {
+            send_completion_proof(link_id, Some(proof), transport).await;
         }
     }
     if let Some((sid, oid)) = r.delivered {
