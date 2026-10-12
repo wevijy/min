@@ -18,7 +18,7 @@
 //! treat this as "not saved", not as "operation failed": RAM
 //! remains authoritative (see `GroupRegistry::persist_prejoin`).
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::{cells, now_ms, Result, Store, StoreError};
 
@@ -46,6 +46,7 @@ impl Store {
                 params![credential_pk],
                 |r| r.get(0),
             )
+            .optional()?
             .unwrap_or(0);
         let new = (current as u64) + 1;
         tx.execute(
@@ -74,7 +75,7 @@ impl Store {
                 params![credential_pk],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .ok();
+            .optional()?;
         match row {
             None => Ok(None),
             Some((stored, version)) => {
@@ -178,5 +179,23 @@ mod tests {
             "a pre-join snapshot must not be opened by the mls_state domain"
         );
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// TASK-262: a read error is not "no row" (see the `mls_state` twin).
+    #[test]
+    fn corrupt_row_is_an_error_not_absence() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.group_prejoin_save(PK, b"snap").unwrap();
+        s.conn
+            .execute("UPDATE group_prejoin SET version = 'garbage'", [])
+            .unwrap();
+        assert!(
+            s.group_prejoin_load(PK).is_err(),
+            "load reads a failed row as absent"
+        );
+        assert!(
+            s.group_prejoin_save(PK, b"next").is_err(),
+            "save restarts the version"
+        );
     }
 }

@@ -115,7 +115,13 @@ pub fn client_answer(
     now: u64,
 ) -> Option<Vec<u8>> {
     answer_of(
-        store.bundle_cache_get_pushed(wanted, now).ok().flatten()?,
+        store
+            .bundle_cache_get_pushed(wanted, now)
+            .inspect_err(
+                |e| tracing::warn!(error = %e, "bundle cache unreadable — no cached answer"),
+            )
+            .ok()
+            .flatten()?,
         now,
     )
 }
@@ -127,7 +133,12 @@ pub fn member_answer(
     wanted: &[u8; ADDRESS_LEN],
     now: u64,
 ) -> Option<Vec<u8>> {
-    answer_of(store.bundle_cache_get(wanted, now).ok().flatten()?, now)
+    let held = store
+        .bundle_cache_get(wanted, now)
+        .inspect_err(|e| tracing::warn!(error = %e, "bundle cache unreadable — no cached answer"))
+        .ok()
+        .flatten()?;
+    answer_of(held, now)
 }
 
 /// `held` as a cache answer, while a sender would take its part B.

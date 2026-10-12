@@ -1044,13 +1044,20 @@ fn archive_answer(
     req: &min_packet::request::Request,
 ) -> Option<Vec<u8>> {
     if req.path_hash == catalog_path_hash() {
-        let cards = store.channel_archive_cards(MAX_CATALOG_CARDS).ok()?;
+        let cards = store
+            .channel_archive_cards(MAX_CATALOG_CARDS)
+            .inspect_err(|e| warn!(error = %e, "channel archive unreadable — request unanswered"))
+            .ok()?;
         return Some(channel_post::encode_bundle(cards.iter().map(Vec::as_slice)));
     }
     let data = req.data.as_deref()?;
     if req.path_hash == card_path_hash() {
         let channel: [u8; ADDRESS_LEN] = data.try_into().ok()?;
-        return store.channel_archive_card(&channel).ok().flatten();
+        return store
+            .channel_archive_card(&channel)
+            .inspect_err(|e| warn!(error = %e, "channel archive unreadable — request unanswered"))
+            .ok()
+            .flatten();
     }
     if req.path_hash == readers_path_hash() {
         let channel: [u8; ADDRESS_LEN] = data.try_into().ok()?;
@@ -1063,7 +1070,10 @@ fn archive_answer(
         return Some(sketch.encode());
     }
     let request = channel_post::decode_posts_request(data)?;
-    let posts = store.channel_archive_posts(&request.channel).ok()?;
+    let posts = store
+        .channel_archive_posts(&request.channel)
+        .inspect_err(|e| warn!(error = %e, "channel archive unreadable — request unanswered"))
+        .ok()?;
     Some(bundle_after(posts.iter(), &request.cursor))
 }
 

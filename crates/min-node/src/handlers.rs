@@ -292,23 +292,47 @@ pub fn warm_up_path_table(clock: Clock, store: &min_store::Store, table: &mut Pa
 /// so this is one value, not two opinions. Both are asked because
 /// `PathTable::gc` may remove the RAM record while the row on disk is alive.
 ///
-/// Returns `None` exactly when nothing is known about the address: the slot is
-/// free, and we accept the profile card as a TOFU hint (the price of the A5 slim,
-/// recorded in `unknown_peer_announce_is_accepted_as_core_only_hint`).
+/// Returns `Ok(None)` exactly when nothing is known about the address: the slot
+/// is free, and we accept the profile card as a TOFU hint (the price of the A5
+/// slim, recorded in `unknown_peer_announce_is_accepted_as_core_only_hint`).
+///
+/// `Err` when the slot's owner cannot be read (TASK-262): a failed read is not a
+/// free slot, so the caller drops the card rather than let it bind the address.
 fn pinned_core_key(
     dest: &[u8; ADDRESS_LEN],
     table: &PathTable,
     store: Option<&min_store::Store>,
-) -> Option<[u8; min_identity::CORE_PUBLIC_LEN]> {
-    table
-        .get(dest)
-        .map(|e| e.public_identity.to_bytes())
-        .or_else(|| {
-            store
-                .and_then(|s| s.known_dest_get(*dest).ok().flatten())
-                .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
-                .map(|id| id.to_bytes())
-        })
+) -> Result<Option<[u8; min_identity::CORE_PUBLIC_LEN]>, SlotUnreadable> {
+    if let Some(entry) = table.get(dest) {
+        return Ok(Some(entry.public_identity.to_bytes()));
+    }
+    match store {
+        Some(s) => pinned_from_lookup(s.known_dest_get(*dest)),
+        None => Ok(None),
+    }
+}
+
+/// Why [`pinned_core_key`] could not name the slot's owner.
+#[derive(Debug, thiserror::Error)]
+enum SlotUnreadable {
+    /// The store failed to read the row.
+    #[error("store read failed: {0}")]
+    Store(min_store::StoreError),
+    /// The row is there, its key does not parse.
+    #[error("the pinned key does not parse")]
+    Key,
+}
+
+/// The store's half of [`pinned_core_key`]: the row's verdict on the slot.
+fn pinned_from_lookup(
+    lookup: min_store::Result<Option<min_store::known_dest::KnownDest>>,
+) -> Result<Option<[u8; min_identity::CORE_PUBLIC_LEN]>, SlotUnreadable> {
+    let Some(row) = lookup.map_err(SlotUnreadable::Store)? else {
+        return Ok(None);
+    };
+    PublicIdentity::from_stored_bytes(&row.identity_pub)
+        .map(|id| Some(id.to_bytes()))
+        .map_err(|_| SlotUnreadable::Key)
 }
 
 /// `ANNOUNCE-A5-COREONLY-TOFU` + `GROUP-FABRICATED-IN-OWNERS-NAME`: remove the
@@ -404,11 +428,20 @@ pub fn handle_incoming_announce(
     // `known_dest_forget_unverified` + `PathTable::remove` on proof of
     // `PqBundleError::AddressMismatch` — and it clears BOTH carriers, that is, this
     // binding too.
-    if let Some(pinned) = pinned_core_key(&announce.destination_hash, table, store) {
-        if pinned != announce.public_key {
+    match pinned_core_key(&announce.destination_hash, table, store) {
+        Ok(Some(pinned)) if pinned != announce.public_key => {
             warn!(
                 destination = %hex::encode(announce.destination_hash),
                 "card with a foreign core key for an occupied address — path left alone"
+            );
+            return None;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!(
+                destination = %hex::encode(announce.destination_hash),
+                error = %e,
+                "slot owner unreadable — card dropped, the address stays unbound"
             );
             return None;
         }
@@ -4538,6 +4571,33 @@ mod slim_announce_tests {
     use min_identity::Destination;
     use min_packet::AnnouncePacket;
     use min_store::known_dest::KnownDest;
+
+    /// TASK-262 (HND-4): a store that cannot read the slot does not free it.
+    /// Read as "free", the failure would let any card bind an occupied address.
+    #[test]
+    fn a_failed_slot_read_is_not_a_free_slot() {
+        assert!(pinned_from_lookup(Err(min_store::StoreError::Locked)).is_err());
+    }
+
+    /// TASK-262: a row whose key does not parse still occupies the slot.
+    #[test]
+    fn an_unparsable_pinned_key_is_not_a_free_slot() {
+        let row = KnownDest {
+            dest_hash: [0x5A; ADDRESS_LEN],
+            identity_pub: vec![0xFF; 3],
+            next_hop: None,
+            hops: 0,
+            last_seen_ms: 0,
+            prekey: None,
+        };
+        assert!(pinned_from_lookup(Ok(Some(row))).is_err());
+    }
+
+    /// The control: no row is the free slot TOFU relies on.
+    #[test]
+    fn no_row_is_a_free_slot() {
+        assert_eq!(pinned_from_lookup(Ok(None)).unwrap(), None);
+    }
 
     /// Build a card naming a FOREIGN address and honestly sign it with our own
     /// key. Exactly what anyone can do after slimming: the address in the card is no longer

@@ -448,12 +448,23 @@ pub(super) fn resume_restored_session(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let Ok(Some(row)) = state.store.mls_state_load(&peer_dest) else {
-        warn!(
-            peer = %hex::encode(peer_dest),
-            "restore-LR matched but mls_state row vanished — drop"
-        );
-        return;
+    let row = match state.store.mls_state_load(&peer_dest) {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            warn!(
+                peer = %hex::encode(peer_dest),
+                "restore-LR matched but mls_state row vanished — drop"
+            );
+            return;
+        }
+        Err(e) => {
+            warn!(
+                peer = %hex::encode(peer_dest),
+                error = %e,
+                "restore-LR matched but mls_state unreadable — drop"
+            );
+            return;
+        }
     };
     match state
         .ratchet_registry

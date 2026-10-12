@@ -505,14 +505,11 @@ impl Store {
     /// Total queue size in bytes (by the open `msg_size`, not by the sealed
     /// blobs — the operator sets the cap in terms of messages).
     pub fn propagation_total_bytes(&self) -> Result<i64> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT COALESCE(SUM(msg_size), 0) FROM propagation_queue",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0))
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(msg_size), 0) FROM propagation_queue",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// Evict the queue to fit the caps. Port of `LXMRouter.clean_message_store`
@@ -1575,5 +1572,15 @@ mod tests {
             None,
             "a row deleted between the page and the send has no body to push"
         );
+    }
+
+    /// TASK-262 (STORE1-3): a failed read of the queue size is an error, not
+    /// an empty queue — the eviction budget is checked against this number.
+    #[test]
+    fn total_bytes_read_error_is_an_error_not_zero() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.propagation_total_bytes().unwrap(), 0);
+        s.conn.execute("DROP TABLE propagation_queue", []).unwrap();
+        assert!(s.propagation_total_bytes().is_err());
     }
 }

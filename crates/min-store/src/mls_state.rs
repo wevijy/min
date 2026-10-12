@@ -17,7 +17,7 @@
 //! with HKDF domain `cells::MLS_STATE_BLOB`: isolated from other store blobs even
 //! under the same DEK (unit-proven by `at_rest::domain_separation_*`).
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::{cells, now_ms, Result, Store, StoreError};
 
@@ -83,6 +83,7 @@ impl Store {
                 params![credential_pk],
                 |r| r.get(0),
             )
+            .optional()?
             .unwrap_or(0);
         let new = (current as u64) + 1;
         write_row(&tx, credential_pk, &sealed, new, index)?;
@@ -114,6 +115,7 @@ impl Store {
                 params![credential_pk],
                 |r| r.get::<_, i64>(0).map(|v| v as u64),
             )
+            .optional()?
             .unwrap_or(0);
         if current != expected_version {
             return Err(StoreError::RollbackDetected {
@@ -214,7 +216,7 @@ impl Store {
                 params![credential_pk],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .ok();
+            .optional()?;
         match row {
             None => Ok(None),
             Some((stored, version)) => {
@@ -574,5 +576,29 @@ mod tests {
             rand::random::<u64>()
         ));
         p
+    }
+
+    /// TASK-262: a read error is not "no row". A `version` of the wrong type
+    /// fails the row read: the loader must surface it instead of reporting
+    /// absence, and the saves must not restart the counter from 0.
+    #[test]
+    fn corrupt_row_is_an_error_not_absence() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.mls_state_save(PK, b"snap", None).unwrap();
+        s.conn
+            .execute("UPDATE mls_state SET version = 'garbage'", [])
+            .unwrap();
+        assert!(
+            s.mls_state_load(PK).is_err(),
+            "load reads a failed row as absent"
+        );
+        assert!(
+            s.mls_state_save(PK, b"next", None).is_err(),
+            "save restarts the version"
+        );
+        assert!(
+            s.mls_state_save_cas(PK, b"next", 0, None).is_err(),
+            "CAS reads a failed row as version 0"
+        );
     }
 }

@@ -88,6 +88,7 @@ pub(super) async fn request_pq_bundle<T: Transport>(
             state
                 .store
                 .known_dest_get(dest_hash)
+                .inspect_err(|e| warn!(error = %e, "RequestPqBundle: known_dest unreadable"))
                 .ok()
                 .flatten()
                 .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())

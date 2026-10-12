@@ -5611,7 +5611,9 @@ async fn initiate_ratchet_link<T: Transport>(
     // in restore mode (the BUNDLE handshake is not used; on the LP the
     // `restore_established`).
     if allow_restore {
-        if let Ok(Some(row)) = store.mls_state_load(&dest_hash) {
+        if let Ok(Some(row)) = store.mls_state_load(&dest_hash).inspect_err(
+            |e| warn!(error = %e, "restore-LR: mls_state unreadable, vanilla handshake"),
+        ) {
             // Session (!Send): drop it right after extracting the fingerprint, otherwise
             // holding it across transport.broadcast().await would make the future !Send.
             let fp_opt = min_ratchet::Session::from_snapshot(&row.blob)
@@ -8179,13 +8181,19 @@ fn offline_target_inner(
             // the neighbouring `authorize_sync_dest` of this same frame looks it up. The row
             // holds `identity_pub` (up to 2016 B) and the prekey (1568 B), and there is no
             // reason to pay for them in full each time for every offline message.
-            store.known_dest_get(dest).ok().flatten().and_then(|kd| {
-                min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
-            })
+            store
+                .known_dest_get(dest)
+                .inspect_err(|e| warn!(error = %e, "offline seal: known_dest unreadable"))
+                .ok()
+                .flatten()
+                .and_then(|kd| {
+                    min_identity::PublicIdentity::from_stored_bytes(&kd.identity_pub).ok()
+                })
         })
         .ok_or(OfflineDecline::RecipientUnknown)?;
     let recipient_prekey = store
         .known_dest_prekey(dest)
+        .inspect_err(|e| warn!(error = %e, "offline seal: prekey unreadable"))
         .ok()
         .flatten()
         .and_then(|p| {

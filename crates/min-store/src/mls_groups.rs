@@ -13,7 +13,7 @@
 //! CAS save: rollback-protection — security-critical. `expected_version`
 //! is checked atomically against the stored version; a mismatch → `RollbackDetected`.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::{cells, now_ms, Result, Store, StoreError};
 
@@ -59,6 +59,7 @@ impl Store {
                 params![group_id],
                 |r| r.get::<_, i64>(0).map(|v| v as u64),
             )
+            .optional()?
             .unwrap_or(0);
         let new = current + 1;
         tx.execute(
@@ -109,6 +110,7 @@ impl Store {
                 params![group_id],
                 |r| r.get::<_, i64>(0).map(|v| v as u64),
             )
+            .optional()?
             .unwrap_or(0);
         if current != expected_version {
             return Err(StoreError::RollbackDetected {
@@ -163,7 +165,7 @@ impl Store {
                     })
                 },
             )
-            .ok();
+            .optional()?;
         match row {
             None => Ok(None),
             Some(r) => {
@@ -424,5 +426,27 @@ mod tests {
                 .as_nanos(),
         ));
         p
+    }
+
+    /// TASK-262: a read error is not "no row" (see the `mls_state` twin).
+    #[test]
+    fn corrupt_row_is_an_error_not_absence() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.mls_group_save(GID, PK, b"snap", 0, false).unwrap();
+        s.conn
+            .execute("UPDATE mls_groups SET version = 'garbage'", [])
+            .unwrap();
+        assert!(
+            s.mls_group_load(GID).is_err(),
+            "load reads a failed row as absent"
+        );
+        assert!(
+            s.mls_group_save(GID, PK, b"next", 0, false).is_err(),
+            "save restarts the version"
+        );
+        assert!(
+            s.mls_group_save_cas(GID, PK, b"next", 0, false, 0).is_err(),
+            "CAS reads a failed row as version 0"
+        );
     }
 }

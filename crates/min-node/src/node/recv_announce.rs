@@ -266,6 +266,9 @@ pub(super) async fn on_announce<T: Transport>(
                 || state
                     .store
                     .outbox_has_unacked(outcome.destination_hash)
+                    .inspect_err(
+                        |e| warn!(error = %e, "outbox unreadable — no establish on this announce"),
+                    )
                     .unwrap_or(false);
             let in_flight = state
                 .delivery

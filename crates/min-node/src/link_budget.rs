@@ -80,7 +80,14 @@ pub(crate) fn hops_to(
         .map(|e| e.hops)
         .or_else(|| {
             store
-                .and_then(|s| s.known_dest_get(*dest).ok().flatten())
+                .and_then(|s| {
+                    s.known_dest_get(*dest)
+                        .inspect_err(
+                            |e| tracing::warn!(error = %e, "known_dest unreadable, hops unknown"),
+                        )
+                        .ok()
+                        .flatten()
+                })
                 .map(|kd| kd.hops)
         })
 }

@@ -283,7 +283,14 @@ fn identity_on_disk(
     store: Option<&min_store::Store>,
 ) -> Option<PublicIdentity> {
     store
-        .and_then(|s| s.known_dest_get(*dest).ok().flatten())
+        .and_then(|s| {
+            s.known_dest_get(*dest)
+                .inspect_err(
+                    |e| warn!(error = %e, "known_dest unreadable, peer treated as unknown"),
+                )
+                .ok()
+                .flatten()
+        })
         .and_then(|kd| PublicIdentity::from_stored_bytes(&kd.identity_pub).ok())
 }
 

@@ -1303,7 +1303,13 @@ async fn on_m3<T: Transport>(
                 ) {
                     warn!(error = %e, "LINK-PQ-UPGRADE: the peer's identity not kept");
                 } else if known_unproved
-                    && state.store.known_dest_prekey(peer).ok().flatten().is_none()
+                    && state
+                        .store
+                        .known_dest_prekey(peer)
+                        .inspect_err(|e| warn!(error = %e, "LINK-PQ-UPGRADE: prekey unreadable, pulling part B"))
+                        .ok()
+                        .flatten()
+                        .is_none()
                     && prekey_wanted_after_part_a(&peer, &identity, eager_prekey, &state.store)
                 {
                     // Part B used to ride the part-A pull this bind replaces;
