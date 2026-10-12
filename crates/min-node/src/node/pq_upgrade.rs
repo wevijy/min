@@ -319,7 +319,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
     let mut rctx = ResourceLinkContext::new(dk, link_id, link_state::LinkRole::Initiator);
     // `AwaitAck` expects no advertisement.
     rctx.set_upgrade_gate(Vec::new());
-    state.resource_links.insert(link_id, rctx);
+    state.resources.resource_links.insert(link_id, rctx);
 
     let needs_bundle = matches!(key, lu::ResponderKey::NeedsBundle { .. });
     let supported = state.link_pq.settings.accepted;
@@ -436,7 +436,11 @@ pub(super) async fn intercept<T: Transport>(
             min_packet::CONTEXT_KEEPALIVE
             | min_packet::CONTEXT_LINKCLOSE
             | min_packet::LRRTT_CONTEXT => false,
-            c if is_resource_context(c) && state.resource_links.contains_key(&link_id) => false,
+            c if is_resource_context(c)
+                && state.resources.resource_links.contains_key(&link_id) =>
+            {
+                false
+            }
             CTX => {
                 on_upgrading_0x13(data, link_id, stage, clock, transport, events_tx, state).await;
                 true
@@ -661,6 +665,7 @@ async fn on_announce<T: Transport>(
         carried_payload: session.pq.carried_payload,
         identified: session.verified_identity.is_some(),
         resources_in_flight: state
+            .resources
             .resource_links
             .get(&link_id)
             .is_some_and(|c| c.incoming_count() > 0 || c.has_outgoing()),
@@ -676,6 +681,7 @@ async fn on_announce<T: Transport>(
         .link_registry
         .set_upgrading(&link_id, UpgradeStage::AwaitInit);
     state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(*key, link_id, link_state::LinkRole::Responder))
@@ -781,7 +787,7 @@ async fn on_ack<T: Transport>(
             return;
         }
     };
-    if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+    if let Some(rctx) = state.resources.resource_links.get_mut(&link_id) {
         rctx.set_upgrade_gate(resp.expected_m2_lens());
     }
     state
@@ -1020,7 +1026,7 @@ async fn on_m1<T: Transport>(
     let claim = parsed.claim().map(|c| {
         let proved = crate::pq_bundle_session::bound_identity(
             &c.addr,
-            &state.path_table,
+            &state.paths.path_table,
             Some(&state.store),
         );
         (lu::verify_peer_claim(&tb, c, proved.as_ref()), c.addr)
@@ -1082,7 +1088,7 @@ async fn on_m1<T: Transport>(
     .await;
     match responded {
         Ok(Ok((fin, m2))) => {
-            if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+            if let Some(rctx) = state.resources.resource_links.get_mut(&link_id) {
                 rctx.set_upgrade_gate(vec![fin.expected_m3_len()]);
             }
             state
@@ -1148,14 +1154,14 @@ async fn on_m2<T: Transport>(
                 if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
                     dest,
                     &done.peer().identity,
-                    &mut state.path_table,
+                    &mut state.paths.path_table,
                     &state.store,
                     clock.unix_ms_i64(),
                 ) {
                     warn!(error = %e, "LINK-PQ-UPGRADE: R's identity from M2 not kept");
                 }
             }
-            if let Some(rctx) = state.resource_links.get_mut(&link_id) {
+            if let Some(rctx) = state.resources.resource_links.get_mut(&link_id) {
                 rctx.set_upgrade_gate(Vec::new());
             }
             state
@@ -1209,11 +1215,12 @@ fn forget_unverified_card(dest: [u8; ADDRESS_LEN], state: &mut NodeLoopState) {
         warn!(error = %e, "LINK-PQ-UPGRADE: unverified card not forgotten");
     }
     if state
+        .paths
         .path_table
         .get(&dest)
         .is_some_and(|e| !e.public_identity.is_pq_bound())
     {
-        state.path_table.remove(&dest);
+        state.paths.path_table.remove(&dest);
     }
 }
 
@@ -1276,16 +1283,21 @@ async fn on_m3<T: Transport>(
             // A4 check would otherwise pull the part A that M3 just proved.
             // A stranger with no card gets no row: that is §6.4 item 6's
             // PeerTable case alone.
-            let claimed_prop_peer = claim_addr == Some(peer) && state.peer_table.contains(&peer);
+            let claimed_prop_peer =
+                claim_addr == Some(peer) && state.propagation.peer_table.contains(&peer);
             let known_unproved = matches!(
-                crate::pq_bundle_session::pq_readiness(&peer, &state.path_table, &state.store),
+                crate::pq_bundle_session::pq_readiness(
+                    &peer,
+                    &state.paths.path_table,
+                    &state.store
+                ),
                 crate::pq_bundle_session::PqReadiness::NeedsBundle(_)
             );
             if claimed_prop_peer || known_unproved {
                 if let Err(e) = crate::pq_bundle_session::bind_proved_identity(
                     peer,
                     &identity,
-                    &mut state.path_table,
+                    &mut state.paths.path_table,
                     &state.store,
                     clock.unix_ms_i64(),
                 ) {
@@ -1304,8 +1316,8 @@ async fn on_m3<T: Transport>(
                         PqBundleWant::Prekey,
                         noted,
                         transport,
-                        &state.bundle_relay,
-                        &mut state.bundle_pulls,
+                        &state.bundles.bundle_relay,
+                        &mut state.bundles.bundle_pulls,
                         events_tx,
                     )
                     .await;
@@ -1397,8 +1409,11 @@ fn switch(
     }
     let mut rctx = ResourceLinkContext::new(*base, link_id, role);
     rctx.set_rtt(state.link_registry.rtt(&link_id));
-    if let Some(old) = state.resource_links.insert(link_id, rctx) {
-        state.resource_budget.release(old.incoming_declared_bytes());
+    if let Some(old) = state.resources.resource_links.insert(link_id, rctx) {
+        state
+            .resources
+            .resource_budget
+            .release(old.incoming_declared_bytes());
     }
     true
 }
@@ -1418,7 +1433,8 @@ fn related(
     state: &NodeLoopState,
 ) -> bool {
     let listed = |addr: &[u8; ADDRESS_LEN]| {
-        state.peer_table.contains(addr) || state.link_pq.settings.own_node.as_ref() == Some(addr)
+        state.propagation.peer_table.contains(addr)
+            || state.link_pq.settings.own_node.as_ref() == Some(addr)
     };
     if listed(peer) || peer_node.as_ref().is_some_and(listed) {
         return true;
@@ -1502,11 +1518,11 @@ async fn close_link<T: Transport>(
     }
     forget_link_satellites(
         &link_id,
-        &mut state.resource_links,
-        &mut state.resource_budget,
-        &mut state.bundle_served,
-        &mut state.sync_links,
-        &mut state.tracked_uploads,
+        &mut state.resources.resource_links,
+        &mut state.resources.resource_budget,
+        &mut state.bundles.bundle_served,
+        &mut state.propagation.sync_links,
+        &mut state.resources.tracked_uploads,
         &mut state.ratchet_registry,
         &mut state.link_pq,
         &state.store,
@@ -1548,7 +1564,7 @@ async fn send_upgrade_message<T: Transport>(
     message: &[u8],
     state: &mut NodeLoopState,
 ) -> bool {
-    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+    let Some(rctx) = state.resources.resource_links.get_mut(&link_id) else {
         return false;
     };
     for _ in 0..UPGRADE_SEND_ATTEMPTS {

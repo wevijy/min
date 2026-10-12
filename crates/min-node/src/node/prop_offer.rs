@@ -171,7 +171,7 @@ pub(super) async fn send_offer<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> bool {
-    let ids = state.peer_rounds.offer_ids(&peer);
+    let ids = state.propagation.peer_rounds.offer_ids(&peer);
     if ids.is_empty() {
         return false;
     }
@@ -191,7 +191,7 @@ pub(super) async fn send_offer<T: Transport>(
         Some(OfferRequest::new(ids).encode()),
     );
     transport.broadcast(pkt.to_bytes()).await;
-    state.peer_rounds.note_offer_sent(&peer, now_ms);
+    state.propagation.peer_rounds.note_offer_sent(&peer, now_ms);
     count(events_tx, OfferCounter::Sent);
     count(events_tx, OfferCounter::Offered(offered as u16));
     debug!(
@@ -221,14 +221,14 @@ pub(super) async fn on_peer_offer_response<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let now_ms = clock.unix_ms_i64().max(0) as u64;
-    if !state.peer_rounds.awaits_offer(&peer) {
+    if !state.propagation.peer_rounds.awaits_offer(&peer) {
         debug!(
             peer = %hex::encode(peer),
             "PROP-OFFER-WIRE: a response with no offer of ours outstanding"
         );
         return;
     }
-    let offered = state.peer_rounds.offer_ids(&peer).len();
+    let offered = state.propagation.peer_rounds.offer_ids(&peer).len();
     let decoded = resp
         .response
         .as_deref()
@@ -256,8 +256,11 @@ pub(super) async fn on_peer_offer_response<T: Transport>(
 
     let wanted_count = wanted.iter().filter(|w| **w).count();
     count(events_tx, OfferCounter::Wanted(wanted_count as u16));
-    let left = state.peer_rounds.apply_offer(&peer, &wanted, now_ms);
-    if let Some(entry) = state.peer_table.get_mut(&peer) {
+    let left = state
+        .propagation
+        .peer_rounds
+        .apply_offer(&peer, &wanted, now_ms);
+    if let Some(entry) = state.propagation.peer_table.get_mut(&peer) {
         // An answered offer is proof the peer is there, and a proof that cost
         // one packet rather than a body.
         entry.record_reachable(now_ms);
@@ -309,8 +312,8 @@ fn end_round_unreachable(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    state.peer_rounds.end(&peer);
-    if let Some(entry) = state.peer_table.get_mut(&peer) {
+    state.propagation.peer_rounds.end(&peer);
+    if let Some(entry) = state.propagation.peer_table.get_mut(&peer) {
         entry.record_unreachable(now_ms);
     }
     if let Some(sink) = events_tx.as_ref() {

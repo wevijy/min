@@ -388,7 +388,7 @@ pub(super) async fn announce<T: Transport>(
     for raw in wires {
         let bytes = raw.len() as u64;
         let now = clock.now();
-        if !state.announce_limiter.can_send(now, bytes) {
+        if !state.announce.announce_limiter.can_send(now, bytes) {
             if let Some(sink) = &events_tx {
                 sink.note_announce_tx_capped();
             }
@@ -396,7 +396,7 @@ pub(super) async fn announce<T: Transport>(
             continue;
         }
         if transport.broadcast(raw).await > 0 {
-            state.announce_limiter.record_sent(now, bytes);
+            state.announce.announce_limiter.record_sent(now, bytes);
         }
     }
 }
@@ -475,6 +475,7 @@ pub(super) async fn fetch<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let Some(link_key) = state
+        .paths
         .path_table
         .get(&channel)
         .map(|e| e.public_identity.to_bytes())
@@ -548,7 +549,7 @@ pub(super) async fn pull<T: Transport>(
     };
     let (target, link_key) = match from {
         None => (channel, card.channel.to_bytes()),
-        Some(node) => match state.path_table.get(&node) {
+        Some(node) => match state.paths.path_table.get(&node) {
             Some(entry) => (node, entry.public_identity.to_bytes()),
             None => return fail("no announce of the archive node".into()),
         },
@@ -599,7 +600,7 @@ pub(super) async fn archive<T: Transport>(
         return fail(e.to_string());
     }
     let body = channel_archive::upload_body(&hosted.card, &post);
-    let Some(entry) = state.path_table.get(&node) else {
+    let Some(entry) = state.paths.path_table.get(&node) else {
         return fail("no announce of the archive node".into());
     };
     let link_key = entry.public_identity.to_bytes();
@@ -640,6 +641,7 @@ pub(super) async fn fetch_catalog<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let Some(link_key) = state
+        .paths
         .path_table
         .get(&node)
         .map(|e| e.public_identity.to_bytes())
@@ -858,9 +860,13 @@ pub(super) async fn on_link_proof<T: Transport>(
         },
     );
     // The answer comes as a Resource: the context exists before the request.
-    state.resource_links.entry(link_id).or_insert_with(|| {
-        ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
-    });
+    state
+        .resources
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| {
+            ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
+        });
     let req_wire = match fetch.purpose.ask(&fetch.channel) {
         Ask::Request(path_hash, data) => {
             let (pkt, _) = link_state::build_request_packet(
@@ -876,7 +882,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         // The advertisement goes once; the Resource's own ARQ carries the
         // parts, and a lost advertisement ends in the fetch timeout.
         Ask::Upload(upload) => {
-            let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+            let Some(rctx) = state.resources.resource_links.get_mut(&link_id) else {
                 return;
             };
             rctx.set_rtt(state.link_registry.rtt(&link_id));
@@ -1079,7 +1085,7 @@ async fn send_resource<T: Transport>(
     transport: &T,
     state: &mut NodeLoopState,
 ) -> bool {
-    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+    let Some(rctx) = state.resources.resource_links.get_mut(&link_id) else {
         return false;
     };
     rctx.set_rtt(state.link_registry.rtt(&link_id));
@@ -1248,6 +1254,7 @@ pub(super) async fn count_readers<T: Transport>(
         return emit(events_tx, readers_counted(channel, week, &state.channels));
     };
     let Some(link_key) = state
+        .paths
         .path_table
         .get(&node)
         .map(|e| e.public_identity.to_bytes())
@@ -1690,6 +1697,7 @@ pub(super) async fn on_tick<T: Transport>(
             } => {
                 // Once the advertisement is in, the Resource's ARQ heals holes.
                 let adv_arrived = state
+                    .resources
                     .resource_links
                     .get(link_id)
                     .is_some_and(|r| r.incoming_parts().1 > 0);
@@ -1726,11 +1734,11 @@ async fn close<T: Transport>(
     }
     forget_link_satellites(
         &link_id,
-        &mut state.resource_links,
-        &mut state.resource_budget,
-        &mut state.bundle_served,
-        &mut state.sync_links,
-        &mut state.tracked_uploads,
+        &mut state.resources.resource_links,
+        &mut state.resources.resource_budget,
+        &mut state.bundles.bundle_served,
+        &mut state.propagation.sync_links,
+        &mut state.resources.tracked_uploads,
         &mut state.ratchet_registry,
         &mut state.link_pq,
         &state.store,

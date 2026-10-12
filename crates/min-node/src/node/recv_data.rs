@@ -55,10 +55,10 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some((link_id, pubkey64)) = ld_outcome.identified {
         // `LINK-PQ-UPGRADE` rule E (§5.4): decided once, when the core is
         // bound. The next packet of this Link is routed after this line.
-        let is_peer_core = state.peer_table.iter().any(|peer| {
+        let is_peer_core = state.propagation.peer_table.iter().any(|peer| {
             crate::pq_bundle_session::peer_cores(
                 peer.dest_hash(),
-                &state.path_table,
+                &state.paths.path_table,
                 Some(&state.store),
             )
             .contains(&pubkey64)
@@ -94,11 +94,11 @@ pub(super) async fn on_link_data<T: Transport>(
     if let Some(closed) = ld_outcome.closed_link_id {
         forget_link_satellites(
             &closed,
-            &mut state.resource_links,
-            &mut state.resource_budget,
-            &mut state.bundle_served,
-            &mut state.sync_links,
-            &mut state.tracked_uploads,
+            &mut state.resources.resource_links,
+            &mut state.resources.resource_budget,
+            &mut state.bundles.bundle_served,
+            &mut state.propagation.sync_links,
+            &mut state.resources.tracked_uploads,
             &mut state.ratchet_registry,
             &mut state.link_pq,
             &state.store,
@@ -146,6 +146,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 "A3b: bundle of a foreign address with no right to answer, or part B of our propagation address — ignored"
             );
         } else if !state
+            .bundles
             .bundle_served
             .insert((link_id, wanted, want.to_wire()))
         {
@@ -171,6 +172,7 @@ pub(super) async fn on_link_data<T: Transport>(
             // TASK-170 §3.0: within the right, past the share. Not served on
             // this Link, so the asker may repeat it when the window turns.
             state
+                .bundles
                 .bundle_served
                 .remove(&(link_id, wanted, want.to_wire()));
             if let Some(pkt) =
@@ -178,7 +180,8 @@ pub(super) async fn on_link_data<T: Transport>(
             {
                 transport.broadcast(pkt).await;
             }
-        } else if let (Some(answer), Some(rctx)) = (answer, state.resource_links.get_mut(&link_id))
+        } else if let (Some(answer), Some(rctx)) =
+            (answer, state.resources.resource_links.get_mut(&link_id))
         {
             // S4: which part to hand over is said by the
             // request. Part A goes out on the first
@@ -267,12 +270,14 @@ pub(super) async fn on_link_data<T: Transport>(
                     // the mark; a repeat request
                     // on this Link is allowed.
                     state
+                        .bundles
                         .bundle_served
                         .remove(&(link_id, wanted, want.to_wire()));
                 }
             }
         } else {
             state
+                .bundles
                 .bundle_served
                 .remove(&(link_id, wanted, want.to_wire()));
             warn!(
@@ -365,11 +370,11 @@ pub(super) async fn on_link_data<T: Transport>(
                 req,
                 transport,
                 &state.link_registry,
-                &state.peer_table,
+                &state.propagation.peer_table,
                 // `&Store` is not `Send`, and the arm `.await`s — see the signature
                 // of `serve_offer_request` and `serve_sync_request` next to it.
                 &mut state.store,
-                &mut state.propagation_throttle,
+                &mut state.propagation.propagation_throttle,
                 clock.unix_secs_f64(),
                 events_tx,
             )
@@ -391,6 +396,7 @@ pub(super) async fn on_link_data<T: Transport>(
     // `SyncLinkState`, nor the address of whose mail we take.
     if let Some((link_id, resp)) = ld_outcome.response.as_ref() {
         let peer = state
+            .propagation
             .peer_channels
             .peer_of_session(link_id, &state.link_registry);
         match peer {
@@ -431,6 +437,7 @@ pub(super) async fn on_link_data<T: Transport>(
     // our client upload to the node.
     if let Some((link_id, verdict)) = ld_outcome.upload_verdict_in {
         let peer = state
+            .propagation
             .peer_channels
             .peer_of_session(&link_id, &state.link_registry);
         match peer {
@@ -450,7 +457,7 @@ pub(super) async fn on_link_data<T: Transport>(
             None => apply_upload_verdict(
                 &state.store,
                 events_tx,
-                &mut state.tracked_uploads,
+                &mut state.resources.tracked_uploads,
                 link_id,
                 verdict,
             ),
@@ -503,9 +510,9 @@ pub(super) async fn on_nonlink_data<T: Transport>(
         me,
         &my_lxmf_dest.hash,
         my_propagation_dest.as_ref().map(|d| &d.hash),
-        &state.path_table,
+        &state.paths.path_table,
         Some(&state.store),
-        state.background_delivery,
+        state.device.background_delivery,
         propagation_gate,
         &mut state.nonce_tracker,
         Some(&mut state.pairs.registry),
@@ -566,11 +573,13 @@ pub(super) async fn on_nonlink_data<T: Transport>(
             let mirror = wire.clone();
             // `HELD-INBOUND-KEYED-ON-UNVERIFIED-
             // SOURCE`: see the second hold site.
-            let known = crate::held_inbound::sender_knowledge(&state.path_table, &src, &wire);
-            let held =
-                state
-                    .awaiting_sender_bundle
-                    .hold(src, wire, tokio::time::Instant::now(), known);
+            let known = crate::held_inbound::sender_knowledge(&state.paths.path_table, &src, &wire);
+            let held = state.holds.awaiting_sender_bundle.hold(
+                src,
+                wire,
+                tokio::time::Instant::now(),
+                known,
+            );
             if held == crate::held_inbound::HoldOutcome::Held {
                 mirror_held_inbound(&state.store, &src, &mirror, clock.unix_ms_i64());
             }
@@ -581,13 +590,13 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 warn!(
                     source = %hex::encode(src),
                     ?held,
-                    senders = state.awaiting_sender_bundle.len(),
+                    senders = state.holds.awaiting_sender_bundle.len(),
                     "A5-HOLD: inbound NOT held — message LOST (this flow has no retry)"
                 );
             }
         }
         if let PqReadiness::NeedsBundle(core_pub) =
-            pq_readiness(&src, &state.path_table, &state.store)
+            pq_readiness(&src, &state.paths.path_table, &state.store)
         {
             // An incoming letter from an unverified
             // sender: its signature is needed, not
@@ -599,8 +608,8 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 PqBundleWant::Verify,
                 noted,
                 transport,
-                &state.bundle_relay,
-                &mut state.bundle_pulls,
+                &state.bundles.bundle_relay,
+                &mut state.bundles.bundle_pulls,
                 events_tx,
             )
             .await;
@@ -634,16 +643,16 @@ pub(super) async fn on_nonlink_data<T: Transport>(
             &lxmf,
             &mut GroupMetaCtx {
                 store: &mut state.store,
-                path_table: &state.path_table,
+                path_table: &state.paths.path_table,
                 group_registry: &mut state.group_registry,
-                blocked_sends: &mut state.blocked_sends,
-                background_delivery: state.background_delivery,
+                blocked_sends: &mut state.holds.blocked_sends,
+                background_delivery: state.device.background_delivery,
                 from_storage_node: false,
             },
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -658,11 +667,11 @@ pub(super) async fn on_nonlink_data<T: Transport>(
             events_tx,
             clock.unix_ms_i64(),
             &mut state.store,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -718,7 +727,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         // the snapshot is now of ONE record, not of the whole
         // table, see `ratchet_peer_pub_snapshot`.
         let peer_pubs = ratchet_peer_pub_snapshot(
-            &state.path_table,
+            &state.paths.path_table,
             state.ratchet_registry.dest_for_link(&link_id),
         );
         // A tripwire on the snapshot assumption: a foreign address

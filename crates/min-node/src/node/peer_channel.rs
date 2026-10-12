@@ -41,16 +41,22 @@ pub(super) async fn acquire<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> Acquire {
-    if let Some(answer) = state
-        .peer_channels
-        .look_up(&peer, &state.link_registry, &state.link_pq)
+    if let Some(answer) =
+        state
+            .propagation
+            .peer_channels
+            .look_up(&peer, &state.link_registry, &state.link_pq)
     {
         return answer;
     }
     // Read before the `&mut state` below: the two answers are owned, so the
     // shared borrow of the path table and the store ends here.
-    let facts =
-        super::pq_upgrade::responder_facts(&peer, PqLeg::Peer, &state.path_table, &state.store);
+    let facts = super::pq_upgrade::responder_facts(
+        &peer,
+        PqLeg::Peer,
+        &state.paths.path_table,
+        &state.store,
+    );
     match super::pq_upgrade::open_pq_link(
         peer,
         PqLeg::Peer,
@@ -65,7 +71,7 @@ pub(super) async fn acquire<T: Transport>(
     .await
     {
         Ok(link_id) => {
-            state.peer_channels.opening(peer, link_id);
+            state.propagation.peer_channels.opening(peer, link_id);
             Acquire::Opening
         }
         Err(reason) => Acquire::Refused(reason),
@@ -103,7 +109,7 @@ pub(super) async fn send<T: Transport>(
         Acquire::Ready(session) => send_body(session, body, transport, state).await,
         Acquire::Opening => {
             let bytes = body.len();
-            if !state.peer_channels.hold(peer, body) {
+            if !state.propagation.peer_channels.hold(peer, body) {
                 warn!(
                     peer = %hex::encode(peer),
                     bytes,
@@ -129,7 +135,7 @@ pub(super) async fn on_upgraded<T: Transport>(
     transport: &T,
     state: &mut NodeLoopState,
 ) {
-    for body in state.peer_channels.upgraded(peer, link_id) {
+    for body in state.propagation.peer_channels.upgraded(peer, link_id) {
         send_body(PeerSession { peer, link_id }, body, transport, state).await;
     }
 }
@@ -147,7 +153,7 @@ pub(super) fn note_failure(
     reason: LinkPqFailure,
 ) {
     if let Some(peer) = dest {
-        state.peer_channels.failed(&peer, reason);
+        state.propagation.peer_channels.failed(&peer, reason);
     }
 }
 
@@ -178,6 +184,7 @@ async fn send_body<T: Transport>(
         return;
     };
     let rctx = state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));

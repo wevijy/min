@@ -141,7 +141,7 @@ pub(super) async fn on_upgraded<T: Transport>(
         } => {
             // §16.4 D4: the recipient took an upgrade, so whatever paused it
             // is over.
-            state.delivery_retry.remove(&dest_hash);
+            state.delivery.delivery_retry.remove(&dest_hash);
             send_delivery(link_id, envelope, transient_id, dest_hash, transport, state).await
         }
         ClientLeg::Carry { dest, envelopes } => {
@@ -231,11 +231,12 @@ pub(super) fn note_failure(
             // run out; a queue short enough to have left the backlog would
             // otherwise wait for the next announce.
             state
+                .delivery
                 .delivery_retry
                 .entry(dest_hash)
                 .and_modify(DeliveryRetry::fail)
                 .or_insert_with(DeliveryRetry::after_first_failure);
-            state.delivery_backlog.insert(dest_hash);
+            state.delivery.delivery_backlog.insert(dest_hash);
         }
         ClientLeg::Carry { dest, envelopes } => {
             warn!(
@@ -257,7 +258,7 @@ pub(super) fn note_failure(
             );
             // The next member in the source order may be asked at once.
             for peer in &peers {
-                state.bundle_relay.members.note_failed(peer);
+                state.bundles.bundle_relay.members.note_failed(peer);
             }
         }
         ClientLeg::Ratchet { peer_dest, restore } => {
@@ -299,7 +300,7 @@ async fn send_carry<T: Transport>(
     let mut push = super::MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     for envelope in envelopes {
@@ -373,7 +374,7 @@ async fn start_chat<T: Transport>(
             Ok(()) => {
                 // PKT-F19: see Established on the initiator path.
                 redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
-                state.delivery_kick = true;
+                state.delivery.delivery_kick = true;
                 emit(
                     events_tx,
                     NodeEvent::SecureSessionEstablished {
@@ -417,7 +418,7 @@ async fn start_chat<T: Transport>(
                     // Resource itself.
                     send_ratchet_stage(
                         transport,
-                        &mut state.resource_links,
+                        &mut state.resources.resource_links,
                         lid,
                         min_crypto::LINK_DIR_INITIATOR,
                         wrapper_flags,
@@ -458,7 +459,7 @@ async fn start_sync<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    state.sync_links.insert(
+    state.propagation.sync_links.insert(
         link_id,
         SyncLinkState {
             my_dest,
@@ -487,7 +488,7 @@ async fn start_sync<T: Transport>(
             },
         );
         push_own_bundle(link_id, node, transport, state).await;
-        state.bundle_relay.sync_link = Some(link_id);
+        state.bundles.bundle_relay.sync_link = Some(link_id);
         super::bundle_relay::ask_storage_node(
             tokio::time::Instant::now(),
             transport,
@@ -496,7 +497,7 @@ async fn start_sync<T: Transport>(
         )
         .await;
     } else {
-        state.sync_links.remove(&link_id);
+        state.propagation.sync_links.remove(&link_id);
         emit(
             events_tx,
             NodeEvent::PropagationSyncState {
@@ -519,7 +520,7 @@ async fn push_own_bundle<T: Transport>(
     transport: &T,
     state: &mut NodeLoopState,
 ) {
-    let Some(own) = state.bundle_relay.push_for(&node).cloned() else {
+    let Some(own) = state.bundles.bundle_relay.push_for(&node).cloned() else {
         return;
     };
     let (Some(role), Some(key)) = (
@@ -529,6 +530,7 @@ async fn push_own_bundle<T: Transport>(
         return;
     };
     let rctx = state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
@@ -540,7 +542,7 @@ async fn push_own_bundle<T: Transport>(
                     let pkt = DataPacket::new_for_link(link_id, payload, ctx);
                     transport.broadcast(pkt.to_bytes()).await;
                 }
-                state.bundle_relay.note_pushed(node, own.digest);
+                state.bundles.bundle_relay.note_pushed(node, own.digest);
                 info!(
                     node = %hex::encode(node),
                     link_id = %hex::encode(link_id),
@@ -578,6 +580,7 @@ async fn send_delivery<T: Transport>(
         return;
     };
     let rctx = state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
@@ -645,6 +648,7 @@ async fn send_upload<T: Transport>(
         return;
     };
     let rctx = state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
@@ -677,7 +681,7 @@ async fn send_upload<T: Transport>(
             // the application verdict that arrives after the Resource proof
             // has already dropped the binding. Only for the storage node —
             // that is the only responder entitled to refuse an upload.
-            state.tracked_uploads.insert(
+            state.resources.tracked_uploads.insert(
                 link_id,
                 TrackedUpload {
                     send_id: send_id.clone(),

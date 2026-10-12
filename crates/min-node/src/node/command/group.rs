@@ -54,7 +54,7 @@ pub(super) async fn create<T: Transport>(
     // Opportunistic kp_req to each initial member.
     let now_f64 = clock.unix_secs_f64();
     for peer_hash in &initial_members {
-        let Some(path_entry) = state.path_table.get(peer_hash) else {
+        let Some(path_entry) = state.paths.path_table.get(peer_hash) else {
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
                 "CreateGroup kp_req: no path — silent drop (pending TTL handles retry)",
@@ -69,14 +69,14 @@ pub(super) async fn create<T: Transport>(
             *peer_hash,
             &recipient_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -235,14 +235,22 @@ pub(super) async fn send_message<T: Transport>(
     let member_dests = state.group_registry.dests_by_credential(&group_id);
     for cred in &recipients {
         let mapped = member_dests.get(cred).and_then(|dest| {
-            crate::pq_bundle_session::bound_identity(dest, &state.path_table, Some(&state.store))
-                .map(|identity| (*dest, identity))
+            crate::pq_bundle_session::bound_identity(
+                dest,
+                &state.paths.path_table,
+                Some(&state.store),
+            )
+            .map(|identity| (*dest, identity))
         });
         let resolved = mapped.or_else(|| {
-            state.path_table.destinations().find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            })
+            state
+                .paths
+                .path_table
+                .destinations()
+                .find_map(|(d, entry)| {
+                    (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
+                        .then(|| (*d, entry.public_identity.clone()))
+                })
         });
         let Some((dest_hash, recipient_pub)) = resolved else {
             if let Some(sink) = events_tx {
@@ -282,14 +290,14 @@ pub(super) async fn send_message<T: Transport>(
                 dest_hash,
                 &recipient_pub,
                 &signed_lxmf,
-                &mut state.blocked_sends,
+                &mut state.holds.blocked_sends,
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
                 &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
-                    &mut state.resource_links,
+                    &mut state.resources.resource_links,
                     &mut state.pairs,
                 ),
             )
@@ -458,8 +466,11 @@ pub(super) async fn leave<T: Transport>(
     }
     let now_f64 = clock.unix_secs_f64();
     for cred in &outcome.fanout_targets {
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-            state.path_table.destinations().find_map(|(d, entry)| {
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
+            .paths
+            .path_table
+            .destinations()
+            .find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                     .then(|| (*d, entry.public_identity.clone()))
             });
@@ -478,14 +489,14 @@ pub(super) async fn leave<T: Transport>(
             dest_hash,
             &member_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -585,7 +596,7 @@ pub(super) async fn accept_invite_by_qr<T: Transport>(
     // reads as "no expectations" — that is, fail-OPEN: a Welcome arriving after a
     // restart would stop being checked against the scanned inviter.
     state.group_registry.persist_prejoin(me, &mut state.store);
-    let Some(path_entry) = state.path_table.get(&inviter_dest_hash) else {
+    let Some(path_entry) = state.paths.path_table.get(&inviter_dest_hash) else {
         tracing::debug!(
             inviter = %hex::encode(inviter_dest_hash),
             "AcceptInviteByQr: no path to inviter — UI retries when announce arrives",
@@ -615,7 +626,7 @@ pub(super) async fn accept_invite_by_qr<T: Transport>(
         // are wrong is in the doc block of `drop_unverified_slot`.
         let (forgotten, path_removed) = crate::handlers::drop_unverified_slot(
             &state.store,
-            &mut state.path_table,
+            &mut state.paths.path_table,
             inviter_dest_hash,
         );
         warn!(
@@ -635,14 +646,14 @@ pub(super) async fn accept_invite_by_qr<T: Transport>(
         inviter_dest_hash,
         &recipient_pub,
         &signed,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -684,7 +695,7 @@ pub(super) async fn answer_invite<T: Transport>(
                 events_tx,
                 &mut state.store,
                 me,
-                &state.path_table,
+                &state.paths.path_table,
                 &mut state.group_registry,
                 *out,
                 sender,
@@ -695,7 +706,7 @@ pub(super) async fn answer_invite<T: Transport>(
             // arrival. Without it the inviter keeps retrying a
             // Welcome we have already used.
             if let Some((group_id, epoch)) = joined {
-                if let Some(path_entry) = state.path_table.get(&sender) {
+                if let Some(path_entry) = state.paths.path_table.get(&sender) {
                     let recipient_pub = path_entry.public_identity.clone();
                     let signed = min_lxmf::build_group_ack(
                         me,
@@ -710,14 +721,14 @@ pub(super) async fn answer_invite<T: Transport>(
                         sender,
                         &recipient_pub,
                         &signed,
-                        &mut state.blocked_sends,
+                        &mut state.holds.blocked_sends,
                         events_tx,
                         &mut state.store,
                         clock.unix_ms_i64(),
                         &mut MetaResourcePush::new(
                             &state.ratchet_registry,
                             &state.link_registry,
-                            &mut state.resource_links,
+                            &mut state.resources.resource_links,
                             &mut state.pairs,
                         ),
                     )

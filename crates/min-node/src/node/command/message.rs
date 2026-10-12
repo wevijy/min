@@ -53,7 +53,7 @@ pub(super) async fn send_channel_post<T: Transport>(
     };
 
     // --- HIT: the path is known — send at once. ---
-    if let Some(path_entry) = state.path_table.get(&recipient_hash) {
+    if let Some(path_entry) = state.paths.path_table.get(&recipient_hash) {
         let recipient_pub = path_entry.public_identity.clone();
         let timestamp = clock.unix_secs_f64();
 
@@ -203,7 +203,7 @@ pub(super) async fn send_channel_post<T: Transport>(
         outbox_id,
         post,
     };
-    match state.pending_path.entry(recipient_hash) {
+    match state.paths.pending_path.entry(recipient_hash) {
         std::collections::hash_map::Entry::Occupied(mut e) => {
             // An in-flight path resolution for this dest already exists —
             // join as a waiter. Do NOT re-broadcast the PR and do NOT
@@ -248,7 +248,7 @@ pub(super) async fn send_read_receipt<T: Transport>(
     // path ⇒ silent drop; the volatile cursor goes stale faster than
     // propagation delivery). We do NOT insert into outbox (a meta message,
     // statusless — the UI does not see it) and do NOT wait for PROOF.
-    let path_entry = match state.path_table.get(&peer_hash) {
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
@@ -267,14 +267,14 @@ pub(super) async fn send_read_receipt<T: Transport>(
         peer_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -352,7 +352,7 @@ pub(super) async fn send_reaction<T: Transport>(
     );
 
     // Wire send (HIT-only).
-    let path_entry = match state.path_table.get(&peer_hash) {
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
@@ -371,14 +371,14 @@ pub(super) async fn send_reaction<T: Transport>(
         peer_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -406,7 +406,7 @@ pub(super) async fn send_typing<T: Transport>(
     // MSGR-TYPING: meta-LXMF typing indicator. The send-side debounce ≥5s
     // is done on the UI side; here it is HIT-only opportunistic — typing
     // is volatile, we do not fall back to propagation. We do NOT insert into the outbox.
-    let path_entry = match state.path_table.get(&peer_hash) {
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
@@ -425,14 +425,14 @@ pub(super) async fn send_typing<T: Transport>(
         peer_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -470,7 +470,7 @@ pub(super) async fn send_avatar<T: Transport>(
         );
         return;
     }
-    let path_entry = match state.path_table.get(&peer_hash) {
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
@@ -489,14 +489,14 @@ pub(super) async fn send_avatar<T: Transport>(
         peer_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -525,7 +525,7 @@ pub(super) async fn send_screen_policy<T: Transport>(
     } = cx;
     // SCRSEC-2 A: meta-LXMF with the current policy A. HIT-only
     // opportunistic (volatile sync); path-miss → silent drop.
-    let path_entry = match state.path_table.get(&peer_hash) {
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
@@ -545,14 +545,14 @@ pub(super) async fn send_screen_policy<T: Transport>(
         peer_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -579,7 +579,7 @@ pub(super) async fn send_screenshot_taken<T: Transport>(
     } = cx;
     // SCRSEC-2 notification: meta-LXMF "I took a screenshot". HIT-only
     // opportunistic (mirror SendTyping); path-miss → silent drop.
-    let path_entry = match state.path_table.get(&peer_hash) {
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
@@ -598,14 +598,14 @@ pub(super) async fn send_screenshot_taken<T: Transport>(
         peer_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )

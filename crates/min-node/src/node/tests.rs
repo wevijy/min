@@ -154,68 +154,84 @@ mod queue1_blocked_send_drops {
     ) -> super::NodeLoopState {
         let my_dest = test_me().public().hash();
         super::NodeLoopState {
-            path_table,
+            paths: crate::node::PathState {
+                path_table,
+                pending_path: HashMap::new(),
+                pending_path_answers: HashMap::new(),
+            },
             group_registry: crate::group_session::GroupRegistry::new(),
             store,
             link_registry: crate::link_state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
-            resource_links: HashMap::new(),
-            sync_links: HashMap::new(),
-            sync_debt: Default::default(),
+            resources: crate::node::ResourceState {
+                resource_links: HashMap::new(),
+                resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                    usize::MAX,
+                    u64::MAX,
+                ),
+                tracked_uploads: HashMap::new(),
+            },
+            propagation: crate::node::PropagationState {
+                sync_links: HashMap::new(),
+                sync_debt: Default::default(),
+                propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+                node_path_requested: false,
+                peer_channels: Default::default(),
+                peer_table: Default::default(),
+                peer_rounds: Default::default(),
+                peer_origins: Default::default(),
+            },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            pending_path: HashMap::new(),
-            pending_path_answers: HashMap::new(),
             relay: super::RelayState::<TransportAddr>::new(my_dest),
-            announce_limiter: super::AnnounceRateLimiter::new(
-                9_600,
-                2.0,
-                std::time::Duration::from_secs(60),
-            ),
-            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
-            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
-                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
-            ),
-            held_announces: Default::default(),
-            path_answer_rl: super::IncomingPerSourceLimiter::new(),
-            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
-                usize::MAX,
-                u64::MAX,
-            ),
-            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            announce: crate::node::AnnounceState {
+                announce_limiter: super::AnnounceRateLimiter::new(
+                    9_600,
+                    2.0,
+                    std::time::Duration::from_secs(60),
+                ),
+                announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+                announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                    crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                    crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+                ),
+                held_announces: Default::default(),
+                path_answer_rl: super::IncomingPerSourceLimiter::new(),
+                announce_app_data: Vec::new(),
+            },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
-            tracked_uploads: HashMap::new(),
-            bundle_pulls,
-            bundle_served: std::collections::HashSet::new(),
-            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
-            held_driven_at: tokio::time::Instant::now(),
-            blocked_sends,
-            blocked_since,
-            delivery_backlog: std::collections::HashSet::new(),
-            delivery_retry: std::collections::HashMap::new(),
-            pending_secure_establish: HashMap::new(),
-            pending_secure_send: HashMap::new(),
-            background_delivery: false,
-            background_resend: false,
-            power_state: crate::power::PowerState::new(
-                crate::power::Platform::NoBattery,
-                std::time::Instant::now(),
-            ),
-            profile_status: String::new(),
-            announce_app_data: Vec::new(),
-            delivery_kick: false,
-            node_path_requested: false,
+            bundles: crate::node::BundleState {
+                bundle_pulls,
+                bundle_served: std::collections::HashSet::new(),
+                bundle_relay: Default::default(),
+                bundle_serve: Default::default(),
+            },
+            holds: crate::node::HoldState {
+                awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+                held_driven_at: tokio::time::Instant::now(),
+                blocked_sends,
+                blocked_since,
+            },
+            delivery: crate::node::DeliveryState {
+                delivery_backlog: std::collections::HashSet::new(),
+                delivery_retry: std::collections::HashMap::new(),
+                pending_secure_establish: HashMap::new(),
+                pending_secure_send: HashMap::new(),
+                delivery_kick: false,
+            },
+            device: crate::node::DeviceState {
+                background_delivery: false,
+                background_resend: false,
+                power_state: crate::power::PowerState::new(
+                    crate::power::Platform::NoBattery,
+                    std::time::Instant::now(),
+                ),
+                profile_status: String::new(),
+            },
             link_pq: Default::default(),
-            peer_channels: Default::default(),
-            peer_table: Default::default(),
-            peer_rounds: Default::default(),
-            peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
-            bundle_relay: Default::default(),
-            bundle_serve: Default::default(),
         }
     }
 
@@ -441,7 +457,10 @@ mod queue1_blocked_send_drops {
         )
         .await;
 
-        assert!(state.blocked_sends.is_empty(), "the queue must be removed");
+        assert!(
+            state.holds.blocked_sends.is_empty(),
+            "the queue must be removed"
+        );
         let m = metrics.snapshot();
         assert_eq!(
             m.opportunistic_dropped_no_path, 3,
@@ -649,7 +668,7 @@ mod queue1_blocked_send_drops {
         )
         .await;
 
-        assert!(state.blocked_sends.is_empty());
+        assert!(state.holds.blocked_sends.is_empty());
         assert_eq!(metrics.snapshot().opportunistic_dropped_no_path, 0);
     }
 
@@ -719,7 +738,7 @@ mod queue1_blocked_send_drops {
         for at in [t0, t0 + BLOCKED_SEND_TTL - Duration::from_secs(1)] {
             drive_blocked_sends(test_me(), &t, &events_tx, 0, at, &mut state).await;
             assert_eq!(
-                state.blocked_sends.get(&dest).map(Vec::len),
+                state.holds.blocked_sends.get(&dest).map(Vec::len),
                 Some(3),
                 "before the expiry the queue must stay in place"
             );
@@ -736,7 +755,7 @@ mod queue1_blocked_send_drops {
         )
         .await;
         assert!(
-            state.blocked_sends.is_empty(),
+            state.holds.blocked_sends.is_empty(),
             "the queue was removed on expiry"
         );
         assert_eq!(
@@ -750,7 +769,7 @@ mod queue1_blocked_send_drops {
             "the reason must not leak into the path-loss counter: these are different illnesses"
         );
         assert!(
-            state.blocked_since.is_empty(),
+            state.holds.blocked_since.is_empty(),
             "the mark does not outlive the queue"
         );
     }
@@ -856,68 +875,84 @@ mod node_helper_tests {
     /// fields after construction.
     fn sync_scene_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
-            path_table: min_path::PathTable::new(),
+            paths: crate::node::PathState {
+                path_table: min_path::PathTable::new(),
+                pending_path: std::collections::HashMap::new(),
+                pending_path_answers: std::collections::HashMap::new(),
+            },
             group_registry: crate::group_session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: crate::link_state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
-            resource_links: std::collections::HashMap::new(),
-            sync_links: std::collections::HashMap::new(),
-            sync_debt: Default::default(),
+            resources: crate::node::ResourceState {
+                resource_links: std::collections::HashMap::new(),
+                resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                    usize::MAX,
+                    u64::MAX,
+                ),
+                tracked_uploads: std::collections::HashMap::new(),
+            },
+            propagation: crate::node::PropagationState {
+                sync_links: std::collections::HashMap::new(),
+                sync_debt: Default::default(),
+                propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+                node_path_requested: false,
+                peer_channels: Default::default(),
+                peer_table: Default::default(),
+                peer_rounds: Default::default(),
+                peer_origins: Default::default(),
+            },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            pending_path: std::collections::HashMap::new(),
-            pending_path_answers: std::collections::HashMap::new(),
             relay: super::RelayState::<min_transport::TransportAddr>::new(my_dest),
-            announce_limiter: super::AnnounceRateLimiter::new(
-                9_600,
-                2.0,
-                std::time::Duration::from_secs(60),
-            ),
-            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
-            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
-                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
-            ),
-            held_announces: Default::default(),
-            path_answer_rl: super::IncomingPerSourceLimiter::new(),
-            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
-                usize::MAX,
-                u64::MAX,
-            ),
-            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            announce: crate::node::AnnounceState {
+                announce_limiter: super::AnnounceRateLimiter::new(
+                    9_600,
+                    2.0,
+                    std::time::Duration::from_secs(60),
+                ),
+                announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+                announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                    crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                    crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+                ),
+                held_announces: Default::default(),
+                path_answer_rl: super::IncomingPerSourceLimiter::new(),
+                announce_app_data: Vec::new(),
+            },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
-            tracked_uploads: std::collections::HashMap::new(),
-            bundle_pulls: std::collections::HashMap::new(),
-            bundle_served: std::collections::HashSet::new(),
-            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
-            held_driven_at: tokio::time::Instant::now(),
-            blocked_sends: std::collections::HashMap::new(),
-            blocked_since: std::collections::HashMap::new(),
-            delivery_backlog: std::collections::HashSet::new(),
-            delivery_retry: std::collections::HashMap::new(),
-            pending_secure_establish: std::collections::HashMap::new(),
-            pending_secure_send: std::collections::HashMap::new(),
-            background_delivery: false,
-            background_resend: false,
-            power_state: crate::power::PowerState::new(
-                crate::power::Platform::NoBattery,
-                std::time::Instant::now(),
-            ),
-            profile_status: String::new(),
-            announce_app_data: Vec::new(),
-            delivery_kick: false,
-            node_path_requested: false,
+            bundles: crate::node::BundleState {
+                bundle_pulls: std::collections::HashMap::new(),
+                bundle_served: std::collections::HashSet::new(),
+                bundle_relay: Default::default(),
+                bundle_serve: Default::default(),
+            },
+            holds: crate::node::HoldState {
+                awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+                held_driven_at: tokio::time::Instant::now(),
+                blocked_sends: std::collections::HashMap::new(),
+                blocked_since: std::collections::HashMap::new(),
+            },
+            delivery: crate::node::DeliveryState {
+                delivery_backlog: std::collections::HashSet::new(),
+                delivery_retry: std::collections::HashMap::new(),
+                pending_secure_establish: std::collections::HashMap::new(),
+                pending_secure_send: std::collections::HashMap::new(),
+                delivery_kick: false,
+            },
+            device: crate::node::DeviceState {
+                background_delivery: false,
+                background_resend: false,
+                power_state: crate::power::PowerState::new(
+                    crate::power::Platform::NoBattery,
+                    std::time::Instant::now(),
+                ),
+                profile_status: String::new(),
+            },
             link_pq: Default::default(),
-            peer_channels: Default::default(),
-            peer_table: Default::default(),
-            peer_rounds: Default::default(),
-            peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
-            bundle_relay: Default::default(),
-            bundle_serve: Default::default(),
         }
     }
 
@@ -2754,7 +2789,7 @@ mod node_helper_tests {
         let mut state = sync_scene_state(bob_dest);
         state.store = store;
         state.link_registry = link_registry;
-        state.propagation_throttle =
+        state.propagation.propagation_throttle =
             PropagationThrottle::from_config(&PropagationConfig::default());
 
         for round in 1..=2 {
@@ -2769,6 +2804,7 @@ mod node_helper_tests {
             )
             .await;
             let in_flight = state
+                .resources
                 .resource_links
                 .get(&LINK_ID)
                 .map(|c| c.delivery_in_flight_ids().count())
@@ -2873,9 +2909,9 @@ mod node_helper_tests {
         let transport = CountingTransport(std::sync::atomic::AtomicUsize::new(0));
         let mut node_state = sync_scene_state(my_dest);
         node_state.link_registry = link_registry;
-        node_state.sync_links = sync_links;
+        node_state.propagation.sync_links = sync_links;
         let mut answers = 0usize;
-        while let Some(sync_state) = node_state.sync_links.get(&link_id) {
+        while let Some(sync_state) = node_state.propagation.sync_links.get(&link_id) {
             let resp = min_packet::request::Response {
                 request_id: sync_state.awaiting,
                 response: Some(SyncResponse::accepted(0).encode()),
@@ -3655,7 +3691,11 @@ mod node_helper_tests {
         .await;
 
         assert_eq!(
-            state.pending_secure_send.get(&bob_dest).map(|q| q.len()),
+            state
+                .delivery
+                .pending_secure_send
+                .get(&bob_dest)
+                .map(|q| q.len()),
             Some(1),
             "the message went into the RAM queue (no session)"
         );
@@ -4260,68 +4300,84 @@ mod delivery_tick_establish_tests {
     /// after construction.
     pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
-            path_table: min_path::PathTable::new(),
+            paths: crate::node::PathState {
+                path_table: min_path::PathTable::new(),
+                pending_path: std::collections::HashMap::new(),
+                pending_path_answers: std::collections::HashMap::new(),
+            },
             group_registry: crate::group_session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
-            resource_links: std::collections::HashMap::new(),
-            sync_links: std::collections::HashMap::new(),
-            sync_debt: Default::default(),
+            resources: crate::node::ResourceState {
+                resource_links: std::collections::HashMap::new(),
+                resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                    usize::MAX,
+                    u64::MAX,
+                ),
+                tracked_uploads: std::collections::HashMap::new(),
+            },
+            propagation: crate::node::PropagationState {
+                sync_links: std::collections::HashMap::new(),
+                sync_debt: Default::default(),
+                propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+                node_path_requested: false,
+                peer_channels: Default::default(),
+                peer_table: Default::default(),
+                peer_rounds: Default::default(),
+                peer_origins: Default::default(),
+            },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            pending_path: std::collections::HashMap::new(),
-            pending_path_answers: std::collections::HashMap::new(),
             relay: super::RelayState::<TransportAddr>::new(my_dest),
-            announce_limiter: super::AnnounceRateLimiter::new(
-                9_600,
-                2.0,
-                std::time::Duration::from_secs(60),
-            ),
-            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
-            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
-                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
-            ),
-            held_announces: Default::default(),
-            path_answer_rl: super::IncomingPerSourceLimiter::new(),
-            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
-                usize::MAX,
-                u64::MAX,
-            ),
-            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            announce: crate::node::AnnounceState {
+                announce_limiter: super::AnnounceRateLimiter::new(
+                    9_600,
+                    2.0,
+                    std::time::Duration::from_secs(60),
+                ),
+                announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+                announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                    crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                    crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+                ),
+                held_announces: Default::default(),
+                path_answer_rl: super::IncomingPerSourceLimiter::new(),
+                announce_app_data: Vec::new(),
+            },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
-            tracked_uploads: std::collections::HashMap::new(),
-            bundle_pulls: std::collections::HashMap::new(),
-            bundle_served: std::collections::HashSet::new(),
-            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
-            held_driven_at: tokio::time::Instant::now(),
-            blocked_sends: std::collections::HashMap::new(),
-            blocked_since: std::collections::HashMap::new(),
-            delivery_backlog: std::collections::HashSet::new(),
-            delivery_retry: std::collections::HashMap::new(),
-            pending_secure_establish: std::collections::HashMap::new(),
-            pending_secure_send: std::collections::HashMap::new(),
-            background_delivery: false,
-            background_resend: false,
-            power_state: crate::power::PowerState::new(
-                crate::power::Platform::NoBattery,
-                std::time::Instant::now(),
-            ),
-            profile_status: String::new(),
-            announce_app_data: Vec::new(),
-            delivery_kick: false,
-            node_path_requested: false,
+            bundles: crate::node::BundleState {
+                bundle_pulls: std::collections::HashMap::new(),
+                bundle_served: std::collections::HashSet::new(),
+                bundle_relay: Default::default(),
+                bundle_serve: Default::default(),
+            },
+            holds: crate::node::HoldState {
+                awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+                held_driven_at: tokio::time::Instant::now(),
+                blocked_sends: std::collections::HashMap::new(),
+                blocked_since: std::collections::HashMap::new(),
+            },
+            delivery: crate::node::DeliveryState {
+                delivery_backlog: std::collections::HashSet::new(),
+                delivery_retry: std::collections::HashMap::new(),
+                pending_secure_establish: std::collections::HashMap::new(),
+                pending_secure_send: std::collections::HashMap::new(),
+                delivery_kick: false,
+            },
+            device: crate::node::DeviceState {
+                background_delivery: false,
+                background_resend: false,
+                power_state: crate::power::PowerState::new(
+                    crate::power::Platform::NoBattery,
+                    std::time::Instant::now(),
+                ),
+                profile_status: String::new(),
+            },
             link_pq: Default::default(),
-            peer_channels: Default::default(),
-            peer_table: Default::default(),
-            peer_rounds: Default::default(),
-            peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
-            bundle_relay: Default::default(),
-            bundle_serve: Default::default(),
         }
     }
 
@@ -4508,8 +4564,8 @@ mod delivery_tick_establish_tests {
         }
         let (etx, _erx) = mpsc::channel::<NodeEvent>(16);
         let mut state = minimal_state(my_dest);
-        state.path_table = path_table;
-        state.tracked_uploads = tracked;
+        state.paths.path_table = path_table;
+        state.resources.tracked_uploads = tracked;
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let (_store, _registry, _needs) = delivery_tick(
             clock,
@@ -4618,68 +4674,84 @@ mod prekey_rotation_tick_tests {
     /// the tick needs only `state.store`, the rest is the default.
     fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> super::NodeLoopState {
         super::NodeLoopState {
-            path_table: min_path::PathTable::new(),
+            paths: crate::node::PathState {
+                path_table: min_path::PathTable::new(),
+                pending_path: std::collections::HashMap::new(),
+                pending_path_answers: std::collections::HashMap::new(),
+            },
             group_registry: crate::group_session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
-            resource_links: std::collections::HashMap::new(),
-            sync_links: std::collections::HashMap::new(),
-            sync_debt: Default::default(),
+            resources: crate::node::ResourceState {
+                resource_links: std::collections::HashMap::new(),
+                resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                    usize::MAX,
+                    u64::MAX,
+                ),
+                tracked_uploads: std::collections::HashMap::new(),
+            },
+            propagation: crate::node::PropagationState {
+                sync_links: std::collections::HashMap::new(),
+                sync_debt: Default::default(),
+                propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+                node_path_requested: false,
+                peer_channels: Default::default(),
+                peer_table: Default::default(),
+                peer_rounds: Default::default(),
+                peer_origins: Default::default(),
+            },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            pending_path: std::collections::HashMap::new(),
-            pending_path_answers: std::collections::HashMap::new(),
             relay: super::RelayState::<TransportAddr>::new(my_dest),
-            announce_limiter: super::AnnounceRateLimiter::new(
-                9_600,
-                2.0,
-                std::time::Duration::from_secs(60),
-            ),
-            announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
-            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
-                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
-            ),
-            held_announces: Default::default(),
-            path_answer_rl: super::IncomingPerSourceLimiter::new(),
-            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
-                usize::MAX,
-                u64::MAX,
-            ),
-            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            announce: crate::node::AnnounceState {
+                announce_limiter: super::AnnounceRateLimiter::new(
+                    9_600,
+                    2.0,
+                    std::time::Duration::from_secs(60),
+                ),
+                announce_per_source_rl: super::IncomingPerSourceLimiter::new(),
+                announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                    crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                    crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+                ),
+                held_announces: Default::default(),
+                path_answer_rl: super::IncomingPerSourceLimiter::new(),
+                announce_app_data: Vec::new(),
+            },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
-            tracked_uploads: std::collections::HashMap::new(),
-            bundle_pulls: std::collections::HashMap::new(),
-            bundle_served: std::collections::HashSet::new(),
-            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
-            held_driven_at: tokio::time::Instant::now(),
-            blocked_sends: std::collections::HashMap::new(),
-            blocked_since: std::collections::HashMap::new(),
-            delivery_backlog: std::collections::HashSet::new(),
-            delivery_retry: std::collections::HashMap::new(),
-            pending_secure_establish: std::collections::HashMap::new(),
-            pending_secure_send: std::collections::HashMap::new(),
-            background_delivery: false,
-            background_resend: false,
-            power_state: crate::power::PowerState::new(
-                crate::power::Platform::NoBattery,
-                std::time::Instant::now(),
-            ),
-            profile_status: String::new(),
-            announce_app_data: Vec::new(),
-            delivery_kick: false,
-            node_path_requested: false,
+            bundles: crate::node::BundleState {
+                bundle_pulls: std::collections::HashMap::new(),
+                bundle_served: std::collections::HashSet::new(),
+                bundle_relay: Default::default(),
+                bundle_serve: Default::default(),
+            },
+            holds: crate::node::HoldState {
+                awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+                held_driven_at: tokio::time::Instant::now(),
+                blocked_sends: std::collections::HashMap::new(),
+                blocked_since: std::collections::HashMap::new(),
+            },
+            delivery: crate::node::DeliveryState {
+                delivery_backlog: std::collections::HashSet::new(),
+                delivery_retry: std::collections::HashMap::new(),
+                pending_secure_establish: std::collections::HashMap::new(),
+                pending_secure_send: std::collections::HashMap::new(),
+                delivery_kick: false,
+            },
+            device: crate::node::DeviceState {
+                background_delivery: false,
+                background_resend: false,
+                power_state: crate::power::PowerState::new(
+                    crate::power::Platform::NoBattery,
+                    std::time::Instant::now(),
+                ),
+                profile_status: String::new(),
+            },
             link_pq: Default::default(),
-            peer_channels: Default::default(),
-            peer_table: Default::default(),
-            peer_rounds: Default::default(),
-            peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
-            bundle_relay: Default::default(),
-            bundle_serve: Default::default(),
         }
     }
 
@@ -4696,7 +4768,7 @@ mod prekey_rotation_tick_tests {
         let mut own_prekeys = OfflinePrekeyStore::new(T0);
         assert_eq!(own_prekeys.current().epoch, 1, "precondition: epoch 1");
         let before = crate::bundle_relay::OwnCached::build(&me, &dest, &own_prekeys);
-        state.bundle_relay.own = Some(before.clone());
+        state.bundles.bundle_relay.own = Some(before.clone());
 
         // `on_prekey_rotation` only reads `clock.unix_ms()` — no timers to
         // drive, so the clock is built directly at the target wall-time
@@ -4711,7 +4783,7 @@ mod prekey_rotation_tick_tests {
             "the tick must rotate the epoch that outlived its term without a single part-B request"
         );
         // TASK-170 §3.0: the bundle for the storage node follows the epoch.
-        let after = state.bundle_relay.own.as_ref().expect("own bundle");
+        let after = state.bundles.bundle_relay.own.as_ref().expect("own bundle");
         assert!(!after.is_stale(&own_prekeys), "carries epoch 2");
         assert_ne!(after.digest, before.digest);
         // Sidecar persistence of a rotation is already covered end-to-end by
@@ -4733,7 +4805,7 @@ mod prekey_rotation_tick_tests {
         let mut state = minimal_state(dest.hash);
         let mut own_prekeys = OfflinePrekeyStore::new(T0);
         let held = crate::bundle_relay::OwnCached::build(&me, &dest, &own_prekeys);
-        state.bundle_relay.own = Some(held.clone());
+        state.bundles.bundle_relay.own = Some(held.clone());
 
         let clock = Clock::virtual_paused((T0 + 1) * 1000);
         on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut false, &mut state);
@@ -4745,7 +4817,12 @@ mod prekey_rotation_tick_tests {
         // TASK-170 §3.0: the same epoch is not signed again, so the node it
         // was pushed onto is not pushed again.
         assert_eq!(
-            state.bundle_relay.own.as_ref().map(|own| own.digest),
+            state
+                .bundles
+                .bundle_relay
+                .own
+                .as_ref()
+                .map(|own| own.digest),
             Some(held.digest)
         );
     }
@@ -4949,68 +5026,84 @@ mod queue_rebuild_refuses_multi_file {
     /// empty everywhere except `ratchet_registry` (needed for `my_dest`).
     pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
         NodeLoopState {
-            path_table: PathTable::new(),
+            paths: crate::node::PathState {
+                path_table: PathTable::new(),
+                pending_path: HashMap::new(),
+                pending_path_answers: HashMap::new(),
+            },
             group_registry: crate::group_session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
-            resource_links: HashMap::new(),
-            sync_links: HashMap::new(),
-            sync_debt: Default::default(),
+            resources: crate::node::ResourceState {
+                resource_links: HashMap::new(),
+                resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                    usize::MAX,
+                    u64::MAX,
+                ),
+                tracked_uploads: HashMap::new(),
+            },
+            propagation: crate::node::PropagationState {
+                sync_links: HashMap::new(),
+                sync_debt: Default::default(),
+                propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+                node_path_requested: false,
+                peer_channels: Default::default(),
+                peer_table: Default::default(),
+                peer_rounds: Default::default(),
+                peer_origins: Default::default(),
+            },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            pending_path: HashMap::new(),
-            pending_path_answers: HashMap::new(),
             relay: RelayState::<TransportAddr>::new(my_dest),
-            announce_limiter: AnnounceRateLimiter::new(
-                9_600,
-                2.0,
-                std::time::Duration::from_secs(60),
-            ),
-            announce_per_source_rl: IncomingPerSourceLimiter::new(),
-            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
-                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
-            ),
-            held_announces: Default::default(),
-            path_answer_rl: IncomingPerSourceLimiter::new(),
-            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
-                usize::MAX,
-                u64::MAX,
-            ),
-            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            announce: crate::node::AnnounceState {
+                announce_limiter: AnnounceRateLimiter::new(
+                    9_600,
+                    2.0,
+                    std::time::Duration::from_secs(60),
+                ),
+                announce_per_source_rl: IncomingPerSourceLimiter::new(),
+                announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                    crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                    crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+                ),
+                held_announces: Default::default(),
+                path_answer_rl: IncomingPerSourceLimiter::new(),
+                announce_app_data: Vec::new(),
+            },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
-            tracked_uploads: HashMap::new(),
-            bundle_pulls: HashMap::new(),
-            bundle_served: std::collections::HashSet::new(),
-            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
-            held_driven_at: tokio::time::Instant::now(),
-            blocked_sends: HashMap::new(),
-            blocked_since: HashMap::new(),
-            delivery_backlog: std::collections::HashSet::new(),
-            delivery_retry: std::collections::HashMap::new(),
-            pending_secure_establish: HashMap::new(),
-            pending_secure_send: HashMap::new(),
-            background_delivery: false,
-            background_resend: false,
-            power_state: crate::power::PowerState::new(
-                crate::power::Platform::NoBattery,
-                std::time::Instant::now(),
-            ),
-            profile_status: String::new(),
-            announce_app_data: Vec::new(),
-            delivery_kick: false,
-            node_path_requested: false,
+            bundles: crate::node::BundleState {
+                bundle_pulls: HashMap::new(),
+                bundle_served: std::collections::HashSet::new(),
+                bundle_relay: Default::default(),
+                bundle_serve: Default::default(),
+            },
+            holds: crate::node::HoldState {
+                awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+                held_driven_at: tokio::time::Instant::now(),
+                blocked_sends: HashMap::new(),
+                blocked_since: HashMap::new(),
+            },
+            delivery: crate::node::DeliveryState {
+                delivery_backlog: std::collections::HashSet::new(),
+                delivery_retry: std::collections::HashMap::new(),
+                pending_secure_establish: HashMap::new(),
+                pending_secure_send: HashMap::new(),
+                delivery_kick: false,
+            },
+            device: crate::node::DeviceState {
+                background_delivery: false,
+                background_resend: false,
+                power_state: crate::power::PowerState::new(
+                    crate::power::Platform::NoBattery,
+                    std::time::Instant::now(),
+                ),
+                profile_status: String::new(),
+            },
             link_pq: Default::default(),
-            peer_channels: Default::default(),
-            peer_table: Default::default(),
-            peer_rounds: Default::default(),
-            peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
-            bundle_relay: Default::default(),
-            bundle_serve: Default::default(),
         }
     }
 
@@ -6217,7 +6310,7 @@ mod roster_invite_send_gates {
                 target_pub.is_pq_bound(),
                 "scene: target identity must be PQ-bound"
             );
-            state.path_table.seed(
+            state.paths.path_table.seed(
                 target_dest,
                 PathEntry {
                     public_identity: target_pub,
@@ -6315,7 +6408,10 @@ mod roster_invite_send_gates {
         let out = run_invite(Role::Owner, false).await;
         assert_eq!(out.receipts, failed(ROSTER_INVITE_NO_SECURE_SESSION));
         assert!(
-            out.state.pending_secure_establish.contains_key(&out.target),
+            out.state
+                .delivery
+                .pending_secure_establish
+                .contains_key(&out.target),
             "a path miss must be remembered for the establish resume",
         );
         assert!(!out.frames.is_empty(), "a path request must be broadcast");
@@ -6455,7 +6551,7 @@ mod role_change_delivery {
             let mut state = minimal_state(self.dest);
             std::mem::swap(&mut state.group_registry, &mut self.reg);
             std::mem::swap(&mut state.store, &mut self.store);
-            std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.paths.path_table, &mut self.path);
             std::mem::swap(&mut state.pairs, &mut self.pairs);
             let (transport, sent) = capture();
             handle_command(
@@ -6471,7 +6567,7 @@ mod role_change_delivery {
             .await;
             std::mem::swap(&mut state.group_registry, &mut self.reg);
             std::mem::swap(&mut state.store, &mut self.store);
-            std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.paths.path_table, &mut self.path);
             std::mem::swap(&mut state.pairs, &mut self.pairs);
             let frames = sent.lock().unwrap().clone();
             frames
@@ -6546,7 +6642,7 @@ mod role_change_delivery {
             let mut state = minimal_state(self.dest);
             std::mem::swap(&mut state.group_registry, &mut self.reg);
             std::mem::swap(&mut state.store, &mut self.store);
-            std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.paths.path_table, &mut self.path);
             std::mem::swap(&mut state.pairs, &mut self.pairs);
             let (transport, sent) = capture();
             let (tx, _rx) = mpsc::channel::<NodeEvent>(1024);
@@ -6563,7 +6659,7 @@ mod role_change_delivery {
             .await;
             std::mem::swap(&mut state.group_registry, &mut self.reg);
             std::mem::swap(&mut state.store, &mut self.store);
-            std::mem::swap(&mut state.path_table, &mut self.path);
+            std::mem::swap(&mut state.paths.path_table, &mut self.path);
             std::mem::swap(&mut state.pairs, &mut self.pairs);
             let frames = sent.lock().unwrap().clone();
             (released, frames, metrics.snapshot())
@@ -6981,7 +7077,7 @@ mod attachment_raw_link_path_removed {
             .unwrap()
             .hash;
         let mut state = minimal_state(my_lxmf.hash);
-        state.path_table.seed(
+        state.paths.path_table.seed(
             target,
             PathEntry {
                 public_identity: target_pub,
@@ -7235,7 +7331,7 @@ mod pair_transfer_node_tests {
         }
 
         fn knows(&mut self, other: &Side) {
-            self.state.path_table.seed(
+            self.state.paths.path_table.seed(
                 other.lxmf.hash,
                 min_path::PathEntry {
                     public_identity: other.me.public(),
@@ -7279,7 +7375,7 @@ mod pair_transfer_node_tests {
         let lxmf = crate::handlers::ingest_link_lxmf(
             clock,
             wire,
-            &b.state.path_table,
+            &b.state.paths.path_table,
             None,
             &b.me,
             false,
@@ -7406,7 +7502,7 @@ mod pair_transfer_node_tests {
         let mut b = Side::new();
         // B holds another key under A's address: the message is unverified.
         let impostor = Side::new();
-        b.state.path_table.seed(
+        b.state.paths.path_table.seed(
             a.lxmf.hash,
             min_path::PathEntry {
                 public_identity: impostor.me.public(),
@@ -7593,7 +7689,7 @@ mod pair_transfer_node_tests {
         let mut b = Side::new();
         let (pair, wire) = opened_at_b(&a, &b, 1, now);
         hold_at_b(&mut b, &a, pair, &wire, &out).await;
-        b.state.path_table.seed(
+        b.state.paths.path_table.seed(
             a.lxmf.hash,
             min_path::PathEntry {
                 public_identity: impostor.me.public(),
@@ -7620,7 +7716,7 @@ mod pair_transfer_node_tests {
 
         let (pair, wire) = opened_at_b(&a, &b, 1, now);
         let at = tokio::time::Instant::now();
-        let held = b.state.awaiting_sender_bundle.hold(
+        let held = b.state.holds.awaiting_sender_bundle.hold(
             a.lxmf.hash,
             wire.clone(),
             at,
@@ -7641,7 +7737,10 @@ mod pair_transfer_node_tests {
             &mut b.state,
         )
         .await;
-        assert!(b.state.awaiting_sender_bundle.is_empty(), "scene: expired");
+        assert!(
+            b.state.holds.awaiting_sender_bundle.is_empty(),
+            "scene: expired"
+        );
         assert_eq!(b.metrics.snapshot().pair_refused_unverified, 1);
         assert!(
             b.state.pairs.intake.take_held(&a.lxmf.hash).is_empty(),
@@ -7978,14 +8077,14 @@ mod pair_carry_direct_tests {
                 self.bob_dest.hash,
                 &self.bob.public(),
                 wire,
-                &mut state.blocked_sends,
+                &mut state.holds.blocked_sends,
                 &self.sink,
                 &mut state.store,
                 Clock::real().unix_ms_i64(),
                 &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
-                    &mut state.resource_links,
+                    &mut state.resources.resource_links,
                     &mut state.pairs,
                 ),
             )
@@ -8082,7 +8181,7 @@ mod pair_carry_direct_tests {
                 .handle_kp_response(self.bob_dest.hash, &kp, &mut self.state.store)
                 .expect("kp_resp")
                 .expect("pending invite matched");
-            self.state.path_table.seed(
+            self.state.paths.path_table.seed(
                 self.bob_dest.hash,
                 min_path::PathEntry {
                     public_identity: self.bob.public(),
@@ -8289,6 +8388,7 @@ mod pair_carry_direct_tests {
             .await;
             assert_eq!(
                 self.state
+                    .paths
                     .path_table
                     .emitted(&self.bob_dest.hash)
                     .map(|s| s >= secs),
@@ -8368,11 +8468,11 @@ mod pair_carry_direct_tests {
                 &self.sink,
                 Clock::real().unix_ms_i64(),
                 &mut state.store,
-                &mut state.blocked_sends,
+                &mut state.holds.blocked_sends,
                 &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
-                    &mut state.resource_links,
+                    &mut state.resources.resource_links,
                     &mut state.pairs,
                 ),
             )
@@ -8381,7 +8481,7 @@ mod pair_carry_direct_tests {
 
         /// A's path to B, so a send that reads B's key from it goes.
         fn seed_bob_path(&mut self) {
-            self.state.path_table.seed(
+            self.state.paths.path_table.seed(
                 self.bob_dest.hash,
                 min_path::PathEntry {
                     public_identity: self.bob.public(),
@@ -8484,6 +8584,7 @@ mod pair_carry_direct_tests {
                     for (ctx, payload) in out.sends {
                         let tx = self
                             .state
+                            .resources
                             .resource_links
                             .get_mut(&link_id)
                             .expect("A's end");
@@ -8694,7 +8795,7 @@ mod pair_carry_direct_tests {
         let node_dest = Destination::single_input(&node.public(), "lxmf", &["propagation"])
             .unwrap()
             .hash;
-        scene.state.path_table.record(
+        scene.state.paths.path_table.record(
             &min_packet::AnnouncePacket {
                 destination_hash: node_dest,
                 public_key: node.public().to_bytes(),
@@ -8840,10 +8941,10 @@ mod pair_carry_direct_tests {
         let mut own_prekeys = OfflinePrekeyStore::new(Clock::real().unix_secs());
         let own =
             crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
-        scene.state.bundle_relay.own = Some(own.clone());
+        scene.state.bundles.bundle_relay.own = Some(own.clone());
         let node = scene.bob_dest.hash;
         let sync = |scene: &mut Scene| {
-            scene.state.sync_links.clear();
+            scene.state.propagation.sync_links.clear();
             scene.state.client_legs.hold(
                 link_id,
                 crate::client_channel::ClientLeg::Sync {
@@ -8864,7 +8965,7 @@ mod pair_carry_direct_tests {
         .await;
         assert_eq!(scene.assemble_at_b(link_id, b_key), vec![own.wire.clone()]);
         assert_eq!(
-            scene.state.bundle_relay.sync_link,
+            scene.state.bundles.bundle_relay.sync_link,
             Some(link_id),
             "the node is asked on this Link"
         );
@@ -8886,7 +8987,7 @@ mod pair_carry_direct_tests {
         own_prekeys.rotate_if_due(Clock::real().unix_secs() + PREKEY_ROTATION_PERIOD_SECS);
         let rotated =
             crate::bundle_relay::OwnCached::build(&scene.alice, &scene.alice_dest, &own_prekeys);
-        scene.state.bundle_relay.own = Some(rotated.clone());
+        scene.state.bundles.bundle_relay.own = Some(rotated.clone());
         sync(&mut scene);
         super::client_channel::on_upgraded(
             link_id,
@@ -8940,7 +9041,13 @@ mod pair_carry_direct_tests {
             panic!("an LR")
         };
         assert_eq!(lr.destination_hash, scene.bob_dest.hash);
-        let [pull] = &scene.state.bundle_pulls.values().collect::<Vec<_>>()[..] else {
+        let [pull] = &scene
+            .state
+            .bundles
+            .bundle_pulls
+            .values()
+            .collect::<Vec<_>>()[..]
+        else {
             panic!("one pull")
         };
         assert_eq!(
@@ -8995,7 +9102,7 @@ mod pair_carry_direct_tests {
         scene.drive_wait(tokio::time::Instant::now()).await;
         assert_eq!(scene.metrics.snapshot().pair_carry_link_raised, 1);
         assert_eq!(scene.metrics.snapshot().needs_bundle_released, 1);
-        assert!(scene.state.bundle_pulls.is_empty(), "no pull");
+        assert!(scene.state.bundles.bundle_pulls.is_empty(), "no pull");
     }
 
     #[tokio::test]
@@ -9026,14 +9133,24 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
         tokio::time::advance(Duration::from_secs(60)).await;
         scene.drive_wait(tokio::time::Instant::now()).await;
-        assert_eq!(scene.state.bundle_pulls.len(), 1, "the pull started late");
+        assert_eq!(
+            scene.state.bundles.bundle_pulls.len(),
+            1,
+            "the pull started late"
+        );
         scene.drive_wait(start + NEEDS_BUNDLE_TTL).await;
         assert!(scene.state.pairs.wait.is_empty(), "a start is no progress");
 
         let wire = scene.message(b"waits again");
         let start = tokio::time::Instant::now();
         assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
-        let pull = scene.state.bundle_pulls.values_mut().next().expect("pull");
+        let pull = scene
+            .state
+            .bundles
+            .bundle_pulls
+            .values_mut()
+            .next()
+            .expect("pull");
         pull.note_progress(start + NEEDS_BUNDLE_TTL / 2);
         scene.drive_wait(start + NEEDS_BUNDLE_TTL).await;
         assert!(
@@ -9183,7 +9300,7 @@ mod pair_carry_direct_tests {
                 clock.unix_ms_i64(),
             )
             .expect("create_group");
-        scene.state.path_table.seed(
+        scene.state.paths.path_table.seed(
             scene.bob_dest.hash,
             min_path::PathEntry {
                 public_identity: scene.bob.public(),
@@ -9570,7 +9687,13 @@ mod pair_carry_direct_tests {
         assert!(scene.out.take().is_empty(), "nothing on the stale SPK");
         assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 3);
         scene.drive_wait(tokio::time::Instant::now()).await;
-        let [pull] = &scene.state.bundle_pulls.values().collect::<Vec<_>>()[..] else {
+        let [pull] = &scene
+            .state
+            .bundles
+            .bundle_pulls
+            .values()
+            .collect::<Vec<_>>()[..]
+        else {
             panic!("one pull")
         };
         assert_eq!((pull.peer, pull.want), (bob, PqBundleWant::Prekey));
@@ -9905,6 +10028,7 @@ mod pair_carry_direct_tests {
         scene.seed_bob_path();
         let resolve = scene
             .state
+            .paths
             .pending_path
             .remove(&scene.bob_dest.hash)
             .expect("the post waits for its path");
@@ -10116,6 +10240,7 @@ mod bundle_relay_node_tests {
                 });
             assert!(evicted.is_none(), "scene: room for the Link");
             self.state
+                .resources
                 .resource_links
                 .insert(link_id, ResourceLinkContext::new(KEY, link_id, role));
         }
@@ -10495,8 +10620,8 @@ mod bundle_relay_node_tests {
             None,
             crate::link_state::LinkRole::Initiator,
         );
-        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
-        alice.state.path_table.seed(
+        alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
+        alice.state.paths.path_table.seed(
             carol_dest.hash,
             min_path::PathEntry {
                 public_identity: carol.public(),
@@ -10576,6 +10701,7 @@ mod bundle_relay_node_tests {
         alice.take_push(&answer).await;
         alice
             .state
+            .bundles
             .bundle_relay
             .note_asked(bob_dest.hash, ASK_LINK, [1; 10], now);
         alice.take_push(&answer).await;
@@ -10629,7 +10755,7 @@ mod bundle_relay_node_tests {
             crate::link_state::LinkRole::Initiator,
         );
         bob.link(PULL_LINK, crate::link_state::LinkTargetKind::Delivery, None);
-        alice.state.path_table.seed(
+        alice.state.paths.path_table.seed(
             bob_dest,
             min_path::PathEntry {
                 public_identity: bob.me.public(),
@@ -10642,7 +10768,7 @@ mod bundle_relay_node_tests {
         );
         let challenge = [0x44; 10];
         let now = tokio::time::Instant::now();
-        alice.state.bundle_pulls.insert(
+        alice.state.bundles.bundle_pulls.insert(
             PULL_LINK,
             crate::pq_bundle_session::BundlePull {
                 peer: bob_dest,
@@ -10804,7 +10930,7 @@ mod bundle_relay_node_tests {
 
     /// A path to `dest` at `hops`.
     fn seed_path(node: &mut Node, identity: &PrivateIdentity, dest: [u8; ADDRESS_LEN], hops: u8) {
-        node.state.path_table.seed(
+        node.state.paths.path_table.seed(
             dest,
             min_path::PathEntry {
                 public_identity: identity.public(),
@@ -10978,7 +11104,7 @@ mod bundle_relay_node_tests {
             let at_s = Clock::real().unix_secs_f64();
             if waits == "held message" {
                 let wire = min_lxmf::build(&scene.bob, scene.alice.dest.hash, at_s, b"hi");
-                scene.alice.state.awaiting_sender_bundle.hold(
+                scene.alice.state.holds.awaiting_sender_bundle.hold(
                     bob,
                     wire,
                     now,
@@ -10986,7 +11112,12 @@ mod bundle_relay_node_tests {
                 );
             } else {
                 let wire = min_lxmf::build(&alice_me, bob, at_s, b"hi");
-                scene.alice.state.blocked_sends.insert(bob, vec![wire]);
+                scene
+                    .alice
+                    .state
+                    .holds
+                    .blocked_sends
+                    .insert(bob, vec![wire]);
             }
             scene.alice.ask_members(now).await;
             assert!(
@@ -11014,8 +11145,8 @@ mod bundle_relay_node_tests {
             scene.alice.tick_blocked(now).await;
             assert_eq!(
                 (
-                    scene.alice.state.awaiting_sender_bundle.len(),
-                    scene.alice.state.blocked_sends.len()
+                    scene.alice.state.holds.awaiting_sender_bundle.len(),
+                    scene.alice.state.holds.blocked_sends.len()
                 ),
                 (0, 0),
                 "{waits}: released"
@@ -11075,10 +11206,11 @@ mod bundle_relay_node_tests {
         let mut scene = member_scene();
         let now = tokio::time::Instant::now();
         let bob = scene.bob_dest.hash;
-        scene.alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        scene.alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         scene
             .alice
             .state
+            .bundles
             .bundle_relay
             .note_asked(bob, SYNC_LINK, [1; 10], now);
         scene.alice.ask_members(now).await;
@@ -11100,15 +11232,17 @@ mod bundle_relay_node_tests {
         );
 
         let mut scene = member_scene();
-        scene.alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        scene.alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         scene
             .alice
             .state
+            .bundles
             .bundle_relay
             .note_asked(bob, SYNC_LINK, [1; 10], now);
         scene
             .alice
             .state
+            .bundles
             .bundle_relay
             .note_busy_on_link(&SYNC_LINK, now + std::time::Duration::from_secs(60));
         scene.alice.ask_members(now).await;
@@ -11161,7 +11295,7 @@ mod bundle_relay_node_tests {
             None,
             crate::link_state::LinkRole::Initiator,
         );
-        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         let alice_me = Arc::clone(&alice.me);
         let now = tokio::time::Instant::now();
         alice
@@ -11216,7 +11350,7 @@ mod bundle_relay_node_tests {
             None,
             crate::link_state::LinkRole::Initiator,
         );
-        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
+        alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         for to in &peers {
             alice
                 .state
@@ -11289,7 +11423,7 @@ mod bundle_relay_node_tests {
 
         // A "busy" request was not served, so the same Link may ask it
         // again in a new window.
-        bob.state.bundle_serve = Default::default();
+        bob.state.bundles.bundle_serve = Default::default();
         assert_eq!(bob.ask_on(other_link, &bob_hash).await.len(), 1);
     }
 
@@ -11311,8 +11445,8 @@ mod bundle_relay_node_tests {
                 crate::link_state::LinkRole::Initiator,
             );
         }
-        alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
-        alice.state.path_table.seed(
+        alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
+        alice.state.paths.path_table.seed(
             bob_dest.hash,
             min_path::PathEntry {
                 public_identity: bob.public(),
@@ -11330,7 +11464,7 @@ mod bundle_relay_node_tests {
             .wait
             .push(bob_dest.hash, message(&alice_me, &bob_dest), now)
             .unwrap();
-        alice.state.bundle_pulls.insert(
+        alice.state.bundles.bundle_pulls.insert(
             PULL_LINK,
             crate::pq_bundle_session::BundlePull {
                 peer: bob_dest.hash,
@@ -11413,8 +11547,8 @@ mod bundle_relay_node_tests {
                 None,
                 crate::link_state::LinkRole::Initiator,
             );
-            alice.state.bundle_relay.sync_link = Some(SYNC_LINK);
-            alice.state.path_table.seed(
+            alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
+            alice.state.paths.path_table.seed(
                 bob_dest.hash,
                 min_path::PathEntry {
                     public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
@@ -11430,7 +11564,7 @@ mod bundle_relay_node_tests {
                 let wire =
                     min_lxmf::build(&bob, alice.dest.hash, Clock::real().unix_secs_f64(), b"hi");
                 assert_eq!(
-                    alice.state.awaiting_sender_bundle.hold(
+                    alice.state.holds.awaiting_sender_bundle.hold(
                         bob_dest.hash,
                         wire,
                         now,
@@ -11446,7 +11580,11 @@ mod bundle_relay_node_tests {
                     Clock::real().unix_secs_f64(),
                     b"hi",
                 );
-                alice.state.blocked_sends.insert(bob_dest.hash, vec![wire]);
+                alice
+                    .state
+                    .holds
+                    .blocked_sends
+                    .insert(bob_dest.hash, vec![wire]);
             }
 
             alice.tick_held(now).await;
@@ -11492,7 +11630,7 @@ mod bundle_relay_node_tests {
         for waits in ["send", "held message", "held send"] {
             let mut alice = Node::new(false);
             let (bob, bob_dest) = identity();
-            alice.state.path_table.seed(
+            alice.state.paths.path_table.seed(
                 bob_dest.hash,
                 min_path::PathEntry {
                     public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
@@ -11519,7 +11657,7 @@ mod bundle_relay_node_tests {
                         Clock::real().unix_secs_f64(),
                         b"hi",
                     );
-                    alice.state.awaiting_sender_bundle.hold(
+                    alice.state.holds.awaiting_sender_bundle.hold(
                         bob_dest.hash,
                         wire,
                         now,
@@ -11533,20 +11671,25 @@ mod bundle_relay_node_tests {
                         Clock::real().unix_secs_f64(),
                         b"hi",
                     );
-                    alice.state.blocked_sends.insert(bob_dest.hash, vec![wire]);
+                    alice
+                        .state
+                        .holds
+                        .blocked_sends
+                        .insert(bob_dest.hash, vec![wire]);
                 }
             }
             let until = now + std::time::Duration::from_secs(60);
             alice
                 .state
+                .bundles
                 .bundle_relay
                 .note_owner_busy(bob_dest.hash, now, until);
             let started = |alice: &Node| alice.metrics.snapshot().pq_bundle_pull_started;
             let wakes = |alice: &Node, at| {
                 super::blocked_send_needs_pull(
-                    &alice.state.blocked_sends,
-                    &alice.state.bundle_pulls,
-                    &alice.state.bundle_relay,
+                    &alice.state.holds.blocked_sends,
+                    &alice.state.bundles.bundle_pulls,
+                    &alice.state.bundles.bundle_relay,
                     at,
                 )
             };
@@ -11577,6 +11720,7 @@ mod bundle_relay_node_tests {
         let until = now + std::time::Duration::from_secs(60);
         alice
             .state
+            .bundles
             .bundle_relay
             .note_owner_busy(bob_dest.hash, now, until);
         for (at, started) in [(now, 0), (until, 1)] {
@@ -11587,8 +11731,8 @@ mod bundle_relay_node_tests {
                 PqBundleWant::Verify,
                 super::IntentNoted(PullIntent::ToVerify),
                 &alice.out,
-                &alice.state.bundle_relay,
-                &mut alice.state.bundle_pulls,
+                &alice.state.bundles.bundle_relay,
+                &mut alice.state.bundles.bundle_pulls,
                 &alice.sink,
             )
             .await;
@@ -11618,7 +11762,7 @@ mod bundle_relay_node_tests {
             crate::link_state::LinkRole::Initiator,
             &KEY,
         );
-        alice.state.bundle_pulls.insert(
+        alice.state.bundles.bundle_pulls.insert(
             ASK_LINK,
             BundlePull {
                 peer: bob_dest.hash,
@@ -11677,7 +11821,7 @@ mod bundle_relay_node_tests {
         ] {
             let mut bob = Node::new(false);
             let (alice, alice_dest) = identity();
-            bob.state.path_table.seed(
+            bob.state.paths.path_table.seed(
                 alice_dest.hash,
                 min_path::PathEntry {
                     public_identity: PublicIdentity::from_bytes(&alice.public().to_bytes())
@@ -11694,6 +11838,7 @@ mod bundle_relay_node_tests {
                 let now = tokio::time::Instant::now();
                 let until = now + std::time::Duration::from_secs(60);
                 bob.state
+                    .bundles
                     .bundle_relay
                     .note_owner_busy(alice_dest.hash, now, until);
             }
@@ -11713,7 +11858,7 @@ mod bundle_relay_node_tests {
             let m = bob.metrics.snapshot();
             assert_eq!(
                 (
-                    bob.state.awaiting_sender_bundle.len(),
+                    bob.state.holds.awaiting_sender_bundle.len(),
                     m.held_inbound_refused_size
                 ),
                 (usize::from(held), u64::from(!held)),
@@ -11734,7 +11879,7 @@ mod bundle_relay_node_tests {
     async fn an_invitees_busy_holds_the_kp_req_pull_until_the_time_it_named() {
         let mut alice = Node::new(false);
         let (bob, bob_dest) = identity();
-        alice.state.path_table.seed(
+        alice.state.paths.path_table.seed(
             bob_dest.hash,
             min_path::PathEntry {
                 public_identity: PublicIdentity::from_bytes(&bob.public().to_bytes()).unwrap(),
@@ -11761,6 +11906,7 @@ mod bundle_relay_node_tests {
         let busy = std::time::Duration::from_secs(60);
         alice
             .state
+            .bundles
             .bundle_relay
             .note_owner_busy(bob_dest.hash, now, now + busy);
         let started = |alice: &Node| alice.metrics.snapshot().pq_bundle_pull_started;

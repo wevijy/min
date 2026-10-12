@@ -56,11 +56,11 @@ pub(super) async fn request_secure_session<T: Transport>(
         &mut state.ratchet_registry,
         transport,
         &mut state.pending_ratchet_links,
-        &mut state.bundle_relay,
-        &mut state.bundle_pulls,
+        &mut state.bundles.bundle_relay,
+        &mut state.bundles.bundle_pulls,
         events_tx,
         &mut state.store,
-        &state.path_table,
+        &state.paths.path_table,
         &state.client_legs,
         true,
     )
@@ -69,6 +69,7 @@ pub(super) async fn request_secure_session<T: Transport>(
         SecureEstablishStart::Unknown => {
             broadcast_path_request(dest_hash, transport).await;
             state
+                .delivery
                 .pending_secure_establish
                 .insert(dest_hash, tokio::time::Instant::now());
             info!(
@@ -81,6 +82,7 @@ pub(super) async fn request_secure_session<T: Transport>(
         other => {
             if other.keeps_request_pending() {
                 state
+                    .delivery
                     .pending_secure_establish
                     .insert(dest_hash, tokio::time::Instant::now());
             }
@@ -117,7 +119,7 @@ pub(super) async fn on_command<T: Transport>(
             let facts = super::pq_upgrade::responder_facts(
                 &dest_hash,
                 leg,
-                &state.path_table,
+                &state.paths.path_table,
                 &state.store,
             );
             let _ = super::pq_upgrade::open_pq_link(
@@ -154,14 +156,14 @@ pub(super) async fn on_command<T: Transport>(
         // intercepted before dispatch, without threading &mut through
         // the god signature handle_command.
         NodeCommand::SetBackgroundDelivery { enabled } => {
-            state.background_delivery = enabled;
+            state.device.background_delivery = enabled;
             info!(enabled, "FT-net4: state.background_delivery toggle applied");
         }
         // MSGR-DELIVERY: the toggle for background resend of outgoing
         // (mirror of SetBackgroundDelivery — loop-local, read
         // only by the delivery tick).
         NodeCommand::SetBackgroundResend { enabled } => {
-            state.background_resend = enabled;
+            state.device.background_resend = enabled;
             info!(
                 enabled,
                 "MSGR-DELIVERY: state.background_resend toggle applied"
@@ -175,7 +177,7 @@ pub(super) async fn on_command<T: Transport>(
             battery_percent,
             on_wifi,
         } => {
-            state.power_state.update(
+            state.device.power_state.update(
                 crate::power::BatteryReading {
                     charging,
                     battery_percent,
@@ -331,15 +333,15 @@ pub(super) async fn on_command<T: Transport>(
         // interception before the god signature of handle_command). The next
         // announce tick carries the new status.
         NodeCommand::SetProfileStatus { status } => {
-            state.profile_status = status;
-            state.announce_app_data = crate::profile::encode_with_endpoint(
+            state.device.profile_status = status;
+            state.announce.announce_app_data = crate::profile::encode_with_endpoint(
                 identity_name,
-                &state.profile_status,
+                &state.device.profile_status,
                 None,
                 config.announce.endpoint.as_ref(),
             );
             info!(
-                status_len = state.profile_status.len(),
+                status_len = state.device.profile_status.len(),
                 "MSGR-PROFILE: self status updated"
             );
         }

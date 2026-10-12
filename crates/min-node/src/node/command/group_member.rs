@@ -64,7 +64,7 @@ pub(super) async fn add<T: Transport>(
         return;
     }
     let now_f64 = clock.unix_secs_f64();
-    let Some(path_entry) = state.path_table.get(&member_dest_hash) else {
+    let Some(path_entry) = state.paths.path_table.get(&member_dest_hash) else {
         tracing::debug!(
             peer = %hex::encode(member_dest_hash),
             group = %hex::encode(group_id),
@@ -80,14 +80,14 @@ pub(super) async fn add<T: Transport>(
         member_dest_hash,
         &recipient_pub,
         &signed_lxmf,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -149,8 +149,11 @@ pub(super) async fn remove<T: Transport>(
     // Commit fan-out HIT-only to the remaining members. Path miss =
     // silent drop (the S3 retry heals it — the outstanding queue below).
     for cred in &outcome.fanout_targets {
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-            state.path_table.destinations().find_map(|(d, entry)| {
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
+            .paths
+            .path_table
+            .destinations()
+            .find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                     .then(|| (*d, entry.public_identity.clone()))
             });
@@ -176,14 +179,14 @@ pub(super) async fn remove<T: Transport>(
             dest_hash,
             &member_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -217,6 +220,7 @@ pub(super) async fn remove<T: Transport>(
     // the removal) or (b) this mls_kicked notification.
     let kicked_dest = outcome.removed_dest_hash;
     let kicked_pub = state
+        .paths
         .path_table
         .destinations()
         .find_map(|(d, entry)| (*d == kicked_dest).then(|| entry.public_identity.clone()));
@@ -228,14 +232,14 @@ pub(super) async fn remove<T: Transport>(
             kicked_dest,
             &target_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -460,13 +464,13 @@ async fn dispatch_member_block<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let group_registry = &mut state.group_registry;
-    let path_table = &state.path_table;
+    let path_table = &state.paths.path_table;
     let store = &mut state.store;
-    let blocked_sends = &mut state.blocked_sends;
+    let blocked_sends = &mut state.holds.blocked_sends;
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     let actor_dest = lxmf_dest_hash_of(&me.public());
@@ -592,8 +596,11 @@ async fn fan_out_group_commit<T: Transport>(
             new_epoch,
             now_ms,
         );
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-            state.path_table.destinations().find_map(|(d, entry)| {
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
+            .paths
+            .path_table
+            .destinations()
+            .find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
                     .then(|| (*d, entry.public_identity.clone()))
             });
@@ -618,14 +625,14 @@ async fn fan_out_group_commit<T: Transport>(
             dest_hash,
             &member_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -1008,68 +1015,84 @@ mod role_change_fanout_retry_tests {
         let group_registry = std::mem::take(&mut s.reg);
 
         let mut state = NodeLoopState {
-            path_table: PathTable::new(),
+            paths: crate::node::PathState {
+                path_table: PathTable::new(),
+                pending_path: HashMap::new(),
+                pending_path_answers: HashMap::new(),
+            },
             group_registry,
             store,
             link_registry: crate::link_state::LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(s.alice_dest),
-            resource_links: HashMap::new(),
-            sync_links: HashMap::new(),
-            sync_debt: Default::default(),
+            resources: crate::node::ResourceState {
+                resource_links: HashMap::new(),
+                resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
+                    usize::MAX,
+                    u64::MAX,
+                ),
+                tracked_uploads: HashMap::new(),
+            },
+            propagation: crate::node::PropagationState {
+                sync_links: HashMap::new(),
+                sync_debt: Default::default(),
+                propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+                node_path_requested: false,
+                peer_channels: Default::default(),
+                peer_table: Default::default(),
+                peer_rounds: Default::default(),
+                peer_origins: Default::default(),
+            },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
-            pending_path: HashMap::new(),
-            pending_path_answers: HashMap::new(),
             relay: RelayState::<TransportAddr>::new(s.alice_dest),
-            announce_limiter: AnnounceRateLimiter::new(
-                9_600,
-                2.0,
-                std::time::Duration::from_secs(60),
-            ),
-            announce_per_source_rl: IncomingPerSourceLimiter::new(),
-            announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
-                crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
-                crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
-            ),
-            held_announces: Default::default(),
-            path_answer_rl: IncomingPerSourceLimiter::new(),
-            resource_budget: crate::resource_budget::GlobalRxBudget::with_refill(
-                usize::MAX,
-                u64::MAX,
-            ),
-            propagation_throttle: crate::propagation::PropagationThrottle::new(0, 1.0),
+            announce: crate::node::AnnounceState {
+                announce_limiter: AnnounceRateLimiter::new(
+                    9_600,
+                    2.0,
+                    std::time::Duration::from_secs(60),
+                ),
+                announce_per_source_rl: IncomingPerSourceLimiter::new(),
+                announce_verify_budget: crate::announce_rate::AnnounceVerifyBudget::new(
+                    crate::announce_rate::ANNOUNCE_VERIFY_BUDGET_CAPACITY,
+                    crate::announce_rate::PER_SOURCE_ANNOUNCE_WINDOW,
+                ),
+                held_announces: Default::default(),
+                path_answer_rl: IncomingPerSourceLimiter::new(),
+                announce_app_data: Vec::new(),
+            },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
-            tracked_uploads: HashMap::new(),
-            bundle_pulls: HashMap::new(),
-            bundle_served: std::collections::HashSet::new(),
-            awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
-            held_driven_at: tokio::time::Instant::now(),
-            blocked_sends: HashMap::new(),
-            blocked_since: HashMap::new(),
-            delivery_backlog: std::collections::HashSet::new(),
-            delivery_retry: std::collections::HashMap::new(),
-            pending_secure_establish: HashMap::new(),
-            pending_secure_send: HashMap::new(),
-            background_delivery: false,
-            background_resend: false,
-            power_state: crate::power::PowerState::new(
-                crate::power::Platform::NoBattery,
-                std::time::Instant::now(),
-            ),
-            profile_status: String::new(),
-            announce_app_data: Vec::new(),
-            delivery_kick: false,
-            node_path_requested: false,
+            bundles: crate::node::BundleState {
+                bundle_pulls: HashMap::new(),
+                bundle_served: std::collections::HashSet::new(),
+                bundle_relay: Default::default(),
+                bundle_serve: Default::default(),
+            },
+            holds: crate::node::HoldState {
+                awaiting_sender_bundle: crate::held_inbound::HeldInbound::default(),
+                held_driven_at: tokio::time::Instant::now(),
+                blocked_sends: HashMap::new(),
+                blocked_since: HashMap::new(),
+            },
+            delivery: crate::node::DeliveryState {
+                delivery_backlog: std::collections::HashSet::new(),
+                delivery_retry: std::collections::HashMap::new(),
+                pending_secure_establish: HashMap::new(),
+                pending_secure_send: HashMap::new(),
+                delivery_kick: false,
+            },
+            device: crate::node::DeviceState {
+                background_delivery: false,
+                background_resend: false,
+                power_state: crate::power::PowerState::new(
+                    crate::power::Platform::NoBattery,
+                    std::time::Instant::now(),
+                ),
+                profile_status: String::new(),
+            },
             link_pq: Default::default(),
-            peer_channels: Default::default(),
-            peer_table: Default::default(),
-            peer_rounds: Default::default(),
-            peer_origins: Default::default(),
             client_legs: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
-            bundle_relay: Default::default(),
-            bundle_serve: Default::default(),
         };
 
         handle_command(

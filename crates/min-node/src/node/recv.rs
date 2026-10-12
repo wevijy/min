@@ -15,7 +15,7 @@ pub(super) fn on_proof(
     // TASK-170 §7.3: a send under a pair may also be an outbox row (1-1), so
     // its proof goes on to the outbox match.
     super::prove_unproven(&proof, events_tx, state);
-    if let Some(outcome) = handle_incoming_proof(&proof, &state.store, &state.path_table) {
+    if let Some(outcome) = handle_incoming_proof(&proof, &state.store, &state.paths.path_table) {
         if let Some(send_id) = outcome.send_id {
             emit(
                 events_tx,
@@ -70,7 +70,10 @@ pub(super) async fn on_path_request<T: Transport>(
     // the signature is the most expensive part of the reply, and
     // until now anyone who sent a packet could buy it.
     let answer_budget_ok = (for_delivery || for_propagation)
-        && state.path_answer_rl.allow(from, pr.target_hash, now_pr);
+        && state
+            .announce
+            .path_answer_rl
+            .allow(from, pr.target_hash, now_pr);
     if (for_delivery || for_propagation) && !answer_budget_ok {
         tracing::debug!(
             ?from,
@@ -86,6 +89,7 @@ pub(super) async fn on_path_request<T: Transport>(
         // a check exists; here it leaves
         // this axis's behaviour exactly as it was.
         state
+            .announce
             .path_answer_rl
             .charge_originator(pr.target_hash, now_pr);
         let dest = if for_delivery {
@@ -101,7 +105,7 @@ pub(super) async fn on_path_request<T: Transport>(
         // of the node would depend on the route by which
         // the client got it.
         let pr_app_data = if for_delivery {
-            state.announce_app_data.clone()
+            state.announce.announce_app_data.clone()
         } else {
             propagation_app_data(&config.propagation, identity_name, clock)
         };
@@ -117,9 +121,9 @@ pub(super) async fn on_path_request<T: Transport>(
             "path-response",
         );
         let bytes = raw.len() as u64;
-        if state.announce_limiter.can_send(now_pr, bytes) {
+        if state.announce.announce_limiter.can_send(now_pr, bytes) {
             let n = transport.broadcast(raw).await;
-            state.announce_limiter.record_sent(now_pr, bytes);
+            state.announce.announce_limiter.record_sent(now_pr, bytes);
             tracing::info!(
                 ?from,
                 target = %hex::encode(pr.target_hash),
@@ -147,12 +151,13 @@ pub(super) async fn on_path_request<T: Transport>(
         // not everyone answers at the same moment.
         match crate::relay::path_answer_from_table(
             &pr,
-            state.path_table.get(&pr.target_hash),
+            state.paths.path_table.get(&pr.target_hash),
             our_transport_id,
         ) {
             crate::relay::PathAnswer::Send(_) => {
-                if state.pending_path_answers.len() < PATH_ANSWER_MAX_PENDING {
+                if state.paths.pending_path_answers.len() < PATH_ANSWER_MAX_PENDING {
                     state
+                        .paths
                         .pending_path_answers
                         .entry(pr.target_hash)
                         .or_insert(now_pr + crate::relay::PATH_REQUEST_GRACE);
@@ -249,6 +254,7 @@ pub(super) async fn on_packet<T: Transport>(
         // parsed
         // pre-verify for free).
         if !state
+            .announce
             .announce_per_source_rl
             .allow(from, a.destination_hash, clock.now())
         {
@@ -267,7 +273,11 @@ pub(super) async fn on_packet<T: Transport>(
         // admitted. This checks a SECOND, keyless axis in
         // addition to (not instead of) the gate above; a
         // refusal here is held exactly the same way.
-        if !state.announce_verify_budget.try_consume(clock.now()) {
+        if !state
+            .announce
+            .announce_verify_budget
+            .try_consume(clock.now())
+        {
             tracing::trace!(?from, "ANNOUNCE-VERIFY-BUDGET: node-wide budget spent");
             if let Some(sink) = events_tx {
                 sink.note_announce_rx_rate_limited();
@@ -281,7 +291,7 @@ pub(super) async fn on_packet<T: Transport>(
     // relay power gate (no-op for `Platform::NoBattery`).
     if crate::power::should_relay(
         config.transport.mode,
-        &state.power_state,
+        &state.device.power_state,
         Duration::from_secs(config.power.stale_after_mins * 60),
         clock.now(),
     ) {
@@ -317,7 +327,7 @@ pub(super) async fn on_packet<T: Transport>(
                 } else if is_ratchet_context(data.context) {
                     on_ratchet_data(data, link_id, env, transport, state).await;
                 } else if is_resource_context(data.context)
-                    && state.resource_links.contains_key(&link_id)
+                    && state.resources.resource_links.contains_key(&link_id)
                 {
                     on_resource_data(
                         data,

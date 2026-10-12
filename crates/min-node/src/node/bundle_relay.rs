@@ -61,7 +61,7 @@ async fn take_answer<T: Transport>(
     else {
         return Some(raw);
     };
-    let Some(challenge) = state.bundle_relay.take_answer(&link_id, &peer) else {
+    let Some(challenge) = state.bundles.bundle_relay.take_answer(&link_id, &peer) else {
         return Some(raw);
     };
     let now_ms = clock.unix_ms_i64();
@@ -69,7 +69,7 @@ async fn take_answer<T: Transport>(
         &raw,
         peer,
         &challenge,
-        &mut state.path_table,
+        &mut state.paths.path_table,
         &state.store,
         now_ms,
     ) {
@@ -213,24 +213,27 @@ pub(super) async fn ask_storage_node<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let Some(link_id) = state.bundle_relay.sync_link else {
+    let Some(link_id) = state.bundles.bundle_relay.sync_link else {
         return;
     };
     let (Some(role), Some(key)) = (
         state.link_registry.get(&link_id).map(|s| s.role),
         state.link_registry.derived_key(&link_id),
     ) else {
-        state.bundle_relay.sync_link = None;
+        state.bundles.bundle_relay.sync_link = None;
         return;
     };
     let peers: Vec<[u8; ADDRESS_LEN]> = waiting_peers(state)
         .into_iter()
-        .filter(|peer| state.bundle_relay.may_ask(peer, now) && past_owner(peer, now, state))
+        .filter(|peer| {
+            state.bundles.bundle_relay.may_ask(peer, now) && past_owner(peer, now, state)
+        })
         .collect();
     if peers.is_empty() {
         return;
     }
     state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key.clone(), link_id, role));
@@ -246,7 +249,10 @@ pub(super) async fn ask_storage_node<T: Transport>(
         );
         let pkt = DataPacket::new_for_link(link_id, req, min_packet::CONTEXT_PQ_BUNDLE_REQ);
         transport.broadcast(pkt.to_bytes()).await;
-        state.bundle_relay.note_asked(peer, link_id, challenge, now);
+        state
+            .bundles
+            .bundle_relay
+            .note_asked(peer, link_id, challenge, now);
         if let Some(sink) = events_tx {
             sink.note_bundle_relay(RelayCounter::CachedAsked);
         }
@@ -267,10 +273,10 @@ fn waiting_peers(state: &NodeLoopState) -> Vec<[u8; ADDRESS_LEN]> {
         .pairs
         .wait
         .peers()
-        .chain(state.blocked_sends.keys())
-        .chain(state.bundle_relay.send_waiters())
+        .chain(state.holds.blocked_sends.keys())
+        .chain(state.bundles.bundle_relay.send_waiters())
         .copied()
-        .chain(state.awaiting_sender_bundle.senders())
+        .chain(state.holds.awaiting_sender_bundle.senders())
         .collect();
     peers.sort_unstable();
     peers.dedup();
@@ -280,27 +286,28 @@ fn waiting_peers(state: &NodeLoopState) -> Vec<[u8; ADDRESS_LEN]> {
 /// Whether `peer` is still one of [`waiting_peers`].
 fn waits(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
     state.pairs.wait.holds(peer)
-        || state.blocked_sends.contains_key(peer)
-        || state.bundle_relay.send_waits_since(peer).is_some()
-        || state.awaiting_sender_bundle.since(peer).is_some()
+        || state.holds.blocked_sends.contains_key(peer)
+        || state.bundles.bundle_relay.send_waits_since(peer).is_some()
+        || state.holds.awaiting_sender_bundle.since(peer).is_some()
 }
 
 /// Ends the 1-1 send waits that are over: the peer bound, or no send to it
 /// waits for a session any more.
 pub(super) fn end_finished_send_waits(state: &mut NodeLoopState) {
     let over: Vec<[u8; ADDRESS_LEN]> = state
+        .bundles
         .bundle_relay
         .send_waiters()
         .filter(|peer| {
             matches!(
-                pq_readiness(peer, &state.path_table, &state.store),
+                pq_readiness(peer, &state.paths.path_table, &state.store),
                 PqReadiness::Bound(_)
             ) || !super::send_waits_for_session(state, peer)
         })
         .copied()
         .collect();
     for peer in over {
-        state.bundle_relay.end_send_wait(&peer);
+        state.bundles.bundle_relay.end_send_wait(&peer);
     }
 }
 
@@ -312,16 +319,16 @@ fn past_owner(peer: &[u8; ADDRESS_LEN], now: tokio::time::Instant, state: &NodeL
         .pairs
         .wait
         .progress_at(peer)
-        .or_else(|| state.awaiting_sender_bundle.since(peer))
-        .or_else(|| state.blocked_since.get(peer).copied())
-        .or_else(|| state.bundle_relay.send_waits_since(peer))
+        .or_else(|| state.holds.awaiting_sender_bundle.since(peer))
+        .or_else(|| state.holds.blocked_since.get(peer).copied())
+        .or_else(|| state.bundles.bundle_relay.send_waits_since(peer))
         .map_or(std::time::Duration::ZERO, |at| {
             now.saturating_duration_since(at)
         });
     crate::bundle_relay::wants_storage_node(
-        state.path_table.get(peer).is_some(),
+        state.paths.path_table.get(peer).is_some(),
         stalled,
-        state.bundle_relay.is_owner_busy(peer, now),
+        state.bundles.bundle_relay.is_owner_busy(peer, now),
     )
 }
 
@@ -340,12 +347,13 @@ pub(super) async fn ask_members<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    state.bundle_relay.members.prune(now);
+    state.bundles.bundle_relay.members.prune(now);
     let me = my_lxmf_dest.hash;
     let waiting: Vec<[u8; ADDRESS_LEN]> = waiting_peers(state)
         .into_iter()
         .filter(|peer| {
-            past_owner(peer, now, state) && !state.bundle_relay.storage_node_pending(peer, now)
+            past_owner(peer, now, state)
+                && !state.bundles.bundle_relay.storage_node_pending(peer, now)
         })
         .collect();
     let mut batches: Vec<([u8; ADDRESS_LEN], Vec<[u8; ADDRESS_LEN]>)> = Vec::new();
@@ -355,11 +363,22 @@ pub(super) async fn ask_members<T: Transport>(
             .co_members_of(&peer)
             .into_iter()
             .filter(|member| *member != me && !state.client_legs.pulling_from(member))
-            .filter_map(|member| state.path_table.get(&member).map(|p| (member, p.hops)))
+            .filter_map(|member| {
+                state
+                    .paths
+                    .path_table
+                    .get(&member)
+                    .map(|p| (member, p.hops))
+            })
             .collect();
         candidates.sort_by_key(|(member, hops)| (*hops, *member));
         let candidates: Vec<_> = candidates.into_iter().map(|(member, _)| member).collect();
-        let Some(member) = state.bundle_relay.members.pick(&peer, &candidates, now) else {
+        let Some(member) = state
+            .bundles
+            .bundle_relay
+            .members
+            .pick(&peer, &candidates, now)
+        else {
             continue;
         };
         match batches.iter_mut().find(|(m, _)| *m == member) {
@@ -369,12 +388,16 @@ pub(super) async fn ask_members<T: Transport>(
     }
     for (member, peers) in batches {
         for peer in &peers {
-            state.bundle_relay.members.note_opened(*peer, member, now);
+            state
+                .bundles
+                .bundle_relay
+                .members
+                .note_opened(*peer, member, now);
         }
         let facts = super::pq_upgrade::responder_facts(
             &member,
             crate::link_pq::PqLeg::Delivery,
-            &state.path_table,
+            &state.paths.path_table,
             &state.store,
         );
         let leg = crate::client_channel::ClientLeg::BundlePull {
@@ -394,7 +417,7 @@ pub(super) async fn ask_members<T: Transport>(
         .await;
         if opened.is_err() {
             for peer in &peers {
-                state.bundle_relay.members.note_failed(peer);
+                state.bundles.bundle_relay.members.note_failed(peer);
             }
         }
     }
@@ -416,11 +439,12 @@ pub(super) async fn ask_member<T: Transport>(
         state.link_registry.derived_key(&link_id),
     ) else {
         for peer in &peers {
-            state.bundle_relay.members.note_failed(peer);
+            state.bundles.bundle_relay.members.note_failed(peer);
         }
         return;
     };
     state
+        .resources
         .resource_links
         .entry(link_id)
         .or_insert_with(|| ResourceLinkContext::new(key.clone(), link_id, role));
@@ -441,6 +465,7 @@ pub(super) async fn ask_member<T: Transport>(
         let pkt = DataPacket::new_for_link(link_id, req, min_packet::CONTEXT_PQ_BUNDLE_REQ);
         transport.broadcast(pkt.to_bytes()).await;
         state
+            .bundles
             .bundle_relay
             .members
             .note_asked(&peer, member, link_id, challenge, now);
@@ -469,12 +494,18 @@ pub(super) fn take_busy(
     state: &mut NodeLoopState,
 ) {
     let until = now + std::time::Duration::from_secs(retry_after.into());
-    let peers = match state.bundle_pulls.get(&link_id) {
+    let peers = match state.bundles.bundle_pulls.get(&link_id) {
         Some(pull) => {
-            state.bundle_relay.note_owner_busy(pull.peer, now, until);
+            state
+                .bundles
+                .bundle_relay
+                .note_owner_busy(pull.peer, now, until);
             vec![pull.peer]
         }
-        None => state.bundle_relay.note_busy_on_link(&link_id, until),
+        None => state
+            .bundles
+            .bundle_relay
+            .note_busy_on_link(&link_id, until),
     };
     if peers.is_empty() {
         debug!(
@@ -536,18 +567,21 @@ pub(super) fn serve_busy(
     use crate::bundle_serve::{Asker, Serve};
     let hop = crate::anon_key::AnonKey::of(Some(from));
     let serve = match answer {
-        super::recv_data::BundleAnswer::Own(_) => state.bundle_serve.take_own(limits, hop, now),
+        super::recv_data::BundleAnswer::Own(_) => {
+            state.bundles.bundle_serve.take_own(limits, hop, now)
+        }
         super::recv_data::BundleAnswer::Client(wire) => {
             let asker = state
                 .link_registry
                 .verified_peer(&link_id)
                 .map_or(Asker::Anon(hop), |peer| Asker::Identified(peer.address));
             state
+                .bundles
                 .bundle_serve
                 .take_client(limits, asker, link_id, wire.len() as u64, now)
         }
         super::recv_data::BundleAnswer::Member(_) => {
-            state.bundle_serve.take_member(limits, link_id, now)
+            state.bundles.bundle_serve.take_member(limits, link_id, now)
         }
     };
     match serve {

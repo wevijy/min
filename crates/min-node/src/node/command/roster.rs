@@ -20,7 +20,7 @@ pub(super) async fn send_leave<T: Transport>(
     // GROUP-leave-wire S2: HIT-only opportunistic; Android has already
     // done roster_delete locally, here only the wire notification to the
     // owner. Path miss → silent drop (volatile membership sync).
-    let Some(path_entry) = state.path_table.get(&owner_hash) else {
+    let Some(path_entry) = state.paths.path_table.get(&owner_hash) else {
         tracing::debug!(
             owner = %hex::encode(owner_hash),
             roster = %roster_id_hex,
@@ -40,11 +40,11 @@ pub(super) async fn send_leave<T: Transport>(
         events_tx,
         clock.unix_ms_i64(),
         &mut state.store,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -129,14 +129,14 @@ pub(super) async fn send_join<T: Transport>(
         owner_hash,
         &owner_pub,
         &signed,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         events_tx,
         &mut state.store,
         clock.unix_ms_i64(),
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -305,7 +305,7 @@ pub(super) async fn send_remove<T: Transport>(
     //     from state.path_table (HIT-only, as before). A path miss = skip,
     //     and NOT an exit from the handler: the unavailability of the excluded one
     //     must not deprive the others of their notifications.
-    match state.path_table.get(&member_hash) {
+    match state.paths.path_table.get(&member_hash) {
         Some(path_entry) => {
             let recipient_pub = path_entry.public_identity.clone();
             let signed = min_lxmf::build_roster_remove(
@@ -321,14 +321,14 @@ pub(super) async fn send_remove<T: Transport>(
                 member_hash,
                 &recipient_pub,
                 &signed,
-                &mut state.blocked_sends,
+                &mut state.holds.blocked_sends,
                 events_tx,
                 &mut state.store,
                 clock.unix_ms_i64(),
                 &mut MetaResourcePush::new(
                     &state.ratchet_registry,
                     &state.link_registry,
-                    &mut state.resource_links,
+                    &mut state.resources.resource_links,
                     &mut state.pairs,
                 ),
             )
@@ -415,14 +415,14 @@ pub(super) async fn send_remove<T: Transport>(
             dest.hash,
             &member_pub,
             &signed,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )

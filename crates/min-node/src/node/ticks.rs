@@ -8,11 +8,11 @@ use super::*;
 
 /// `path_gc_tick`: evicts path-table entries older than `path_ttl`.
 pub(super) fn on_path_gc(clock: Clock, path_ttl: Duration, state: &mut NodeLoopState) {
-    let evicted = state.path_table.gc(clock.now(), path_ttl);
+    let evicted = state.paths.path_table.gc(clock.now(), path_ttl);
     if evicted > 0 {
         info!(
             evicted,
-            remaining = state.path_table.len(),
+            remaining = state.paths.path_table.len(),
             "path-table GC: evicted stale entries"
         );
     }
@@ -76,7 +76,7 @@ pub(super) fn on_prekey_rotation(
             "PREKEY-ROTATION: periodic tick rotated/pruned own offline prekey slots"
         );
     }
-    let relay = &mut state.bundle_relay;
+    let relay = &mut state.bundles.bundle_relay;
     if relay
         .own
         .as_ref()
@@ -186,11 +186,11 @@ pub(super) async fn on_watchdog<T: Transport>(
                 // that nobody is left to pick up.
                 forget_link_satellites(
                     &link_id,
-                    &mut state.resource_links,
-                    &mut state.resource_budget,
-                    &mut state.bundle_served,
-                    &mut state.sync_links,
-                    &mut state.tracked_uploads,
+                    &mut state.resources.resource_links,
+                    &mut state.resources.resource_budget,
+                    &mut state.bundles.bundle_served,
+                    &mut state.propagation.sync_links,
+                    &mut state.resources.tracked_uploads,
                     &mut state.ratchet_registry,
                     &mut state.link_pq,
                     &state.store,
@@ -234,7 +234,7 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     // `LINK-PQ-UPGRADE` §6.2: Links whose expected upgrade message failed to
     // arrive; they fail after the loop, which holds the context map.
     let mut upgrade_rx_failed: Vec<[u8; 16]> = Vec::new();
-    for (link_id, rctx) in state.resource_links.iter_mut() {
+    for (link_id, rctx) in state.resources.resource_links.iter_mut() {
         // RNS-C2-S3b: refresh the link RTT (LRRTT may have arrived after
         // the context was created) ⇒ new transfers take the adaptive
         // part-rtx timeout instead of the conservative ASSUMED_RTT.
@@ -253,6 +253,7 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
         }
         let declared_after = rctx.incoming_declared_bytes();
         state
+            .resources
             .resource_budget
             .apply_delta(declared_after as i64 - declared_before as i64);
         declared_all += declared_after;
@@ -290,9 +291,9 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     }
     // A reconciliation "instead of hope": the budget's `level` against the actual
     // sum. A mismatch ⇒ `drift += 1` and a correction to the fact.
-    state.resource_budget.reconcile(declared_all);
+    state.resources.resource_budget.reconcile(declared_all);
     if let Some(sink) = &events_tx {
-        sink.note_resource_budget_drift(state.resource_budget.drift());
+        sink.note_resource_budget_drift(state.resources.resource_budget.drift());
     }
     super::pq_upgrade::on_tick(upgrade_rx_failed, clock, transport, events_tx, state).await;
 }
@@ -415,7 +416,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     // drive_pending_path (resume on Announce / NoPath on exhaustion).
     // Killing the empty payload here = a false Failed{lost-during-resolution}.
     // Skip — startup replay (state.pending_path is empty) is not affected.
-    let resolving: HashSet<[u8; ADDRESS_LEN]> = state.pending_path.keys().copied().collect();
+    let resolving: HashSet<[u8; ADDRESS_LEN]> = state.paths.pending_path.keys().copied().collect();
     // PROD-POLISH: listing and bookkeeping of rows — synchronous SQLite, so
     // in one `spawn_blocking`; the async half keeps the broadcast and events.
     let store = std::mem::take(&mut state.store);
@@ -456,7 +457,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     let (st, reg, needs_establish) = delivery_tick(
         clock,
         delivery_policy,
-        state.background_resend,
+        state.device.background_resend,
         me,
         my_lxmf_dest,
         std::mem::take(&mut state.store),
@@ -477,7 +478,7 @@ pub(super) async fn on_outbox_tick<T: Transport>(
     // The condition is the same as on the announce path, so as not to
     // open a second handshake to the same peer.
     for dest in needs_establish {
-        let in_flight = state.pending_secure_establish.contains_key(&dest)
+        let in_flight = state.delivery.pending_secure_establish.contains_key(&dest)
             || state
                 .pending_ratchet_links
                 .values()
@@ -491,11 +492,11 @@ pub(super) async fn on_outbox_tick<T: Transport>(
             &mut state.ratchet_registry,
             transport,
             &mut state.pending_ratchet_links,
-            &mut state.bundle_relay,
-            &mut state.bundle_pulls,
+            &mut state.bundles.bundle_relay,
+            &mut state.bundles.bundle_pulls,
             events_tx,
             &mut state.store,
-            &state.path_table,
+            &state.paths.path_table,
             &state.client_legs,
             true,
         )
@@ -533,15 +534,16 @@ pub(super) async fn on_secure_flush<T: Transport>(
     // also covers the restore→vanilla fallback retry (we give the handshake
     // time to mature). PKT-F16: at a distant peer the LP window grows per hop and
     // the sum stops fitting — see the doc SECURE_SEND_ESTABLISH_TTL.
-    if !state.pending_secure_send.is_empty() {
+    if !state.delivery.pending_secure_send.is_empty() {
         let ready: Vec<[u8; ADDRESS_LEN]> = state
+            .delivery
             .pending_secure_send
             .keys()
             .filter(|d| state.ratchet_registry.is_established(d))
             .copied()
             .collect();
         for dest in ready {
-            let Some(queue) = state.pending_secure_send.remove(&dest) else {
+            let Some(queue) = state.delivery.pending_secure_send.remove(&dest) else {
                 continue;
             };
             for item in queue {
@@ -574,6 +576,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
         }
         let now = tokio::time::Instant::now();
         let expired: Vec<[u8; ADDRESS_LEN]> = state
+            .delivery
             .pending_secure_send
             .iter()
             .filter(|(d, q)| {
@@ -584,7 +587,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
             .map(|(d, _)| *d)
             .collect();
         for dest in expired {
-            let Some(queue) = state.pending_secure_send.remove(&dest) else {
+            let Some(queue) = state.delivery.pending_secure_send.remove(&dest) else {
                 continue;
             };
             // P3-C.2: the recipient is offline (secure establish timeout).
@@ -593,7 +596,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
             // classic opportunistic).
             let target = offline_target(
                 dest,
-                &state.path_table,
+                &state.paths.path_table,
                 &state.store,
                 &config.propagation,
                 events_tx,
@@ -661,12 +664,12 @@ pub(super) async fn on_secure_flush<T: Transport>(
     // here, and not via the `outbox_tick` period. A flag, not an
     // unconditional run: SELECTs over the outbox four times a second
     // on a phone are a cost without a reason.
-    if state.delivery_kick {
-        state.delivery_kick = false;
+    if state.delivery.delivery_kick {
+        state.delivery.delivery_kick = false;
         let (st, reg, _needs) = delivery_tick(
             clock,
             delivery_policy,
-            state.background_resend,
+            state.device.background_resend,
             me,
             my_lxmf_dest,
             std::mem::take(&mut state.store),
@@ -699,25 +702,25 @@ pub(super) async fn on_announce_tick<T: Transport>(
         ..
     } = *env;
     let raw = crate::handlers::announce_wire_observed(
-        &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
+        &build_self_announce(me, &state.announce.announce_app_data, my_lxmf_dest, clock),
         "self-tick",
     );
     let bytes = raw.len() as u64;
     let now = clock.now();
-    if !state.announce_limiter.can_send(now, bytes) {
+    if !state.announce.announce_limiter.can_send(now, bytes) {
         // `ANNOUNCE-CAP-HIT-NOT-COUNTED`: until now the trigger lived
         // only in `warn!`, that is, the mechanism's metrics did not have it.
         if let Some(sink) = &events_tx {
             sink.note_announce_tx_capped();
         }
         tracing::warn!(
-            bytes_in_window = state.announce_limiter.bytes_in_window(now),
+            bytes_in_window = state.announce.announce_limiter.bytes_in_window(now),
             "announce rate-cap hit, skipping self-announce"
         );
     } else {
         let n = transport.broadcast(raw).await;
         if n > 0 {
-            state.announce_limiter.record_sent(now, bytes);
+            state.announce.announce_limiter.record_sent(now, bytes);
             tracing::debug!(receivers = n, "self-announce broadcast");
         } else {
             tracing::trace!("self-announce: no peers connected");
@@ -736,7 +739,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
         );
         let pbytes = praw.len() as u64;
         let pnow = clock.now();
-        if !state.announce_limiter.can_send(pnow, pbytes) {
+        if !state.announce.announce_limiter.can_send(pnow, pbytes) {
             if let Some(sink) = &events_tx {
                 sink.note_announce_tx_capped();
             }
@@ -744,7 +747,7 @@ pub(super) async fn on_announce_tick<T: Transport>(
         } else {
             let pn = transport.broadcast(praw).await;
             if pn > 0 {
-                state.announce_limiter.record_sent(pnow, pbytes);
+                state.announce.announce_limiter.record_sent(pnow, pbytes);
                 tracing::debug!(receivers = pn, "propagation self-announce broadcast");
             }
         }
@@ -782,7 +785,7 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
         .pending_invites_due(now_ms, KP_REQ_RETRY_INTERVAL.as_millis() as i64);
     let now_f64 = clock.unix_secs_f64();
     for (peer_hash, group_id) in due {
-        let Some(entry) = state.path_table.get(&peer_hash) else {
+        let Some(entry) = state.paths.path_table.get(&peer_hash) else {
             continue;
         };
         let recipient_pub = entry.public_identity.clone();
@@ -792,11 +795,12 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
             // TASK-170 (e): an owner that said "busy" is asked again only
             // when it said.
             let busy = state
+                .bundles
                 .bundle_relay
                 .is_owner_busy(&peer_hash, tokio::time::Instant::now());
             if let (false, PqReadiness::NeedsBundle(core_pub)) = (
                 busy,
-                pq_readiness(&peer_hash, &state.path_table, &state.store),
+                pq_readiness(&peer_hash, &state.paths.path_table, &state.store),
             ) {
                 // We invite them — so we will be writing to them.
                 let noted = note_prekey_intent(&state.store, peer_hash, PullIntent::ToSend);
@@ -806,8 +810,8 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
                     PqBundleWant::Verify,
                     noted,
                     transport,
-                    &state.bundle_relay,
-                    &mut state.bundle_pulls,
+                    &state.bundles.bundle_relay,
+                    &mut state.bundles.bundle_pulls,
                     events_tx,
                 )
                 .await;
@@ -830,14 +834,14 @@ pub(super) async fn on_kp_req_retry<T: Transport>(
             peer_hash,
             &recipient_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -881,13 +885,14 @@ pub(super) async fn on_path_retry<T: Transport>(
     // the wire, and it must not have a separate budget.
     let now_pa = clock.now();
     let due: Vec<[u8; ADDRESS_LEN]> = state
+        .paths
         .pending_path_answers
         .iter()
         .filter(|(_, at)| now_pa >= **at)
         .map(|(t, _)| *t)
         .collect();
     for target in due {
-        state.pending_path_answers.remove(&target);
+        state.paths.pending_path_answers.remove(&target);
         let answer = crate::relay::path_answer_from_table(
             &min_packet::PathRequest {
                 target_hash: target,
@@ -898,7 +903,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                 transport_id: None,
                 hops: 0,
             },
-            state.path_table.get(&target),
+            state.paths.path_table.get(&target),
             our_transport_id,
         );
         let crate::relay::PathAnswer::Send(wire) = answer else {
@@ -909,7 +914,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             continue;
         };
         let bytes = wire.len() as u64;
-        if !state.announce_limiter.can_send(now_pa, bytes) {
+        if !state.announce.announce_limiter.can_send(now_pa, bytes) {
             if let Some(sink) = &events_tx {
                 sink.note_announce_tx_capped();
             }
@@ -920,7 +925,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             continue;
         }
         let n = transport.broadcast(wire).await;
-        state.announce_limiter.record_sent(now_pa, bytes);
+        state.announce.announce_limiter.record_sent(now_pa, bytes);
         tracing::debug!(
             target = %hex::encode(target),
             receivers = n,
@@ -937,37 +942,42 @@ pub(super) async fn on_path_retry<T: Transport>(
     // announce of the addressee, and the cap would be not a cure but a
     // regression (measurement `prop_fanout_cap.rs`: at the production cadence of
     // announce 240 s, delivery 12/50 against 50/50 without the cap).
-    if config.propagation.enabled && !state.delivery_backlog.is_empty() {
+    if config.propagation.enabled && !state.delivery.delivery_backlog.is_empty() {
         let cap = config.propagation.max_concurrent_deliveries;
         let busy =
-            delivery_in_flight_transient_ids(&state.client_legs, &state.resource_links).len();
+            delivery_in_flight_transient_ids(&state.client_legs, &state.resources.resource_links)
+                .len();
         if cap == 0 || busy < cap {
-            let dests: Vec<[u8; ADDRESS_LEN]> = state.delivery_backlog.iter().copied().collect();
+            let dests: Vec<[u8; ADDRESS_LEN]> =
+                state.delivery.delivery_backlog.iter().copied().collect();
             for dest in dests {
                 // The path to the addressee may have gone stale while the queue waited:
                 // then the envelope has nowhere to go, but the row is intact — it returns
                 // on the addressee's next announce.
-                if state.path_table.get(&dest).is_none() {
+                if state.paths.path_table.get(&dest).is_none() {
                     // `DELIVERY-BACKLOG-ENTRY-NEVER-REMOVED`: the row
                     // leaves together with the path. It is not lost — the arm of the
                     // announce of the same addressee will return it;
                     // but without removal the set would grow by one for each peer that
                     // left with a non-empty queue, and never decrease.
-                    state.delivery_backlog.remove(&dest);
-                    state.delivery_retry.remove(&dest);
+                    state.delivery.delivery_backlog.remove(&dest);
+                    state.delivery.delivery_retry.remove(&dest);
                     continue;
                 }
                 // §16.4 D4: a recipient whose last upgrade failed waits out
                 // its pause; the first look at a fresh failure starts it.
                 if state
+                    .delivery
                     .delivery_retry
                     .get_mut(&dest)
                     .is_some_and(|retry| !retry.may_attempt(now))
                 {
                     continue;
                 }
-                let in_flight =
-                    delivery_in_flight_transient_ids(&state.client_legs, &state.resource_links);
+                let in_flight = delivery_in_flight_transient_ids(
+                    &state.client_legs,
+                    &state.resources.resource_links,
+                );
                 let more = deliver_propagation_queue(
                     dest,
                     clock,
@@ -980,7 +990,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                 )
                 .await;
                 if !more {
-                    state.delivery_backlog.remove(&dest);
+                    state.delivery.delivery_backlog.remove(&dest);
                 }
             }
         }
@@ -995,13 +1005,14 @@ pub(super) async fn on_path_retry<T: Transport>(
     // nothing to bury (the mail stayed on the node) —
     // but it has to say so.
     let expired_sync_req: Vec<[u8; min_packet::LINK_ID_LEN]> = state
+        .propagation
         .sync_links
         .iter()
         .filter(|(_, st)| now.duration_since(st.awaiting_since) > st.response_wait)
         .map(|(k, _)| *k)
         .collect();
     for link_id in expired_sync_req {
-        if let Some(st) = state.sync_links.remove(&link_id) {
+        if let Some(st) = state.propagation.sync_links.remove(&link_id) {
             info!(
                 link_id = %hex::encode(link_id),
                 waited_s = st.response_wait.as_secs(),
@@ -1063,13 +1074,14 @@ pub(super) async fn on_path_retry<T: Transport>(
     // outcome — no keys. An honest Failed, so that A4 can
     // tell "not yet" from "will not be".
     let expired_bp: Vec<[u8; min_packet::LINK_ID_LEN]> = state
+        .bundles
         .bundle_pulls
         .iter()
         .filter(|(_, p)| p.expired(now))
         .map(|(k, _)| *k)
         .collect();
     for link_id in expired_bp {
-        if let Some(p) = state.bundle_pulls.remove(&link_id) {
+        if let Some(p) = state.bundles.bundle_pulls.remove(&link_id) {
             // SIM-FIND-13-S3: what exactly the
             // death ended with — the Link did not come up OR the bundle did not
             // arrive, and in the second case how many
@@ -1079,6 +1091,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                 BundlePullPhase::AwaitingLinkProof(_) => None,
                 BundlePullPhase::AwaitingBundle { .. } => Some(
                     state
+                        .resources
                         .resource_links
                         .get(&link_id)
                         .map(|r| r.incoming_parts())
@@ -1118,11 +1131,11 @@ pub(super) async fn on_path_retry<T: Transport>(
     // The urgent case (the binding has already happened)
     // does not go here but to the `PqBundleBound` arm,
     // and that one is instant.
-    if !state.awaiting_sender_bundle.is_empty()
-        && now.saturating_duration_since(state.held_driven_at) >= HELD_INBOUND_DRIVE_INTERVAL
+    if !state.holds.awaiting_sender_bundle.is_empty()
+        && now.saturating_duration_since(state.holds.held_driven_at) >= HELD_INBOUND_DRIVE_INTERVAL
     {
-        state.held_driven_at = now;
-        let background_delivery = state.background_delivery;
+        state.holds.held_driven_at = now;
+        let background_delivery = state.device.background_delivery;
         drive_held_inbound(
             clock,
             me,
@@ -1145,7 +1158,7 @@ pub(super) async fn on_path_retry<T: Transport>(
     // We retry ONLY while no ADV has arrived: once
     // the transfer has started, the holes are healed by the Resource's ARQ.
     // (see below)
-    for (link_id, bp) in state.bundle_pulls.iter_mut() {
+    for (link_id, bp) in state.bundles.bundle_pulls.iter_mut() {
         let BundlePullPhase::AwaitingBundle {
             req_wire,
             last_req_sent,
@@ -1155,6 +1168,7 @@ pub(super) async fn on_path_retry<T: Transport>(
             continue;
         };
         let adv_arrived = state
+            .resources
             .resource_links
             .get(link_id)
             .map(|r| r.incoming_parts().1 > 0)
@@ -1164,7 +1178,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         }
         // TASK-170 (e): a "busy" proves the request arrived; repeating it
         // would ask the owner again before the time it named.
-        if state.bundle_relay.is_owner_busy(&bp.peer, now) {
+        if state.bundles.bundle_relay.is_owner_busy(&bp.peer, now) {
             continue;
         }
         if lr_retransmit_due(now, *last_req_sent, *attempts) {
@@ -1223,6 +1237,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         // in `bundle_pulls` above in this same tick).
         if oversized_handshake_stage(wrapper_flags, &plain)
             && state
+                .resources
                 .resource_links
                 .get(&link_id)
                 .is_some_and(|r| r.has_outgoing())
@@ -1231,7 +1246,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         }
         send_ratchet_stage(
             transport,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             link_id,
             dir,
             wrapper_flags,
@@ -1285,7 +1300,7 @@ pub(super) async fn on_path_retry<T: Transport>(
                             events_tx,
                             &mut state.store,
                             false,
-                            &state.path_table,
+                            &state.paths.path_table,
                             &state.client_legs,
                         )
                         .await;
@@ -1316,13 +1331,14 @@ pub(super) async fn on_path_retry<T: Transport>(
     // A-S4c2-miss-resume: the path did not resolve within the TTL → an honest Failed
     // (instead of an endless wait for a resolve that will not come).
     let expired_se: Vec<[u8; ADDRESS_LEN]> = state
+        .delivery
         .pending_secure_establish
         .iter()
         .filter(|(_, started)| now.duration_since(**started) > RATCHET_ESTABLISH_PATH_TTL)
         .map(|(k, _)| *k)
         .collect();
     for dest_hash in expired_se {
-        state.pending_secure_establish.remove(&dest_hash);
+        state.delivery.pending_secure_establish.remove(&dest_hash);
         emit(
             events_tx,
             NodeEvent::SecureSessionFailed {
@@ -1425,10 +1441,14 @@ pub(super) async fn on_group_pending<T: Transport>(
             let crate::group_session::FanoutKind::Welcome(w) = &r.kind else {
                 return None;
             };
-            let newcomer_dest = state.path_table.destinations().find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == r.target_cred.as_slice())
-                    .then_some(*d)
-            })?;
+            let newcomer_dest = state
+                .paths
+                .path_table
+                .destinations()
+                .find_map(|(d, entry)| {
+                    (entry.public_identity.sign_pub_bytes().as_slice() == r.target_cred.as_slice())
+                        .then_some(*d)
+                })?;
             let commit = retries.iter().find_map(|o| match &o.kind {
                 crate::group_session::FanoutKind::Commit(c)
                     if o.group_id == r.group_id && o.target_epoch == r.target_epoch =>
@@ -1454,10 +1474,16 @@ pub(super) async fn on_group_pending<T: Transport>(
                     && o.group_id == r.group_id
                     && o.target_epoch == r.target_epoch
             }) {
-                let Some(dest) = state.path_table.destinations().find_map(|(d, entry)| {
-                    (entry.public_identity.sign_pub_bytes().as_slice() == o.target_cred.as_slice())
+                let Some(dest) = state
+                    .paths
+                    .path_table
+                    .destinations()
+                    .find_map(|(d, entry)| {
+                        (entry.public_identity.sign_pub_bytes().as_slice()
+                            == o.target_cred.as_slice())
                         .then_some(*d)
-                }) else {
+                    })
+                else {
                     continue;
                 };
                 if state
@@ -1484,8 +1510,11 @@ pub(super) async fn on_group_pending<T: Transport>(
         if i > 0 {
             tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
         }
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-            state.path_table.destinations().find_map(|(d, entry)| {
+        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
+            .paths
+            .path_table
+            .destinations()
+            .find_map(|(d, entry)| {
                 (entry.public_identity.sign_pub_bytes().as_slice() == retry.target_cred.as_slice())
                     .then(|| (*d, entry.public_identity.clone()))
             });
@@ -1558,14 +1587,14 @@ pub(super) async fn on_group_pending<T: Transport>(
             dest_hash,
             &member_pub,
             &signed_lxmf,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             clock.unix_ms_i64(),
             &mut MetaResourcePush::new(
                 &state.ratchet_registry,
                 &state.link_registry,
-                &mut state.resource_links,
+                &mut state.resources.resource_links,
                 &mut state.pairs,
             ),
         )
@@ -1586,6 +1615,7 @@ pub(super) async fn on_group_pending<T: Transport>(
         // the path has vanished → we send an all-zero dest (the UI draws it as
         // "unknown", which is honest: we do not know exactly whom).
         let member_source_hash: [u8; ADDRESS_LEN] = state
+            .paths
             .path_table
             .destinations()
             .find_map(|(d, entry)| {
@@ -1610,14 +1640,14 @@ pub(super) async fn on_group_pending<T: Transport>(
         events_tx,
         me,
         transport,
-        &state.path_table,
+        &state.paths.path_table,
         &mut state.group_registry,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         &mut state.store,
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -1674,12 +1704,16 @@ pub(super) async fn on_sync_debt<T: Transport>(
         ..
     } = *env;
     let ready = !state.client_legs.is_syncing()
-        && state.sync_links.is_empty()
+        && state.propagation.sync_links.is_empty()
         && config
             .propagation
             .node_dest()
-            .is_some_and(|node| state.path_table.get(&node).is_some());
-    if !state.sync_debt.poll(tokio::time::Instant::now(), ready) {
+            .is_some_and(|node| state.paths.path_table.get(&node).is_some());
+    if !state
+        .propagation
+        .sync_debt
+        .poll(tokio::time::Instant::now(), ready)
+    {
         return;
     }
     info!("BOOT-SYNC: the last mailbox sync did not finish — retrying");

@@ -46,8 +46,8 @@ pub(super) async fn on_resource_data<T: Transport>(
     // exactly one progress = 1.0, that is,
     // a flickering progress bar
     // instead of none.
-    let is_bundle_link = state.bundle_pulls.contains_key(&link_id);
-    let Some(rctx) = state.resource_links.get_mut(&link_id) else {
+    let is_bundle_link = state.bundles.bundle_pulls.contains_key(&link_id);
+    let Some(rctx) = state.resources.resource_links.get_mut(&link_id) else {
         return;
     };
     // RNS-C2-S3b: refresh the link RTT before the route —
@@ -62,7 +62,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         data.context,
         &data.encrypted_token,
         clock.unix_secs_f64(),
-        &mut state.resource_budget,
+        &mut state.resources.resource_budget,
     );
     // LINK-BUDGET-PRODUCT: the peak of the markup and bodies
     // is taken HERE, in O(1) by `level`
@@ -71,7 +71,7 @@ pub(super) async fn on_resource_data<T: Transport>(
     // DoS; `watchdog_tick` does it once a second for
     // reconciliation, no more often.
     if let Some(sink) = &events_tx {
-        let lvl = state.resource_budget.level();
+        let lvl = state.resources.resource_budget.level();
         sink.note_resource_rx_footprint(
             crate::resource_session::markup_bytes_for(lvl, min_resource::consts::SDU),
             lvl,
@@ -122,7 +122,7 @@ pub(super) async fn on_resource_data<T: Transport>(
     // in the arm of the assembled bundle: the purpose of the change
     // is not to kill an IN-FLIGHT transfer.
     if is_bundle_link {
-        if let Some(bp) = state.bundle_pulls.get_mut(&link_id) {
+        if let Some(bp) = state.bundles.bundle_pulls.get_mut(&link_id) {
             bp.note_progress(tokio::time::Instant::now());
         }
     }
@@ -222,6 +222,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         let is_part_a = is_pq_bundle_part_a_payload(&raw);
         let is_part_b = is_pq_bundle_part_b_payload(&raw);
         let awaited_peer = state
+            .bundles
             .bundle_pulls
             .get(&link_id)
             .map(|p| (p.peer, p.challenge))
@@ -232,7 +233,11 @@ pub(super) async fn on_resource_data<T: Transport>(
             // this pull bound completes the bundle
             // for the cache.
             let part_a = if is_part_b {
-                state.bundle_pulls.remove(&link_id).and_then(|p| p.part_a)
+                state
+                    .bundles
+                    .bundle_pulls
+                    .remove(&link_id)
+                    .and_then(|p| p.part_a)
             } else {
                 None
             };
@@ -242,7 +247,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                 bind_verified_part_a(
                     &raw,
                     peer,
-                    &mut state.path_table,
+                    &mut state.paths.path_table,
                     &state.store,
                     clock.unix_ms_i64(),
                 )
@@ -252,7 +257,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     &raw,
                     peer,
                     &challenge,
-                    &state.path_table,
+                    &state.paths.path_table,
                     &state.store,
                     clock.unix_ms_i64(),
                 )
@@ -386,7 +391,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                         // a waiting send, and on the
                         // verifying side it
                         // does not exist, by definition.
-                        state.bundle_pulls.remove(&link_id);
+                        state.bundles.bundle_pulls.remove(&link_id);
                         debug!(
                             peer = %hex::encode(peer),
                             "BUNDLE-B-LAZY-PULL: part B not requested — we do not intend to \
@@ -418,7 +423,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             // lives only in the `AwaitingLinkProof` phase, and we are already on
                             // an established Link.
                             let now_b = tokio::time::Instant::now();
-                            state.bundle_pulls.insert(
+                            state.bundles.bundle_pulls.insert(
                                 link_id,
                                 BundlePull {
                                     peer,
@@ -448,7 +453,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             // the next encounter,
                             // the offline path until then
                             // stays fail-closed.
-                            state.bundle_pulls.remove(&link_id);
+                            state.bundles.bundle_pulls.remove(&link_id);
                         }
                     }
                     // ANNOUNCE-A5: encrypting is
@@ -475,7 +480,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     // would read as \"the queue did not
                     // survive a restart\" in
                     // a healthy mechanism.
-                    if state.blocked_sends.contains_key(&peer) {
+                    if state.holds.blocked_sends.contains_key(&peer) {
                         // We take the verified
                         // identity FROM ANYWHERE
                         // (RAM or disk): for a peer
@@ -486,11 +491,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                         // discard the queue.
                         match crate::pq_bundle_session::bound_identity(
                             &peer,
-                            &state.path_table,
+                            &state.paths.path_table,
                             Some(&state.store),
                         ) {
                             Some(bp) => {
-                                let queued = state.blocked_sends.remove(&peer).unwrap_or_default();
+                                let queued =
+                                    state.holds.blocked_sends.remove(&peer).unwrap_or_default();
                                 // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`:
                                 // the queue left RAM —
                                 // we clear the mirror too,
@@ -513,14 +519,14 @@ pub(super) async fn on_resource_data<T: Transport>(
                                         peer,
                                         &bp,
                                         &wire,
-                                        &mut state.blocked_sends,
+                                        &mut state.holds.blocked_sends,
                                         events_tx,
                                         &mut state.store,
                                         clock.unix_ms_i64(),
                                         &mut MetaResourcePush::new(
                                             &state.ratchet_registry,
                                             &state.link_registry,
-                                            &mut state.resource_links,
+                                            &mut state.resources.resource_links,
                                             &mut state.pairs,
                                         ),
                                     )
@@ -552,7 +558,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 // the branch is dead, it will show
                                 // exactly that with a zero, not
                                 // with silence.
-                                let n = state.blocked_sends.get(&peer).map(Vec::len).unwrap_or(0);
+                                let n = state
+                                    .holds
+                                    .blocked_sends
+                                    .get(&peer)
+                                    .map(Vec::len)
+                                    .unwrap_or(0);
                                 if let Some(sink) = events_tx.as_ref() {
                                     sink.note_opportunistic_release_deferred(n);
                                 }
@@ -578,8 +589,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                     // new correspondent would
                     // be lost
                     // for good.
-                    let wires = state.awaiting_sender_bundle.take(&peer);
-                    let background_delivery = state.background_delivery;
+                    let wires = state.holds.awaiting_sender_bundle.take(&peer);
+                    let background_delivery = state.device.background_delivery;
                     replay_held_inbound(
                         clock,
                         peer,
@@ -626,7 +637,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     ) {
                         match state.store.known_dest_forget_unverified(peer) {
                             Ok(true) => {
-                                state.path_table.remove(&peer);
+                                state.paths.path_table.remove(&peer);
                                 warn!(
                                     peer = %hex::encode(peer),
                                     "A6: unverified record refuted by the bundle — forgotten, \
@@ -663,7 +674,11 @@ pub(super) async fn on_resource_data<T: Transport>(
             // a throttled identity gets `0xF6`
             // BEFORE ingest — the envelope is not parsed, and
             // PoW is not counted; the refusal is cheap.
-            if state.propagation_throttle.is_throttled(vi, now_s) {
+            if state
+                .propagation
+                .propagation_throttle
+                .is_throttled(vi, now_s)
+            {
                 send_upload_verdict(
                     &state.link_registry,
                     transport,
@@ -709,7 +724,10 @@ pub(super) async fn on_resource_data<T: Transport>(
                 // feeds the throttle counter (by proven
                 // identity; an anonymous one is a no-op).
                 if ingest.reject().is_some() {
-                    state.propagation_throttle.record_reject(vi, now_s);
+                    state
+                        .propagation
+                        .propagation_throttle
+                        .record_reject(vi, now_s);
                 }
                 // `PKT-F10b-UPLOAD-REJECT-SILENT`: the live
                 // production upload path. The Resource proof above
@@ -845,7 +863,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             // does the ML-KEM/Ed25519 work synchronously — the same shield, the same
             // spawn_blocking as the single-packet path.
             let peer_pubs = ratchet_peer_pub_snapshot(
-                &state.path_table,
+                &state.paths.path_table,
                 state.ratchet_registry.dest_for_link(&link_id),
             );
             let peer_pub_misses = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -982,10 +1000,10 @@ pub(super) async fn on_resource_data<T: Transport>(
                 let ingested = crate::handlers::ingest_link_lxmf(
                     clock,
                     &lxmf_bytes,
-                    &state.path_table,
+                    &state.paths.path_table,
                     Some(&state.store),
                     me,
-                    state.background_delivery,
+                    state.device.background_delivery,
                     rhash_hex,
                 );
                 // A message held for its sender's bundle keeps its pair
@@ -1028,11 +1046,11 @@ pub(super) async fn on_resource_data<T: Transport>(
                         // argument is easier to mix up
                         // than to make the query.
                         let known = crate::held_inbound::sender_knowledge(
-                            &state.path_table,
+                            &state.paths.path_table,
                             &lxmf.source_hash,
                             &lxmf_bytes,
                         );
-                        let held = state.awaiting_sender_bundle.hold(
+                        let held = state.holds.awaiting_sender_bundle.hold(
                             lxmf.source_hash,
                             lxmf_bytes.clone(),
                             tokio::time::Instant::now(),
@@ -1077,8 +1095,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                         let src = lxmf.source_hash;
                         let now = tokio::time::Instant::now();
                         if let (false, PqReadiness::NeedsBundle(core_pub)) = (
-                            state.bundle_relay.is_owner_busy(&src, now),
-                            pq_readiness(&src, &state.path_table, &state.store),
+                            state.bundles.bundle_relay.is_owner_busy(&src, now),
+                            pq_readiness(&src, &state.paths.path_table, &state.store),
                         ) {
                             let noted = note_prekey_intent(&state.store, src, PullIntent::ToVerify);
                             initiate_bundle_pull(
@@ -1087,8 +1105,8 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 PqBundleWant::Verify,
                                 noted,
                                 transport,
-                                &state.bundle_relay,
-                                &mut state.bundle_pulls,
+                                &state.bundles.bundle_relay,
+                                &mut state.bundles.bundle_pulls,
                                 events_tx,
                             )
                             .await;
@@ -1103,16 +1121,16 @@ pub(super) async fn on_resource_data<T: Transport>(
                             &lxmf,
                             &mut GroupMetaCtx {
                                 store: &mut state.store,
-                                path_table: &state.path_table,
+                                path_table: &state.paths.path_table,
                                 group_registry: &mut state.group_registry,
-                                blocked_sends: &mut state.blocked_sends,
-                                background_delivery: state.background_delivery,
+                                blocked_sends: &mut state.holds.blocked_sends,
+                                background_delivery: state.device.background_delivery,
                                 from_storage_node,
                             },
                             &mut MetaResourcePush::new(
                                 &state.ratchet_registry,
                                 &state.link_registry,
-                                &mut state.resource_links,
+                                &mut state.resources.resource_links,
                                 &mut state.pairs,
                             ),
                         )
@@ -1144,11 +1162,11 @@ pub(super) async fn on_resource_data<T: Transport>(
                             events_tx,
                             clock.unix_ms_i64(),
                             &mut state.store,
-                            &mut state.blocked_sends,
+                            &mut state.holds.blocked_sends,
                             &mut MetaResourcePush::new(
                                 &state.ratchet_registry,
                                 &state.link_registry,
-                                &mut state.resource_links,
+                                &mut state.resources.resource_links,
                                 &mut state.pairs,
                             ),
                         )
@@ -1174,7 +1192,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         // the same discriminator marks that the bytes
         // are at the node. Before this, the
         // `Accepted` verdict from it was a lie by construction.
-        let is_upload_to_node = match state.tracked_uploads.get_mut(&link_id) {
+        let is_upload_to_node = match state.resources.tracked_uploads.get_mut(&link_id) {
             Some(t) => {
                 t.bytes_delivered = true;
                 true
@@ -1202,8 +1220,8 @@ pub(super) async fn on_resource_data<T: Transport>(
         // a lie. What is needed here is not a teardown
         // of the Link but the question "is anything
         // left?"
-        if link_resource_context_is_idle(&state.resource_links, &link_id) {
-            state.resource_links.remove(&link_id);
+        if link_resource_context_is_idle(&state.resources.resource_links, &link_id) {
+            state.resources.resource_links.remove(&link_id);
         }
         if is_upload_to_node {
             debug!(
@@ -1262,7 +1280,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         // is nothing to offer, and keeping the pair would be a trace with no
         // purpose.
         if let Ok(tid) = <[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
-            state.peer_origins.forget(&tid);
+            state.propagation.peer_origins.forget(&tid);
         }
         // `PKT-F10d` G1: the context is cleared only
         // if nothing is left on the Link.
@@ -1278,8 +1296,8 @@ pub(super) async fn on_resource_data<T: Transport>(
         // Link, UPLOADS its mail and at once
         // DOWNLOADS it, lost the upload on
         // the first proof of the sync.
-        if link_resource_context_is_idle(&state.resource_links, &link_id) {
-            state.resource_links.remove(&link_id);
+        if link_resource_context_is_idle(&state.resources.resource_links, &link_id) {
+            state.resources.resource_links.remove(&link_id);
         }
     }
     // MSGR-ATTACH-progress: emit after each REQ batch.

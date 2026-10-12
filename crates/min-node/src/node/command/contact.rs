@@ -24,7 +24,7 @@ pub(super) fn forget(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
             None
         }
     };
-    let path_removed = state.path_table.remove(&peer_hash);
+    let path_removed = state.paths.path_table.remove(&peer_hash);
     let ratchet_removed = state.ratchet_registry.remove(&peer_hash);
     info!(
         peer = %hex::encode(peer_hash),
@@ -80,6 +80,7 @@ pub(super) async fn request_pq_bundle<T: Transport>(
     // a PathRequest: fetching the bundle is for someone we have already seen
     // (lazy trigger on send — A4).
     let peer_pub = state
+        .paths
         .path_table
         .get(&dest_hash)
         .map(|e| e.public_identity.clone())
@@ -104,8 +105,8 @@ pub(super) async fn request_pq_bundle<T: Transport>(
                 PqBundleWant::Verify,
                 noted,
                 transport,
-                &state.bundle_relay,
-                &mut state.bundle_pulls,
+                &state.bundles.bundle_relay,
+                &mut state.bundles.bundle_pulls,
                 events_tx,
             )
             .await
@@ -188,13 +189,13 @@ pub(super) async fn resolve<T: Transport>(
     // shared", node.rs tick/propagation) — we do not spawn uncapped announces.
     let now_rc = clock.now();
     let raw = crate::handlers::announce_wire_observed(
-        &build_self_announce(me, &state.announce_app_data, my_lxmf_dest, clock),
+        &build_self_announce(me, &state.announce.announce_app_data, my_lxmf_dest, clock),
         "resolve-contact",
     );
     let bytes = raw.len() as u64;
-    let n_ann = if state.announce_limiter.can_send(now_rc, bytes) {
+    let n_ann = if state.announce.announce_limiter.can_send(now_rc, bytes) {
         let n = transport.broadcast(raw).await;
-        state.announce_limiter.record_sent(now_rc, bytes);
+        state.announce.announce_limiter.record_sent(now_rc, bytes);
         n
     } else {
         if let Some(sink) = &events_tx {
@@ -203,7 +204,7 @@ pub(super) async fn resolve<T: Transport>(
         tracing::debug!("ResolveContact self-announce skipped (announce rate-cap)");
         0
     };
-    let had_path = state.path_table.get(&dest_hash).is_some();
+    let had_path = state.paths.path_table.get(&dest_hash).is_some();
     if !had_path {
         broadcast_path_request(dest_hash, transport).await;
     }
@@ -215,7 +216,7 @@ pub(super) async fn resolve<T: Transport>(
     // "this is my correspondent", not "download 5003 bytes".
     let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
     if let Some((bound_pub, noted)) =
-        plan_prekey_top_up(dest_hash, &state.store, &state.path_table, noted)
+        plan_prekey_top_up(dest_hash, &state.store, &state.paths.path_table, noted)
     {
         initiate_bundle_pull(
             dest_hash,
@@ -223,8 +224,8 @@ pub(super) async fn resolve<T: Transport>(
             PqBundleWant::Prekey,
             noted,
             transport,
-            &state.bundle_relay,
-            &mut state.bundle_pulls,
+            &state.bundles.bundle_relay,
+            &mut state.bundles.bundle_pulls,
             events_tx,
         )
         .await;

@@ -3673,7 +3673,7 @@ async fn relay_packet<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let relay = &mut state.relay;
-    let path_table = &state.path_table;
+    let path_table = &state.paths.path_table;
     match packet {
         IncomingPacket::Announce(a) => {
             // ANNOUNCE-A6 (SEC-ANNOUNCE-RELAY-PREVERIFY):
@@ -4043,64 +4043,56 @@ fn lp_matches_pending_handshake(
 /// Interval` timers and `commands` (each touched by exactly one `select!`
 /// arm, no benefit to moving them).
 struct NodeLoopState {
-    path_table: PathTable,
+    paths: PathState,
     group_registry: crate::group_session::GroupRegistry,
     store: min_store::Store,
     link_registry: LinkRegistry,
     ratchet_registry: RatchetRegistry,
+    resources: ResourceState,
+    propagation: PropagationState,
+    pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    pq_link_state: crate::pq_link::PqLinkState,
+    relay: RelayState<TransportAddr>,
+    announce: AnnounceState,
+    nonce_tracker: crate::nonce_cache::NonceTracker,
+    bundles: BundleState,
+    holds: HoldState,
+    delivery: DeliveryState,
+    device: DeviceState,
+    /// `LINK-PQ-UPGRADE`: pending requests, stage crypto and R's budgets.
+    link_pq: crate::link_pq::LinkPqEngine,
+    /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
+    /// post-quantum — what each one will do, and nothing it may do before.
+    client_legs: crate::client_channel::ClientLegs,
+    /// `CHANNEL-S1`: hosted channels and card fetches.
+    channels: channel::Channels,
+    /// TASK-170: pair secrets both ways and their deferred sidecar write.
+    pairs: crate::pair_store::NodePairs,
+}
+
+/// Paths: the table, the resolves in flight, the answers we owe.
+struct PathState {
+    path_table: PathTable,
+    pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
+    pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant>,
+}
+
+/// Resource transfers: per-Link contexts, the receive budget, tracked uploads.
+struct ResourceState {
     resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    resource_budget: crate::resource_budget::GlobalRxBudget,
+    tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+}
+
+/// Propagation: mailbox sync with our node, and peer sync between nodes.
+struct PropagationState {
     sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     /// `BOOT-SYNC-FAILURE-NEVER-RETRIED`: whether a mailbox sync is still owed.
     sync_debt: crate::sync_debt::SyncDebt,
-    pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
-    pq_link_state: crate::pq_link::PqLinkState,
-    pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
-    pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant>,
-    relay: RelayState<TransportAddr>,
-    announce_limiter: AnnounceRateLimiter,
-    announce_per_source_rl: IncomingPerSourceLimiter,
-    announce_verify_budget: AnnounceVerifyBudget,
-    held_announces: crate::announce_hold::HeldAnnounces,
-    path_answer_rl: IncomingPerSourceLimiter,
-    resource_budget: crate::resource_budget::GlobalRxBudget,
     propagation_throttle: crate::propagation::PropagationThrottle,
-    nonce_tracker: crate::nonce_cache::NonceTracker,
-    tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
-    bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    /// `ANNOUNCE-A3b`: "this bundle on this Link has already been handed out".
-    ///
-    /// The key is the triple `(Link, REQUESTED ADDRESS, part)`, and the address in
-    /// it appeared as the tail of `PROP-PEER-KEY-FROM-BUNDLE`: one identity has two
-    /// addresses (delivery and storage), one and the same node answers for both,
-    /// and the pair `(Link, part)` silently swallowed the second request for part
-    /// A under the other address. The asker got nothing and waited for a timeout.
-    bundle_served:
-        std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], [u8; ADDRESS_LEN], u8)>,
-    awaiting_sender_bundle: crate::held_inbound::HeldInbound,
-    held_driven_at: tokio::time::Instant,
-    blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
-    blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
-    delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]>,
-    /// §16.4 D4: recipients whose delivery upgrade failed, and the pause the
-    /// backlog tick keeps before trying them again. The recipient's announce
-    /// and its next successful upgrade clear the entry.
-    delivery_retry: HashMap<[u8; ADDRESS_LEN], crate::client_channel::DeliveryRetry>,
-    pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
-    pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
-    background_delivery: bool,
-    background_resend: bool,
-    /// `TRANSPORT-BATTERY-AWARE`: gentle-relay power state. Mutated only by
-    /// `NodeCommand::SetPowerState` (mirror `background_delivery`), read
-    /// only by the relay gate (`power::should_relay`).
-    power_state: crate::power::PowerState,
-    profile_status: String,
-    announce_app_data: Vec<u8>,
-    delivery_kick: bool,
     /// The start-of-session path request to our propagation node was sent
     /// (`recv_announce::request_node_path_at_start`).
     node_path_requested: bool,
-    /// `LINK-PQ-UPGRADE`: pending requests, stage crypto and R's budgets.
-    link_pq: crate::link_pq::LinkPqEngine,
     /// `PROP-PEER-PQ-CHANNEL`: the boundary to the peers — which peer has a
     /// session, and what is held for one that has not.
     peer_channels: crate::peer_channel::PeerChannels,
@@ -4115,19 +4107,67 @@ struct NodeLoopState {
     /// `PROP-PEER-SYNC-DRIVER` (decision F4(b)): which peer an envelope came
     /// from, in memory only, so it is not offered back to it.
     peer_origins: crate::peer_sync::PeerOrigins,
-    /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
-    /// post-quantum — what each one will do, and nothing it may do before.
-    client_legs: crate::client_channel::ClientLegs,
-    /// `CHANNEL-S1`: hosted channels and card fetches.
-    channels: channel::Channels,
-    /// TASK-170: pair secrets both ways and their deferred sidecar write.
-    pairs: crate::pair_store::NodePairs,
+}
+
+/// Announces: rate limits, verify budget, held announces, our app data.
+struct AnnounceState {
+    announce_limiter: AnnounceRateLimiter,
+    announce_per_source_rl: IncomingPerSourceLimiter,
+    announce_verify_budget: AnnounceVerifyBudget,
+    held_announces: crate::announce_hold::HeldAnnounces,
+    path_answer_rl: IncomingPerSourceLimiter,
+    announce_app_data: Vec<u8>,
+}
+
+/// PQ bundles: pulls in flight, what was served, the relay and serve budgets.
+struct BundleState {
+    bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    /// `ANNOUNCE-A3b`: "this bundle on this Link has already been handed out".
+    ///
+    /// The key is the triple `(Link, REQUESTED ADDRESS, part)`, and the address in
+    /// it appeared as the tail of `PROP-PEER-KEY-FROM-BUNDLE`: one identity has two
+    /// addresses (delivery and storage), one and the same node answers for both,
+    /// and the pair `(Link, part)` silently swallowed the second request for part
+    /// A under the other address. The asker got nothing and waited for a timeout.
+    bundle_served:
+        std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], [u8; ADDRESS_LEN], u8)>,
     /// TASK-170 §3.0 step 4c: this node's own bundle for the push onto its
     /// storage node, and what each node was pushed.
     bundle_relay: crate::bundle_relay::RelayState,
     /// TASK-170 §3.0 step 4c-3: what this node answered about bundles in
     /// the current serve window.
     bundle_serve: crate::bundle_serve::ServeBudget,
+}
+
+/// `ANNOUNCE-A5` holds: sends and inbound waiting for a sender's bundle.
+struct HoldState {
+    awaiting_sender_bundle: crate::held_inbound::HeldInbound,
+    held_driven_at: tokio::time::Instant,
+    blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+}
+
+/// Delivery: the backlog, retries, the kick, secure sessions being set up.
+struct DeliveryState {
+    delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]>,
+    /// §16.4 D4: recipients whose delivery upgrade failed, and the pause the
+    /// backlog tick keeps before trying them again. The recipient's announce
+    /// and its next successful upgrade clear the entry.
+    delivery_retry: HashMap<[u8; ADDRESS_LEN], crate::client_channel::DeliveryRetry>,
+    pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    delivery_kick: bool,
+}
+
+/// Device settings set by commands: background modes, power, profile status.
+struct DeviceState {
+    background_delivery: bool,
+    background_resend: bool,
+    /// `TRANSPORT-BATTERY-AWARE`: gentle-relay power state. Mutated only by
+    /// `NodeCommand::SetPowerState` (mirror `background_delivery`), read
+    /// only by the relay gate (`power::should_relay`).
+    power_state: crate::power::PowerState,
+    profile_status: String,
 }
 
 /// What `node_loop` hands its arm handlers besides `NodeLoopState`: fixed
@@ -4752,59 +4792,75 @@ pub async fn node_loop<T: Transport>(
     }
 
     let mut state = NodeLoopState {
-        path_table,
+        paths: PathState {
+            path_table,
+            pending_path,
+            pending_path_answers,
+        },
         group_registry,
         store,
         link_registry,
         ratchet_registry,
-        resource_links,
-        sync_links,
-        sync_debt: Default::default(),
+        resources: ResourceState {
+            resource_links,
+            resource_budget,
+            tracked_uploads,
+        },
+        propagation: PropagationState {
+            sync_links,
+            sync_debt: Default::default(),
+            propagation_throttle,
+            node_path_requested: false,
+            peer_channels: Default::default(),
+            peer_table,
+            peer_rounds: Default::default(),
+            peer_origins: Default::default(),
+        },
         pending_ratchet_links,
         pq_link_state,
-        pending_path,
-        pending_path_answers,
         relay,
-        announce_limiter,
-        announce_per_source_rl,
-        announce_verify_budget,
-        held_announces: crate::announce_hold::HeldAnnounces::default(),
-        path_answer_rl,
-        resource_budget,
-        propagation_throttle,
+        announce: AnnounceState {
+            announce_limiter,
+            announce_per_source_rl,
+            announce_verify_budget,
+            held_announces: crate::announce_hold::HeldAnnounces::default(),
+            path_answer_rl,
+            announce_app_data,
+        },
         nonce_tracker,
-        tracked_uploads,
-        bundle_pulls,
-        bundle_served,
-        awaiting_sender_bundle,
-        held_driven_at,
-        blocked_sends,
-        blocked_since,
-        delivery_backlog,
-        delivery_retry: HashMap::new(),
-        pending_secure_establish,
-        pending_secure_send,
-        background_delivery,
-        background_resend,
-        power_state,
-        profile_status,
-        announce_app_data,
-        delivery_kick,
-        node_path_requested: false,
+        bundles: BundleState {
+            bundle_pulls,
+            bundle_served,
+            bundle_relay: Default::default(),
+            bundle_serve: Default::default(),
+        },
+        holds: HoldState {
+            awaiting_sender_bundle,
+            held_driven_at,
+            blocked_sends,
+            blocked_since,
+        },
+        delivery: DeliveryState {
+            delivery_backlog,
+            delivery_retry: HashMap::new(),
+            pending_secure_establish,
+            pending_secure_send,
+            delivery_kick,
+        },
+        device: DeviceState {
+            background_delivery,
+            background_resend,
+            power_state,
+            profile_status,
+        },
         link_pq: crate::link_pq::LinkPqEngine::new(crate::link_pq::LinkPqSettings::from_config(
             &config,
         )),
-        peer_channels: Default::default(),
-        peer_table,
-        peer_rounds: Default::default(),
-        peer_origins: Default::default(),
         client_legs: Default::default(),
         channels: Default::default(),
         pairs,
-        bundle_relay: Default::default(),
-        bundle_serve: Default::default(),
     };
-    state.bundle_relay.own = Some(crate::bundle_relay::OwnCached::build(
+    state.bundles.bundle_relay.own = Some(crate::bundle_relay::OwnCached::build(
         &me,
         &my_lxmf_dest,
         &own_prekeys,
@@ -4859,7 +4915,7 @@ pub async fn node_loop<T: Transport>(
         state.group_registry.journal_unsaved(
             &state.store,
             &me,
-            state.background_delivery,
+            state.device.background_delivery,
             clock.unix_ms_i64(),
         );
         // Boot, the tick, unlock and serving part B all rotate; reading the
@@ -4917,9 +4973,9 @@ pub async fn node_loop<T: Transport>(
         // `KP_REQ_RETRY_INTERVAL`.
         _ = blocked_pull_tick.tick(),
             if blocked_send_needs_pull(
-                &state.blocked_sends,
-                &state.bundle_pulls,
-                &state.bundle_relay,
+                &state.holds.blocked_sends,
+                &state.bundles.bundle_pulls,
+                &state.bundles.bundle_relay,
                 tokio::time::Instant::now(),
             ) => {
             drive_blocked_sends(
@@ -5015,7 +5071,7 @@ pub async fn node_loop<T: Transport>(
         // `PROP-PEER-SYNC-DRIVER`: side A's own driver. The guard keeps a node
         // without peers asleep — it has nobody to sync with, and an arm that
         // fires anyway would cost a wake-up per interval on a phone.
-        _ = tokio::time::sleep_until(peer_sync_at), if !state.peer_table.is_empty() => {
+        _ = tokio::time::sleep_until(peer_sync_at), if !state.propagation.peer_table.is_empty() => {
             peer_sync_at = tokio::time::Instant::now()
                 + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
             peer_sync::on_peer_sync_tick(&env, &transport, &mut state)
@@ -5349,7 +5405,7 @@ async fn announce_a4_gate<T: Transport>(
     let Some(peer) = state.ratchet_registry.dest_for_link(&link_id) else {
         return false;
     };
-    let PqReadiness::NeedsBundle(core) = pq_readiness(&peer, &state.path_table, &state.store)
+    let PqReadiness::NeedsBundle(core) = pq_readiness(&peer, &state.paths.path_table, &state.store)
     else {
         return false;
     };
@@ -5370,8 +5426,8 @@ async fn announce_a4_gate<T: Transport>(
         PqBundleWant::Verify,
         noted,
         transport,
-        &state.bundle_relay,
-        &mut state.bundle_pulls,
+        &state.bundles.bundle_relay,
+        &mut state.bundles.bundle_pulls,
         events_tx,
     )
     .await;
@@ -5405,7 +5461,7 @@ async fn apply_ratchet_actions<T: Transport>(
             } => {
                 send_ratchet_stage(
                     transport,
-                    &mut state.resource_links,
+                    &mut state.resources.resource_links,
                     lid,
                     my_dir,
                     wrapper_flags,
@@ -5427,7 +5483,7 @@ async fn apply_ratchet_actions<T: Transport>(
                 // PKT-F19: this peer's rows are sendable again: lift the backoff
                 // and push them through with the nearest flush tick.
                 redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
-                state.delivery_kick = true;
+                state.delivery.delivery_kick = true;
                 emit(
                     events_tx,
                     NodeEvent::SecureSessionEstablished { dest_hash, role },
@@ -5940,8 +5996,9 @@ async fn begin_secure_establish<T: Transport>(
 /// `EstablishSecureSession` (A5), which has neither but asked for the session,
 /// and the request outlives the bundle pull.
 fn send_waits_for_session(state: &NodeLoopState, peer: &[u8; ADDRESS_LEN]) -> bool {
-    state.pending_secure_establish.contains_key(peer)
+    state.delivery.pending_secure_establish.contains_key(peer)
         || state
+            .delivery
             .pending_secure_send
             .get(peer)
             .is_some_and(|q| !q.is_empty())
@@ -5970,9 +6027,9 @@ async fn resume_send_after_bundle<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    state.bundle_relay.end_send_wait(&peer);
+    state.bundles.bundle_relay.end_send_wait(&peer);
     let waiting = send_waits_for_session(state, &peer);
-    state.pending_secure_establish.remove(&peer);
+    state.delivery.pending_secure_establish.remove(&peer);
     if !waiting {
         return;
     }
@@ -5985,7 +6042,7 @@ async fn resume_send_after_bundle<T: Transport>(
         return;
     }
     let now = tokio::time::Instant::now();
-    if let Some(queue) = state.pending_secure_send.get_mut(&peer) {
+    if let Some(queue) = state.delivery.pending_secure_send.get_mut(&peer) {
         for item in queue.iter_mut() {
             item.enqueued_at = now;
         }
@@ -6000,11 +6057,11 @@ async fn resume_send_after_bundle<T: Transport>(
         &mut state.ratchet_registry,
         transport,
         &mut state.pending_ratchet_links,
-        &mut state.bundle_relay,
-        &mut state.bundle_pulls,
+        &mut state.bundles.bundle_relay,
+        &mut state.bundles.bundle_pulls,
         events_tx,
         &mut state.store,
-        &state.path_table,
+        &state.paths.path_table,
         &state.client_legs,
         true,
     )
@@ -6221,11 +6278,11 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
 ) -> (min_store::Store, RatchetRegistry) {
     // `link_registry`/`resource_links` are not read here: the only chain that needed
     // them (`handle_send_secure`) now takes `state` as a whole and fetches them itself.
-    let pending_secure_send = &mut state.pending_secure_send;
+    let pending_secure_send = &mut state.delivery.pending_secure_send;
     let pending_ratchet_links = &mut state.pending_ratchet_links;
-    let bundle_pulls = &mut state.bundle_pulls;
-    let pending_secure_establish = &mut state.pending_secure_establish;
-    let path_table = &state.path_table;
+    let bundle_pulls = &mut state.bundles.bundle_pulls;
+    let pending_secure_establish = &mut state.delivery.pending_secure_establish;
+    let path_table = &state.paths.path_table;
     let client_legs = &state.client_legs;
     let SendRequest {
         send_id,
@@ -6378,7 +6435,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
                 PqBundleWant::Prekey,
                 noted,
                 transport,
-                &state.bundle_relay,
+                &state.bundles.bundle_relay,
                 bundle_pulls,
                 events_tx,
             )
@@ -6482,7 +6539,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
             &mut registry,
             transport,
             pending_ratchet_links,
-            &mut state.bundle_relay,
+            &mut state.bundles.bundle_relay,
             bundle_pulls,
             events_tx,
             &mut store,
@@ -6653,6 +6710,7 @@ async fn delivery_tick<T: Transport>(
         // the first REQ is always non-zero, and a tick that fell into it started a
         // second transfer.
         let resource_in_flight = state
+            .resources
             .resource_links
             .values()
             .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
@@ -6668,6 +6726,7 @@ async fn delivery_tick<T: Transport>(
         // `forget_link_satellites` removes the record when the Link dies, so "the verdict
         // will never come" automatically opens the gate again.
         let awaiting_upload_verdict = state
+            .resources
             .tracked_uploads
             .values()
             .any(|u| u.outbox_id == row.id);
@@ -6684,7 +6743,7 @@ async fn delivery_tick<T: Transport>(
             // owned data.
             let target = offline_target(
                 row.dest_hash,
-                &state.path_table,
+                &state.paths.path_table,
                 &store,
                 propagation_cfg,
                 events_tx,
@@ -7521,7 +7580,7 @@ async fn transmit_secure_lxmf<T: Transport>(
     state: &mut NodeLoopState,
 ) -> (min_store::Store, RatchetRegistry) {
     let link_registry = &mut state.link_registry;
-    let resource_links = &mut state.resource_links;
+    let resource_links = &mut state.resources.resource_links;
     let outbox_id = outbox.map(|(id, _)| id);
     // `PKT-F12-mtu-policy` (decision 2026-07-31): the size selects the TRANSPORT,
     // not a verdict. What did not fit into a single packet goes as a Resource over the
@@ -7932,7 +7991,7 @@ async fn drive_pending_path<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let pending_path = &mut state.pending_path;
+    let pending_path = &mut state.paths.pending_path;
     let store = &mut state.store;
     if pending_path.is_empty() {
         return;
@@ -8396,7 +8455,7 @@ async fn try_pq_offline_propagation<T: Transport>(
     let facts = pq_upgrade::responder_facts(
         &node_dest,
         crate::link_pq::PqLeg::Client,
-        &state.path_table,
+        &state.paths.path_table,
         store,
     );
     let send_id = item.send_id.to_string();
@@ -8608,7 +8667,7 @@ async fn deliver_propagation_queue<T: Transport>(
         let facts = pq_upgrade::responder_facts(
             &dest_hash,
             crate::link_pq::PqLeg::Delivery,
-            &state.path_table,
+            &state.paths.path_table,
             &state.store,
         );
         let leg = crate::client_channel::ClientLeg::Deliver {
@@ -8725,7 +8784,7 @@ async fn begin_propagation_sync<T: Transport>(
     // `client_legs` together with the wait itself: the leg now waits not for `LinkProof` but
     // for the upgrade. The question is the same, "is a round already under way?", and the
     // price of the second one grew from 212 B to 16.5 KB.
-    if state.client_legs.is_syncing() || !state.sync_links.is_empty() {
+    if state.client_legs.is_syncing() || !state.propagation.sync_links.is_empty() {
         debug!("PKT-F10d G1: sync to the propagation node already running, not starting a second");
         return;
     }
@@ -8747,7 +8806,7 @@ async fn begin_propagation_sync<T: Transport>(
     // path request from here: we have neither the node's identity nor a reason to think it
     // exists at all. G6: the node could have declared that it no longer stores mail; going
     // to it means spending air on a certain refusal.
-    let node_known = match state.path_table.get(&node_dest) {
+    let node_known = match state.paths.path_table.get(&node_dest) {
         None => {
             no_node("path to the propagation node unknown (no card for it)");
             return;
@@ -8766,15 +8825,19 @@ async fn begin_propagation_sync<T: Transport>(
     let facts = pq_upgrade::responder_facts(
         &node_dest,
         crate::link_pq::PqLeg::Client,
-        &state.path_table,
+        &state.paths.path_table,
         &state.store,
     );
     let response_wait = crate::link_budget::link_proof_wait(
         RESOURCE_LINK_TTL_BASE,
-        crate::link_budget::hops_to(&node_dest, Some(&state.path_table), Some(&state.store)),
+        crate::link_budget::hops_to(
+            &node_dest,
+            Some(&state.paths.path_table),
+            Some(&state.store),
+        ),
     );
     // From here on the sync is owed until the node says there is no more.
-    state.sync_debt.started();
+    state.propagation.sync_debt.started();
     let leg = crate::client_channel::ClientLeg::Sync {
         my_dest: my_lxmf_dest.hash,
         node: node_dest,
@@ -8835,7 +8898,7 @@ async fn send_sync_request<T: Transport>(
         Some(req.encode()),
     );
     transport.broadcast(pkt.to_bytes()).await;
-    if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+    if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
         sync_state.awaiting = request_id;
         // `PKT-F10d-G1-SYNC-NO-TIMEOUT`: the wait window is counted from the moment the request
         // leaves, not from the Link coming up. Otherwise the second phase (the bodies) would get
@@ -8929,14 +8992,14 @@ async fn serve_sync_request<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let link_registry = &state.link_registry;
-    let resource_links = &mut state.resource_links;
+    let resource_links = &mut state.resources.resource_links;
     // `&mut` for the same reason as `begin_propagation_sync`: `&Store` is not `Send`.
     let store = &mut state.store;
-    let path_table = &state.path_table;
+    let path_table = &state.paths.path_table;
     // `SYNC-REJECTS-DO-NOT-FEED-THROTTLE`: `&mut`, because this leg not only reads the counter
     // but feeds it. Otherwise the operator's only lever on the frequency of `/get` would not
     // act at all.
-    let throttle = &mut state.propagation_throttle;
+    let throttle = &mut state.propagation.propagation_throttle;
     use crate::propagation_sync::{
         SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
     };
@@ -9149,7 +9212,7 @@ async fn advance_sync_response<T: Transport>(
         SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, MAX_SYNC_ROUNDS,
     };
 
-    let Some(sync_state) = state.sync_links.get(&link_id) else {
+    let Some(sync_state) = state.propagation.sync_links.get(&link_id) else {
         return;
     };
     if resp.request_id != sync_state.awaiting {
@@ -9178,7 +9241,7 @@ async fn advance_sync_response<T: Transport>(
     let parsed = match decoded {
         Ok(p) => p,
         Err(reason) => {
-            state.sync_links.remove(&link_id);
+            state.propagation.sync_links.remove(&link_id);
             emit(events_tx, fail(reason));
             return;
         }
@@ -9197,7 +9260,7 @@ async fn advance_sync_response<T: Transport>(
                 match crate::link_state::build_identify_packet(link_id, &dk, me) {
                     Ok(pkt) => {
                         transport.broadcast(pkt.to_bytes()).await;
-                        if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+                        if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
                             sync_state.identify_retried = true;
                         }
                         if send_sync_request(link_id, &req, transport, clock, state).await {
@@ -9207,7 +9270,7 @@ async fn advance_sync_response<T: Transport>(
                             );
                             return;
                         }
-                        state.sync_links.remove(&link_id);
+                        state.propagation.sync_links.remove(&link_id);
                         emit(
                             events_tx,
                             fail("Link vanished before the repeated request".into()),
@@ -9227,7 +9290,7 @@ async fn advance_sync_response<T: Transport>(
             status = ?parsed.status,
             "PKT-F10d G1: node refused the sync"
         );
-        state.sync_links.remove(&link_id);
+        state.propagation.sync_links.remove(&link_id);
         emit(events_tx, fail(parsed.status.reason().to_string()));
         return;
     }
@@ -9239,7 +9302,7 @@ async fn advance_sync_response<T: Transport>(
             // for "how many are left" (see `MAX_SYNC_ROUNDS`).
             let page_was_full = parsed.entries.len() >= MAX_SYNC_IDS;
             let (want, is_continuation): (Vec<_>, bool) = {
-                let Some(sync_state) = state.sync_links.get(&link_id) else {
+                let Some(sync_state) = state.propagation.sync_links.get(&link_id) else {
                     return;
                 };
                 (
@@ -9257,8 +9320,8 @@ async fn advance_sync_response<T: Transport>(
                 // Either the queue is empty, or the node repeated a page already requested (an old
                 // node does not exclude what is in flight). In both cases there is nothing to ask
                 // for, and the sync is finished at this point.
-                state.sync_links.remove(&link_id);
-                state.sync_debt.finished();
+                state.propagation.sync_links.remove(&link_id);
+                state.propagation.sync_debt.finished();
                 // An empty CONTINUATION page is an artifact of the protocol, not news: it arrives
                 // exactly when the queue depth is a multiple of the page ceiling, and "0 available"
                 // would appear in the UI right after the mail was collected successfully. The FIRST
@@ -9280,14 +9343,14 @@ async fn advance_sync_response<T: Transport>(
             let wanted = want.len() as u32;
             let req = SyncRequest::want(my_dest, want);
             if !send_sync_request(link_id, &req, transport, clock, state).await {
-                state.sync_links.remove(&link_id);
+                state.propagation.sync_links.remove(&link_id);
                 emit(
                     events_tx,
                     fail("Link vanished before the bodies request".into()),
                 );
                 return;
             }
-            if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+            if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
                 // Remember exactly what went out on the wire (`SyncRequest::want` cuts to its own
                 // ceiling itself); otherwise the client would count as requested what it did not
                 // ask
@@ -9340,13 +9403,13 @@ async fn advance_sync_response<T: Transport>(
             // the bodies that have already arrived will remain. How many transfers may fly at the
             // same
             // time is limited by [`MAX_SYNC_ROUNDS`].
-            let (more, rounds) = match state.sync_links.get(&link_id) {
+            let (more, rounds) = match state.propagation.sync_links.get(&link_id) {
                 Some(sync_state) => (sync_state.more_expected, sync_state.list_rounds),
                 None => return,
             };
             if !more {
-                state.sync_links.remove(&link_id);
-                state.sync_debt.finished();
+                state.propagation.sync_links.remove(&link_id);
+                state.propagation.sync_debt.finished();
                 return;
             }
             if rounds >= MAX_SYNC_ROUNDS {
@@ -9356,8 +9419,11 @@ async fn advance_sync_response<T: Transport>(
                     "PKT-F10d G1: page ceiling of one sync — the remainder will be taken by the \
                         continuation"
                 );
-                state.sync_links.remove(&link_id);
-                state.sync_debt.cut_by_cap(tokio::time::Instant::now());
+                state.propagation.sync_links.remove(&link_id);
+                state
+                    .propagation
+                    .sync_debt
+                    .cut_by_cap(tokio::time::Instant::now());
                 return;
             }
             // The page count is kept HERE, where a page is actually requested, and not in the List
@@ -9367,12 +9433,12 @@ async fn advance_sync_response<T: Transport>(
             // itself: a node that answers `op=Want` also to a list would keep the client in this
             // leg with a
             // counter stuck at zero forever, and the continuation would become endless.
-            if let Some(sync_state) = state.sync_links.get_mut(&link_id) {
+            if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
                 sync_state.list_rounds = sync_state.list_rounds.saturating_add(1);
             }
             let req = SyncRequest::list(my_dest);
             if !send_sync_request(link_id, &req, transport, clock, state).await {
-                state.sync_links.remove(&link_id);
+                state.propagation.sync_links.remove(&link_id);
                 emit(
                     events_tx,
                     fail("Link vanished before the next page request".into()),
@@ -9429,11 +9495,11 @@ async fn ingest_secure_app_body<T: Transport>(
     pending_acks: &mut Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
     state: &mut NodeLoopState,
 ) {
-    let path_table = &state.path_table;
+    let path_table = &state.paths.path_table;
     let store = &mut state.store;
     let group_registry = &mut state.group_registry;
-    let blocked_sends = &mut state.blocked_sends;
-    let background_delivery = state.background_delivery;
+    let blocked_sends = &mut state.holds.blocked_sends;
+    let background_delivery = state.device.background_delivery;
     // MSGR-DELIVERY: the hash of exactly that signed wire which the sender hashed.
     let msg_hash = min_identity::truncated_hash(plaintext);
     let Some(lxmf) = crate::handlers::ingest_link_lxmf(
@@ -9472,7 +9538,7 @@ async fn ingest_secure_app_body<T: Transport>(
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     let consumed = handle_incoming_group_meta_pushing(
@@ -9787,11 +9853,11 @@ async fn send_signed_row<T: Transport>(
         events_tx,
         now_ms,
         &mut state.store,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -9829,9 +9895,11 @@ async fn send_sealed_row<T: Transport>(
     now_ms: i64,
     state: &mut NodeLoopState,
 ) {
-    let Some(identity) =
-        crate::pq_bundle_session::bound_identity(&row.dest, &state.path_table, Some(&state.store))
-    else {
+    let Some(identity) = crate::pq_bundle_session::bound_identity(
+        &row.dest,
+        &state.paths.path_table,
+        Some(&state.store),
+    ) else {
         debug!(
             outbox_id = row.outbox_id,
             dest = %hex::encode(row.dest),
@@ -9871,7 +9939,7 @@ async fn handle_send_edit_or_delete<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let path_table = &state.path_table;
+    let path_table = &state.paths.path_table;
     let store = &mut state.store;
     let now_ms = clock.unix_ms_i64();
     // Self-apply to our outbox first (UX: the user sees "(edited)" instantly, even if it is a
@@ -9920,11 +9988,11 @@ async fn handle_send_edit_or_delete<T: Transport>(
         events_tx,
         now_ms,
         &mut state.store,
-        &mut state.blocked_sends,
+        &mut state.holds.blocked_sends,
         &mut MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         ),
     )
@@ -10341,10 +10409,10 @@ async fn replay_held_inbound<T: Transport>(
     // taken below only if its own message now verifies as `peer`'s.
     let mut held_pairs = state.pairs.intake.take_held(&peer);
     let mut released_pairs = Vec::new();
-    let path_table = &state.path_table;
+    let path_table = &state.paths.path_table;
     let store = &mut state.store;
     let group_registry = &mut state.group_registry;
-    let blocked_sends = &mut state.blocked_sends;
+    let blocked_sends = &mut state.holds.blocked_sends;
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: see `send_opportunistic`.
     // Assembled here rather than accepted as a parameter: `MetaResourcePush` is a pure view with
     // no state of its own (three `&`/`&mut` into `state`), and assembling it from the SAME fields
@@ -10354,7 +10422,7 @@ async fn replay_held_inbound<T: Transport>(
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: the queue has been taken out of RAM, so we remove its
@@ -10482,6 +10550,7 @@ async fn drive_held_inbound<T: Transport>(
     // Expiry first: there is no point in parsing what no one will wait for any more, but the
     // slot has to be freed.
     for (peer, dropped) in state
+        .holds
         .awaiting_sender_bundle
         .expire(now, crate::held_inbound::HELD_INBOUND_TTL)
     {
@@ -10505,10 +10574,10 @@ async fn drive_held_inbound<T: Transport>(
     // `senders()`/`expire()` return an OWNED `Vec`: the borrow of `state` lasts only for the
     // duration of the call itself, not through the whole loop (otherwise `&mut state` in the body
     // would conflict with it, as with `MetaResourcePush` above).
-    for peer in state.awaiting_sender_bundle.senders() {
-        match pq_readiness(&peer, &state.path_table, &state.store) {
+    for peer in state.holds.awaiting_sender_bundle.senders() {
+        match pq_readiness(&peer, &state.paths.path_table, &state.store) {
             PqReadiness::Bound(_) => {
-                let wires = state.awaiting_sender_bundle.take(&peer);
+                let wires = state.holds.awaiting_sender_bundle.take(&peer);
                 replay_held_inbound(
                     clock,
                     peer,
@@ -10523,7 +10592,8 @@ async fn drive_held_inbound<T: Transport>(
             }
             // The owner said "busy": asked again only when it said
             // (TASK-170 (e)); the storage node is asked meanwhile.
-            PqReadiness::NeedsBundle(_) if state.bundle_relay.is_owner_busy(&peer, now) => {}
+            PqReadiness::NeedsBundle(_) if state.bundles.bundle_relay.is_owner_busy(&peer, now) => {
+            }
             PqReadiness::NeedsBundle(core_pub) => {
                 // An incoming letter needs the SENDER's signature, not his prekey
                 // (`BUNDLE-B-LAZY-PULL`): we mark the intent as `ToVerify`.
@@ -10534,8 +10604,8 @@ async fn drive_held_inbound<T: Transport>(
                     PqBundleWant::Verify,
                     noted,
                     transport,
-                    &state.bundle_relay,
-                    &mut state.bundle_pulls,
+                    &state.bundles.bundle_relay,
+                    &mut state.bundles.bundle_pulls,
                     events_tx,
                 )
                 .await;
@@ -10753,15 +10823,15 @@ async fn drive_blocked_sends<T: Transport>(
     now: tokio::time::Instant,
     state: &mut NodeLoopState,
 ) {
-    let blocked_sends = &mut state.blocked_sends;
+    let blocked_sends = &mut state.holds.blocked_sends;
     // `A5-OPPORTUNISTIC-HOLD-LIMITS`: when each addressee was first held back. It is kept
     // HERE, because this is the only place to which the whole set of keys is visible at once:
     // the placement into the queue lives in `send_opportunistic`, which has no time map, and
     // there is no reason to thread it through four dozen calls.
-    let blocked_since = &mut state.blocked_since;
-    let bundle_pulls = &mut state.bundle_pulls;
-    let bundle_relay = &state.bundle_relay;
-    let path_table = &state.path_table;
+    let blocked_since = &mut state.holds.blocked_since;
+    let bundle_pulls = &mut state.bundles.bundle_pulls;
+    let bundle_relay = &state.bundles.bundle_relay;
+    let path_table = &state.paths.path_table;
     let store = &mut state.store;
     // `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET` part 2: releasing a held-back meta is the same
     // `send_opportunistic`, so the Resource path is available to it right there too. Assembled
@@ -10771,7 +10841,7 @@ async fn drive_blocked_sends<T: Transport>(
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     // The marks are created before the walk and removed after it: a key that left the queue
@@ -11582,7 +11652,7 @@ async fn carry_via_node<T: Transport>(
 ) -> bool {
     let held = carried_envelopes.len();
     let (node_hash, node_stamp_cost) =
-        match propagation_node(dest, &state.path_table, propagation_cfg) {
+        match propagation_node(dest, &state.paths.path_table, propagation_cfg) {
             Ok(node) => node,
             Err(why) => {
                 debug!(
@@ -11639,7 +11709,7 @@ async fn carry_via_node<T: Transport>(
     let facts = pq_upgrade::responder_facts(
         &node_hash,
         crate::link_pq::PqLeg::Client,
-        &state.path_table,
+        &state.paths.path_table,
         &state.store,
     );
     let leg = crate::client_channel::ClientLeg::Carry { dest, envelopes };
@@ -11748,9 +11818,11 @@ fn park_envelopes(
     now_ms: i64,
     state: &NodeLoopState,
 ) -> Vec<Vec<u8>> {
-    let Some(identity) =
-        crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store))
-    else {
+    let Some(identity) = crate::pq_bundle_session::bound_identity(
+        &peer,
+        &state.paths.path_table,
+        Some(&state.store),
+    ) else {
         return Vec::new();
     };
     let prekey = fit_prekey(
@@ -11803,9 +11875,11 @@ async fn release_bundle_wait<T: Transport>(
     if !state.pairs.wait.holds(&peer) {
         return false;
     }
-    let Some(identity) =
-        crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store))
-    else {
+    let Some(identity) = crate::pq_bundle_session::bound_identity(
+        &peer,
+        &state.paths.path_table,
+        Some(&state.store),
+    ) else {
         return false;
     };
     let prekey = fit_prekey(
@@ -11836,7 +11910,7 @@ async fn release_bundle_wait<T: Transport>(
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     for wire in wires {
@@ -11846,7 +11920,7 @@ async fn release_bundle_wait<T: Transport>(
             peer,
             &identity,
             &wire,
-            &mut state.blocked_sends,
+            &mut state.holds.blocked_sends,
             events_tx,
             &mut state.store,
             now_ms,
@@ -12089,7 +12163,7 @@ async fn drive_bundle_wait<T: Transport>(
         bundle_relay::ask_storage_node(now, transport, events_tx, state).await;
         return;
     }
-    for pull in state.bundle_pulls.values() {
+    for pull in state.bundles.bundle_pulls.values() {
         if pull.last_progress > pull.created_at {
             state
                 .pairs
@@ -12112,14 +12186,14 @@ async fn drive_bundle_wait<T: Transport>(
         if release_bundle_wait(peer, me, transport, events_tx, now_ms, state).await {
             continue;
         }
-        if state.bundle_pulls.values().any(|p| p.peer == peer) {
+        if state.bundles.bundle_pulls.values().any(|p| p.peer == peer) {
             continue;
         }
         // The owner said "busy": it is asked again only when it said so (TASK-170 (e)).
-        if state.bundle_relay.is_owner_busy(&peer, now) {
+        if state.bundles.bundle_relay.is_owner_busy(&peer, now) {
             continue;
         }
-        let (identity, want) = match pq_readiness(&peer, &state.path_table, &state.store) {
+        let (identity, want) = match pq_readiness(&peer, &state.paths.path_table, &state.store) {
             PqReadiness::Bound(identity) => {
                 if !crate::pq_bundle_session::serves_prekey(&peer, &identity) {
                     continue;
@@ -12136,8 +12210,8 @@ async fn drive_bundle_wait<T: Transport>(
             want,
             noted,
             transport,
-            &state.bundle_relay,
-            &mut state.bundle_pulls,
+            &state.bundles.bundle_relay,
+            &mut state.bundles.bundle_pulls,
             events_tx,
         )
         .await;
@@ -12497,8 +12571,11 @@ fn prove_unproven(
     let Some(peer) = state.pairs.proofs.peer_of(&proof.packet_hash) else {
         return;
     };
-    let identity =
-        crate::pq_bundle_session::bound_identity(&peer, &state.path_table, Some(&state.store));
+    let identity = crate::pq_bundle_session::bound_identity(
+        &peer,
+        &state.paths.path_table,
+        Some(&state.store),
+    );
     if !identity.is_some_and(|identity| proof.verify(&identity)) {
         debug!(peer = %hex::encode(peer), "TASK-170: a proof not by its peer — ignored");
         return;
@@ -12588,7 +12665,7 @@ async fn drive_proof_wait<T: Transport>(
         }
         let Some(identity) = crate::pq_bundle_session::bound_identity(
             &dead.peer,
-            &state.path_table,
+            &state.paths.path_table,
             Some(&state.store),
         ) else {
             continue;
@@ -12606,7 +12683,7 @@ async fn drive_proof_wait<T: Transport>(
         let mut push = MetaResourcePush::new(
             &state.ratchet_registry,
             &state.link_registry,
-            &mut state.resource_links,
+            &mut state.resources.resource_links,
             &mut state.pairs,
         );
         for wire in wires {
@@ -12616,7 +12693,7 @@ async fn drive_proof_wait<T: Transport>(
                 dead.peer,
                 &identity,
                 &wire,
-                &mut state.blocked_sends,
+                &mut state.holds.blocked_sends,
                 events_tx,
                 &mut state.store,
                 now_ms,

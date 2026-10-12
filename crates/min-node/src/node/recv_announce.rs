@@ -28,13 +28,13 @@ pub(super) async fn request_node_path_at_start<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let LoopEnv { config, .. } = *env;
-    if state.node_path_requested {
+    if state.propagation.node_path_requested {
         return;
     }
     let Some(node_dest) = config.propagation.node_dest() else {
         return;
     };
-    state.node_path_requested = true;
+    state.propagation.node_path_requested = true;
     tracing::info!(
         node = %hex::encode(node_dest),
         "PKT-F10d G1: start — path request to the propagation node"
@@ -71,19 +71,23 @@ pub(super) async fn on_announce<T: Transport>(
     // user rejected (`PKT-F10d-G1-AUTOSYNC`).
     let opens_node_path = config.propagation.node_dest() == Some(announce.destination_hash)
         && !state
+            .paths
             .path_table
             .get(&announce.destination_hash)
             .is_some_and(|entry| entry.announce_wire.is_some());
     // TASK-170 §7.3: B's stamp before this announce, so a fresh one is told
     // from one already seen.
-    let stamp_before = state.path_table.emitted(&announce.destination_hash);
-    if let Some(outcome) =
-        handle_incoming_announce(clock, &announce, &mut state.path_table, Some(&state.store))
-    {
+    let stamp_before = state.paths.path_table.emitted(&announce.destination_hash);
+    if let Some(outcome) = handle_incoming_announce(
+        clock,
+        &announce,
+        &mut state.paths.path_table,
+        Some(&state.store),
+    ) {
         state.pairs.proofs.note_announce(
             &outcome.destination_hash,
             stamp_before,
-            state.path_table.emitted(&outcome.destination_hash),
+            state.paths.path_table.emitted(&outcome.destination_hash),
             tokio::time::Instant::now(),
         );
         // PKT-F15: this addressee's card is already on the air
@@ -100,7 +104,10 @@ pub(super) async fn on_announce<T: Transport>(
         // our real reply has already been cleared. The class is
         // the same as that of `LP-FORGED-DROPS-PENDING-HANDSHAKE`
         // below.
-        state.pending_path_answers.remove(&outcome.destination_hash);
+        state
+            .paths
+            .pending_path_answers
+            .remove(&outcome.destination_hash);
         // `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`:
         // the card is credited to its author HERE, after
         // `verify()` inside `handle_incoming_announce`,
@@ -113,6 +120,7 @@ pub(super) async fn on_announce<T: Transport>(
         // 60 s. The reference counts it the same way.
         // (`Transport.py:1676-1679`).
         state
+            .announce
             .announce_per_source_rl
             .charge_originator(outcome.destination_hash, clock.now());
         // P0: announce is the only path that grows the table,
@@ -120,13 +128,13 @@ pub(super) async fn on_announce<T: Transport>(
         // We sync right here (rather than on the 60 s gc tick),
         // otherwise a short run loses its tail.
         if let Some(sink) = &events_tx {
-            sink.note_path_evictions(state.path_table.evictions());
+            sink.note_path_evictions(state.paths.path_table.evictions());
         }
         // Pathfinder resume: if state.pending_path is waiting for
         // this destination — we take pub_id from verify()
         // and send the deferred LXMF.
-        if let Some(resolve) = state.pending_path.remove(&outcome.destination_hash) {
-            if let Some(entry) = state.path_table.get(&outcome.destination_hash) {
+        if let Some(resolve) = state.paths.pending_path.remove(&outcome.destination_hash) {
+            if let Some(entry) = state.paths.path_table.get(&outcome.destination_hash) {
                 let recipient_pub = entry.public_identity.clone();
                 let attempt = resolve.attempt;
                 for waiter in resolve.waiters {
@@ -149,6 +157,7 @@ pub(super) async fn on_announce<T: Transport>(
         // EstablishSecureSession was waiting for a path to this
         // dest — now it is resolved, so we bring up the Link.
         if state
+            .delivery
             .pending_secure_establish
             .remove(&outcome.destination_hash)
             .is_some()
@@ -159,11 +168,11 @@ pub(super) async fn on_announce<T: Transport>(
                 &mut state.ratchet_registry,
                 transport,
                 &mut state.pending_ratchet_links,
-                &mut state.bundle_relay,
-                &mut state.bundle_pulls,
+                &mut state.bundles.bundle_relay,
+                &mut state.bundles.bundle_pulls,
                 events_tx,
                 &mut state.store,
-                &state.path_table,
+                &state.paths.path_table,
                 &state.client_legs,
                 true,
             )
@@ -173,6 +182,7 @@ pub(super) async fn on_announce<T: Transport>(
             // the outcome is NO LONGER discarded.
             if started.keeps_request_pending() {
                 state
+                    .delivery
                     .pending_secure_establish
                     .insert(outcome.destination_hash, tokio::time::Instant::now());
             }
@@ -221,7 +231,7 @@ pub(super) async fn on_announce<T: Transport>(
             // PQ_BUNDLE_PULL_TTL (30 s) of silence —
             // exactly the lag that SIM-FIND-9 removed
             // for the handshake.
-            for bp in state.bundle_pulls.values_mut() {
+            for bp in state.bundles.bundle_pulls.values_mut() {
                 if bp.peer == outcome.destination_hash
                     && matches!(bp.phase, BundlePullPhase::AwaitingLinkProof(_))
                     && rl_now.duration_since(bp.last_lr_sent) >= LR_ANNOUNCE_RESEND_MIN_GAP
@@ -249,6 +259,7 @@ pub(super) async fn on_announce<T: Transport>(
             // together with the addressee's departure, and there was
             // no one to bring it up.
             let has_queue = state
+                .delivery
                 .pending_secure_send
                 .get(&outcome.destination_hash)
                 .is_some_and(|q| !q.is_empty())
@@ -257,6 +268,7 @@ pub(super) async fn on_announce<T: Transport>(
                     .outbox_has_unacked(outcome.destination_hash)
                     .unwrap_or(false);
             let in_flight = state
+                .delivery
                 .pending_secure_establish
                 .contains_key(&outcome.destination_hash)
                 || state
@@ -275,11 +287,11 @@ pub(super) async fn on_announce<T: Transport>(
                     &mut state.ratchet_registry,
                     transport,
                     &mut state.pending_ratchet_links,
-                    &mut state.bundle_relay,
-                    &mut state.bundle_pulls,
+                    &mut state.bundles.bundle_relay,
+                    &mut state.bundles.bundle_pulls,
                     events_tx,
                     &mut state.store,
-                    &state.path_table,
+                    &state.paths.path_table,
                     &state.client_legs,
                     true,
                 )
@@ -290,12 +302,23 @@ pub(super) async fn on_announce<T: Transport>(
         // when an Announce of a recipient with a queue arrives, the node
         // delivers the deferred items. ack = optimistic
         // delete (PROP-ACK-MVP).
-        if config.propagation.enabled && state.path_table.get(&outcome.destination_hash).is_some() {
+        if config.propagation.enabled
+            && state
+                .paths
+                .path_table
+                .get(&outcome.destination_hash)
+                .is_some()
+        {
             // §16.4 D4: the recipient's announce ends any pause its failed
             // upgrades put it in.
-            state.delivery_retry.remove(&outcome.destination_hash);
-            let in_flight =
-                delivery_in_flight_transient_ids(&state.client_legs, &state.resource_links);
+            state
+                .delivery
+                .delivery_retry
+                .remove(&outcome.destination_hash);
+            let in_flight = delivery_in_flight_transient_ids(
+                &state.client_legs,
+                &state.resources.resource_links,
+            );
             let more = deliver_propagation_queue(
                 outcome.destination_hash,
                 clock,
@@ -308,9 +331,15 @@ pub(super) async fn on_announce<T: Transport>(
             )
             .await;
             if more {
-                state.delivery_backlog.insert(outcome.destination_hash);
+                state
+                    .delivery
+                    .delivery_backlog
+                    .insert(outcome.destination_hash);
             } else {
-                state.delivery_backlog.remove(&outcome.destination_hash);
+                state
+                    .delivery
+                    .delivery_backlog
+                    .remove(&outcome.destination_hash);
             }
         }
         // `PROPAGATION-SYNC-UNREACHABLE-FROM-APP`:
@@ -359,7 +388,11 @@ pub(super) async fn on_announce<T: Transport>(
             // clears the backoff (parity `LXMRouter.py:1904-1918`) and
             // carries the flag that says whether the peer is taking mail at
             // all. The list itself is the operator's and does not change here.
-            if let Some(peer) = state.peer_table.get_mut(&outcome.destination_hash) {
+            if let Some(peer) = state
+                .propagation
+                .peer_table
+                .get_mut(&outcome.destination_hash)
+            {
                 peer.note_card(clock.unix_ms_i64().max(0) as u64, pn.enabled);
                 tracing::debug!(
                     peer = %hex::encode(outcome.destination_hash),
@@ -433,7 +466,7 @@ pub(super) fn hold_refused_announce(
     from: TransportAddr,
     state: &mut NodeLoopState,
 ) {
-    let outcome = state.held_announces.hold(announce.clone(), from);
+    let outcome = state.announce.held_announces.hold(announce.clone(), from);
     tracing::trace!(?from, ?outcome, "ANNOUNCE-HOLD: limiter-refused announce");
 }
 
@@ -456,7 +489,7 @@ pub(super) async fn on_held_announce_release<T: Transport>(
         events_tx,
         ..
     } = *env;
-    let Some((announce, from)) = state.held_announces.release(clock.now()) else {
+    let Some((announce, from)) = state.announce.held_announces.release(clock.now()) else {
         return;
     };
     tracing::trace!(
@@ -468,7 +501,7 @@ pub(super) async fn on_held_announce_release<T: Transport>(
     // (`node::node_loop`) — see its comment for the rationale.
     if crate::power::should_relay(
         config.transport.mode,
-        &state.power_state,
+        &state.device.power_state,
         Duration::from_secs(config.power.stale_after_mins * 60),
         clock.now(),
     ) {

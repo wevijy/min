@@ -27,7 +27,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     if !lp_matches_pending_handshake(
         &lp,
         &state.pending_ratchet_links,
-        &state.bundle_pulls,
+        &state.bundles.bundle_pulls,
         &state.link_pq.pending,
         &state.channels,
         &state.pairs.carry,
@@ -97,7 +97,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     } else if let Some(carry) = state.pairs.carry.take(&lp.link_id) {
         on_carry_proof(carry, &lp, clock, transport, events_tx, state).await;
         super::raise_waiting_carries(transport, &mut state.pairs.carry, events_tx).await;
-    } else if let Some(pull) = state.bundle_pulls.remove(&lp.link_id) {
+    } else if let Some(pull) = state.bundles.bundle_pulls.remove(&lp.link_id) {
         // ANNOUNCE-A3b: a Link for pulling the bundle
         // came up → we send the request and move into
         // waiting for the Resource with the reply.
@@ -123,7 +123,7 @@ pub(super) async fn on_link_proof<T: Transport>(
             // as is: resetting it would mean starting the
             // backoff afresh on every duplicate LP.
             awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
-                state.bundle_pulls.insert(
+                state.bundles.bundle_pulls.insert(
                     lp.link_id,
                     BundlePull {
                         peer,
@@ -183,13 +183,17 @@ pub(super) async fn on_link_proof<T: Transport>(
                         );
                         // The reply arrives as a Resource ⇒ the context
                         // is needed BEFORE the request is sent.
-                        state.resource_links.entry(link_id).or_insert_with(|| {
-                            ResourceLinkContext::new(
-                                dk,
-                                link_id,
-                                crate::events::LinkRole::Initiator,
-                            )
-                        });
+                        state
+                            .resources
+                            .resource_links
+                            .entry(link_id)
+                            .or_insert_with(|| {
+                                ResourceLinkContext::new(
+                                    dk,
+                                    link_id,
+                                    crate::events::LinkRole::Initiator,
+                                )
+                            });
                         // `BUNDLE-B-LAZY-PULL`: which part
                         // the first request asks for is decided at
                         // the start of the pull. `Prekey` is
@@ -209,7 +213,7 @@ pub(super) async fn on_link_proof<T: Transport>(
                             min_packet::CONTEXT_PQ_BUNDLE_REQ,
                         );
                         transport.broadcast(pkt.to_bytes()).await;
-                        state.bundle_pulls.insert(
+                        state.bundles.bundle_pulls.insert(
                             link_id,
                             BundlePull {
                                 peer,
@@ -319,7 +323,7 @@ async fn on_carry_proof<T: Transport>(
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,
-        &mut state.resource_links,
+        &mut state.resources.resource_links,
         &mut state.pairs,
     );
     for envelope in carry.envelopes {

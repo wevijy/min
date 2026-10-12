@@ -54,7 +54,12 @@ pub(super) async fn on_peer_sync_tick<T: Transport>(
         ..
     } = *env;
     let now_ms = clock.unix_ms_i64().max(0) as u64;
-    let peers: Vec<[u8; ADDRESS_LEN]> = state.peer_table.iter().map(|p| *p.dest_hash()).collect();
+    let peers: Vec<[u8; ADDRESS_LEN]> = state
+        .propagation
+        .peer_table
+        .iter()
+        .map(|p| *p.dest_hash())
+        .collect();
     for peer in peers {
         drive_peer(
             peer,
@@ -82,17 +87,17 @@ async fn drive_peer<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    if state.peer_rounds.has_round(&peer) {
+    if state.propagation.peer_rounds.has_round(&peer) {
         // A round that has outstayed its deadline is written off here, and
         // only here: without it one lost verdict would park the peer for good
         // (`PEER_SYNC_BODY_DEADLINE_MS`).
-        if state.peer_rounds.overdue(&peer, now_ms) {
+        if state.propagation.peer_rounds.overdue(&peer, now_ms) {
             // `PROP-OFFER-WIRE` (risk R8): an offer that went unanswered is
             // the ONLY signal a node that does not speak `/offer` gives —
             // it drops the unknown path in silence. Counting it apart from
             // every other write-off is what tells "old peer" from "peer that
             // is not there".
-            if state.peer_rounds.awaits_offer(&peer) {
+            if state.propagation.peer_rounds.awaits_offer(&peer) {
                 warn!(
                     peer = %hex::encode(peer),
                     "PROP-OFFER-WIRE: the offer went unanswered — round written off"
@@ -107,13 +112,13 @@ async fn drive_peer<T: Transport>(
             end_round_unreachable(peer, now_ms, events_tx, state);
             return;
         }
-        if state.peer_rounds.awaits_offer(&peer) {
+        if state.propagation.peer_rounds.awaits_offer(&peer) {
             // `PROP-OFFER-WIRE`: the answer arrives on the Link, not on the
             // tick. Asking the boundary again here would raise nothing and
             // could send a second offer over the same page.
             return;
         }
-        if state.peer_rounds.awaits_session(&peer) {
+        if state.propagation.peer_rounds.awaits_session(&peer) {
             // The session may have arrived (or been refused) since the last
             // tick; asking again is what turns `Opening` into a body.
             let answer = crate::node::peer_channel::acquire(
@@ -143,7 +148,7 @@ async fn drive_peer<T: Transport>(
         return;
     }
 
-    let Some(entry) = state.peer_table.get_mut(&peer) else {
+    let Some(entry) = state.propagation.peer_table.get_mut(&peer) else {
         return;
     };
     if !entry.is_serving() {
@@ -184,7 +189,7 @@ async fn drive_peer<T: Transport>(
     // of nodes this is the common case — everything B holds came from A — and
     // without it each side would pay a handshake per round to send nothing.
     let trimmed = {
-        let origins = &state.peer_origins;
+        let origins = &state.propagation.peer_origins;
         crate::peer_sync::trim_echoes(page, |tid| origins.is_from(tid, &peer))
     };
     if let Some(seq) = trimmed.cleared_through {
@@ -194,7 +199,10 @@ async fn drive_peer<T: Transport>(
         return;
     }
 
-    state.peer_rounds.begin(peer, trimmed.rows, now_ms);
+    state
+        .propagation
+        .peer_rounds
+        .begin(peer, trimmed.rows, now_ms);
     count(events_tx, PeerSyncCounter::Started);
     let answer = crate::node::peer_channel::acquire(
         peer,
@@ -237,7 +245,7 @@ async fn on_acquired<T: Transport>(
 ) {
     match answer {
         Acquire::Ready(session) => {
-            if let Some(entry) = state.peer_table.get_mut(&peer) {
+            if let Some(entry) = state.propagation.peer_table.get_mut(&peer) {
                 // A session is the proof of reachability this table means:
                 // the Link stood up and the upgrade proved who answered.
                 entry.record_reachable(now_ms);
@@ -247,7 +255,7 @@ async fn on_acquired<T: Transport>(
             // already been answered is back in `AwaitingSession`, which is
             // indistinguishable from a fresh one by state alone — hence the
             // flag rather than the state.
-            if !state.peer_rounds.has_offered(&peer) {
+            if !state.propagation.peer_rounds.has_offered(&peer) {
                 if !super::prop_offer::send_offer(
                     peer,
                     session.link_id,
@@ -318,13 +326,14 @@ pub(super) async fn push_next_body<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     loop {
-        let origins = &state.peer_origins;
+        let origins = &state.propagation.peer_origins;
         let next = state
+            .propagation
             .peer_rounds
             .next_body(&peer, |tid| origins.is_from(tid, &peer));
         match next {
             NextBody::Done => {
-                state.peer_rounds.end(&peer);
+                state.propagation.peer_rounds.end(&peer);
                 return;
             }
             NextBody::Skip { seq } => {
@@ -341,7 +350,7 @@ pub(super) async fn push_next_body<T: Transport>(
                     }
                     Err(e) => {
                         warn!(error = %e, "PROP-PEER-SYNC: body unreadable — round ends");
-                        state.peer_rounds.end(&peer);
+                        state.propagation.peer_rounds.end(&peer);
                         return;
                     }
                 };
@@ -361,7 +370,10 @@ pub(super) async fn push_next_body<T: Transport>(
                 .await;
                 match answer {
                     Acquire::Ready(_) => {
-                        state.peer_rounds.note_sent(&peer, seq, tid, now_ms);
+                        state
+                            .propagation
+                            .peer_rounds
+                            .note_sent(&peer, seq, tid, now_ms);
                         count(events_tx, PeerSyncCounter::BodySent);
                     }
                     // The session went away between the two calls; the body
@@ -399,7 +411,11 @@ pub(super) async fn on_peer_verdict<T: Transport>(
     // not about this envelope, so the row stays for the next round
     // (`LXMPeer.py:417-421`).
     let throttled = verdict == UploadVerdict::Rejected(UploadReject::Throttled);
-    match state.peer_rounds.note_verdict(&peer, !throttled, now_ms) {
+    match state
+        .propagation
+        .peer_rounds
+        .note_verdict(&peer, !throttled, now_ms)
+    {
         VerdictStep::Unexpected => {
             debug!(
                 peer = %hex::encode(peer),
@@ -409,7 +425,7 @@ pub(super) async fn on_peer_verdict<T: Transport>(
         }
         VerdictStep::Pause => {
             count(events_tx, PeerSyncCounter::Throttled);
-            if let Some(entry) = state.peer_table.get_mut(&peer) {
+            if let Some(entry) = state.propagation.peer_table.get_mut(&peer) {
                 entry.record_throttled(now_ms, PEER_SYNC_THROTTLE_PAUSE_MS);
             }
         }
@@ -466,8 +482,8 @@ fn end_round_unreachable(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    state.peer_rounds.end(&peer);
-    if let Some(entry) = state.peer_table.get_mut(&peer) {
+    state.propagation.peer_rounds.end(&peer);
+    if let Some(entry) = state.propagation.peer_table.get_mut(&peer) {
         entry.record_unreachable(now_ms);
     }
     count(events_tx, PeerSyncCounter::LinkFailed);
@@ -478,8 +494,8 @@ fn end_round_unreachable(
 /// The backoff still grows, or the tick would retry a peer it cannot reach
 /// every interval.
 fn end_round_silently(peer: [u8; ADDRESS_LEN], now_ms: u64, state: &mut NodeLoopState) {
-    state.peer_rounds.end(&peer);
-    if let Some(entry) = state.peer_table.get_mut(&peer) {
+    state.propagation.peer_rounds.end(&peer);
+    if let Some(entry) = state.propagation.peer_table.get_mut(&peer) {
         entry.record_unreachable(now_ms);
     }
 }
@@ -495,12 +511,13 @@ pub(super) fn note_peer_origin(
     envelope: &[u8],
     state: &mut NodeLoopState,
 ) {
-    let Some(peer) = crate::peer_channel::peer_of(link_id, &state.link_registry, &state.peer_table)
+    let Some(peer) =
+        crate::peer_channel::peer_of(link_id, &state.link_registry, &state.propagation.peer_table)
     else {
         return;
     };
     let tid = crate::propagation::transient_id_of(envelope);
-    state.peer_origins.note(tid, peer);
+    state.propagation.peer_origins.note(tid, peer);
 }
 
 fn to_ids(page: Vec<(i64, Vec<u8>)>) -> Vec<(i64, [u8; TRANSIENT_ID_LEN])> {

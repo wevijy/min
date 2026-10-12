@@ -87,11 +87,11 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 }
                 forget_link_satellites(
                     &ev.link_id,
-                    &mut state.resource_links,
-                    &mut state.resource_budget,
-                    &mut state.bundle_served,
-                    &mut state.sync_links,
-                    &mut state.tracked_uploads,
+                    &mut state.resources.resource_links,
+                    &mut state.resources.resource_budget,
+                    &mut state.bundles.bundle_served,
+                    &mut state.propagation.sync_links,
+                    &mut state.resources.tracked_uploads,
                     &mut state.ratchet_registry,
                     &mut state.link_pq,
                     &state.store,
@@ -102,9 +102,13 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             // R4b-integ symmetry: the peer may send
             // a Resource over this PQ Link.
             if let Some(dk) = state.link_registry.derived_key(&link_id) {
-                state.resource_links.entry(link_id).or_insert_with(|| {
-                    ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder)
-                });
+                state
+                    .resources
+                    .resource_links
+                    .entry(link_id)
+                    .or_insert_with(|| {
+                        ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder)
+                    });
             }
             for f in framed_lp_fragments {
                 if let Err(e) = transport.send_to(from, f).await {
@@ -159,9 +163,13 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
                 note_and_send_link_rtt(transport, link_id, rtt, state).await;
             }
             if let Some(dk) = state.link_registry.derived_key(&link_id) {
-                state.resource_links.entry(link_id).or_insert_with(|| {
-                    ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
-                });
+                state
+                    .resources
+                    .resource_links
+                    .entry(link_id)
+                    .or_insert_with(|| {
+                        ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator)
+                    });
             }
             info!(
                 link_id = %hex::encode(link_id),
@@ -325,11 +333,11 @@ pub(super) async fn on_link_request<T: Transport>(
                     }
                     forget_link_satellites(
                         &ev,
-                        &mut state.resource_links,
-                        &mut state.resource_budget,
-                        &mut state.bundle_served,
-                        &mut state.sync_links,
-                        &mut state.tracked_uploads,
+                        &mut state.resources.resource_links,
+                        &mut state.resources.resource_budget,
+                        &mut state.bundles.bundle_served,
+                        &mut state.propagation.sync_links,
+                        &mut state.resources.tracked_uploads,
                         &mut state.ratchet_registry,
                         &mut state.link_pq,
                         &state.store,
@@ -341,6 +349,7 @@ pub(super) async fn on_link_request<T: Transport>(
                     // R4b-integ symmetry: the peer may
                     // send a Resource over the Link.
                     state
+                        .resources
                         .resource_links
                         .entry(outcome.link_id)
                         .or_insert_with(|| {
@@ -397,11 +406,11 @@ pub(super) async fn on_link_request<T: Transport>(
             }
             forget_link_satellites(
                 &ev,
-                &mut state.resource_links,
-                &mut state.resource_budget,
-                &mut state.bundle_served,
-                &mut state.sync_links,
-                &mut state.tracked_uploads,
+                &mut state.resources.resource_links,
+                &mut state.resources.resource_budget,
+                &mut state.bundles.bundle_served,
+                &mut state.propagation.sync_links,
+                &mut state.resources.tracked_uploads,
                 &mut state.ratchet_registry,
                 &mut state.link_pq,
                 &state.store,
@@ -414,6 +423,7 @@ pub(super) async fn on_link_request<T: Transport>(
         // router as the initiator's).
         if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
             state
+                .resources
                 .resource_links
                 .entry(outcome.link_id)
                 .or_insert_with(|| ResourceLinkContext::new(dk, outcome.link_id, outcome.role));
@@ -452,7 +462,7 @@ pub(super) fn resume_restored_session(
         Ok(()) => {
             // PKT-F19: see Established on the initiator's path.
             redrive_after_session_up(&state.store, peer_dest, clock.unix_ms_i64());
-            state.delivery_kick = true;
+            state.delivery.delivery_kick = true;
             emit(
                 events_tx,
                 NodeEvent::SecureSessionEstablished {

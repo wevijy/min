@@ -37,7 +37,7 @@ pub(super) async fn take_carried_pair<T: Transport>(
         return;
     }
     let Some((sender, identity)) = sender.and_then(|sender| {
-        let entry = state.path_table.get(&sender)?;
+        let entry = state.paths.path_table.get(&sender)?;
         Some((sender, entry.public_identity.clone()))
     }) else {
         note(PairCounter::Unverified);
