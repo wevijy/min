@@ -1,0 +1,917 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Delivery: queued resends, delivery receipts and the acks the node owes.
+//!
+//! Moved out of `node.rs` verbatim (TASK-167 row C); only visibility changed.
+
+use super::*;
+
+/// MSGR-DELIVERY: everything needed to resend a saved frame. Assembled synchronously
+/// (references to `Store`/`RatchetRegistry` are not `Sync`, and they cannot be held
+/// across `.await`), then sent into the broadcast.
+pub(super) struct QueuedResend {
+    pub(super) frame: Vec<u8>,
+    pub(super) flags: u8,
+    pub(super) link_id: [u8; 16],
+    pub(super) link_key: Zeroizing<[u8; 64]>,
+    pub(super) my_dir: u8,
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): how many queue rows we process in one tick. A limit
+/// against a long blocking batch at start after a long offline period (each row is an
+/// MLS encrypt or a broadcast); the unprocessed ones wait for the next tick, their
+/// deadline is already in the past, and the order is kept by
+/// `next_attempt_at_ms, id`.
+pub(super) const DELIVERY_TICK_BATCH: usize = 32;
+
+/// MSGR-DELIVERY (SIM-FIND-8): the reliable 1-1 delivery tick.
+///
+/// It takes the `in_flight` rows that have not received an ACK by their deadline and
+/// decides the fate of each:
+/// 1. the queue TTL has expired → `dead` + an honest `Failed` (in the UI "not delivered");
+/// 2. there is no session with the peer (he is offline) → defer with backoff and name
+///    the peer in the returned list: the caller raises the session (`PKT-F19`);
+/// 3. there is a session and a saved frame → resend the frame and defer the deadline.
+///
+/// The saved MLS ciphertext itself is resent, not a fresh encryption: the body lies in
+/// a sealed column and is unavailable with the DEK locked, while "Resend in the
+/// background" must work with the app minimised. The Link wrapper is rebuilt on the
+/// CURRENT Link, since the old one died together with the peer's departure.
+///
+/// `PKT-F19`: the third element of the result is the peers that have a row past its
+/// deadline and NO session. Before this the tick could only resend over an existing
+/// session or defer, and there was no one to raise a session again: the only trigger
+/// for a repeated establish was the addressee's incoming announce, and that silently
+/// vanished if it ran into a dead `Pending*` not yet collected by the gc tick (the
+/// window between the expiry of `RATCHET_PENDING_TTL` and the nearest
+/// `PATH_RETRY_TICK_MS` tick). The next chance then had to be awaited for a whole
+/// `self_announce_interval_secs` (240 s by default), or it never came.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn delivery_tick<T: Transport>(
+    clock: Clock,
+    delivery: DeliveryPolicy,
+    background_resend: bool,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    propagation_cfg: &crate::config::PropagationConfig,
+    state: &mut NodeLoopState,
+) -> (min_store::Store, RatchetRegistry, Vec<[u8; ADDRESS_LEN]>) {
+    let mut needs_establish: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+    let now_ms = clock.unix_ms_i64();
+    let due = match store.outbox_due_unacked(now_ms, DELIVERY_TICK_BATCH) {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "MSGR-DELIVERY: fetch of unconfirmed rows failed");
+            return (store, registry, needs_establish);
+        }
+    };
+    if due.is_empty() {
+        return (store, registry, needs_establish);
+    }
+    // The app is minimised (DEK locked) and the user has switched off background
+    // resend: the tick stays completely silent. The TTL expiry waits too: marking
+    // "not delivered" without making a last attempt would be a lie in favour of pessimism.
+    if store.is_locked() && !background_resend {
+        return (store, registry, needs_establish);
+    }
+    for row in due {
+        // The `state` borrows are not lifted into local variables at all here: the offline
+        // leg (`LINK-PQ-ALL-LEGS`) takes `&mut state` as a whole, and a borrow taken above
+        // and used below along the same path would, under NLL, count as live across this
+        // call. Each field is read where it is needed.
+        if delivery.queue_expired(row.created_at_ms, now_ms) {
+            if let Err(e) = store.outbox_mark_dead(row.id, DELIVERY_EXPIRED_REASON) {
+                warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: mark_dead failed");
+                continue;
+            }
+            info!(
+                outbox_id = row.id,
+                peer = %hex::encode(row.dest_hash),
+                attempts = row.attempts,
+                "MSGR-DELIVERY: queue term expired — not delivered",
+            );
+            if let Some(send_id) = row.send_id.clone() {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: DELIVERY_EXPIRED_REASON.into(),
+                        },
+                    },
+                );
+            }
+            continue;
+        }
+
+        // TASK-170 §7.1: a post's row is sent and resent by the pair funnel
+        // and the proof registry; this tick only ages it. A session retry or
+        // the offline leg would send it as a 1-1 body and lose its channel
+        // (TASK-188), and a session to B is not what the post waits for.
+        if row.payload_kind == min_store::outbox::PayloadKind::SignedLxmf {
+            let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
+            if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
+                warn!(error = %e, outbox_id = row.id, "TASK-170: post reschedule failed");
+            }
+            continue;
+        }
+
+        // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: no ACK came within the allotted number
+        // of repeats ⇒ we also hand the message to the offline leg.
+        //
+        // This branch stands BEFORE the repeat via the session on purpose: for a peer with
+        // whom a session already existed, the direct path looks working for as long as you
+        // like: `is_established` holds until the Link's teardown, which comes only after
+        // `STALE_TIME + STALE_GRACE` = 725 s of silence. The only clue that "he is not
+        // there" is silence, and there can be no other trigger here.
+        //
+        // Further along the loop the message goes out by a direct repeat all the same: two
+        // paths do not exclude each other, they back each other up. That is exactly why
+        // the dedup on the recipient's side (`inbox_insert_full` by `msg_hash`) is not an
+        // ornament to this change, but its precondition.
+        //
+        // `is_locked` in the condition is not caution but necessity: the body lies in a
+        // sealed column, and there is nothing to seal the envelope with while the DEK is
+        // locked. Without this check every tick would make a doomed `outbox_get` and
+        // write a warning. The message is not lost meanwhile: it goes out by a direct
+        // repeat of the saved frame, and the column gets it after unlock.
+        // `PKT-F20`: "a transfer is already going" is TWO states, not one.
+        // `pending_uploads` covers only the wait for a `LinkProof` (the Link has not come
+        // up yet). As soon as the Link is up and the Resource has set off, the row stays
+        // `in_flight`, but the old gate no longer sees it, and the repeat below starts a
+        // SECOND transfer of the same body on top of the first, without cancelling it.
+        //
+        // Measurement (`long_body`, 128 KB, single send, 5 seeds): with a transfer of
+        // ~87 s and a queue tick of 10 s, the counter of started Resources showed
+        // **9 starts per message** for one repeat of the announcement, i.e. the body
+        // went out again nine times.
+        // `PKT-F21`: the predicate is "a transfer exists", not "it is moving". The second
+        // wording was a compensation for a defect in the direct-repeat branch below (a
+        // 200 KB frame went out as one Link packet and tore the connection), and it cost
+        // an extra full copy of the body for EVERY message: the window between ADV and
+        // the first REQ is always non-zero, and a tick that fell into it started a
+        // second transfer.
+        let resource_in_flight = state
+            .resources
+            .resource_links
+            .values()
+            .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
+        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: the upload has THREE states, and the gate
+        // knew two. The third begins where the Resource ends: on the proof the binding
+        // goes out of `resource_links` (`resource_session.rs:365,764`), while the node's
+        // application verdict arrives in a separate packet, arbitrarily later. In this
+        // window the row is still `in_flight` (only the verdict moves it to
+        // `stored_on_node`), is already overdue, and is covered by nothing: the next
+        // tick re-sent the same envelope again.
+        //
+        // `tracked_uploads` has no lifetime of its own, but there is no leak either:
+        // `forget_link_satellites` removes the record when the Link dies, so "the verdict
+        // will never come" automatically opens the gate again.
+        let awaiting_upload_verdict = state
+            .resources
+            .tracked_uploads
+            .values()
+            .any(|u| u.outbox_id == row.id);
+        // `LINK-PQ-ALL-LEGS`: the first of the three states has moved from `pending_links`
+        // into `client_legs` together with the wait itself: the upload now waits for an
+        // upgrade, not a `LinkProof`. The question of the gate is the same.
+        let upload_in_flight =
+            resource_in_flight || state.client_legs.is_uploading(row.id) || awaiting_upload_verdict;
+        if row.attempts >= delivery.offline_handoff_after_attempts
+            && !upload_in_flight
+            && !store.is_locked()
+        {
+            // Read everything before `.await` (Store is not `Sync`); both functions return
+            // owned data.
+            let target = offline_target(
+                row.dest_hash,
+                &state.paths.path_table,
+                &store,
+                propagation_cfg,
+                events_tx,
+                clock.unix_secs(),
+            );
+            if let Err(why) = &target {
+                // `BUNDLE-B-LAZY-PULL`: the same discriminator as on the establish timeout.
+                // `debug!`, not `info!`: we land here on EVERY delivery tick while the row is
+                // alive.
+                tracing::debug!(
+                    outbox_id = row.id,
+                    peer = %hex::encode(row.dest_hash),
+                    reason = why.as_str(),
+                    "hand-off to the propagation node not assembled — row stays queued",
+                );
+                // `PREKEY-NO-USER-SURFACE`: the same, outwards. Until this line the state
+                // "the letter is waiting for the addressee" lived only in `debug!` and in the
+                // counter, and the last event remained `Queued`, issued when it was enqueued.
+                //
+                // Emitted on EVERY refusal, not once: events are transient, and the chat
+                // history is rebuilt by the UI from the DB, where a waiting row is
+                // indistinguishable from a sending one (both `in_flight`). A repeat is what
+                // repairs the bubble after an app restart, and its cost is small: a refusal
+                // happens once per attempt of the offline leg (measured: 3 in 45 s), not
+                // once per tick.
+                if let Some(send_id) = row.send_id.clone() {
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::WaitingForPeer,
+                        },
+                    );
+                }
+                // `OFFLINE-WAIT-NOT-DURABLE`: and the same, into the DB.
+                //
+                // The repeat of the event above repairs the bubble while the process is alive;
+                // a restart does not survive it, because there is nothing to survive: the UI
+                // rebuilds history from rows, and there a waiting row is indistinguishable from
+                // a sending one (both `in_flight`). Between the restart and the next attempt
+                // there is the remainder of the backoff, up to 3600 s for a row that has been
+                // lying there, and all that time the bubble shows "sending".
+                //
+                // The mark is idempotent: we land here on EVERY refusal, and "waiting since"
+                // must remain the moment of the FIRST one.
+                if let Err(e) = store.outbox_mark_waiting_peer(row.id, clock.unix_ms_i64()) {
+                    warn!(outbox_id = row.id, error = %e,
+                        "OFFLINE-WAIT: wait mark not written — the bubble will lie after restart");
+                }
+            } else {
+                // The reverse transition is the only one that must clear the mark in place:
+                // the hand-off now assembles, the row stays non-terminal, and a left-over mark
+                // would go on saying "waiting for the addressee" about a letter that has
+                // already gone. The other exits are terminal: the read by the pair
+                // (status + mark) screens them out.
+                if let Err(e) = store.outbox_clear_waiting_peer(row.id) {
+                    warn!(outbox_id = row.id, error = %e,
+                        "OFFLINE-WAIT: wait mark not cleared — the bubble will stay stuck waiting");
+                }
+            }
+            let handoff = target.ok().zip(load_queued_message(&store, row.id));
+            if let Some((target, msg)) = handoff {
+                let pushed = try_pq_offline_propagation(
+                    msg.offline_body(),
+                    row.dest_hash,
+                    target.node_hash,
+                    &target.recipient_prekey,
+                    clock,
+                    me,
+                    my_lxmf_dest,
+                    &mut store,
+                    transport,
+                    events_tx,
+                    state,
+                    propagation_cfg,
+                    target.node_stamp_cost,
+                )
+                .await;
+                if pushed {
+                    info!(
+                        outbox_id = row.id,
+                        peer = %hex::encode(row.dest_hash),
+                        attempts = row.attempts,
+                        "PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: silence ⇒ envelope to the \
+                            propagation node",
+                    );
+                }
+            }
+        }
+
+        // A repeat RE-ENCRYPTS rather than resending the saved frame, when the key is
+        // available. The reason is not convenience: a saved ciphertext occupies a fixed
+        // ratchet generation, and while the message sits in the queue, new messages go to
+        // the same addressee and the receiver advances its state forward. The old
+        // generation falls outside the tolerable out-of-sync window
+        // (`out_of_order_tolerance`) and is rejected: in measurements, 282 frame resends
+        // gave ~6 deliveries. A fresh encryption always lands at the head of the ratchet.
+        // The frame remains the fallback path for a locked key: there is nothing to
+        // re-encrypt with there.
+        //
+        // `PKT-F20`: but not on top of a transfer already going. Re-encrypting makes sense
+        // when the previous attempt has ended; while a Resource is pulling parts, a second
+        // copy does not speed up delivery, it shares the same air with the first, and both
+        // slow down. The row is NOT touched here: it stays `in_flight`, and as soon as the
+        // transfer completes or fails, this same tick will process it in the usual order.
+        let can_reencrypt =
+            !store.is_locked() && registry.is_established(&row.dest_hash) && !resource_in_flight;
+        if can_reencrypt {
+            let (st, reg) = reencrypt_and_send_queued(
+                clock, delivery, row.id, me, store, registry, transport, events_tx, state,
+            )
+            .await;
+            store = st;
+            registry = reg;
+            // Here stood a `continue`, and it carried the row PAST the reschedule at the
+            // bottom (`f1e1932`, SIM-FIND-8). The consequence is not cosmetic: the only place
+            // that moves `next_attempt_at_ms` and `attempts` of an `in_flight` row is
+            // `outbox_reschedule_unacked`, so a row on the re-encryption path stayed
+            // "overdue" forever: EVERY delivery tick (10 s) took it and each time spun the
+            // ratchet on a send into nowhere, while `attempts` did not grow at all. The
+            // backoff "30 s → 1 h" described in the same comment never applied to this
+            // path, not even once. The intent was written in the code ("We defer in any
+            // case: both after resending and when there is nothing to resend with"), and
+            // the `continue` contradicted it.
+        } else {
+            // All reads of state happen before `.await`: `&Store`/`&RatchetRegistry` are not
+            // `Sync`, and holding a reference across an await would make the future of the
+            // node loop !`Send` (it goes into `tokio::spawn`).
+            let resend: Option<QueuedResend> = if row.has_retry_frame {
+                registry
+                    .established_link_id(&row.dest_hash)
+                    .and_then(|link_id| {
+                        let (frame, flags) = store.outbox_retry_frame(row.id).ok().flatten()?;
+                        let key = state.link_registry.derived_key(&link_id)?;
+                        let dir = state.link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
+                        Some(QueuedResend {
+                            frame,
+                            flags,
+                            link_id,
+                            link_key: key,
+                            my_dir: dir,
+                        })
+                    })
+            } else {
+                None
+            };
+            // `PKT-F21`: a repeat must choose its transport by the same rules as the first
+            // send. The saved frame is the MLS ciphertext of the WHOLE body, and for a long
+            // body the first attempt has already sent it into a Resource
+            // (`PKT-F12-mtu-policy`). Here this fork did not exist, so before the fix the
+            // repeat sent the same hundreds of kilobytes as ONE Link packet.
+            //
+            // The measurement that revealed this (`attachment_e2e`, 200 KB, the `PKT-F20` gate
+            // in its "transfer exists" variant): a 200 358 B frame against a budget of 475
+            // went into `broadcast`, and after 4 ms BOTH loopback TCP connections broke,
+            // together with the in-flight Resource transfer that this very gate was
+            // protecting. From outside this looked like "the first transfer stalled at
+            // zero" (filed as `PKT-F21`), but in fact the repeat from this branch was
+            // killing it.
+            //
+            // The refusal here loses nothing: the row stays in the queue, and
+            // `reencrypt_and_send_queued` takes it as soon as the Resource leg frees up (or
+            // the DEK is unlocked). Having nothing to resend is not the same as "not
+            // delivered": the verdict is still passed by the TTL.
+            if let Some(r) = resend {
+                match crate::sender::build_ratchet_datapacket_checked(
+                    &r.frame,
+                    &r.link_id,
+                    r.my_dir,
+                    r.flags,
+                    &r.link_key,
+                ) {
+                    Ok(wire) => {
+                        transport.broadcast(wire).await;
+                        debug!(
+                            outbox_id = row.id,
+                            peer = %hex::encode(row.dest_hash),
+                            attempts = row.attempts,
+                            "MSGR-DELIVERY: send retry",
+                        );
+                    }
+                    Err(e) => debug!(
+                        error = %e,
+                        outbox_id = row.id,
+                        peer = %hex::encode(row.dest_hash),
+                        "PKT-F21: saved frame belongs to the Resource path — single-packet retry \
+                            cancelled",
+                    ),
+                }
+            } else if !registry.is_established(&row.dest_hash)
+                && !needs_establish.contains(&row.dest_hash)
+            {
+                // PKT-F19: the row has reached its deadline and there is no session: this is
+                // itself the request for a new establish. The row's backoff (`attempts`)
+                // already limits the frequency, so "the peer offline for a week" does not
+                // produce an LR storm: 30 s → 60 s → 120 s … up to an hour.
+                needs_establish.push(row.dest_hash);
+            }
+        }
+        // Defer in any case: both after resending (we wait for an ACK) and when there is
+        // nothing to resend with (the peer is offline, or the frame was reset by a re-key).
+        // The backoff grows by `attempts`, so "the peer offline for a week" does not turn
+        // into continuous radio noise.
+        let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
+        if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
+            warn!(error = %e, outbox_id = row.id, "MSGR-DELIVERY: reschedule failed");
+        }
+    }
+    (store, registry, needs_establish)
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): rebuild the message from the queue row afresh and send
+/// it over the current session.
+///
+/// Needed where the saved ciphertext cannot be resent: the message was queued before a
+/// session appeared, or the frame was reset by a re-key. It requires an unlocked device
+/// DEK: the body lies in sealed columns.
+///
+/// The wire is assembled with the ORIGINAL `lxmf_timestamp_f64`, so the repeated
+/// assembly is byte-identical to the first (Ed25519 is deterministic): the `msg_hash`
+/// will match the old one, and an ACK for either attempt will close the row.
+///
+/// `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: the promise above has a second
+/// premise, and before this it was false: the queue carries ONE pair of columns per
+/// file, but the attachment list was accepted at any length, so rebuilding a message
+/// with 2 or more files gave a different wire and a different `msg_hash`. The premise
+/// is kept by a gate at the entry (`SECURE_MULTI_FILE_UNSUPPORTED`), not by this function:
+/// the hash divergence was measured in
+/// `crates/min-node/tests/queue_rebuild_wire_depends_on_all_files.rs`.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn reencrypt_and_send_queued<T: Transport>(
+    clock: Clock,
+    delivery: DeliveryPolicy,
+    outbox_id: i64,
+    me: &PrivateIdentity,
+    store: min_store::Store,
+    registry: RatchetRegistry,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> (min_store::Store, RatchetRegistry) {
+    let Some(msg) = load_queued_message(&store, outbox_id) else {
+        return (store, registry);
+    };
+    handle_send_secure(
+        clock,
+        SendRequest {
+            send_id: msg.send_id,
+            recipient_hash: msg.dest_hash,
+            title: msg.title,
+            content: msg.content,
+            ttl_secs: msg.ttl_secs,
+            reply_quote: msg.reply_quote,
+            image: msg.image,
+            files: msg.files,
+        },
+        me,
+        store,
+        registry,
+        transport,
+        events_tx,
+        Some(outbox_id),
+        Some(msg.wire_ts),
+        delivery,
+        state,
+    )
+    .await
+}
+
+/// MSGR-DELIVERY: the message restored from a row of the long-term queue, exactly the
+/// fields from which the signed LXMF wire is assembled.
+///
+/// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the restoration lives in ONE place, because
+/// its readers became two: the repeat over a live session ([`reencrypt_and_send_queued`])
+/// and the hand-off to the offline leg ([`try_pq_offline_propagation`] in the propagation
+/// pass). Two inline copies would silently diverge, and they would diverge precisely in
+/// the details (ttl by the inverse operation from `expires_at`, `title` empty by default,
+/// the file joined from two columns), and the cost of divergence here is not cosmetic:
+/// a different set of fields gives a different wire, a different `msg_hash`, and the ACK
+/// stops finding the row.
+pub(super) struct QueuedMessage {
+    pub(super) send_id: String,
+    pub(super) outbox_id: i64,
+    pub(super) dest_hash: [u8; ADDRESS_LEN],
+    /// The wire timestamp fixed for the message: the reassembly must be
+    /// byte-identical to the first attempt.
+    pub(super) wire_ts: f64,
+    pub(super) title: Vec<u8>,
+    pub(super) content: Vec<u8>,
+    pub(super) ttl_secs: Option<u32>,
+    pub(super) reply_quote: Option<String>,
+    pub(super) image: Option<(String, Vec<u8>)>,
+    pub(super) files: Vec<(String, Vec<u8>)>,
+}
+
+/// Read a row of the queue and restore the message from it. `None`: the row is absent,
+/// the body is unavailable (locked DEK), or it has no original wire timestamp (legacy,
+/// before v20): without it the reassembly would give a different hash and the ACK would
+/// no longer find the row, so such rows live out their TTL instead of being sent at random.
+pub(super) fn load_queued_message(
+    store: &min_store::Store,
+    outbox_id: i64,
+) -> Option<QueuedMessage> {
+    let row = match store.outbox_get(outbox_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return None,
+        Err(e) => {
+            warn!(error = %e, outbox_id, "MSGR-DELIVERY: queue row unreadable");
+            return None;
+        }
+    };
+    let Some(wire_ts) = row.lxmf_timestamp_f64 else {
+        debug!(
+            outbox_id,
+            "MSGR-DELIVERY: row without wire timestamp — skipped"
+        );
+        return None;
+    };
+    let content = row.content.clone()?;
+    let files = match (row.file_name.clone(), row.file_bytes.clone()) {
+        (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
+        _ => Vec::new(),
+    };
+    let image = match (row.image_type.clone(), row.image_bytes.clone()) {
+        (Some(t), Some(b)) => Some((t, b)),
+        _ => None,
+    };
+    // ttl is restored from expires_at (the inverse operation of `ttl_deadline`).
+    let ttl_secs = row
+        .expires_at_ms
+        .map(|exp| ((exp - row.created_at_ms).max(0) / 1000) as u32)
+        .filter(|t| *t > 0);
+    Some(QueuedMessage {
+        send_id: row.send_id.clone().unwrap_or_else(generate_replay_send_id),
+        outbox_id,
+        dest_hash: row.dest_hash,
+        wire_ts,
+        title: row.title.clone().unwrap_or_default(),
+        content,
+        ttl_secs,
+        reply_quote: row
+            .reply_quote
+            .as_deref()
+            .map(|q| String::from_utf8_lossy(q).into_owned()),
+        image,
+        files,
+    })
+}
+
+/// MSGR-DELIVERY: the reason goes into `last_error` and into the `Failed` event on TTL expiry.
+/// A user-facing wording, not a technical one: the row travels to the UI.
+pub(super) const DELIVERY_EXPIRED_REASON: &str = "not delivered: wait period expired";
+
+/// MSGR-DELIVERY: the pause until the next attempt. Reuses the existing curve of
+/// `min_store::retry::next_backoff` (30 s → 1 h + jitter). There is one difference from its
+/// contract: exhausting `MAX_ATTEMPTS` does NOT mean giving up. We give up only by the queue's
+/// TTL (otherwise the queue would silently die after ~5 hours instead of the chosen 7 days),
+/// so beyond that we simply keep going at the ceiling interval.
+pub(super) fn delivery_backoff_ms(attempts: u32) -> i64 {
+    min_store::retry::next_backoff(attempts)
+        .unwrap_or(min_store::retry::MAX)
+        .as_millis() as i64
+}
+
+/// PKT-F9: one transfer attempt did not succeed (no LinkProof came, the Link dropped, the
+/// Resource did not assemble). For a one-off send this is an honest end: `dead` + `Failed`
+/// in the UI. For a row of the long-term 1-1 queue it is NOT: it has `queue_ttl_secs` ahead
+/// of it and the repeats of the delivery tick, and the former unconditional `mark_dead`
+/// cancelled them. That is exactly why a configured propagation node LOWERED reliability:
+/// without it the message waited seven days for the addressee to return; with it, it died
+/// 10 s after one lost `LinkProof`, and over BLE that LinkProof arrives in ~77% of cases
+/// (measurement `SIM-FIND-13`).
+///
+/// Telling one from the other is the job of [`min_store::Store::outbox_mark_dead_unless_queued`]
+/// (the condition in SQL), so that a new failing path does not have to be remembered afresh.
+/// The queue row is not touched in the UI at all: it stays `Sending`, and "not delivered" is
+/// given by the delivery tick on TTL expiry: the only place entitled to decide it.
+pub(super) fn fail_upload_attempt(
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    outbox_id: i64,
+    send_id: String,
+    store_reason: &str,
+    ui_reason: &str,
+) {
+    match store.outbox_mark_dead_unless_queued(outbox_id, store_reason) {
+        Ok(true) => emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: ui_reason.to_string(),
+                },
+            },
+        ),
+        Ok(false) => debug!(
+            outbox_id,
+            reason = store_reason,
+            "PKT-F9: transfer attempt failed — row stays queued",
+        ),
+        // The fate of the row is unknown ⇒ stay silent: a `Failed` on a live queue row would
+        // be a lie in the UI, while a "Sending" on a dead one will be corrected by the outbox tick.
+        Err(e) => warn!(error = %e, outbox_id,
+            "PKT-F9: outbox_mark_dead_unless_queued failed"),
+    }
+}
+
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**node**): name for the uploader the reason why its
+/// envelope was not accepted.
+///
+/// The refusal travels as a separate packet over the same Link, as with LXMF
+/// (`LXMRouter.py:2136-2138`) and for the same reason: an upload has no REQUEST, hence no
+/// `request_id` by which the `/get` mechanism (`serve_sync_request`) answers. The Link is
+/// NOT torn down here, unlike the reference (`packet.link.teardown()`): on our side one Link
+/// carries exactly one upload, and it has already ended, so there is nothing to tear down,
+/// and an extra teardown would cost the client a repeated handshake for nothing.
+pub(super) async fn send_upload_verdict<T: Transport>(
+    link_registry: &link_state::LinkRegistry,
+    transport: &T,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    verdict: crate::propagation::UploadVerdict,
+) {
+    let (Some(dk), Some(session)) = (
+        link_registry.derived_key(&link_id),
+        link_registry.get(&link_id),
+    ) else {
+        warn!(
+            link_id = %hex::encode(link_id),
+            "PKT-F10b: upload verdict reached, but the Link is already dead — nobody to tell"
+        );
+        return;
+    };
+    let pkt = crate::propagation::build_upload_verdict_packet(
+        link_id,
+        &dk,
+        session.role.tx_dir(),
+        verdict,
+    );
+    transport.broadcast(pkt.to_bytes()).await;
+    info!(
+        link_id = %hex::encode(link_id),
+        code = format!("0x{:02X}", verdict.to_byte()),
+        "PKT-F10b: upload outcome reported to the client"
+    );
+}
+
+/// An upload to a propagation node, which we follow up to its application verdict
+/// (`PKT-F10b-UPLOAD-REJECT-SILENT`).
+///
+/// `bytes_delivered` is the only thing that distinguishes "the node could accept" from
+/// "the node could only say so". The record is created BEFORE the broadcast of the Resource
+/// ADV (the `to_propagation_node` branch), and the flag is set by the node's own Resource
+/// proof, that is, the evidence that the envelope bytes are physically there.
+/// `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: without it `Accepted` was a verdict about an
+/// envelope not yet sent.
+pub(super) struct TrackedUpload {
+    pub(super) send_id: String,
+    pub(super) outbox_id: i64,
+    pub(super) bytes_delivered: bool,
+}
+
+/// `PKT-F10b-UPLOAD-REJECT-SILENT` (**client**): the node named the reason for refusing
+/// our upload.
+///
+/// The difference from [`fail_upload_attempt`] (LP timeout, the recipient's RCL) is that
+/// there SILENCE came and the fate of the attempt is unknown, which is why `PKT-F9` forbids
+/// burying a row of the long-term queue. Here an **answer** came: it is terminal for this
+/// leg (a repeat of the same upload to the same node will be refused the same way), but not
+/// for the message: direct delivery to the addressee remains possible. Hence the division:
+/// - the queue row is still NOT buried (`outbox_mark_dead_unless_queued`);
+/// - but the reason is emitted **always**, not only when the row has died. Its absence is
+///   exactly the defect being closed: the client could not tell "did not arrive" from
+///   "not paid".
+///
+/// A caveat about the first point, so that it does not read stronger than it is: on today's
+/// single upload path the call is ALWAYS a no-op. The offline leg is fed only by rows of the
+/// secure queue, and those have `msg_hash` set (`handle_send_lxmf_secure_routed`,
+/// `delivery_tick`), and the condition `msg_hash IS NULL` in SQL does not take them. The call
+/// is kept as an expression of policy, not as a working branch: should a one-off row appear
+/// here, it must be buried correctly. The acceptance, on the other hand, is terminal in the
+/// other direction and does NOT mean delivery to the addressee: only "the envelope lies on
+/// the node". What the queue's bookkeeping does with that is decided by
+/// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`; here there is only the parsing of the verdict.
+pub(super) fn apply_upload_verdict(
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    verdict: crate::propagation::UploadVerdict,
+) {
+    // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: we look at acceptance BEFORE the record
+    // is removed. Only the verdict we have accepted removes the record: a premature
+    // `Accepted` must remain without consequences and must not consume the right of an
+    // honest verdict to arrive later.
+    let Some(tracked) = tracked_uploads.get(&link_id) else {
+        debug!(
+            link_id = %hex::encode(link_id),
+            "PKT-F10b: verdict on a Link without our upload — nothing to attribute it to"
+        );
+        return;
+    };
+    // A node cannot store what it has not received. `bytes_delivered` is set by the node's
+    // Resource proof, while the record in the map is created BEFORE the broadcast of the ADV:
+    // without this check `Accepted` was taken from the moment the transfer was announced,
+    // and a single Link packet carried the row from `in_flight` to `stored_on_node`, from
+    // where none of the six queue engines picks it up. Direct delivery to the addressee
+    // ended along with the re-upload: `Delivered` would never arrive, nor would `Failed`.
+    if verdict == crate::propagation::UploadVerdict::Accepted && !tracked.bytes_delivered {
+        warn!(
+            link_id = %hex::encode(link_id),
+            outbox_id = tracked.outbox_id,
+            "PKT-F10b: `Accepted` before the upload's Resource proof — bytes not yet handed to \
+                the node, row stays scheduled"
+        );
+        return;
+    }
+    let TrackedUpload {
+        send_id, outbox_id, ..
+    } = tracked_uploads
+        .remove(&link_id)
+        .expect("the record was just read under this same key");
+    let reject = match verdict {
+        crate::propagation::UploadVerdict::Accepted => {
+            // The terminal of the offline path, and it is NOT `Delivered`: the envelope lies on
+            // the node, and the addressee has not yet seen it. The row leaves `in_flight` so
+            // that the delivery tick does not re-upload what has already been accepted, but it
+            // is NEVER promoted into `delivered_*`: the sender will get no evidence of handover.
+            match store.outbox_mark_stored_on_node(outbox_id) {
+                Ok(moved) => info!(
+                    outbox_id,
+                    send_id = %send_id,
+                    moved,
+                    "node accepted the upload for storage"
+                ),
+                Err(e) => warn!(error = %e, outbox_id,
+                    "outbox_mark_stored_on_node failed"),
+            }
+            emit(
+                events_tx,
+                NodeEvent::SendReceipt {
+                    send_id,
+                    status: SendStatus::StoredOnNode,
+                },
+            );
+            return;
+        }
+        crate::propagation::UploadVerdict::Rejected(r) => r,
+    };
+    match store.outbox_mark_dead_unless_queued(outbox_id, reject.reason()) {
+        Ok(dead) => debug!(
+            outbox_id,
+            dead, "PKT-F10b: upload rejected by the node — fate of the queue row"
+        ),
+        Err(e) => warn!(error = %e, outbox_id,
+            "PKT-F10b: outbox_mark_dead_unless_queued failed"),
+    }
+    emit(
+        events_tx,
+        NodeEvent::SendReceipt {
+            send_id,
+            status: SendStatus::Failed {
+                reason: reject.reason().to_string(),
+            },
+        },
+    );
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): the peer has appeared, so pull its queue rows forward
+/// IMMEDIATELY, without waiting for the backoff. Without this a message deferred for an hour
+/// would lie for an hour although the addressee returned to the network a minute ago: that
+/// is exactly what the "loss" looked like in the churn scenarios of the simulation.
+///
+/// The same trick as SIM-FIND-9 applied to in-flight LRs (`d3905e9`), only for the message
+/// queue.
+///
+/// `DELIVERY-REDRIVE-POLICY`: the breadth of the capture is a knob (`[outbox]
+/// redrive_on_announce`), because a wide capture also takes rows whose ACK window is still
+/// open, and that is a second instance of the message on the wire.
+///
+/// The order of calls inside the wide branch is not cosmetic: the narrow `UPDATE` goes first
+/// and shifts its rows to "now", so the wide one, selecting by `next_attempt_at_ms > now`, no
+/// longer sees them. This way two ordinary requests give the re-drive breakdown without a
+/// remainder, with no third SQL method and no subtraction that would drift apart in a race
+/// with the delivery tick.
+pub(super) fn redrive_delivery_queue(
+    store: &min_store::Store,
+    peer_dest: [u8; ADDRESS_LEN],
+    now_ms: i64,
+    policy: DeliveryPolicy,
+    events_tx: &Option<EventSink>,
+) {
+    use crate::config::RedriveOnAnnounce;
+    if policy.redrive_on_announce == RedriveOnAnnounce::Off {
+        return;
+    }
+    let backoff = match store.outbox_redrive_retried(peer_dest, now_ms) {
+        Ok(n) => n,
+        Err(e) => {
+            warn!(error = %e, "MSGR-DELIVERY: queue re-drive failed");
+            return;
+        }
+    };
+    let ack_window = if policy.redrive_on_announce == RedriveOnAnnounce::All {
+        match store.outbox_redrive_unacked(peer_dest, now_ms) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!(error = %e, "MSGR-DELIVERY: queue re-drive failed");
+                0
+            }
+        }
+    } else {
+        0
+    };
+    if let Some(sink) = events_tx.as_ref() {
+        sink.note_delivery_redrive(backoff, ack_window);
+    }
+    if backoff + ack_window > 0 {
+        debug!(
+            peer = %hex::encode(peer_dest),
+            rows_backoff = backoff,
+            rows_ack_window = ack_window,
+            "MSGR-DELIVERY: peer is back — queue pulled up",
+        );
+    }
+}
+
+/// PKT-F19: a session with the peer has appeared ⇒ lift the backoff from its rows, so that
+/// the nearest flush tick pushes them through rather than waiting for the next window
+/// (30 s → … → 1 h).
+///
+/// The difference from [`redrive_delivery_queue`]: the ACK window is not touched. The moment
+/// a session appears can also be a resumption of a session with a peer to whom we have only
+/// just sent, and an unconditional shift would produce duplicates on the wire
+/// ([`min_store::Store::outbox_redrive_retried`]).
+pub(super) fn redrive_after_session_up(
+    store: &min_store::Store,
+    peer_dest: [u8; ADDRESS_LEN],
+    now_ms: i64,
+) {
+    match store.outbox_redrive_retried(peer_dest, now_ms) {
+        Ok(0) => {}
+        Ok(n) => debug!(
+            peer = %hex::encode(peer_dest),
+            rows = n,
+            "PKT-F19: session up — queue removed from backoff",
+        ),
+        Err(e) => warn!(error = %e, "PKT-F19: re-drive after establish failed"),
+    }
+}
+
+/// MSGR-DELIVERY (SIM-FIND-8): send the accumulated delivery confirmations over the same
+/// secure sessions along which the confirmed messages arrived.
+///
+/// An ACK is an ordinary "empty" LXMF message with `min:ack`, encrypted by the same ratchet
+/// as the body ⇒ to an observer on the wire it is indistinguishable from a short message, and
+/// the address and the content of the confirmation do not leak.
+///
+/// Best-effort by construction: a lost ACK does not lose the message, the sender simply
+/// repeats at the deadline, and the recipient answers the duplicate with a new ACK
+/// (`outbox_mark_delivered` is idempotent). Therefore any failure here is a `warn`, not an
+/// error: the only consequence is an extra repeat.
+pub(super) async fn send_delivery_acks<T: Transport>(
+    acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
+    clock: Clock,
+    me: &PrivateIdentity,
+    mut store: min_store::Store,
+    mut registry: RatchetRegistry,
+    link_registry: &LinkRegistry,
+    transport: &T,
+) -> (min_store::Store, RatchetRegistry) {
+    for (peer_dest, msg_hash) in acks {
+        if !registry.is_established(&peer_dest) {
+            debug!(
+                peer = %hex::encode(peer_dest),
+                "MSGR-DELIVERY: session went away before ACK was sent — sender will retry",
+            );
+            continue;
+        }
+        let ack_wire =
+            min_lxmf::build_delivery_ack(me, peer_dest, clock.unix_secs_f64(), &msg_hash);
+        let (res, st_back, reg_back) =
+            crate::blocking::join(tokio::task::spawn_blocking(move || {
+                let r = registry.encrypt_app(&peer_dest, &ack_wire, &mut store);
+                (r, store, registry)
+            }))
+            .await;
+        store = st_back;
+        registry = reg_back;
+        let Ok(RatchetAction::SendOnLink {
+            link_id,
+            wrapper_flags,
+            plain,
+        }) = res
+        else {
+            warn!(
+                peer = %hex::encode(peer_dest),
+                "MSGR-DELIVERY: encrypt ACK did not yield SendOnLink — skipped",
+            );
+            continue;
+        };
+        let (Some(link_key), Some(my_dir)) = (
+            link_registry.derived_key(&link_id),
+            link_registry.get(&link_id).map(|s| s.role.tx_dir()),
+        ) else {
+            warn!(
+                link = %hex::encode(link_id),
+                "MSGR-DELIVERY: Link died before ACK was sent — sender will retry",
+            );
+            continue;
+        };
+        let wire = crate::sender::build_ratchet_datapacket(
+            &plain,
+            &link_id,
+            my_dir,
+            wrapper_flags,
+            &link_key,
+        );
+        transport.broadcast(wire).await;
+        debug!(
+            peer = %hex::encode(peer_dest),
+            msg_hash = %hex::encode(msg_hash),
+            "MSGR-DELIVERY: ACK sent",
+        );
+    }
+    (store, registry)
+}
