@@ -40,8 +40,9 @@
 //! on the "first contact + bundle" path.
 //!
 //! Printing to stdout is the purpose of the file (a measurement bench, run by hand:
-//! `cargo test -p min-sim --test res_serialize_contention_sim -- --nocapture
-//! --test-threads=1`). `--test-threads=1` is mandatory: the lever is a process-wide
+//! `cargo test -p min-sim --test res_serialize_contention_sim -- --ignored --nocapture
+//! --test-threads=1`). The two printing tests are `#[ignore]` (TASK-307 T-2):
+//! they check nothing, and the gate only paid for their runs. `--test-threads=1` is mandatory: the lever is a process-wide
 //! `AtomicBool` (see the doc of `set_serialize_outgoing_measurement`: global
 //! on purpose, not a field on 12 constructors in `node.rs`), and a parallel test
 //! in this same binary would read someone else's mode.
@@ -177,6 +178,7 @@ fn scene_reproduces_first_contact_traffic() {
 /// travel over different Links (visible from the `LinkRequest`/`LinkProof` pair BEFORE
 /// each: two independent handshakes, 0→1 and 1→0).
 #[test]
+#[ignore = "measurement of closed TASK-25: cargo test -p min-sim --test res_serialize_contention_sim -- --ignored --nocapture --test-threads=1"]
 fn dump_full_causal_order_diagnostic() {
     set_serialize_outgoing_measurement(false);
     let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
@@ -225,6 +227,7 @@ fn dump_full_causal_order_diagnostic() {
 /// not a broken lever. The verdict "which mode is better" is not given here:
 /// the decision belongs to the user (`RES-OUTGOING-NOT-SERIALIZED`).
 #[test]
+#[ignore = "measurement of closed TASK-25: cargo test -p min-sim --test res_serialize_contention_sim -- --ignored --nocapture --test-threads=1"]
 fn measure_serialize_outgoing_head_of_line_cost() {
     let parallel = run_mode(false);
     let serialize = run_mode(true);

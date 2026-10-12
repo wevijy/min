@@ -54,7 +54,9 @@ fn an_out_of_range_config_size_wraps_and_unwraps_instead_of_panicking() {
     const OVERSIZE_BYTES: usize = 1000 / 8; // 125
 
     let ctx = IfacContext::new(Some("min-test-net"), None, OVERSIZE_BYTES);
-    let wrapped = apply_outbound(Some(&ctx), RAW).into_owned();
+    let wrapped = apply_outbound(Some(&ctx), RAW)
+        .expect("frame fits IFAC")
+        .into_owned();
 
     assert_eq!(
         wrapped.len(),
@@ -74,8 +76,9 @@ fn the_free_functions_carry_the_same_bound() {
     let key = derive_ifac_key(Some("min-test-net"), None);
 
     // A clamped size gives byte-for-byte the same as an explicit 64.
-    let via_oversize = min_transport::wrap_outbound(RAW, &key, 125);
-    let via_max = min_transport::wrap_outbound(RAW, &key, IFAC_MAX_SIZE_BYTES);
+    let via_oversize = min_transport::wrap_outbound(RAW, &key, 125).expect("frame fits IFAC");
+    let via_max =
+        min_transport::wrap_outbound(RAW, &key, IFAC_MAX_SIZE_BYTES).expect("frame fits IFAC");
     assert_eq!(
         via_oversize, via_max,
         "clamping is equivalent to the ceiling"
@@ -88,8 +91,9 @@ fn the_free_functions_carry_the_same_bound() {
     );
 
     // And a zero size does not crash either: 0 → 1.
-    let via_zero = min_transport::wrap_outbound(RAW, &key, 0);
-    let via_one = min_transport::wrap_outbound(RAW, &key, IFAC_MIN_SIZE_BYTES);
+    let via_zero = min_transport::wrap_outbound(RAW, &key, 0).expect("frame fits IFAC");
+    let via_one =
+        min_transport::wrap_outbound(RAW, &key, IFAC_MIN_SIZE_BYTES).expect("frame fits IFAC");
     assert_eq!(via_zero, via_one);
 }
 
@@ -100,7 +104,7 @@ fn in_range_sizes_are_untouched() {
     let key = derive_ifac_key(None, Some("passphrase"));
     let mut checked = 0usize;
     for size in [1usize, 2, 8, 16, 32, 63, 64] {
-        let wrapped = min_transport::wrap_outbound(RAW, &key, size);
+        let wrapped = min_transport::wrap_outbound(RAW, &key, size).expect("frame fits IFAC");
         assert_eq!(
             wrapped.len(),
             RAW.len() + size,

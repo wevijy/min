@@ -117,7 +117,9 @@ fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
     let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
-    apply_outbound(Some(tx_ifac), &raw).into_owned()
+    apply_outbound(Some(tx_ifac), &raw)
+        .expect("frame fits IFAC")
+        .into_owned()
 }
 
 /// Serialise a parsed packet back into wire bytes.
@@ -371,11 +373,13 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
     for (name, raw) in &corpus {
         // Road 1: nobody has a segment — `apply_outbound(None, ..)` hands over
         // the bytes as is.
-        if apply_outbound(None, raw)[0] & 0x80 != 0 {
+        if apply_outbound(None, raw).expect("frame fits IFAC")[0] & 0x80 != 0 {
             no_segment_bit7 += 1;
         }
         // Road 2: the same segment — the wrapper is removed by `apply_inbound`.
-        let framed = apply_outbound(Some(&ours), raw).into_owned();
+        let framed = apply_outbound(Some(&ours), raw)
+            .expect("frame fits IFAC")
+            .into_owned();
         match apply_inbound(Some(&ours), framed) {
             Some(unwrapped) => {
                 same_segment_unwrapped += 1;
@@ -429,7 +433,9 @@ fn legit_frames_never_set_bit7_and_roundtrip_by_length() {
             let mut buf = vec![0xA5u8; len];
             buf[0] = first;
             checked += 1;
-            let framed = apply_outbound(Some(&ours), &buf).into_owned();
+            let framed = apply_outbound(Some(&ours), &buf)
+                .expect("frame fits IFAC")
+                .into_owned();
             if apply_inbound(Some(&ours), framed).as_deref() == Some(buf.as_slice()) {
                 *counter += 1;
             }

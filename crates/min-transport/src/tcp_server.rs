@@ -113,10 +113,10 @@ const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(500);
 ///
 /// ⚠️ Previously EVERY parsed frame also came in here. With
 /// `TCP-SERVER-SHARED-EVENT-CHANNEL` packets are no longer dropped at all —
-/// [`handle_peer`] waits for a slot, — and only `PeerConnected` /
-/// `PeerDisconnected` from the accept task remain: it must not wait, otherwise the accept
-/// itself would stall. So a non-zero counter now means a lost CONNECTION EVENT,
-/// not a lost packet.
+/// [`handle_peer`] waits for a slot, — and only `PeerConnected` from the
+/// accept task remains: it must not wait, otherwise the accept itself would
+/// stall (`PeerDisconnected` comes from the peer's task and waits). So a
+/// non-zero counter now means a lost `PeerConnected`, not a lost packet.
 static EVENTS_FULL: AtomicU64 = AtomicU64::new(0);
 static EVENTS_FULL_SPOKEN: AtomicU64 = AtomicU64::new(0);
 
@@ -525,7 +525,11 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             Err(e) => debug!(%peer_addr, error = %e, "peer connection ended"),
             Ok(()) => debug!(%peer_addr, "peer connection ended"),
         }
-        let _ = events.try_send(ServerEvent::PeerDisconnected { from: peer_addr });
+        // edge-5: this is the peer's own task, not the accept loop, so it
+        // may wait for a slot; a dropped disconnect left the peer counted.
+        let _ = events
+            .send(ServerEvent::PeerDisconnected { from: peer_addr })
+            .await;
     });
     true
 }
@@ -635,7 +639,11 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
             out_res = out_rx.recv() => {
                 match out_res {
                     Some(raw) => {
-                        let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
+                        let Some(wrapped) = apply_outbound(ifac.as_ref(), &raw) else {
+                            warn!(%peer_addr, bytes = raw.len(), "IFAC: packet too long to wrap, dropped");
+                            continue;
+                        };
+                        let framed = hdlc_encode(&wrapped);
                         // TASK-214: bounded, or a peer that never reads keeps
                         // this task (and its slot) parked here for good.
                         let write = async {
@@ -735,5 +743,34 @@ mod tests {
         lock_peers(&peers).insert(addr(), tx);
         remove_own_entry(&peers, addr(), &weak);
         assert!(lock_peers(&peers).is_empty());
+    }
+
+    /// edge-5: a peer that leaves while the event channel is full is still
+    /// reported once a slot frees. A lost `PeerDisconnected` left the
+    /// consumer counting a peer that was gone.
+    #[tokio::test(start_paused = true)]
+    async fn a_disconnect_on_a_full_channel_is_reported_once_a_slot_frees() {
+        let (events_tx, mut events_rx) = mpsc::channel::<ServerEvent>(1);
+        events_tx
+            .try_send(ServerEvent::PeerConnected {
+                from: "127.0.0.1:1".parse().unwrap(),
+            })
+            .unwrap();
+        let peers: PeerMap = Arc::default();
+        let (server_side, peer_side) = tokio::io::duplex(64);
+        assert!(start_peer(server_side, addr(), &events_tx, &peers, None));
+        drop(peer_side);
+        // Let the peer task see the end of its stream before a slot frees.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        assert!(matches!(
+            events_rx.recv().await,
+            Some(ServerEvent::PeerConnected { .. })
+        ));
+        let next = tokio::time::timeout(Duration::from_secs(1), events_rx.recv()).await;
+        assert!(
+            matches!(next, Ok(Some(ServerEvent::PeerDisconnected { from })) if from == addr()),
+            "{next:?}"
+        );
     }
 }

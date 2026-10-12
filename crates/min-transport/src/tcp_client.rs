@@ -161,7 +161,11 @@ impl TcpAnnounceClient {
     }
 
     async fn send_raw(&mut self, raw: &[u8]) -> Result<(), ClientError> {
-        let framed = hdlc_encode(&apply_outbound(self.ifac.as_ref(), raw));
+        let wrapped =
+            apply_outbound(self.ifac.as_ref(), raw).ok_or(ClientError::FrameTooLarge {
+                limit: crate::ifac::IFAC_MAX_FRAME_LEN,
+            })?;
+        let framed = hdlc_encode(&wrapped);
         trace!(
             packet_bytes = raw.len(),
             framed_bytes = framed.len(),
@@ -706,6 +710,10 @@ pub async fn connect_persistent(
 const RECONNECT_BACKOFF_MIN: Duration = Duration::from_millis(500);
 /// Ceiling of the doubling pause between reconnect attempts.
 const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// A connection that lived this long resets the pause to
+/// [`RECONNECT_BACKOFF_MIN`]; a shorter one is a failed attempt (edge-4: a
+/// server that accepts and drops at once was retried every 500 ms for good).
+const RECONNECT_STABLE_AFTER: Duration = RECONNECT_BACKOFF_MAX;
 
 /// Connect to `addr` and keep reconnecting for as long as the handle lives.
 ///
@@ -772,7 +780,7 @@ async fn supervise_client(
     loop {
         match open_conn(peer_addr, obfs.as_ref()).await {
             Ok(stream) => {
-                backoff = RECONNECT_BACKOFF_MIN;
+                let connected_at = tokio::time::Instant::now();
                 while out_rx.try_recv().is_ok() {
                     dropped.fetch_add(1, Ordering::Relaxed);
                 }
@@ -793,6 +801,9 @@ async fn supervise_client(
                 .await;
                 let Err(e) = exit else { return };
                 debug!(%peer_addr, error = %e, "supervised client connection ended");
+                if connected_at.elapsed() >= RECONNECT_STABLE_AFTER {
+                    backoff = RECONNECT_BACKOFF_MIN;
+                }
                 if events_tx
                     .send(ClientEvent::Disconnected { peer_addr })
                     .await
@@ -857,7 +868,11 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
                 idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match out_res {
                     Some(raw) => {
-                        let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
+                        let Some(wrapped) = apply_outbound(ifac.as_ref(), &raw) else {
+                            warn!(%peer_addr, bytes = raw.len(), "IFAC: packet too long to wrap, dropped");
+                            continue;
+                        };
+                        let framed = hdlc_encode(&wrapped);
                         let write = async {
                             stream.write_all(&framed).await?;
                             stream.flush().await
@@ -995,6 +1010,30 @@ mod tests {
             matches!(exit, Err(ClientError::WriteTimeout { .. })),
             "{exit:?}"
         );
+    }
+
+    /// edge-4: a server that accepts and at once drops the connection does
+    /// not hold the client at the first pause. The pause used to reset on
+    /// every connect, so such a server got a connect every
+    /// `RECONNECT_BACKOFF_MIN` for good: 7 in 3.2 s, against 4 when it
+    /// keeps doubling (at 0, 0.5, 1.5 and 3.5 s).
+    #[tokio::test]
+    async fn a_server_that_drops_at_once_does_not_reset_the_reconnect_pause() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                drop(stream);
+            }
+        });
+        let mut handle = connect_supervised(&addr, None).await.unwrap();
+        tokio::spawn(async move { while handle.events.recv().await.is_some() {} });
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        let connects = accepted.load(Ordering::Relaxed);
+        assert!(connects <= 4, "{connects} connects in 3.2 s");
     }
 
     /// S6-A4c: the marker is recognised as PreauthFragment, the marker stripped.

@@ -170,7 +170,9 @@ fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"])
         .expect("lxmf destination is built");
     let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
-    apply_outbound(Some(tx_ifac), &raw).into_owned()
+    apply_outbound(Some(tx_ifac), &raw)
+        .expect("frame fits IFAC")
+        .into_owned()
 }
 
 /// Pool of raw bytes of those frames that a node WITHOUT a segment will parse as a packet.

@@ -674,19 +674,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 );
             }
             Err(crate::group_session::GroupRegistryError::InviteTooLarge { group_id, refused }) => {
-                let (kind, len, cap) = match refused {
-                    min_lxmf::GroupMetaTooLarge::Welcome { len, cap } => ("welcome", len, cap),
-                    min_lxmf::GroupMetaTooLarge::Commit { len, cap } => ("commit", len, cap),
-                };
-                emit(
-                    tx,
-                    NodeEvent::GroupMemberInviteFailed {
-                        group_id: group_id.clone(),
-                        member_source_hash: *sender_dest,
-                        reason: format!("{kind} too large: {len} B > {cap} B cap"),
-                    },
-                );
-                note_group_meta_refused(tx, &group_id, sender_dest, refused);
+                report_invite_too_large(tx, group_id, sender_dest, refused);
             }
             Err(e) => warn!(error = ?e, "handle_kp_response failed"),
         }
@@ -2088,5 +2076,73 @@ pub(super) fn note_group_sender(
             error = ?e,
             "TASK-3: persisting the group confirmation failed",
         ),
+    }
+}
+
+/// `GROUP-SIZE-CEILING-IS-SILENT`: tell the inviter an Add was refused for
+/// size. The event names the part, its length and the cap, and the counter
+/// moves once with it.
+fn report_invite_too_large(
+    tx: &Option<EventSink>,
+    group_id: Vec<u8>,
+    sender_dest: &[u8; ADDRESS_LEN],
+    refused: min_lxmf::GroupMetaTooLarge,
+) {
+    let (kind, len, cap) = match refused {
+        min_lxmf::GroupMetaTooLarge::Welcome { len, cap } => ("welcome", len, cap),
+        min_lxmf::GroupMetaTooLarge::Commit { len, cap } => ("commit", len, cap),
+    };
+    emit(
+        tx,
+        NodeEvent::GroupMemberInviteFailed {
+            group_id: group_id.clone(),
+            member_source_hash: *sender_dest,
+            reason: format!("{kind} too large: {len} B > {cap} B cap"),
+        },
+    );
+    note_group_meta_refused(tx, &group_id, sender_dest, refused);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TASK-307 T-4: the last step of the ceiling refusal, in the gate. The
+    /// full walk (`tests/group_ceiling_is_named.rs`) needs ~590 real MLS adds
+    /// and stays `#[ignore]`; the refusal itself is gated in
+    /// `min-ratchet/tests/group.rs` (`add_member_within`). This arm holds the
+    /// step between them: one refusal is one named event and one count.
+    #[test]
+    fn a_refused_invite_is_named_to_the_inviter_and_counted_once() {
+        let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(4);
+        let metrics = Arc::new(Metrics::default());
+        let tx = Some(EventSink::test(events_tx).with_metrics(Arc::clone(&metrics)));
+        let cap = min_lxmf::MAX_COMMIT_CARRIED_BYTES;
+        let peer = [9u8; ADDRESS_LEN];
+
+        report_invite_too_large(
+            &tx,
+            vec![7; 16],
+            &peer,
+            min_lxmf::GroupMetaTooLarge::Commit { len: 50_000, cap },
+        );
+
+        match events_rx.try_recv() {
+            Ok(NodeEvent::GroupMemberInviteFailed {
+                group_id,
+                member_source_hash,
+                reason,
+            }) => {
+                assert_eq!(group_id, vec![7; 16]);
+                assert_eq!(member_source_hash, peer);
+                assert_eq!(reason, format!("commit too large: 50000 B > {cap} B cap"));
+            }
+            other => panic!("expected GroupMemberInviteFailed, got {other:?}"),
+        }
+        assert!(events_rx.try_recv().is_err(), "one refusal, one event");
+        assert_eq!(
+            metrics.group_meta_refused_over_cap.load(Ordering::Relaxed),
+            1
+        );
     }
 }

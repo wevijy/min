@@ -62,7 +62,7 @@ fn announce_frame(segment: &IfacContext) -> Vec<u8> {
     let id = PrivateIdentity::generate();
     let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
     let packet = AnnouncePacket::build(&id, &dest, [3u8; 10], b"t278");
-    hdlc_encode(&apply_outbound(Some(segment), &packet.to_bytes()))
+    hdlc_encode(&apply_outbound(Some(segment), &packet.to_bytes()).expect("frame fits IFAC"))
 }
 
 /// First half: connections beyond the cap are refused, and the refusal is counted.

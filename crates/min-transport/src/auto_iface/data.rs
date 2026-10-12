@@ -592,7 +592,7 @@ mod tests {
         ));
 
         // The wrapper — in the same place where `AutoInterfaceHandle` makes it: before `send_to`.
-        let framed = apply_outbound(tx_ifac.as_ref(), &raw);
+        let framed = apply_outbound(tx_ifac.as_ref(), &raw).expect("frame fits IFAC");
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
         send_to(&sender, loopback, 0, listener_port, &framed)
             .await
@@ -762,7 +762,9 @@ mod tests {
         let mut flags_hit = 0u64;
         let mut any_parse = 0u64;
         for seed in 0..BUDGET {
-            let framed = apply_outbound(Some(&theirs), &seeded_announce_raw(seed)).into_owned();
+            let framed = apply_outbound(Some(&theirs), &seeded_announce_raw(seed))
+                .expect("frame fits IFAC")
+                .into_owned();
             let f = framed[0];
             // The counter of examined items by the INTERMEDIATE step: how many frames
             // gave the flags byte "Announce+Single". Zero here would mean that
@@ -822,7 +824,9 @@ mod tests {
     #[tokio::test]
     async fn a_constructed_frame_no_longer_crosses_into_a_receiver_without_a_segment() {
         let raw = seeded_announce_raw(ANNOUNCE_MASK_SEED);
-        let framed = apply_outbound(Some(&seg("alpha")), &raw).into_owned();
+        let framed = apply_outbound(Some(&seg("alpha")), &raw)
+            .expect("frame fits IFAC")
+            .into_owned();
 
         assert!(
             min_packet::AnnouncePacket::from_bytes(&framed).is_ok(),
@@ -998,7 +1002,9 @@ mod tests {
         let id = PrivateIdentity::generate();
         let dest = Destination::single_input(&id.public(), "lxmf", &["delivery"]).unwrap();
         let raw = AnnouncePacket::build(&id, &dest, [3u8; 10], b"auto-ifac").to_bytes();
-        apply_outbound(tx_ifac, &raw).into_owned()
+        apply_outbound(tx_ifac, &raw)
+            .expect("frame fits IFAC")
+            .into_owned()
     }
 
     /// What the receiver with a `rx_ifac` segment will do with the frame: `Some` — the frame

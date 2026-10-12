@@ -60,7 +60,9 @@ fn wrapped_frame(wire_len: usize) -> Vec<u8> {
     let c = ctx();
     let raw_len = wire_len - IFAC_SIZE_BYTES;
     let raw = vec![0u8; raw_len];
-    apply_outbound(Some(&c), &raw).into_owned()
+    apply_outbound(Some(&c), &raw)
+        .expect("frame fits IFAC")
+        .into_owned()
 }
 
 /// Median time of one `apply_inbound` call, in nanoseconds.

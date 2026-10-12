@@ -186,7 +186,9 @@ pub fn derive_ifac_key(network_name: Option<&str>, passphrase: Option<&str>) -> 
 /// `raw` — the serialised packet (≥2 bytes of header). Returns a frame
 /// of length `raw.len() + ifac_size`: the token is embedded in the clear (positions
 /// `2..2+ifac_size`), and the header and payload are XOR-masked with the HKDF stream.
-pub fn wrap_outbound(raw: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Vec<u8> {
+/// `None` — the packet cannot be wrapped: shorter than its header, or the
+/// frame would exceed [`IFAC_MAX_FRAME_LEN`].
+pub fn wrap_outbound(raw: &[u8], ifac_key: &[u8; 64], ifac_size: usize) -> Option<Vec<u8>> {
     wrap_outbound_with(
         raw,
         &PrivateIdentity::from_private_bytes(ifac_key),
@@ -206,19 +208,17 @@ fn wrap_outbound_with(
     ident: &PrivateIdentity,
     ifac_key: &[u8; 64],
     ifac_size: usize,
-) -> Vec<u8> {
-    debug_assert!(raw.len() >= 2, "packet must carry >= 2 header bytes");
+) -> Option<Vec<u8>> {
     // `IFAC-SIZE-CONFIG-UNDERFLOW`: previously there was a `debug_assert` here, that is,
     // in release there was no bound at all.
     let ifac_size = clamp_ifac_size(ifac_size);
-    // The upper bound is the caller's precondition: we build the frame ourselves and it
-    // is bounded by the interface MTU, whereas on RX the length is chosen by a stranger. Therefore
-    // here a `debug_assert` sits next to two other preconditions, while on RX
-    // it is an unconditional refusal.
-    debug_assert!(
-        raw.len() + ifac_size <= IFAC_MAX_FRAME_LEN,
-        "frame too long for IFAC HKDF stream"
-    );
+    // TASK-307: both bounds are unconditional, as on RX. They used to be a
+    // `debug_assert`, the caller's precondition, and in release a packet of
+    // 8145 B at `ifac_size` 16 panicked in `hkdf_kdf::derive`; whether any
+    // send path reaches that length was never shown (TCP has no MTU).
+    if raw.len() < 2 || raw.len() + ifac_size > IFAC_MAX_FRAME_LEN {
+        return None;
+    }
 
     let signature = ident.sign(raw);
     let ifac = &signature[64 - ifac_size..];
@@ -240,7 +240,7 @@ fn wrap_outbound_with(
             masked.push(byte);
         }
     }
-    masked
+    Some(masked)
 }
 
 /// Strip the IFAC wrapper and verify the token (`Transport.py:1390-1420`).
@@ -349,13 +349,15 @@ impl IfacContext {
 
 /// TX plumbing (DRY client+server): `Some` — wrap with IFAC; `None` — bytes
 /// as-is (backward compatibility, wire-identical to the current behaviour).
-pub fn apply_outbound<'a>(ctx: Option<&IfacContext>, raw: &'a [u8]) -> Cow<'a, [u8]> {
+/// Returns `None` when the context cannot wrap the packet ([`wrap_outbound`]):
+/// the caller drops it instead of sending it bare.
+pub fn apply_outbound<'a>(ctx: Option<&IfacContext>, raw: &'a [u8]) -> Option<Cow<'a, [u8]>> {
     match ctx {
-        Some(c) => Cow::Owned(wrap_outbound_with(raw, &c.ident, &c.key, c.size)),
+        Some(c) => wrap_outbound_with(raw, &c.ident, &c.key, c.size).map(Cow::Owned),
         // `Cow`, not `to_vec()`: with IFAC disabled (the default configuration),
         // a full copy of the packet was made on EVERY send, and
         // `hdlc_encode` then copied it a second time.
-        None => Cow::Borrowed(raw),
+        None => Some(Cow::Borrowed(raw)),
     }
 }
 
@@ -484,6 +486,28 @@ impl Default for IfacVerifyBudget {
             IFAC_PASSED_BUDGET_CAPACITY,
             IFAC_VERIFY_BUDGET_WINDOW,
         )
+    }
+}
+
+#[cfg(test)]
+mod tx_bound_tests {
+    use super::*;
+
+    /// TASK-307: a packet the HKDF stream cannot cover is refused, not
+    /// wrapped. It used to be a `debug_assert`, and in release 8145 B at
+    /// `ifac_size` 16 panicked in `hkdf_kdf::derive`.
+    #[test]
+    fn a_packet_past_the_frame_ceiling_is_refused_without_a_panic() {
+        let ctx = IfacContext::new(Some("net"), Some("pass"), 16);
+        let fits = vec![0x11u8; IFAC_MAX_FRAME_LEN - 16];
+        let over = vec![0x11u8; IFAC_MAX_FRAME_LEN - 16 + 1];
+        assert_eq!(
+            apply_outbound(Some(&ctx), &fits).map(|f| f.len()),
+            Some(IFAC_MAX_FRAME_LEN)
+        );
+        assert!(apply_outbound(Some(&ctx), &over).is_none());
+        assert!(apply_outbound(Some(&ctx), &[0x11]).is_none());
+        assert!(apply_outbound(None, &over).is_some(), "no IFAC, no ceiling");
     }
 }
 

@@ -53,7 +53,9 @@ fn seg(name: &str) -> IfacContext {
 /// An Announce exactly in the form in which it goes onto the wire from a node with a segment
 /// `tx_ifac` (`AutoInterfaceHandle::broadcast` → `apply_outbound` → `send_to`).
 fn wrapped_announce(tx_ifac: &IfacContext) -> Vec<u8> {
-    apply_outbound(Some(tx_ifac), &plain_announce()).into_owned()
+    apply_outbound(Some(tx_ifac), &plain_announce())
+        .expect("frame fits IFAC")
+        .into_owned()
 }
 
 /// A legitimate announce WITHOUT any wrapper — this is how a network speaks where IFAC is

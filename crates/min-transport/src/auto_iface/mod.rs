@@ -126,7 +126,7 @@ impl AutoInterfaceHandle {
         scope_id: u32,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let framed = apply_outbound(self.ifac.as_ref(), bytes);
+        let framed = apply_outbound(self.ifac.as_ref(), bytes).ok_or_else(too_long_to_wrap)?;
         data::send_to(&self.data_sock, addr, scope_id, self.data_port, &framed).await
     }
 
@@ -139,7 +139,12 @@ impl AutoInterfaceHandle {
         };
         // One IFAC wrapper for the whole broadcast: it is deterministic from (bytes,
         // key), and the signature costs more than the send itself.
-        let framed = apply_outbound(self.ifac.as_ref(), bytes);
+        let Some(framed) = apply_outbound(self.ifac.as_ref(), bytes) else {
+            return snapshot
+                .into_iter()
+                .map(|(addr, _)| (addr, too_long_to_wrap()))
+                .collect();
+        };
         let mut errors = Vec::new();
         for (addr, scope_id) in snapshot {
             if let Err(e) =
@@ -164,7 +169,12 @@ impl AutoInterfaceHandle {
                 .map(|(a, s)| (*a, *s))
                 .collect()
         };
-        let framed = apply_outbound(self.ifac.as_ref(), bytes);
+        let Some(framed) = apply_outbound(self.ifac.as_ref(), bytes) else {
+            return snapshot
+                .into_iter()
+                .map(|(addr, _)| (addr, too_long_to_wrap()))
+                .collect();
+        };
         let mut errors = Vec::new();
         for (addr, scope_id) in snapshot {
             if let Err(e) =
@@ -190,6 +200,14 @@ impl AutoInterfaceHandle {
 /// inside the task — there is no way to close it from outside. Without an explicit stop they spin
 /// until the process ends. (`data::recv_loop` is the exception: it exits on
 /// `is_err()`; we stop it too, so that there is one rule.)
+/// The send error for a packet IFAC cannot wrap ([`crate::ifac::wrap_outbound`]).
+fn too_long_to_wrap() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "packet too long to wrap with IFAC",
+    )
+}
+
 impl Drop for AutoInterfaceHandle {
     fn drop(&mut self) {
         self.abort_all();

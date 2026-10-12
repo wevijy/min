@@ -62,7 +62,7 @@ fn ifac_golden_vectors_byte_exact() {
         );
 
         // (3) wrap byte-exact.
-        let wrapped = wrap_outbound(&input_packet, &ifac_key, ifac_size);
+        let wrapped = wrap_outbound(&input_packet, &ifac_key, ifac_size).expect("frame fits IFAC");
         assert_eq!(
             hex::encode(&wrapped),
             hex::encode(&wrapped_expected),
@@ -105,12 +105,19 @@ fn ifac_context_apply_wiring() {
     let plain = b"\x21\x00hello-min-packet-payload".to_vec(); // bit7 byte0 = 0
 
     // None ⇒ passthrough, wire-identical (backward-compat red-line).
-    assert_eq!(apply_outbound(None, &plain).as_ref(), plain.as_slice());
+    assert_eq!(
+        apply_outbound(None, &plain)
+            .expect("frame fits IFAC")
+            .as_ref(),
+        plain.as_slice()
+    );
     assert_eq!(apply_inbound(None, plain.clone()), Some(plain.clone()));
 
     // Same-segment context: the round trip restores the original.
     let alpha = IfacContext::new(Some("alpha-net"), Some("pw"), 16);
-    let wrapped = apply_outbound(Some(&alpha), &plain).into_owned();
+    let wrapped = apply_outbound(Some(&alpha), &plain)
+        .expect("frame fits IFAC")
+        .into_owned();
     assert_ne!(wrapped, plain, "IFAC must change the bytes");
     assert_eq!(
         apply_inbound(Some(&alpha), wrapped.clone()),
