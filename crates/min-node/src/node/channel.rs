@@ -1480,6 +1480,7 @@ fn record_found(
         name: &card.name,
         card: raw,
         owner_lxmf: owner_lxmf.as_ref(),
+        issued_at: card.issued_at,
     };
     if let Err(e) = state.store.channel_discovered_card(&entry, now_ms) {
         warn!(channel = %hex::encode(channel), error = %e, "CHANNEL-S4: found card not recorded");

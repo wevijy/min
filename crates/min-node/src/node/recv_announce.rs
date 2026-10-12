@@ -435,6 +435,11 @@ pub(super) async fn on_announce<T: Transport>(
                 pointer.kind.to_byte(),
                 &pointer.card_hash,
                 &pointer.name,
+                state
+                    .paths
+                    .path_table
+                    .emitted(&outcome.destination_hash)
+                    .unwrap_or(0),
                 clock.unix_ms_i64(),
             ) {
                 warn!(error = %e, "CHANNEL-S4: found channel not recorded");

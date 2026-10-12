@@ -12,6 +12,10 @@ use crate::{Result, Store};
 /// Length of a card hash (SHA-256 of the signed card).
 pub const CARD_HASH_LEN: usize = 32;
 
+/// TASK-267: how many found channels the list keeps, not counting the ones a
+/// person introduced. Past it the least recently heard goes.
+pub const DISCOVERED_CAP: i64 = 1024;
+
 /// One found channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredChannel {
@@ -37,47 +41,65 @@ pub struct VerifiedCard<'a> {
     pub name: &'a str,
     pub card: &'a [u8],
     pub owner_lxmf: Option<&'a [u8; ADDRESS_LEN]>,
+    /// The card's `issued_at`: an older card than the recorded one is ignored.
+    pub issued_at: u64,
 }
 
 impl Store {
-    /// Record an announce pointer. A pointer to another card than the stored
-    /// one forgets the stored card: it describes an older version.
+    /// Record an announce pointer from an announce emitted at `emitted`. A
+    /// pointer to another card than the stored one forgets the stored card: it
+    /// describes an older version. A pointer from an announce older than the
+    /// recorded one is ignored.
     pub fn channel_discovered_heard(
         &self,
         channel: &[u8; ADDRESS_LEN],
         kind: u8,
         card_hash: &[u8; CARD_HASH_LEN],
         name: &str,
+        emitted: u64,
         now_ms: i64,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO channel_discovered (channel, kind, card_hash, name, heard_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO channel_discovered
+                 (channel, kind, card_hash, name, heard_at_ms, heard_emitted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(channel) DO UPDATE SET
                  kind = excluded.kind,
                  name = excluded.name,
                  heard_at_ms = excluded.heard_at_ms,
+                 heard_emitted = excluded.heard_emitted,
                  card = CASE WHEN card_hash = excluded.card_hash THEN card END,
                  owner_lxmf = CASE WHEN card_hash = excluded.card_hash THEN owner_lxmf END,
-                 card_hash = excluded.card_hash",
-            params![channel.as_slice(), kind, card_hash.as_slice(), name, now_ms],
+                 card_hash = excluded.card_hash
+             WHERE excluded.heard_emitted >= channel_discovered.heard_emitted",
+            params![
+                channel.as_slice(),
+                kind,
+                card_hash.as_slice(),
+                name,
+                now_ms,
+                emitted as i64
+            ],
         )?;
-        Ok(())
+        self.channel_discovered_evict()
     }
 
-    /// Record a verified card (fetched from the host or a catalog).
+    /// Record a verified card (fetched from the host or a catalog), unless a
+    /// card issued later was recorded already.
     pub fn channel_discovered_card(&self, entry: &VerifiedCard<'_>, now_ms: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO channel_discovered
-                 (channel, kind, card_hash, name, heard_at_ms, card, owner_lxmf)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 (channel, kind, card_hash, name, heard_at_ms, card, owner_lxmf, card_issued_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(channel) DO UPDATE SET
                  kind = excluded.kind,
                  card_hash = excluded.card_hash,
                  name = excluded.name,
                  heard_at_ms = excluded.heard_at_ms,
                  card = excluded.card,
-                 owner_lxmf = excluded.owner_lxmf",
+                 owner_lxmf = excluded.owner_lxmf,
+                 card_issued_at = excluded.card_issued_at
+             WHERE excluded.card_issued_at >= channel_discovered.card_issued_at",
             params![
                 entry.channel.as_slice(),
                 entry.kind,
@@ -85,8 +107,22 @@ impl Store {
                 entry.name,
                 now_ms,
                 entry.card,
-                entry.owner_lxmf.map(|o| o.as_slice())
+                entry.owner_lxmf.map(|o| o.as_slice()),
+                entry.issued_at as i64
             ],
+        )?;
+        self.channel_discovered_evict()
+    }
+
+    /// Keep [`DISCOVERED_CAP`] channels heard from the air; introduced ones
+    /// are not counted and never go.
+    fn channel_discovered_evict(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM channel_discovered WHERE channel IN (
+                 SELECT channel FROM channel_discovered WHERE introduced = 0
+                 ORDER BY heard_at_ms DESC, channel LIMIT -1 OFFSET ?1
+             )",
+            [DISCOVERED_CAP],
         )?;
         Ok(())
     }
@@ -168,6 +204,7 @@ mod tests {
                     name: "news",
                     card: b"card",
                     owner_lxmf: Some(&OWNER),
+                    issued_at: 1,
                 },
                 5,
             )
@@ -178,7 +215,7 @@ mod tests {
     fn a_heard_channel_is_listed_without_a_card() {
         let store = Store::open_in_memory().unwrap();
         store
-            .channel_discovered_heard(&CHANNEL, 1, &[9; 32], "news", 7)
+            .channel_discovered_heard(&CHANNEL, 1, &[9; 32], "news", 1, 7)
             .unwrap();
         let list = store.channel_discovered_list().unwrap();
         assert_eq!(list.len(), 1);
@@ -192,18 +229,105 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         card(&store, &[9; 32]);
         store
-            .channel_discovered_heard(&CHANNEL, 0, &[9; 32], "news", 8)
+            .channel_discovered_heard(&CHANNEL, 0, &[9; 32], "news", 1, 8)
             .unwrap();
         let kept = &store.channel_discovered_list().unwrap()[0];
         assert_eq!(kept.card.as_deref(), Some(b"card".as_slice()));
         assert_eq!(kept.owner_lxmf, Some(OWNER));
 
         store
-            .channel_discovered_heard(&CHANNEL, 0, &[8; 32], "news", 9)
+            .channel_discovered_heard(&CHANNEL, 0, &[8; 32], "news", 1, 9)
             .unwrap();
         let dropped = &store.channel_discovered_list().unwrap()[0];
         assert_eq!(dropped.card_hash, [8; 32]);
         assert!(dropped.card.is_none() && dropped.owner_lxmf.is_none());
+    }
+
+    fn card_at(store: &Store, name: &str, issued_at: u64) {
+        store
+            .channel_discovered_card(
+                &VerifiedCard {
+                    channel: &CHANNEL,
+                    kind: 0,
+                    card_hash: &[issued_at as u8; 32],
+                    name,
+                    card: name.as_bytes(),
+                    owner_lxmf: None,
+                    issued_at,
+                },
+                5,
+            )
+            .unwrap();
+    }
+
+    /// TASK-267 acceptance #1: an older card, verified as well as the newer
+    /// one, does not bring back the older name.
+    #[test]
+    fn an_older_card_does_not_replace_a_newer_one() {
+        let store = Store::open_in_memory().unwrap();
+        card_at(&store, "new name", 20);
+        card_at(&store, "old name", 10);
+        let row = &store.channel_discovered_list().unwrap()[0];
+        assert_eq!(row.name, "new name");
+        assert_eq!(row.card.as_deref(), Some(b"new name".as_slice()));
+        card_at(&store, "newer name", 30);
+        assert_eq!(
+            store.channel_discovered_list().unwrap()[0].name,
+            "newer name"
+        );
+    }
+
+    /// A new pointer clears the card, not the order: the older card still
+    /// does not come back after it.
+    #[test]
+    fn a_cleared_card_keeps_its_order() {
+        let store = Store::open_in_memory().unwrap();
+        card_at(&store, "new name", 20);
+        store
+            .channel_discovered_heard(&CHANNEL, 0, &[7; 32], "pointer", 2, 6)
+            .unwrap();
+        card_at(&store, "old name", 10);
+        assert_eq!(store.channel_discovered_list().unwrap()[0].name, "pointer");
+    }
+
+    /// A replayed older announce does not move the pointer back.
+    #[test]
+    fn an_older_announce_does_not_replace_a_newer_pointer() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .channel_discovered_heard(&CHANNEL, 0, &[9; 32], "new", 200, 1)
+            .unwrap();
+        store
+            .channel_discovered_heard(&CHANNEL, 0, &[8; 32], "old", 100, 2)
+            .unwrap();
+        let row = &store.channel_discovered_list().unwrap()[0];
+        assert_eq!((row.name.as_str(), row.card_hash), ("new", [9; 32]));
+    }
+
+    /// TASK-267 acceptance #2: past the cap the least recently heard goes;
+    /// an introduced channel is not counted and stays.
+    #[test]
+    fn the_list_is_capped_and_keeps_introduced_channels() {
+        let store = Store::open_in_memory().unwrap();
+        let introduced = [0xEE; ADDRESS_LEN];
+        store
+            .channel_discovered_introduce(&introduced, 0, &[1; 32], 0)
+            .unwrap();
+        let cap = DISCOVERED_CAP as usize;
+        for i in 0..=cap {
+            let mut channel = [0; ADDRESS_LEN];
+            channel[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            store
+                .channel_discovered_heard(&channel, 0, &[2; 32], "n", 1, 10 + i as i64)
+                .unwrap();
+        }
+        let list = store.channel_discovered_list().unwrap();
+        assert_eq!(list.len(), cap + 1, "the cap plus the introduced one");
+        assert!(list.iter().any(|c| c.channel == introduced));
+        assert!(
+            !list.iter().any(|c| c.channel == [0; ADDRESS_LEN]),
+            "the least recently heard went"
+        );
     }
 
     #[test]
@@ -213,7 +337,7 @@ mod tests {
             .channel_discovered_introduce(&CHANNEL, 0, &[9; 32], 1)
             .unwrap();
         store
-            .channel_discovered_heard(&CHANNEL, 0, &[9; 32], "news", 2)
+            .channel_discovered_heard(&CHANNEL, 0, &[9; 32], "news", 1, 2)
             .unwrap();
         card(&store, &[9; 32]);
         let row = &store.channel_discovered_list().unwrap()[0];
