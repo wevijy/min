@@ -169,6 +169,99 @@ fn install_salt_file_is_created_and_stable() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// TASK-284: a salt that cannot be read is an error, not a reason to
+/// write a new one. Every identity file is named from the salt, so a fresh
+/// salt over the old one strands the account with no error.
+#[test]
+fn an_unreadable_salt_is_an_error_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("salt-unreadable");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    api.identity_create("a".to_string(), false, false).unwrap();
+    let salt_path = dir.join(".identity_salt");
+    let before = std::fs::read(&salt_path).unwrap();
+
+    std::fs::set_permissions(&salt_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::read(&salt_path).is_err(),
+        "the scene did not assemble: the salt is still readable"
+    );
+    let res = api.identity_create("b".to_string(), false, false);
+    std::fs::set_permissions(&salt_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(res.is_err(), "an unreadable salt was replaced: {res:?}");
+    assert_eq!(
+        std::fs::read(&salt_path).unwrap(),
+        before,
+        "the salt changed"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// TASK-284: a salt of the wrong length is an error and is left as it is.
+#[test]
+fn a_salt_of_the_wrong_length_is_an_error_and_stays() {
+    let dir = temp_dir("salt-short");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    let salt_path = dir.join(".identity_salt");
+    std::fs::write(&salt_path, [1u8, 2, 3]).unwrap();
+
+    let res = api.identity_create("a".to_string(), false, false);
+    assert!(res.is_err(), "a short salt was replaced: {res:?}");
+    assert_eq!(std::fs::read(&salt_path).unwrap(), vec![1u8, 2, 3]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// TASK-284, wave 4 (B F2): the first creates on an empty directory raced
+/// on one fixed `.identity_salt.tmp`, and a loser's rename failed with
+/// `ENOENT` (63 of 128 creates). Every create succeeds, on one salt.
+#[test]
+fn first_creates_racing_on_an_empty_directory_share_one_salt() {
+    const THREADS: usize = 8;
+    const ROUNDS: usize = 16;
+    let mut failures = Vec::new();
+    for round in 0..ROUNDS {
+        let dir = temp_dir("salt-race");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|t| {
+                let dir = dir.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+                    barrier.wait();
+                    api.identity_create(format!("id{t}"), false, false)
+                })
+            })
+            .collect();
+        for (t, h) in handles.into_iter().enumerate() {
+            if let Err(e) = h.join().unwrap() {
+                failures.push(format!("round {round} thread {t}: {e:?}"));
+            }
+        }
+        let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+        for t in 0..THREADS {
+            if failures
+                .iter()
+                .all(|f| !f.starts_with(&format!("round {round} thread {t}:")))
+            {
+                assert!(
+                    api.identity_load(format!("id{t}")).is_ok(),
+                    "round {round}: id{t} was created under a salt that did not stay"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} creates failed:\n{}",
+        failures.len(),
+        THREADS * ROUNDS,
+        failures.join("\n")
+    );
+}
+
 // ---- FT-4: identity_rename ----
 
 #[test]

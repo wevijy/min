@@ -114,19 +114,54 @@ const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// against a rainbow table when the directory is accessed without install-time access.
 fn name_salt(config_dir: &std::path::Path) -> Result<[u8; IDENTITY_NAME_SALT_LEN], FfiError> {
     let salt_path = config_dir.join(IDENTITY_NAME_SALT_FILE);
-    if let Ok(buf) = std::fs::read(&salt_path) {
-        if let Ok(arr) = <[u8; IDENTITY_NAME_SALT_LEN]>::try_from(buf.as_slice()) {
-            return Ok(arr);
-        }
-        // Corrupt or wrong-sized — regenerate it (the read-only fallback would give nothing
-        // useful anyway: the legacy migration fallback is not needed here, since we
-        // generate the marker file ourselves).
+    if let Some(salt) = read_name_salt(&salt_path)? {
+        return Ok(salt);
     }
+    // TASK-284: only a salt that does not exist is created, and never over
+    // one that appeared meanwhile. Two first creates used to stage through
+    // one fixed `.tmp` and rename over each other, so an identity named
+    // under the loser's salt could no longer be found. Each now stages a
+    // file of its own and links it in; the link fails if a salt is there,
+    // and that salt is the one to use.
     use rand::Rng;
     let mut buf = [0u8; IDENTITY_NAME_SALT_LEN];
     rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
-    NodeApi::atomic_write_0600(&salt_path, &buf)?;
-    Ok(buf)
+    let mut nonce = [0u8; 8];
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut nonce);
+    let staged = config_dir.join(format!(
+        "{IDENTITY_NAME_SALT_FILE}.{}.{}",
+        std::process::id(),
+        hex::encode(nonce)
+    ));
+    NodeApi::atomic_write_0600(&staged, &buf)?;
+    let linked = std::fs::hard_link(&staged, &salt_path);
+    let _ = std::fs::remove_file(&staged);
+    match linked {
+        Ok(()) => Ok(buf),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_name_salt(&salt_path)?
+            .ok_or_else(|| FfiError::Io("identity salt vanished after a racing create".into())),
+        Err(e) => Err(FfiError::Io(format!("identity salt not created: {e}"))),
+    }
+}
+
+/// TASK-284: the salt, `None` only if there is none. Any other read error,
+/// and a salt of the wrong length, is an error: every identity file is
+/// named from the salt, and a fresh one would strand them all with no error.
+fn read_name_salt(
+    salt_path: &std::path::Path,
+) -> Result<Option<[u8; IDENTITY_NAME_SALT_LEN]>, FfiError> {
+    match std::fs::read(salt_path) {
+        Ok(buf) => <[u8; IDENTITY_NAME_SALT_LEN]>::try_from(buf.as_slice())
+            .map(Some)
+            .map_err(|_| {
+                FfiError::Io(format!(
+                    "identity salt is {} bytes, expected {IDENTITY_NAME_SALT_LEN}",
+                    buf.len()
+                ))
+            }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(FfiError::Io(format!("identity salt unreadable: {e}"))),
+    }
 }
 
 /// SEC-13: 16-hex-char stem = `hex(sha256(salt || name)[..8])`. 8 bytes
