@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.ContactStore
+import org.min.android.IntroQr
 import org.min.android.IntroUri
 import org.min.android.MinApp
 import org.min.android.sealedContactPrefs
@@ -81,6 +82,8 @@ data class NfcExchangeUi(
     /** Read progress: chunks received out of how many. `null` — not reading. */
     val progress: Pair<Int, Int>? = null,
     val notice: NfcNotice? = null,
+    /** Our card as QR frames while it is being shown; `null` — not shown. */
+    val qrFrames: List<String>? = null,
 )
 
 /**
@@ -222,6 +225,23 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(notice = NfcNotice.NotOurCard)
             return
         }
+        viewModelScope.launch { importCard(card) }
+    }
+
+    /** Show our card as a loop of QR frames: the carrier that needs no network and no NFC. */
+    fun showQr() {
+        viewModelScope.launch {
+            val card = ownCard() ?: return@launch
+            _state.value = _state.value.copy(qrFrames = IntroQr.frames(card))
+        }
+    }
+
+    fun stopQr() {
+        _state.value = _state.value.copy(qrFrames = null)
+    }
+
+    /** A card collected from QR frames: the same [importCard] as for the tap and the link. */
+    fun importScanned(card: ByteArray) {
         viewModelScope.launch { importCard(card) }
     }
 

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android
+
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.google.zxing.qrcode.decoder.Mode
+import com.google.zxing.qrcode.encoder.Encoder
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+/**
+ * A contact card shown as a loop of QR frames: the reader collects the
+ * frames in any order and hands the whole card on only when its digest
+ * matches.
+ */
+class IntroQrTest {
+
+    /** The largest card: fixed part 7058 B plus a 64 B name. */
+    private fun card(seed: Int, len: Int = 7058 + 64): ByteArray = Random(seed).nextBytes(len)
+
+    private fun collect(assembler: IntroQrAssembler, frames: List<String>): IntroQrAssembler.Offer? {
+        var last: IntroQrAssembler.Offer? = null
+        for (f in frames) {
+            last = assembler.offer(f)
+            if (last is IntroQrAssembler.Offer.Complete) return last
+        }
+        return last
+    }
+
+    @Test
+    fun frames_in_any_order_with_repeats_give_the_card_back() {
+        val card = card(1)
+        val frames = IntroQr.frames(card)
+        assertTrue("one frame cannot hold the card: ${frames.size}", frames.size > 1)
+        val shuffled = (frames + frames.take(3)).shuffled(Random(7))
+        val done = collect(IntroQrAssembler(), shuffled)
+        assertTrue("not complete: $done", done is IntroQrAssembler.Offer.Complete)
+        assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
+    }
+
+    @Test
+    fun progress_counts_distinct_frames() {
+        val frames = IntroQr.frames(card(2))
+        val assembler = IntroQrAssembler()
+        assertEquals(IntroQrAssembler.Offer.Progress(1, frames.size), assembler.offer(frames[0]))
+        assertEquals(IntroQrAssembler.Offer.Progress(1, frames.size), assembler.offer(frames[0]))
+        assertEquals(IntroQrAssembler.Offer.Progress(2, frames.size), assembler.offer(frames[1]))
+    }
+
+    @Test
+    fun another_cards_frames_do_not_mix_in() {
+        val mine = IntroQr.frames(card(3))
+        val theirs = IntroQr.frames(card(4))
+        // Two phones showing at once: every frame of ours, one short of theirs.
+        val mixed = mine.zip(theirs).flatMap { (a, b) -> listOf(b, a) }.filterNot { it == theirs.last() }
+        val done = collect(IntroQrAssembler(), mixed)
+        assertTrue("not complete: $done", done is IntroQrAssembler.Offer.Complete)
+        assertArrayEquals(card(3), (done as IntroQrAssembler.Offer.Complete).card)
+    }
+
+    @Test
+    fun a_foreign_qr_is_ignored() {
+        val assembler = IntroQrAssembler()
+        assertEquals(IntroQrAssembler.Offer.Ignored, assembler.offer("min://contact?hash=00&name=x"))
+        assertEquals(IntroQrAssembler.Offer.Ignored, assembler.offer("MINC1:not base45 at all!"))
+        assertEquals(IntroQrAssembler.Offer.Ignored, assembler.offer("MINC1:"))
+    }
+
+    @Test
+    fun a_card_whose_bytes_do_not_match_its_digest_is_refused_then_retried() {
+        val card = card(5)
+        val frames = IntroQr.frames(card)
+        val bad = IntroQr.parse(frames[1])!!.let { f ->
+            val chunk = f.chunk.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+            IntroQr.encode(f.copy(chunk = chunk))
+        }
+        val assembler = IntroQrAssembler()
+        val corrupt = collect(assembler, listOf(bad) + frames.drop(1).filterIndexed { i, _ -> i != 0 } + frames[0])
+        assertEquals(IntroQrAssembler.Offer.Corrupt, corrupt)
+        // The next loop of the same frames is read cleanly.
+        val done = collect(assembler, frames)
+        assertTrue("not complete after the retry: $done", done is IntroQrAssembler.Offer.Complete)
+        assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
+    }
+
+    @Test
+    fun a_frame_uses_only_the_qr_alphanumeric_alphabet() {
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ \$%*+-./:"
+        for (f in IntroQr.frames(card(6))) {
+            val stray = f.filterNot { it in alphabet }
+            assertEquals("characters outside the alphanumeric mode: '$stray'", "", stray)
+        }
+    }
+
+    @Test
+    fun base45_matches_the_rfc_9285_vectors() {
+        val vectors = mapOf("AB" to "BB8", "Hello!!" to "%69 VD92EX0", "base-45" to "UJCLQE7W581")
+        for ((plain, coded) in vectors) {
+            assertEquals(coded, Base45.encode(plain.toByteArray()))
+            assertArrayEquals(plain.toByteArray(), Base45.decode(coded))
+        }
+        assertNull("a value over 65535 is not Base45", Base45.decode("GGW"))
+        assertNull("a lone trailing character is not Base45", Base45.decode("BB8A"))
+        assertNull("a character outside the alphabet", Base45.decode("bb8"))
+    }
+
+    /**
+     * The instrument the screen depends on: the encoder picks the
+     * alphanumeric mode, the frame decodes back to itself through zxing, and
+     * its version is read off the encoder. The ceiling is pre-registered:
+     * version 22 at level L (105 modules), about 5 px per module on a
+     * 640 px image.
+     */
+    @Test
+    fun a_frame_survives_zxing_and_stays_within_version_22() {
+        val frames = IntroQr.frames(card(8))
+        for (f in frames) {
+            val code = Encoder.encode(f, ErrorCorrectionLevel.L)
+            assertEquals(Mode.ALPHANUMERIC, code.mode)
+            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 22)
+        }
+        val size = 640
+        val matrix = QRCodeWriter().encode(frames[0], BarcodeFormat.QR_CODE, size, size)
+        val pixels = IntArray(size * size) { i -> if (matrix[i % size, i / size]) 0xFF000000.toInt() else -1 }
+        val read = QRCodeReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(size, size, pixels))))
+        assertEquals(frames[0], read.text)
+    }
+}

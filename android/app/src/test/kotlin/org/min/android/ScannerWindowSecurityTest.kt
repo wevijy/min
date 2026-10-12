@@ -34,4 +34,14 @@ class ScannerWindowSecurityTest {
             flags and WindowManager.LayoutParams.FLAG_SECURE != 0,
         )
     }
+
+    @Test
+    fun the_card_scanner_window_is_secure_too() {
+        val activity = Robolectric.buildActivity(IntroQrScanActivity::class.java).create().get()
+        val flags = activity.window.attributes.flags
+        assertTrue(
+            "the card scanner can be captured while it films the other phone",
+            flags and WindowManager.LayoutParams.FLAG_SECURE != 0,
+        )
+    }
 }

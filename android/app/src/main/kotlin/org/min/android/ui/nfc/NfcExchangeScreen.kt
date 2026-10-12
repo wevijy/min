@@ -5,11 +5,14 @@ import android.app.Activity
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,8 +42,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.IntroQrScanActivity
 import org.min.android.R
 import org.min.android.nfc.NfcState
+import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 
@@ -126,6 +131,7 @@ fun NfcExchangeScreen(
             // ONBOARD-1: the link sits OUTSIDE `when (ui.nfc)` on purpose — it is needed exactly
             // where the tap is unavailable. Gating it by NFC would make the only full carrier
             // unreachable on a device without a radio.
+            IntroQrSection(vm = vm, frames = ui.qrFrames)
             IntroLinkSection(vm = vm)
 
             ui.notice?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat) }
@@ -271,6 +277,58 @@ private fun IntroLinkSection(vm: NfcExchangeViewModel) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(stringResource(R.string.intro_link_add))
+    }
+}
+
+/**
+ * The card as a loop of QR codes: a carrier that needs neither a network nor
+ * NFC, so it sits outside `when (ui.nfc)` like the link. The scanner is a
+ * separate activity that returns the collected bytes; their check is
+ * `importScanned`, the same import as for the other carriers.
+ */
+@Composable
+private fun IntroQrSection(vm: NfcExchangeViewModel, frames: List<String>?) {
+    val activity = checkNotNull(LocalActivity.current)
+    val scan = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val card = result.data?.getByteArrayExtra(IntroQrScanActivity.EXTRA_CARD)
+        if (result.resultCode == Activity.RESULT_OK && card != null) vm.importScanned(card)
+    }
+
+    Spacer(Modifier.height(4.dp))
+    Text(
+        stringResource(R.string.intro_qr_title),
+        color = MaterialTheme.colorScheme.onBackground,
+        style = MaterialTheme.typography.titleSmall,
+    )
+    Text(
+        stringResource(R.string.intro_qr_hint),
+        color = MaterialTheme.minColors.text2,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    if (frames != null) {
+        AnimatedQr(frames = frames, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+        OutlinedButton(onClick = vm::stopQr, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.intro_qr_stop))
+        }
+    } else {
+        OutlinedButton(
+            onClick = {
+                vm.dismissNotice()
+                vm.showQr()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.intro_qr_show))
+        }
+    }
+    Button(
+        onClick = {
+            vm.dismissNotice()
+            scan.launch(Intent(activity, IntroQrScanActivity::class.java))
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(stringResource(R.string.intro_qr_scan))
     }
 }
 

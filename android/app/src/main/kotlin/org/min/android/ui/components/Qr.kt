@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -15,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.min.android.R
 
@@ -36,6 +38,36 @@ fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
         }
     }
     bmp?.let {
+        Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier)
+    }
+}
+
+/**
+ * Frames per second of an animated QR: the reader needs a few clean looks
+ * at each frame. Not measured on a phone yet.
+ */
+const val QR_FRAME_INTERVAL_MS = 200L
+
+/**
+ * A loop of QR frames (a contact card split by `IntroQr`). All frames are
+ * rasterized once, off the main thread, and then only swapped.
+ */
+@Composable
+fun AnimatedQr(frames: List<String>, modifier: Modifier = Modifier, sizePx: Int = 640) {
+    var bitmaps by remember(frames, sizePx) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    LaunchedEffect(frames, sizePx) {
+        bitmaps = withContext(Dispatchers.Default) {
+            runCatching { frames.map { encodeQr(it, sizePx) } }.getOrDefault(emptyList())
+        }
+    }
+    var shown by remember(frames) { mutableIntStateOf(0) }
+    LaunchedEffect(bitmaps) {
+        while (bitmaps.isNotEmpty()) {
+            delay(QR_FRAME_INTERVAL_MS)
+            shown = (shown + 1) % bitmaps.size
+        }
+    }
+    bitmaps.getOrNull(shown)?.let {
         Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier)
     }
 }

@@ -647,6 +647,15 @@
     <string name="intro_link_copied">Link ready — copy</string>
     <string name="intro_link_paste_hint">Paste a min://intro… link</string>
     <string name="intro_link_add">Add from link</string>
+    <!-- The card as a loop of QR codes: a third carrier, without a network. -->
+    <string name="intro_qr_title">QR card</string>
+    <string name="intro_qr_hint">No network needed: one phone shows a run of codes, the other holds its camera on them for a few seconds until the whole card is collected.</string>
+    <string name="intro_qr_show">Show my QR card</string>
+    <string name="intro_qr_stop">Stop showing</string>
+    <string name="intro_qr_scan">Scan a QR card</string>
+    <string name="intro_qr_aim">Hold the camera on the codes of the other phone</string>
+    <string name="intro_qr_progress">Collected %1$d of %2$d</string>
+    <string name="intro_qr_corrupt">Read wrong — collecting again</string>
     <string name="image_send_title">Send photo</string>
     <string name="image_send_body">Shrunk from %1$s to %2$s, so it travels in %3$d packets instead of %4$d. The original goes as-is and will occupy the air for a long time.</string>
     <string name="image_send_compressed">Send shrunk</string>

@@ -653,6 +653,15 @@
     <string name="intro_link_copied">Ссылка готова — скопировать</string>
     <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
     <string name="intro_link_add">Добавить по ссылке</string>
+    <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
+    <string name="intro_qr_title">QR-визитка</string>
+    <string name="intro_qr_hint">Сеть не нужна: один телефон показывает серию кодов, другой держит на них камеру несколько секунд, пока не соберёт визитку целиком.</string>
+    <string name="intro_qr_show">Показать мою QR-визитку</string>
+    <string name="intro_qr_stop">Перестать показывать</string>
+    <string name="intro_qr_scan">Сканировать QR-визитку</string>
+    <string name="intro_qr_aim">Держите камеру на кодах другого телефона</string>
+    <string name="intro_qr_progress">Собрано %1$d из %2$d</string>
+    <string name="intro_qr_corrupt">Считалось с ошибкой — собираю заново</string>
     <string name="image_send_title">Отправить фото</string>
     <string name="image_send_body">Снимок ужат с %1$s до %2$s, чтобы уйти по сети за %3$d пакетов вместо %4$d. Оригинал уйдёт целиком и займёт эфир надолго.</string>
     <string name="image_send_compressed">Отправить ужатое</string>
