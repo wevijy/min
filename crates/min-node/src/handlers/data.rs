@@ -199,157 +199,27 @@ pub fn handle_incoming_data_paired(
     let looks_like_envelope = dest_is_propagation
         && min_crypto::propagation::parse_envelope_outer(&data.encrypted_token).is_ok();
 
-    // TASK-197: the single-packet nonce, recorded once the packet opened and
-    // marked proven once the proof went out.
-    let single_nonce: [u8; 32];
-    // TASK-170 §5 step 4: the sender of the pair the packet opened under.
-    let pair_sender: [u8; ADDRESS_LEN];
-    let plaintext = if looks_like_envelope {
-        let Some(s) = store else {
-            warn!("propagation envelope without store — drop");
-            return out;
-        };
-        // There is no Link ⇒ `LINKIDENTIFY` could not have happened ⇒ the uploader is anonymous
-        // and pays under the general rule.
-        let outcome = crate::propagation::ingest_propagation_envelope(
-            s,
-            &data.encrypted_token,
-            clock.unix_ms_i64(),
-            gate.anonymous(),
-            &mut gate.stamp_work(),
-        );
-        out.propagation_ingest = Some(outcome);
-        // `PKT-F10b-UPLOAD-REJECT-SILENT`: the proof — AFTER the decision, not before it.
-        // It used to stand as the first line of the branch, and the uploader received
-        // a receipt for an envelope which the node immediately threw away:
-        // that is not an absence of a signal but a wrong signal. Mirror of
-        // `LXMRouter.py:2129-2136` — `packet.prove()` is called ONLY when
-        // all the transfer's messages have passed the stamp check.
-        //
-        // Nothing here can name the cause: this is a structural boundary, not an
-        // unfinished job: a single packet arrives without a Link, there is no return channel to the
-        // uploader (the envelope is opaque to the node — not even the sender's address can be
-        // taken out of it). The absence of a proof is read by the uploader as
-        // "did not get through", and on this path it is the only truth the node
-        // can tell.
-        if outcome.accepted() {
-            out.proofs.push(
-                min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
-                    .to_bytes(),
-            );
-        } else {
-            warn!(
-                ?outcome,
-                "propagation ingest (single packet) rejected — proof NOT sent"
-            );
-        }
+    if looks_like_envelope {
+        ingest_single_envelope(clock, data, me, store, gate, packet_hash, &mut out);
         return out;
-    } else {
-        // DELIV-REPLAY-AFTER-ROW-DELETE: replay BEFORE decrypt — a mirror of the
-        // Link path (`handle_incoming_link_data`). The only dedup here
-        // was the UNIQUE index on `inbox.msg_hash` (migration 0022), but the key
-        // lives INSIDE the row: delete the row (TTL of ephemerals, deleting a
-        // conversation, the retention cap) — the key is lost — and the packet passes again.
-        // The nonce lies in the envelope and does not depend on the row.
-        //
-        // msg_hash is unsuitable here on principle: it is computed AFTER decrypt,
-        // while the point is to drop before it.
-        //
-        // TASK-170 §3.3: a pair ack travels open — it holds no secret: the
-        // tag is a MAC under the seed. It carries no LXMF and is not proved:
-        // the ack is itself the answer.
-        if dest_is_delivery && data.context == min_packet::CONTEXT_PAIR_ACK {
-            out.pair_ack = Some(data.encrypted_token.clone());
-            return out;
-        }
-        // TASK-170 §5, §8: a single packet opens only as a one-packet
-        // envelope under an inbound pair; the classic envelope is retired.
-        // Its nonce sits behind the hint, so which bytes are the nonce is
-        // known only once the format is, and the replay check follows the
-        // open.
-        let under_pair = match pairs {
-            Some(registry) if dest_is_delivery => {
-                open_under_pair(me, &data.encrypted_token, registry, clock.unix_secs())
-            }
-            _ => PairOpen::NotPair,
-        };
-        let (sender, pair_expires_at, pt) = match under_pair {
-            PairOpen::Opened {
-                sender,
-                expires_at,
-                plaintext,
-            } => (sender, expires_at, plaintext),
-            PairOpen::Unknown => {
-                out.pair_envelope = Some(PairCounter::EnvelopeUnknownPair);
-                warn!("single data under a pair we do not hold, drop");
-                return out;
-            }
-            PairOpen::NotPair => {
-                warn!("could not decrypt data for our destination");
-                return out;
-            }
-        };
-        let Some(nonce24) = min_crypto::pair_envelope::pair_nonce_of(&data.encrypted_token) else {
-            warn!("single data too short for AEAD nonce, drop");
-            return out;
-        };
-        // The domain byte separates the single space from the link space:
-        // Link puts nonce24 into the same low 24 B and leaves the tail as zeros.
-        // A live collision risk was absent — it would require a coincidence of 24
-        // random bytes (2^-192). The byte's value lies elsewhere and it is greater: it
-        // makes the spaces EXPLICITLY disjoint, so if one of the
-        // paths ever changes the nonce_id output (say, Link takes
-        // `[24..32]`), they will not begin to collide silently.
-        let mut nonce_id = [0u8; 32];
-        nonce_id[..24].copy_from_slice(&nonce24);
-        nonce_id[24] = NONCE_DOMAIN_PAIR;
-        if nonce_tracker.is_replay(&nonce_id, clock.unix_ms_i64()) {
-            // TASK-197: a byte copy of a packet we proved is the sender's
-            // resend after a lost proof — prove it again, or it resends in
-            // vain. The proof signs `packet_hash` alone and needs no decrypt.
-            if nonce_tracker.was_proven(&nonce_id) {
-                tracing::debug!("replay of a proven single data packet, proof resent");
-                push_delivery_proofs(&mut out, packet_hash, me);
-            } else {
-                warn!("replay detected on single data, drop");
-            }
-            return out;
-        }
-        // TASK-224: the cache above forgets after an hour or 10k nonces; the
-        // pair's record of what it opened lives as long as the pair. A store
-        // that refuses the write (locked) leaves the cache alone on guard.
-        if let (Some(s), Some(eph)) = (
-            store,
-            min_crypto::pair_envelope::pair_ephemeral_of(&data.encrypted_token),
-        ) {
-            match s.pair_seen_insert(&eph, pair_expires_at) {
-                Ok(true) => {}
-                Ok(false) => {
-                    warn!("replay of a single data packet its pair opened before, drop");
-                    return out;
-                }
-                Err(e) => warn!(error = %e, "pair_seen not written, the nonce cache alone guards"),
-            }
-        }
-        pair_sender = sender;
-        // TASK-197: only an opened packet spends its nonce. Recorded before
-        // the open, a garbage copy carrying the genuine nonce dropped the
-        // genuine packet as a replay for the whole TTL.
-        nonce_tracker.record(nonce_id, clock.unix_ms_i64());
-        single_nonce = nonce_id;
-        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: the proof is REMOVED from here, it moved behind
-        // the signature check (below, under `if verified`). Decryption by acquaintance
-        // is not that: our core public key travels in every profile card, so anyone who has heard
-        // can seal to us — and we answered that with a receipt. The receipt went out even when LXMF
-        // did not parse at all (`min_lxmf::parse` below returns from the function), and
-        // when the signature of a known sender did not match. In RNS the decision about the
-        // proof is made by the addressee's `proof_strategy`, and its default there is
-        // not to prove
-        // `PROVE_NONE` (`Destination.py:160`).
-        //
-        // The legacy propagation batch (without an envelope) was removed under CC-1 clean break:
-        // the pair is opened only to the delivery destination.
-        pt
+    }
+    let Some(SingleOpened {
+        sender: pair_sender,
+        nonce: single_nonce,
+        plaintext,
+    }) = open_single_under_pair(
+        clock,
+        data,
+        me,
+        store,
+        nonce_tracker,
+        pairs,
+        dest_is_delivery,
+        packet_hash,
+        &mut out,
+    )
+    else {
+        return out;
     };
 
     let lxmf = match min_lxmf::parse(&plaintext) {
@@ -372,6 +242,252 @@ pub fn handle_incoming_data_paired(
     }
     out.pair_envelope = Some(PairCounter::EnvelopeOpened);
 
+    let Some(verified) = verify_single_source(&lxmf, &plaintext, table, &mut out) else {
+        return out;
+    };
+
+    let (spooled, duplicate) = if verified {
+        let StoreFate {
+            spooled,
+            duplicate,
+            not_stored,
+        } = store_verified_single(clock, me, store, background_delivery, &lxmf, &plaintext);
+        // TASK-282: a DM nothing kept is neither proven nor shown. The proof
+        // used to go out before the write, and a refused row reached the
+        // sender as "delivered": no retry, and the message gone after a
+        // restart.
+        if not_stored {
+            warn!("DM not stored — proof withheld, the sender will resend");
+            return out;
+        }
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: both proofs — the transport one and
+        // the LXMF one — go out HERE, that is, after `parse`, after the
+        // sender's signature has matched, and after the write. Their order in
+        // `out.proofs` is unchanged.
+        push_delivery_proofs(&mut out, packet_hash, me);
+        nonce_tracker.mark_proven(&single_nonce);
+        (spooled, duplicate)
+    } else {
+        (false, false)
+    };
+
+    // SEC-5: with verified=false the plaintext content does NOT go up
+    // (see `LxmfOutcome::from_parsed` — the single construction point).
+    let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
+    // UX-D-3: the packet arrived via relays — the flag lives even with
+    // verified=false (it is path metadata, not plaintext content; SEC-5
+    // is NOT violated).
+    outcome.via_relay = data.hops > 0;
+    outcome.duplicate = duplicate;
+    // FT-net4 bug-2/7: if it went into the spool (locked) — do NOT hand out
+    // the live outcome, so node.rs does not emit LxmfReceived now (drain emits on unlock).
+    // PROOFs (out.proofs) are already sent — the sender sees delivery, retransmit
+    // will not fire; that is exactly why the spool is mandatory (single-shot opportunistic).
+    if !spooled {
+        out.lxmf = Some(outcome);
+    } else {
+        // FT-net4 bug-2/7 (M4): signal node.rs to emit a content-less
+        // BackgroundMessageSpooled (the FGS notification is still collapsed). source_hash =
+        // the sender's delivery-dest (for the name lookup on the notification side).
+        // `outcome.source_hash` is metadata (not SEC-5-stripped), intact at
+        // verified=false; `lxmf` has already been moved into `from_parsed`.
+        out.spooled_sender = Some(outcome.source_hash);
+    }
+    out
+}
+
+/// A single packet to the propagation destination that parsed as an
+/// envelope: queued opaque, and proven only once the node accepted it.
+fn ingest_single_envelope(
+    clock: Clock,
+    data: &DataPacket,
+    me: &PrivateIdentity,
+    store: Option<&min_store::Store>,
+    gate: &crate::propagation::PropagationGate,
+    packet_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
+    out: &mut DataOutcome,
+) {
+    let Some(s) = store else {
+        warn!("propagation envelope without store — drop");
+        return;
+    };
+    // There is no Link ⇒ `LINKIDENTIFY` could not have happened ⇒ the uploader is anonymous
+    // and pays under the general rule.
+    let outcome = crate::propagation::ingest_propagation_envelope(
+        s,
+        &data.encrypted_token,
+        clock.unix_ms_i64(),
+        gate.anonymous(),
+        &mut gate.stamp_work(),
+    );
+    out.propagation_ingest = Some(outcome);
+    // `PKT-F10b-UPLOAD-REJECT-SILENT`: the proof — AFTER the decision, not before it.
+    // It used to stand as the first line of the branch, and the uploader received
+    // a receipt for an envelope which the node immediately threw away:
+    // that is not an absence of a signal but a wrong signal. Mirror of
+    // `LXMRouter.py:2129-2136` — `packet.prove()` is called ONLY when
+    // all the transfer's messages have passed the stamp check.
+    //
+    // Nothing here can name the cause: this is a structural boundary, not an
+    // unfinished job: a single packet arrives without a Link, there is no return channel to the
+    // uploader (the envelope is opaque to the node — not even the sender's address can be
+    // taken out of it). The absence of a proof is read by the uploader as
+    // "did not get through", and on this path it is the only truth the node
+    // can tell.
+    if outcome.accepted() {
+        out.proofs.push(
+            min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Packet, me)
+                .to_bytes(),
+        );
+    } else {
+        warn!(
+            ?outcome,
+            "propagation ingest (single packet) rejected — proof NOT sent"
+        );
+    }
+}
+
+/// What a single packet to the delivery destination opened as.
+struct SingleOpened {
+    /// TASK-170 §5 step 4: the sender of the pair the packet opened under.
+    sender: [u8; ADDRESS_LEN],
+    /// TASK-197: the single-packet nonce, recorded once the packet opened and
+    /// marked proven once the proof went out.
+    nonce: [u8; 32],
+    plaintext: Vec<u8>,
+}
+
+/// Open a single packet to the delivery destination under an inbound pair
+/// and drop a replay; `None` means the packet ends here, with `out` saying why.
+#[allow(clippy::too_many_arguments)]
+fn open_single_under_pair(
+    clock: Clock,
+    data: &DataPacket,
+    me: &PrivateIdentity,
+    store: Option<&min_store::Store>,
+    nonce_tracker: &mut NonceTracker,
+    pairs: Option<&mut PairRegistry>,
+    dest_is_delivery: bool,
+    packet_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
+    out: &mut DataOutcome,
+) -> Option<SingleOpened> {
+    // DELIV-REPLAY-AFTER-ROW-DELETE: replay BEFORE decrypt — a mirror of the
+    // Link path (`handle_incoming_link_data`). The only dedup here
+    // was the UNIQUE index on `inbox.msg_hash` (migration 0022), but the key
+    // lives INSIDE the row: delete the row (TTL of ephemerals, deleting a
+    // conversation, the retention cap) — the key is lost — and the packet passes again.
+    // The nonce lies in the envelope and does not depend on the row.
+    //
+    // msg_hash is unsuitable here on principle: it is computed AFTER decrypt,
+    // while the point is to drop before it.
+    //
+    // TASK-170 §3.3: a pair ack travels open — it holds no secret: the
+    // tag is a MAC under the seed. It carries no LXMF and is not proved:
+    // the ack is itself the answer.
+    if dest_is_delivery && data.context == min_packet::CONTEXT_PAIR_ACK {
+        out.pair_ack = Some(data.encrypted_token.clone());
+        return None;
+    }
+    // TASK-170 §5, §8: a single packet opens only as a one-packet
+    // envelope under an inbound pair; the classic envelope is retired.
+    // Its nonce sits behind the hint, so which bytes are the nonce is
+    // known only once the format is, and the replay check follows the
+    // open.
+    let under_pair = match pairs {
+        Some(registry) if dest_is_delivery => {
+            open_under_pair(me, &data.encrypted_token, registry, clock.unix_secs())
+        }
+        _ => PairOpen::NotPair,
+    };
+    let (sender, pair_expires_at, pt) = match under_pair {
+        PairOpen::Opened {
+            sender,
+            expires_at,
+            plaintext,
+        } => (sender, expires_at, plaintext),
+        PairOpen::Unknown => {
+            out.pair_envelope = Some(PairCounter::EnvelopeUnknownPair);
+            warn!("single data under a pair we do not hold, drop");
+            return None;
+        }
+        PairOpen::NotPair => {
+            warn!("could not decrypt data for our destination");
+            return None;
+        }
+    };
+    let Some(nonce24) = min_crypto::pair_envelope::pair_nonce_of(&data.encrypted_token) else {
+        warn!("single data too short for AEAD nonce, drop");
+        return None;
+    };
+    // The domain byte separates the single space from the link space:
+    // Link puts nonce24 into the same low 24 B and leaves the tail as zeros.
+    // A live collision risk was absent — it would require a coincidence of 24
+    // random bytes (2^-192). The byte's value lies elsewhere and it is greater: it
+    // makes the spaces EXPLICITLY disjoint, so if one of the
+    // paths ever changes the nonce_id output (say, Link takes
+    // `[24..32]`), they will not begin to collide silently.
+    let mut nonce_id = [0u8; 32];
+    nonce_id[..24].copy_from_slice(&nonce24);
+    nonce_id[24] = NONCE_DOMAIN_PAIR;
+    if nonce_tracker.is_replay(&nonce_id, clock.unix_ms_i64()) {
+        // TASK-197: a byte copy of a packet we proved is the sender's
+        // resend after a lost proof — prove it again, or it resends in
+        // vain. The proof signs `packet_hash` alone and needs no decrypt.
+        if nonce_tracker.was_proven(&nonce_id) {
+            tracing::debug!("replay of a proven single data packet, proof resent");
+            push_delivery_proofs(out, packet_hash, me);
+        } else {
+            warn!("replay detected on single data, drop");
+        }
+        return None;
+    }
+    // TASK-224: the cache above forgets after an hour or 10k nonces; the
+    // pair's record of what it opened lives as long as the pair. A store
+    // that refuses the write (locked) leaves the cache alone on guard.
+    if let (Some(s), Some(eph)) = (
+        store,
+        min_crypto::pair_envelope::pair_ephemeral_of(&data.encrypted_token),
+    ) {
+        match s.pair_seen_insert(&eph, pair_expires_at) {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!("replay of a single data packet its pair opened before, drop");
+                return None;
+            }
+            Err(e) => warn!(error = %e, "pair_seen not written, the nonce cache alone guards"),
+        }
+    }
+    // TASK-197: only an opened packet spends its nonce. Recorded before
+    // the open, a garbage copy carrying the genuine nonce dropped the
+    // genuine packet as a replay for the whole TTL.
+    nonce_tracker.record(nonce_id, clock.unix_ms_i64());
+    // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: the proof is REMOVED from here, it moved behind
+    // the signature check (below, under `if verified`). Decryption by acquaintance
+    // is not that: our core public key travels in every profile card, so anyone who has heard
+    // can seal to us — and we answered that with a receipt. The receipt went out even when LXMF
+    // did not parse at all (`min_lxmf::parse` below returns from the function), and
+    // when the signature of a known sender did not match. In RNS the decision about the
+    // proof is made by the addressee's `proof_strategy`, and its default there is
+    // not to prove
+    // `PROVE_NONE` (`Destination.py:160`).
+    //
+    // The legacy propagation batch (without an envelope) was removed under CC-1 clean break:
+    // the pair is opened only to the delivery destination.
+    Some(SingleOpened {
+        sender,
+        nonce: nonce_id,
+        plaintext: pt,
+    })
+}
+
+/// Check the sender of a parsed single LXMF; `None` holds the message
+/// until its sender's binding arrives (`out.needs_bundle`).
+fn verify_single_source(
+    lxmf: &min_lxmf::LxmfMessage,
+    plaintext: &[u8],
+    table: &PathTable,
+    out: &mut DataOutcome,
+) -> Option<bool> {
     // source_hash is now the sender's LXMF delivery dest (not the identity hash),
     // and path_table is keyed by dest-hash → a direct lookup instead of a scan by identity.
     let source_pub: Option<PublicIdentity> = table
@@ -387,7 +503,7 @@ pub fn handle_incoming_data_paired(
     // `source_hash` passes `verify`. `verified` would then bypass the hold gate below
     // entirely — together with all the sinks it guards.
     let verified = source_pub.as_ref().is_some_and(|pub_id| {
-        pub_id.is_pq_bound() && min_lxmf::verify(&lxmf, pub_id, &plaintext).is_ok()
+        pub_id.is_pq_bound() && min_lxmf::verify(lxmf, pub_id, plaintext).is_ok()
     });
 
     // ANNOUNCE-A5: we know the sender, but only from the slim profile card — there is
@@ -417,13 +533,13 @@ pub fn handle_incoming_data_paired(
         // `out.proofs.clear()` is no longer needed here and so was removed: before the
         // signature check nothing is put into it
         // (`PROOF-SENT-BEFORE-SIGNATURE-CHECK`).
-        out.needs_bundle = Some((lxmf.source_hash, plaintext.clone()));
+        out.needs_bundle = Some((lxmf.source_hash, plaintext.to_vec()));
         tracing::debug!(
             source = %hex::encode(lxmf.source_hash),
             known = source_pub.is_some(),
             "A5: sender unverifiable (unknown or core-only) — message held until binding"
         );
-        return out;
+        return None;
     }
 
     let verify_status = if verified {
@@ -441,7 +557,26 @@ pub fn handle_incoming_data_paired(
         content_len = lxmf.content.len(),
         "lxmf message"
     );
+    Some(verified)
+}
 
+/// Where a verified single DM went: the inbox, a duplicate, or the spool.
+struct StoreFate {
+    spooled: bool,
+    duplicate: bool,
+    not_stored: bool,
+}
+
+/// Write a verified single DM: the inbox row, or the sealed spool while
+/// the store is locked. Meta messages and channel posts write nothing.
+fn store_verified_single(
+    clock: Clock,
+    me: &PrivateIdentity,
+    store: Option<&min_store::Store>,
+    background_delivery: bool,
+    lxmf: &min_lxmf::LxmfMessage,
+    plaintext: &[u8],
+) -> StoreFate {
     // FT-net4 bug-2/7: true ⇒ the message went into the sealed spool (the locked-DEK path).
     // Then the live outcome is suppressed (`out.lxmf = None` below): the only emit
     // will be on `drain_inbound_spool` after unlock — otherwise a double LxmfReceived
@@ -450,136 +585,101 @@ pub fn handle_incoming_data_paired(
     // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: the dedup key of incoming — the same
     // `truncated_hash` of the signed wire, which the sender marks the queue row with
     // and which the recipient returns in the delivery ACK.
-    let msg_hash = min_identity::truncated_hash(&plaintext);
+    let msg_hash = min_identity::truncated_hash(plaintext);
     let mut duplicate = false;
     // TASK-282: the store refused the row and the spool did not take it.
     let mut not_stored = false;
-    if verified {
-        // MSGR-READ/REACT: meta messages (empty content+title + either
-        // min:read_to, or min:react_*) do NOT get into the inbox — node.rs
-        // applies them to the outbox/inbox through its own dispatcher. The PROOF below
-        // goes out all the same (let the sender know we got it).
-        // MSGR-CHANNEL C-S2: a channel post (`min:channel` set) is also NOT
-        // in the inbox (it is roster history, not a DM thread). Otherwise the subscriber
-        // would get BOTH ChannelPostReceived AND LxmfReceived with the same
-        // with the content — duplicate display. Persist channel-post = carry
-        // (separate roster_posts table; the UI is still live-only).
-        let is_meta_msg =
-            lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(&lxmf);
-        let is_channel_post = lxmf.channel_id.is_some();
-        if !is_meta_msg && !is_channel_post {
-            if let Some(s) = store {
-                let title: Option<&[u8]> = if lxmf.title.is_empty() {
-                    None
-                } else {
-                    Some(lxmf.title.as_slice())
-                };
-                // MSGR-EPHEMERAL E2: one received_at for both insert AND expiry
-                // (from-received — the recipient's copy; mesh delay must not
-                // expire before delivery, research advisor #4). sweep will delete
-                // (E1b-node-1). ttl=None ⇒ does not disappear (as before).
-                let received_at = clock.unix_ms_i64();
-                // MSGR-ATTACH/FILE persist (v17, bug-2): picture/file survives a
-                // restart. MSGR-REPLY: snapshot of the quote. MSGR-READ: sender-set
-                // wire-timestamp (receipt cursor). PROD-STORE-TX: everything in one
-                // atomic INSERT instead of insert + 4 setters (a crash between them
-                // left a partial row).
-                let img = lxmf.image.as_ref();
-                let f0 = lxmf.files.first();
-                match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
-                    from_hash: lxmf.source_hash,
-                    title,
-                    content: &lxmf.content,
-                    received_at_ms: received_at,
-                    expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
-                    reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
-                    lxmf_timestamp_f64: Some(lxmf.timestamp),
-                    image_bytes: img.map(|(_, b)| b.as_slice()),
-                    image_type: img.map(|(t, _)| t.as_str()),
-                    file_name: f0.map(|(n, _)| n.as_bytes()),
-                    file_bytes: f0.map(|(_, b)| b.as_slice()),
-                    msg_hash: Some(&msg_hash),
-                }) {
-                    Ok(Some(_inbox_id)) => {}
-                    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
-                    // inbox. PROOF below goes out — and that is correct:
-                    // silence on a duplicate would mean loss for the sender.
-                    Ok(None) => {
-                        duplicate = true;
-                        tracing::debug!(
-                            msg_hash = %hex::encode(msg_hash),
-                            "duplicate incoming 1-1 — rows not added",
+    // MSGR-READ/REACT: meta messages (empty content+title + either
+    // min:read_to, or min:react_*) do NOT get into the inbox — node.rs
+    // applies them to the outbox/inbox through its own dispatcher. The PROOF below
+    // goes out all the same (let the sender know we got it).
+    // MSGR-CHANNEL C-S2: a channel post (`min:channel` set) is also NOT
+    // in the inbox (it is roster history, not a DM thread). Otherwise the subscriber
+    // would get BOTH ChannelPostReceived AND LxmfReceived with the same
+    // with the content — duplicate display. Persist channel-post = carry
+    // (separate roster_posts table; the UI is still live-only).
+    let is_meta_msg =
+        lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(lxmf);
+    let is_channel_post = lxmf.channel_id.is_some();
+    if !is_meta_msg && !is_channel_post {
+        if let Some(s) = store {
+            let title: Option<&[u8]> = if lxmf.title.is_empty() {
+                None
+            } else {
+                Some(lxmf.title.as_slice())
+            };
+            // MSGR-EPHEMERAL E2: one received_at for both insert AND expiry
+            // (from-received — the recipient's copy; mesh delay must not
+            // expire before delivery, research advisor #4). sweep will delete
+            // (E1b-node-1). ttl=None ⇒ does not disappear (as before).
+            let received_at = clock.unix_ms_i64();
+            // MSGR-ATTACH/FILE persist (v17, bug-2): picture/file survives a
+            // restart. MSGR-REPLY: snapshot of the quote. MSGR-READ: sender-set
+            // wire-timestamp (receipt cursor). PROD-STORE-TX: everything in one
+            // atomic INSERT instead of insert + 4 setters (a crash between them
+            // left a partial row).
+            let img = lxmf.image.as_ref();
+            let f0 = lxmf.files.first();
+            match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
+                from_hash: lxmf.source_hash,
+                title,
+                content: &lxmf.content,
+                received_at_ms: received_at,
+                expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
+                reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
+                lxmf_timestamp_f64: Some(lxmf.timestamp),
+                image_bytes: img.map(|(_, b)| b.as_slice()),
+                image_type: img.map(|(t, _)| t.as_str()),
+                file_name: f0.map(|(n, _)| n.as_bytes()),
+                file_bytes: f0.map(|(_, b)| b.as_slice()),
+                msg_hash: Some(&msg_hash),
+            }) {
+                Ok(Some(_inbox_id)) => {}
+                // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
+                // inbox. PROOF below goes out — and that is correct:
+                // silence on a duplicate would mean loss for the sender.
+                Ok(None) => {
+                    duplicate = true;
+                    tracing::debug!(
+                        msg_hash = %hex::encode(msg_hash),
+                        "duplicate incoming 1-1 — rows not added",
+                    );
+                }
+                // FT-net4 bug-2/7: Err(Locked) (background, DEK collapsed) + toggle ON
+                // ⇒ into the sealed spool instead of drop; otherwise warn+drop (in the helper).
+                // Spool both text DMs AND inline attachments — opportunistic image/files
+                // (single packet under the pair, `pair_send::seal_for_peer`) arrive here,
+                // and `SpoolRecord` v2 carries them ⇒ drain restores the photo/file.
+                // Exclude ONE class — group-meta (kp/welcome/
+                // commit/group_msg/...): empty-content also arrives here, but spool+
+                // suppress would break `handle_incoming_group_meta` (node.rs gates on
+                // `if let Some(lxmf)`), losing the MLS handshake in the background.
+                // Resource-over-Link (large attachments) now spools symmetrically —
+                // `ingest_link_lxmf` calls the same `spool_locked_inbound`.
+                Err(e) => {
+                    if carries_group_meta(lxmf) {
+                        warn!(error = %e,
+                            "inbox_insert Locked for group-meta — drop (spool+suppress would \
+                                break the MLS handshake in the background)");
+                    } else {
+                        spooled = spool_locked_inbound(
+                            s,
+                            &e,
+                            me,
+                            background_delivery,
+                            lxmf,
+                            received_at,
+                            msg_hash,
                         );
-                    }
-                    // FT-net4 bug-2/7: Err(Locked) (background, DEK collapsed) + toggle ON
-                    // ⇒ into the sealed spool instead of drop; otherwise warn+drop (in the helper).
-                    // Spool both text DMs AND inline attachments — opportunistic image/files
-                    // (single packet under the pair, `pair_send::seal_for_peer`) arrive here,
-                    // and `SpoolRecord` v2 carries them ⇒ drain restores the photo/file.
-                    // Exclude ONE class — group-meta (kp/welcome/
-                    // commit/group_msg/...): empty-content also arrives here, but spool+
-                    // suppress would break `handle_incoming_group_meta` (node.rs gates on
-                    // `if let Some(lxmf)`), losing the MLS handshake in the background.
-                    // Resource-over-Link (large attachments) now spools symmetrically —
-                    // `ingest_link_lxmf` calls the same `spool_locked_inbound`.
-                    Err(e) => {
-                        if carries_group_meta(&lxmf) {
-                            warn!(error = %e,
-                                "inbox_insert Locked for group-meta — drop (spool+suppress would \
-                                    break the MLS handshake in the background)");
-                        } else {
-                            spooled = spool_locked_inbound(
-                                s,
-                                &e,
-                                me,
-                                background_delivery,
-                                &lxmf,
-                                received_at,
-                                msg_hash,
-                            );
-                            not_stored = !spooled;
-                        }
+                        not_stored = !spooled;
                     }
                 }
             }
         }
-        // TASK-282: a DM nothing kept is neither proven nor shown. The proof
-        // used to go out before the write, and a refused row reached the
-        // sender as "delivered": no retry, and the message gone after a
-        // restart.
-        if not_stored {
-            warn!("DM not stored — proof withheld, the sender will resend");
-            return out;
-        }
-        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: both proofs — the transport one and
-        // the LXMF one — go out HERE, that is, after `parse`, after the
-        // sender's signature has matched, and after the write. Their order in
-        // `out.proofs` is unchanged.
-        push_delivery_proofs(&mut out, packet_hash, me);
-        nonce_tracker.mark_proven(&single_nonce);
     }
-
-    // SEC-5: with verified=false the plaintext content does NOT go up
-    // (see `LxmfOutcome::from_parsed` — the single construction point).
-    let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
-    // UX-D-3: the packet arrived via relays — the flag lives even with
-    // verified=false (it is path metadata, not plaintext content; SEC-5
-    // is NOT violated).
-    outcome.via_relay = data.hops > 0;
-    outcome.duplicate = duplicate;
-    // FT-net4 bug-2/7: if it went into the spool (locked) — do NOT hand out
-    // the live outcome, so node.rs does not emit LxmfReceived now (drain emits on unlock).
-    // PROOFs (out.proofs) are already sent — the sender sees delivery, retransmit
-    // will not fire; that is exactly why the spool is mandatory (single-shot opportunistic).
-    if !spooled {
-        out.lxmf = Some(outcome);
-    } else {
-        // FT-net4 bug-2/7 (M4): signal node.rs to emit a content-less
-        // BackgroundMessageSpooled (the FGS notification is still collapsed). source_hash =
-        // the sender's delivery-dest (for the name lookup on the notification side).
-        // `outcome.source_hash` is metadata (not SEC-5-stripped), intact at
-        // verified=false; `lxmf` has already been moved into `from_parsed`.
-        out.spooled_sender = Some(outcome.source_hash);
+    StoreFate {
+        spooled,
+        duplicate,
+        not_stored,
     }
-    out
 }
