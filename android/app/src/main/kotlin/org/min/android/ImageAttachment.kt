@@ -40,6 +40,14 @@ object ImageAttachment {
     const val QUALITY = 75
 
     /**
+     * TASK-275: the ceiling on the picked original, read whole before it is
+     * shrunk. Above the file ceiling on purpose: a camera photo of 10–25 MB
+     * is ordinary and leaves as tens of kilobytes; a video picked as an image
+     * is not.
+     */
+    const val MAX_SOURCE_BYTES = 32 * 1024 * 1024
+
+    /**
      * The result of shrinking.
      *
      * @param type extension for the LXMF attachment (`jpg` / `webp`), as expected by

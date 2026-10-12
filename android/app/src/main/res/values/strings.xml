@@ -329,6 +329,7 @@
     <!-- A-S4d: Secure-session indicator. Tap by gray = init handshake. -->
     <string name="chat_secure_session">Secure connection</string>
     <string name="attach_image">Image</string>
+    <string name="attach_too_large">The file is larger than %1$d MB and was not sent.</string>
     <string name="attach_file">File</string>
     <!-- MSGR-VOICE: voice-notes -->
     <string name="attach_voice">Voice</string>

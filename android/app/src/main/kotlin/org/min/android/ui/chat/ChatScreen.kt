@@ -63,13 +63,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.BYTES_PER_MIB
 import org.min.android.ConnStatus
 import org.min.android.ImageAttachment
+import org.min.android.MAX_FILE_ATTACH_BYTES
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.connStatusOf
 import org.min.android.peerTypingVisible
+import org.min.android.readAtMost
 import org.min.android.saveOutOfChatAllowed
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel
@@ -178,10 +181,16 @@ fun ChatScreen(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) pickScope.launch {
+            // TASK-275: the source is read only up to its ceiling.
+            var tooLarge = false
             val picked = withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ctx.contentResolver.openInputStream(uri)
+                    ?.use { s ->
+                        s.readAtMost(ImageAttachment.MAX_SOURCE_BYTES).also { tooLarge = it == null }
+                    }
                     ?.let { it to ImageAttachment.recompress(it) }
             }
+            if (tooLarge) refuseTooLarge(ctx, ImageAttachment.MAX_SOURCE_BYTES)
             if (picked != null) {
                 val (bytes, encoded) = picked
                 when {
@@ -208,17 +217,22 @@ fun ChatScreen(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) pickScope.launch {
+            // TASK-275: a file over the store's ceiling is refused unread.
+            var tooLarge = false
             val picked = withContext(Dispatchers.IO) {
                 val cr = ctx.contentResolver
-                cr.openInputStream(uri)?.use { it.readBytes() }?.let { bytes ->
-                    val name = cr.query(
-                        uri,
-                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                        null, null, null,
-                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
-                    name to bytes
-                }
+                cr.openInputStream(uri)
+                    ?.use { s -> s.readAtMost(MAX_FILE_ATTACH_BYTES).also { tooLarge = it == null } }
+                    ?.let { bytes ->
+                        val name = cr.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null,
+                        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
+                        name to bytes
+                    }
             }
+            if (tooLarge) refuseTooLarge(ctx, MAX_FILE_ATTACH_BYTES)
             if (picked != null) {
                 val (name, bytes) = picked
                 guardedSend {
@@ -1291,4 +1305,13 @@ private fun dateLabel(context: Context, ms: Long, today: String, yesterday: Stri
     if (sameDay(ms, now)) return today
     if (sameDay(ms, now - 86_400_000L)) return yesterday
     return longDate(context, ms, now)
+}
+
+/** TASK-275: tell the user the picked attachment is over [limit] and was not sent. */
+private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
+    android.widget.Toast.makeText(
+        ctx,
+        ctx.getString(R.string.attach_too_large, limit / BYTES_PER_MIB),
+        android.widget.Toast.LENGTH_LONG,
+    ).show()
 }
