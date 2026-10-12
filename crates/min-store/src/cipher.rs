@@ -17,18 +17,28 @@ use crate::{Result, StoreError};
 /// domain so the two keys never coincide.
 const SQLCIPHER_KEY_DOMAIN: &[u8] = b"min-store-sqlcipher-v1";
 
-/// SQLCipher raw-key literal `x'<64 hex>'`: a raw key skips the passphrase
-/// KDF, which the DEK (already 32 random bytes) does not need.
-fn raw_key_literal(dek: &[u8; 32]) -> Zeroizing<String> {
+/// `PRAGMA key = "x'<64 hex>'";`, the statement that keys a connection.
+const KEY_PRAGMA_LEN: usize = 83;
+
+/// The keying statement with the SQLCipher raw-key literal: a raw key skips
+/// the passphrase KDF, which the DEK (already 32 random bytes) does not need.
+///
+/// TASK-302 STORE2-14: written into one buffer sized up front, so no
+/// temporary string and no reallocation leaves the key behind on the heap.
+/// rusqlite still copies the statement into its own `CString`, which this
+/// crate cannot wipe.
+fn key_pragma(dek: &[u8; 32]) -> Zeroizing<String> {
+    use std::fmt::Write;
     let key: Zeroizing<[u8; 32]> =
         min_crypto::hkdf_kdf::derive_array(dek, None, SQLCIPHER_KEY_DOMAIN);
-    let mut literal = Zeroizing::new(String::with_capacity(67));
-    literal.push_str("x'");
+    let mut pragma = Zeroizing::new(String::with_capacity(KEY_PRAGMA_LEN));
+    pragma.push_str("PRAGMA key = \"x'");
     for byte in key.iter() {
-        literal.push_str(&format!("{byte:02x}"));
+        // Writing into a `String` cannot fail.
+        let _ = write!(pragma, "{byte:02x}");
     }
-    literal.push('\'');
-    literal
+    pragma.push_str("'\";");
+    pragma
 }
 
 /// Key `conn` (must be its first statement) and prove the key opens it.
@@ -37,8 +47,7 @@ fn raw_key_literal(dek: &[u8; 32]) -> Zeroizing<String> {
 /// ignores `PRAGMA key` silently and would write the database in the clear.
 /// A wrong key surfaces as [`StoreError::Decrypt`].
 pub(crate) fn apply_key(conn: &Connection, dek: &[u8; 32]) -> Result<()> {
-    let literal = raw_key_literal(dek);
-    conn.execute_batch(&format!("PRAGMA key = \"{}\";", literal.as_str()))?;
+    conn.execute_batch(key_pragma(dek).as_str())?;
     // TASK-303 STORE2-11: only "no answer" means plain SQLite, and only
     // `SQLITE_NOTADB` means a wrong key. Every failure used to read as one of
     // the two, so a busy database read as a wrong key.
@@ -90,6 +99,16 @@ mod tests {
     }
 
     const DEK: [u8; 32] = [0x5a; 32];
+
+    /// TASK-302: the statement fills the buffer it was given and no more, so
+    /// it never moved to a second one.
+    #[test]
+    fn the_key_pragma_is_written_in_one_buffer() {
+        let pragma = key_pragma(&DEK);
+        assert_eq!(pragma.len(), KEY_PRAGMA_LEN);
+        assert_eq!(pragma.capacity(), KEY_PRAGMA_LEN);
+        assert!(pragma.starts_with("PRAGMA key = \"x'") && pragma.ends_with("'\";"));
+    }
     const PEER: [u8; min_identity::ADDRESS_LEN] = [0x11; min_identity::ADDRESS_LEN];
 
     fn tmp_path(tag: &str) -> std::path::PathBuf {

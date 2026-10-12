@@ -312,7 +312,8 @@ fn store_bytes_round_trip_preserves_live_epochs() {
     let rotated = store.rotate_if_due(T0 + PREKEY_ROTATION_PERIOD_SECS);
     assert_eq!(rotated.rotated_to, Some(2), "scene: rotation not executed");
 
-    let bytes = store.to_bytes();
+    // TASK-302: the type is the claim: the seeds zero on drop.
+    let bytes: zeroize::Zeroizing<Vec<u8>> = store.to_bytes();
     // Format: ver(1) ‖ opk_count(1) ‖ count(2) ‖ 2 × [epoch(4) ‖ issued_at(8) ‖ seed(32)]
     assert_eq!(bytes.len(), 4 + 2 * (4 + 8 + PREKEY_SLOT_SEED_LEN));
     assert_eq!(bytes[0], PREKEY_STORE_FORMAT_VER);

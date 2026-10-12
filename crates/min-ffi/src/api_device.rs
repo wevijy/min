@@ -30,9 +30,14 @@ impl NodeApi {
         // First zero the FFI-side copy (sync), so that any future
         // dek_unlocked() returns DekLocked. The Mutex lock is short; replacing
         // with `Locked` drops the `Zeroizing` ⇒ the key is wiped.
-        if let Ok(mut guard) = self.dek.lock() {
-            *guard = DekState::Locked;
-        }
+        // TASK-302: a poisoned mutex is locked all the same — it used to keep
+        // the key and answer `Ok`. The state is known again, so the poison
+        // is cleared.
+        *self
+            .dek
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = DekState::Locked;
+        self.dek.clear_poison();
         // Then signal the live node_loop (if running). NotRunning =
         // best-effort: the caller wanted the lock anyway — the heap copy is already wiped.
         let guard = self.state.lock().await;
@@ -239,5 +244,37 @@ impl NodeApi {
             to: o.to.to_vec(),
             chunk: o.chunk,
         })
+    }
+}
+
+/// TASK-302: a poisoned DEK mutex still locks.
+#[cfg(test)]
+mod lock_dek_tests {
+    use super::*;
+
+    #[test]
+    fn lock_dek_wipes_the_key_behind_a_poisoned_mutex() {
+        let api = crate::event_channel_closed_tests::bare_api();
+        *api.dek.lock().unwrap() = DekState::Unlocked(Zeroizing::new([7; 32]));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = api.dek.lock().unwrap();
+            panic!("TASK-302: poison the DEK mutex");
+        }));
+        assert!(api.dek.is_poisoned(), "scene: the mutex is poisoned");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(api.lock_dek()).unwrap();
+
+        let state = api
+            .dek
+            .lock()
+            .expect("the lock settled the state, so the mutex is clear");
+        assert!(
+            matches!(*state, DekState::Locked),
+            "the key outlived lock_dek"
+        );
     }
 }

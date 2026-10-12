@@ -207,7 +207,7 @@ pub struct LinkPq {
 }
 
 /// One established Link: its key, role, purpose and liveness timers.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LinkSession {
     /// The Link id, the registry key.
     pub link_id: [u8; 16],
@@ -260,6 +260,33 @@ pub struct LinkSession {
     pub source: Option<TransportAddr>,
     /// `LINK-PQ-UPGRADE`: where this Link stands in the PQ upgrade.
     pub pq: LinkPq,
+}
+
+/// TASK-302: everything but the key, as [`TickAction`] does.
+impl std::fmt::Debug for LinkSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkSession")
+            .field("link_id", &hex::encode(self.link_id))
+            .field("role", &self.role)
+            .field("target_kind", &self.target_kind)
+            .field("state", &self.state)
+            .field("activated_at", &self.activated_at)
+            .field("last_inbound", &self.last_inbound)
+            .field("last_keepalive_sent", &self.last_keepalive_sent)
+            .field("awaiting_reply_since", &self.awaiting_reply_since)
+            .field(
+                "verified_identity",
+                &self.verified_identity.map(hex::encode),
+            )
+            .field("rtt", &self.rtt)
+            .field(
+                "responder_lp_wire",
+                &self.responder_lp_wire.as_ref().map(Vec::len),
+            )
+            .field("source", &self.source)
+            .field("pq", &self.pq)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LinkSession {
@@ -1017,6 +1044,14 @@ mod tests {
             source: None,
             pq: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_session_debug_does_not_print_its_key() {
+        let printed = format!("{:?}", make_session(LinkRole::Initiator, Instant::now()));
+        assert!(printed.contains("Initiator"), "control: the role prints");
+        // 0xCD is the key byte, printed as 205 by a derived `Debug`.
+        assert!(!printed.contains("205"), "the Link key printed: {printed}");
     }
 
     /// An initiator's session of RTT 0.1 s: its probe interval while it

@@ -310,7 +310,7 @@ pub const MAX_IDENTITY_NAME_BYTES: usize = 128;
 const _: () = assert!(MAX_IDENTITY_NAME_BYTES <= BACKUP_NAME_MAX);
 
 /// A local identity as returned by `identity_create` and `identity_load`.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct IdentityInfo {
     /// The identity's name on this device; also its directory name under
     /// `config_dir`.
@@ -331,6 +331,21 @@ pub struct IdentityInfo {
     /// `identity_create` (model A) — the UI must show it immediately (M4).
     /// `None` on `identity_load` (again — via `identity_mnemonic`).
     pub mnemonic: Option<String>,
+}
+
+/// TASK-302: the mnemonic is the whole identity; `Debug` says only whether
+/// it is there.
+impl std::fmt::Debug for IdentityInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityInfo")
+            .field("name", &self.name)
+            .field("identity_hash_hex", &self.identity_hash_hex)
+            .field("destination_hash_hex", &self.destination_hash_hex)
+            .field("public_key_hex", &self.public_key_hex)
+            .field("hybrid_identity_hex", &self.hybrid_identity_hex)
+            .field("mnemonic", &self.mnemonic.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// SEC-BLE: public keys of the identity, separately. The Kotlin side needs them in

@@ -84,7 +84,7 @@ pub(super) const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 /// (unavoidable for two-phase: it closes the brick window between writing the files
 /// and storing the DEK in Keystore — the Kotlin side puts `dek` into Keystore BETWEEN
 /// parse and apply).
-#[derive(Debug, uniffi::Record)]
+#[derive(uniffi::Record)]
 pub struct BackupContent {
     /// M2: the UI shows dest_hash and waits for confirmation before apply.
     pub identity: IdentityInfo,
@@ -99,6 +99,28 @@ pub struct BackupContent {
     pub entropy: Vec<u8>,
     /// messages.db verbatim (empty = the store has not been created yet).
     pub db: Vec<u8>,
+}
+
+/// TASK-302: the key material prints as its length only.
+impl std::fmt::Debug for BackupContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupContent")
+            .field("identity", &self.identity)
+            .field("name", &self.name)
+            .field("dek", &Redacted(self.dek.len()))
+            .field("entropy", &Redacted(self.entropy.len()))
+            .field("db", &Redacted(self.db.len()))
+            .finish()
+    }
+}
+
+/// A secret in `Debug` output: its length, never its bytes.
+struct Redacted(usize);
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<redacted {} bytes>", self.0)
+    }
 }
 
 /// Backup-passphrase policy. The threshold was chosen by **measurement**, not by eye.
@@ -223,13 +245,24 @@ pub(super) fn backup_bundle_encode(
     Ok(out)
 }
 
-#[derive(Debug)]
 pub(super) struct BundleParts {
     /// SEC-17: 16 or 32 bytes.
     pub(super) entropy: Vec<u8>,
     pub(super) dek: [u8; 32],
     pub(super) name: String,
     pub(super) db: Vec<u8>,
+}
+
+/// TASK-302: the key material prints as its length only.
+impl std::fmt::Debug for BundleParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BundleParts")
+            .field("entropy", &Redacted(self.entropy.len()))
+            .field("dek", &Redacted(self.dek.len()))
+            .field("name", &self.name)
+            .field("db", &Redacted(self.db.len()))
+            .finish()
+    }
 }
 
 pub(super) fn backup_bundle_decode(buf: &[u8]) -> Result<BundleParts, FfiError> {
@@ -466,4 +499,73 @@ pub fn backup_import_apply(
     let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
     NodeApi::atomic_write_0600(&id_path, &id_blob)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    /// A byte no field but the secrets carries, in the form `Debug` prints it.
+    const MARK: u8 = 0xA7;
+    const MARK_PRINTED: &str = "167";
+    /// Words no field but the mnemonic carries.
+    const MNEMONIC: &str = "zebra zebra zebra";
+
+    #[test]
+    fn bundle_parts_debug_does_not_print_the_key_material() {
+        let parts = BundleParts {
+            entropy: vec![MARK; 16],
+            dek: [MARK; 32],
+            name: "alice".into(),
+            db: Vec::new(),
+        };
+        let printed = format!("{parts:?}");
+        assert!(printed.contains("alice"), "control: the name prints");
+        assert!(
+            !printed.contains(MARK_PRINTED),
+            "key material printed: {printed}"
+        );
+    }
+
+    #[test]
+    fn backup_content_debug_does_not_print_the_key_material() {
+        let content = BackupContent {
+            identity: IdentityInfo {
+                name: "alice".into(),
+                identity_hash_hex: String::new(),
+                destination_hash_hex: String::new(),
+                public_key_hex: String::new(),
+                hybrid_identity_hex: String::new(),
+                mnemonic: Some(MNEMONIC.into()),
+            },
+            name: "alice".into(),
+            dek: vec![MARK; 32],
+            entropy: vec![MARK; 16],
+            db: Vec::new(),
+        };
+        let printed = format!("{content:?}");
+        assert!(printed.contains("alice"), "control: the name prints");
+        assert!(
+            !printed.contains(MARK_PRINTED),
+            "key material printed: {printed}"
+        );
+    }
+
+    #[test]
+    fn identity_info_debug_does_not_print_the_mnemonic() {
+        let info = IdentityInfo {
+            name: "alice".into(),
+            identity_hash_hex: String::new(),
+            destination_hash_hex: String::new(),
+            public_key_hex: String::new(),
+            hybrid_identity_hex: String::new(),
+            mnemonic: Some(MNEMONIC.into()),
+        };
+        let printed = format!("{info:?}");
+        assert!(printed.contains("alice"), "control: the name prints");
+        assert!(
+            !printed.contains("zebra"),
+            "the mnemonic printed: {printed}"
+        );
+    }
 }

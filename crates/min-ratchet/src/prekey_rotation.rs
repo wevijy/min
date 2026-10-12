@@ -474,9 +474,12 @@ impl OfflinePrekeyStore {
 
     /// Serialize for Tier-1 storage. **Carries the private seeds**: write
     /// only to where identity keys live, and never hand it to the node
-    /// (decision 3) or to the backup envelope (decision 4).
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(STORE_HEADER_LEN + self.slots.len() * SLOT_RECORD_LEN);
+    /// (decision 3) or to the backup envelope (decision 4). The buffer is
+    /// sized up front and zeroes on drop (TASK-302).
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            STORE_HEADER_LEN + self.slots.len() * SLOT_RECORD_LEN,
+        ));
         out.push(PREKEY_STORE_FORMAT_VER);
         out.push(self.opk_count);
         let count = u16::try_from(self.slots.len()).unwrap_or(u16::MAX);

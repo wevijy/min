@@ -43,24 +43,25 @@ impl Store {
     /// Load this node's own offline prekey slots. `Ok(None)` when none were
     /// saved yet; `Err(Locked)` while locked;
     /// `Err(Decrypt)` when the sealed file does not open under the DEK.
-    pub fn own_prekeys_load(&self) -> Result<Option<Vec<u8>>> {
+    /// The slots carry private seeds, so the buffer zeroes on drop.
+    pub fn own_prekeys_load(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         let Some(path) = self.own_prekeys_path() else {
             let held = self.memory_sidecars.own_prekeys.borrow();
-            return Ok(held.as_ref().map(|slots| slots.to_vec()));
+            return Ok(held.as_ref().map(|slots| Zeroizing::new(slots.to_vec())));
         };
         let stored = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        Ok(Some(open_with(
+        Ok(Some(Zeroizing::new(open_with(
             self.dek.as_deref(),
             cells::OWN_PREKEYS_FILE,
             &stored,
-        )?))
+        )?)))
     }
 
     /// Persist this node's own offline prekey slots, replacing the previous
@@ -202,6 +203,16 @@ mod tests {
     const DEK: [u8; 32] = [0x7Cu8; 32];
     const SLOTS: &[u8] = b"slot-bytes-are-opaque-to-the-store";
 
+    /// TASK-302: the loaded slots carry private seeds; the type is the
+    /// claim that they zero on drop, on disk and in memory alike.
+    #[test]
+    fn loaded_slots_zero_on_drop() {
+        let store = Store::open_in_memory().unwrap();
+        store.own_prekeys_save(SLOTS).unwrap();
+        let loaded: Option<Zeroizing<Vec<u8>>> = store.own_prekeys_load().unwrap();
+        assert_eq!(loaded.as_deref().map(Vec::as_slice), Some(SLOTS));
+    }
+
     fn db_path(tag: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -232,7 +243,14 @@ mod tests {
                 "fresh store has no slots"
             );
             store.own_prekeys_save(SLOTS).unwrap();
-            assert_eq!(store.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+            assert_eq!(
+                store
+                    .own_prekeys_load()
+                    .unwrap()
+                    .as_deref()
+                    .map(Vec::as_slice),
+                Some(SLOTS)
+            );
         }
 
         let raw = std::fs::read(own_prekeys_path_for(&db)).expect("sidecar written");
@@ -240,7 +258,14 @@ mod tests {
         assert!(!raw.windows(SLOTS.len()).any(|w| w == SLOTS));
 
         let reopened = Store::open(&db, Some(DEK)).unwrap();
-        assert_eq!(reopened.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        assert_eq!(
+            reopened
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(SLOTS)
+        );
         cleanup(&db);
     }
 
@@ -256,7 +281,11 @@ mod tests {
         let path = own_prekeys_path_for(&db);
         store.own_prekeys_save(SLOTS).unwrap();
         assert_eq!(
-            store.own_prekeys_load().unwrap().as_deref(),
+            store
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
             Some(SLOTS),
             "control: a v2 sidecar loads"
         );
@@ -283,7 +312,14 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        assert_eq!(store.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        assert_eq!(
+            store
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(SLOTS)
+        );
         cleanup(&db);
     }
 
@@ -305,7 +341,14 @@ mod tests {
             Err(crate::StoreError::Locked)
         ));
         store.unlock(DEK);
-        assert_eq!(store.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        assert_eq!(
+            store
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(SLOTS)
+        );
         cleanup(&db);
     }
 
@@ -330,7 +373,11 @@ mod tests {
             "second writer on the same path loses the race"
         );
         assert_eq!(
-            store.own_prekeys_load().unwrap().as_deref(),
+            store
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
             Some(SLOTS),
             "the loser's write never landed"
         );
@@ -367,10 +414,21 @@ mod tests {
         assert_eq!(store.own_prekeys_load().unwrap(), None);
         assert!(store.own_prekeys_save_new(SLOTS).unwrap(), "created");
         assert!(!store.own_prekeys_save_new(b"second").unwrap(), "held");
-        assert_eq!(store.own_prekeys_load().unwrap().as_deref(), Some(SLOTS));
+        assert_eq!(
+            store
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(SLOTS)
+        );
         store.own_prekeys_save(b"replaced").unwrap();
         assert_eq!(
-            store.own_prekeys_load().unwrap().as_deref(),
+            store
+                .own_prekeys_load()
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
             Some(&b"replaced"[..])
         );
     }
