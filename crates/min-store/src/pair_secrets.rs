@@ -51,9 +51,11 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        Ok(Some(
-            open_with(self.dek.as_deref(), cells::PAIR_SECRETS_FILE, &stored)?.0,
-        ))
+        Ok(Some(open_with(
+            self.dek.as_deref(),
+            cells::PAIR_SECRETS_FILE,
+            &stored,
+        )?))
     }
 
     /// Persist the pair registry bytes, replacing the previous file

@@ -7,7 +7,6 @@
 /// Where a sealed value lives and which key domain seals it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Cell {
-    pub(crate) table: &'static str,
     pub(crate) column: &'static str,
     pub(crate) domain: &'static [u8],
     pub(crate) place: &'static str,
@@ -40,7 +39,6 @@ macro_rules! cells {
     ($($name:ident = $table:literal, $column:literal, $domain:expr;)*) => {
         $(
             pub(crate) const $name: Cell = Cell {
-                table: $table,
                 column: $column,
                 domain: $domain,
                 place: concat!($table, ".", $column),
@@ -84,7 +82,6 @@ cells! {
 
 /// The own-prekeys file. It lives beside the database, not in a table.
 pub(crate) const OWN_PREKEYS_FILE: Cell = Cell {
-    table: "own_prekeys",
     column: "file",
     domain: OWN_PREKEYS_DOMAIN,
     place: "own_prekeys.file",
@@ -92,7 +89,6 @@ pub(crate) const OWN_PREKEYS_FILE: Cell = Cell {
 
 /// The pair-secrets file, beside the database like the own-prekeys file.
 pub(crate) const PAIR_SECRETS_FILE: Cell = Cell {
-    table: "pair_secrets",
     column: "file",
     domain: PAIR_SECRETS_DOMAIN,
     place: "pair_secrets.file",

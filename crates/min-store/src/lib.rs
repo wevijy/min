@@ -144,16 +144,13 @@ pub(crate) fn check_attach_size(blob: Option<&[u8]>) -> Result<()> {
 /// (a direct `fs::read` could capture a torn state mid-transaction on the node —
 /// a backup of a broken DB). The temporary file goes next to it and is deleted at once.
 ///
-/// META-1: `dek` keys the SQLCipher connection. A database the node has not
-/// opened since the upgrade is still plaintext and is read without a key;
-/// [`Store::open`] encrypts it on restore.
+/// META-1: `dek` keys the SQLCipher connection, as in [`Store::open`].
 pub fn db_snapshot_bytes(db_path: &Path, dek: Option<&[u8; 32]>) -> Result<Vec<u8>> {
-    let plaintext = cipher::is_plaintext_db(db_path)?;
     let conn = Connection::open_with_flags(
         db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    if let (Some(d), false) = (dek, plaintext) {
+    if let Some(d) = dek {
         cipher::apply_key(&conn, d)?;
     }
     let tmp = db_path.with_extension("export-tmp");
@@ -186,25 +183,16 @@ pub(crate) fn seal_with(dek: Option<&[u8; 32]>, cell: Cell, plain: &[u8]) -> Vec
     }
 }
 
-/// Open a value of `cell` → `(plaintext, was_legacy)`. A sealed blob that
-/// fails to open → `StoreError::Decrypt` (loud). Unsealed bytes under a DEK
-/// are legacy plaintext the caller migrates. See [`seal_with`].
-pub(crate) fn open_with(
-    dek: Option<&[u8; 32]>,
-    cell: Cell,
-    stored: &[u8],
-) -> Result<(Vec<u8>, bool)> {
+/// Open a value of `cell`. Under a DEK the value must be sealed: a blob that
+/// fails to open, and unsealed bytes too, are `StoreError::Decrypt` (loud). An
+/// unsealed value under a DEK is a foreign write to the file, not data of
+/// ours: nothing writes plaintext under a DEK (TASK-174). Without a DEK
+/// (`DekState::Absent`) the value is stored as is. See [`seal_with`].
+pub(crate) fn open_with(dek: Option<&[u8; 32]>, cell: Cell, stored: &[u8]) -> Result<Vec<u8>> {
     match dek {
-        Some(d) => {
-            if min_crypto::at_rest::is_sealed(stored) {
-                let pt = min_crypto::at_rest::unseal(stored, d, cell.domain, cell.place())
-                    .map_err(|_| StoreError::Decrypt)?;
-                Ok((pt, false))
-            } else {
-                Ok((stored.to_vec(), true)) // legacy plaintext → migrate
-            }
-        }
-        None => Ok((stored.to_vec(), false)), // legacy mode, no DEK
+        Some(d) => min_crypto::at_rest::unseal(stored, d, cell.domain, cell.place())
+            .map_err(|_| StoreError::Decrypt),
+        None => Ok(stored.to_vec()),
     }
 }
 
@@ -543,22 +531,11 @@ pub(crate) fn open_text_with(
     let Some(stored) = stored else {
         return Ok(None);
     };
-    let plain = open_with(dek, cell, &stored)?.0;
+    let plain = open_with(dek, cell, &stored)?;
     String::from_utf8(plain)
         .map(Some)
         .map_err(|_| StoreError::Decrypt)
 }
-
-/// META-1: `TEXT` columns sealed by [`Store::seal_text`]. Table and column
-/// names are interpolated into SQL, so they live only in this whitelist.
-const TEXT_SEALED_COLS: [Cell; 6] = [
-    cells::INBOX_REACTION_MINE,
-    cells::INBOX_REACTION_THEIRS,
-    cells::INBOX_IMAGE_TYPE,
-    cells::OUTBOX_REACTION_MINE,
-    cells::OUTBOX_REACTION_THEIRS,
-    cells::OUTBOX_IMAGE_TYPE,
-];
 
 impl Store {
     /// Open/create the DB at a path and run migrations. `dek=Some` →
@@ -566,9 +543,6 @@ impl Store {
     /// identity, different HKDF domain); `None` → legacy plaintext.
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(d) = dek.as_ref() {
-            cipher::ensure_encrypted(path, d)?;
-        }
         let conn = Connection::open(path)?;
         if let Some(d) = dek.as_ref() {
             cipher::apply_key(&conn, d)?;
@@ -582,10 +556,6 @@ impl Store {
             memory_sidecars: MemorySidecars::default(),
         };
         store.migrate()?;
-        if store.dek.is_some() {
-            store.reseal_plain_text_cols()?;
-            store.reseal_group_inbox_plain()?;
-        }
         Ok(store)
     }
 
@@ -637,14 +607,11 @@ impl Store {
         Ok(seal_with(self.dek.as_deref(), cell, plain))
     }
 
-    /// Unseal a column. Returns `(plaintext, was_legacy)`:
-    /// `was_legacy=true` — the row was stored as plaintext while a DEK is set → the caller
-    /// migrates it (re-seal UPDATE). A sealed blob with a wrong DEK/corruption →
-    /// `StoreError::Decrypt` (loud, like S2/S3 — do not stay silent about data loss).
-    /// `locked=true` → `Err(Locked)` (SEC-9: otherwise passthrough would return
-    /// ciphertext-as-plaintext, and on unlock a false was_legacy=true would fire
-    /// and re-seal already-sealed data — double corruption, advisor).
-    pub(crate) fn open_col(&self, cell: Cell, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+    /// Unseal a column ([`open_with`]). A wrong DEK, corruption or an unsealed
+    /// value under a DEK → `StoreError::Decrypt` (loud, like S2/S3 — do not stay
+    /// silent about data loss). `locked=true` → `Err(Locked)` (SEC-9: otherwise
+    /// passthrough would return ciphertext-as-plaintext).
+    pub(crate) fn open_col(&self, cell: Cell, stored: &[u8]) -> Result<Vec<u8>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
@@ -658,77 +625,13 @@ impl Store {
         plain.map(|p| self.seal_col(cell, p.as_bytes())).transpose()
     }
 
-    /// META-1: open a column written by [`Store::seal_text`]. Plain text left
-    /// by rows written before META-1 passes through ([`Store::open_col`]);
-    /// [`Store::reseal_plain_text_cols`] migrates it when a DEK is present.
+    /// META-1: open a column written by [`Store::seal_text`], by the rule of
+    /// [`Store::open_col`].
     pub(crate) fn open_text(&self, cell: Cell, stored: Option<Vec<u8>>) -> Result<Option<String>> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         open_text_with(self.dek.as_deref(), cell, stored)
-    }
-
-    /// META-1: seal every unsealed value in the [`TEXT_SEALED_COLS`] columns.
-    /// Runs on each keyed open: the cells are a few bytes, and a value the
-    /// store wrote without a DEK (`DekState::Absent`) is unsealed too, so the
-    /// check is `is_sealed` on the bytes rather than `typeof(...) = 'text'`.
-    fn reseal_plain_text_cols(&self) -> Result<()> {
-        for cell in TEXT_SEALED_COLS {
-            let (table, col) = (cell.table, cell.column);
-            let plain: Vec<(i64, Vec<u8>)> = {
-                let mut stmt = self.conn.prepare(&format!(
-                    "SELECT id, CAST({col} AS BLOB) FROM {table} WHERE {col} IS NOT NULL"
-                ))?;
-                let rows = stmt
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<Vec<(i64, Vec<u8>)>>>()?;
-                rows.into_iter()
-                    .filter(|(_, v)| !min_crypto::at_rest::is_sealed(v))
-                    .collect()
-            };
-            for (id, value) in plain {
-                self.conn.execute(
-                    &format!("UPDATE {table} SET {col} = ?1 WHERE id = ?2"),
-                    rusqlite::params![self.seal_col(cell, &value)?, id],
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Unseal a column introduced AFTER SEC-1 (`STORE-ACCEPTS-UNSEALED-
-    /// BLOBS`). The only difference from [`Store::open_col`]: when a DEK is set,
-    /// an unsealed blob is `Err(Decrypt)`, not a legacy passthrough.
-    ///
-    /// Why here, and why without a toggle: legacy plaintext
-    /// in such a column is impossible by construction — in pre-SEC-1 DBs the column
-    /// itself does not exist (`edit_content` appeared in v12, `image_bytes`/`file_name`/
-    /// `file_bytes` in v17, both after the sealed-column rewrite). So an unsealed value
-    /// there is someone else's write to the DB file, and "accepting it as is"
-    /// would hand upstream injected text as genuine.
-    /// For columns where legacy REALLY occurs (`content`/`title`/
-    /// `reply_quote`/`payload`), [`Store::open_col`] remains, with migration
-    /// on read.
-    ///
-    /// `dek = None` (pre-SEC-1 mode) — passthrough, as before: without a key
-    /// there is nothing to demand the seal from.
-    ///
-    /// ⚠️ What this refusal breaks is named explicitly: an install that lived in
-    /// `DekState::Absent` (a legitimate mode, `min-ffi`) and later received a DEK
-    /// has plaintext of ITS OWN writes in these columns, and now it is rejected along
-    /// with others'. There is no way to tell them apart: the schema has no marker for
-    /// "this row is legacy". The choice is fail-closed, per the standing decision
-    /// "no users ⇒ correctness over fear of regression"; if such a transition is ever
-    /// needed, the cure is a one-off migration when the DEK is issued, not a
-    /// permanent accept path.
-    pub(crate) fn open_col_sealed_only(&self, cell: Cell, stored: &[u8]) -> Result<Vec<u8>> {
-        if self.locked {
-            return Err(StoreError::Locked);
-        }
-        if self.dek.is_some() && !min_crypto::at_rest::is_sealed(stored) {
-            return Err(StoreError::Decrypt);
-        }
-        Ok(self.open_col(cell, stored)?.0)
     }
 
     fn configure(conn: &Connection) -> Result<()> {
@@ -1881,7 +1784,9 @@ mod tests {
             sealed_id = insert(&dest, &sealed_raw_lxmf, "in_flight");
         }
 
-        let s = Store::open(&tmp, Some(DEK)).expect("re-open after v29");
+        // Unsealed payloads live only in a store without a DEK
+        // (`DekState::Absent`); under a DEK they are refused (TASK-174).
+        let s = Store::open(&tmp, None).expect("re-open after v29");
         let v: i64 = s
             .conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
@@ -1910,7 +1815,8 @@ mod tests {
 
         let sealed = s.outbox_get(sealed_id).unwrap().unwrap();
         assert_eq!(
-            sealed.payload, raw_lxmf,
+            open_with(Some(&DEK), cells::OUTBOX_PAYLOAD, &sealed.payload).unwrap(),
+            raw_lxmf,
             "scene: exactly the raw LXMF was sealed"
         );
         assert_eq!(

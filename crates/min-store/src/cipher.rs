@@ -5,9 +5,8 @@
 //! clear: address hashes, timestamps, group membership. SQLCipher encrypts
 //! every page, so those go dark as well. The key is derived from the device
 //! DEK under its own HKDF domain; a store opened without a DEK stays plain
-//! SQLite (tests, CLI without a sealed identity).
-
-use std::path::Path;
+//! SQLite (tests, CLI without a sealed identity). A plain file is never
+//! encrypted in place: under a DEK it is refused (TASK-174).
 
 use rusqlite::Connection;
 use zeroize::Zeroizing;
@@ -17,26 +16,6 @@ use crate::{Result, StoreError};
 /// HKDF domain of the SQLCipher page key; distinct from the column-sealing
 /// domain so the two keys never coincide.
 const SQLCIPHER_KEY_DOMAIN: &[u8] = b"min-store-sqlcipher-v1";
-
-/// First 16 bytes of every unencrypted SQLite file.
-const PLAIN_SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
-
-/// `true` when `path` holds an unencrypted SQLite database. A missing or
-/// shorter file is not one (a new database is created encrypted).
-pub(crate) fn is_plaintext_db(path: &Path) -> Result<bool> {
-    use std::io::Read;
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
-    };
-    let mut header = [0u8; 16];
-    match file.read_exact(&mut header) {
-        Ok(()) => Ok(&header == PLAIN_SQLITE_HEADER),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
 
 /// SQLCipher raw-key literal `x'<64 hex>'`: a raw key skips the passphrase
 /// KDF, which the DEK (already 32 random bytes) does not need.
@@ -75,57 +54,31 @@ pub(crate) fn apply_key(conn: &Connection, dek: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
-/// Serialises the plaintext check and the export: the FFI opens a `Store`
-/// per call from several threads, and two exports into one sibling file
-/// overwrite each other. The app is a single process, so an in-process lock
-/// covers every opener.
-static MIGRATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Encrypt `path` under the DEK-derived key if it is still plaintext.
-pub(crate) fn ensure_encrypted(path: &Path, dek: &[u8; 32]) -> Result<()> {
-    let _guard = MIGRATION_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if is_plaintext_db(path)? {
-        encrypt_plaintext_db(path, dek)?;
-    }
-    Ok(())
-}
-
-/// Re-encrypt a plaintext `messages.db` in place under the DEK-derived key.
-///
-/// Exports into a sibling file and renames it over the original, so a crash
-/// leaves either the old plaintext file (migrated on the next open) or the
-/// finished encrypted one, never a half-written database.
-fn encrypt_plaintext_db(path: &Path, dek: &[u8; 32]) -> Result<()> {
-    let tmp = path.with_extension("sqlcipher-tmp");
-    let _ = std::fs::remove_file(&tmp);
-    {
-        let conn = Connection::open(path)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let literal = raw_key_literal(dek);
-        conn.execute(
-            &format!(
-                "ATTACH DATABASE ?1 AS encrypted KEY \"{}\"",
-                literal.as_str()
-            ),
-            rusqlite::params![tmp.to_string_lossy()],
-        )?;
-        conn.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
-        // `sqlcipher_export` copies schema and rows, not the header field
-        // that `migrate` reads the schema version from.
-        conn.execute_batch(&format!(
-            "PRAGMA encrypted.user_version = {version}; DETACH DATABASE encrypted;"
-        ))?;
-    }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Store;
+    use std::path::Path;
+
+    /// First 16 bytes of every unencrypted SQLite file.
+    const PLAIN_SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+    /// `true` when `path` holds an unencrypted SQLite database. A missing or
+    /// shorter file is not one (a new database is created encrypted).
+    fn is_plaintext_db(path: &Path) -> Result<bool> {
+        use std::io::Read;
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let mut header = [0u8; 16];
+        match file.read_exact(&mut header) {
+            Ok(()) => Ok(&header == PLAIN_SQLITE_HEADER),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
 
     const DEK: [u8; 32] = [0x5a; 32];
     const PEER: [u8; min_identity::ADDRESS_LEN] = [0x11; min_identity::ADDRESS_LEN];
@@ -175,28 +128,32 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// (b) a database written by the previous build (plain SQLite) is
-    /// encrypted on the first open with a DEK and keeps its rows.
+    /// (b) a plain SQLite file is refused under a DEK and left as it was:
+    /// nothing encrypts a plaintext database in place any more (TASK-174).
     #[test]
-    fn legacy_plaintext_db_is_encrypted_on_open() {
-        let path = tmp_path("legacy");
+    fn plaintext_db_is_refused_under_a_dek() {
+        let path = tmp_path("plain-under-dek");
         {
             let store = Store::open(&path, None).unwrap();
             store.inbox_insert(PEER, None, b"old", 1).unwrap();
         }
-        assert!(
-            is_plaintext_db(&path).unwrap(),
-            "scene: legacy file is plain"
-        );
+        let before = std::fs::read(&path).unwrap();
+        assert!(is_plaintext_db(&path).unwrap(), "scene: the file is plain");
 
-        assert_eq!(one_message(&Store::open(&path, Some(DEK)).unwrap()), b"old");
-        assert!(!is_plaintext_db(&path).unwrap(), "migrated in place");
-        assert!(
-            !path.with_extension("sqlcipher-tmp").exists(),
-            "no export left over"
+        assert!(matches!(
+            Store::open(&path, Some(DEK)),
+            Err(StoreError::Decrypt)
+        ));
+        assert!(matches!(
+            crate::db_snapshot_bytes(&path, Some(&DEK)),
+            Err(StoreError::Decrypt)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before, "left as it was");
+        assert_eq!(
+            one_message(&Store::open(&path, None).unwrap()),
+            b"old",
+            "control"
         );
-        // Reopen: schema version survived the export, rows still there.
-        assert_eq!(one_message(&Store::open(&path, Some(DEK)).unwrap()), b"old");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -221,40 +178,6 @@ mod tests {
         );
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&restored);
-    }
-
-    /// (e) the FFI opens a short-lived `Store` per call from several threads;
-    /// on the first launch after the upgrade they all meet a plaintext file.
-    /// Exactly one may migrate it, the rest must open the result.
-    #[test]
-    fn concurrent_opens_migrate_legacy_db_once() {
-        const OPENERS: usize = 8;
-        let path = tmp_path("race");
-        {
-            let store = Store::open(&path, None).unwrap();
-            store.inbox_insert(PEER, None, b"raced", 1).unwrap();
-        }
-        let barrier = std::sync::Barrier::new(OPENERS);
-        let results: Vec<Result<Vec<u8>>> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..OPENERS)
-                .map(|_| {
-                    s.spawn(|| {
-                        barrier.wait();
-                        Store::open(&path, Some(DEK)).map(|store| one_message(&store))
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        let failed: Vec<String> = results
-            .iter()
-            .filter_map(|r| r.as_ref().err().map(|e| e.to_string()))
-            .collect();
-        assert!(failed.is_empty(), "every opener succeeds: {failed:?}");
-        assert_eq!(results.len(), OPENERS);
-        assert!(!is_plaintext_db(&path).unwrap(), "migrated");
-        assert!(!path.with_extension("sqlcipher-tmp").exists());
-        let _ = std::fs::remove_file(&path);
     }
 
     /// (f) SQLCipher authenticates every page: one flipped byte is refused,

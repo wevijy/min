@@ -100,8 +100,7 @@ pub(crate) struct SealedAttach {
 
 impl Store {
     /// Decrypt the sealed blob columns of an attachment (image_bytes/file_name/
-    /// file_bytes) and image_type (META-1, legacy plain passes through).
-    /// We do not re-seal to disk (read-only).
+    /// file_bytes) and image_type (META-1).
     /// Post-SEC-1 columns ⇒ unsealed data is rejected
     /// (`STORE-ACCEPTS-UNSEALED-BLOBS`).
     pub(crate) fn open_attachment(
@@ -110,15 +109,15 @@ impl Store {
         s: SealedAttach,
     ) -> Result<AttachmentRow> {
         let image_bytes = match &s.image_bytes {
-            Some(b) => Some(self.open_col_sealed_only(at.image_bytes, b)?),
+            Some(b) => Some(self.open_col(at.image_bytes, b)?),
             None => None,
         };
         let file_name = match &s.file_name {
-            Some(b) => Some(self.open_col_sealed_only(at.file_name, b)?),
+            Some(b) => Some(self.open_col(at.file_name, b)?),
             None => None,
         };
         let file_bytes = match &s.file_bytes {
-            Some(b) => Some(self.open_col_sealed_only(at.file_bytes, b)?),
+            Some(b) => Some(self.open_col(at.file_bytes, b)?),
             None => None,
         };
         Ok(AttachmentRow {
@@ -302,10 +301,7 @@ impl Store {
     }
 
     /// Returns the last `limit` messages (newest first). Decrypts
-    /// sealed columns; legacy-plaintext rows (before SEC-1), when a DEK is set,
-    /// are silently migrated (per-row re-seal UPDATE). Two-phase: first
-    /// collect the raw rows (the stmt is finalized), THEN decrypt+UPDATE —
-    /// otherwise write-during-active-read = "database table is locked".
+    /// sealed columns; an unsealed value under a DEK is `StoreError::Decrypt`.
     pub fn inbox_list(&self, limit: usize) -> Result<Vec<InboxEntry>> {
         self.inbox_list_inner(limit, true)
     }
@@ -316,7 +312,7 @@ impl Store {
     /// uses this variant: bytes of ≤500 rows are no longer held in RAM,
     /// they are loaded lazily via [`Store::inbox_get_attachment`]. The other sealed
     /// columns (content/title/reply_quote/edit/file_name) are decrypted as
-    /// usual (they are small). The legacy migration applies the same way.
+    /// usual (they are small).
     pub fn inbox_list_lite(&self, limit: usize) -> Result<Vec<InboxEntry>> {
         self.inbox_list_inner(limit, false)
     }
@@ -381,61 +377,36 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
-        }; // stmt is dropped here → writes (migration UPDATE) are allowed
+        };
 
         let mut out = Vec::with_capacity(raw.len());
         for r in raw {
-            let (content, c_legacy) = self.open_col(cells::INBOX_CONTENT, &r.content)?;
-            let (title, t_legacy) = match &r.title {
-                Some(tb) => {
-                    let (p, l) = self.open_col(cells::INBOX_TITLE, tb)?;
-                    (Some(p), l)
-                }
-                None => (None, false),
+            let content = self.open_col(cells::INBOX_CONTENT, &r.content)?;
+            let title = match &r.title {
+                Some(tb) => Some(self.open_col(cells::INBOX_TITLE, tb)?),
+                None => None,
             };
-            let (reply_quote, q_legacy) = match &r.reply_quote {
-                Some(qb) => {
-                    let (p, l) = self.open_col(cells::INBOX_REPLY_QUOTE, qb)?;
-                    (Some(p), l)
-                }
-                None => (None, false),
+            let reply_quote = match &r.reply_quote {
+                Some(qb) => Some(self.open_col(cells::INBOX_REPLY_QUOTE, qb)?),
+                None => None,
             };
-            if self.dek.is_some() && (c_legacy || t_legacy || q_legacy) {
-                let st: Option<Vec<u8>> = match title.as_deref() {
-                    Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
-                    None => None,
-                };
-                let sc = self.seal_col(cells::INBOX_CONTENT, &content)?;
-                let sq: Option<Vec<u8>> = match reply_quote.as_deref() {
-                    Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
-                    None => None,
-                };
-                self.conn.execute(
-                    "UPDATE inbox SET title = ?1, content = ?2, reply_quote = ?3 WHERE id = ?4",
-                    params![st, sc, sq, r.id],
-                )?;
-            }
-            // MSGR-EDITDEL (v12): edit_content is sealed under the same DEK as
-            // content/title. Legacy migration does not apply here — in pre-v12
-            // DBs the column does not exist at all, so unsealed data in it is rejected
-            // (`open_col_sealed_only`, `STORE-ACCEPTS-UNSEALED-BLOBS`).
             let edit_content = match &r.edit_content {
-                Some(eb) => Some(self.open_col_sealed_only(cells::INBOX_EDIT_CONTENT, eb)?),
+                Some(eb) => Some(self.open_col(cells::INBOX_EDIT_CONTENT, eb)?),
                 None => None,
             };
             // MSGR-ATTACH/FILE persist (v17): the sealed columns are unsealed like
             // edit_content — and likewise require a seal (post-SEC-1 columns).
             // image_type and the reactions are sealed as TEXT columns (META-1).
             let image_bytes = match &r.image_bytes {
-                Some(b) => Some(self.open_col_sealed_only(cells::INBOX_IMAGE_BYTES, b)?),
+                Some(b) => Some(self.open_col(cells::INBOX_IMAGE_BYTES, b)?),
                 None => None,
             };
             let file_name = match &r.file_name {
-                Some(b) => Some(self.open_col_sealed_only(cells::INBOX_FILE_NAME, b)?),
+                Some(b) => Some(self.open_col(cells::INBOX_FILE_NAME, b)?),
                 None => None,
             };
             let file_bytes = match &r.file_bytes {
-                Some(b) => Some(self.open_col(cells::INBOX_FILE_BYTES, b)?.0),
+                Some(b) => Some(self.open_col(cells::INBOX_FILE_BYTES, b)?),
                 None => None,
             };
             out.push(InboxEntry {
@@ -906,31 +877,57 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// An unsealed `content`/`title` under a DEK is refused, not migrated:
+    /// nothing writes plaintext under a DEK, so it is a foreign write (TASK-174).
     #[test]
-    fn legacy_plaintext_row_migrates_on_read() {
+    fn unsealed_content_under_a_dek_is_refused() {
         let path = tmpdb();
-        // 1) write legacy plaintext (no DEK set).
-        {
-            let store = Store::open(&path, None).unwrap();
+        let store = Store::open(&path, Some(dek())).unwrap();
+        let id = store
+            .inbox_insert([3; ADDRESS_LEN], Some(b"t"), b"sealed-msg", 500)
+            .unwrap();
+        assert_eq!(
+            store.inbox_list(10).unwrap()[0].content,
+            b"sealed-msg",
+            "control"
+        );
+        for col in ["content", "title"] {
             store
-                .inbox_insert([3; ADDRESS_LEN], Some(b"t"), b"legacy-msg", 500)
+                .conn
+                .execute(
+                    &format!("UPDATE inbox SET {col} = ?1 WHERE id = ?2"),
+                    params![b"planted".to_vec(), id],
+                )
+                .unwrap();
+            assert!(
+                matches!(store.inbox_list(10), Err(StoreError::Decrypt)),
+                "{col}"
+            );
+            assert_eq!(
+                raw_cell(&store, col, id).1,
+                b"planted",
+                "{col} left as it was"
+            );
+            store
+                .conn
+                .execute(
+                    &format!("UPDATE inbox SET {col} = ?1 WHERE id = ?2"),
+                    params![
+                        crate::seal_with(
+                            Some(&dek()),
+                            if col == "content" {
+                                cells::INBOX_CONTENT
+                            } else {
+                                cells::INBOX_TITLE
+                            },
+                            b"x"
+                        ),
+                        id
+                    ],
+                )
                 .unwrap();
         }
-        // 2) reopen with a DEK → read must decrypt-as-legacy +
-        //    migrate (re-seal) → the disk will hold ciphertext.
-        {
-            let store = Store::open(&path, Some(dek())).unwrap();
-            let list = store.inbox_list(10).unwrap();
-            assert_eq!(list[0].content, b"legacy-msg", "legacy reads correctly");
-            assert_eq!(list[0].title.as_deref(), Some(&b"t"[..]));
-            let raw = raw_content(&store, list[0].id);
-            assert!(
-                min_crypto::at_rest::is_sealed(&raw),
-                "legacy row migrated to sealed on read"
-            );
-            // a repeat read (already sealed) — also correct.
-            assert_eq!(store.inbox_list(10).unwrap()[0].content, b"legacy-msg");
-        }
+        drop(store);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1523,41 +1520,42 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// META-1 TEXT columns: plain text under a DEK is refused on read, not
+    /// resealed on open (TASK-174).
     #[test]
-    fn legacy_plain_reactions_and_image_type_resealed_on_open_with_dek() {
-        // Rows written before META-1 hold these columns as plain TEXT.
+    fn plain_reactions_and_image_type_under_a_dek_are_refused() {
         let path = tmpdb();
         let alice = [0xAA; ADDRESS_LEN];
-        let id = {
-            let store = Store::open(&path, Some(dek())).unwrap();
-            let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
-            store.inbox_set_lxmf_timestamp(id, 1.5).unwrap();
+        let store = Store::open(&path, Some(dek())).unwrap();
+        let id = store.inbox_insert(alice, None, b"hi", 1_000).unwrap();
+        assert!(store.inbox_list(1).is_ok(), "control");
+        for col in ["reaction_mine_emoji", "reaction_theirs_emoji", "image_type"] {
+            let (_, planted) = {
+                store
+                    .conn
+                    .execute(
+                        &format!("UPDATE inbox SET {col} = 'png' WHERE id = ?1"),
+                        params![id],
+                    )
+                    .unwrap();
+                raw_cell(&store, col, id)
+            };
+            assert!(
+                matches!(store.inbox_list(1), Err(StoreError::Decrypt)),
+                "{col}"
+            );
+            // Reopening does not reseal it either.
+            drop(Store::open(&path, Some(dek())).unwrap());
+            assert_eq!(raw_cell(&store, col, id).1, planted, "{col} left as it was");
             store
                 .conn
                 .execute(
-                    "UPDATE inbox SET reaction_mine_emoji = '👍', \
-                     reaction_theirs_emoji = '❤️', image_type = 'png' WHERE id = ?1",
+                    &format!("UPDATE inbox SET {col} = NULL WHERE id = ?1"),
                     params![id],
                 )
                 .unwrap();
-            // Before the reopen the legacy text still reads back as is.
-            let row = &store.inbox_list(1).unwrap()[0];
-            assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
-            assert_eq!(row.image_type.as_deref(), Some("png"));
-            id
-        };
-        {
-            let store = Store::open(&path, Some(dek())).unwrap();
-            for col in ["reaction_mine_emoji", "reaction_theirs_emoji", "image_type"] {
-                let (kind, bytes) = raw_cell(&store, col, id);
-                assert_eq!(kind, "blob", "{col} resealed on open");
-                assert!(min_crypto::at_rest::is_sealed(&bytes), "{col} sealed");
-            }
-            let row = &store.inbox_list(1).unwrap()[0];
-            assert_eq!(row.reaction_mine_emoji.as_deref(), Some("👍"));
-            assert_eq!(row.reaction_theirs_emoji.as_deref(), Some("❤️"));
-            assert_eq!(row.image_type.as_deref(), Some("png"));
         }
+        drop(store);
         let _ = std::fs::remove_file(&path);
     }
 }

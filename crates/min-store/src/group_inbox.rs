@@ -103,49 +103,8 @@ impl Store {
         Ok((inserted > 0).then(|| self.conn.last_insert_rowid()))
     }
 
-    /// Seal the rows written without a DEK and take their `body_mac` again
-    /// under it: a mac under the zero key would not match a repeat of the
-    /// message taken under the DEK. Runs on each keyed open; reads only a
-    /// prefix of each body to find them, and writes nothing when none is left.
-    pub(crate) fn reseal_group_inbox_plain(&self) -> Result<()> {
-        let plain_ids: Vec<i64> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, substr(CAST(plaintext AS BLOB), 1, 8) FROM group_inbox")?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.into_iter()
-                .filter(|(_, prefix)| !min_crypto::at_rest::is_sealed(prefix))
-                .map(|(id, _)| id)
-                .collect()
-        };
-        for id in plain_ids {
-            let plaintext: Vec<u8> = self.conn.query_row(
-                "SELECT CAST(plaintext AS BLOB) FROM group_inbox WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )?;
-            self.reseal_group_inbox_row(id, &plaintext)?;
-        }
-        Ok(())
-    }
-
-    /// Rewrite row `id` sealed under the DEK, with its `body_mac` under it.
-    fn reseal_group_inbox_row(&self, id: i64, plaintext: &[u8]) -> Result<()> {
-        let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
-        let mac = body_mac(self.dek.as_deref(), plaintext);
-        self.conn.execute(
-            "UPDATE group_inbox SET plaintext = ?1, body_mac = ?2 WHERE id = ?3",
-            params![sealed, &mac[..], id],
-        )?;
-        Ok(())
-    }
-
     /// Per-group history in ascending `ts_ms` order (like inbox for 1:1: the caller
-    /// renders it straight to the UI in arrival order). Decrypts the sealed `plaintext`;
-    /// legacy-plaintext rows are silently migrated on re-read
-    /// (mirror `inbox_list` re-seal-on-read pattern).
+    /// renders it straight to the UI in arrival order). Decrypts the sealed `plaintext`.
     pub fn group_history(&self, group_id: &[u8], limit: i64) -> Result<Vec<GroupInboxEntry>> {
         let raws = self.group_inbox_raw(
             "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id \
@@ -202,15 +161,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Decryption + lazy re-seal (mirror of the `inbox_list` pattern).
+    /// Decrypt the raw rows.
     fn group_inbox_open(&self, raws: Vec<RawGroupInbox>) -> Result<Vec<GroupInboxEntry>> {
         let mut out: Vec<GroupInboxEntry> = Vec::with_capacity(raws.len());
         for raw in raws {
-            let (plaintext, was_legacy) =
-                self.open_col(cells::GROUP_INBOX_PLAINTEXT, &raw.plaintext)?;
-            if was_legacy {
-                self.reseal_group_inbox_row(raw.id, &plaintext)?;
-            }
+            let plaintext = self.open_col(cells::GROUP_INBOX_PLAINTEXT, &raw.plaintext)?;
             out.push(GroupInboxEntry {
                 id: raw.id,
                 group_id: raw.group_id,
@@ -635,29 +590,6 @@ mod tests {
         drop((store_a, store_b));
         let _ = std::fs::remove_file(&path_a);
         let _ = std::fs::remove_file(&path_b);
-    }
-
-    /// A row written without a DEK carries a mac under the zero key; the
-    /// first keyed open takes it again, so a repeat is still recognised.
-    #[test]
-    fn a_row_written_before_the_dek_is_recognised_after_it() {
-        let path = tmpdb();
-        {
-            let store = Store::open(&path, None).unwrap();
-            store
-                .group_inbox_insert(&G, ALICE, &ALICE, false, b"early", 7, 7)
-                .unwrap()
-                .unwrap();
-        }
-        {
-            let store = Store::open(&path, Some([0x33; 32])).unwrap();
-            let repeat = store
-                .group_inbox_insert(&G, ALICE, &ALICE, false, b"early", 7, 7)
-                .unwrap();
-            assert_eq!(repeat, None);
-            assert_eq!(rows(&store), 1);
-        }
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A locked store refuses the insert as before; the node's in-memory

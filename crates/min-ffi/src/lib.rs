@@ -1051,9 +1051,8 @@ impl NodeApi {
     }
 
     /// SEC-1: atomic write of `bytes` with mode 0600 — we write to `<path>.tmp`
-    /// (0600 + fsync) and then `rename` (atomic on one filesystem). A crash during
-    /// a legacy→sealed migration will NOT leave a truncated/broken key file (read-
-    /// legacy-then-overwrite is a dangerous step; tmp+rename makes it safe).
+    /// (0600 + fsync) and then `rename` (atomic on one filesystem). A crash
+    /// mid-write will NOT leave a truncated/broken key file.
     /// The parent dir is created with 0700.
     fn atomic_write_0600(path: &std::path::Path, bytes: &[u8]) -> Result<(), FfiError> {
         use std::io::Write;

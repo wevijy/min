@@ -56,9 +56,11 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        Ok(Some(
-            open_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, &stored)?.0,
-        ))
+        Ok(Some(open_with(
+            self.dek.as_deref(),
+            cells::OWN_PREKEYS_FILE,
+            &stored,
+        )?))
     }
 
     /// Persist this node's own offline prekey slots, replacing the previous

@@ -7388,6 +7388,9 @@ mod group_dedup_eviction_tests {
             me: &me,
             background_delivery: true,
         };
+        // The store is keyed from the start, as on a device: an unsealed row
+        // under a DEK is refused (TASK-174).
+        store.unlock([0x3C; 32]);
         let mut sent_ts = Vec::new();
         for (locked, msg_ts, body) in [(false, 700, b"open"), (true, 9_000, b"lock")] {
             if locked {

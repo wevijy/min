@@ -80,7 +80,7 @@ impl Store {
             None => Ok(None),
             Some((stored, version)) => {
                 let blob =
-                    crate::open_with(self.dek.as_deref(), cells::GROUP_PREJOIN_BLOB, &stored)?.0;
+                    crate::open_with(self.dek.as_deref(), cells::GROUP_PREJOIN_BLOB, &stored)?;
                 Ok(Some(GroupPrejoinRow {
                     blob,
                     version: version as u64,

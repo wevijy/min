@@ -111,7 +111,7 @@ impl Store {
             let Some(addr) = addr_from_blob(addr) else {
                 continue;
             };
-            let (wire, _legacy) = self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?;
+            let wire = self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?;
             out.push((addr, wire, ts));
         }
         Ok(group_rows(out))
@@ -194,7 +194,7 @@ impl Store {
             let Some(addr) = addr_from_blob(addr) else {
                 continue;
             };
-            let (wire, _legacy) = self.open_col(cells::HELD_INBOUND_WIRE, &sealed)?;
+            let wire = self.open_col(cells::HELD_INBOUND_WIRE, &sealed)?;
             out.push((addr, wire, ts));
         }
         Ok(group_rows(out))

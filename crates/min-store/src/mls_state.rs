@@ -289,7 +289,7 @@ fn seal_state(dek: Option<&[u8; 32]>, plain: &[u8]) -> Vec<u8> {
 }
 
 fn unseal_state(dek: Option<&[u8; 32]>, stored: &[u8]) -> Result<Vec<u8>> {
-    Ok(crate::open_with(dek, cells::MLS_STATE_BLOB, stored)?.0)
+    crate::open_with(dek, cells::MLS_STATE_BLOB, stored)
 }
 
 #[cfg(test)]

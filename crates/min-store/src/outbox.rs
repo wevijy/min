@@ -1205,44 +1205,20 @@ impl Store {
         };
         let mut entries = Vec::with_capacity(raws.len());
         for raw in raws {
-            let (payload, pl) = crate::open_with(dek, cells::OUTBOX_PAYLOAD, &raw.payload)?;
-            let (content, cl) = match &raw.content {
-                Some(c) => {
-                    let (p, l) = crate::open_with(dek, cells::OUTBOX_CONTENT, c)?;
-                    (Some(p), l)
-                }
-                None => (None, false),
+            let payload = crate::open_with(dek, cells::OUTBOX_PAYLOAD, &raw.payload)?;
+            let content = match &raw.content {
+                Some(c) => Some(crate::open_with(dek, cells::OUTBOX_CONTENT, c)?),
+                None => None,
             };
-            let (title, tl) = match &raw.title {
-                Some(t) => {
-                    let (p, l) = crate::open_with(dek, cells::OUTBOX_TITLE, t)?;
-                    (Some(p), l)
-                }
-                None => (None, false),
+            let title = match &raw.title {
+                Some(t) => Some(crate::open_with(dek, cells::OUTBOX_TITLE, t)?),
+                None => None,
             };
-            let (reply_quote, ql) = match &raw.reply_quote {
-                Some(q) => {
-                    let (p, l) = crate::open_with(dek, cells::OUTBOX_REPLY_QUOTE, q)?;
-                    (Some(p), l)
-                }
-                None => (None, false),
+            let reply_quote = match &raw.reply_quote {
+                Some(q) => Some(crate::open_with(dek, cells::OUTBOX_REPLY_QUOTE, q)?),
+                None => None,
             };
             let id = raw.id;
-            // Migrating a legacy row — in THIS SAME transaction (atomically
-            // together with the status transition; tmp+rename S2 is not needed:
-            // the DB engine handles atomicity.
-            if (pl || cl || tl || ql) && dek.is_some() {
-                tx.execute(
-                    "UPDATE outbox SET payload = ?1, content = ?2, title = ?3, reply_quote = ?4 WHERE id = ?5",
-                    params![
-                        crate::seal_with(dek, cells::OUTBOX_PAYLOAD, &payload),
-                        content.as_deref().map(|c| crate::seal_with(dek, cells::OUTBOX_CONTENT, c)),
-                        title.as_deref().map(|t| crate::seal_with(dek, cells::OUTBOX_TITLE, t)),
-                        reply_quote.as_deref().map(|q| crate::seal_with(dek, cells::OUTBOX_REPLY_QUOTE, q)),
-                        id
-                    ],
-                )?;
-            }
             tx.execute(
                 "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1 WHERE id = ?1",
                 params![id],
@@ -1454,7 +1430,7 @@ impl Store {
     /// `file_size` carry `length(...)`. `history()` (min-ffi) uses this
     /// variant: the bytes of outgoing pictures/files are no longer held in RAM,
     /// they are loaded lazily via [`Store::outbox_get_attachment`]. `payload`/
-    /// `content`/`title` decrypt + legacy migration — as in the full variant.
+    /// `content`/`title` decrypt as in the full variant.
     pub fn outbox_list_lite(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
@@ -1536,53 +1512,43 @@ impl Store {
         }
     }
 
-    // ── SEC-1 Tier-2 S4b: outbox at-rest decrypt/migrate helpers ──────────
+    // ── SEC-1 Tier-2 S4b: outbox at-rest decrypt helpers ──────────
 
-    /// Decrypt `payload`/`content`/`title`/`reply_quote`. `was_legacy=true`
-    /// if at least one was plaintext under the given DEK (→ the caller migrates).
-    /// A corrupt sealed blob → `StoreError::Decrypt` (loud, as S2/S3).
-    fn decrypt_outbox(&self, raw: RawOutbox) -> Result<(OutboxEntry, bool)> {
-        let (payload, pl) = self.open_col(cells::OUTBOX_PAYLOAD, &raw.payload)?;
-        let (content, cl) = match &raw.content {
-            Some(c) => {
-                let (p, l) = self.open_col(cells::OUTBOX_CONTENT, c)?;
-                (Some(p), l)
-            }
-            None => (None, false),
+    /// Decrypt the sealed columns of a raw row. A corrupt sealed blob, or an
+    /// unsealed one under a DEK → `StoreError::Decrypt` (loud, as S2/S3).
+    fn decrypt_outbox(&self, raw: RawOutbox) -> Result<OutboxEntry> {
+        let payload = self.open_col(cells::OUTBOX_PAYLOAD, &raw.payload)?;
+        let content = match &raw.content {
+            Some(c) => Some(self.open_col(cells::OUTBOX_CONTENT, c)?),
+            None => None,
         };
-        let (title, tl) = match &raw.title {
-            Some(t) => {
-                let (p, l) = self.open_col(cells::OUTBOX_TITLE, t)?;
-                (Some(p), l)
-            }
-            None => (None, false),
+        let title = match &raw.title {
+            Some(t) => Some(self.open_col(cells::OUTBOX_TITLE, t)?),
+            None => None,
         };
-        let (reply_quote, ql) = match &raw.reply_quote {
-            Some(q) => {
-                let (p, l) = self.open_col(cells::OUTBOX_REPLY_QUOTE, q)?;
-                (Some(p), l)
-            }
-            None => (None, false),
+        let reply_quote = match &raw.reply_quote {
+            Some(q) => Some(self.open_col(cells::OUTBOX_REPLY_QUOTE, q)?),
+            None => None,
         };
         // MSGR-EDITDEL (v12): edit_content is sealed under the same DEK; legacy
         // (pre-v12) → NULL, the distillation is trivial.
         let edit_content = match &raw.edit_content {
-            Some(eb) => Some(self.open_col_sealed_only(cells::OUTBOX_EDIT_CONTENT, eb)?),
+            Some(eb) => Some(self.open_col(cells::OUTBOX_EDIT_CONTENT, eb)?),
             None => None,
         };
         // MSGR-ATTACH/FILE persist (v17): sealed columns are unsealed like
         // edit_content — and they too are sealed (post-SEC-1 columns,
         // `STORE-ACCEPTS-UNSEALED-BLOBS`); we do not re-seal to disk.
         let image_bytes = match &raw.image_bytes {
-            Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_IMAGE_BYTES, b)?),
+            Some(b) => Some(self.open_col(cells::OUTBOX_IMAGE_BYTES, b)?),
             None => None,
         };
         let file_name = match &raw.file_name {
-            Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_FILE_NAME, b)?),
+            Some(b) => Some(self.open_col(cells::OUTBOX_FILE_NAME, b)?),
             None => None,
         };
         let file_bytes = match &raw.file_bytes {
-            Some(b) => Some(self.open_col_sealed_only(cells::OUTBOX_FILE_BYTES, b)?),
+            Some(b) => Some(self.open_col(cells::OUTBOX_FILE_BYTES, b)?),
             None => None,
         };
         // PROD-ANDROID-ATTACH-RAM: the lite path gives the size from length(); the full path
@@ -1595,82 +1561,47 @@ impl Store {
             .file_size
             .map(|n| n as u32)
             .or_else(|| file_bytes.as_ref().map(|b| b.len() as u32));
-        Ok((
-            OutboxEntry {
-                id: raw.id,
-                dest_hash: raw.dest_hash,
-                payload,
-                payload_kind: raw.payload_kind,
-                status: raw.status,
-                attempts: raw.attempts,
-                created_at_ms: raw.created_at_ms,
-                next_attempt_at_ms: raw.next_attempt_at_ms,
-                last_error: raw.last_error,
-                send_id: raw.send_id,
-                content,
-                title,
-                reply_quote,
-                lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
-                read_at_ms: raw.read_at_ms,
-                reaction_mine_emoji: self
-                    .open_text(cells::OUTBOX_REACTION_MINE, raw.reaction_mine_emoji)?,
-                reaction_mine_at_ms: raw.reaction_mine_at_ms,
-                reaction_theirs_emoji: self
-                    .open_text(cells::OUTBOX_REACTION_THEIRS, raw.reaction_theirs_emoji)?,
-                reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
-                edit_content,
-                edit_at_ms: raw.edit_at_ms,
-                deleted_at_ms: raw.deleted_at_ms,
-                image_bytes,
-                image_type: self.open_text(cells::OUTBOX_IMAGE_TYPE, raw.image_type)?,
-                file_name,
-                file_bytes,
-                image_size,
-                file_size,
-                expires_at_ms: raw.expires_at_ms,
-                waiting_peer_since_ms: raw.waiting_peer_since_ms,
-            },
-            pl || cl || tl || ql,
-        ))
+        Ok(OutboxEntry {
+            id: raw.id,
+            dest_hash: raw.dest_hash,
+            payload,
+            payload_kind: raw.payload_kind,
+            status: raw.status,
+            attempts: raw.attempts,
+            created_at_ms: raw.created_at_ms,
+            next_attempt_at_ms: raw.next_attempt_at_ms,
+            last_error: raw.last_error,
+            send_id: raw.send_id,
+            content,
+            title,
+            reply_quote,
+            lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
+            read_at_ms: raw.read_at_ms,
+            reaction_mine_emoji: self
+                .open_text(cells::OUTBOX_REACTION_MINE, raw.reaction_mine_emoji)?,
+            reaction_mine_at_ms: raw.reaction_mine_at_ms,
+            reaction_theirs_emoji: self
+                .open_text(cells::OUTBOX_REACTION_THEIRS, raw.reaction_theirs_emoji)?,
+            reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
+            edit_content,
+            edit_at_ms: raw.edit_at_ms,
+            deleted_at_ms: raw.deleted_at_ms,
+            image_bytes,
+            image_type: self.open_text(cells::OUTBOX_IMAGE_TYPE, raw.image_type)?,
+            file_name,
+            file_bytes,
+            image_size,
+            file_size,
+            expires_at_ms: raw.expires_at_ms,
+            waiting_peer_since_ms: raw.waiting_peer_since_ms,
+        })
     }
 
-    /// Re-seal legacy outbox rows in place via `self.conn` (migration).
-    /// NOT for `outbox_claim_due` — that one has its own active `tx` (re-seal inline).
-    fn migrate_outbox(&self, e: &OutboxEntry) -> Result<()> {
-        // SEC-9: pre-seal — the params! macro does not propagate `?`. Locked ⇒
-        // Err(Locked) at the very first seal_col.
-        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, &e.payload)?;
-        let sealed_content: Option<Vec<u8>> = match e.content.as_deref() {
-            Some(c) => Some(self.seal_col(cells::OUTBOX_CONTENT, c)?),
-            None => None,
-        };
-        let sealed_title: Option<Vec<u8>> = match e.title.as_deref() {
-            Some(t) => Some(self.seal_col(cells::OUTBOX_TITLE, t)?),
-            None => None,
-        };
-        let sealed_quote: Option<Vec<u8>> = match e.reply_quote.as_deref() {
-            Some(q) => Some(self.seal_col(cells::OUTBOX_REPLY_QUOTE, q)?),
-            None => None,
-        };
-        self.conn.execute(
-            "UPDATE outbox SET payload = ?1, content = ?2, title = ?3, reply_quote = ?4 WHERE id = ?5",
-            params![sealed_payload, sealed_content, sealed_title, sealed_quote, e.id],
-        )?;
-        Ok(())
-    }
-
-    /// Decrypt + (DEK && legacy) → migrate the set of raw rows via
-    /// `self.conn`. DRY for get/get_by_send_id/list/list_pending.
+    /// Decrypt a set of raw rows. DRY for get/get_by_send_id/list/list_pending.
     fn finalize_outbox_rows(&self, raws: Vec<RawOutbox>) -> Result<Vec<OutboxEntry>> {
-        let mut out = Vec::with_capacity(raws.len());
-        for raw in raws {
-            let (e, was_legacy) = self.decrypt_outbox(raw)?;
-            if was_legacy && self.dek.is_some() {
-                self.migrate_outbox(&e)?;
-            }
-            out.push(e);
-        }
-        Ok(out)
+        raws.into_iter()
+            .map(|raw| self.decrypt_outbox(raw))
+            .collect()
     }
 }
 
@@ -2993,31 +2924,30 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// An unsealed payload under a DEK is refused on both read paths — the
+    /// `&self` one and the transaction of `outbox_claim_due` — and is not
+    /// migrated (TASK-174).
     #[test]
-    fn legacy_outbox_row_migrates_on_read() {
+    fn unsealed_payload_under_a_dek_is_refused() {
         let path = tmpdb();
-        {
-            let s = Store::open(&path, None).unwrap(); // legacy plaintext
-            s.outbox_insert_with_send_id(
-                "s",
-                [2; ADDRESS_LEN],
-                b"legacy-w",
-                Some(b"t"),
-                b"legacy-c",
-                500,
+        let mut s = Store::open(&path, Some(dek())).unwrap();
+        let id = s
+            .outbox_insert_with_send_id("s", [2; ADDRESS_LEN], b"w", Some(b"t"), b"c", 500)
+            .unwrap();
+        assert_eq!(s.outbox_get(id).unwrap().unwrap().payload, b"w", "control");
+        s.conn
+            .execute(
+                "UPDATE outbox SET payload = ?1 WHERE id = ?2",
+                params![b"planted".to_vec(), id],
             )
             .unwrap();
-        }
-        {
-            let s = Store::open(&path, Some(dek())).unwrap();
-            let e = s.outbox_get_by_send_id("s").unwrap().unwrap();
-            assert_eq!(e.payload, b"legacy-w");
-            assert_eq!(e.content.as_deref(), Some(b"legacy-c".as_ref()));
-            // read the legacy row → migrated to sealed on disk.
-            assert!(min_crypto::at_rest::is_sealed(&raw_payload(&s, e.id)));
-            // a repeated read (already sealed) is correct.
-            assert_eq!(s.outbox_get(e.id).unwrap().unwrap().payload, b"legacy-w");
-        }
+        assert!(matches!(s.outbox_get(id), Err(crate::StoreError::Decrypt)));
+        assert!(matches!(
+            s.outbox_claim_due(i64::MAX, 10),
+            Err(crate::StoreError::Decrypt)
+        ));
+        assert_eq!(raw_payload(&s, id), b"planted", "left as it was");
+        drop(s);
         let _ = std::fs::remove_file(&path);
     }
 

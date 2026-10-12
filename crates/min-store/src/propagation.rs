@@ -80,11 +80,9 @@ impl Store {
         self.seal_col(cells::PROPAGATION_PAYLOAD, plain)
     }
 
-    /// SEC-14: decrypt the propagation `payload`. Returns `(plain,
-    /// was_legacy)`: `was_legacy=true` means the row was stored as plaintext while a DEK
-    /// is set → the caller migrates it (re-seal UPDATE). A corrupt sealed blob →
-    /// `StoreError::Decrypt` (loud).
-    fn open_propagation_payload(&self, stored: &[u8]) -> Result<(Vec<u8>, bool)> {
+    /// SEC-14: decrypt the propagation `payload`. A corrupt sealed blob, or an
+    /// unsealed one under a DEK → `StoreError::Decrypt` (loud).
+    fn open_propagation_payload(&self, stored: &[u8]) -> Result<Vec<u8>> {
         self.open_col(cells::PROPAGATION_PAYLOAD, stored)
     }
 
@@ -201,10 +199,8 @@ impl Store {
     /// All queued messages for the recipient, FIFO by receipt time
     /// (oldest first: the delivery order on pull).
     ///
-    /// SEC-14: decrypts each row's payload via `open_propagation_payload`.
-    /// Legacy plaintext rows (before SEC-14) are silently migrated when a DEK is set
-    /// (per-row re-seal UPDATE). Two-phase: collect raw rows, THEN
-    /// decrypt+UPDATE — otherwise write-during-active-read = "database is locked".
+    /// SEC-14: decrypts each row's payload via `open_propagation_payload`; an
+    /// unsealed payload under a DEK is `StoreError::Decrypt`.
     pub fn propagation_list_for_dest(&self, dest_hash: &[u8]) -> Result<Vec<PropagationEntry>> {
         self.propagation_list_for_dest_limited(dest_hash, 0)
     }
@@ -263,14 +259,7 @@ impl Store {
 
         let mut out = Vec::with_capacity(raw.len());
         for r in raw {
-            let (plain, was_legacy) = self.open_propagation_payload(&r.payload)?;
-            if was_legacy && self.dek.is_some() {
-                let sealed = self.seal_propagation_payload(&plain)?;
-                self.conn.execute(
-                    "UPDATE propagation_queue SET payload = ?1 WHERE transient_id = ?2",
-                    rusqlite::params![sealed, r.transient_id],
-                )?;
-            }
+            let plain = self.open_propagation_payload(&r.payload)?;
             out.push(PropagationEntry {
                 transient_id: r.transient_id,
                 dest_hash: r.dest_hash,
@@ -360,7 +349,7 @@ impl Store {
         match stored {
             None => Ok(None),
             Some(blob) => {
-                let (plain, _was_legacy) = self.open_propagation_payload(&blob)?;
+                let plain = self.open_propagation_payload(&blob)?;
                 Ok(Some(plain))
             }
         }
@@ -391,7 +380,7 @@ impl Store {
         match stored {
             None => Ok(None),
             Some(blob) => {
-                let (plain, _was_legacy) = self.open_propagation_payload(&blob)?;
+                let plain = self.open_propagation_payload(&blob)?;
                 Ok(Some(plain))
             }
         }
@@ -1017,39 +1006,40 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// SEC-14: a legacy plaintext row (before SEC-14, payload not sealed) while
-    /// a DEK is active is silently migrated via `propagation_list_for_dest`.
+    /// SEC-14: an unsealed payload under a DEK is refused, not migrated
+    /// (TASK-174).
     #[test]
-    fn sec14_legacy_row_auto_migrates_on_read() {
+    fn sec14_unsealed_payload_under_a_dek_is_refused() {
         let path = {
             let mut p = std::env::temp_dir();
             p.push(format!(
-                "min-store-sec14-legacy-{}-{}.db",
+                "min-store-sec14-unsealed-{}-{}.db",
                 std::process::id(),
                 rand::random::<u64>()
             ));
             p
         };
-        // 1) Open without a DEK, insert a plaintext row (simulating pre-SEC-14).
-        {
-            let s = Store::open(&path, None).unwrap();
-            s.propagation_store(&tid(1), D1, b"legacy-payload", 1000, None)
-                .unwrap();
-        }
-        // 2) Open with a DEK — the read must migrate.
         let store = Store::open(&path, Some([0x77; 32])).unwrap();
-        let list = store.propagation_list_for_dest(D1).unwrap();
-        assert_eq!(list[0].payload, b"legacy-payload");
-        // After migration — sealed on disk.
-        let raw_blob: Vec<u8> = store
+        store
+            .propagation_store(&tid(1), D1, b"payload", 1000, None)
+            .unwrap();
+        assert_eq!(
+            store.propagation_list_for_dest(D1).unwrap()[0].payload,
+            b"payload",
+            "control"
+        );
+        store
             .conn
-            .query_row(
-                "SELECT payload FROM propagation_queue WHERE transient_id = ?1",
-                [tid(1)],
-                |r| r.get(0),
+            .execute(
+                "UPDATE propagation_queue SET payload = ?1 WHERE transient_id = ?2",
+                rusqlite::params![b"planted".to_vec(), tid(1)],
             )
             .unwrap();
-        assert!(min_crypto::at_rest::is_sealed(&raw_blob));
+        assert!(matches!(
+            store.propagation_list_for_dest(D1),
+            Err(crate::StoreError::Decrypt)
+        ));
+        drop(store);
         let _ = std::fs::remove_file(&path);
     }
 

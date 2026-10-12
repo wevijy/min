@@ -264,7 +264,7 @@ impl Store {
         for (rid, oid, sealed, policy_s, role_s, created, joined) in rows {
             let roster_id = bytes_to_array16(&rid)?;
             let owner_identity = oid; // S8c: raw hybrid bytes (store length-agnostic)
-            let (plain, _was_legacy) = open_with(dek_ref, cells::ROSTER_NAME, &sealed)?;
+            let plain = open_with(dek_ref, cells::ROSTER_NAME, &sealed)?;
             let name = String::from_utf8(plain)
                 .map_err(|e| StoreError::Migration(format!("roster.name utf8: {e}")))?;
             out.push(RosterRow {
@@ -300,7 +300,7 @@ impl Store {
         let role_s: String = r.get(3)?;
         let created: i64 = r.get(4)?;
         let joined: i64 = r.get(5)?;
-        let (plain, _) = open_with(dek_ref, cells::ROSTER_NAME, &sealed)?;
+        let plain = open_with(dek_ref, cells::ROSTER_NAME, &sealed)?;
         let name = String::from_utf8(plain)
             .map_err(|e| StoreError::Migration(format!("roster.name utf8: {e}")))?;
         Ok(Some(RosterRow {
@@ -534,7 +534,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = Vec::with_capacity(rows.len());
         for (id, rid, sh, sealed, ts, ra, pending) in rows {
-            let (plain, _) = open_with(dek_ref, cells::ROSTER_POST_CONTENT, &sealed)?;
+            let plain = open_with(dek_ref, cells::ROSTER_POST_CONTENT, &sealed)?;
             out.push(RosterPostRow {
                 id,
                 roster_id: bytes_to_roster_id(&rid)?,
