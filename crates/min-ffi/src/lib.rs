@@ -109,6 +109,13 @@ const COMMANDS_BUFFER: usize = 64;
 /// follows (TASK-207) gets its own window of the same length.
 const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// TASK-300: first creates of the salt take turns under this lock. Its
+/// reach is one process, and that is the whole scene: the Android app is
+/// the only user of this crate and declares no second process. A
+/// cross-process guard is out of reach: SELinux denies the app `link` in
+/// its data dir, and std's `File::lock` is unsupported on Android.
+static NAME_SALT_CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// SEC-13: read (or, on first install, create on the fly) the per-install
 /// salt from `<config_dir>/.identity_salt`. The salt is not a secret; it only protects
 /// against a rainbow table when the directory is accessed without install-time access.
@@ -120,28 +127,19 @@ fn name_salt(config_dir: &std::path::Path) -> Result<[u8; IDENTITY_NAME_SALT_LEN
     // TASK-284: only a salt that does not exist is created, and never over
     // one that appeared meanwhile. Two first creates used to stage through
     // one fixed `.tmp` and rename over each other, so an identity named
-    // under the loser's salt could no longer be found. Each now stages a
-    // file of its own and links it in; the link fails if a salt is there,
-    // and that salt is the one to use.
+    // under the loser's salt could no longer be found. TASK-300: they now
+    // take turns, and the one that finds a salt on its turn uses it.
+    let _turn = NAME_SALT_CREATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(salt) = read_name_salt(&salt_path)? {
+        return Ok(salt);
+    }
     use rand::Rng;
     let mut buf = [0u8; IDENTITY_NAME_SALT_LEN];
     rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
-    let mut nonce = [0u8; 8];
-    rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut nonce);
-    let staged = config_dir.join(format!(
-        "{IDENTITY_NAME_SALT_FILE}.{}.{}",
-        std::process::id(),
-        hex::encode(nonce)
-    ));
-    NodeApi::atomic_write_0600(&staged, &buf)?;
-    let linked = std::fs::hard_link(&staged, &salt_path);
-    let _ = std::fs::remove_file(&staged);
-    match linked {
-        Ok(()) => Ok(buf),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_name_salt(&salt_path)?
-            .ok_or_else(|| FfiError::Io("identity salt vanished after a racing create".into())),
-        Err(e) => Err(FfiError::Io(format!("identity salt not created: {e}"))),
-    }
+    NodeApi::atomic_write_0600(&salt_path, &buf)?;
+    Ok(buf)
 }
 
 /// TASK-284: the salt, `None` only if there is none. Any other read error,
