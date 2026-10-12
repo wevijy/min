@@ -12176,3 +12176,163 @@ fn an_lxmf_to_an_address_that_looks_like_an_envelope_is_not_one() {
         assert!(is_offline_envelope_to(&envelope, &me));
     }
 }
+
+#[cfg(test)]
+mod offline_envelope_replay_tests {
+    //! TASK-292: an offline envelope delivered over a Resource does not come
+    //! back once its inbox row is gone. While the row lives a copy is caught
+    //! by the row itself, so only "delivered, row deleted, same bytes again"
+    //! tells the guard apart from its absence.
+    use super::recv_resource::{open_offline_envelope_once, EnvelopeOpen};
+    use crate::clock::Clock;
+    use crate::handlers::{build_self_announce, ingest_link_lxmf};
+    use crate::pair_intake::split_opened;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_path::PathTable;
+    use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};
+
+    struct Scene {
+        store: min_store::Store,
+        bob: PrivateIdentity,
+        bob_dk: min_ratchet::pqxdh::OfflineDecapKey,
+        bob_prekeys: OfflinePrekeyStore,
+        alice_dest: [u8; min_identity::ADDRESS_LEN],
+        table: PathTable,
+        envelope: Vec<u8>,
+    }
+
+    fn scene() -> Scene {
+        let bob = PrivateIdentity::generate();
+        let alice = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let mut table = PathTable::new();
+        table.record(
+            &build_self_announce(&alice, b"alice", &alice_lxmf, Clock::real()),
+            alice.public(),
+        );
+        let (bob_dk, bob_ek) =
+            min_ratchet::pqxdh::derive_static_mlkem_from_seed(&bob.mlkem_derivation_seed());
+        let lxmf = min_lxmf::build_with_fields(&alice, bob_dest, 1700.0, b"once", None, None);
+        // Sealed ONCE: the captured copy is these bytes, not a re-seal.
+        let envelope = min_ratchet::offline_envelope::seal_offline_envelope(
+            &bob_dest,
+            &bob.public().encryption_pub_bytes(),
+            &bob_ek,
+            &lxmf,
+        )
+        .unwrap();
+        Scene {
+            store: min_store::Store::open_in_memory().unwrap(),
+            bob,
+            bob_dk,
+            bob_prekeys: OfflinePrekeyStore::new(Clock::real().unix_secs()),
+            alice_dest: alice_lxmf.hash,
+            table,
+            envelope,
+        }
+    }
+
+    impl Scene {
+        /// The receiving half of the Resource branch: open once, then ingest.
+        fn deliver(&self) -> bool {
+            let legacy = LegacyEpochZero {
+                me: &self.bob,
+                mlkem_dk: &self.bob_dk,
+            };
+            let now = Clock::real().unix_secs();
+            match open_offline_envelope_once(
+                &self.bob_prekeys,
+                legacy,
+                &self.envelope,
+                &self.store,
+                now,
+            ) {
+                EnvelopeOpen::Opened(opened, _) => {
+                    let (lxmf, _) = split_opened(opened).unwrap();
+                    ingest_link_lxmf(
+                        Clock::real(),
+                        &lxmf,
+                        &self.table,
+                        Some(&self.store),
+                        &self.bob,
+                        false,
+                        None,
+                    );
+                    true
+                }
+                EnvelopeOpen::Seen => false,
+                EnvelopeOpen::Failed(e) => panic!("the envelope must open: {e}"),
+            }
+        }
+
+        fn inbox_len(&self) -> usize {
+            self.store.inbox_list(100).unwrap().len()
+        }
+    }
+
+    fn assert_no_resurrection(delete: impl FnOnce(&mut Scene)) {
+        let mut sc = scene();
+        assert!(sc.deliver(), "setup: the first copy opens");
+        assert_eq!(sc.inbox_len(), 1, "setup: the message must arrive");
+        delete(&mut sc);
+        assert_eq!(sc.inbox_len(), 0, "setup: the row must be deleted");
+
+        assert!(!sc.deliver(), "a copy of an opened envelope is dropped");
+        assert_eq!(sc.inbox_len(), 0, "the message must not come back");
+    }
+
+    #[test]
+    fn a_replay_after_the_ttl_purge_does_not_resurrect() {
+        assert_no_resurrection(|sc| {
+            let id = sc.store.inbox_list(100).unwrap()[0].id;
+            sc.store.inbox_set_expires(id, Some(1)).unwrap();
+            assert_eq!(sc.store.purge_expired(2).unwrap(), 1);
+        });
+    }
+
+    #[test]
+    fn a_replay_after_forget_contact_does_not_resurrect() {
+        assert_no_resurrection(|sc| {
+            sc.store.forget_contact(&sc.alice_dest).unwrap();
+        });
+    }
+
+    /// The record lives as long as the network may hand the envelope back,
+    /// not less: a purge one second short of that keeps it.
+    #[test]
+    fn the_record_outlives_the_network_memory_of_the_envelope() {
+        let sc = scene();
+        let now = Clock::real().unix_secs();
+        assert!(sc.deliver());
+        let seen_secs = (crate::propagation::SEEN_TTL_MS / 1000) as u64;
+        sc.store
+            .pair_seen_purge_expired(now + seen_secs - 1)
+            .unwrap();
+        assert!(!sc.deliver(), "still remembered within SEEN_TTL");
+    }
+
+    /// The store refused the message: the record goes, and the retry lands.
+    #[test]
+    fn a_forgotten_record_lets_the_retry_land() {
+        let sc = scene();
+        let legacy = LegacyEpochZero {
+            me: &sc.bob,
+            mlkem_dk: &sc.bob_dk,
+        };
+        let EnvelopeOpen::Opened(_, eph) = open_offline_envelope_once(
+            &sc.bob_prekeys,
+            legacy,
+            &sc.envelope,
+            &sc.store,
+            Clock::real().unix_secs(),
+        ) else {
+            panic!("the first copy opens");
+        };
+        sc.store.pair_seen_forget(&eph).unwrap();
+        assert!(sc.deliver(), "the retry opens again");
+        assert_eq!(sc.inbox_len(), 1);
+    }
+}

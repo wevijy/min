@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `pair_seen` — what each inbound pair opened, for as long as the pair lives
-//! (TASK-224; migration 0043).
+//! (TASK-224; migration 0043), and the offline envelopes this node opened,
+//! for as long as the network remembers an envelope (TASK-292). Both are
+//! keyed by a fresh ephemeral X25519 key, so the two never collide.
 
 use rusqlite::params;
 
@@ -19,6 +21,16 @@ impl Store {
             ],
         )?;
         Ok(added == 1)
+    }
+
+    /// TASK-292: forget one record — an envelope opened but whose message
+    /// the store then refused, so that the sender's retry still lands.
+    pub fn pair_seen_forget(&self, ephemeral: &[u8; 32]) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM pair_seen WHERE ephemeral = ?1",
+            params![&ephemeral[..]],
+        )?;
+        Ok(())
     }
 
     /// Forget what pairs expired by `now` (unix seconds) opened. Returns the

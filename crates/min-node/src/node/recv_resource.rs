@@ -20,6 +20,53 @@ pub(super) fn is_offline_envelope_to(raw: &[u8], me: &[u8; ADDRESS_LEN]) -> bool
             .is_some_and(|v| min_ratchet::offline_envelope::is_offline_envelope_version(*v))
 }
 
+/// What became of an offline envelope addressed to us (TASK-292).
+pub(super) enum EnvelopeOpen {
+    /// Opened for the first time; the ephemeral key it was recorded under.
+    Opened(
+        min_ratchet::prekey_rotation::OpenedOfflineEnvelope,
+        [u8; 32],
+    ),
+    /// Opened before: a copy of an envelope already delivered.
+    Seen,
+    Failed(min_ratchet::RatchetError),
+}
+
+/// TASK-292: open an offline envelope addressed to us, once. The inbox row
+/// was the only dedup on this path and went with the row (TTL, a deleted
+/// conversation), so whoever kept the bytes brought the message back. The
+/// envelope's ephemeral key goes into `pair_seen` for
+/// [`crate::propagation::SEEN_TTL_MS`], the window the network itself
+/// remembers an envelope for, and only once the envelope opens: a garbage
+/// copy carrying the genuine key must not spend it (TASK-197). A store that
+/// refuses the write leaves the inbox row alone on guard, as on the
+/// single-packet path.
+pub(super) fn open_offline_envelope_once(
+    own_prekeys: &min_ratchet::prekey_rotation::OfflinePrekeyStore,
+    legacy: min_ratchet::prekey_rotation::LegacyEpochZero<'_>,
+    raw: &[u8],
+    store: &min_store::Store,
+    now_secs: u64,
+) -> EnvelopeOpen {
+    let opened = match own_prekeys.open_offline_envelope(legacy, raw) {
+        Ok(opened) => opened,
+        Err(e) => return EnvelopeOpen::Failed(e),
+    };
+    let eph = match min_ratchet::offline_envelope::parse_offline_envelope(raw) {
+        Ok(outer) => outer.eph_x25519_pub,
+        Err(e) => return EnvelopeOpen::Failed(e),
+    };
+    let seen_secs = (crate::propagation::SEEN_TTL_MS / 1000) as u64;
+    match store.pair_seen_insert(&eph, now_secs.saturating_add(seen_secs)) {
+        Ok(true) => EnvelopeOpen::Opened(opened, eph),
+        Ok(false) => EnvelopeOpen::Seen,
+        Err(e) => {
+            warn!(error = %e, "envelope not recorded, the inbox row alone guards");
+            EnvelopeOpen::Opened(opened, eph)
+        }
+    }
+}
+
 /// TASK-282: send the held proof of an assembled transfer, if any.
 async fn send_completion_proof<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
@@ -992,6 +1039,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             // recipient does not need it and it is not in the AEAD.
             // Otherwise it is an ordinary LXMF Resource (as-is).
             let offline_envelope = is_offline_envelope_to(&raw, &my_lxmf_dest_hash(me));
+            let mut opened_envelope = None;
             let (lxmf_owned, carried_pair) = if offline_envelope {
                 // PREKEY-ROTATION S2: trial-open by the live slots, then
                 // the seed-derived epoch 0 (decrypt-only).
@@ -999,8 +1047,15 @@ pub(super) async fn on_resource_data<T: Transport>(
                     me,
                     mlkem_dk: legacy_offline_dk,
                 };
-                match own_prekeys.open_offline_envelope(legacy, &raw) {
-                    Ok(opened) => {
+                match open_offline_envelope_once(
+                    own_prekeys,
+                    legacy,
+                    &raw,
+                    &state.store,
+                    clock.unix_secs(),
+                ) {
+                    EnvelopeOpen::Opened(opened, eph) => {
+                        opened_envelope = Some(eph);
                         tracing::info!(
                             body_len = opened.body.len(),
                             epoch = opened.epoch,
@@ -1016,7 +1071,13 @@ pub(super) async fn on_resource_data<T: Transport>(
                             }
                         }
                     }
-                    Err(e) => {
+                    // The proof still goes: the sender of a copy we hold
+                    // stops retrying it.
+                    EnvelopeOpen::Seen => {
+                        warn!("TASK-292: offline envelope opened before, drop");
+                        (None, None)
+                    }
+                    EnvelopeOpen::Failed(e) => {
                         warn!(error = %e,
                                                         "P3-D: open_offline_envelope failed, drop");
                         (None, None)
@@ -1058,6 +1119,12 @@ pub(super) async fn on_resource_data<T: Transport>(
                 // the sender's retry is the copy that lands.
                 if ingested.as_ref().is_some_and(|lxmf| lxmf.not_stored) {
                     proof_withheld = true;
+                    // TASK-292: the retry is a copy of the same envelope.
+                    if let Some(eph) = opened_envelope {
+                        if let Err(e) = state.store.pair_seen_forget(&eph) {
+                            warn!(error = %e, "envelope record not forgotten, its retry drops");
+                        }
+                    }
                 }
                 let ingested = ingested.filter(|lxmf| !lxmf.not_stored);
                 // A message held for its sender's bundle keeps its pair
