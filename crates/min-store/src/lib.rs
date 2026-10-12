@@ -241,7 +241,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 45;
+pub const LATEST_SCHEMA_VERSION: i64 = 46;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -495,6 +495,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         45,
         include_str!("migrations/0045_channel_discovered_order.sql"),
     ),
+    (
+        46,
+        include_str!("migrations/0046_drop_at_rest_reseal_pending.sql"),
+    ),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies
@@ -579,7 +583,6 @@ impl Store {
         };
         store.migrate()?;
         if store.dek.is_some() {
-            store.reseal_v1_cells()?;
             store.reseal_plain_text_cols()?;
             store.reseal_group_inbox_plain()?;
         }
@@ -663,66 +666,6 @@ impl Store {
             return Err(StoreError::Locked);
         }
         open_text_with(self.dek.as_deref(), cell, stored)
-    }
-
-    /// Reseal every version-1 value of [`cells::ALL`] as version 2, once.
-    ///
-    /// Migration 39 leaves a row in `at_rest_reseal_pending`; the first keyed
-    /// open walks the cells in one transaction and deletes it. Afterwards a
-    /// keyed open only reads that the table is empty, so an open stays a read.
-    /// The v1 reader is used here and nowhere else in the store: a v1 blob
-    /// planted after the walk is refused, because v1 binds no place.
-    fn reseal_v1_cells(&mut self) -> Result<()> {
-        let pending: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM at_rest_reseal_pending)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !pending {
-            return Ok(());
-        }
-        let Some(dek) = self.dek.as_deref().copied().map(Zeroizing::new) else {
-            return Ok(());
-        };
-        // IMMEDIATE: parallel openers each see the marker; a deferred
-        // transaction would have them all hold a read lock and deadlock on
-        // the upgrade. The winner walks, the rest wait and find it done.
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let still_pending: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM at_rest_reseal_pending)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !still_pending {
-            return Ok(());
-        }
-        for cell in cells::ALL {
-            let (table, col) = (cell.table, cell.column);
-            let legacy: Vec<(i64, Vec<u8>)> = {
-                let mut stmt = tx.prepare(&format!(
-                    "SELECT rowid, CAST({col} AS BLOB) FROM {table} WHERE {col} IS NOT NULL"
-                ))?;
-                let rows = stmt
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<rusqlite::Result<Vec<(i64, Vec<u8>)>>>()?;
-                rows.into_iter()
-                    .filter(|(_, v)| min_crypto::at_rest::is_legacy_v1(v))
-                    .collect()
-            };
-            for (rowid, blob) in legacy {
-                let plain = min_crypto::at_rest::unseal_legacy_v1(&blob, &dek, cell.domain)
-                    .map_err(|_| StoreError::Decrypt)?;
-                tx.execute(
-                    &format!("UPDATE {table} SET {col} = ?1 WHERE rowid = ?2"),
-                    rusqlite::params![seal_with(Some(&dek), *cell, &plain), rowid],
-                )?;
-            }
-        }
-        tx.execute("DELETE FROM at_rest_reseal_pending", [])?;
-        tx.commit()?;
-        Ok(())
     }
 
     /// META-1: seal every unsealed value in the [`TEXT_SEALED_COLS`] columns.
@@ -2098,106 +2041,33 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// Version-1 blobs as the v1 writer left them on disk, sealed under
-    /// `[0x3D; 32]`. Captured from the v1 writer and opened by the reader of
-    /// the commit before version 2, so the fixture does not check the new
-    /// code against itself.
+    /// A version-1 blob as the v1 writer left it on disk, sealed under
+    /// `[0x3D; 32]`. Nothing reads that format any more (TASK-174).
     const V1_STORE_BLOB: &str = "4d4e4b3101c95b341fbde8fcd7872cbc61018a9c9e4576c7e5307153b1d6c5f3b190d86f5c8585568e91763f64b83e45787407348d224bce69a74822db3d71667b6395f9c314996f00c90c8d42ada2d204f7bd631b";
-    const V1_MLS_STATE: &str = "4d4e4b310190aec30698962cf39eb7045a967f68396cf71c86e9101a974dd7c19819fb13cfb421dc61c51bce7d6e34bb926113dff9155ecc097b29cb3a49e38b7539f4f09c";
-    const V1_PROP: &str = "4d4e4b3101808d38901f6594a1035956054f6bb348b3358a2798db3a21a7e427315a944db8370e5f14d8904f22a6d4e5f530f052281c812bc819d0898124143e76bc849671";
 
-    /// A v38 database holds one v1 value in each key domain. The first keyed
-    /// open reseals all three as v2, clears the marker, and the rows read back
-    /// through the public API. A v1 value planted after the walk is refused.
+    /// A v1 value under its own key does not open: the store reads v2 only.
     #[test]
-    fn keyed_open_reseals_version_1_values_once() {
+    fn version_1_value_is_refused() {
         const DEK: [u8; 32] = [0x3D; 32];
-        let v1 = |h: &str| hex::decode(h).unwrap();
         let tmp = tempdir_path();
         let _ = std::fs::remove_file(&tmp);
-        let pk: &[u8] = b"credential-pk";
-        let tid = [0x11u8; 16];
-        {
-            let conn = Connection::open(&tmp).unwrap();
-            Store::configure(&conn).unwrap();
-            conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
-                .unwrap();
-            for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 38) {
-                conn.execute_batch(sql).unwrap();
-                conn.execute(
-                    "INSERT INTO schema_version (version) VALUES (?1)",
-                    rusqlite::params![n],
-                )
-                .unwrap();
-            }
-            conn.execute(
-                "INSERT INTO inbox (from_hash, content, received_at_ms) VALUES (?1, ?2, 1)",
-                rusqlite::params![&[7u8; ADDRESS_LEN][..], v1(V1_STORE_BLOB)],
-            )
+        let s = Store::open(&tmp, Some(DEK)).expect("keyed open");
+        s.inbox_insert([7u8; ADDRESS_LEN], None, b"v2 inbox content", 1_000)
             .unwrap();
-            conn.execute(
-                "INSERT INTO mls_state (credential_pk, blob, version, updated_at_ms) \
-                 VALUES (?1, ?2, 1, 1)",
-                rusqlite::params![pk, v1(V1_MLS_STATE)],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO propagation_queue (transient_id, dest_hash, payload, \
-                 received_at_ms, msg_size, ingest_seq) VALUES (?1, ?2, ?3, 1, 1, 1)",
-                rusqlite::params![&tid[..], &[8u8; ADDRESS_LEN][..], v1(V1_PROP)],
-            )
-            .unwrap();
-        }
-
-        let s = Store::open(&tmp, Some(DEK)).expect("keyed open after v38");
-        let pending: i64 = s
-            .conn
-            .query_row("SELECT COUNT(*) FROM at_rest_reseal_pending", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(pending, 0, "the walk clears its marker");
-        let mut resealed = 0;
-        for cell in [
-            cells::INBOX_CONTENT,
-            cells::MLS_STATE_BLOB,
-            cells::PROPAGATION_PAYLOAD,
-        ] {
-            let raw: Vec<u8> = s
-                .conn
-                .query_row(
-                    &format!("SELECT {} FROM {}", cell.column, cell.table),
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert!(min_crypto::at_rest::is_sealed(&raw), "{}", cell.table);
-            assert!(
-                !min_crypto::at_rest::is_legacy_v1(&raw),
-                "{} still v1",
-                cell.table
-            );
-            resealed += 1;
-        }
-        assert_eq!(resealed, 3, "execution record: every cell checked");
-        assert_eq!(s.inbox_list(10).unwrap()[0].content, b"v1 inbox content");
-        assert_eq!(s.mls_state_load(pk).unwrap().unwrap().blob, b"v1 mls state");
         assert_eq!(
-            s.propagation_body(&tid).unwrap().unwrap(),
-            b"v1 prop payload"
+            s.inbox_list(10).unwrap()[0].content,
+            b"v2 inbox content",
+            "control: a v2 value opens"
         );
-
         s.conn
             .execute(
                 "UPDATE inbox SET content = ?1",
-                rusqlite::params![v1(V1_STORE_BLOB)],
+                rusqlite::params![hex::decode(V1_STORE_BLOB).unwrap()],
             )
             .unwrap();
-        drop(s);
-        let s = Store::open(&tmp, Some(DEK)).expect("keyed re-open");
         assert!(
             matches!(s.inbox_list(10), Err(StoreError::Decrypt)),
-            "a v1 value planted after the walk must not open"
+            "a v1 value must not open"
         );
         drop(s);
         let _ = std::fs::remove_file(&tmp);

@@ -666,9 +666,10 @@ bounded lane, sized by
 - **Journal mode** is `DELETE`, not WAL, so no plaintext `-wal` file
   lingers.
 - **Column sealing.** Sensitive columns are sealed under a 32-byte device DEK
-  (`min_crypto::at_rest`: HKDF by domain, then the RNS Token construction,
-  AES-256-CBC with HMAC-SHA256, behind an `MNK1` magic). This is the only
-  use of that construction; AES-CBC never goes on the wire.
+  (`min_crypto::at_rest`: HKDF by domain, then XChaCha20-Poly1305 behind an
+  `MNK1` magic and version byte; the associated data binds the domain and the
+  cell's place). The former version 1 envelope (the RNS Token, AES-256-CBC
+  with HMAC-SHA256) is refused.
 - **Whole-file encryption (Android).** On Android, `messages.db` is also
   encrypted as a whole with SQLCipher (`min-store/src/cipher.rs`). The page
   key is derived from the same DEK under its own domain

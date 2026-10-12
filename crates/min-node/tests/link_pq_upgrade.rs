@@ -914,8 +914,7 @@ async fn classic_upload(
     let dest = pn.ids.propagation.as_ref().unwrap().hash;
     let mut frames = Frames::of(pn);
     let link = ScriptedLink::initiate(pn, &mut frames, dest, addr(0x21)).await;
-    let identify =
-        min_node::link_state::build_identify_packet(link.link_id, &link.base, uploader).unwrap();
+    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, uploader);
     pn.feed(link.me_at, &identify.to_bytes()).await;
     let bound = pn
         .event("LinkIdentified", |ev| match ev {
@@ -1953,8 +1952,7 @@ async fn n5_classic_identify_is_not_an_upgrade() {
     let mut frames = Frames::of(&mut r);
     let dest = r.propagation_dest();
     let link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
-    let identify =
-        min_node::link_state::build_identify_packet(link.link_id, &link.base, &p.me).unwrap();
+    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, &p.me);
     r.feed(link.me_at, &identify.to_bytes()).await;
     let bound = r
         .event("LinkIdentified", |ev| match ev {
@@ -2100,8 +2098,7 @@ async fn inject_before(
     scratch: &mut ResourceLinkContext,
 ) {
     let base = *link.base.clone();
-    let identify =
-        min_node::link_state::build_identify_packet(link.link_id, &link.base, who).unwrap();
+    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, who);
     node.feed(link.me_at, &identify.to_bytes()).await;
     for (context, plain) in [
         (min_packet::CONTEXT_NONE, vec![0x01, 0x02]),
@@ -2768,8 +2765,7 @@ async fn n11_identify_before_announce_is_not_admitted() {
     let mut frames = Frames::of(&mut r);
     let dest = r.propagation_dest();
     let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
-    let identify =
-        min_node::link_state::build_identify_packet(link.link_id, &link.base, &c).unwrap();
+    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, &c);
     r.feed(link.me_at, &identify.to_bytes()).await;
     let bound = r
         .event("LinkIdentified", |ev| match ev {

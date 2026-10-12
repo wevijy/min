@@ -375,8 +375,7 @@ pub fn backup_export(
         )));
     }
     let seed_blob = std::fs::read(&seed_path).map_err(|e| FfiError::Io(e.to_string()))?;
-    let entropy_v = unseal_file(
-        &seed_path,
+    let entropy_v = at_rest::unseal(
         &seed_blob,
         &dek,
         MNEMONIC_AT_REST_DOMAIN,

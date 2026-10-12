@@ -71,8 +71,6 @@ x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 sha2 = "0.11"
 rand = "0.10"
 rand_core = "0.10"
-aes = "0.9"
-cbc = "0.2"
 hmac = "0.13"
 hkdf = "0.13"
 subtle = "2.5"
@@ -197,10 +195,6 @@ opt-level = 2
 [profile.dev.package.curve25519-dalek]
 opt-level = 2
 [profile.dev.package.x25519-dalek]
-opt-level = 2
-[profile.dev.package.aes]
-opt-level = 2
-[profile.dev.package.cbc]
 opt-level = 2
 [profile.dev.package.hmac]
 opt-level = 2

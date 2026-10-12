@@ -137,37 +137,21 @@ pub(super) async fn on_watchdog<T: Transport>(
                 let Some(key) = state.link_registry.derived_key(&link_id) else {
                     continue;
                 };
-                match link_state::build_keepalive_packet(link_id, &key) {
-                    Ok(pkt) => {
-                        let _ = transport.broadcast(pkt.to_bytes()).await;
-                        state
-                            .link_registry
-                            .note_keepalive_sent(&link_id, clock.now());
-                        tracing::debug!(
-                                    link_id = %hex::encode(link_id),
-                                    "keepalive probe sent");
-                    }
-                    Err(e) => {
-                        warn!(error = %e,
-                                    "build_keepalive_packet failed");
-                    }
-                }
+                let pkt = link_state::build_keepalive_packet(link_id, &key);
+                let _ = transport.broadcast(pkt.to_bytes()).await;
+                state
+                    .link_registry
+                    .note_keepalive_sent(&link_id, clock.now());
+                tracing::debug!(link_id = %hex::encode(link_id), "keepalive probe sent");
             }
             link_state::TickAction::SendTeardown {
                 link_id,
                 derived_key,
                 dir,
             } => {
-                match link_state::build_linkclose_packet(link_id, &derived_key, dir) {
-                    Ok(pkt) => {
-                        info!(link_id = %hex::encode(link_id),
-                                    "Link STALE → teardown");
-                        let _ = transport.broadcast(pkt.to_bytes()).await;
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "build_linkclose_packet failed");
-                    }
-                }
+                let pkt = link_state::build_linkclose_packet(link_id, &derived_key, dir);
+                info!(link_id = %hex::encode(link_id), "Link STALE → teardown");
+                let _ = transport.broadcast(pkt.to_bytes()).await;
                 // R4b-integ lifetime sync: the Link is dead →
                 // unfinished outgoing Resources will not
                 // arrive. We clear the context and emit an honest Failed

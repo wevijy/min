@@ -234,24 +234,6 @@ impl From<at_rest::AtRestError> for FfiError {
     }
 }
 
-/// Open an at-rest file sealed under `domain`/`place`. A file the v1 writer
-/// left is opened once by the legacy reader and rewritten in place as v2.
-fn unseal_file(
-    path: &std::path::Path,
-    buf: &[u8],
-    dek: &[u8; 32],
-    domain: &[u8],
-    place: &[u8],
-) -> Result<Vec<u8>, FfiError> {
-    if !at_rest::is_legacy_v1(buf) {
-        return Ok(at_rest::unseal(buf, dek, domain, place)?);
-    }
-    let plain = at_rest::unseal_legacy_v1(buf, dek, domain)?;
-    NodeApi::atomic_write_0600(path, &at_rest::seal(&plain, dek, domain, place))?;
-    tracing::info!(path = %path.display(), "resealed a v1 at-rest file as v2");
-    Ok(plain)
-}
-
 impl From<recovery::RecoveryError> for FfiError {
     fn from(err: recovery::RecoveryError) -> Self {
         use recovery::RecoveryError as R;
@@ -1146,7 +1128,7 @@ impl NodeApi {
             let dek = dek_opt.as_ref().ok_or_else(|| {
                 FfiError::Identity("identity sealed, but DEK not provided".into())
             })?;
-            let bytes = unseal_file(path, &buf, dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE)?;
+            let bytes = at_rest::unseal(&buf, dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE)?;
             let arr = <[u8; 64]>::try_from(bytes.as_slice()).map_err(|_| {
                 FfiError::Identity(format!("sealed identity bad len {}", bytes.len()))
             })?;
@@ -1824,8 +1806,10 @@ mod at_rest_file_tests {
     /// identity domain; opened by the pre-v2 reader when it was taken.
     const V1_IDENTITY: &str = "4d4e4b3101b8d948b0c1cf1677039069a8f6a4cadda4e7b24cb2d0d2def70df17f5f646f367cf653c4e08e13a18a922ebb5cb6ac2e53270abb66bf46f68faddcf33a3e548f";
 
+    /// A v1 identity file is refused under its own DEK and left as it was:
+    /// nothing reads v1 any more (TASK-174).
     #[test]
-    fn a_version_1_file_opens_once_and_is_rewritten_as_version_2() {
+    fn a_version_1_identity_is_refused() {
         let dek = [0x3Du8; 32];
         let dir = std::env::temp_dir().join(format!(
             "min-ffi-at-rest-{}-{}",
@@ -1834,22 +1818,18 @@ mod at_rest_file_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("v1.identity");
+
+        let v2 = at_rest::seal(&[7u8; 64], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
+        std::fs::write(&path, &v2).unwrap();
+        assert!(
+            NodeApi::read_identity_with_dek(&path, Some(dek)).is_ok(),
+            "control: v2 opens"
+        );
+
         let v1 = hex::decode(V1_IDENTITY).unwrap();
         std::fs::write(&path, &v1).unwrap();
-
-        let plain = unseal_file(&path, &v1, &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE).unwrap();
-        assert_eq!(plain, b"v1 identity");
-
-        let rewritten = std::fs::read(&path).unwrap();
-        assert!(!at_rest::is_legacy_v1(&rewritten), "file left as v1");
-        assert_eq!(
-            at_rest::unseal(&rewritten, &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE).unwrap(),
-            b"v1 identity"
-        );
-        // The rewritten file is bound to its place: the mnemonic slot rejects it.
-        assert!(
-            at_rest::unseal(&rewritten, &dek, ID_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE).is_err()
-        );
+        assert!(NodeApi::read_identity_with_dek(&path, Some(dek)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), v1, "left as it was");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

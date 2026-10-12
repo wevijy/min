@@ -241,9 +241,8 @@ pub(crate) async fn bind_via_part_a(
     let key = zeroize::Zeroizing::new(key);
     let result =
         fetch_and_verify_part_a(client, target, core, link_id, key.clone(), deadline).await;
-    if let Ok(close) = build_linkclose_packet(link_id, &key, LinkRole::Initiator.tx_dir()) {
-        let _ = client.send_data(&close).await;
-    }
+    let close = build_linkclose_packet(link_id, &key, LinkRole::Initiator.tx_dir());
+    let _ = client.send_data(&close).await;
     result
 }
 

@@ -1738,11 +1738,12 @@ async fn close<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     if let Some(session) = state.link_registry.close(&link_id) {
-        if let Ok(pkt) =
-            link_state::build_linkclose_packet(link_id, &session.derived_key, session.role.tx_dir())
-        {
-            transport.broadcast(pkt.to_bytes()).await;
-        }
+        let pkt = link_state::build_linkclose_packet(
+            link_id,
+            &session.derived_key,
+            session.role.tx_dir(),
+        );
+        transport.broadcast(pkt.to_bytes()).await;
     }
     forget_link_satellites(
         &link_id,

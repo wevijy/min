@@ -213,8 +213,8 @@ pub struct LinkSession {
     pub link_id: [u8; 16],
     /// SEC-4: the session key is zeroed when the session is dropped (HashMap evict in `tick`/
     /// `close`, or the registry drop). Dereferenced to `&[u8; 64]` / `[u8; 64]` via
-    /// `*session.derived_key` for transient use (Token construction, teardown-
-    /// packet) — the Token itself is already zeroize-on-drop (SEC-4 keystone).
+    /// `*session.derived_key` for transient use (Link AEAD sealing, teardown
+    /// packet).
     pub derived_key: Zeroizing<[u8; 64]>,
     /// Which side of the handshake we were on.
     pub role: LinkRole,
@@ -790,12 +790,7 @@ impl LinkRegistry {
 /// Build a KEEPALIVE packet: DataPacket(LINK, context=0xFA, payload=`wrap(encrypt([0xFF]))`).
 /// SEC-11: type-enforced 256 — the Link session key is always 64 bytes (X25519+HKDF).
 /// The payload is sealed with `seal_link` (Link AEAD, anti-downgrade via the suite tag).
-/// `Result` is kept for compatibility with the call sites; the `Err` branch
-/// is unreachable by the construction of `&[u8; 64]`.
-pub fn build_keepalive_packet(
-    link_id: [u8; 16],
-    derived_key: &[u8; 64],
-) -> Result<DataPacket, min_crypto::TokenError> {
+pub fn build_keepalive_packet(link_id: [u8; 16], derived_key: &[u8; 64]) -> DataPacket {
     // Probe (0xFF) is sent ONLY by the initiator ⇒ dir=Initiator.
     build_keepalive_with(
         link_id,
@@ -808,10 +803,7 @@ pub fn build_keepalive_packet(
 /// Build a keepalive RESPONSE (echo, payload `0xFE`): the responder sends it
 /// to the initiator for every probe `0xFF` — otherwise the initiator's `last_inbound`
 /// is not refreshed and a live link goes STALE. Mirror `Link.py:1149-1153`.
-pub fn build_keepalive_reply_packet(
-    link_id: [u8; 16],
-    derived_key: &[u8; 64],
-) -> Result<DataPacket, min_crypto::TokenError> {
+pub fn build_keepalive_reply_packet(link_id: [u8; 16], derived_key: &[u8; 64]) -> DataPacket {
     // The echo reply (0xFE) is sent ONLY by the responder ⇒ dir=Responder.
     build_keepalive_with(
         link_id,
@@ -828,9 +820,9 @@ fn build_keepalive_with(
     derived_key: &[u8; 64],
     dir: u8,
     payload: u8,
-) -> Result<DataPacket, min_crypto::TokenError> {
+) -> DataPacket {
     let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &[payload]);
-    Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE))
+    DataPacket::new_for_link(link_id, cipher, CONTEXT_KEEPALIVE)
 }
 
 /// RNS-C2-S3b: build an LRRTT packet (initiator → responder, `Link.py:440`).
@@ -918,7 +910,7 @@ pub fn build_identify_packet(
     link_id: [u8; LINK_ID_LEN],
     derived_key: &[u8; 64],
     me: &min_identity::PrivateIdentity,
-) -> Result<DataPacket, min_crypto::TokenError> {
+) -> DataPacket {
     let pubkey64 = me.public_bytes();
     let mut signed = [0u8; LINK_ID_LEN + 64];
     signed[..LINK_ID_LEN].copy_from_slice(&link_id);
@@ -937,11 +929,7 @@ pub fn build_identify_packet(
         0,
         &plain,
     );
-    Ok(DataPacket::new_for_link(
-        link_id,
-        cipher,
-        LINKIDENTIFY_CONTEXT,
-    ))
+    DataPacket::new_for_link(link_id, cipher, LINKIDENTIFY_CONTEXT)
 }
 
 /// Build a LINKCLOSE packet: DataPacket(LINK, context=0xFC, payload=wrap(encrypt(link_id))).
@@ -949,16 +937,10 @@ pub fn build_identify_packet(
 /// (proof of session-key ownership).
 /// SEC-11: type-enforced 256 — the Link session key is always 64 bytes (X25519+HKDF).
 /// The payload is sealed with `seal_link` (Link AEAD).
-/// `Result` is kept for compatibility with the call sites; the `Err` branch
-/// is unreachable by the construction of `&[u8; 64]`.
-pub fn build_linkclose_packet(
-    link_id: [u8; 16],
-    derived_key: &[u8; 64],
-    dir: u8,
-) -> Result<DataPacket, min_crypto::TokenError> {
+pub fn build_linkclose_packet(link_id: [u8; 16], derived_key: &[u8; 64], dir: u8) -> DataPacket {
     // Either side may close the link ⇒ `dir` = tx_dir of OUR role (the caller).
     let cipher = min_crypto::seal_link(derived_key, &link_id, dir, 0, &link_id);
-    Ok(DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE))
+    DataPacket::new_for_link(link_id, cipher, CONTEXT_LINKCLOSE)
 }
 
 #[cfg(test)]

@@ -142,13 +142,8 @@ impl NodeApi {
             .dek_unlocked()?
             .ok_or_else(|| FfiError::Identity("sealed mnemonic, but DEK not provided".into()))?;
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
-        let entropy_bytes = unseal_file(
-            &path,
-            &buf,
-            &dek,
-            MNEMONIC_AT_REST_DOMAIN,
-            MNEMONIC_AT_REST_PLACE,
-        )?;
+        let entropy_bytes =
+            at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE)?;
         // SEC-17: entropy of variable length (16 or 32). entropy_to_phrase
         // takes a slice — yields 12 or 24 words respectively.
         if entropy_bytes.len() != mnemonic::ENTROPY_LEN

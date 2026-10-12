@@ -19,10 +19,15 @@ use zeroize::Zeroizing;
 use crate::aead::{self, AeadError};
 use crate::hkdf_kdf::derive_array;
 use crate::suite::CryptoSuite;
-use crate::token::TokenError;
 
 /// Length of a channel/group PSK — 64 bytes (the project's storage red line).
 pub const GROUP_SECRET_LEN: usize = 64;
+
+/// [`GroupSecret::from_bytes`] got a key of the wrong length; carries the
+/// length received.
+#[derive(Debug, Error)]
+#[error("invalid key length {0}: expected {GROUP_SECRET_LEN}")]
+pub struct InvalidKeyLength(pub usize);
 
 /// Domain separator for deriving the 32-byte XChaCha key of the GROUP layer from the 64B PSK.
 const GROUP_AEAD_INFO: &[u8] = b"min-group-aead-v2";
@@ -36,11 +41,10 @@ const GROUP_AEAD_INFO: &[u8] = b"min-group-aead-v2";
 pub struct GroupSecret(Zeroizing<[u8; GROUP_SECRET_LEN]>);
 
 impl GroupSecret {
-    /// Accepts exactly 64 bytes (AES-256). Any other length → error
-    /// (mirrors `Token::from_derived_key` for an invalid length).
-    pub fn from_bytes(psk: &[u8]) -> Result<Self, TokenError> {
+    /// Accepts exactly 64 bytes. Any other length → error.
+    pub fn from_bytes(psk: &[u8]) -> Result<Self, InvalidKeyLength> {
         if psk.len() != GROUP_SECRET_LEN {
-            return Err(TokenError::InvalidKeyLength(psk.len()));
+            return Err(InvalidKeyLength(psk.len()));
         }
         let mut buf = Zeroizing::new([0u8; GROUP_SECRET_LEN]);
         buf.copy_from_slice(psk);
@@ -310,11 +314,11 @@ mod aead_forge_tests {
         assert!(GroupSecret::from_bytes(&PSK).is_ok());
         assert!(matches!(
             GroupSecret::from_bytes(&[0u8; 32]),
-            Err(TokenError::InvalidKeyLength(32))
+            Err(InvalidKeyLength(32))
         ));
         assert!(matches!(
             GroupSecret::from_bytes(&[0u8; 63]),
-            Err(TokenError::InvalidKeyLength(63))
+            Err(InvalidKeyLength(63))
         ));
         let secret = GroupSecret::from_bytes(&[0xABu8; GROUP_SECRET_LEN]).unwrap();
         assert_eq!(format!("{secret:?}"), "GroupSecret(<redacted 64B>)");

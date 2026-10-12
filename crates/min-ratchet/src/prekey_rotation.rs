@@ -49,8 +49,7 @@
 //!
 //! The key derived from the identity seed remains **opening** and stops being
 //! **announced**. It costs nothing (it is derived, not stored), and keeping it makes
-//! the transition free for mail already sitting on the node. The same pattern as
-//! "AES-128 is a decrypt-only fallback" in `min_crypto::token`.
+//! the transition free for mail already sitting on the node.
 //!
 //! ## Sans-io
 //!

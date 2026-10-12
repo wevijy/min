@@ -1209,29 +1209,24 @@ pub(super) async fn advance_sync_response<T: Transport>(
         if parsed.status == SyncStatus::NoIdentity && !identify_retried {
             if let (Some(dk), Some(req)) = (state.link_registry.derived_key(&link_id), last_request)
             {
-                match crate::link_state::build_identify_packet(link_id, &dk, me) {
-                    Ok(pkt) => {
-                        transport.broadcast(pkt.to_bytes()).await;
-                        if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
-                            sync_state.identify_retried = true;
-                        }
-                        if send_sync_request(link_id, &req, transport, clock, state).await {
-                            info!(
-                                link_id = %hex::encode(link_id),
-                                "SYNC-IDENTIFY-RETRY: LINKIDENTIFY lost, re-sent, sync retried"
-                            );
-                            return;
-                        }
-                        state.propagation.sync_links.remove(&link_id);
-                        emit(
-                            events_tx,
-                            fail("Link vanished before the repeated request".into()),
-                        );
-                        return;
-                    }
-                    Err(e) => warn!(error = %e,
-                        "SYNC-IDENTIFY-RETRY: build_identify_packet failed — an honest Failed"),
+                let pkt = crate::link_state::build_identify_packet(link_id, &dk, me);
+                transport.broadcast(pkt.to_bytes()).await;
+                if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
+                    sync_state.identify_retried = true;
                 }
+                if send_sync_request(link_id, &req, transport, clock, state).await {
+                    info!(
+                        link_id = %hex::encode(link_id),
+                        "SYNC-IDENTIFY-RETRY: LINKIDENTIFY lost, re-sent, sync retried"
+                    );
+                    return;
+                }
+                state.propagation.sync_links.remove(&link_id);
+                emit(
+                    events_tx,
+                    fail("Link vanished before the repeated request".into()),
+                );
+                return;
             }
         }
         // `PKT-F10d-G1-NOTFOUND`: what goes OUT is an ACTION, not the name of the variant.

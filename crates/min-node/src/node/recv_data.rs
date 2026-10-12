@@ -301,20 +301,9 @@ pub(super) async fn on_link_data<T: Transport>(
     // after 720 s). Mirror Link.py:1149-53.
     if let Some(link_id) = ld_outcome.keepalive_reply {
         if let Some(key) = state.link_registry.derived_key(&link_id) {
-            match link_state::build_keepalive_reply_packet(link_id, &key) {
-                Ok(pkt) => {
-                    if let Err(e) = transport.send_to(from, pkt.to_bytes()).await {
-                        tracing::debug!(
-                                                            error = %e, ?from,
-                                                            "keepalive reply \
-                                                             send_to failed");
-                    }
-                }
-                Err(e) => {
-                    warn!(error = %e,
-                                                        "build_keepalive_\
-                                                         reply_packet failed");
-                }
+            let pkt = link_state::build_keepalive_reply_packet(link_id, &key);
+            if let Err(e) = transport.send_to(from, pkt.to_bytes()).await {
+                tracing::debug!(error = %e, ?from, "keepalive reply send_to failed");
             }
         }
     }

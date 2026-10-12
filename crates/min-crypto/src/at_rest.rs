@@ -13,10 +13,9 @@
 //! place fails the open too. It does not tell two rows of one column apart —
 //! the page HMAC of SQLCipher covers that for the database.
 //!
-//! Version 1 (`Token`, AES-256-CBC + HMAC-SHA256) had its header outside the
-//! MAC and no place binding. It is read only by [`unseal_legacy_v1`]: the
-//! one-shot reseal of local storage and the import of a backup or recovery
-//! file written before version 2. [`unseal`] rejects it.
+//! Version 1 (the RNS `Token`, AES-256-CBC + HMAC-SHA256) had its header
+//! outside the MAC and no place binding. Only development builds wrote it,
+//! and nothing reads it any more (TASK-174): [`unseal`] rejects it.
 //!
 //! **Domain separation:** the HKDF salt is `domain`, so one device DEK keys
 //! the identity file, the message store and the MLS state independently.
@@ -29,22 +28,16 @@ use thiserror::Error;
 use crate::aead;
 use crate::hkdf_kdf;
 use crate::suite::CryptoSuite;
-use crate::token::Token;
 
 /// Sealed-blob marker; tells a sealed blob from legacy plaintext.
 const MAGIC: [u8; 4] = *b"MNK1";
 /// Current format.
 const VERSION: u8 = 2;
-/// Token format, readable only through [`unseal_legacy_v1`].
-const VERSION_V1: u8 = 1;
 /// Device DEK length (an AES-256 key in Android Keystore).
 pub const DEK_LEN: usize = 32;
 const HEADER_LEN: usize = 5; // MAGIC(4) + VERSION(1)
-/// HKDF info of the version 2 key; differs from version 1 (empty info,
-/// 64-byte output), so the two formats never share a key.
+/// HKDF info of the version 2 key.
 const V2_KEY_INFO: &[u8] = b"min-at-rest-v2-key";
-/// Version 1: 64-byte derived key for `Token` (sign[..32] || enc[32..]).
-const V1_KEY_LEN: usize = 64;
 
 /// Why a sealed blob could not be opened.
 #[derive(Debug, Error)]
@@ -85,12 +78,6 @@ pub fn is_sealed(blob: &[u8]) -> bool {
     blob.len() >= MAGIC.len() && blob[..MAGIC.len()] == MAGIC
 }
 
-/// `true` if the blob is a version 1 envelope that the reseal pass must
-/// rewrite.
-pub fn is_legacy_v1(blob: &[u8]) -> bool {
-    is_sealed(blob) && blob.len() >= HEADER_LEN && blob[MAGIC.len()] == VERSION_V1
-}
-
 /// Seal `plaintext` under `dek` for `domain`, bound to `place`.
 pub fn seal(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8], place: &[u8]) -> Vec<u8> {
     let key = key_v2(dek, domain);
@@ -109,7 +96,7 @@ pub fn seal(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8], place: &[u8]) 
 
 /// Open a version 2 blob. Fails, never returns garbage, on a wrong DEK,
 /// domain or place, on tampering, on a missing marker and on any other
-/// version, version 1 included.
+/// version.
 pub fn unseal(
     blob: &[u8],
     dek: &[u8; DEK_LEN],
@@ -126,38 +113,6 @@ pub fn unseal(
         &blob[HEADER_LEN..],
     )
     .map_err(|_| AtRestError::Decrypt)
-}
-
-/// Open a version 1 blob. Only for rewriting stored data into version 2 and
-/// for importing a file written before it; everything else goes through
-/// [`unseal`].
-pub fn unseal_legacy_v1(
-    blob: &[u8],
-    dek: &[u8; DEK_LEN],
-    domain: &[u8],
-) -> Result<Vec<u8>, AtRestError> {
-    let version = header_version(blob)?;
-    if version != VERSION_V1 {
-        return Err(AtRestError::UnsupportedVersion(version));
-    }
-    let derived = hkdf_kdf::derive_array::<V1_KEY_LEN>(dek, Some(domain), &[]);
-    Token::from_derived_key_256(&derived)
-        .decrypt(&blob[HEADER_LEN..])
-        .map_err(|_| AtRestError::Decrypt)
-}
-
-/// Open a blob that may predate version 2: a backup or recovery file carried
-/// in from outside, which the device cannot rewrite in place.
-pub fn unseal_importing_v1(
-    blob: &[u8],
-    dek: &[u8; DEK_LEN],
-    domain: &[u8],
-    place: &[u8],
-) -> Result<Vec<u8>, AtRestError> {
-    if is_legacy_v1(blob) {
-        return unseal_legacy_v1(blob, dek, domain);
-    }
-    unseal(blob, dek, domain, place)
 }
 
 fn header_version(blob: &[u8]) -> Result<u8, AtRestError> {
@@ -179,18 +134,6 @@ pub fn keyed_digest(dek: &[u8; DEK_LEN], info: &[u8], data: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key[..]).expect("HMAC key of any length");
     mac.update(data);
     mac.finalize().into_bytes().into()
-}
-
-/// Version 1 sealing, kept for tests that need a stored v1 blob.
-#[cfg(test)]
-pub(crate) fn seal_legacy_v1(plaintext: &[u8], dek: &[u8; DEK_LEN], domain: &[u8]) -> Vec<u8> {
-    let derived = hkdf_kdf::derive_array::<V1_KEY_LEN>(dek, Some(domain), &[]);
-    let body = Token::from_derived_key_256(&derived).encrypt(plaintext);
-    let mut out = Vec::with_capacity(HEADER_LEN + body.len());
-    out.extend_from_slice(&MAGIC);
-    out.push(VERSION_V1);
-    out.extend_from_slice(&body);
-    out
 }
 
 #[cfg(test)]
@@ -248,7 +191,6 @@ mod tests {
             "raw secret must not leak into the blob"
         );
         assert!(is_sealed(&blob));
-        assert!(!is_legacy_v1(&blob));
         assert!(!is_sealed(&secret));
     }
 
@@ -302,40 +244,16 @@ mod tests {
         ));
     }
 
+    /// TASK-174: a version 1 header is rejected like any other version.
     #[test]
-    fn rewritten_version_byte_is_rejected_by_both_readers() {
+    fn version_1_is_rejected() {
+        const RETIRED_V1: u8 = 1;
         let mut blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
-        blob[4] = VERSION_V1;
+        assert!(unseal(&blob, &dek_a(), DOM_ID, PLACE_A).is_ok(), "control");
+        blob[4] = RETIRED_V1;
         assert!(matches!(
             unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
-            AtRestError::UnsupportedVersion(VERSION_V1)
-        ));
-        assert!(matches!(
-            unseal_legacy_v1(&blob, &dek_a(), DOM_ID).unwrap_err(),
-            AtRestError::Decrypt
-        ));
-    }
-
-    #[test]
-    fn version_1_is_read_only_by_the_legacy_reader() {
-        let blob = seal_legacy_v1(b"old secret", &dek_a(), DOM_ID);
-        assert!(is_legacy_v1(&blob));
-        assert!(matches!(
-            unseal(&blob, &dek_a(), DOM_ID, PLACE_A).unwrap_err(),
-            AtRestError::UnsupportedVersion(VERSION_V1)
-        ));
-        assert_eq!(
-            unseal_legacy_v1(&blob, &dek_a(), DOM_ID).unwrap(),
-            b"old secret"
-        );
-    }
-
-    #[test]
-    fn legacy_reader_refuses_version_2() {
-        let blob = seal(b"x", &dek_a(), DOM_ID, PLACE_A);
-        assert!(matches!(
-            unseal_legacy_v1(&blob, &dek_a(), DOM_ID).unwrap_err(),
-            AtRestError::UnsupportedVersion(VERSION)
+            AtRestError::UnsupportedVersion(RETIRED_V1)
         ));
     }
 

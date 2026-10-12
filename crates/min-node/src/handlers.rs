@@ -1668,8 +1668,7 @@ mod link_context_tests {
         let mut registry = link_state::LinkRegistry::new();
         let _ = registry.insert(fresh_session(link_id, key));
 
-        let pkt = link_state::build_identify_packet(link_id, &key, &initiator)
-            .expect("build_identify_packet");
+        let pkt = link_state::build_identify_packet(link_id, &key, &initiator);
         let mut nonce = NonceTracker::new();
         let outcome = handle_incoming_link_data(
             Clock::real(),

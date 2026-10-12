@@ -56,17 +56,6 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        if let Some(dek) = self.dek.as_deref() {
-            if min_crypto::at_rest::is_legacy_v1(&stored) {
-                // Written before the v2 envelope: open it once and write it
-                // back as v2, so the v1 reader is never needed for it again.
-                let domain = cells::OWN_PREKEYS_FILE.domain;
-                let slots = min_crypto::at_rest::unseal_legacy_v1(&stored, dek, domain)
-                    .map_err(|_| StoreError::Decrypt)?;
-                self.own_prekeys_save(&slots)?;
-                return Ok(Some(slots));
-            }
-        }
         Ok(Some(
             open_with(self.dek.as_deref(), cells::OWN_PREKEYS_FILE, &stored)?.0,
         ))
@@ -253,30 +242,27 @@ mod tests {
         cleanup(&db);
     }
 
-    /// A sidecar the v1 writer left (golden, sealed under `[0x3D; 32]` and
-    /// opened by the reader before version 2) loads once and is rewritten as
-    /// version 2, so the v1 reader is not needed for it again.
+    /// A sidecar the v1 writer left (golden, sealed under `[0x3D; 32]`) does
+    /// not load and is left as it was: nothing reads v1 any more (TASK-174).
     #[test]
-    fn a_version_1_sidecar_loads_and_is_rewritten_as_version_2() {
+    fn a_version_1_sidecar_is_refused() {
         const V1_DEK: [u8; 32] = [0x3D; 32];
         const V1_SIDECAR: &str = "4d4e4b3101b6f6b90e949aa26d0897a241f11f0f5d1f51216ad6377507ef01be8cafe08a7eb5408f40cb5527f1ce3a0fb0dc0d722f8888d7c9c8ac06b56f9e355c4510cc4a";
         let db = db_path("v1");
         cleanup(&db);
         let store = Store::open(&db, Some(V1_DEK)).unwrap();
         let path = own_prekeys_path_for(&db);
-        std::fs::write(&path, hex::decode(V1_SIDECAR).unwrap()).unwrap();
+        store.own_prekeys_save(SLOTS).unwrap();
+        assert_eq!(
+            store.own_prekeys_load().unwrap().as_deref(),
+            Some(SLOTS),
+            "control: a v2 sidecar loads"
+        );
+        let v1 = hex::decode(V1_SIDECAR).unwrap();
+        std::fs::write(&path, &v1).unwrap();
 
-        assert_eq!(
-            store.own_prekeys_load().unwrap().as_deref(),
-            Some(&b"v1 own prekeys"[..])
-        );
-        let raw = std::fs::read(&path).unwrap();
-        assert!(min_crypto::at_rest::is_sealed(&raw));
-        assert!(!min_crypto::at_rest::is_legacy_v1(&raw), "rewritten as v2");
-        assert_eq!(
-            store.own_prekeys_load().unwrap().as_deref(),
-            Some(&b"v1 own prekeys"[..])
-        );
+        assert!(matches!(store.own_prekeys_load(), Err(StoreError::Decrypt)));
+        assert_eq!(std::fs::read(&path).unwrap(), v1, "left as it was");
         cleanup(&db);
     }
 

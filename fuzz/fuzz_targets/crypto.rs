@@ -15,5 +15,5 @@ fuzz_target!(|data: &[u8]| {
     let _ = min_crypto::propagation::parse_envelope_outer(data);
     let _ = min_crypto::link::open_link(&LINK_BASE, &[0x44; 16], 0, data);
     let _ = min_crypto::aead::open(&[0x55; 32], b"ctx", data);
-    let _ = min_crypto::at_rest::unseal_importing_v1(data, &[0x66; 32], b"d", b"p");
+    let _ = min_crypto::at_rest::unseal(data, &[0x66; 32], b"d", b"p");
 });

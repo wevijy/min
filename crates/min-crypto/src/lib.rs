@@ -2,8 +2,8 @@
 //! Min crypto primitives. WIRE-CRYPTO-2 cutover: wire envelopes (identity /
 //! propagation / …) — XChaCha20-Poly1305 AEAD ([`aead`]) under the suite tag ([`suite`]);
 //! HKDF-SHA256 for derived keys. RNS compatibility on the wire is NOT maintained (hard
-//! cutover). `Token` (AES-256-CBC+HMAC) survives only in at-rest sealing
-//! ([`at_rest`]).
+//! cutover). At-rest sealing ([`at_rest`]) uses the same AEAD; the RNS `Token`
+//! (AES-256-CBC+HMAC) is gone.
 //!
 //! The single-packet envelope on the wire is [`pair_envelope`] (TASK-170 §8):
 //! ```text
@@ -25,25 +25,22 @@ pub mod hkdf_kdf;
 pub mod link;
 pub mod obfs;
 pub mod pair_envelope;
-pub(crate) mod pkcs7;
 pub mod propagation;
 mod pwkdf;
 pub mod recovery;
 pub mod suite;
-pub(crate) mod token;
 pub mod wrapper;
 
 pub use at_rest::{is_sealed, seal, unseal, AtRestError};
 pub use group::{
     open_channel_message, open_group_message, seal_channel_message, seal_group_message,
-    ChannelMsgError, GroupMessage, GroupSecret, GROUP_SECRET_LEN,
+    ChannelMsgError, GroupMessage, GroupSecret, InvalidKeyLength, GROUP_SECRET_LEN,
 };
 pub use link::xor_resource_stream;
 pub use link::{
     derive_session_key, link_nonce_of, open_link, seal_link, LINK_DIR_INITIATOR,
     LINK_DIR_RESPONDER, LINK_SESSION_BASE_LEN,
 };
-pub use token::TokenError;
 
 /// Compare two byte strings in time that depends only on their lengths, for
 /// a value a peer could otherwise learn byte by byte (a proof, a tag).

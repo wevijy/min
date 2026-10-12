@@ -3,8 +3,6 @@
 //!
 //! A cell's place (`table.column`) goes into the AEAD associated data, so a
 //! blob copied into another column fails to open. The domain picks the key.
-//! [`ALL`] is the list the one-shot v1 → v2 reseal walks; a column sealed
-//! anywhere else would be skipped by it, so new sealed columns go here.
 
 /// Where a sealed value lives and which key domain seals it.
 #[derive(Debug, Clone, Copy)]
@@ -48,8 +46,6 @@ macro_rules! cells {
                 place: concat!($table, ".", $column),
             };
         )*
-        /// Every database cell, for the reseal walk.
-        pub(crate) const ALL: &[Cell] = &[$($name),*];
     };
 }
 
@@ -86,8 +82,7 @@ cells! {
     GROUP_PREJOIN_BLOB = "group_prejoin", "blob", GROUP_PREJOIN_DOMAIN;
 }
 
-/// The own-prekeys file. It lives beside the database, so it is not in
-/// [`ALL`]; its loader reseals a v1 file itself.
+/// The own-prekeys file. It lives beside the database, not in a table.
 pub(crate) const OWN_PREKEYS_FILE: Cell = Cell {
     table: "own_prekeys",
     column: "file",
@@ -95,8 +90,7 @@ pub(crate) const OWN_PREKEYS_FILE: Cell = Cell {
     place: "own_prekeys.file",
 };
 
-/// The pair-secrets file, beside the database like the own-prekeys file and
-/// for the same reason; not in [`ALL`].
+/// The pair-secrets file, beside the database like the own-prekeys file.
 pub(crate) const PAIR_SECRETS_FILE: Cell = Cell {
     table: "pair_secrets",
     column: "file",

@@ -97,9 +97,8 @@ pub fn unwrap(blob: &[u8], password: &str) -> Result<[u8; DEK_LEN], RecoveryErro
     }
     let salt = &blob[MAGIC.len() + 1..HEADER_LEN];
     let kek = derive_kek(password.as_bytes(), salt)?;
-    let plain =
-        at_rest::unseal_importing_v1(&blob[HEADER_LEN..], &kek, RECOVERY_DOMAIN, RECOVERY_PLACE)
-            .map_err(|_| RecoveryError::WrongPassword)?;
+    let plain = at_rest::unseal(&blob[HEADER_LEN..], &kek, RECOVERY_DOMAIN, RECOVERY_PLACE)
+        .map_err(|_| RecoveryError::WrongPassword)?;
     plain
         .as_slice()
         .try_into()
@@ -173,22 +172,6 @@ mod tests {
             unwrap(&blob, "passw0rd-strong").unwrap_err(),
             RecoveryError::UnsupportedVersion(0xFF)
         ));
-    }
-
-    #[test]
-    fn recovery_file_written_before_v2_still_opens() {
-        // A recovery file lives off the device and cannot be resealed in
-        // place, so its inner v1 envelope must keep opening on import.
-        let k = dek();
-        let mut salt = [0u8; SALT_LEN];
-        UnwrapErr(SysRng).fill_bytes(&mut salt);
-        let kek = derive_kek(b"passw0rd-strong", &salt).unwrap();
-        let mut blob = Vec::new();
-        blob.extend_from_slice(&MAGIC);
-        blob.push(VERSION);
-        blob.extend_from_slice(&salt);
-        blob.extend_from_slice(&at_rest::seal_legacy_v1(&k, &kek, RECOVERY_DOMAIN));
-        assert_eq!(unwrap(&blob, "passw0rd-strong").unwrap(), k);
     }
 
     #[test]

@@ -1517,9 +1517,8 @@ async fn close_link<T: Transport>(
         let dir = session.role.tx_dir();
         let keys = std::iter::once(&*session.derived_key).chain(pending_base.as_deref());
         for key in keys {
-            if let Ok(pkt) = link_state::build_linkclose_packet(link_id, key, dir) {
-                transport.broadcast(pkt.to_bytes()).await;
-            }
+            let pkt = link_state::build_linkclose_packet(link_id, key, dir);
+            transport.broadcast(pkt.to_bytes()).await;
         }
     }
     forget_link_satellites(

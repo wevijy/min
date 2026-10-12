@@ -204,8 +204,8 @@ fn parsers() -> Vec<Parser> {
         ("crypto::aead::open", |b| {
             let _ = min_crypto::aead::open(&[0x55; 32], b"ctx", b);
         }),
-        ("crypto::at_rest::unseal_importing_v1", |b| {
-            let _ = min_crypto::at_rest::unseal_importing_v1(b, &[0x66; 32], b"d", b"p");
+        ("crypto::at_rest::unseal", |b| {
+            let _ = min_crypto::at_rest::unseal(b, &[0x66; 32], b"d", b"p");
         }),
         ("ratchet::parse_m1", |b| {
             let _ = min_ratchet::link_upgrade::parse_m1(b);

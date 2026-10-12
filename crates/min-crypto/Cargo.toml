@@ -9,8 +9,6 @@ authors.workspace = true
 
 [dependencies]
 min-identity = { path = "../min-identity" }
-aes = { workspace = true }
-cbc = { workspace = true }
 hmac = { workspace = true }
 hkdf = { workspace = true }
 sha2 = { workspace = true }

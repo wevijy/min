@@ -4,8 +4,6 @@
 //! Sources of the expected bytes:
 //! - HKDF-SHA256: RFC 5869 Appendix A.1 and A.3, and `RNS.Cryptography.hkdf`
 //!   from python-rns 1.2.5 (which also reproduces both RFC cases).
-//! - Version 1 at-rest blob: `RNS.Cryptography.Token` from python-rns 1.2.5
-//!   with a fixed IV, keyed by python-rns `hkdf(64, dek, salt=domain)`.
 //! - XChaCha20-Poly1305: draft-irtf-cfrg-xchacha-03 Appendix A.3.1, and the
 //!   Min AEAD wire built in Python from HChaCha20 (checked against the
 //!   draft's section 2.2.1 vector) plus `cryptography`'s ChaCha20Poly1305.
@@ -15,7 +13,7 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use min_crypto::{aead, at_rest, hkdf_kdf};
+use min_crypto::{aead, hkdf_kdf};
 
 fn unhex(s: &str) -> Vec<u8> {
     hex::decode(s).expect("valid hex in a KAT literal")
@@ -60,31 +58,6 @@ fn hkdf_python_rns_two_blocks() {
              5b5ad1a84dc838f84c88b41a85013d591766dfbdb1cc45a0cee02562bed21985"
         )
     );
-}
-
-const V1_PLAINTEXT: &[u8] = b"Min at-rest KAT: python-rns Token reference";
-const V1_DEK: [u8; 32] = [0x5a; 32];
-const V1_DOMAIN: &[u8] = b"min-store-blob-v1";
-const V1_BLOB: &str = "4d4e4b3101a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0232cb814a2bdfa03ca578590ff42d\
-                       2311ffb272bd2309e384e5e79a213ddd7569d714f1d19fc9dcfe501f15b86f162551ec9c\
-                       d0fe5c378f86138bca334b0ea6fd99d29e1f57fbb3210b68681c52e2d1";
-
-#[test]
-fn at_rest_v1_opens_python_rns_token() {
-    let blob = unhex(V1_BLOB);
-    assert!(at_rest::is_legacy_v1(&blob));
-    let opened =
-        at_rest::unseal_legacy_v1(&blob, &V1_DEK, V1_DOMAIN).expect("python-rns blob opens");
-    assert_eq!(opened, V1_PLAINTEXT);
-}
-
-#[test]
-fn at_rest_v1_rejects_flipped_python_rns_token() {
-    // Counter-arm: the same blob with one ciphertext bit flipped must fail
-    // the HMAC, so the positive arm above is not vacuous.
-    let mut blob = unhex(V1_BLOB);
-    blob[30] ^= 0x01;
-    assert!(at_rest::unseal_legacy_v1(&blob, &V1_DEK, V1_DOMAIN).is_err());
 }
 
 #[test]

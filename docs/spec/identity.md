@@ -569,9 +569,8 @@ envelope (§8.2) combines a fresh X25519 exchange with a pair secret that
 travelled once under ML-KEM-1024. A Link that is not upgraded rests on X25519
 alone.
 
-AES-256-CBC + HMAC-SHA256 (the RNS "Token") is not a wire suite. It survives
-only as the version 1 at-rest format, which is read by `unseal_legacy_v1` and
-no longer written (§10).
+AES-256-CBC + HMAC-SHA256 (the RNS "Token") is not a wire suite, and the
+version 1 at-rest format built on it is refused too (§10).
 
 A Resource stream is additionally XORed with an XChaCha20 keystream under a
 key derived from the Link key and a nonce taken from the resource hash. That
@@ -779,8 +778,8 @@ in [prekey-rotation.md](prekey-rotation.md).
   place (a table and column, or a file role) the blob lives in.
   - The key is HKDF(DEK, salt = domain, info = `"min-at-rest-v2-key"`, L = 32).
   - The DEK is 32 bytes.
-  - Version 1 (a Token: AES-256-CBC + HMAC-SHA256 with a 64-byte key) is only
-    read, by `unseal_legacy_v1`; `unseal` rejects it.
+  - Version 1 (a Token: AES-256-CBC + HMAC-SHA256 with a 64-byte key) is not
+    read; `unseal` rejects it as an unsupported version.
   - Domains keep uses apart: `"min-identity-at-rest-v1"` for the identity,
     `"min-store-blob-v1"` for store columns, and `"min-store-own-prekeys-v1"`
     for the prekey sidecar.
@@ -821,9 +820,6 @@ in [prekey-rotation.md](prekey-rotation.md).
 - **Profile codec residue.** The announce profile format still has an ML-KEM
   prekey field. Senders always leave it empty, and receivers do not use it. A
   1568-byte key would not fit in the 512-byte app_data limit anyway.
-- **At-rest legacy.** Version 1 at-rest blobs (AES-256-CBC + HMAC-SHA256) are
-  still readable through `unseal_legacy_v1`; new blobs use the XChaCha20-Poly1305
-  AEAD.
 
 ## 13. Code map
 

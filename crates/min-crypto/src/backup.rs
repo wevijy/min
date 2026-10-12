@@ -11,8 +11,7 @@
 //! project's red line. The cipher is everywhere [`crate::at_rest`] (XChaCha20-Poly1305,
 //! header and the slot under the tag); Argon2id/HKDF derive ONLY the
 //! key-encryption key. A copy written before envelope version 2 (Token,
-//! AES-256-CBC + HMAC-SHA256) is opened on import: the file lives outside the
-//! device, and there is nothing to reseal it in place with.
+//! AES-256-CBC + HMAC-SHA256) is refused on import (TASK-174).
 //!
 //! KEM-DEM construction: a random 32-byte **CEK** seals the content once;
 //! the CEK is wrapped by a single arm under the key
@@ -201,14 +200,14 @@ pub fn unwrap(
 ) -> Result<Vec<u8>, BackupError> {
     let p = parse(blob)?;
     let kek = wrap_kek(passphrase, mnemonic_entropy, p.salt)?;
-    let plain = at_rest::unseal_importing_v1(p.arm, &kek, BACKUP_WRAP_DOMAIN, BACKUP_ARM_PLACE)
+    let plain = at_rest::unseal(p.arm, &kek, BACKUP_WRAP_DOMAIN, BACKUP_ARM_PLACE)
         .map_err(|_| BackupError::WrongSecrets)?;
     let cek: [u8; DEK_LEN] = plain
         .as_slice()
         .try_into()
         .map_err(|_| BackupError::WrongSecrets)?;
     let cek = Zeroizing::new(cek);
-    at_rest::unseal_importing_v1(p.content, &cek, BACKUP_CONTENT_DOMAIN, BACKUP_CONTENT_PLACE)
+    at_rest::unseal(p.content, &cek, BACKUP_CONTENT_DOMAIN, BACKUP_CONTENT_PLACE)
         .map_err(|_| BackupError::Corrupt)
 }
 
@@ -297,26 +296,6 @@ mod tests {
         let p = parse(&blob).unwrap();
         assert_eq!(&p.arm[..4], b"MNK1", "arm is an at_rest envelope");
         assert_eq!(&p.content[..4], b"MNK1", "contents are an at_rest envelope");
-    }
-
-    #[test]
-    fn backup_written_before_v2_still_opens() {
-        // A backup lives off the device and cannot be resealed in place, so
-        // both inner v1 envelopes must keep opening on import.
-        let cek = [0x42u8; DEK_LEN];
-        let mut salt = [0u8; SALT_LEN];
-        UnwrapErr(SysRng).fill_bytes(&mut salt);
-        let kek = wrap_kek(PASS, &entropy(), &salt).unwrap();
-        let arm = at_rest::seal_legacy_v1(&cek, &kek, BACKUP_WRAP_DOMAIN);
-        let content = at_rest::seal_legacy_v1(CONTENT, &cek, BACKUP_CONTENT_DOMAIN);
-        let mut blob = Vec::new();
-        blob.extend_from_slice(&MAGIC);
-        blob.push(VERSION);
-        blob.extend_from_slice(&salt);
-        blob.extend_from_slice(&u16::try_from(arm.len()).unwrap().to_be_bytes());
-        blob.extend_from_slice(&arm);
-        blob.extend_from_slice(&content);
-        assert_eq!(unwrap(&blob, PASS, &entropy()).unwrap(), CONTENT);
     }
 
     #[test]
