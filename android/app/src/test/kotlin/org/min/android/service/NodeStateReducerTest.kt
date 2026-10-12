@@ -284,6 +284,36 @@ class NodeStateReducerTest {
         assertFalse(next.groupMessages.getValue(GID)[0].failed)
     }
 
+    /** TASK-286: the core's asynchronous Failed for a group send marks its bubble. */
+    @Test
+    fun a_failed_receipt_for_a_group_send_marks_its_bubble() {
+        val sent = groupMsg("b").copy(sendId = "gsnd-1")
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a"), sent)))
+        val next = NodeStateReducer.applyGroupSendReceipt(
+            start,
+            NodeEvent.SendReceipt("gsnd-1", SendStatus.Failed("no members reachable")),
+        )
+        val msgs = next.groupMessages.getValue(GID)
+        assertFalse(msgs[0].failed)
+        assertTrue(msgs[1].failed)
+    }
+
+    /** TASK-286: a receipt that is not Failed, or names no group send, changes nothing. */
+    @Test
+    fun other_receipts_leave_group_bubbles_alone() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a").copy(sendId = "gsnd-1"))))
+        assertSame(start, NodeStateReducer.applyGroupSendReceipt(start, NodeEvent.SendReceipt("gsnd-1", SendStatus.Sending)))
+        assertSame(start, NodeStateReducer.applyGroupSendReceipt(start, NodeEvent.SendReceipt("snd-9", SendStatus.Failed("x"))))
+    }
+
+    /** TASK-286: each attempt carries its own send id, recorded on the bubble. */
+    @Test
+    fun a_group_send_attempt_records_its_send_id() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a"))))
+        val next = NodeStateReducer.applyGroupSendId(start, GID, "a", "gsnd-2")
+        assertEquals("gsnd-2", next.groupMessages.getValue(GID)[0].sendId)
+    }
+
     @Test
     fun failure_of_an_unknown_group_message_leaves_state_untouched() {
         val start = NodeUiState(groupMessages = mapOf(GID to listOf(groupMsg("a"))))

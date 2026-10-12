@@ -202,6 +202,30 @@ object NodeStateReducer {
         return state.copy(groupMessages = state.groupMessages + (groupIdHex to out))
     }
 
+    /** TASK-286: record [sendId] as the latest attempt of group message [msgId]. */
+    fun applyGroupSendId(state: NodeUiState, groupIdHex: String, msgId: String, sendId: String): NodeUiState {
+        val list = state.groupMessages[groupIdHex] ?: return state
+        val i = list.indexOfFirst { it.id == msgId }
+        if (i < 0) return state
+        val out = list.toMutableList()
+        out[i] = out[i].copy(sendId = sendId)
+        return state.copy(groupMessages = state.groupMessages + (groupIdHex to out))
+    }
+
+    /**
+     * TASK-286: a `Failed` receipt for one of our group sends marks its bubble.
+     * The handler used to look in the 1-1 chats only, so the bubble kept
+     * "sent" after the core gave up.
+     */
+    fun applyGroupSendReceipt(state: NodeUiState, event: NodeEvent.SendReceipt): NodeUiState {
+        if (event.status !is SendStatus.Failed) return state
+        for ((gid, list) in state.groupMessages) {
+            val msg = list.firstOrNull { it.mine && it.sendId == event.sendId } ?: continue
+            return applyGroupSendFailed(state, gid, msg.id, failed = true)
+        }
+        return state
+    }
+
     /**
      * MSGR-READ: mark our (mine) messages as read. Walk the same
      * chronologically-ascending order as the store, and mark the first

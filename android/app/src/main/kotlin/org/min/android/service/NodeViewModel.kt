@@ -104,6 +104,11 @@ data class GroupMsg(
     val timeMs: Long,
     /** TASK-190: our send of this message failed; the bubble offers a retry. */
     val failed: Boolean = false,
+    /**
+     * TASK-286: the send id of our latest attempt, so the core's asynchronous
+     * `SendReceipt(Failed)` finds the bubble. `null` on received messages.
+     */
+    val sendId: String? = null,
 )
 
 /**
@@ -1467,9 +1472,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun launchGroupSend(gid: String, msg: GroupMsg) {
         val nodeApi = getApplication<MinApp>().nodeRepository
+        // TASK-286: each attempt names itself, so a late Failed of an earlier
+        // attempt cannot mark a retry that is still under way.
+        val sendId = "gsnd-${System.currentTimeMillis()}-${(0 until 0xFFFFFF).random().toString(16)}"
+        _state.update { NodeStateReducer.applyGroupSendId(it, gid, msg.id, sendId) }
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { nodeApi.sendGroupMessage(null, gid, msg.text) }
+                withContext(Dispatchers.IO) { nodeApi.sendGroupMessage(sendId, gid, msg.text) }
             }.onFailure { e ->
                 Timber.w(e, "sendGroupMessage failed")
                 _state.update { NodeStateReducer.applyGroupSendFailed(it, gid, msg.id, failed = true) }
@@ -1998,6 +2007,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Delivered/Failed (Sending → progress keeps going
                 // via ResourceSendProgress events).
                 _state.update { NodeStateReducer.applySendReceiptProgress(it, ev) }
+                _state.update { NodeStateReducer.applyGroupSendReceipt(it, ev) }
                 val status = ev.status
                 if (status is SendStatus.Failed && ev.sendId in state.value.rosterInviteSends) {
                     Timber.w("roster invite not sent: %s", status.reason)
