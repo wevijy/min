@@ -866,6 +866,13 @@ impl GroupEntry {
     }
 }
 
+/// What [`GroupEntry::save_or_rollback`] puts back.
+struct Checkpoint {
+    session: Vec<u8>,
+    dest_hash_map: HashMap<[u8; ADDRESS_LEN], Vec<u8>>,
+    sole_voucher: Option<Vec<u8>>,
+}
+
 /// Saves `entry` at its current epoch with the CAS version it holds.
 fn persist_entry(
     entry: &mut GroupEntry,
@@ -930,6 +937,44 @@ impl GroupEntry {
                 "mls_group_save_cas: {e}"
             ))),
         }
+    }
+
+    /// TASK-276: the state to put back when a save after a mutation fails.
+    fn checkpoint(&self) -> Result<Checkpoint, GroupRegistryError> {
+        Ok(Checkpoint {
+            session: self.session.snapshot()?,
+            dest_hash_map: self.dest_hash_map.clone(),
+            sole_voucher: self.sole_voucher.clone(),
+        })
+    }
+
+    /// Saves at `epoch`; a store error puts the entry back to `pre`. A
+    /// locked store is not an error (see [`Self::save`]), so this is the
+    /// case the journal does not cover: without the rollback RAM would sit
+    /// in an epoch whose Commit was never sent, apart from every peer.
+    fn save_or_rollback(
+        &mut self,
+        group_id: &[u8],
+        store: &mut min_store::Store,
+        epoch: u64,
+        pre: Checkpoint,
+    ) -> Result<(), GroupRegistryError> {
+        let Err(e) = self.save(group_id, store, epoch) else {
+            return Ok(());
+        };
+        match Session::from_snapshot(&pre.session) {
+            Ok(session) => {
+                self.session = session;
+                self.dest_hash_map = pre.dest_hash_map;
+                self.sole_voucher = pre.sole_voucher;
+            }
+            Err(rollback) => tracing::warn!(
+                group = %hex::encode(group_id),
+                error = ?rollback,
+                "TASK-276: session rollback after a failed save failed",
+            ),
+        }
+        Err(e)
     }
 
     /// The sealed-blob contents of this entry: the session snapshot and the
@@ -4144,6 +4189,7 @@ impl GroupRegistry {
         // and the not-yet-added newcomer — this is exactly the audience of the Commit
         // fan-out). For F4 (initial add) the list is empty.
         let existing_members_credentials = entry.session.other_members_credentials();
+        let pre = entry.checkpoint()?;
 
         // add_member itself merges the pending commit (min_ratchet:412-414) ⇒ the
         // epoch is incremented (F4 initial → 1; F6 S2 add-to-existing
@@ -4206,7 +4252,12 @@ impl GroupRegistry {
         entry
             .dest_hash_map
             .insert(source, new_member_credential.clone());
-        entry.save(&pending.group_id, store, new_epoch)?;
+        if let Err(e) = entry.save_or_rollback(&pending.group_id, store, new_epoch, pre) {
+            // The Add is undone, so the invite is still owed: its retry
+            // asks for a key package again.
+            self.pending_invites.insert(key, pending);
+            return Err(e);
+        }
 
         Ok(Some(HandleKpRespOut {
             group_id: pending.group_id,
@@ -4833,6 +4884,11 @@ impl GroupRegistry {
             return Ok(CommitStep::Dropped);
         }
         let new_epoch = entry.session.current_epoch();
+        let pre = Checkpoint {
+            session: pre_gate,
+            dest_hash_map: entry.dest_hash_map.clone(),
+            sole_voucher: entry.sole_voucher.clone(),
+        };
         // A commit that landed is signed by its committer,
         // so any committer but the inviter confirms the group.
         if entry
@@ -4843,7 +4899,8 @@ impl GroupRegistry {
             entry.sole_voucher = None;
         }
 
-        entry.save(&group_id, store, new_epoch)?;
+        // Rolled back, the same bytes land again on their repeat.
+        entry.save_or_rollback(&group_id, store, new_epoch, pre)?;
 
         Ok(CommitStep::Applied(HandleCommitOut {
             group_id,
@@ -5066,6 +5123,7 @@ impl GroupRegistry {
         }
 
         let holders_pre = entry.role_holders();
+        let pre = entry.checkpoint()?;
         let commit_bytes = entry.session.remove_member_by_identity(&cred)?;
         let new_epoch = entry.session.current_epoch();
         let role_changes = role_diff(&holders_pre, &entry.role_holders());
@@ -5077,7 +5135,7 @@ impl GroupRegistry {
         // Map: remove the freed dest_hash.
         entry.dest_hash_map.remove(&member_dest_hash);
 
-        entry.save(group_id, store, new_epoch)?;
+        entry.save_or_rollback(group_id, store, new_epoch, pre)?;
 
         Ok(RemoveOutcome {
             commit_bytes,
@@ -5194,10 +5252,11 @@ impl GroupRegistry {
             .map_err(|e| GroupRegistryError::Registry(format!("change_role: {}", e.0)))?;
 
         let holders_pre = entry.role_holders();
+        let pre = entry.checkpoint()?;
         let commit_bytes = entry.session.commit_role_registry(&registry)?;
         let new_epoch = entry.session.current_epoch();
         let role_changes = role_diff(&holders_pre, &entry.role_holders());
-        persist_entry(entry, group_id, store)?;
+        entry.save_or_rollback(group_id, store, new_epoch, pre)?;
         Ok(Some(RoleChangeOutcome {
             commit_bytes,
             fanout_targets: entry.session.other_members_credentials(),
@@ -7692,6 +7751,84 @@ mod tests {
         let mut reg = GroupRegistry::new();
         let res = reg.remove_member(&me, b"never-exists", [0u8; ADDRESS_LEN], &mut store);
         assert!(res.is_err(), "unknown group_id → Err");
+    }
+
+    /// Another writer moves the stored row on, so the next CAS save is
+    /// refused with an error that is not `Locked`.
+    fn move_row_behind_the_entry(store: &mut min_store::Store, gid: &[u8]) {
+        let row = store.mls_group_load(gid).unwrap().expect("the group row");
+        store
+            .mls_group_save_cas(
+                gid,
+                &row.credential_pk,
+                &row.blob,
+                row.epoch,
+                row.previous_membership,
+                row.version,
+            )
+            .unwrap();
+    }
+
+    /// TASK-276 acceptance #2: a save refused after the Add leaves the epoch
+    /// where it was and the invite still owed. Before, RAM moved to the next
+    /// epoch with a Commit and Welcome nobody was sent.
+    #[test]
+    fn a_failed_save_undoes_the_add() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
+        let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .expect("create_group");
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .expect("kp_req");
+        let epoch = alice_reg.session(&gid).unwrap().current_epoch();
+        move_row_behind_the_entry(&mut alice_store, &gid);
+
+        let res = alice_reg.handle_kp_response(bob_dest, &bob_kp, &mut alice_store);
+        assert!(matches!(res, Err(GroupRegistryError::Store(_))), "{res:?}");
+        assert_eq!(alice_reg.session(&gid).unwrap().current_epoch(), epoch);
+        assert_eq!(alice_reg.pending_count(), 1, "the invite is still owed");
+    }
+
+    /// TASK-276: the same for a Remove.
+    #[test]
+    fn a_failed_save_undoes_the_remove() {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let bob_dest: [u8; ADDRESS_LEN] = bob.public().hash();
+        let mut alice_store = min_store::Store::open_in_memory().expect("alice store");
+        let mut alice_reg = GroupRegistry::new();
+        let mut bob_reg = GroupRegistry::new();
+        let gid = alice_reg
+            .create_group(&alice, &[bob_dest], &mut alice_store, 1_000)
+            .expect("create_group");
+        let bob_kp = bob_reg
+            .handle_kp_request(&bob, alice.public().hash(), 1_000)
+            .expect("kp_req");
+        alice_reg
+            .handle_kp_response(bob_dest, &bob_kp, &mut alice_store)
+            .expect("kp_resp ok")
+            .expect("some out");
+        let epoch = alice_reg.session(&gid).unwrap().current_epoch();
+        move_row_behind_the_entry(&mut alice_store, &gid);
+
+        let res = alice_reg.remove_member(&alice, &gid, bob_dest, &mut alice_store);
+        assert!(matches!(res, Err(GroupRegistryError::Store(_))), "{res:?}");
+        assert_eq!(alice_reg.session(&gid).unwrap().current_epoch(), epoch);
+        assert_eq!(
+            alice_reg
+                .session(&gid)
+                .unwrap()
+                .other_members_credentials()
+                .len(),
+            1,
+            "Bob is still a member"
+        );
     }
 
     #[test]
