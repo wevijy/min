@@ -98,7 +98,10 @@ pub use events::{
     RosterCreatedInfo, RosterInfo, RosterMemberInfo, RosterPostOutcome, SendStatus,
 };
 use history::*;
-pub use history::{AttachmentBlob, GroupHistoryItem, HistoryItem, MsgStatus, SearchHit};
+pub use history::{
+    AttachmentBlob, GroupHistoryItem, HistoryItem, MsgStatus, SearchCursor, SearchHit, SearchPage,
+    SearchScanPosition,
+};
 use identity_files::*;
 use pending_drain::*;
 use tcp_peer::*;

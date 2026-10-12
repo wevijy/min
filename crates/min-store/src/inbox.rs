@@ -7,6 +7,11 @@ use rusqlite::params;
 use crate::cells::{self, AttachCells};
 use crate::{ReactionSide, Result, Store};
 
+/// A `(timestamp, id)` bound past every row: a list that starts here starts
+/// at the newest row. Both columns are `NOT NULL`, so the row-value
+/// comparison never drops a row.
+pub(crate) const NEWEST: (i64, i64) = (i64::MAX, i64::MAX);
+
 /// One incoming message as read back from the `inbox` table, with sealed
 /// columns already opened.
 #[derive(Debug, Clone)]
@@ -306,7 +311,7 @@ impl Store {
     /// Returns the last `limit` messages (newest first). Decrypts
     /// sealed columns; an unsealed value under a DEK is `StoreError::Decrypt`.
     pub fn inbox_list(&self, limit: usize) -> Result<Vec<InboxEntry>> {
-        self.inbox_list_inner(limit, true)
+        self.inbox_list_inner(limit, true, NEWEST)
     }
 
     /// PROD-ANDROID-ATTACH-RAM: like [`Store::inbox_list`], but WITHOUT decrypting
@@ -317,10 +322,26 @@ impl Store {
     /// columns (content/title/reply_quote/edit/file_name) are decrypted as
     /// usual (they are small).
     pub fn inbox_list_lite(&self, limit: usize) -> Result<Vec<InboxEntry>> {
-        self.inbox_list_inner(limit, false)
+        self.inbox_list_inner(limit, false, NEWEST)
     }
 
-    fn inbox_list_inner(&self, limit: usize, load_bytes: bool) -> Result<Vec<InboxEntry>> {
+    /// Like [`Store::inbox_list_lite`], but only the rows strictly older than
+    /// `before` = `(received_at_ms, id)` in the list order: where a search
+    /// page resumes after the previous one.
+    pub(crate) fn inbox_list_lite_older_than(
+        &self,
+        before: (i64, i64),
+        limit: usize,
+    ) -> Result<Vec<InboxEntry>> {
+        self.inbox_list_inner(limit, false, before)
+    }
+
+    fn inbox_list_inner(
+        &self,
+        limit: usize,
+        load_bytes: bool,
+        before: (i64, i64),
+    ) -> Result<Vec<InboxEntry>> {
         // Blob columns (image_bytes/file_bytes) are selected ONLY with load_bytes
         // (last — the indices of the fixed columns do not depend on the mode).
         // Sizes via length() — cheap, without reading the blob into memory.
@@ -331,19 +352,21 @@ impl Store {
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
                     image_bytes, file_bytes \
-             FROM inbox ORDER BY received_at_ms DESC LIMIT ?1"
+             FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
+             ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         } else {
             "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
                     CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes) \
-             FROM inbox ORDER BY received_at_ms DESC LIMIT ?1"
+             FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
+             ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         };
         let raw: Vec<RawInbox> = {
             let mut stmt = self.conn.prepare(sql)?;
             let rows = stmt
-                .query_map(params![limit as i64], |row| {
+                .query_map(params![limit as i64, before.0, before.1], |row| {
                     let from_blob: Vec<u8> = row.get(1)?;
                     let from_hash: [u8; ADDRESS_LEN] =
                         from_blob.try_into().map_err(|v: Vec<u8>| {

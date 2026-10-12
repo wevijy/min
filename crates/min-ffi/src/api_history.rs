@@ -204,28 +204,24 @@ impl NodeApi {
     /// (decryption at the moment of the query). `limit` — the maximum number of matches; an empty
     /// query → `Ok(vec![])`. Returns the freshest first. On a locked Store
     /// (`SEC-9`) it returns `FfiError::Store` (the search is honestly refused, without plaintext).
+    ///
+    /// One call searches one page of the newest messages: `cursor` `None`
+    /// starts at the newest, the page's `next` continues into older ones and
+    /// is `None` once everything kept has been searched.
     pub fn search_messages(
         &self,
         identity: String,
         query: String,
         limit: u32,
-    ) -> Result<Vec<SearchHit>, FfiError> {
+        cursor: Option<SearchCursor>,
+    ) -> Result<SearchPage, FfiError> {
         let store_path = self.store_path(&identity)?;
         let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
-        let hits = store
-            .search_messages(&query, limit as usize)
+        let page = store
+            .search_messages(&query, limit as usize, cursor.map(Into::into))
             .map_err(|e| FfiError::Store(e.to_string()))?;
-        Ok(hits
-            .into_iter()
-            .map(|h| SearchHit {
-                peer_hash_hex: hex::encode(h.peer_hash),
-                mine: h.mine,
-                text: String::from_utf8_lossy(&h.text).into_owned(),
-                timestamp_ms: h.timestamp_ms,
-                lxmf_timestamp_f64: h.lxmf_timestamp_f64,
-            })
-            .collect())
+        Ok(page.into())
     }
 
     /// Unit 13: the same search, but INSIDE one chat. The narrowing is done by the Store
@@ -233,31 +229,24 @@ impl NodeApi {
     /// UI side is not allowed: `limit` cuts it by time across all chats, and the match of the
     /// needed chat disappears as soon as a neighbouring chat fills `limit` with fresh entries
     /// (measurement `arm_before_narrowing_outside_loses_the_chat` in min-store).
-    /// `peer_hash_hex` — the same chat key as for `history()`.
+    /// `peer_hash_hex` — the same chat key as for `history()`. Paged like
+    /// `search_messages`; `scanned` counts only this chat's messages.
     pub fn search_messages_in_chat(
         &self,
         identity: String,
         peer_hash_hex: String,
         query: String,
         limit: u32,
-    ) -> Result<Vec<SearchHit>, FfiError> {
+        cursor: Option<SearchCursor>,
+    ) -> Result<SearchPage, FfiError> {
         let peer = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
         let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
             .map_err(|e| FfiError::Store(e.to_string()))?;
-        let hits = store
-            .search_messages_in_chat(peer, &query, limit as usize)
+        let page = store
+            .search_messages_in_chat(peer, &query, limit as usize, cursor.map(Into::into))
             .map_err(|e| FfiError::Store(e.to_string()))?;
-        Ok(hits
-            .into_iter()
-            .map(|h| SearchHit {
-                peer_hash_hex: hex::encode(h.peer_hash),
-                mine: h.mine,
-                text: String::from_utf8_lossy(&h.text).into_owned(),
-                timestamp_ms: h.timestamp_ms,
-                lxmf_timestamp_f64: h.lxmf_timestamp_f64,
-            })
-            .collect())
+        Ok(page.into())
     }
 
     /// PROD-ANDROID-ATTACH-RAM: lazily load the bytes of the attachment of ONE row of
