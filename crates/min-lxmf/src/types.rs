@@ -6,11 +6,6 @@ use thiserror::Error;
 #[allow(unused_imports)]
 use crate::*;
 
-/// MSGR-REACT: the atomic pair `(target_ts, emoji)` from `fields[0xFD]`
-/// (Min extension). Constructed only if BOTH keys
-/// (`min:react_t` + `min:react_e`) are present and target_ts is finite;
-/// otherwise `None` in [`LxmfMessage::reaction`]. `emoji == ""` =
-/// a semantic unreact (an explicit removal).
 /// MSGR-EDITDEL B2: the pair (target_ts, new_content) from `fields[0xFD]`
 /// (`min:edit_t`+`min:edit_c`). Atomic: both keys are mandatory (forward-
 /// compat — a single one ⇒ malformed ⇒ ignored).
@@ -23,8 +18,11 @@ pub struct EditRef {
     pub new_content: String,
 }
 
-/// A reaction from `fields[0xFD]` (`min:react_t` + `min:react_e`): the
-/// message it targets and the emoji.
+/// MSGR-REACT: the atomic pair `(target_ts, emoji)` from `fields[0xFD]`
+/// (Min extension). Constructed only if BOTH keys
+/// (`min:react_t` + `min:react_e`) are present and target_ts is finite;
+/// otherwise `None` in [`LxmfMessage::reaction`]. `emoji == ""` =
+/// a semantic unreact (an explicit removal).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReactionRef {
     /// The LXMF wire timestamp of the message being reacted to (f64

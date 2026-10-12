@@ -8,6 +8,17 @@ use super::*;
 
 /// Sending side of the node's event lanes: the bounded `events` lane, the
 /// optional unbounded `receipts` lane, and the shared [`Metrics`] counters.
+///
+/// Two lanes for `NodeEvent` (PROD-FFI-DROP-PATHS #2). `events` is bounded
+/// (`EVENTS_BUFFER`) and drops on overflow (a slow consumer gets a warn and a
+/// drop; the loop never blocks). `receipts` is the unbounded reliable lane
+/// for the events whose loss changes behaviour or strands a status — the
+/// list and the reason for each is `event_band`. Its `send` never blocks the
+/// loop and never drops, so its size is bounded by what feeds it: our own
+/// sends for receipts, and for the events a remote node triggers, the bound
+/// of their own path (TASK-209: roster invites by
+/// `crate::roster_prompts`). `receipts == None` (tests/CLI) sends reliable
+/// events to the `events` lane best-effort (one observable channel).
 #[derive(Clone)]
 pub struct EventSink {
     events: mpsc::Sender<NodeEvent>,
@@ -734,9 +745,6 @@ impl EventSink {
             .fetch_add(count as u64, Ordering::Relaxed);
     }
 
-    /// `COLD-START-STALL-UNDER-LOSS`: publish the number of handshakes accumulated by the registry
-    /// that were removed on exhaustion of the retransmits. The counter is cumulative,
-    /// so `store`, not `fetch_add`: the registry is its only owner.
     /// TASK-177: a 1-1 session dropped for a rolled-back peer.
     pub(crate) fn note_ratchet_stale_sender(&self) {
         self.metrics
@@ -744,8 +752,9 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Publishes the registry's cumulative count of handshakes removed on
-    /// exhausted retransmits; `store`, since the registry owns the total.
+    /// `COLD-START-STALL-UNDER-LOSS`: publish the number of handshakes accumulated by the registry
+    /// that were removed on exhaustion of the retransmits. The counter is cumulative,
+    /// so `store`, not `fetch_add`: the registry is its only owner.
     pub fn set_ratchet_hs_exhausted(&self, total: u64) {
         self.metrics
             .ratchet_hs_exhausted

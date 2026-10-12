@@ -20,16 +20,6 @@
 
 use super::*;
 
-/// Two lanes for `NodeEvent` (PROD-FFI-DROP-PATHS #2). `events` is bounded
-/// (`EVENTS_BUFFER`) and drops on overflow (a slow consumer gets a warn and a
-/// drop; the loop never blocks). `receipts` is the unbounded reliable lane
-/// for the events whose loss changes behaviour or strands a status — the
-/// list and the reason for each is `event_band`. Its `send` never blocks the
-/// loop and never drops, so its size is bounded by what feeds it: our own
-/// sends for receipts, and for the events a remote node triggers, the bound
-/// of their own path (TASK-209: roster invites by
-/// `crate::roster_prompts`). `receipts == None` (tests/CLI) sends reliable
-/// events to the `events` lane best-effort (one observable channel).
 /// PROD-OBS-CRASH Part 2: lifetime observability counters of the node (atomics,
 /// incremented from `node_loop` without locks). Counted at the single choke point
 /// [`emit`], by [`NodeEvent`] variant ⇒ no cascade of signatures across the send/receive

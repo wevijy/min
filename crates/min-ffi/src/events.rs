@@ -374,7 +374,7 @@ pub enum NodeEvent {
     },
     /// MSGR-ATTACH-progress-rx: RECEIVE progress of a large attachment
     /// (Resource-over-Link, recipient-side). `progress ∈ [0.0..1.0]`.
-    /// The receiver has no send_id; the key is `rhash_hex` (32 hex chars).
+    /// The receiver has no send_id; the key is `rhash_hex` (32 bytes, 64 hex chars).
     /// The UI draws a placeholder on the first event and removes it on the next
     /// LxmfReceived from the same source (when the payload has assembled).
     ResourceReceiveProgress {
@@ -519,7 +519,7 @@ pub enum NodeEvent {
     },
     /// GROUP-leave-wire S2: the owner received a "I am leaving" signal from a member.
     /// node.rs has already run `roster_remove_member`. The UI updates the list.
-    /// `member_source_hash_hex` = truncated 16B dest_hash of the sender.
+    /// `member_source_hash_hex` = dest_hash of the sender (`ADDRESS_LEN` bytes, hex).
     RosterMemberLeft {
         /// The roster, hex.
         roster_id_hex: String,
@@ -529,7 +529,7 @@ pub enum NodeEvent {
     /// `ONBOARD-3` join-wire: the owner checked the invite signature in the join request
     /// and entered the one who joined via the link as a member (node.rs has already run
     /// `roster_add_member`). The UI updates the members list.
-    /// `member_source_hash_hex` = truncated 16B dest_hash of the joiner.
+    /// `member_source_hash_hex` = dest_hash of the joiner (`ADDRESS_LEN` bytes, hex).
     RosterMemberJoined {
         /// The roster, hex.
         roster_id_hex: String,

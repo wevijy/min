@@ -710,20 +710,6 @@ pub fn relay_announce(
     }
 }
 
-/// Prepare a relayed copy of a data packet. Returns `None` if hops are exceeded
-/// or the copy does not fit the MTU.
-///
-/// `RELAY-DOES-NOT-CHECK-MTU`: `ensure_within_mtu`/`ensure_relayable`
-/// exist, but all their sites stand on SENDING — on the relay path there was not
-/// one. `DataPacket::from_bytes` checks only the lower bounds, so
-/// a single oversize Data frame (the only length-variable entity on
-/// this path: the announce has its own `app_data` ceiling, path-request and
-/// link-request have fixed length) was relayed by every node of the segment with
-/// `transport.mode != Off`.
-///
-/// Measured by [`DataPacket::wire_len`], not `to_bytes().len()`: serialization
-/// here would be superfluous — the caller assembles the bytes itself, and only if the packet
-/// passed.
 /// Whether the already relayed copy exceeds the wire budget — and by how much.
 ///
 /// As a separate function, because the decision "drop or count" is made by the
@@ -738,6 +724,18 @@ pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
 /// Prepare a relayed copy of a data packet: `hops` + 1 and our transport id.
 /// `None` when the hops are exhausted or the copy is past
 /// [`min_packet::mtu::RELAYED_WIRE_MAX`] (see [`oversize_for_relay`]).
+///
+/// `RELAY-DOES-NOT-CHECK-MTU`: `ensure_within_mtu`/`ensure_relayable`
+/// exist, but all their sites stand on SENDING — on the relay path there was not
+/// one. `DataPacket::from_bytes` checks only the lower bounds, so
+/// a single oversize Data frame (the only length-variable entity on
+/// this path: the announce has its own `app_data` ceiling, path-request and
+/// link-request have fixed length) was relayed by every node of the segment with
+/// `transport.mode != Off`.
+///
+/// Measured by [`DataPacket::wire_len`], not `to_bytes().len()`: serialization
+/// here would be superfluous — the caller assembles the bytes itself, and only if the packet
+/// passed.
 pub fn prepare_relayed_data(
     src: &DataPacket,
     our_transport_id: [u8; ADDRESS_LEN],

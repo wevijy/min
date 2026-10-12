@@ -49,7 +49,7 @@ pub enum MsgStatus {
 /// F5-group-history-ffi: one row of group history from `group_inbox`
 /// (incoming MLS app-msg + outgoing SendGroupMessage in one table,
 /// `mine` discriminator). Android maps it to `GroupChatMsg` (mine→right,
-/// !mine→left). Sender = LXMF dest_hash of the sender (16B hex).
+/// !mine→left). Sender = LXMF dest_hash of the sender (`ADDRESS_LEN` bytes, hex).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct GroupHistoryItem {
     /// The group this message belongs to, hex.

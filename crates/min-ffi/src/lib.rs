@@ -155,11 +155,11 @@ pub enum FfiError {
     Identity(String),
     /// The target already exists: an identity name, its directory, or a
     /// file the call would have to overwrite. The message names it.
-    #[error("identity already exists: {0}")]
+    #[error("already exists: {0}")]
     AlreadyExists(String),
     /// The named identity, roster, channel or record does not exist on this
     /// device. The message names what was looked up.
-    #[error("identity not found: {0}")]
+    #[error("not found: {0}")]
     NotFound(String),
     /// A file-system operation failed, or a background task running the
     /// call could not be joined.

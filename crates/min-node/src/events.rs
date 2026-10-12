@@ -214,10 +214,9 @@ pub enum NodeEvent {
         /// A short diagnostic.
         reason: String,
     },
-    /// A-S1 S3: the responder detected MLS-state drift via the peer's restored LR.
-    /// The epochs match, but the `state_fingerprint` diverges — typically from an
-    /// orphan Commit on one of the sides. **Silent on the wire** (no LP is
-    /// sent); the UI should offer the user a `ResetRatchet` (S4
+    /// A-S1: the session with a peer diverged — several of its messages in a
+    /// row did not open (`app_recv.rs`, `emit_session_desync`). **Silent on
+    /// the wire** (nothing is sent); the UI should offer the user a `ResetRatchet` (S4
     /// dialog). `peer_credential_pk` = the key in the peer's `mls_state` on our
     /// side (for addressing the reset command).
     SessionDesyncDetected {
@@ -1270,8 +1269,9 @@ pub enum NodeCommand {
         /// The peer's bound ML-DSA-65 public key, when known.
         responder_mldsa_pub: Option<Box<[u8; min_identity::ML_DSA_65_PUB_LEN]>>,
     },
-    /// `LINK-PQ-UPGRADE` §9: raise a classical Link to the `lxmf.propagation`
-    /// destination `dest_hash` and upgrade it in place. The outcome is
+    /// `LINK-PQ-UPGRADE` §9: raise a classical Link to the destination
+    /// `dest_hash` (`lxmf.propagation` or `lxmf.delivery`, as `leg` says) and
+    /// upgrade it in place. The outcome is
     /// `LinkPqUpgraded` (with `LinkEstablished`) or `LinkPqUpgradeFailed`;
     /// what the Link then carries is the caller's (commit 3). `leg` names the
     /// destination this node acts for, and with it whether M1 carries a peer
@@ -1979,7 +1979,7 @@ pub struct LxmfOutcome {
     pub roster_remove: Option<RosterRemoveRef>,
     /// `ONBOARD-3` join-wire: `Some(sig)` (`min:rost_join`) ⇒ the sender
     /// joined via a link and asks the owner to enrol them in the roster named
-    /// by the paired `channel_id`. Applies [`crate::roster_join`]. SEC-5 strip.
+    /// by the paired `channel_id`. Applies `crate::roster_join`. SEC-5 strip.
     pub roster_join_sig: Option<[u8; min_lxmf::ROSTER_JOIN_SIG_LEN]>,
     /// GROUP-FS F3/F4: `true` ⇒ the peer requested a KeyPackage from us
     /// (`min:kp_req`). node.rs resolves it through the singleton Identity in

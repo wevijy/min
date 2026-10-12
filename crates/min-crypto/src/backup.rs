@@ -96,7 +96,7 @@ pub enum BackupError {
     WrongSecrets,
     /// The arm opened, but the content did not: the blob is corrupted or
     /// its content was substituted.
-    #[error("arm opened, but contents failed HMAC (corruption/substitution)")]
+    #[error("arm opened, but contents failed authentication (corruption/substitution)")]
     Corrupt,
     /// Argon2id refused its parameters or output buffer; carries its message.
     #[error("argon2 error (parameters/buffer): {0}")]
