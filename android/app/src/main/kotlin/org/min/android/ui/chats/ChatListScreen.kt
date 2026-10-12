@@ -183,7 +183,7 @@ fun ChatListScreen(
             },
             confirmButton = {
                 DialogPrimaryButton(onClick = {
-                    nodeVm.acceptInviteByQr(
+                    nodeVm.groups.acceptInviteByQr(
                         invite.inviterHashHex,
                         invite.inviterKeyHex,
                         invite.groupIdHex,
@@ -341,14 +341,14 @@ fun ChatListScreen(
                     items(ui.pendingGroupInvites, key = { "invite:" + it.senderHex }) { invite ->
                         GroupInviteRow(
                             invite = invite,
-                            onAnswer = { accept -> nodeVm.answerGroupInvite(invite.senderHex, accept) },
+                            onAnswer = { accept -> nodeVm.groups.answerGroupInvite(invite.senderHex, accept) },
                         )
                     }
                     if (ui.refusedGroupInvites > 0L) {
                         item(key = "group-invites-refused") {
                             RefusedInvitesRow(
                                 count = ui.refusedGroupInvites,
-                                onClear = { nodeVm.clearRefusedGroupInvites() },
+                                onClear = { nodeVm.groups.clearRefusedGroupInvites() },
                             )
                         }
                     }

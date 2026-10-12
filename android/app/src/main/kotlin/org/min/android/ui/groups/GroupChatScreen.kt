@@ -97,7 +97,7 @@ fun GroupChatScreen(
     val groupIsOpen = state.groupOpen[gid] ?: false
     // The roles snapshot also says whether only the inviter has
     // confirmed this group; ask for it when the chat opens.
-    LaunchedEffect(gid) { nodeVm.loadGroupRoles(gid) }
+    LaunchedEffect(gid) { nodeVm.groups.loadGroupRoles(gid) }
     val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen)
     // F8 S4: after the GroupLeft event NodeViewModel removes the gid from
     // state.groups — this is the navigate-back signal. A guard against a false positive
@@ -141,7 +141,7 @@ fun GroupChatScreen(
                     onOpen = {
                         // `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`: the blocklist is
                         // empty after a restart; ask the node before it is read.
-                        nodeVm.loadGroupBlocklist(gid)
+                        nodeVm.groups.loadGroupBlocklist(gid)
                         menuOpen = true
                     },
                     onDismiss = { menuOpen = false },
@@ -151,13 +151,13 @@ fun GroupChatScreen(
                     hasBlocked = !state.groupBlocked[gid].isNullOrEmpty(),
                     muted = muted,
                     onMembers = {
-                        nodeVm.loadGroupRoles(gid)
+                        nodeVm.groups.loadGroupRoles(gid)
                         showMembers = true
                     },
                     onAddMember = { showAddMember = true },
                     onInviteQr = {
                         // F10 S4b: token one-shot; each showing is a new QR.
-                        nodeVm.generateInviteToken(gid)
+                        nodeVm.groups.generateInviteToken(gid)
                         showInviteQr = true
                     },
                     onRemoveMember = { showRemoveMember = true },
@@ -201,13 +201,13 @@ fun GroupChatScreen(
                         GroupBubble(
                             msg = msg,
                             nameFor = nodeVm::contactName,
-                            onRetry = { nodeVm.retryGroupMessage(gid, msg) },
+                            onRetry = { nodeVm.groups.retryGroupMessage(gid, msg) },
                         )
                     }
                 }
             }
         }
-        GroupComposer(onSend = { text -> nodeVm.sendGroupMessage(gid, text) })
+        GroupComposer(onSend = { text -> nodeVm.groups.sendGroupMessage(gid, text) })
     }
 
     if (showAddMember) {
@@ -222,7 +222,7 @@ fun GroupChatScreen(
             candidates = candidates,
             onDismiss = { showAddMember = false },
             onAdd = { selected ->
-                selected.forEach { hash -> nodeVm.addGroupMember(gid, hash) }
+                selected.forEach { hash -> nodeVm.groups.addGroupMember(gid, hash) }
                 showAddMember = false
             },
         )
@@ -254,8 +254,8 @@ fun GroupChatScreen(
             members = rows,
             selfDestHex = me ?: "",
             selfRole = role,
-            onChangeRole = { hash, newRole -> nodeVm.changeGroupRole(gid, hash, newRole) },
-            onKick = { hash -> nodeVm.removeGroupMember(gid, hash) },
+            onChangeRole = { hash, newRole -> nodeVm.groups.changeGroupRole(gid, hash, newRole) },
+            onKick = { hash -> nodeVm.groups.removeGroupMember(gid, hash) },
             onDismiss = { showMembers = false },
         )
     }
@@ -269,7 +269,7 @@ fun GroupChatScreen(
             members = members,
             onDismiss = { showRemoveMember = false },
             onRemove = { selected ->
-                selected.forEach { hash -> nodeVm.removeGroupMember(gid, hash) }
+                selected.forEach { hash -> nodeVm.groups.removeGroupMember(gid, hash) }
                 showRemoveMember = false
             },
         )
@@ -281,7 +281,7 @@ fun GroupChatScreen(
             onDismiss = { showLeaveConfirm = false },
             onConfirm = {
                 showLeaveConfirm = false
-                nodeVm.leaveGroup(gid)
+                nodeVm.groups.leaveGroup(gid)
                 // nav-back is done by LaunchedEffect(groupStillExists), when the
                 // GroupLeft event updates state.groups.
             },
@@ -301,7 +301,7 @@ fun GroupChatScreen(
             members = candidates,
             onDismiss = { showBlockMember = false },
             onRemove = { selected ->
-                selected.forEach { hash -> nodeVm.blockGroupMember(gid, hash) }
+                selected.forEach { hash -> nodeVm.groups.blockGroupMember(gid, hash) }
                 showBlockMember = false
             },
             title = stringResource(R.string.group_block_title),
@@ -317,7 +317,7 @@ fun GroupChatScreen(
             members = items,
             onDismiss = { showUnblockMember = false },
             onRemove = { selected ->
-                selected.forEach { hash -> nodeVm.unblockGroupMember(gid, hash) }
+                selected.forEach { hash -> nodeVm.groups.unblockGroupMember(gid, hash) }
                 showUnblockMember = false
             },
             title = stringResource(R.string.group_unblock_title),

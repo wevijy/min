@@ -268,7 +268,7 @@ data class NodeUiState(
      * hex). Accumulated incrementally from `GroupMemberBlocked`/`Unblocked`
      * events. The UI marks blocked members in the RemoveMember/AddMember dialogs
      * and shows a chip toast "X — blocked" on `BlockedReject`.
-     * Empty at process start; [NodeViewModel.loadGroupBlocklist] hydrates it
+     * Empty at process start; [GroupActions.loadGroupBlocklist] hydrates it
      * from the node (`GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`).
      */
     val groupBlocked: Map<String, Set<String>> = emptyMap(),
@@ -325,7 +325,7 @@ data class NodeUiState(
      * `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: group invitations nobody pinned
      * (`NodeEvent.GroupInviteOffered`), waiting for an answer — at most one per
      * sender, and the core holds at most 16 of them. The node has joined
-     * nothing: the group appears only after [NodeViewModel.answerGroupInvite]
+     * nothing: the group appears only after [GroupActions.answerGroupInvite]
      * with `accept = true`. **No notification is raised for these** — they are
      * a row in the list and a counter, and that is deliberate.
      */
