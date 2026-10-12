@@ -3232,10 +3232,18 @@ impl GroupRegistry {
             return Ok(InviteAnswer::Refused);
         }
         let joined = self.join_welcome(me, &offer.welcome_bytes, store);
-        if let Ok(out) = &joined {
+        match &joined {
             // Nothing verified who owns this group: the user vouched for the
             // sender, not for the binding.
-            self.unverified_owner_groups.insert(out.group_id.clone());
+            Ok(out) => {
+                self.unverified_owner_groups.insert(out.group_id.clone());
+            }
+            // TASK-289: the store refused, not the Welcome; the question
+            // stays for another yes, its init key kept by `join_welcome`.
+            Err(GroupRegistryError::Store(_)) => {
+                self.pending_invite_offers.insert(*sender, offer);
+            }
+            Err(_) => {}
         }
         self.persist_prejoin(me, store);
         joined.map(|out| InviteAnswer::Joined(Box::new(out)))
@@ -4297,6 +4305,43 @@ impl GroupRegistry {
         welcome_bytes: &[u8],
         store: &mut min_store::Store,
     ) -> Result<HandleWelcomeOut, GroupRegistryError> {
+        let mut processed = false;
+        let joined = self.join_welcome_keeping_key(me, welcome_bytes, store, &mut processed);
+        // `KP-MINT-UNBOUNDED` (GC half): a Welcome was processed ⇒ its init-key
+        // is spent under MLS semantics, and there is no reason to keep it any longer,
+        // neither for memory nor for forward secrecy. openmls removes the consumed
+        // KeyPackage itself, but in the provider that received the join — and the join
+        // receives a **copy** (see `join_welcome_keeping_key`). In the singleton the
+        // entry therefore stayed forever: until `4e8e8bb` the `take()` carried it away,
+        // so the cleanup was a side effect, and now it has to be done explicitly.
+        //
+        // The key goes whether we accept the group or reject it as foreign.
+        // TASK-289: not on a failed save — the store refused, not the Welcome,
+        // and the held bytes must still join on a retry.
+        if processed && !matches!(joined, Err(GroupRegistryError::Store(_))) {
+            if let Some(id) = self.identity.as_ref() {
+                match id.forget_welcome_keypackages(welcome_bytes) {
+                    Ok(freed) => {
+                        tracing::debug!(freed, "kp-cap: KeyPackages released after join")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed")
+                    }
+                }
+            }
+        }
+        joined
+    }
+
+    /// The join itself; `processed` turns true once openmls has opened the
+    /// Welcome, which is when its init key is spent.
+    fn join_welcome_keeping_key(
+        &mut self,
+        me: &PrivateIdentity,
+        welcome_bytes: &[u8],
+        store: &mut min_store::Store,
+        processed: &mut bool,
+    ) -> Result<HandleWelcomeOut, GroupRegistryError> {
         // `F4-MULTI-GROUP-IDENTITY` + `WELCOME-IDENTITY-BURN`: join receives a COPY
         // of the pre-join identity, not the singleton itself.
         //
@@ -4314,25 +4359,7 @@ impl GroupRegistry {
         let credential_pk = identity.credential_pubkey();
 
         let (session, provenance) = Session::join_owned_group(identity, welcome_bytes)?;
-
-        // `KP-MINT-UNBOUNDED` (GC half): a Welcome was processed ⇒ its init-key
-        // is spent under MLS semantics, and there is no reason to keep it any longer,
-        // neither for memory nor for forward secrecy. openmls removes the consumed
-        // KeyPackage itself, but in the provider that received the join — and the join
-        // receives a **copy** (see above). In the singleton the entry therefore stayed
-        // forever: until `4e8e8bb` the `take()` carried it away, so the cleanup was a side
-        // effect, and now it has to be done explicitly.
-        //
-        // Do this BEFORE the checks below: if the join happened, the key is spent
-        // regardless of whether we accept the group or reject it as foreign.
-        if let Some(id) = self.identity.as_ref() {
-            match id.forget_welcome_keypackages(welcome_bytes) {
-                Ok(freed) => {
-                    tracing::debug!(freed, "kp-cap: KeyPackages released after join")
-                }
-                Err(e) => tracing::warn!(error = ?e, "kp-cap: forget_welcome_keypackages failed"),
-            }
-        }
+        *processed = true;
 
         // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: the owner comes from the
         // binding in the GroupContext, which openmls has checked against the

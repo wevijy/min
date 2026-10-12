@@ -697,3 +697,64 @@ fn a_question_survives_a_restart_and_expires_like_a_refusal() {
         "and its KeyPackage went with it: {state_before} bytes before the sweep",
     );
 }
+
+/// TASK-289: a "yes" the store refuses (a non-`Locked` error: the file went
+/// read-only) keeps the question and its init key, and the next "yes" joins.
+/// Before the fix the row was taken out and the key released, so the second
+/// answer read `Unknown`.
+#[test]
+fn a_yes_the_store_refused_can_be_given_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bob = Node::new();
+    let mut dave = Node::new();
+    let kp = keypackage_for(&mut dave, bob.dest);
+    let (welcome, gid) = welcome_from(&bob.id, bob.dest, &kp);
+    offered(
+        dave.reg
+            .receive_welcome(&dave.id, &welcome, bob.dest, &mut dave.store, T0)
+            .expect("the Welcome parses"),
+    );
+
+    let path = std::env::temp_dir().join(format!(
+        "min-invite-ro-{}-{}.db",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    drop(min_store::Store::open(&path, None).expect("a store of its own file"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut read_only = min_store::Store::open(&path, None).expect("the same file, read-only");
+    assert!(
+        read_only.pair_seen_insert(&[0u8; 32], 0).is_err(),
+        "the scene did not assemble: a write went through"
+    );
+
+    let refused = dave
+        .reg
+        .answer_group_invite(&dave.id, &bob.dest, true, &mut read_only, T0);
+    assert!(
+        matches!(
+            refused,
+            Err(min_node::group_session::GroupRegistryError::Store(_))
+        ),
+        "the scene: the join fails on the store, got {refused:?}"
+    );
+    assert_eq!(dave.reg.group_count(), 0);
+    assert_eq!(
+        dave.reg.pending_invite_offer_count(),
+        1,
+        "the question survives a refused save"
+    );
+
+    match dave
+        .reg
+        .answer_group_invite(&dave.id, &bob.dest, true, &mut dave.store, T0)
+        .expect("the second yes")
+    {
+        InviteAnswer::Joined(out) => assert_eq!(out.group_id, gid),
+        other => panic!("the second yes must join, got {other:?}"),
+    }
+    assert_eq!(dave.reg.group_count(), 1);
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::remove_file(&path);
+}
