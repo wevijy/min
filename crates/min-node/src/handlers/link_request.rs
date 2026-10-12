@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Link requests and proofs: answering an incoming Link request and checking an incoming proof.
+//!
+//! Moved out of `handlers.rs` verbatim (TASK-167 row N); only visibility changed.
+
+use super::*;
+
+/// Responder-side LR handler: check the addressing, derive the session key, sign LP,
+/// register the session, and send LP to the initiator directly (`transport.send_to`).
+///
+/// `Some(LinkOutcome)` — the link is registered (even if the LP send_to failed:
+/// local state treats the link as active, and the watchdog will catch the mismatch).
+/// `None` — LR is not addressed to our destination, skipped.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_incoming_link_request<T: Transport>(
+    clock: Clock,
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: Option<&Destination>,
+    transport: &T,
+    from: TransportAddr,
+    link_registry: &mut LinkRegistry,
+) -> Option<LinkOutcome> {
+    handle_incoming_link_request_for(
+        clock,
+        lr,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        None,
+        transport,
+        from,
+        link_registry,
+    )
+    .await
+}
+
+/// [`handle_incoming_link_request`] that may also answer for a hosted channel:
+/// `channel_key` is the key of the `min.channel` address `lr` names, when this
+/// node hosts it (`CHANNEL-S1`).
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_incoming_link_request_for<T: Transport>(
+    clock: Clock,
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: Option<&Destination>,
+    channel_key: Option<&PrivateIdentity>,
+    transport: &T,
+    from: TransportAddr,
+    link_registry: &mut LinkRegistry,
+) -> Option<LinkOutcome> {
+    // Step 4.5 Phase 2b: LR may be addressed to a delivery or propagation destination
+    // (one identity keypair, different name_hash). Tag the session for dispatch of
+    // link data. The same `me` for DH/LP signature — RNS allows several
+    // destinations for one identity.
+    // `CHANNEL-S1`: a hosted channel answers with its own key; the caller
+    // passes it only for a channel address of this node.
+    let (target_kind, me) = if lr.destination_hash == my_lxmf_dest.hash {
+        (link_state::LinkTargetKind::Delivery, me)
+    } else if my_propagation_dest.is_some_and(|d| d.hash == lr.destination_hash) {
+        (link_state::LinkTargetKind::Propagation, me)
+    } else if let Some(channel_key) = channel_key {
+        (
+            link_state::LinkTargetKind::Channel {
+                dest: lr.destination_hash,
+            },
+            channel_key,
+        )
+    } else {
+        tracing::debug!(
+            target_hash = %hex::encode(lr.destination_hash),
+            my_hash = %hex::encode(my_lxmf_dest.hash),
+            "LR not to our destination — ignored"
+        );
+        return None;
+    };
+
+    let link_id = compute_link_id(lr);
+
+    // SIM-FIND-4: a duplicate LR (flooding in a loop topology yields ≥2 copies) must NOT
+    // re-key the session: the initiator has already committed to the key from the first
+    // LP, and a fresh ephemeral = permanent key divergence. Idempotence: re-send the stored
+    // byte-identical LP (which also heals a lost LP).
+    if let Some(existing) = link_registry.get(&link_id) {
+        if let Some(lp_wire) = existing.responder_lp_wire.clone() {
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                peer = ?from,
+                "duplicate LR — re-sending stored LP (idempotent)"
+            );
+            if let Err(e) = transport.send_to(from, lp_wire).await {
+                warn!(error = %e, peer = ?from, "duplicate-LR LP re-send failed");
+            }
+        } else {
+            // A session with this link_id exists, but we are the initiator (the LP was not stored):
+            // a collision is impossible by construction (link_id = hash of the fields of the LR
+            // from the initiator); the duplicate is simply dropped.
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                peer = ?from,
+                "duplicate LR for non-responder session — drop"
+            );
+        }
+        return None;
+    }
+
+    let my_ephemeral = PrivateIdentity::generate();
+    let my_x25519_pub = my_ephemeral.public().encryption_pub_bytes();
+    let my_long_term_ed25519_pub = me.public().sign_pub_bytes();
+
+    let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
+    // SEC-4: key material is wrapped at the point of computation — zeroized on any
+    // exit from the function (including the early return below).
+    let derived_key: Zeroizing<[u8; 64]> =
+        Zeroizing::new(min_crypto::derive_session_key(&shared, &link_id));
+
+    let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
+    let signed = signed_data_for_proof(
+        &link_id,
+        &my_x25519_pub,
+        &my_long_term_ed25519_pub,
+        Some(&signalling),
+    );
+    let signature = me.sign(&signed);
+
+    let lp = LinkProof {
+        link_id,
+        hops: 0,
+        signature,
+        responder_x25519_pub: my_x25519_pub,
+        signalling: Some(signalling),
+        responder_mlkem_ct: None,  // S6-A4b: PQ-leg wiring in the Link SM
+        responder_mldsa_sig: None, // S8c-6: ML-DSA proof only on a PQ Link (pq_link.rs)
+    };
+
+    let now = clock.now();
+    let lp_wire = lp.to_bytes();
+    let evicted = link_registry.insert(link_state::LinkSession {
+        link_id,
+        derived_key,
+        role: link_state::LinkRole::Responder,
+        target_kind,
+        state: link_state::LinkState::Active,
+        activated_at: now,
+        last_inbound: now,
+        last_keepalive_sent: None,
+        awaiting_reply_since: None,
+        verified_identity: None,
+        rtt: None,
+        responder_lp_wire: Some(lp_wire.clone()),
+        source: Some(from),
+        // `LINK-PQ-UPGRADE` §3.3: what an upgrade of this Link binds.
+        pq: link_state::LinkPq {
+            tb: Some(min_ratchet::link_upgrade::Tb::new(
+                &link_id,
+                &lr.destination_hash,
+                &lr.initiator_x25519_pub,
+                &lr.initiator_ed25519_pub,
+                &my_x25519_pub,
+            )),
+            ..Default::default()
+        },
+    });
+
+    // `LINK-COUNT-UNCAPPED`: triggering the cap gives ONE line for EACH
+    // foreign LR, so under a flood it is ~96 lines/s, two hex values in each.
+    // Hence `debug`, not `warn`: otherwise an attack bounded in memory would
+    // become unbounded in logs and on disk. Observability is provided by the
+    // `responder_links_evicted` counter (which also goes into the min-sim campaign),
+    // an instrument rather than a stderr line that nobody reads anyway.
+    //
+    // We deliberately do NOT send LINKCLOSE to an evicted peer: the teardown goes out via
+    // `broadcast` (see the STALE arm of `node_loop`), so one foreign LR would
+    // produce a frame to ALL neighbours — a ready-made amplifier. The peer learns of the
+    // Link's death from its own watchdog, which is exactly what it is for.
+    if let Some(ref v) = evicted {
+        tracing::debug!(
+            evicted_link_id = %hex::encode(v.link_id),
+            new_link_id = %hex::encode(link_id),
+            responder_links = link_registry.responder_len(),
+            cap = link_state::MAX_RESPONDER_LINKS,
+            "LINK-COUNT-UNCAPPED: unsolicited Link session ceiling — unconfirmed session evicted"
+        );
+    }
+
+    // SEC-7: we do NOT log the session key material (not even a preview).
+    info!(
+        link_id = %hex::encode(link_id),
+        live_links = link_registry.len(),
+        peer = ?from,
+        "Link established (responder side) — sending LRPROOF to initiator"
+    );
+
+    if let Err(e) = transport.send_to(from, lp_wire).await {
+        warn!(error = %e, peer = ?from, "LP send failed");
+    }
+
+    Some(LinkOutcome {
+        link_id,
+        role: LinkRole::Responder,
+        evicted_link_id: evicted.map(|v| v.link_id),
+    })
+}
+
+/// PROOF receipt: lookup in proof_index, verify, mark_delivered. Returns
+/// `Some(ProofOutcome)` if the PROOF was verified and the outbox row was
+/// marked delivered; `None` — the PROOF was ignored (unknown
+/// packet_hash, verify failure, no identity in the path table, etc.).
+pub fn handle_incoming_proof(
+    proof: &min_packet::ProofPacket,
+    store: &min_store::Store,
+    path_table: &PathTable,
+) -> Option<ProofOutcome> {
+    let outbox_id = match store.proof_lookup(proof.packet_hash) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            tracing::trace!(
+                packet_hash = %hex::encode(proof.packet_hash),
+                "PROOF for unknown packet_hash — ignored"
+            );
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "proof_lookup failed");
+            return None;
+        }
+    };
+
+    let outbox = match store.outbox_get(outbox_id) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            tracing::warn!(outbox_id, "proof_index points at a missing outbox row");
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "outbox_get failed");
+            return None;
+        }
+    };
+
+    let entry = match path_table.get(&outbox.dest_hash) {
+        Some(e) => e,
+        None => {
+            tracing::debug!(
+                dest = %hex::encode(outbox.dest_hash),
+                outbox_id,
+                "no identity in path table for verify PROOF — ignored"
+            );
+            return None;
+        }
+    };
+
+    if !proof.verify(&entry.public_identity) {
+        tracing::warn!(
+            dest = %hex::encode(outbox.dest_hash),
+            outbox_id,
+            kind = ?proof.kind,
+            "PROOF signature invalid"
+        );
+        return None;
+    }
+
+    let store_kind = match proof.kind {
+        min_packet::ProofKind::Packet => min_store::outbox::ProofKind::Packet,
+        min_packet::ProofKind::Lxmf => min_store::outbox::ProofKind::Lxmf,
+    };
+    match store.outbox_mark_delivered(outbox_id, store_kind) {
+        Ok(()) => {
+            tracing::info!(
+                outbox_id,
+                kind = ?proof.kind,
+                dest = %hex::encode(outbox.dest_hash),
+                "PROOF verified → outbox marked delivered"
+            );
+            Some(ProofOutcome {
+                send_id: outbox.send_id,
+                kind: proof.kind,
+            })
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, outbox_id, "outbox_mark_delivered failed");
+            None
+        }
+    }
+}

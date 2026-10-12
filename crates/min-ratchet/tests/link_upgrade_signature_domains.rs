@@ -98,7 +98,7 @@ use Call::{MldsaSign, PrivateBytes, Sign, SignDeterministic, SignKeyBytes};
 /// this upgrade.
 const SITES: &[Site] = &[
     site(
-        "min-node/src/handlers.rs",
+        "min-node/src/handlers/link_request.rs",
         Sign,
         "handle_incoming_link_request_for",
         Some(1),

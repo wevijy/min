@@ -6,7 +6,7 @@
 //! A slim contact card carries no ML-DSA key, so the address cannot be recomputed from it, and
 //! anyone may name ANY address in a card and honestly sign it with their own
 //! key (`min-packet/src/announce.rs`, `verify(None)`). The first such card
-//! takes the slot, and then `pinned_core_key` (`min-node/src/handlers.rs`)
+//! takes the slot, and then `pinned_core_key` (`min-node/src/handlers/announce.rs`)
 //! rejects the owner's genuine card — correct if the slot was taken honestly, but the slot
 //! was taken by the first card, not by the genuine one.
 //!
