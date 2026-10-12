@@ -57,8 +57,6 @@ import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.EndpointHint
 import uniffi.min_ffi.TcpPeer
 import uniffi.min_ffi.probeNode
-import uniffi.min_ffi.RosterInfo
-import uniffi.min_ffi.RosterMemberInfo
 import uniffi.min_ffi.SendStatus
 
 /**
@@ -111,6 +109,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Group membership, roles, invitations and sends (TASK-167 row K). */
     val groups = GroupActions(getApplication(), viewModelScope, _state, groupStore) { myDestHashHex }
+
+    /** Rosters: their lists, members, invites and posts (TASK-167 row K). */
+    val rosters = RosterActions(getApplication(), viewModelScope, _state)
 
     /**
      * Unit 11: pinned chats. Namespace `chats.pinned` — does not
@@ -198,7 +199,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         loadGroupHistory()
         loadMyDestHash()
         restorePendingCreateNames()
-        refreshRosters()
+        rosters.refreshRosters()
         refreshConfigFallback()
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
@@ -225,7 +226,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     postBindReloadDone = true
                     loadHistory()
                     loadGroupHistory()
-                    refreshRosters()
+                    rosters.refreshRosters()
                 }
                 // `FFI-CONFIG-ERRORS-SWALLOWED`: the moment the binder appears =
                 // the service started the node, so `start_*` has already re-read the config.
@@ -349,75 +350,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         return (direct + groups + channels).toList().orderedForFeed()
     }
-
-    /**
-     * UX-unified: re-read the roster list from the Rust DB. Call on init and
-     * after roster-membership events. Idempotent. On a fresh device,
-     * before onboarding completes `activeIdentity == null` — silently skip.
-     */
-    fun refreshRosters() {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                nodeApi.rosterList(identity)
-            }.onSuccess { list ->
-                _state.update { it.copy(rosters = list) }
-            }.onFailure { Timber.w(it, "refreshRosters failed") }
-        }
-    }
-
-    /**
-     * `FFI-CALLS-SCATTERED-INTO-UI`: the roster screens (`RostersScreen`,
-     * `RosterViewScreen`) had no ViewModel at all and called `app.nodeRepository`
-     * directly from the composable body (11 of 19 composable-embedded FFI sites,
-     * finding 4). These suspend wrappers are the single point through which the
-     * roster screens now reach the core; each one itself moves to
-     * `Dispatchers.IO`, where the original call site already did so.
-     */
-    suspend fun rosterList(identity: String): List<RosterInfo> =
-        withContext(Dispatchers.IO) { getApplication<MinApp>().nodeRepository.rosterList(identity) }
-
-    suspend fun rosterAccept(identity: String, inviteBytes: ByteArray): RosterInfo =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterAccept(identity, inviteBytes)
-        }
-
-    suspend fun rosterMembers(identity: String, rosterIdHex: String): List<RosterMemberInfo> =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterMembers(identity, rosterIdHex)
-        }
-
-    suspend fun rosterBlockedAuthors(identity: String, rosterIdHex: String): List<String> =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterBlockedAuthors(identity, rosterIdHex)
-        }
-
-    suspend fun rosterBlockAuthor(identity: String, rosterIdHex: String, authorEd25519Hex: String) =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterBlockAuthor(identity, rosterIdHex, authorEd25519Hex)
-        }
-
-    suspend fun rosterUnblockAuthor(identity: String, rosterIdHex: String, authorEd25519Hex: String) =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterUnblockAuthor(identity, rosterIdHex, authorEd25519Hex)
-        }
-
-    suspend fun rosterRemoveMember(identity: String, rosterIdHex: String, memberIdentityHex: String) =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterRemoveMember(identity, rosterIdHex, memberIdentityHex)
-        }
-
-    suspend fun rosterShare(identity: String, rosterIdHex: String): ByteArray =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterShare(identity, rosterIdHex)
-        }
-
-    suspend fun rosterDelete(identity: String, rosterIdHex: String) =
-        withContext(Dispatchers.IO) {
-            getApplication<MinApp>().nodeRepository.rosterDelete(identity, rosterIdHex)
-        }
 
     private fun loadMyDestHash() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
@@ -951,19 +883,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(desyncPrompt = null) }
     }
 
-    /**
-     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: drop a pushed-invite prompt from
-     * the queue, after accept (done by a separate [rosterAccept] call) or after
-     * decline (the invite is simply forgotten; the owner is not told).
-     */
-    fun dismissRosterInvite(rosterIdHex: String) {
-        _state.update { st ->
-            st.copy(
-                pendingRosterInvites = st.pendingRosterInvites.filterNot { it.rosterIdHex == rosterIdHex },
-            )
-        }
-    }
-
     private fun publish() {
         _state.update {
             it.copy(
@@ -1231,50 +1150,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 list.add(ChatMsg(id = "ss-$now-${list.size}", mine = false, text = text, timeMs = now, system = true))
                 publish()
             }
-            is NodeEvent.ChannelPostReceived -> {
-                // UI-3: append to posts for this roster. Sender verification is
-                // already done on the Rust side (forging is blocked). live-only;
-                // R-S4 carry — schema v11 roster_posts.
-                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
-            }
-            is NodeEvent.RosterMemberLeft -> {
-                // GROUP-leave-wire S3: the owner received a notice that a member left.
-                // Rust has already run roster_remove_member; the UI just bumps the
-                // tick to re-read rosterMembers if it is open.
-                _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
-                refreshRosters()
-            }
-            is NodeEvent.RosterMemberJoined -> {
-                // ONBOARD-3: the owner checked the join request via the link; Rust has already
-                // run roster_add_member. The UI bumps the tick, as for Left.
-                _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
-                refreshRosters()
-            }
-            is NodeEvent.RosterMemberRemoved -> {
-                // GROUP-remove-wire S3: I am another member, the owner removed someone.
-                // Rust ran roster_remove_member. The UI bumps the tick.
-                _state.update { st -> st.copy(rostersChangedTick = st.rostersChangedTick + 1) }
-                refreshRosters()
-            }
-            is NodeEvent.RosterRemovedSelf -> {
-                // GROUP-remove-wire S3: I was removed from the roster. Rust ran
-                // roster_delete locally. The UI must pop the screen if it is open
-                // with this rosterIdHex; the rosters list is redrawn
-                // on the tick.
-                _state.update { st ->
-                    st.copy(
-                        rostersChangedTick = st.rostersChangedTick + 1,
-                        rostersRemovedSelf = st.rostersRemovedSelf + ev.rosterIdHex,
-                    )
-                }
-                refreshRosters()
-            }
-            is NodeEvent.RosterInviteReceived -> {
-                // ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: the core has not touched
-                // the store, so only the prompt is queued; rosterList stays as
-                // is until the user accepts through rosterAccept.
-                _state.update { NodeStateReducer.applyRosterInviteReceived(it, ev) }
-            }
             is NodeEvent.GroupCreated -> {
                 // F11-S4: owner after createGroup OR welcomed after kp_resp.
                 // The discriminator is `members.len()==1 && me`. See the GroupReducer doc.
@@ -1344,7 +1219,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 propagationNodes[info.destinationHashHex] = info
                 _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
             }
-            else -> groups.onEvent(ev) || channels.onEvent(ev)
+            else -> groups.onEvent(ev) || channels.onEvent(ev) || rosters.onEvent(ev)
         }
     }
 
@@ -1473,70 +1348,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * GROUP-leave-wire S3: send the owner of roster R a "I am leaving" signal
-     * BEFORE the local roster_delete. Fire-and-forget; a failure is silently
-     * dropped (HIT-only opportunistic — the owner may miss it, but this is
-     * volatile membership sync, not a critical path).
-     */
-    fun sendRosterLeave(ownerHashHex: String, rosterIdHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launchFfi("sendRosterLeave") {
-            nodeApi.sendRosterLeave(ownerHashHex, rosterIdHex)
-        }
-    }
-
-    /**
-     * GROUP-remove-wire S3: the owner sends the signal "member M was removed from
-     * roster R" AFTER the local roster_remove_member. The core sends two
-     * notifications: to the removed member (HIT-only) and a fan-out to the remaining members
-     * of the roster (`ROSTER-REMOVE-NO-FANOUT` is closed).
-     */
-    fun sendRosterRemove(
-        memberHashHex: String,
-        rosterIdHex: String,
-        memberIdentityHex: String,
-    ) {
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launchFfi("sendRosterRemove") {
-            nodeApi.sendRosterRemove(memberHashHex, rosterIdHex, memberIdentityHex)
-        }
-    }
-
-    /**
-     * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the owner pushes an invite into
-     * [rosterIdHex] to a known contact instead of a QR code or share link.
-     * The outcome comes back as a `SendReceipt` under a locally made `sendId`
-     * and lands in [NodeUiState.rosterInviteNotice]; a failed FFI call lands
-     * there too. The owner is not told about a decline: as with a QR invite, a
-     * new member shows up only when their join arrives.
-     */
-    fun rosterInviteMember(targetDestHashHex: String, rosterIdHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        val sendId = "inv-${System.currentTimeMillis()}-${(0 until 0xFFFFFF).random().toString(16)}"
-        _state.update { it.copy(rosterInviteSends = it.rosterInviteSends + (sendId to rosterIdHex)) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.rosterInviteMember(sendId, targetDestHashHex, rosterIdHex) }
-                .onFailure { e ->
-                    Timber.w(e, "rosterInviteMember failed")
-                    _state.update {
-                        it.copy(
-                            rosterInviteSends = it.rosterInviteSends - sendId,
-                            rosterInviteNotice = RosterInviteNotice(
-                                rosterIdHex,
-                                e.message ?: e.javaClass.simpleName,
-                            ),
-                        )
-                    }
-                }
-        }
-    }
-
-    /** `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: the invite outcome was seen. */
-    fun dismissRosterInviteNotice() {
-        _state.update { it.copy(rosterInviteNotice = null) }
-    }
-
     /** MSGR-EDITDEL B5: request deletion of our outgoing message. */
     fun sendDeleteMessage(peerHashHex: String, lxmfTimestampF64: Double?) {
         if (lxmfTimestampF64 == null) return
@@ -1553,96 +1364,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launchFfi("sendDelete") {
             nodeApi.sendDelete(peerHashHex, lxmfTimestampF64)
-        }
-    }
-
-    /**
-     * UI-4 / R-S4: hydrate channel posts from the `roster_posts` DB when the
-     * RosterViewScreen opens. Idempotent: a repeat call overwrites the
-     * map entry (does not duplicate) — the ASC order is already sorted by the Rust side.
-     * Live posts keep being appended via `reduce(ChannelPostReceived)`.
-     */
-    fun loadRosterPosts(rosterIdHex: String) {
-        val identity = getApplication<MinApp>().activeIdentity ?: return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launch(Dispatchers.IO) {
-            val items = runCatching {
-                nodeApi.rosterPosts(identity, rosterIdHex, ROSTER_POSTS_LIMIT.toUInt())
-            }.onFailure { Timber.w(it, "roster_posts load failed") }
-                .getOrNull() ?: return@launch
-            val mapped = items.mapIndexed { i, p ->
-                ChannelPost(
-                    id = "cp-hist-${p.lxmfTimestampF64}-${p.sourceHashHex.take(8)}-$i",
-                    rosterIdHex = p.rosterIdHex,
-                    sourceHashHex = p.sourceHashHex,
-                    timestampUnix = p.lxmfTimestampF64,
-                    content = p.content,
-                    timeMs = p.receivedAtMs,
-                    // G-S1 carry: rel_from attribution is not persisted in the DB
-                    // (a separate column roster_posts.rel_from_hex = TODO).
-                    relayedFromHex = null,
-                )
-            }
-            _state.update { st ->
-                st.copy(channelPosts = st.channelPosts + (rosterIdHex to mapped))
-            }
-        }
-    }
-
-    /**
-     * UI-3: post to a channel/group (owner-only — Rust re-checks).
-     * Live echo: an optimistic append to channelPosts BEFORE the Rust reply
-     * (owner flow: a successful fan-out usually takes ~100 ms; the user
-     * sees their own post instantly, like Telegram).
-     */
-    fun postChannel(rosterIdHex: String, content: String) {
-        if (content.isBlank()) return
-        val identity = getApplication<MinApp>().activeIdentity ?: return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        val now = System.currentTimeMillis()
-        // Local echo: we use a placeholder for sourceHash until the real
-        // event arrives (it will NOT go through fan-out to ourselves — the owner is NOT
-        // in the recipient list). Simple UX: show it immediately.
-        val postId = "cp-mine-$now-${_state.value.channelPosts[rosterIdHex]?.size ?: 0}"
-        _state.update { st ->
-            val cur = st.channelPosts[rosterIdHex] ?: emptyList()
-            st.copy(
-                channelPosts = st.channelPosts + (rosterIdHex to (cur + ChannelPost(
-                    id = postId,
-                    rosterIdHex = rosterIdHex,
-                    sourceHashHex = "",
-                    timestampUnix = (now / 1000.0),
-                    content = content,
-                    timeMs = now,
-                ))),
-            )
-        }
-        // HUNT-C5-residual: NOT fire-and-forget — we catch the outcome of the fan-out.
-        // A targeted `skippedMembers` is no longer marked on the post
-        // (CHANNEL-POST-UNDELIVERED-MEANS-NOT-QUEUED, decision
-        // 2026-09-14). A total failure = FfiException → `sendFailed`
-        // (the node is overloaded, retry).
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.rosterPost(identity, rosterIdHex, content) }
-                .onFailure { e ->
-                    Timber.w(e, "rosterPost failed")
-                    updateChannelPost(rosterIdHex, postId) { it.copy(sendFailed = true) }
-                }
-        }
-    }
-
-    /** HUNT-C5-residual: point-update our own channel post by id (delivery status). */
-    private fun updateChannelPost(
-        rosterIdHex: String,
-        postId: String,
-        transform: (ChannelPost) -> ChannelPost,
-    ) {
-        _state.update { st ->
-            val cur = st.channelPosts[rosterIdHex] ?: return@update st
-            st.copy(
-                channelPosts = st.channelPosts +
-                    (rosterIdHex to cur.map { if (it.id == postId) transform(it) else it }),
-            )
         }
     }
 
@@ -2229,9 +1950,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         const val HISTORY_LIMIT = 500u
         // MSGR-SEARCH: cap on the number of global search matches (freshest first).
         const val SEARCH_LIMIT = 200u
-        // UI-4 / R-S4: cap on the single-roster history hydrate (zip with the RAM
-        // ChannelPost buffer; beyond that the user scrolls down).
-        const val ROSTER_POSTS_LIMIT = 200
 
         // MSGR-REPLY R3: mirror of Rust `MAX_REPLY_CHARS` (min-lxmf
         // encode_payload — `s.chars().take(120)`, char-safe). Truncation

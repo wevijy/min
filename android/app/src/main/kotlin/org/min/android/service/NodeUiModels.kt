@@ -317,7 +317,7 @@ data class NodeUiState(
      * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invites a roster owner pushed to
      * us (`NodeEvent.RosterInviteReceived`) that are not answered yet, at most
      * one per roster. The core does not mutate the store on receipt:
-     * membership appears only through [NodeViewModel.rosterAccept] with the
+     * membership appears only through [RosterActions.rosterAccept] with the
      * `inviteBytes` kept here, the same path as a QR invite. Live-only.
      */
     val pendingRosterInvites: List<PendingRosterInvite> = emptyList(),
@@ -400,7 +400,7 @@ data class PendingGroupInvite(
 /**
  * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: one unanswered pushed invite.
  * `inviteBytes` is the same self-verifying blob a QR invite carries; the UI
- * hands it to [NodeViewModel.rosterAccept] unchanged.
+ * hands it to [RosterActions.rosterAccept] unchanged.
  */
 data class PendingRosterInvite(
     val rosterIdHex: String,

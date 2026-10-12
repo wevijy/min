@@ -116,7 +116,7 @@ fun RosterViewScreen(
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
         if (activeIdentity.isEmpty()) return@LaunchedEffect
         try {
-            val list = nodeVm.rosterList(activeIdentity)
+            val list = nodeVm.rosters.rosterList(activeIdentity)
             val row = list.firstOrNull { it.rosterIdHex == rosterIdHex }
             myRole = row?.myRole
             ownerDestHashHex = row?.let { ownerWireTarget(it) }
@@ -125,14 +125,14 @@ fun RosterViewScreen(
             loadError = R.string.rosters_err_view_load
         }
         try {
-            edToDest = edToDestMap(nodeVm.rosterMembers(activeIdentity, rosterIdHex))
+            edToDest = edToDestMap(nodeVm.rosters.rosterMembers(activeIdentity, rosterIdHex))
         } catch (t: Throwable) {
             // Authors keep their key prefix; the posts themselves still load.
             Timber.w(t, "roster view: member list load failed")
         }
         // UI-4 / R-S4: hydrate posts from the DB (sender-verified C-S2 history).
         // The live ChannelPostReceived keeps appending on top of them.
-        nodeVm.loadRosterPosts(rosterIdHex)
+        nodeVm.rosters.loadRosterPosts(rosterIdHex)
     }
     // GROUP-remove-wire S3: we have been removed — the screen pops automatically.
     LaunchedEffect(state.rostersRemovedSelf) {
@@ -252,14 +252,14 @@ fun RosterViewScreen(
         // path: the composer is shown if my_role != null (any member or
         // owner). The permission gate in Rust is the final one.
         if (myRole != null) {
-            Composer(onSend = { text -> nodeVm.postChannel(rosterIdHex, text) })
+            Composer(onSend = { text -> nodeVm.rosters.postChannel(rosterIdHex, text) })
         }
     }
 
     if (showMembers) {
         MembersDialog(
             rosterIdHex = rosterIdHex,
-            membersProvider = { nodeVm.rosterMembers(activeIdentity, rosterIdHex) },
+            membersProvider = { nodeVm.rosters.rosterMembers(activeIdentity, rosterIdHex) },
             nameFor = nodeVm::contactName,
             // `ROSTER-REMOVE-UI-COMMENT-STALE`: the previous revision said
             // "Rust does not enforce, a wire signal to the removed peer is needed — carry".
@@ -278,22 +278,22 @@ fun RosterViewScreen(
             // sees a prohibition in the interface, although the wire would have accepted its remove
             // from another node.
             canRemove = (myRole == FfiRosterRole.OWNER),
-            blockedProvider = { nodeVm.rosterBlockedAuthors(activeIdentity, rosterIdHex) },
+            blockedProvider = { nodeVm.rosters.rosterBlockedAuthors(activeIdentity, rosterIdHex) },
             onBlock = { edHex ->
-                nodeVm.rosterBlockAuthor(activeIdentity, rosterIdHex, edHex)
+                nodeVm.rosters.rosterBlockAuthor(activeIdentity, rosterIdHex, edHex)
             },
             onUnblock = { edHex ->
-                nodeVm.rosterUnblockAuthor(activeIdentity, rosterIdHex, edHex)
+                nodeVm.rosters.rosterUnblockAuthor(activeIdentity, rosterIdHex, edHex)
             },
             onRemove = { member ->
                 val memberHex = member.memberIdentityHex
                 val memberDest = memberWireTarget(member)
-                nodeVm.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
+                nodeVm.rosters.rosterRemoveMember(activeIdentity, rosterIdHex, memberHex)
                 // GROUP-remove-wire S3: notify the removed member
                 // with a wire signal (it pops its own RosterViewScreen).
                 // HIT-only — if the path is unknown, the peer will skip it,
                 // but this is volatile membership sync (carry).
-                nodeVm.sendRosterRemove(memberDest, rosterIdHex, memberHex)
+                nodeVm.rosters.sendRosterRemove(memberDest, rosterIdHex, memberHex)
             },
             onDismiss = { showMembers = false },
         )
@@ -303,7 +303,7 @@ fun RosterViewScreen(
         InviteDialog(
             rosterName = rosterName,
             inviteProvider = {
-                val bytes = nodeVm.rosterShare(activeIdentity, rosterIdHex)
+                val bytes = nodeVm.rosters.rosterShare(activeIdentity, rosterIdHex)
                 bytes.joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
             },
             onDismiss = { showInvite = false },
@@ -313,12 +313,12 @@ fun RosterViewScreen(
     if (showInviteMember) {
         InviteMemberDialog(
             rosterIdHex = rosterIdHex,
-            membersProvider = { nodeVm.rosterMembers(activeIdentity, rosterIdHex) },
+            membersProvider = { nodeVm.rosters.rosterMembers(activeIdentity, rosterIdHex) },
             candidates = state.chats
                 .distinctBy { it.peerHashHex }
                 .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } },
             onInvite = { targetDestHashHex ->
-                nodeVm.rosterInviteMember(targetDestHashHex, rosterIdHex)
+                nodeVm.rosters.rosterInviteMember(targetDestHashHex, rosterIdHex)
                 showInviteMember = false
             },
             onDismiss = { showInviteMember = false },
@@ -330,7 +330,7 @@ fun RosterViewScreen(
     // TASK-190: a refusal is shown in plain words, the core's reason is logged.
     state.rosterInviteNotice?.takeIf { it.rosterIdHex == rosterIdHex }?.let { notice ->
         MinDialog(
-            onDismissRequest = { nodeVm.dismissRosterInviteNotice() },
+            onDismissRequest = { nodeVm.rosters.dismissRosterInviteNotice() },
             title = { Text(stringResource(R.string.rosters_invite_member)) },
             text = {
                 Text(
@@ -341,7 +341,7 @@ fun RosterViewScreen(
                 )
             },
             confirmButton = {
-                DialogGhostButton(onClick = { nodeVm.dismissRosterInviteNotice() }) {
+                DialogGhostButton(onClick = { nodeVm.rosters.dismissRosterInviteNotice() }) {
                     Text(stringResource(R.string.close))
                 }
             },
@@ -360,7 +360,7 @@ fun RosterViewScreen(
                         try {
                             // Owner-side delete does not need the wire (its own
                             // local one); member-side exit — [LeaveConfirmDialog].
-                            nodeVm.rosterDelete(activeIdentity, rosterIdHex)
+                            nodeVm.rosters.rosterDelete(activeIdentity, rosterIdHex)
                             showDeleteConfirm = false
                             onBack()
                         } catch (t: Throwable) {
@@ -395,9 +395,9 @@ fun RosterViewScreen(
                         // local deletion we signal the owner, so that
                         // it removes us from its rosters.
                         ownerDestHashHex?.let { ownerDest ->
-                            nodeVm.sendRosterLeave(ownerDest, rosterIdHex)
+                            nodeVm.rosters.sendRosterLeave(ownerDest, rosterIdHex)
                         }
-                        nodeVm.rosterDelete(activeIdentity, rosterIdHex)
+                        nodeVm.rosters.rosterDelete(activeIdentity, rosterIdHex)
                         onBack()
                     } catch (t: Throwable) {
                         Timber.w(t, "roster leave failed")

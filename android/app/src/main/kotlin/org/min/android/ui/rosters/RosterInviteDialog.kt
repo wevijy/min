@@ -28,7 +28,7 @@ import timber.log.Timber
  * Hosted in `MinNavGraph` next to `DesyncDialog`, above any screen, because
  * `RosterInviteReceived` can arrive at any time. Shows the first of
  * `NodeUiState.pendingRosterInvites`; the rest wait their turn. Accept calls
- * the same [NodeViewModel.rosterAccept] a QR invite uses (same bytes), which
+ * the same [RosterActions.rosterAccept] a QR invite uses (same bytes), which
  * joins locally and sends the join request to the owner; decline just drops
  * the prompt and the owner is not told.
  */
@@ -44,12 +44,12 @@ fun RosterInviteDialog(nodeVm: NodeViewModel) {
         onAccept = accept@{
             val identity = app.activeIdentity
             if (identity.isNullOrBlank()) return@accept R.string.id_err_no_profile
-            nodeVm.rosterAccept(identity, invite.inviteBytes)
-            nodeVm.refreshRosters()
-            nodeVm.dismissRosterInvite(invite.rosterIdHex)
+            nodeVm.rosters.rosterAccept(identity, invite.inviteBytes)
+            nodeVm.rosters.refreshRosters()
+            nodeVm.rosters.dismissRosterInvite(invite.rosterIdHex)
             null
         },
-        onDecline = { nodeVm.dismissRosterInvite(invite.rosterIdHex) },
+        onDecline = { nodeVm.rosters.dismissRosterInvite(invite.rosterIdHex) },
     )
 }
 

@@ -83,13 +83,13 @@ fun RostersScreen(
         if (activeIdentity.isEmpty()) return
         scope.launch {
             try {
-                val list = nodeVm.rosterList(activeIdentity)
+                val list = nodeVm.rosters.rosterList(activeIdentity)
                 rosters = list
                 loadError = null
                 // UX-unified: keep NodeUiState.rosters in sync after
                 // create/accept; otherwise the main feed would see the change
                 // only after the next roster-membership event.
-                nodeVm.refreshRosters()
+                nodeVm.rosters.refreshRosters()
             } catch (t: Throwable) {
                 Timber.w(t, "roster list load failed")
                 loadError = R.string.rosters_err_load
@@ -109,7 +109,7 @@ fun RostersScreen(
         }
         scope.launch {
             try {
-                nodeVm.rosterAccept(activeIdentity, bytes)
+                nodeVm.rosters.rosterAccept(activeIdentity, bytes)
                 reload()
             } catch (t: Throwable) {
                 Timber.w(t, "roster accept from QR failed")
