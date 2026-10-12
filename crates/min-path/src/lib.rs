@@ -13,6 +13,8 @@
 //! Before this, `insert` was unconditional, and a verbatim replay of a foreign announce
 //! overwrote `transport_id`, that is, the next hop to the destination.
 
+#![warn(missing_docs)]
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -51,11 +53,20 @@ pub const MAX_RANDOM_BLOBS: usize = 64;
 /// Covers ordinary clock skew between phones; a stamp beyond it is refused.
 pub const MAX_EMITTED_AHEAD: Duration = Duration::from_secs(60 * 60);
 
+/// What the node knows about one destination: who it is, how far, and
+/// through which hop.
 #[derive(Clone, Debug)]
 pub struct PathEntry {
+    /// The identity the announce was signed by; messages to the
+    /// destination are encrypted to it.
     pub public_identity: PublicIdentity,
+    /// Hop count the announce arrived with.
     pub hops: u8,
+    /// The next hop to the destination: the transport that relayed the
+    /// announce, `None` when it was heard directly.
     pub transport_id: Option<[u8; ADDRESS_LEN]>,
+    /// The announce's application data (the profile, for an LXMF
+    /// destination).
     pub app_data: Vec<u8>,
     /// Moment of the last update (write/refresh after a re-announce).
     pub last_seen: Instant,
@@ -144,6 +155,9 @@ impl Record {
     }
 }
 
+/// The path table: one [`PathEntry`] per destination, capped at
+/// [`MAX_KNOWN_DESTINATIONS`]; when full, the least recently seen entry
+/// that is not PQ-bound makes room.
 pub struct PathTable {
     by_destination: HashMap<[u8; ADDRESS_LEN], Record>,
     /// SEC-10: the limit on `by_destination.len()`. Production = `MAX_KNOWN_
@@ -167,6 +181,7 @@ impl Default for PathTable {
 }
 
 impl PathTable {
+    /// An empty table with the production cap.
     pub fn new() -> Self {
         Self::default()
     }
@@ -347,6 +362,7 @@ impl PathTable {
         self.evictions
     }
 
+    /// The path to `destination_hash`, if one is known.
     pub fn get(&self, destination_hash: &[u8; ADDRESS_LEN]) -> Option<&PathEntry> {
         self.by_destination.get(destination_hash).map(|r| &r.entry)
     }
@@ -382,14 +398,17 @@ impl PathTable {
         );
     }
 
+    /// Number of known destinations.
     pub fn len(&self) -> usize {
         self.by_destination.len()
     }
 
+    /// No destination is known.
     pub fn is_empty(&self) -> bool {
         self.by_destination.is_empty()
     }
 
+    /// Every known destination with its path, in no particular order.
     pub fn destinations(&self) -> impl Iterator<Item = (&[u8; ADDRESS_LEN], &PathEntry)> {
         self.by_destination.iter().map(|(k, r)| (k, &r.entry))
     }

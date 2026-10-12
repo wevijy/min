@@ -47,10 +47,13 @@ const INFO_SIGN: &[u8] = b"min-ed25519-seed-v1";
 /// Domain-separation: X25519 enc-seed.
 const INFO_ENC: &[u8] = b"min-x25519-seed-v1";
 
+/// Why a mnemonic or its entropy is refused.
 #[derive(Debug, Error)]
 pub enum MnemonicError {
+    /// Not a BIP39 phrase: unknown word, bad checksum or word count.
     #[error("invalid BIP39 mnemonic: {0}")]
     Invalid(String),
+    /// Entropy of a length other than 16 or 32 bytes.
     #[error("expected 12 or 24 words (16/32 bytes of entropy), got {0} bytes")]
     WrongLength(usize),
 }

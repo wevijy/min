@@ -24,6 +24,8 @@
 //! (backend `libbz2-rs-sys` = pure-Rust port of libbz2, NOT C; bit-parity
 //! proven by golden 6/6). Chunk algorithm/reader = S4b/S4c (carry).
 
+#![warn(missing_docs)]
+
 pub mod buffer;
 mod channel;
 mod message;

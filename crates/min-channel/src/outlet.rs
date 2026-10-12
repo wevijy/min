@@ -22,9 +22,13 @@ pub struct PacketId(pub u64);
 /// (`MSGSTATE_NEW=0/SENT=1/DELIVERED=2/FAILED=3`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageState {
+    /// Not sent yet, or the outlet has no news of it.
     New,
+    /// Sent, no proof yet.
     Sent,
+    /// The receiver proved it; the only state the channel acts on.
     Delivered,
+    /// The outlet gave up on it.
     Failed,
 }
 

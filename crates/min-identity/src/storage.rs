@@ -29,12 +29,21 @@ const IDENTITY_FILE_LEN: usize = 64;
 const IDENTITY_FILE_MODE: u32 = 0o600;
 const IDENTITY_DIR_MODE: u32 = 0o700;
 
+/// Why an identity file could not be saved or loaded.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// Saving would overwrite an existing file.
     #[error("file already exists: {0} (use --force to overwrite)")]
     Exists(String),
+    /// The file is not the size of an identity.
     #[error("invalid identity file size: expected {expected} bytes, got {got}")]
-    InvalidSize { expected: usize, got: usize },
+    InvalidSize {
+        /// The size of an identity file.
+        expected: usize,
+        /// The size found.
+        got: usize,
+    },
+    /// The file system refused.
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
 }

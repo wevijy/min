@@ -17,6 +17,8 @@
 //! [`ADDRESS_LEN`] = 24 bytes; RNS uses 16, and at this point we deliberately
 //! diverge from it (see the constant's doc).
 
+#![warn(missing_docs)]
+
 pub mod mnemonic;
 pub mod storage;
 
@@ -166,16 +168,27 @@ pub fn join_core_public(
     core
 }
 
+/// Why public key bytes do not make an identity.
 #[derive(Debug, Error)]
 pub enum IdentityError {
+    /// The key bytes have the wrong length.
     #[error("invalid public key length: expected {expected}, got {got}")]
-    InvalidKeyLength { expected: usize, got: usize },
+    InvalidKeyLength {
+        /// The length the format requires.
+        expected: usize,
+        /// The length given.
+        got: usize,
+    },
     /// ANNOUNCE-A2: the persist representation allows exactly two lengths —
     /// [`CORE_PUBLIC_LEN`] (PQ key not yet received) and [`HYBRID_PUBLIC_LEN`].
     /// A separate variant is needed so that the message does not lie about the single
     /// "expected".
     #[error("invalid persist-identity length: expected {CORE_PUBLIC_LEN} (core-only) or {HYBRID_PUBLIC_LEN} (hybrid), got {got}")]
-    InvalidStoredLength { got: usize },
+    InvalidStoredLength {
+        /// The length given.
+        got: usize,
+    },
+    /// The Ed25519 half is not a valid point.
     #[error("invalid Ed25519 key: {0}")]
     InvalidEd25519(#[from] ed25519_dalek::SignatureError),
     /// `X25519-LOW-ORDER-UNCHECKED`: the X25519 half of the key is small-order ⇒
@@ -187,10 +200,14 @@ pub enum IdentityError {
     DegenerateX25519,
 }
 
+/// Why a destination name is refused: the dot separates name parts, so
+/// no part may contain one.
 #[derive(Debug, Error)]
 pub enum DestinationError {
+    /// The app name contains a dot.
     #[error("app_name must not contain a dot: {0:?}")]
     DotInAppName(String),
+    /// An aspect contains a dot.
     #[error("aspect must not contain a dot: {0:?}")]
     DotInAspect(String),
 }
@@ -617,6 +634,7 @@ impl PublicIdentity {
 /// Destination type. SINGLE and GROUP (broadcast) are supported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DestinationType {
+    /// One identity's inbox: the payload is encrypted to its X25519 key.
     Single,
     /// GROUP — the broadcast address of channels/groups. The address is computed IDENTICALLY
     /// to SINGLE; the only difference is the symmetric PSK encryption of the payload
@@ -698,10 +716,12 @@ impl Destination {
         Ok(dest)
     }
 
+    /// Single or group.
     pub fn destination_type(&self) -> DestinationType {
         self.destination_type
     }
 
+    /// The address as lowercase hex.
     pub fn hex_hash(&self) -> String {
         hex::encode(self.hash)
     }

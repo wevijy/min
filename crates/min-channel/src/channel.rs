@@ -72,6 +72,7 @@ pub const PACKET_TIMEOUT_MAX: Duration = Duration::from_secs(120);
 /// Envelope), but no more than `0xFFFF`.
 const ENVELOPE_OVERHEAD: usize = 6;
 
+/// Why the channel refused a message, inbound or outbound.
 #[derive(Debug, Error)]
 pub enum ChannelError {
     /// The Envelope codec (S1, `min-packet`) did not parse the frame.
@@ -94,7 +95,12 @@ pub enum ChannelError {
     /// A packed message larger than `Channel.mdu`. `Channel.py`
     /// ME_TOO_BIG (:602).
     #[error("packed message {size} > channel mdu {mdu}")]
-    TooBig { size: usize, mdu: usize },
+    TooBig {
+        /// Packed size of the refused message.
+        size: usize,
+        /// The channel's MDU at the time.
+        mdu: usize,
+    },
 }
 
 type DecodeFn = fn(&[u8]) -> Result<Box<dyn ChannelMessage>, ChannelError>;
@@ -157,7 +163,9 @@ pub enum ChannelEvent {
 ///   RNS semantics (`docs/how-min-works.md` §8 "Deliberate deviations from Reticulum").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryExhaustedAction {
+    /// Tear the Link down, as RNS does.
     TeardownLink,
+    /// Fail this message only and keep the Link.
     FailMessageKeepLink,
 }
 
@@ -246,6 +254,7 @@ impl<O: ChannelOutlet> Channel<O> {
         &self.outlet
     }
 
+    /// The outlet, mutably: for the driver that feeds it.
     pub fn outlet_mut(&mut self) -> &mut O {
         &mut self.outlet
     }

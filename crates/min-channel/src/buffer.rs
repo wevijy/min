@@ -65,10 +65,13 @@ pub const MAX_BUFFER_LEN: usize = MAX_CHUNK_LEN * 64;
 /// (advisor #1: pin before transcription).
 pub const MAX_DATA_LEN: usize = 423;
 
+/// Why a Buffer stream chunk could not be written or read.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BufferError {
+    /// The bz2 encoder failed on an outgoing chunk.
     #[error("bz2 compress failed: {0}")]
     Compress(String),
+    /// An incoming chunk flagged as compressed is not valid bz2.
     #[error("bz2 decompress failed: {0}")]
     Decompress(String),
     /// Mirror of `Buffer.py:97` `raise IOError("Decompressed buffer chunk
@@ -85,8 +88,11 @@ pub enum BufferError {
     /// [`MAX_BUFFER_LEN`]. The reader does not take the bytes, and the writer sends.
     #[error("reader buffer overflow: {have} + {incoming} > {limit}")]
     BufferOverflow {
+        /// Unread bytes already held.
         have: usize,
+        /// Bytes the refused message carried.
         incoming: usize,
+        /// The cap, [`MAX_BUFFER_LEN`].
         limit: usize,
     },
 }
@@ -153,6 +159,7 @@ pub struct RawChannelWriter {
 }
 
 impl RawChannelWriter {
+    /// A writer for stream `stream_id` of the channel.
     pub fn new(stream_id: u16) -> Self {
         Self { stream_id }
     }
@@ -246,6 +253,7 @@ pub struct RawChannelReader {
 }
 
 impl RawChannelReader {
+    /// A reader of stream `stream_id`: empty, before EOF.
     pub fn new(stream_id: u16) -> Self {
         Self {
             stream_id,
