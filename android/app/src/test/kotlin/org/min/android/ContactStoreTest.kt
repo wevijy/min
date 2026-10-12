@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.ui.nfc.introAddedName
 
 /**
  * In-memory [ContactPrefs] for the plain-JVM test (in the app: SharedPreferences).
@@ -372,5 +373,22 @@ class ContactStoreTest {
         s.setCachedName(h, "Eve")
         assertEquals("Mom", s.nameFor(h))
         assertEquals("Eve", s.cachedName(h))
+    }
+
+    /** TASK-266 #2: the chat a card opens keeps the alias of a named contact. */
+    @Test
+    fun an_added_card_opens_the_chat_under_the_alias() {
+        val s = ContactStore(FakePrefs())
+        val h = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        s.setName(h, "Mom")
+        assertEquals("Mom", introAddedName(h, "Eve", s))
+    }
+
+    /** TASK-266 #2: an address the user has not named takes the card's label. */
+    @Test
+    fun an_added_card_names_an_unnamed_address() {
+        val s = ContactStore(FakePrefs())
+        val h = "fedcba9876543210fedcba9876543210fedcba9876543210"
+        assertEquals("Eve", introAddedName(h, "Eve", s))
     }
 }

@@ -284,7 +284,10 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                     contacts.setCachedName(p.destHashHex, p.displayName)
                 }
                 _state.value = _state.value.copy(
-                    notice = NfcNotice.Added(p.displayName, p.destHashHex),
+                    notice = NfcNotice.Added(
+                        introAddedName(p.destHashHex, p.displayName, contacts),
+                        p.destHashHex,
+                    ),
                     progress = null,
                 )
             },
@@ -295,6 +298,15 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 }
+
+/**
+ * TASK-266 #2: the name on the "contact added" button and on the chat it
+ * opens. A card for a contact the user already named lands on the announce
+ * shelf only, so the chat keeps that alias; the card's own label names only
+ * an address the user has not named.
+ */
+internal fun introAddedName(hash: String, cardName: String, aliases: ContactStore): String =
+    aliases.nameFor(hash) ?: cardName
 
 /**
  * TASK-190: what the user is told when `intro_card_import` fails. Card-level
