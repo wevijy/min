@@ -321,7 +321,14 @@ pub(super) async fn delivery_tick<T: Transport>(
                 registry
                     .established_link_id(&row.dest_hash)
                     .and_then(|link_id| {
-                        let (frame, flags) = store.outbox_retry_frame(row.id).ok().flatten()?;
+                        let (frame, flags) = match store.outbox_retry_frame(row.id) {
+                            Ok(found) => found?,
+                            // TASK-303: no resend this tick, but not silently.
+                            Err(e) => {
+                                warn!(error = %e, outbox_id = row.id, "retry frame unreadable");
+                                return None;
+                            }
+                        };
                         let key = state.link_registry.derived_key(&link_id)?;
                         let dir = state.link_registry.get(&link_id).map(|s| s.role.tx_dir())?;
                         Some(QueuedResend {

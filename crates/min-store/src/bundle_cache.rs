@@ -64,6 +64,27 @@ pub struct BundleCacheLimits {
     pub pushed_after: u64,
 }
 
+/// Evict the least recently used unshielded row while the table is at its
+/// bound; `false` when nothing may be evicted.
+fn bundle_cache_make_room(conn: &rusqlite::Connection, limits: BundleCacheLimits) -> Result<bool> {
+    let rows: i64 = conn.query_row("SELECT count(*) FROM pq_bundle_cache", [], |row| row.get(0))?;
+    let mut rows = usize::try_from(rows).unwrap_or(usize::MAX);
+    while rows >= limits.max_rows {
+        let evicted = conn.execute(
+            "DELETE FROM pq_bundle_cache WHERE dest_hash = ( \
+                 SELECT dest_hash FROM pq_bundle_cache \
+                 WHERE pushed_at IS NULL OR pushed_at < ?1 \
+                 ORDER BY last_used, dest_hash LIMIT 1)",
+            params![to_sql(limits.pushed_after)],
+        )?;
+        if evicted == 0 {
+            return Ok(false);
+        }
+        rows -= 1;
+    }
+    Ok(true)
+}
+
 fn to_sql(secs: u64) -> i64 {
     i64::try_from(secs).unwrap_or(i64::MAX)
 }
@@ -81,8 +102,11 @@ impl Store {
         now: u64,
         limits: BundleCacheLimits,
     ) -> Result<BundleCachePut> {
-        let held: Option<i64> = self
-            .conn
+        // TASK-303 STORE2-16: room is made and the row stored together; a
+        // put that fails after the eviction must not lose the evicted row.
+        // Every early return drops `tx`, which rolls back.
+        let tx = self.conn.unchecked_transaction()?;
+        let held: Option<i64> = tx
             .query_row(
                 "SELECT valid_until FROM pq_bundle_cache WHERE dest_hash = ?1",
                 params![&bundle.dest_hash[..]],
@@ -99,13 +123,13 @@ impl Store {
             }
             Some(_) => {}
             None => {
-                if !self.bundle_cache_make_room(limits)? {
+                if !bundle_cache_make_room(&tx, limits)? {
                     return Ok(BundleCachePut::Full);
                 }
             }
         }
         let pushed_at = (source == BundleSource::ClientPush).then(|| to_sql(now));
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO pq_bundle_cache \
                  (dest_hash, core_pub, part_a, part_b, valid_until, last_used, pushed_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
@@ -124,30 +148,8 @@ impl Store {
                 pushed_at,
             ],
         )?;
+        tx.commit()?;
         Ok(BundleCachePut::Stored)
-    }
-
-    /// Evict the least recently used unshielded row while the table is at
-    /// its bound; `false` when nothing may be evicted.
-    fn bundle_cache_make_room(&self, limits: BundleCacheLimits) -> Result<bool> {
-        let rows: i64 = self
-            .conn
-            .query_row("SELECT count(*) FROM pq_bundle_cache", [], |row| row.get(0))?;
-        let mut rows = usize::try_from(rows).unwrap_or(usize::MAX);
-        while rows >= limits.max_rows {
-            let evicted = self.conn.execute(
-                "DELETE FROM pq_bundle_cache WHERE dest_hash = ( \
-                     SELECT dest_hash FROM pq_bundle_cache \
-                     WHERE pushed_at IS NULL OR pushed_at < ?1 \
-                     ORDER BY last_used, dest_hash LIMIT 1)",
-                params![to_sql(limits.pushed_after)],
-            )?;
-            if evicted == 0 {
-                return Ok(false);
-            }
-            rows -= 1;
-        }
-        Ok(true)
     }
 
     /// The bundle held for `dest_hash`, marking it used at `now`.
@@ -196,6 +198,13 @@ impl Store {
             return Ok(None);
         };
         let Ok(core_pub) = <[u8; CORE_PUBLIC_LEN]>::try_from(core_pub.as_slice()) else {
+            // TASK-303 STORE2-10: no writer produces this width. The row is
+            // dropped and counted, so the miss is seen and does not repeat.
+            self.conn.execute(
+                "DELETE FROM pq_bundle_cache WHERE dest_hash = ?1",
+                params![&dest_hash[..]],
+            )?;
+            self.note_unreadable(1);
             return Ok(None);
         };
         self.conn.execute(
@@ -253,6 +262,60 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap()
+    }
+
+    /// TASK-303 STORE2-16: eviction and insert are one transaction. A put
+    /// that fails after making room keeps the row it evicted; it used to
+    /// lose it and store nothing in its place.
+    #[test]
+    fn a_failed_put_does_not_evict() {
+        let store = store();
+        let one_row = BundleCacheLimits {
+            max_rows: 1,
+            pushed_after: 0,
+        };
+        store
+            .bundle_cache_put(&bundle(1, NOW), BundleSource::Relayed, NOW, one_row)
+            .unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse_insert BEFORE INSERT ON pq_bundle_cache \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+
+        let put = store.bundle_cache_put(&bundle(2, NOW), BundleSource::Relayed, NOW, one_row);
+
+        assert!(put.is_err(), "the insert is refused: {put:?}");
+        assert!(
+            store
+                .bundle_cache_get(&[1; ADDRESS_LEN], NOW)
+                .unwrap()
+                .is_some(),
+            "the evicted row comes back with the rollback"
+        );
+    }
+
+    /// TASK-303 STORE2-10: a held bundle whose key is the wrong width is
+    /// dropped and counted, and the lookup is a miss. It used to read as a
+    /// miss with the row kept and nothing counted.
+    #[test]
+    fn a_bundle_of_the_wrong_width_is_dropped_and_counted() {
+        let store = store();
+        store
+            .bundle_cache_put(&bundle(1, NOW + 100), BundleSource::Relayed, NOW, WIDE)
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE pq_bundle_cache SET core_pub = x'00'", [])
+            .unwrap();
+        assert_eq!(
+            store.bundle_cache_get(&[1; ADDRESS_LEN], NOW).unwrap(),
+            None
+        );
+        assert_eq!(store.unreadable_rows_skipped(), 1);
+        assert_eq!(store.bundle_cache_len().unwrap(), 0);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! SQLite (tests, CLI without a sealed identity). A plain file is never
 //! encrypted in place: under a DEK it is refused (TASK-174).
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use zeroize::Zeroizing;
 
 use crate::{Result, StoreError};
@@ -39,19 +39,28 @@ fn raw_key_literal(dek: &[u8; 32]) -> Zeroizing<String> {
 pub(crate) fn apply_key(conn: &Connection, dek: &[u8; 32]) -> Result<()> {
     let literal = raw_key_literal(dek);
     conn.execute_batch(&format!("PRAGMA key = \"{}\";", literal.as_str()))?;
+    // TASK-303 STORE2-11: only "no answer" means plain SQLite, and only
+    // `SQLITE_NOTADB` means a wrong key. Every failure used to read as one of
+    // the two, so a busy database read as a wrong key.
     let cipher: Option<String> = conn
         .query_row("PRAGMA cipher_version", [], |r| r.get(0))
-        .ok();
+        .optional()?;
     if cipher.is_none_or(|v| v.is_empty()) {
         return Err(StoreError::Migration(
             "SQLCipher is not linked: refusing to open messages.db unencrypted".into(),
         ));
     }
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+    match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
         r.get::<_, i64>(0)
-    })
-    .map_err(|_| StoreError::Decrypt)?;
-    Ok(())
+    }) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::NotADatabase =>
+        {
+            Err(StoreError::Decrypt)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +107,34 @@ mod tests {
         let list = store.inbox_list(10).unwrap();
         assert_eq!(list.len(), 1, "exactly the one message written");
         list[0].content.clone()
+    }
+
+    /// TASK-303 STORE2-11: a busy database is not a wrong key. The probe read
+    /// mapped every failure to `Decrypt`, so a lock held by another
+    /// connection read as "this key does not open the file".
+    #[test]
+    fn a_locked_database_is_not_read_as_a_wrong_key() {
+        let path = tmp_path("busy");
+        drop(Store::open(&path, Some(DEK)).unwrap());
+        let holder = Connection::open(&path).unwrap();
+        apply_key(&holder, &DEK).unwrap();
+        holder
+            .execute_batch("BEGIN EXCLUSIVE; CREATE TABLE t303 (x);")
+            .unwrap();
+
+        let opened = Store::open(&path, Some(DEK));
+        assert!(
+            matches!(opened, Err(StoreError::Sqlite(_))),
+            "{:?}",
+            opened.as_ref().err()
+        );
+        holder.execute_batch("ROLLBACK;").unwrap();
+        drop(holder);
+        assert!(
+            Store::open(&path, Some(DEK)).is_ok(),
+            "control: the key opens it"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     /// (a) keyed file carries no plaintext header or content; the same DEK

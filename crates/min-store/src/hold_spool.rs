@@ -106,14 +106,16 @@ impl Store {
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut out = Vec::with_capacity(rows.len());
-        for (addr, sealed, ts) in rows {
-            let Some(addr) = addr_from_blob(addr) else {
-                continue;
-            };
-            let wire = self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?;
-            out.push((addr, wire, ts));
-        }
+        let total = rows.len();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(addr, sealed, ts)| Some((addr_from_blob(addr)?, sealed, ts)))
+            .collect();
+        self.note_unreadable(total - rows.len());
+        // TASK-303: a row that does not decrypt is skipped ([`Store::keep_readable`]).
+        let out = self.keep_readable(rows, |(addr, sealed, ts)| {
+            Ok((addr, self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?, ts))
+        })?;
         Ok(group_rows(out))
     }
 
@@ -189,14 +191,16 @@ impl Store {
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut out = Vec::with_capacity(rows.len());
-        for (addr, sealed, ts) in rows {
-            let Some(addr) = addr_from_blob(addr) else {
-                continue;
-            };
-            let wire = self.open_col(cells::HELD_INBOUND_WIRE, &sealed)?;
-            out.push((addr, wire, ts));
-        }
+        let total = rows.len();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(addr, sealed, ts)| Some((addr_from_blob(addr)?, sealed, ts)))
+            .collect();
+        self.note_unreadable(total - rows.len());
+        // TASK-303: a row that does not decrypt is skipped ([`Store::keep_readable`]).
+        let out = self.keep_readable(rows, |(addr, sealed, ts)| {
+            Ok((addr, self.open_col(cells::HELD_INBOUND_WIRE, &sealed)?, ts))
+        })?;
         Ok(group_rows(out))
     }
 

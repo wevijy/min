@@ -60,18 +60,42 @@ impl std::fmt::Debug for PeerPrekey {
     }
 }
 
-/// Rebuild a prekey from its three columns; any column unset means no prekey.
+/// Rebuild a prekey from its three columns: all unset is no prekey.
+///
+/// TASK-303 STORE2-12: the upsert writes the three together, an X25519 half
+/// of [`PREKEY_X25519_LEN`] and an expiry clamped to `i64::MAX`. Anything
+/// else is a damaged row and an error; it used to read as "no prekey", and
+/// a negative expiry as 0.
 fn prekey_from_columns(
     x25519: Option<Vec<u8>>,
     mlkem_ek: Option<Vec<u8>>,
     valid_until: Option<i64>,
-) -> Option<PeerPrekey> {
-    let x25519_pub: [u8; PREKEY_X25519_LEN] = x25519?.try_into().ok()?;
-    Some(PeerPrekey {
-        x25519_pub,
-        mlkem_ek: mlkem_ek?,
-        valid_until: u64::try_from(valid_until?).unwrap_or(0),
-    })
+) -> rusqlite::Result<Option<PeerPrekey>> {
+    let damaged = |what: String| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, what.into())
+    };
+    match (x25519, mlkem_ek, valid_until) {
+        (None, None, None) => Ok(None),
+        (Some(x25519), Some(mlkem_ek), Some(valid_until)) => {
+            let len = x25519.len();
+            let x25519_pub: [u8; PREKEY_X25519_LEN] = x25519
+                .try_into()
+                .map_err(|_| damaged(format!("prekey_x25519: {len} bytes")))?;
+            let valid_until = u64::try_from(valid_until)
+                .map_err(|_| damaged(format!("prekey_valid_until: {valid_until}")))?;
+            Ok(Some(PeerPrekey {
+                x25519_pub,
+                mlkem_ek,
+                valid_until,
+            }))
+        }
+        (x25519, mlkem_ek, valid_until) => Err(damaged(format!(
+            "prekey columns set: x25519 {}, mlkem {}, valid_until {}",
+            x25519.is_some(),
+            mlkem_ek.is_some(),
+            valid_until.is_some()
+        ))),
+    }
 }
 
 impl KnownDest {
@@ -214,38 +238,49 @@ impl Store {
              prekey_x25519, mlkem_prekey, prekey_valid_until \
              FROM known_destinations ORDER BY last_seen_ms DESC LIMIT ?1",
         )?;
-        let rows = stmt
-            .query_map(params![limit], |row| {
-                let dest_blob: Vec<u8> = row.get(0)?;
-                let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+        // TASK-303: a damaged row is skipped and counted, not the warm-up.
+        // `row_of` holds the per-row shape errors apart from the query's own.
+        let row_of = |row: &rusqlite::Row<'_>| -> rusqlite::Result<KnownDest> {
+            let dest_blob: Vec<u8> = row.get(0)?;
+            let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Blob,
+                    format!("dest_hash: {} bytes", v.len()).into(),
+                )
+            })?;
+            let next_hop_blob: Option<Vec<u8>> = row.get(2)?;
+            let next_hop = match next_hop_blob {
+                Some(b) => Some(b.try_into().map_err(|v: Vec<u8>| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        0,
+                        2,
                         rusqlite::types::Type::Blob,
-                        format!("dest_hash: {} bytes", v.len()).into(),
+                        format!("next_hop: {} bytes", v.len()).into(),
                     )
-                })?;
-                let next_hop_blob: Option<Vec<u8>> = row.get(2)?;
-                let next_hop = match next_hop_blob {
-                    Some(b) => Some(b.try_into().map_err(|v: Vec<u8>| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            2,
-                            rusqlite::types::Type::Blob,
-                            format!("next_hop: {} bytes", v.len()).into(),
-                        )
-                    })?),
-                    None => None,
-                };
-                Ok(KnownDest {
-                    dest_hash,
-                    identity_pub: row.get(1)?,
-                    next_hop,
-                    hops: row.get::<_, i64>(3)? as u8,
-                    last_seen_ms: row.get(4)?,
-                    prekey: prekey_from_columns(row.get(5)?, row.get(6)?, row.get(7)?),
-                })
-            })?
+                })?),
+                None => None,
+            };
+            Ok(KnownDest {
+                dest_hash,
+                identity_pub: row.get(1)?,
+                next_hop,
+                hops: row.get::<_, i64>(3)? as u8,
+                last_seen_ms: row.get(4)?,
+                prekey: prekey_from_columns(row.get(5)?, row.get(6)?, row.get(7)?)?,
+            })
+        };
+        let rows = stmt
+            .query_map(params![limit], |row| Ok(row_of(row)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            match row {
+                Ok(known) => out.push(known),
+                Err(rusqlite::Error::FromSqlConversionFailure(..)) => self.note_unreadable(1),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(out)
     }
 
     /// `KNOWN-DEST-NEVER-PURGED`: remove from disk what the table no longer has
@@ -293,7 +328,7 @@ impl Store {
                 "SELECT prekey_x25519, mlkem_prekey, prekey_valid_until \
                  FROM known_destinations WHERE dest_hash = ?1",
                 params![&dest_hash[..]],
-                |row| Ok(prekey_from_columns(row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| prekey_from_columns(row.get(0)?, row.get(1)?, row.get(2)?),
             )
             .optional()?;
         // `optional()` strips "no row" → outer None; inner None —
@@ -397,7 +432,7 @@ impl Store {
                         next_hop,
                         hops: row.get::<_, i64>(2)? as u8,
                         last_seen_ms: row.get(3)?,
-                        prekey: prekey_from_columns(row.get(4)?, row.get(5)?, row.get(6)?),
+                        prekey: prekey_from_columns(row.get(4)?, row.get(5)?, row.get(6)?)?,
                     })
                 },
             )
@@ -447,6 +482,47 @@ mod tests {
             identity_pub: vec![h; HYBRID_PUBLIC_LEN],
             ..entry(h, hops, last_seen, next)
         }
+    }
+
+    /// TASK-303 STORE2-12: a prekey column that no writer produces — a
+    /// half of the wrong width, or a negative expiry — is a damaged row, not
+    /// "no prekey" and not "expired at 0".
+    #[test]
+    fn a_damaged_prekey_is_an_error_not_an_absence() {
+        let store = Store::open_in_memory().unwrap();
+        let mut row = entry(1, 1, 100, None);
+        row.prekey = Some(test_prekey(7));
+        store.known_dest_upsert(&row).unwrap();
+        for damage in [
+            "UPDATE known_destinations SET prekey_x25519 = x'0102'",
+            "UPDATE known_destinations SET prekey_x25519 = zeroblob(32), prekey_valid_until = -5",
+        ] {
+            store.conn.execute(damage, []).unwrap();
+            let read = store.known_dest_prekey([1; ADDRESS_LEN]);
+            assert!(read.is_err(), "{damage}: {read:?}");
+            assert!(store.known_dest_get([1; ADDRESS_LEN]).is_err(), "{damage}");
+        }
+    }
+
+    /// TASK-303: a row of the wrong width is skipped and counted; the rest of
+    /// the warm-up still loads. It used to fail the whole query, and the
+    /// node skipped warming its path table.
+    #[test]
+    fn one_damaged_row_does_not_fail_the_warm_up() {
+        let store = Store::open_in_memory().unwrap();
+        store.known_dest_upsert(&entry(1, 1, 100, None)).unwrap();
+        store.known_dest_upsert(&entry(2, 1, 200, None)).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE known_destinations SET next_hop = x'00' WHERE dest_hash = ?1",
+                [&[2u8; ADDRESS_LEN][..]],
+            )
+            .unwrap();
+        let loaded = store.known_dest_load_recent(10).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].dest_hash, [1; ADDRESS_LEN]);
+        assert_eq!(store.unreadable_rows_skipped(), 1);
     }
 
     /// A6 S5: an unverified record is replaceable — otherwise an announce "first mover"

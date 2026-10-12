@@ -608,10 +608,19 @@ pub(super) async fn deliver_propagation_queue<T: Transport>(
     } else {
         in_flight.len().saturating_add(cap).saturating_add(1)
     };
-    let queued = match state
+    let unreadable_before = state.store.unreadable_rows_skipped();
+    let listed = state
         .store
-        .propagation_list_for_dest_limited(&dest_hash, fetch_limit)
-    {
+        .propagation_list_for_dest_limited(&dest_hash, fetch_limit);
+    let unreadable = state.store.unreadable_rows_skipped() - unreadable_before;
+    if unreadable > 0 {
+        warn!(
+            dest = %hex::encode(dest_hash),
+            unreadable,
+            "TASK-303: stored envelopes that do not decrypt were skipped"
+        );
+    }
+    let queued = match listed {
         Ok(q) if !q.is_empty() => q,
         Ok(_) => return false,
         Err(e) => {

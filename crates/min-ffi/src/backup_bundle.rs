@@ -385,6 +385,21 @@ pub fn backup_import_parse(
     })
 }
 
+/// Remove `db_path` and its SQLite WAL and shared-memory files; absent is fine.
+fn clear_store_files(db_path: &std::path::Path) -> Result<(), FfiError> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut path = db_path.as_os_str().to_owned();
+        path.push(suffix);
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(FfiError::Io(e.to_string()))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// IDEXPORT #3 restore phase 2 — write the restored identity.
 /// Call AFTER writing `content.dek` to Keystore. Write order:
 /// **db → seed → identity LAST** (the presence of `<name>.identity` is the
@@ -421,8 +436,14 @@ pub fn backup_import_apply(
     // The store folder stays under the human-readable name (`<name>/messages.db`) — a leak
     // of the same level as `<name>.identity`, but the Store API (Store::open
     // via store_path) has no SEC-13 in scope of this iteration (carry).
+    //
+    // TASK-303 FFI3-2: without the identity, a store already there is a
+    // restore that died before its marker or an orphan under a DEK gone
+    // with its identity, so `force` does not guard it. It is cleared first:
+    // a backup without a database used to leave it next to the new identity.
+    let db_path = base.join(&content.name).join("messages.db");
+    clear_store_files(&db_path)?;
     if !content.db.is_empty() {
-        let db_path = base.join(&content.name).join("messages.db");
         NodeApi::atomic_write_0600(&db_path, &content.db)?;
     }
     // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).

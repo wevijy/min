@@ -26,7 +26,14 @@ DELETE FROM roster_posts        WHERE length(source_hash) <> 24;
 -- Here the address sits inside a blob and SQL cannot see it: `inbound_spool` carries
 -- source_hash in the sealed record, and the MLS group entry-blob carries dest_hash values of
 -- members (`group_session::decode_entry_blob`). They cannot be filtered,
--- so we clear them entirely: the MLS session is re-established by handshake.
+-- so we clear them entirely.
+--
+-- TASK-303 (STORE1-10, STORE2-7): these three deletes are irreversible and
+-- take no snapshot. A pairwise session comes back by handshake, but a group
+-- does not: `mls_groups` holds the membership, and the node rejoins a group
+-- only through a new invite. On a fresh install the tables are empty and
+-- nothing is deleted. No snapshot by decision: the cutover shipped before
+-- there were users.
 DELETE FROM inbound_spool;
 DELETE FROM mls_state;
 DELETE FROM mls_groups;

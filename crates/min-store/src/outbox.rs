@@ -866,10 +866,26 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(match row {
-            Some((Some(frame), Some(flags))) => Some((frame, flags as u8)),
-            _ => None,
-        })
+        // TASK-303 STORE1-9: the writers set and clear the pair together, so
+        // half a pair, or flags past `u8`, is damage, not "no frame".
+        match row {
+            None | Some((None, None)) => Ok(None),
+            Some((Some(frame), Some(flags))) => match u8::try_from(flags) {
+                Ok(flags) => Ok(Some((frame, flags))),
+                Err(_) => Err(crate::StoreError::CorruptRow {
+                    table: "outbox",
+                    detail: format!("row {id}: retry_flags {flags}"),
+                }),
+            },
+            Some((frame, flags)) => Err(crate::StoreError::CorruptRow {
+                table: "outbox",
+                detail: format!(
+                    "row {id}: retry_frame present {}, retry_flags present {}",
+                    frame.is_some(),
+                    flags.is_some()
+                ),
+            }),
+        }
     }
 
     /// MSGR-DELIVERY: find a row by `msg_hash` from an incoming delivery ACK.
@@ -1189,6 +1205,7 @@ impl Store {
         // (`open_col`/`seal_col`) are unavailable inside → we use the
         // free fns `crate::{open,seal}_with` with `Option<&[u8;32]>`.
         let dek: Option<&[u8; 32]> = self.dek.as_deref();
+        let unreadable_rows = &self.unreadable_rows;
         let tx = self.conn.transaction()?;
         let raws: Vec<RawOutbox> = {
             let mut stmt = tx.prepare(&format!(
@@ -1202,81 +1219,103 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        let mut entries = Vec::with_capacity(raws.len());
+        let total = raws.len();
+        let mut entries = Vec::with_capacity(total);
         for raw in raws {
-            let payload = crate::open_with(dek, cells::OUTBOX_PAYLOAD, &raw.payload)?;
-            let content = match &raw.content {
-                Some(c) => Some(crate::open_with(dek, cells::OUTBOX_CONTENT, c)?),
-                None => None,
-            };
-            let title = match &raw.title {
-                Some(t) => Some(crate::open_with(dek, cells::OUTBOX_TITLE, t)?),
-                None => None,
-            };
-            let reply_quote = match &raw.reply_quote {
-                Some(q) => Some(crate::open_with(dek, cells::OUTBOX_REPLY_QUOTE, q)?),
-                None => None,
-            };
             let id = raw.id;
+            // TASK-303 STORE1-5: a row that does not decrypt stays pending
+            // and is skipped, as in `Store::keep_readable`; it used to fail
+            // every claim, and it sits at the head of the queue.
+            let entry = match claimed_entry(dek, raw) {
+                Ok(entry) => entry,
+                Err(crate::StoreError::Decrypt) => continue,
+                Err(e) => return Err(e),
+            };
             tx.execute(
                 "UPDATE outbox SET status = 'in_flight', attempts = attempts + 1 WHERE id = ?1",
                 params![id],
             )?;
-            entries.push(OutboxEntry {
-                id,
-                dest_hash: raw.dest_hash,
-                payload,
-                payload_kind: raw.payload_kind,
-                status: Status::InFlight,
-                attempts: raw.attempts + 1,
-                created_at_ms: raw.created_at_ms,
-                next_attempt_at_ms: raw.next_attempt_at_ms,
-                last_error: raw.last_error,
-                send_id: raw.send_id,
-                content,
-                title,
-                reply_quote,
-                lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
-                read_at_ms: raw.read_at_ms,
-                reaction_mine_emoji: crate::open_text_with(
-                    dek,
-                    cells::OUTBOX_REACTION_MINE,
-                    raw.reaction_mine_emoji,
-                )?,
-                reaction_mine_at_ms: raw.reaction_mine_at_ms,
-                reaction_theirs_emoji: crate::open_text_with(
-                    dek,
-                    cells::OUTBOX_REACTION_THEIRS,
-                    raw.reaction_theirs_emoji,
-                )?,
-                reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
-                // MSGR-EDITDEL (v12): outbox_claim_due — pending → in-flight
-                // path, edit/deleted state is irrelevant (we send the original).
-                // Carried through for a consistent OutboxEntry shape.
-                edit_content: None,
-                edit_at_ms: raw.edit_at_ms,
-                deleted_at_ms: raw.deleted_at_ms,
-                // v17: claim_due — send replay; the attachment travels in the ready
-                // `payload` (wire), separate fields are not needed (as edit_content).
-                image_bytes: None,
-                image_type: None,
-                file_name: None,
-                file_bytes: None,
-                image_size: None,
-                file_size: None,
-                expires_at_ms: None,
-                // We do NOT clear the mark when an attempt is taken, though it is tempting.
-                // Clearing it here would open a window between 'the attempt started' and
-                // 'the offline leg refused again' — short, but the same kind of
-                // lie that the slice fixes. It is cleared by exactly one transition:
-                // hand-off assembled (`outbox_clear_waiting_peer`).
-                waiting_peer_since_ms: raw.waiting_peer_since_ms,
-            });
+            entries.push(entry);
         }
+        let skipped = total - entries.len();
+        if skipped > 0 && entries.is_empty() {
+            return Err(crate::StoreError::Decrypt);
+        }
+        unreadable_rows.set(unreadable_rows.get() + skipped as u64);
         tx.commit()?;
         Ok(entries)
     }
+}
 
+/// [`Store::outbox_claim_due`]: open one claimed row, as it goes out.
+fn claimed_entry(dek: Option<&[u8; 32]>, raw: RawOutbox) -> Result<OutboxEntry> {
+    let payload = crate::open_with(dek, cells::OUTBOX_PAYLOAD, &raw.payload)?;
+    let content = match &raw.content {
+        Some(c) => Some(crate::open_with(dek, cells::OUTBOX_CONTENT, c)?),
+        None => None,
+    };
+    let title = match &raw.title {
+        Some(t) => Some(crate::open_with(dek, cells::OUTBOX_TITLE, t)?),
+        None => None,
+    };
+    let reply_quote = match &raw.reply_quote {
+        Some(q) => Some(crate::open_with(dek, cells::OUTBOX_REPLY_QUOTE, q)?),
+        None => None,
+    };
+    let id = raw.id;
+    Ok(OutboxEntry {
+        id,
+        dest_hash: raw.dest_hash,
+        payload,
+        payload_kind: raw.payload_kind,
+        status: Status::InFlight,
+        attempts: raw.attempts + 1,
+        created_at_ms: raw.created_at_ms,
+        next_attempt_at_ms: raw.next_attempt_at_ms,
+        last_error: raw.last_error,
+        send_id: raw.send_id,
+        content,
+        title,
+        reply_quote,
+        lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
+        read_at_ms: raw.read_at_ms,
+        reaction_mine_emoji: crate::open_text_with(
+            dek,
+            cells::OUTBOX_REACTION_MINE,
+            raw.reaction_mine_emoji,
+        )?,
+        reaction_mine_at_ms: raw.reaction_mine_at_ms,
+        reaction_theirs_emoji: crate::open_text_with(
+            dek,
+            cells::OUTBOX_REACTION_THEIRS,
+            raw.reaction_theirs_emoji,
+        )?,
+        reaction_theirs_at_ms: raw.reaction_theirs_at_ms,
+        // MSGR-EDITDEL (v12): outbox_claim_due — pending → in-flight
+        // path, edit/deleted state is irrelevant (we send the original).
+        // Carried through for a consistent OutboxEntry shape.
+        edit_content: None,
+        edit_at_ms: raw.edit_at_ms,
+        deleted_at_ms: raw.deleted_at_ms,
+        // v17: claim_due — send replay; the attachment travels in the ready
+        // `payload` (wire), separate fields are not needed (as edit_content).
+        image_bytes: None,
+        image_type: None,
+        file_name: None,
+        file_bytes: None,
+        image_size: None,
+        file_size: None,
+        expires_at_ms: None,
+        // We do NOT clear the mark when an attempt is taken, though it is tempting.
+        // Clearing it here would open a window between 'the attempt started' and
+        // 'the offline leg refused again' — short, but the same kind of
+        // lie that the slice fixes. It is cleared by exactly one transition:
+        // hand-off assembled (`outbox_clear_waiting_peer`).
+        waiting_peer_since_ms: raw.waiting_peer_since_ms,
+    })
+}
+
+impl Store {
     /// PROD-STORE-RETENTION: keep only the `keep_last_n` most recent rows of the
     /// outbox (by `created_at_ms` DESC, tie-break by `id`), delete the rest.
     /// Globally — a simple cap on table growth. `keep_last_n <= 0` deletes everything
@@ -1597,10 +1636,9 @@ impl Store {
     }
 
     /// Decrypt a set of raw rows. DRY for get/get_by_send_id/list/list_pending.
+    /// A row that does not decrypt is skipped (TASK-303, [`Store::keep_readable`]).
     fn finalize_outbox_rows(&self, raws: Vec<RawOutbox>) -> Result<Vec<OutboxEntry>> {
-        raws.into_iter()
-            .map(|raw| self.decrypt_outbox(raw))
-            .collect()
+        self.keep_readable(raws, |raw| self.decrypt_outbox(raw))
     }
 }
 
@@ -1780,6 +1818,38 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
 mod tests {
     use super::*;
 
+    /// TASK-303 STORE1-5, the outbox sites: a row that does not decrypt
+    /// is skipped by the history and by the send queue. In the queue it sat
+    /// at the head (oldest `next_attempt_at_ms`) and failed every claim, so
+    /// nothing behind it was ever sent.
+    #[test]
+    fn an_unreadable_outbox_row_blocks_neither_history_nor_sending() {
+        let path = std::env::temp_dir().join(format!(
+            "min-store-t303-outbox-{}-{:?}.db",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut store = Store::open(&path, Some([0x5D; 32])).unwrap();
+        let bad = store
+            .outbox_insert([0x11; ADDRESS_LEN], b"bad", 1000)
+            .unwrap();
+        store
+            .outbox_insert([0x22; ADDRESS_LEN], b"good", 1001)
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE outbox SET payload = x'00' WHERE id = ?1", [bad])
+            .unwrap();
+
+        assert_eq!(store.outbox_list_pending(2000, 10).unwrap().len(), 1);
+        let due = store.outbox_claim_due(2000, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].payload, b"good");
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn insert_and_get() {
         let store = Store::open_in_memory().unwrap();
@@ -1798,6 +1868,32 @@ mod tests {
     /// MSGR-DELIVERY: the core of background resend — the retry frame is stored and read
     /// while the device DEK is LOCKED. This is what distinguishes it from `payload`, which
     /// is sealed and unavailable with a locked Store (`Err(Locked)`).
+    /// TASK-303 STORE1-9: a frame without its flags, or flags no `u8`
+    /// holds, is a damaged row. It used to read as "no frame" (or as the
+    /// low byte of the flags), and the caller could not tell.
+    #[test]
+    fn a_retry_frame_without_valid_flags_is_a_corrupt_row() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.outbox_insert([1; ADDRESS_LEN], b"x", 1000).unwrap();
+        store
+            .outbox_set_retry_frame(id, b"ct", 2, &[0xAB; 16])
+            .unwrap();
+        for flags in ["NULL", "300"] {
+            store
+                .conn
+                .execute(
+                    &format!("UPDATE outbox SET retry_flags = {flags} WHERE id = ?1"),
+                    [id],
+                )
+                .unwrap();
+            let read = store.outbox_retry_frame(id);
+            assert!(
+                matches!(read, Err(crate::StoreError::CorruptRow { .. })),
+                "flags {flags}: {read:?}"
+            );
+        }
+    }
+
     #[test]
     fn retry_frame_roundtrips_while_store_locked() {
         let mut store = Store::open_in_memory().unwrap();

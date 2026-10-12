@@ -180,8 +180,10 @@ impl Store {
         for row in rows {
             let (channel, kind, card_hash, name, introduced, heard_at_ms, card, owner) = row?;
             // Rows are written only through the methods above, with fixed
-            // widths; a row of another width is skipped, not a panic.
+            // widths; a row of another width is skipped, not a panic, and
+            // counted (TASK-303 STORE2-10).
             let (Ok(channel), Ok(card_hash)) = (channel.try_into(), card_hash.try_into()) else {
+                self.note_unreadable(1);
                 continue;
             };
             out.push(DiscoveredChannel {
@@ -221,6 +223,28 @@ mod tests {
                 5,
             )
             .unwrap();
+    }
+
+    /// TASK-303 STORE2-10: a row of the wrong width is skipped and counted,
+    /// not skipped in silence.
+    #[test]
+    fn a_row_of_the_wrong_width_is_counted() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .channel_discovered_heard(&CHANNEL, 1, &[9; 32], "news", 1, 7)
+            .unwrap();
+        store
+            .channel_discovered_heard(&OWNER, 1, &[8; 32], "other", 1, 7)
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE channel_discovered SET channel = x'00' WHERE name = 'other'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.channel_discovered_list().unwrap().len(), 1);
+        assert_eq!(store.unreadable_rows_skipped(), 1);
     }
 
     #[test]

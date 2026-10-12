@@ -233,7 +233,7 @@ impl Store {
     /// the message is kept — mirrors the earlier `inbox_set_attachment` warn+keep
     /// (the observability of the loss = PROD-OBS-CRASH).
     ///
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `INSERT OR IGNORE` on the partial
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `ON CONFLICT DO NOTHING` on the partial
     /// UNIQUE index on `msg_hash` ⇒ `Ok(None)` = this message is already in the
     /// inbox, no second row appeared. The type is `Option`, not "id = 0" as in
     /// `roster_post_insert`: a zero sentinel makes it too easy to forget the check and
@@ -273,10 +273,13 @@ impl Store {
             None => None,
         };
         let changes = self.conn.execute(
-            "INSERT OR IGNORE INTO inbox (from_hash, title, content, received_at_ms, read, \
+            // TASK-303 STORE1-2: only the dedup index counts as "already
+            // here". `OR IGNORE` read every constraint violation as a dupe.
+            "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
              image_bytes, image_type, file_name, file_bytes, msg_hash) \
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
                 sealed_title,
@@ -379,8 +382,7 @@ impl Store {
             rows
         };
 
-        let mut out = Vec::with_capacity(raw.len());
-        for r in raw {
+        self.keep_readable(raw, |r| {
             let content = self.open_col(cells::INBOX_CONTENT, &r.content)?;
             let title = match &r.title {
                 Some(tb) => Some(self.open_col(cells::INBOX_TITLE, tb)?),
@@ -409,7 +411,7 @@ impl Store {
                 Some(b) => Some(self.open_col(cells::INBOX_FILE_BYTES, b)?),
                 None => None,
             };
-            out.push(InboxEntry {
+            Ok(InboxEntry {
                 id: r.id,
                 from_hash: r.from_hash,
                 title,
@@ -433,9 +435,8 @@ impl Store {
                 file_bytes,
                 image_size: r.image_size.map(|n| n as u32),
                 file_size: r.file_size.map(|n| n as u32),
-            });
-        }
-        Ok(out)
+            })
+        })
     }
 
     /// PROD-ANDROID-ATTACH-RAM: lazily load the attachment bytes of ONE inbox
@@ -513,8 +514,8 @@ impl Store {
     /// PROD-STORE-RETENTION: keep only the `keep_last_n` newest rows of the
     /// inbox (by `received_at_ms` DESC, tie-break by `id`) and delete the rest.
     /// Global (not per-peer) — a simple cap on table growth. `keep_last_n <= 0`
-    /// deletes everything. Returns the number of deleted rows. Not yet called from
-    /// node.rs (periodic-tick wiring is a deferred follow-up); covered by a unit test.
+    /// deletes everything. Returns the number of deleted rows. Called by the
+    /// node's retention tick (`node/ticks.rs`, `MESSAGE_RETENTION_KEEP_LAST`).
     pub fn inbox_gc(&self, keep_last_n: i64) -> Result<usize> {
         let affected = self.conn.execute(
             "DELETE FROM inbox WHERE id NOT IN ( \
@@ -928,6 +929,42 @@ mod tests {
                 .unwrap();
         }
         drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// TASK-303 STORE1-5: one row that does not decrypt is skipped, the
+    /// rest of the history is still listed. It used to fail the listing.
+    #[test]
+    fn one_unreadable_row_does_not_hide_the_rest() {
+        let path = tmpdb();
+        let s = Store::open(&path, Some(dek())).unwrap();
+        let bad = s.inbox_insert([1; ADDRESS_LEN], None, b"bad", 1).unwrap();
+        s.inbox_insert([2; ADDRESS_LEN], None, b"good", 2).unwrap();
+        s.conn
+            .execute("UPDATE inbox SET content = x'00' WHERE id = ?1", [bad])
+            .unwrap();
+
+        let list = s.inbox_list(10).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].content, b"good");
+        assert_eq!(s.inbox_list_lite(10).unwrap().len(), 1);
+        assert_eq!(s.unreadable_rows_skipped(), 2, "one skip per listing");
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The other half of STORE1-5: when no row opens, that is a key
+    /// problem, not a damaged row, and it stays an error.
+    #[test]
+    fn a_listing_where_no_row_opens_is_an_error() {
+        let path = tmpdb();
+        let s = Store::open(&path, Some(dek())).unwrap();
+        let id = s.inbox_insert([1; ADDRESS_LEN], None, b"x", 1).unwrap();
+        s.conn
+            .execute("UPDATE inbox SET content = x'00' WHERE id = ?1", [id])
+            .unwrap();
+        assert!(matches!(s.inbox_list(10), Err(StoreError::Decrypt)));
+        drop(s);
         let _ = std::fs::remove_file(&path);
     }
 

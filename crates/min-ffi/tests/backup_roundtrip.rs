@@ -280,6 +280,85 @@ fn apply_refuses_existing_then_force_overwrites() {
     std::fs::remove_dir_all(&dst).ok();
 }
 
+/// Export `name` from a fresh source; `with_db` gives the source a
+/// `messages.db` first. Returns the parsed backup and the identity hash.
+fn exported(name: &str, dek: &[u8], with_db: bool) -> (min_ffi::BackupContent, String) {
+    let src = temp_dir("exp-src");
+    let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.to_vec())).unwrap();
+    let created = api.identity_create(name.into(), false, false).unwrap();
+    if with_db {
+        let db_path = src.join(name).join("messages.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        min_store::Store::open(&db_path, Some(dek.try_into().unwrap())).unwrap();
+    }
+    let blob = backup_export(
+        src.to_string_lossy().into_owned(),
+        name.into(),
+        dek.to_vec(),
+        PASS.into(),
+    )
+    .unwrap();
+    let phrase = created.mnemonic.expect("create returns mnemonic");
+    let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
+    std::fs::remove_dir_all(&src).ok();
+    (parsed, created.identity_hash_hex)
+}
+
+/// A destination holding `<name>/messages.db` and its WAL from elsewhere,
+/// and no identity: a restore that died before its commit marker.
+fn dst_with_stale_store(name: &str) -> (PathBuf, PathBuf) {
+    let dst = temp_dir("stale-dst");
+    let stale_db = dst.join(name).join("messages.db");
+    std::fs::create_dir_all(stale_db.parent().unwrap()).unwrap();
+    std::fs::write(&stale_db, b"half a restore").unwrap();
+    std::fs::write(dst.join(name).join("messages.db-wal"), b"stale wal").unwrap();
+    (dst, stale_db)
+}
+
+/// TASK-303 FFI3-2: `force=false` guards the identity file only, and that
+/// is the contract, not a gap. A restore that died after writing
+/// `messages.db` and before the identity (the commit marker) must retry
+/// with `force=false`; refusing on the database would strand it.
+#[test]
+fn a_restore_that_died_before_the_identity_retries_without_force() {
+    let dek = [9u8; 32];
+    let (parsed, identity_hash) = exported("carol", &dek, true);
+    let (dst, stale_db) = dst_with_stale_store("carol");
+
+    backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
+
+    let rapi = NodeApi::new(dst.to_string_lossy().into_owned(), Some(dek.to_vec())).unwrap();
+    assert_eq!(
+        rapi.identity_load("carol".into())
+            .unwrap()
+            .identity_hash_hex,
+        identity_hash
+    );
+    min_store::Store::open(&stale_db, Some(dek)).expect("the backup's database opens");
+    std::fs::remove_dir_all(&dst).ok();
+}
+
+/// TASK-303 FFI3-2: a backup without a database leaves none behind. The
+/// old file, under a key that is no longer on the device, used to survive
+/// next to the restored identity and fail its first `Store::open`.
+#[test]
+fn a_backup_without_a_database_clears_the_stale_one() {
+    let dek = [10u8; 32];
+    let (parsed, _) = exported("dave", &dek, false);
+    assert!(parsed.db.is_empty(), "the scene: a backup with no database");
+    let (dst, stale_db) = dst_with_stale_store("dave");
+
+    backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
+
+    assert!(!stale_db.exists(), "the stale database is gone");
+    assert!(
+        !dst.join("dave").join("messages.db-wal").exists(),
+        "and its WAL"
+    );
+    min_store::Store::open(&stale_db, Some(dek)).expect("a fresh store opens");
+    std::fs::remove_dir_all(&dst).ok();
+}
+
 /// `BACKUP-NAME-LEN-ASYMMETRIC-EXPORT`: the ceiling `BACKUP_NAME_MAX = 256`
 /// was checked only when PARSING a bundle. Export accepted a name of any length
 /// ⇒ it issued a copy its own import rejected (257…65535), and

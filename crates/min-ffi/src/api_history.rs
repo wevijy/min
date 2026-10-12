@@ -114,10 +114,16 @@ impl NodeApi {
         let n = limit as usize;
         let mut items: Vec<HistoryItem> = Vec::new();
 
-        for e in store
+        let inbox = store
             .inbox_list_lite(n)
-            .map_err(|e| FfiError::Store(e.to_string()))?
-        {
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        if store.unreadable_rows_skipped() > 0 {
+            tracing::warn!(
+                unreadable = store.unreadable_rows_skipped(),
+                "TASK-303: inbox rows that do not decrypt were left out of the history"
+            );
+        }
+        for e in inbox {
             items.push(HistoryItem {
                 peer_hash_hex: hex::encode(e.from_hash),
                 mine: false,

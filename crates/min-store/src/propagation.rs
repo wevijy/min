@@ -257,19 +257,16 @@ impl Store {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
-        let mut out = Vec::with_capacity(raw.len());
-        for r in raw {
-            let plain = self.open_propagation_payload(&r.payload)?;
-            out.push(PropagationEntry {
+        self.keep_readable(raw, |r| {
+            Ok(PropagationEntry {
+                payload: self.open_propagation_payload(&r.payload)?,
                 transient_id: r.transient_id,
                 dest_hash: r.dest_hash,
-                payload: plain,
                 received_at_ms: r.received_at_ms,
                 msg_size: r.msg_size,
                 stamp_value: r.stamp_value,
-            });
-        }
-        Ok(out)
+            })
+        })
     }
 
     /// `PKT-F10d` G1: the recipient's queue index — `(transient_id, msg_size)`
@@ -655,6 +652,37 @@ mod tests {
     /// `SHA-256(envelope)`); the sync protocol also addresses that width.
     fn tid16(byte: u8) -> Vec<u8> {
         vec![byte; 16]
+    }
+
+    /// TASK-303 STORE1-5: an envelope that does not decrypt no longer blocks
+    /// its recipient's queue. It sat at the FIFO head, the listing failed,
+    /// and the delivery tick gave up on the whole queue every time.
+    #[test]
+    fn an_unreadable_envelope_does_not_block_the_queue() {
+        let path = std::env::temp_dir().join(format!(
+            "min-store-t303-prop-{}-{:?}.db",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let s = Store::open(&path, Some([0x3C; 32])).unwrap();
+        assert!(s.propagation_store(&tid16(1), D1, b"bad", 1, None).unwrap());
+        assert!(s
+            .propagation_store(&tid16(2), D1, b"good", 2, None)
+            .unwrap());
+        s.conn
+            .execute(
+                "UPDATE propagation_queue SET payload = x'00' WHERE transient_id = ?1",
+                [tid16(1)],
+            )
+            .unwrap();
+
+        let head = s.propagation_list_for_dest_limited(D1, 2).unwrap();
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].payload, b"good");
+        assert_eq!(s.unreadable_rows_skipped(), 1);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// `PROP-BACKLOG-TICK-REREADS-WHOLE-QUEUE`: the instrument is **a counter of bytes

@@ -140,11 +140,12 @@ impl Store {
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(args, |r| {
             let sender_vec: Vec<u8> = r.get(2)?;
-            let mut sender = [0u8; ADDRESS_LEN];
-            if sender_vec.len() == ADDRESS_LEN {
-                sender.copy_from_slice(&sender_vec);
-            }
-            Ok(RawGroupInbox {
+            // TASK-303 STORE2-10: a sender of another width is a damaged
+            // row; it used to be listed from the zero address.
+            let Ok(sender) = <[u8; ADDRESS_LEN]>::try_from(sender_vec.as_slice()) else {
+                return Ok(None);
+            };
+            Ok(Some(RawGroupInbox {
                 id: r.get(0)?,
                 group_id: r.get(1)?,
                 sender,
@@ -152,31 +153,32 @@ impl Store {
                 plaintext: r.get(4)?,
                 ts_ms: r.get(5)?,
                 pending_send_id: r.get(6)?,
-            })
+            }))
         })?;
         let mut out: Vec<RawGroupInbox> = Vec::new();
         for r in rows {
-            out.push(r?);
+            match r? {
+                Some(raw) => out.push(raw),
+                None => self.note_unreadable(1),
+            }
         }
         Ok(out)
     }
 
     /// Decrypt the raw rows.
+    /// A row that does not decrypt is skipped (TASK-303, [`Store::keep_readable`]).
     fn group_inbox_open(&self, raws: Vec<RawGroupInbox>) -> Result<Vec<GroupInboxEntry>> {
-        let mut out: Vec<GroupInboxEntry> = Vec::with_capacity(raws.len());
-        for raw in raws {
-            let plaintext = self.open_col(cells::GROUP_INBOX_PLAINTEXT, &raw.plaintext)?;
-            out.push(GroupInboxEntry {
+        self.keep_readable(raws, |raw| {
+            Ok(GroupInboxEntry {
+                plaintext: self.open_col(cells::GROUP_INBOX_PLAINTEXT, &raw.plaintext)?,
                 id: raw.id,
                 group_id: raw.group_id,
                 sender: raw.sender,
                 mine: raw.mine,
-                plaintext,
                 ts_ms: raw.ts_ms,
                 pending_send_id: raw.pending_send_id,
-            });
-        }
-        Ok(out)
+            })
+        })
     }
 
     /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: store an outgoing
@@ -590,6 +592,55 @@ mod tests {
         drop((store_a, store_b));
         let _ = std::fs::remove_file(&path_a);
         let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// TASK-303 STORE1-5: one group message that does not decrypt is
+    /// skipped; the rest of the group history is still listed.
+    #[test]
+    fn one_unreadable_group_message_does_not_hide_the_rest() {
+        let path = tmpdb();
+        let store = Store::open(&path, Some([0x45; 32])).unwrap();
+        let bad = store
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"bad", 1, 1)
+            .unwrap()
+            .unwrap();
+        store
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"good", 2, 2)
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE group_inbox SET plaintext = x'00' WHERE id = ?1",
+                [bad],
+            )
+            .unwrap();
+        let history = store.group_history(&G, 10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].plaintext, b"good");
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// TASK-303 STORE2-10: a sender of the wrong width is a damaged row, and
+    /// it is skipped and counted. It used to be listed from the zero address.
+    #[test]
+    fn a_sender_of_the_wrong_width_is_skipped_not_zeroed() {
+        let store = Store::open_in_memory().unwrap();
+        let bad = store
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"bad", 1, 1)
+            .unwrap()
+            .unwrap();
+        store
+            .group_inbox_insert(&G, ALICE, &ALICE, false, b"good", 2, 2)
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE group_inbox SET sender = x'00' WHERE id = ?1", [bad])
+            .unwrap();
+        let history = store.group_history(&G, 10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sender, ALICE);
+        assert_eq!(store.unreadable_rows_skipped(), 1);
     }
 
     /// A locked store refuses the insert as before; the node's in-memory

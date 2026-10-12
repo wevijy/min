@@ -29,17 +29,16 @@ pub struct SearchHit {
     pub lxmf_timestamp_f64: Option<f64>,
 }
 
-/// How many rows of each table (inbox/outbox) to scan. A user's full history
-/// is in the thousands; the cap protects against degradation on a huge DB.
-/// It is large enough to cover the real volume.
+/// How many rows of each table (inbox/outbox) to scan: the newest
+/// `SCAN_CAP` of each, since both `*_list_lite` take the newest rows
+/// (`5a8b0892` turned the outbox around). The cap is shared by all chats, so
+/// a search within one chat inherits it too.
 ///
-/// The cap cuts the tables in OPPOSITE directions, measured (unit 13, a probe with
-/// a cap of 1): `inbox_list_lite` returns the newest (`ORDER BY received_at_ms
-/// DESC`), `outbox_list_lite` the oldest (`created_at_ms ASC`). So beyond the cap, old
-/// incoming messages are invisible, but FRESH outgoing ones are not. The cap is shared by
-/// all chats, so a search within one chat inherits it too. The separate backlog item
-/// `HISTORY-OUTBOX-CAP-KEEPS-OLDEST` covers the same asymmetry in `history()`, where a cap
-/// of 500 is reachable by an ordinary user.
+/// TASK-303 STORE2-19: the retention tick keeps 50 000 rows per table
+/// (`MESSAGE_RETENTION_KEEP_LAST`), so messages older than the newest
+/// `SCAN_CAP` are kept but not searched, and nothing tells the caller.
+/// Whether to scan all that is kept or to name the cut in the UI is
+/// SEARCH-SCAN-CAP-SILENT.
 const SCAN_CAP: usize = 5_000;
 
 impl Store {

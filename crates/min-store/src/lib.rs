@@ -110,6 +110,15 @@ pub enum StoreError {
         /// Length of the rejected blob, in bytes.
         got: usize,
     },
+    /// TASK-303: a stored row no writer of this build produces. Reading
+    /// it as "absent" hid the damage from the caller.
+    #[error("corrupt row in {table}: {detail}")]
+    CorruptRow {
+        /// The table the row is in.
+        table: &'static str,
+        /// What is wrong with it.
+        detail: String,
+    },
 }
 
 /// `Result` with [`StoreError`] as the error type.
@@ -216,6 +225,9 @@ pub struct Store {
     /// The sidecars of an in-memory database, kept in memory for the store's
     /// life as its rows are; a file database keeps them in files.
     pub(crate) memory_sidecars: MemorySidecars,
+    /// TASK-303: rows the reads skipped as damaged
+    /// ([`Store::unreadable_rows_skipped`]).
+    pub(crate) unreadable_rows: std::cell::Cell<u64>,
 }
 
 /// TASK-170 step 6: what the sidecar files hold, for a store with no file
@@ -504,9 +516,12 @@ const DB_FILE_MODE: u32 = 0o600;
 fn harden_db_file_mode(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     // `:memory:` (and other non-file SQLite names) have no file —
-    // so there are no permissions either; silently skip.
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Ok(());
+    // so there are no permissions either; skip. TASK-303 STORE1-4: only
+    // that; any other `stat` failure leaves the mode unknown and is an error.
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
     };
     let mut perms = meta.permissions();
     if perms.mode() & 0o777 != DB_FILE_MODE {
@@ -554,6 +569,7 @@ impl Store {
             dek: dek.map(Zeroizing::new),
             locked: false,
             memory_sidecars: MemorySidecars::default(),
+            unreadable_rows: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -569,6 +585,7 @@ impl Store {
             dek: None,
             locked: false,
             memory_sidecars: MemorySidecars::default(),
+            unreadable_rows: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -683,6 +700,47 @@ impl Store {
         Ok(user_version == latest)
     }
 
+    /// How many rows the reads skipped as damaged, over this store's life:
+    /// a row that did not decrypt ([`Store::keep_readable`]) or a column of
+    /// a width no writer produces (TASK-303 STORE2-10). A listing keeps the
+    /// rows it can read; this is where the rest is seen.
+    pub fn unreadable_rows_skipped(&self) -> u64 {
+        self.unreadable_rows.get()
+    }
+
+    /// Count `n` damaged rows a read skipped.
+    pub(crate) fn note_unreadable(&self, n: usize) {
+        self.unreadable_rows
+            .set(self.unreadable_rows.get() + n as u64);
+    }
+
+    /// TASK-303 STORE1-5: open each row of a listing, skipping the ones that
+    /// do not decrypt. One damaged row used to fail the whole listing — the
+    /// chat history, or a recipient's propagation queue for good, since it
+    /// sat at the FIFO head. When no row opens, that is the key, not a row,
+    /// and the listing fails as before; any other error fails it at once.
+    pub(crate) fn keep_readable<R, T>(
+        &self,
+        raw: Vec<R>,
+        mut open: impl FnMut(R) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let total = raw.len();
+        let mut out = Vec::with_capacity(total);
+        for row in raw {
+            match open(row) {
+                Ok(item) => out.push(item),
+                Err(StoreError::Decrypt) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let skipped = total - out.len();
+        if skipped > 0 && out.is_empty() {
+            return Err(StoreError::Decrypt);
+        }
+        self.note_unreadable(skipped);
+        Ok(out)
+    }
+
     fn migrate(&mut self) -> Result<()> {
         // `FFI-STORE-OPEN-IS-A-WRITE-TX`: `Store::open` calls `migrate()`
         // unconditionally, and that unconditionally wrote `PRAGMA user_version` and
@@ -703,6 +761,13 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        // TASK-303 STORE1-6: a schema from a newer build is not ours to
+        // open; writing our version below would also hide it.
+        if current > LATEST_SCHEMA_VERSION {
+            return Err(StoreError::Migration(format!(
+                "schema version {current} is newer than this build ({LATEST_SCHEMA_VERSION})"
+            )));
+        }
         // The list lives at module level (`MIGRATIONS`), so upgrade tests
         // build the "old" DB from IT, not from a copy that would silently
         // drift from reality.
@@ -741,6 +806,7 @@ impl Default for Store {
             dek: None,
             locked: false,
             memory_sidecars: MemorySidecars::default(),
+            unreadable_rows: Default::default(),
         }
     }
 }
@@ -1868,6 +1934,37 @@ mod tests {
             .unwrap();
         assert_eq!(v, LATEST_SCHEMA_VERSION);
         drop(store);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// TASK-303 STORE1-6: a DB written by a newer build (an APK rolled back)
+    /// is refused, not opened. `migrate()` used to run no migration, write
+    /// the older version into `user_version` and hand the schema to code that
+    /// does not know it.
+    #[test]
+    fn a_schema_newer_than_this_build_is_refused() {
+        let tmp = tempdir_path();
+        let _ = std::fs::remove_file(&tmp);
+        drop(Store::open(&tmp, None).expect("create"));
+        let newer = LATEST_SCHEMA_VERSION + 1;
+        let conn = Connection::open(&tmp).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (?1)", [newer])
+            .unwrap();
+        conn.pragma_update(None, "user_version", newer).unwrap();
+        drop(conn);
+
+        let reopened = Store::open(&tmp, None);
+        assert!(
+            matches!(reopened, Err(StoreError::Migration(_))),
+            "{:?}",
+            reopened.as_ref().err()
+        );
+        let conn = Connection::open(&tmp).unwrap();
+        let uv: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(uv, newer, "the newer version must stay recorded");
+        drop(conn);
         let _ = std::fs::remove_file(&tmp);
     }
 

@@ -120,6 +120,8 @@ impl Store {
                 <[u8; ADDRESS_LEN]>::try_from(channel.as_slice()),
                 <[u8; CHANNEL_KEY_LEN]>::try_from(key.as_slice()),
             ) else {
+                // TASK-303 STORE2-10: skipped as before, but counted.
+                self.note_unreadable(1);
                 continue;
             };
             let channel_posts = posts
@@ -160,8 +162,10 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (channel, keys) = row?;
-            if let Ok(channel) = <[u8; ADDRESS_LEN]>::try_from(channel.as_slice()) {
-                out.push(JoinedRow { channel, keys });
+            match <[u8; ADDRESS_LEN]>::try_from(channel.as_slice()) {
+                Ok(channel) => out.push(JoinedRow { channel, keys }),
+                // TASK-303 STORE2-10: skipped as before, but counted.
+                Err(_) => self.note_unreadable(1),
             }
         }
         Ok(out)
@@ -174,6 +178,26 @@ mod tests {
 
     const CHANNEL: [u8; ADDRESS_LEN] = [1; ADDRESS_LEN];
     const KEY: [u8; CHANNEL_KEY_LEN] = [9; CHANNEL_KEY_LEN];
+
+    /// TASK-303 STORE2-10: hosted and joined rows of the wrong width are
+    /// skipped and counted, not skipped in silence.
+    #[test]
+    fn rows_of_the_wrong_width_are_counted() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .channel_hosted_save(&CHANNEL, &KEY, b"card", b"s0")
+            .unwrap();
+        store.channel_joined_save(&CHANNEL, b"keys").unwrap();
+        store
+            .conn
+            .execute_batch(
+                "UPDATE channel_hosted SET key = x'00'; UPDATE channel_joined SET channel = x'00';",
+            )
+            .unwrap();
+        assert!(store.channel_hosted_list().unwrap().is_empty());
+        assert!(store.channel_joined_list().unwrap().is_empty());
+        assert_eq!(store.unreadable_rows_skipped(), 2);
+    }
 
     #[test]
     fn a_hosted_channel_keeps_only_its_newest_posts() {
