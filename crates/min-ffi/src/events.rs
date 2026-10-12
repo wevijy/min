@@ -834,6 +834,11 @@ impl From<min_store::ReactionSide> for ReactionSide {
 /// variants without an FFI mirror (at present there are none — all events
 /// pass through); `recv_event` filters out `None`s transparently anyway, as
 /// forward-compat insurance for future internal-only variants.
+///
+/// The match routes each group of variants to its own function, and it
+/// stays exhaustive: a new core variant fails the build here, where a
+/// catch-all would drop it in silence. A group function sees only the
+/// variants routed to it.
 pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     let ev = match core {
         // ANNOUNCE-A3b: fetching the peer's PQ keys is an internal protocol matter.
@@ -850,6 +855,120 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::LinkPqUpgraded { .. }
         | CoreEvent::LinkPqUpgradeFailed { .. }
         | CoreEvent::LinkPqInboundUpgradeFailed { .. } => return None,
+        e @ (CoreEvent::ChannelAnnounced { .. }
+        | CoreEvent::ChannelCardFetched { .. }
+        | CoreEvent::ChannelCatalogFetched { .. }
+        | CoreEvent::ChannelCardFailed { .. }
+        | CoreEvent::ChannelCatalogFailed { .. }
+        | CoreEvent::ChannelHosted { .. }
+        | CoreEvent::ChannelHostRefused { .. }
+        | CoreEvent::ChannelPostPublished { .. }
+        | CoreEvent::ChannelPostRefused { .. }
+        | CoreEvent::ChannelPostsPulled { .. }
+        | CoreEvent::ChannelPullFailed { .. }
+        | CoreEvent::ChannelPostArchived { .. }
+        | CoreEvent::ChannelArchiveFailed { .. }
+        | CoreEvent::ChannelJoined { .. }
+        | CoreEvent::ChannelJoinFailed { .. }
+        | CoreEvent::ChannelKeyRotated { .. }
+        | CoreEvent::ChannelMemberRemoveFailed { .. }
+        | CoreEvent::ChannelReadersCounted { .. }
+        | CoreEvent::ChannelReadersFailed { .. }) => return convert_channel_event(e),
+        e @ (CoreEvent::AnnounceReceived { .. }
+        | CoreEvent::LxmfReceived { .. }
+        | CoreEvent::PeerConnected { .. }
+        | CoreEvent::PeerDisconnected { .. }
+        | CoreEvent::LinkEstablished { .. }
+        | CoreEvent::LinkIdentified { .. }
+        | CoreEvent::SendReceipt { .. }
+        | CoreEvent::SecureSessionEstablished { .. }
+        | CoreEvent::SecureSessionFailed { .. }
+        | CoreEvent::ResourceSendProgress { .. }
+        | CoreEvent::ResourceReceiveProgress { .. }
+        | CoreEvent::ReadReceiptApplied { .. }
+        | CoreEvent::ReactionApplied { .. }
+        | CoreEvent::OutboxLxmfTimestampSet { .. }
+        | CoreEvent::ChannelPostReceived { .. }
+        | CoreEvent::EditApplied { .. }
+        | CoreEvent::DeleteApplied { .. }
+        | CoreEvent::TypingReceived { .. }
+        | CoreEvent::ScreenPolicyReceived { .. }
+        | CoreEvent::AvatarReceived { .. }
+        | CoreEvent::ScreenshotTaken { .. }
+        | CoreEvent::BackgroundMessageSpooled { .. }) => return convert_message_event(e),
+        e @ (CoreEvent::RosterMemberLeft { .. }
+        | CoreEvent::RosterMemberJoined { .. }
+        | CoreEvent::RosterMemberRemoved { .. }
+        | CoreEvent::RosterRemovedSelf { .. }
+        | CoreEvent::RosterInviteReceived { .. }
+        | CoreEvent::GroupCreated { .. }
+        | CoreEvent::GroupInviteOffered { .. }
+        | CoreEvent::GroupInvitesRefused { .. }
+        | CoreEvent::GroupMemberInviteFailed { .. }
+        | CoreEvent::GroupMessageReceived { .. }
+        | CoreEvent::GroupMemberAdded { .. }
+        | CoreEvent::GroupMemberJoinConfirmed { .. }
+        | CoreEvent::GroupCommitApplied { .. }
+        | CoreEvent::GroupMemberRemoved { .. }
+        | CoreEvent::GroupMemberRemoveFailed { .. }
+        | CoreEvent::GroupLeft { .. }
+        | CoreEvent::GroupMemberLeft { .. }
+        | CoreEvent::GroupKicked { .. }
+        | CoreEvent::GroupLivenessConfirmed { .. }
+        | CoreEvent::GroupCopyStatus { .. }) => return convert_membership_event(e),
+        e @ (CoreEvent::GroupRoleChanged { .. }
+        | CoreEvent::GroupRolesSnapshot { .. }
+        | CoreEvent::GroupMemberBlocked { .. }
+        | CoreEvent::GroupMemberUnblocked { .. }
+        | CoreEvent::GroupMemberBlockedReject { .. }
+        | CoreEvent::InviteTokenGenerated { .. }
+        | CoreEvent::QrInviteAccepted { .. }) => return convert_group_admin_event(e),
+        // `PKT-F10d` G1: flat view of `PropagationSyncStatus`. The status lines
+        // are defined HERE and are a contract with Kotlin — do not change them
+        // without fixing the UI.
+        CoreEvent::PropagationSyncState { status } => {
+            use min_node::PropagationSyncStatus as S;
+            let (state, available, wanted, reason) = match status {
+                S::NoNode { reason } => ("no_node", 0, 0, reason),
+                S::Linking => ("linking", 0, 0, String::new()),
+                S::Requested => ("requested", 0, 0, String::new()),
+                S::Offered { available, wanted } => ("offered", available, wanted, String::new()),
+                S::Failed { reason } => ("failed", 0, 0, reason),
+            };
+            NodeEvent::PropagationSyncState {
+                state: state.to_string(),
+                available,
+                wanted,
+                reason,
+            }
+        }
+        CoreEvent::SessionDesyncDetected {
+            peer_credential_pk,
+            own_epoch,
+            peer_epoch,
+        } => NodeEvent::SessionDesyncDetected {
+            peer_credential_pk_hex: hex::encode(peer_credential_pk),
+            own_epoch,
+            peer_epoch,
+        },
+        CoreEvent::PropagationNodeAnnounced {
+            destination_hash,
+            enabled,
+            stamp_cost,
+            name,
+        } => NodeEvent::PropagationNodeAnnounced {
+            destination_hash_hex: hex::encode(destination_hash),
+            enabled,
+            stamp_cost,
+            name,
+        },
+    };
+    Some(ev)
+}
+
+/// [`convert_core_event`] for channel discovery, hosting, posts, the archive, membership and readers.
+fn convert_channel_event(core: CoreEvent) -> Option<NodeEvent> {
+    let ev = match core {
         // `CHANNEL-S4`: the node has recorded what it found; the app re-reads
         // the list.
         CoreEvent::ChannelAnnounced { .. }
@@ -959,6 +1078,15 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             channel_hex: hex::encode(destination_hash),
             reason,
         },
+        other => unreachable!("convert_core_event routes {other:?} elsewhere"),
+    };
+    Some(ev)
+}
+
+/// [`convert_core_event`] for announces, messages, peers, Links, receipts, secure sessions, resources
+/// and the per-chat signals: reactions, edits, deletes, typing, screen, avatar.
+fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
+    let ev = match core {
         CoreEvent::AnnounceReceived {
             destination_hash,
             identity_hash,
@@ -1128,6 +1256,14 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 source_hash_hex: hex::encode(source_hash),
             }
         }
+        other => unreachable!("convert_core_event routes {other:?} elsewhere"),
+    };
+    Some(ev)
+}
+
+/// [`convert_core_event`] for roster members and invites, group creation, invites, members and copies.
+fn convert_membership_event(core: CoreEvent) -> Option<NodeEvent> {
+    let ev = match core {
         CoreEvent::RosterMemberLeft {
             roster_id_hex,
             member_source_hash,
@@ -1276,6 +1412,14 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             member_dest_hash_hex: hex::encode(member_dest_hash),
             status: status.into(),
         },
+        other => unreachable!("convert_core_event routes {other:?} elsewhere"),
+    };
+    Some(ev)
+}
+
+/// [`convert_core_event`] for group roles and blocks, invite tokens and accepted QR invites.
+fn convert_group_admin_event(core: CoreEvent) -> Option<NodeEvent> {
+    let ev = match core {
         CoreEvent::GroupRoleChanged {
             group_id,
             target_dest_hash,
@@ -1345,45 +1489,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id_hex: hex::encode(&group_id),
             scanner_dest_hash_hex: hex::encode(scanner_dest_hash),
         },
-        // `PKT-F10d` G1: flat view of `PropagationSyncStatus`. The status lines
-        // are defined HERE and are a contract with Kotlin — do not change them
-        // without fixing the UI.
-        CoreEvent::PropagationSyncState { status } => {
-            use min_node::PropagationSyncStatus as S;
-            let (state, available, wanted, reason) = match status {
-                S::NoNode { reason } => ("no_node", 0, 0, reason),
-                S::Linking => ("linking", 0, 0, String::new()),
-                S::Requested => ("requested", 0, 0, String::new()),
-                S::Offered { available, wanted } => ("offered", available, wanted, String::new()),
-                S::Failed { reason } => ("failed", 0, 0, reason),
-            };
-            NodeEvent::PropagationSyncState {
-                state: state.to_string(),
-                available,
-                wanted,
-                reason,
-            }
-        }
-        CoreEvent::SessionDesyncDetected {
-            peer_credential_pk,
-            own_epoch,
-            peer_epoch,
-        } => NodeEvent::SessionDesyncDetected {
-            peer_credential_pk_hex: hex::encode(peer_credential_pk),
-            own_epoch,
-            peer_epoch,
-        },
-        CoreEvent::PropagationNodeAnnounced {
-            destination_hash,
-            enabled,
-            stamp_cost,
-            name,
-        } => NodeEvent::PropagationNodeAnnounced {
-            destination_hash_hex: hex::encode(destination_hash),
-            enabled,
-            stamp_cost,
-            name,
-        },
+        other => unreachable!("convert_core_event routes {other:?} elsewhere"),
     };
     Some(ev)
 }
