@@ -19,11 +19,14 @@
 //!
 //! Test code is separated from production code in two ways: a whole file
 //! is skipped if it is named `tests.rs` (such a file is included as
-//! `#[cfg(test)] mod tests;`, and it has no marker inside), while in the others
-//! files everything after the first `#[cfg(test)]` counts as test code. Hence two
-//! known limits: a production function appended AFTER the test module will not be
-//! noticed by the gate, nor will production code in a file named `tests.rs`,
-//! either. Better to know the tool's limit than to assume it is zero.
+//! `#[cfg(test)] mod tests;`, and it has no marker inside), while in the other
+//! files each item under `#[cfg(test)]` is cut out up to its end. It used to be
+//! everything after the first marker, and a test helper placed above
+//! production hid the rest of the file (`CHECKERS-FIRST-CFG-TEST-CUTOFF`: 15
+//! files had production below their first marker). Known limits: production
+//! code in a file named `tests.rs` is not seen, and an item under
+//! `cfg(any(test, ...))` counts as production. Better to know the tool's limit
+//! than to assume it is zero.
 
 use std::path::{Path, PathBuf};
 
@@ -104,12 +107,148 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The production half of a file: everything before the first `#[cfg(test)]`.
-fn production_part(text: &str) -> &str {
-    match text.find("#[cfg(test)]") {
-        Some(i) => &text[..i],
-        None => text,
+const TEST_ATTR: &[u8] = b"#[cfg(test)]";
+
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// If a comment, string or char literal starts at byte `i`, the index after it;
+/// else `i`.
+fn skip_literal(text: &str, i: usize) -> usize {
+    let b = text.as_bytes();
+    let n = b.len();
+    if b[i..].starts_with(b"//") {
+        return b[i..].iter().position(|&c| c == b'\n').map_or(n, |j| i + j);
     }
+    if b[i..].starts_with(b"/*") {
+        let (mut depth, mut j) = (0usize, i);
+        while j < n {
+            if b[j..].starts_with(b"/*") {
+                depth += 1;
+                j += 2;
+            } else if b[j..].starts_with(b"*/") {
+                depth -= 1;
+                j += 2;
+                if depth == 0 {
+                    return j;
+                }
+            } else {
+                j += 1;
+            }
+        }
+        return n;
+    }
+    let raw_from = if b[i] == b'r' {
+        Some(i + 1)
+    } else if b[i..].starts_with(b"br") {
+        Some(i + 2)
+    } else {
+        None
+    };
+    if let Some(mut j) = raw_from {
+        if i > 0 && is_ident(b[i - 1]) {
+            return i;
+        }
+        let mut hashes = 0;
+        while j < n && b[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j < n && b[j] == b'"' {
+            let close = format!("\"{}", "#".repeat(hashes)).into_bytes();
+            return b[j + 1..]
+                .windows(close.len())
+                .position(|w| w == close.as_slice())
+                .map_or(n, |k| j + 1 + k + close.len());
+        }
+        return i;
+    }
+    if b[i] == b'"' {
+        let mut j = i + 1;
+        while j < n && b[j] != b'"' {
+            j += if b[j] == b'\\' { 2 } else { 1 };
+        }
+        return (j + 1).min(n);
+    }
+    if b[i] == b'\'' {
+        if b.get(i + 1) == Some(&b'\\') {
+            return b[(i + 3).min(n)..]
+                .iter()
+                .position(|&c| c == b'\'')
+                .map_or(n, |k| i + 3 + k + 1);
+        }
+        if let Some(c) = text[i + 1..].chars().next() {
+            if b.get(i + 1 + c.len_utf8()) == Some(&b'\'') {
+                return i + 2 + c.len_utf8();
+            }
+        }
+    }
+    i
+}
+
+/// Byte ranges of the items under `#[cfg(test)]`: from the attribute to the end
+/// of the item it gates — the `;` or `,` at its own depth, or the `}` that
+/// closes its body. Comments, strings and char literals are skipped, so a
+/// marker or a brace inside them neither opens nor closes a range.
+fn test_spans(text: &str) -> Vec<(usize, usize)> {
+    let b = text.as_bytes();
+    let mut spans = Vec::new();
+    let (mut depth, mut i) = (0i64, 0usize);
+    let mut open: Option<(usize, i64)> = None;
+    while i < b.len() {
+        let j = skip_literal(text, i);
+        if j != i {
+            i = j;
+            continue;
+        }
+        if open.is_none() && b[i..].starts_with(TEST_ATTR) {
+            open = Some((i, depth));
+            i += TEST_ATTR.len();
+            continue;
+        }
+        match (b[i], open) {
+            (b'(' | b'[' | b'{', _) => depth += 1,
+            (c @ (b')' | b']' | b'}'), Some((start, base))) => {
+                depth -= 1;
+                if depth < base {
+                    spans.push((start, i));
+                    open = None;
+                } else if depth == base && c == b'}' {
+                    spans.push((start, i + 1));
+                    open = None;
+                }
+            }
+            (b')' | b']' | b'}', None) => depth -= 1,
+            (b';' | b',', Some((start, base))) if depth == base => {
+                spans.push((start, i + 1));
+                open = None;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if let Some((start, _)) = open {
+        spans.push((start, b.len()));
+    }
+    spans
+}
+
+/// The production part of a file: the text with every item under
+/// `#[cfg(test)]` blanked out. Line breaks stay, so line numbers still point
+/// into the file.
+fn production_part(text: &str) -> String {
+    let mut out = text.as_bytes().to_vec();
+    for (start, end) in test_spans(text) {
+        for c in &mut out[start..end] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    }
+    // Only whole multi-byte characters are blanked: every span starts at `#`
+    // and ends after an ASCII byte or at the end of the text.
+    String::from_utf8(out).expect("spans cut at ASCII bytes")
 }
 
 #[test]
@@ -180,5 +319,34 @@ fn the_gate_actually_detects_a_call_site() {
     assert!(
         !prod.contains("open_group_message("),
         "a call from the test module must be cut off"
+    );
+}
+
+/// Control arm for `CHECKERS-FIRST-CFG-TEST-CUTOFF`: a test helper above
+/// production must not hide the production below it, and a marker or a brace
+/// inside a string must neither open nor close a cut.
+#[test]
+fn production_below_a_test_helper_stays_production() {
+    let sample = "#[cfg(test)]\nfn helper() -> u8 { b'{' as u8 }\n\
+                  fn caller() {\n    let s = \"}#[cfg(test)]\";\n    \
+                  let _ = seal_group_message(&key, &pt);\n}\n\
+                  #[cfg(test)]\nmod tests {\n    let _ = open_group_message(&key, &ct);\n}\n";
+    let prod = production_part(sample);
+    assert!(
+        prod.contains("seal_group_message("),
+        "production after a test helper was cut off with it"
+    );
+    assert!(
+        !prod.contains("fn helper"),
+        "the test helper must be cut off"
+    );
+    assert!(
+        !prod.contains("open_group_message("),
+        "a call from the test module must be cut off"
+    );
+    assert_eq!(
+        prod.lines().count(),
+        sample.lines().count(),
+        "line numbers must still point into the file"
     );
 }

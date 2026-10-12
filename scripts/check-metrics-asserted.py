@@ -72,6 +72,96 @@ DECL = re.compile(r"^pub struct MetricsSnapshot \{", re.M)
 STRUCT = re.compile(r"^pub struct MetricsSnapshot \{(.*?)\n\}", re.M | re.S)
 FIELD = re.compile(r"^\s+pub ([a-z_0-9]+):", re.M)
 
+# Test code inside a production file is cut out item by item, not from the
+# first marker on: a test helper above production used to turn the rest of
+# the file into "tests" (`CHECKERS-FIRST-CFG-TEST-CUTOFF`).
+TEST_ATTR = "#[cfg(test)]"
+OPENERS, CLOSERS = "([{", ")]}"
+
+
+def _ident(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _skip_literal(text: str, i: int) -> int:
+    """If a comment, string or char literal starts at `i`, the index after it; else `i`."""
+    n = len(text)
+    if text.startswith("//", i):
+        j = text.find("\n", i)
+        return n if j < 0 else j
+    if text.startswith("/*", i):
+        depth, j = 0, i
+        while j < n:
+            if text.startswith("/*", j):
+                depth, j = depth + 1, j + 2
+            elif text.startswith("*/", j):
+                depth, j = depth - 1, j + 2
+                if depth == 0:
+                    return j
+            else:
+                j += 1
+        return n
+    ch = text[i]
+    if ch in "rb" and (i == 0 or not _ident(text[i - 1])):
+        j = i + 1 if ch == "r" else (i + 2 if text.startswith("br", i) else i + 1)
+        if ch == "r" or text.startswith("br", i):
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes, j = hashes + 1, j + 1
+            if j < n and text[j] == '"':
+                end = text.find('"' + "#" * hashes, j + 1)
+                return n if end < 0 else end + 1 + hashes
+        return i
+    if ch == '"':
+        j = i + 1
+        while j < n and text[j] != '"':
+            j += 2 if text[j] == "\\" else 1
+        return min(j + 1, n)
+    if ch == "'":
+        if text.startswith("\\", i + 1):
+            end = text.find("'", i + 3)
+            return n if end < 0 else end + 1
+        if i + 2 < n and text[i + 2] == "'":
+            return i + 3
+    return i
+
+
+def test_spans(text: str) -> list[tuple[int, int]]:
+    """Ranges of the items under `#[cfg(test)]`: from the attribute to the end
+    of the item it gates — the `;` or `,` at its own depth, or the `}` that
+    closes its body. Comments, strings and char literals are skipped, so a
+    marker or a brace inside them neither opens nor closes a range."""
+    spans: list[tuple[int, int]] = []
+    depth, i, n = 0, 0, len(text)
+    start = base = None
+    while i < n:
+        j = _skip_literal(text, i)
+        if j != i:
+            i = j
+            continue
+        if start is None and text.startswith(TEST_ATTR, i):
+            start, base = i, depth
+            i += len(TEST_ATTR)
+            continue
+        ch = text[i]
+        if ch in OPENERS:
+            depth += 1
+        elif ch in CLOSERS:
+            depth -= 1
+            if start is not None and depth < base:
+                spans.append((start, i))
+                start = None
+            elif start is not None and depth == base and ch == "}":
+                spans.append((start, i + 1))
+                start = None
+        elif ch in ";," and start is not None and depth == base:
+            spans.append((start, i + 1))
+            start = None
+        i += 1
+    if start is not None:
+        spans.append((start, n))
+    return spans
+
 
 def locate_declaration() -> Path:
     """The single file that DECLARES `MetricsSnapshot`."""
@@ -135,11 +225,12 @@ def read_by_tests() -> tuple[set[str], int, int]:
     for path in CRATES.rglob("*.rs"):
         total += 1
         text = path.read_text(encoding="utf-8", errors="replace")
-        # Test code: files in tests/ entirely, or modules under cfg(test).
-        if "tests" in path.parts:
+        # Test code: files in tests/ and `tests.rs` (included as
+        # `#[cfg(test)] mod tests;`) entirely, or items under cfg(test).
+        if "tests" in path.parts or path.name == "tests.rs":
             body = text
-        elif "#[cfg(test)]" in text:
-            body = text[text.index("#[cfg(test)]"):]
+        elif TEST_ATTR in text:
+            body = "\n".join(text[a:b] for a, b in test_spans(text))
         else:
             continue
         tested += 1
