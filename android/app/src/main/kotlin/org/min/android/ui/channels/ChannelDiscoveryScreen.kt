@@ -65,8 +65,8 @@ fun ChannelDiscoveryScreen(
     var creating by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        nodeVm.refreshFoundChannels()
-        nodeVm.refreshHostedChannels()
+        nodeVm.channels.refreshFoundChannels()
+        nodeVm.channels.refreshHostedChannels()
     }
 
     val channels =
@@ -115,7 +115,7 @@ fun ChannelDiscoveryScreen(
                         title = stringResource(R.string.channels_hidden_count, ui.hiddenChannels.size),
                         dense = true,
                         right = {
-                            TextButton(onClick = nodeVm::unhideAllChannels) {
+                            TextButton(onClick = nodeVm.channels::unhideAllChannels) {
                                 Text(stringResource(R.string.channels_unhide))
                             }
                         },
@@ -140,7 +140,7 @@ fun ChannelDiscoveryScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Button(onClick = {
-                        if (nodeVm.introduceChannel(link)) link = "" else linkInvalid = true
+                        if (nodeVm.channels.introduceChannel(link)) link = "" else linkInvalid = true
                     }) {
                         Text(stringResource(R.string.channels_link_add))
                     }
@@ -164,7 +164,7 @@ fun ChannelDiscoveryScreen(
                             val asked = node.destinationHashHex in ui.channelDiscoveryFetching
                             TextButton(
                                 enabled = !asked,
-                                onClick = { nodeVm.fetchChannelCatalog(node.destinationHashHex) },
+                                onClick = { nodeVm.channels.fetchChannelCatalog(node.destinationHashHex) },
                             ) {
                                 Text(
                                     stringResource(
@@ -200,7 +200,7 @@ fun ChannelDiscoveryScreen(
                     } else {
                         {
                             val asked = channel.channelHex in ui.channelDiscoveryFetching
-                            TextButton(enabled = !asked, onClick = { nodeVm.fetchChannelCard(channel) }) {
+                            TextButton(enabled = !asked, onClick = { nodeVm.channels.fetchChannelCard(channel) }) {
                                 Text(
                                     stringResource(
                                         if (asked) R.string.channels_fetching else R.string.channels_fetch_card,
@@ -219,7 +219,7 @@ fun ChannelDiscoveryScreen(
             onDismiss = { creating = false },
             onCreate = { name, description, isPrivate ->
                 creating = false
-                nodeVm.createChannel(name, description, isPrivate)
+                nodeVm.channels.createChannel(name, description, isPrivate)
             },
         )
     }
@@ -244,7 +244,7 @@ fun ChannelDiscoveryScreen(
                 {
                     DialogGhostButton(onClick = {
                         sharing = null
-                        nodeVm.setChannelHidden(channelHex, true)
+                        nodeVm.channels.setChannelHidden(channelHex, true)
                     }) {
                         Text(stringResource(R.string.channels_hide))
                     }

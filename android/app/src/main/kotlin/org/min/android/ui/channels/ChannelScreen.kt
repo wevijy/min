@@ -72,8 +72,8 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
     var inviting by remember { mutableStateOf(false) }
 
     LaunchedEffect(channelHex) {
-        nodeVm.refreshHostedChannels()
-        nodeVm.pullChannel(channelHex)
+        nodeVm.channels.refreshHostedChannels()
+        nodeVm.channels.pullChannel(channelHex)
     }
 
     ChannelContent(
@@ -82,8 +82,8 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
         canPublish = hosted != null,
         error = ui.channelError.messageFor(channelHex),
         loading = channelHex in ui.channelsPulling,
-        onPublish = { nodeVm.publishToChannel(channelHex, it) },
-        onPull = { nodeVm.pullChannel(channelHex) },
+        onPublish = { nodeVm.channels.publishToChannel(channelHex, it) },
+        onPull = { nodeVm.channels.pullChannel(channelHex) },
         onBack = onBack,
         onInvite = if (hosted?.isPrivate == true) {
             { inviting = true }
@@ -100,7 +100,7 @@ fun ChannelScreen(nodeVm: NodeViewModel, channelHex: String, onBack: () -> Unit)
                 .map { it.peerHashHex to it.name.ifBlank { it.peerHashHex.take(8) } },
             onInvite = { peerHashHex ->
                 inviting = false
-                nodeVm.inviteToChannel(channelHex, peerHashHex)
+                nodeVm.channels.inviteToChannel(channelHex, peerHashHex)
             },
             onDismiss = { inviting = false },
         )

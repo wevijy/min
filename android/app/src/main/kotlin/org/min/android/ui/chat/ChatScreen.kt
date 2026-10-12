@@ -432,7 +432,7 @@ fun ChatScreen(
                         },
                         onRetry = { nodeVm.retry(peerHashHex, msg) },
                         channelJoins = ui.channelJoins,
-                        onJoinChannel = { link -> nodeVm.introduceChannel(link) },
+                        onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                         onOpenChannel = onOpenChannel,
                         onReply = {
                             pendingReply =

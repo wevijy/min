@@ -7,7 +7,6 @@ import android.content.Intent
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,20 +19,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.ChannelFeed
 import org.min.android.ChannelHideStore
 import org.min.android.ChannelJoinState
-import org.min.android.ChannelPostView
 import org.min.android.ChannelUri
 import org.min.android.ChatMuteStore
 import org.min.android.ChatPinStore
 import org.min.android.ContactPrefs
 import org.min.android.ContactStore
-import org.min.android.FoundChannel
 import org.min.android.GroupReducer
 import org.min.android.GroupRole
 import org.min.android.GroupStore
-import org.min.android.HostedChannel
 import org.min.android.InviteUri
 import org.min.android.MinApp
 import org.min.android.nodeKeyOf
@@ -58,8 +53,6 @@ import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
-import uniffi.min_ffi.ChannelCursorEntry
-import uniffi.min_ffi.PulledChannelPost
 import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
@@ -129,6 +122,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Hidden channels. Namespace `channels.hidden`. */
     private val channelHideStore = ChannelHideStore(sealedPrefs())
+
+    /** Channel discovery, joins, hosting and feeds (TASK-167 row K). */
+    val channels = ChannelActions(getApplication(), viewModelScope, _state, channelHideStore) { peer, text ->
+        send(peer, text)
+    }
 
     /**
      * `PROP-ACK-MVP`: device-local index of propagation nodes heard via
@@ -487,295 +485,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
     }
 
-    /** Hide [channelHex] from the found list on this device, or show it again. */
-    fun setChannelHidden(channelHex: String, hidden: Boolean) {
-        channelHideStore.setHidden(channelHex, hidden)
-        _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
-    }
-
-    /** Show every hidden channel again. */
-    fun unhideAllChannels() {
-        _state.value.hiddenChannels.forEach { channelHideStore.setHidden(it, false) }
-        _state.update { it.copy(hiddenChannels = emptySet()) }
-    }
-
-    /** `CHANNEL-S4`: reread the found channels from the Rust store. */
-    fun refreshFoundChannels() {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelsDiscovered(identity) }
-                .onSuccess { rows ->
-                    val found = rows.map {
-                        FoundChannel(
-                            channelHex = it.channelHex,
-                            isPrivate = it.isPrivate,
-                            cardHashHex = it.cardHashHex,
-                            name = it.name,
-                            introduced = it.introduced,
-                            heardAtMs = it.heardAtMs,
-                            hasCard = it.hasCard,
-                            ownerLxmfHex = it.ownerLxmfHex,
-                        )
-                    }
-                    _state.update { it.copy(foundChannels = found) }
-                }
-                .onFailure { Timber.w(it, "refreshFoundChannels failed") }
-        }
-    }
-
     /** `CHANNEL-S4`: a channel owner the user has as a contact. */
     fun isContact(lxmfHex: String): Boolean = contactStore.nameFor(lxmfHex) != null
 
-    /**
-     * `CHANNEL-S4`: add a channel from a `min://channel` link.
-     * @return `false` when the text is not a channel link.
-     */
-    fun introduceChannel(link: String): Boolean {
-        val parsed = ChannelUri.parse(link) ?: return false
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return false
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelDiscoveryError = null) }
-        parsed.inviteHex?.let { invite ->
-            pendingChannelJoins[parsed.channelHex] = invite
-            setChannelJoin(parsed.channelHex, ChannelJoinState.JOINING)
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelIntroduce(identity, parsed.channelHex, parsed.cardHashHex) }
-                .onFailure { e ->
-                    Timber.w(e, "channelIntroduce failed")
-                    _state.update { it.copy(channelDiscoveryError = R.string.channel_err_link) }
-                    if (pendingChannelJoins.remove(parsed.channelHex) != null) {
-                        setChannelJoin(parsed.channelHex, ChannelJoinState.FAILED)
-                    }
-                }
-            refreshFoundChannels()
-            joinPendingChannels()
-        }
-        return true
-    }
-
-    /**
-     * TASK-246: invites waiting for their channel's card, per channel address.
-     * The join needs the card, and the card arrives after the link
-     * introduced the channel; each discovery answer tries them again.
-     */
-    private val pendingChannelJoins = ConcurrentHashMap<String, String>()
-
-    private fun setChannelJoin(channelHex: String, joinState: ChannelJoinState) {
-        _state.update { it.copy(channelJoins = it.channelJoins + (channelHex to joinState)) }
-    }
-
-    /**
-     * TASK-246: send the pending joins whose card is here now. An invite
-     * admits once, so each one is taken out of the map before it is sent;
-     * one refused for a missing card goes back to wait.
-     */
-    private fun joinPendingChannels() {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launch(Dispatchers.IO) {
-            for ((channelHex, invite) in pendingChannelJoins.toMap()) {
-                if (!pendingChannelJoins.remove(channelHex, invite)) continue
-                runCatching { nodeApi.channelJoin(identity, channelHex, invite) }
-                    .onFailure { e ->
-                        Timber.d("channel join waits for the card: %s", e.message)
-                        pendingChannelJoins.putIfAbsent(channelHex, invite)
-                    }
-            }
-        }
-    }
-
-    /**
-     * TASK-246: invite a contact to a private channel hosted here. The
-     * invite is signed for the contact's address and goes to them as a chat
-     * message holding a `min://channel` link with `&i=`.
-     */
-    fun inviteToChannel(channelHex: String, peerHashHex: String) {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val hosted = _state.value.hostedChannels.firstOrNull { it.channelHex == channelHex } ?: return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelError = null) }
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    nodeApi.channelInvite(identity, channelHex, peerHashHex, CHANNEL_INVITE_VALID_SECS)
-                }
-            }
-                .onSuccess { invite ->
-                    send(peerHashHex, ChannelUri(channelHex, hosted.cardHashHex, invite).format())
-                }
-                .onFailure { e ->
-                    Timber.w(e, "channelInvite failed")
-                    _state.update { it.copy(channelError = ChannelError(channelHex, R.string.channel_err_invite)) }
-                }
-        }
-    }
-
-    /** `CHANNEL-S4`: fetch the card a found channel points at. */
-    fun fetchChannelCard(channel: FoundChannel) {
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update {
-            it.copy(
-                channelDiscoveryError = null,
-                channelDiscoveryFetching = it.channelDiscoveryFetching + channel.channelHex,
-            )
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelFetchCard(channel.channelHex, channel.cardHashHex) }
-                .onFailure { e ->
-                    Timber.w(e, "channelFetchCard failed")
-                    _state.update {
-                        it.copy(
-                            channelDiscoveryError = R.string.channel_err_card,
-                            channelDiscoveryFetching = it.channelDiscoveryFetching - channel.channelHex,
-                        )
-                    }
-                }
-        }
-    }
-
-    /** Reread the channels this node hosts. */
-    fun refreshHostedChannels() {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelsHosted(identity) }
-                .onSuccess { rows ->
-                    val hosted = rows.map {
-                        HostedChannel(
-                            channelHex = it.channelHex,
-                            name = it.name,
-                            description = it.description,
-                            isPrivate = it.isPrivate,
-                            cardHashHex = it.cardHashHex,
-                            posts = it.posts.toInt(),
-                        )
-                    }
-                    _state.update { it.copy(hostedChannels = hosted) }
-                }
-                .onFailure { Timber.w(it, "refreshHostedChannels failed") }
-        }
-    }
-
-    /**
-     * Create and host a channel owned by this identity. The card
-     * stamp takes seconds on a phone; the list is reread on `ChannelHosted`.
-     */
-    fun createChannel(name: String, description: String, isPrivate: Boolean) {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelError = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelCreate(identity, name, description, isPrivate, true) }
-                .onFailure { e ->
-                    Timber.w(e, "channelCreate failed")
-                    _state.update { it.copy(channelError = ChannelError(null, R.string.channel_err_create)) }
-                }
-        }
-    }
-
-    /** Publish [body] to a channel hosted here. */
-    fun publishToChannel(channelHex: String, body: String) {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelError = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelPublish(identity, channelHex, body) }
-                .onFailure { e ->
-                    Timber.w(e, "channelPublish failed")
-                    _state.update {
-                        it.copy(channelError = ChannelError(channelHex, R.string.channel_err_publish))
-                    }
-                }
-        }
-    }
-
-    /**
-     * Refresh a channel's feed. A host cannot pull from itself, so
-     * a channel hosted here is read from the store; any other is pulled past
-     * the posts the feed already holds.
-     *
-     * Whether the channel is hosted here is asked of the store, not of
-     * [NodeUiState.hostedChannels]: on the first open that list may still be
-     * loading, and the host would then pull from itself and time out.
-     */
-    fun pullChannel(channelHex: String) {
-        val identity = getApplication<MinApp>().activeIdentity
-        if (identity.isNullOrBlank()) return
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update { it.copy(channelError = null, channelsPulling = it.channelsPulling + channelHex) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val hostedHere = nodeApi.channelsHosted(identity).any { it.channelHex == channelHex }
-                if (hostedHere) {
-                    mergeChannelPosts(channelHex, nodeApi.channelHostedPosts(identity, channelHex), more = false)
-                } else {
-                    val held = _state.value.channelFeeds[channelHex].orEmpty()
-                    val cursor = ChannelFeed.cursor(held).map { (publisher, seq) ->
-                        ChannelCursorEntry(publisher, seq.toULong())
-                    }
-                    nodeApi.channelPull(identity, channelHex, cursor, null)
-                }
-            }.onFailure { e ->
-                Timber.w(e, "channel pull failed")
-                _state.update {
-                    it.copy(
-                        channelError = ChannelError(channelHex, R.string.channel_err_pull),
-                        channelsPulling = it.channelsPulling - channelHex,
-                    )
-                }
-            }
-        }
-    }
-
-    /** Merge posts into a channel's feed; pull again while the source holds [more]. */
-    private fun mergeChannelPosts(channelHex: String, posts: List<PulledChannelPost>, more: Boolean) {
-        val pulled = posts.map {
-            ChannelPostView(
-                publisherHex = it.publisherHex,
-                seq = it.seq.toLong(),
-                createdAtS = it.createdAtS.toLong(),
-                body = it.body,
-            )
-        }
-        _state.update { st ->
-            val held = st.channelFeeds[channelHex].orEmpty()
-            st.copy(
-                channelFeeds = st.channelFeeds + (channelHex to ChannelFeed.merge(held, pulled)),
-                // The pull is answered once the source holds nothing more.
-                channelsPulling = if (more) st.channelsPulling else st.channelsPulling - channelHex,
-            )
-        }
-        if (more) pullChannel(channelHex)
-    }
-
-    /** `CHANNEL-S4`: ask a propagation node for the channels it archives. */
-    fun fetchChannelCatalog(nodeHex: String) {
-        val nodeApi = getApplication<MinApp>().nodeRepository
-        _state.update {
-            it.copy(channelDiscoveryError = null, channelDiscoveryFetching = it.channelDiscoveryFetching + nodeHex)
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { nodeApi.channelFetchCatalog(nodeHex) }
-                .onFailure { e ->
-                    Timber.w(e, "channelFetchCatalog failed")
-                    _state.update {
-                        it.copy(
-                            channelDiscoveryError = R.string.channel_err_catalog,
-                            channelDiscoveryFetching = it.channelDiscoveryFetching - nodeHex,
-                        )
-                    }
-                }
-        }
-    }
 
     // F11-S3 getters/setters for GroupsScreen / CreateGroupDialog (S4).
     fun groupName(gid: String): String? = groupStore.nameFor(gid)
@@ -2084,8 +1796,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             }
             is NodeEvent.ChannelDiscoveryChanged -> {
                 _state.update { it.copy(channelDiscoveryFetching = emptySet()) }
-                refreshFoundChannels()
-                joinPendingChannels()
+                channels.refreshFoundChannels()
+                channels.joinPendingChannels()
             }
             is NodeEvent.ChannelDiscoveryFailed -> {
                 Timber.w("channel discovery failed: %s", ev.reason)
@@ -2095,28 +1807,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         channelDiscoveryFetching = emptySet(),
                     )
                 }
-                // Discovery answers carry no request: a join still waiting
-                // for its card is told the fetch failed and can be asked again.
-                for (channelHex in pendingChannelJoins.keys.toList()) {
-                    if (pendingChannelJoins.remove(channelHex) != null) {
-                        setChannelJoin(channelHex, ChannelJoinState.FAILED)
-                    }
-                }
+                channels.failPendingJoins()
             }
             is NodeEvent.ChannelJoined -> {
-                setChannelJoin(ev.channelHex, ChannelJoinState.JOINED)
-                refreshFoundChannels()
+                channels.setChannelJoin(ev.channelHex, ChannelJoinState.JOINED)
+                channels.refreshFoundChannels()
             }
             is NodeEvent.ChannelJoinFailed -> {
                 Timber.w("channel join failed: %s", ev.reason)
-                setChannelJoin(ev.channelHex, ChannelJoinState.FAILED)
+                channels.setChannelJoin(ev.channelHex, ChannelJoinState.FAILED)
             }
-            is NodeEvent.ChannelHosted -> refreshHostedChannels()
+            is NodeEvent.ChannelHosted -> channels.refreshHostedChannels()
             is NodeEvent.ChannelPostPublished -> {
-                refreshHostedChannels()
-                pullChannel(ev.channelHex)
+                channels.refreshHostedChannels()
+                channels.pullChannel(ev.channelHex)
             }
-            is NodeEvent.ChannelPostsPulled -> mergeChannelPosts(ev.channelHex, ev.posts, ev.more)
+            is NodeEvent.ChannelPostsPulled -> channels.mergeChannelPosts(ev.channelHex, ev.posts, ev.more)
             is NodeEvent.ChannelHostRefused -> {
                 Timber.w("channel host refused: %s", ev.reason)
                 _state.update { it.copy(channelError = ChannelError(null, R.string.channel_err_create)) }
@@ -3047,9 +2753,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // 5 minutes = a balance: enough for a normal process-restart cycle,
         // too little for a random misalignment.
         const val PENDING_NAME_MAX_AGE_MS = 5 * 60 * 1000L
-
-        // TASK-246: how long an invite to a private channel admits.
-        const val CHANNEL_INVITE_VALID_SECS: ULong = 604_800uL // seven days
     }
 }
 
