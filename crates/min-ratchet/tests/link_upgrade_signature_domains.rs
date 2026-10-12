@@ -182,7 +182,7 @@ const SITES: &[Site] = &[
         "roster invite",
     ),
     site(
-        "min-ffi/src/lib.rs",
+        "min-ffi/src/api_identity.rs",
         Sign,
         "identity_sign_ble_auth",
         Some(11),
