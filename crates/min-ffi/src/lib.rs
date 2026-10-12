@@ -3544,12 +3544,26 @@ impl NodeApi {
         } else {
             PrivateIdentity::generate_with_mnemonic()
         };
+        // TASK-273: what can refuse the seed is checked before the key is
+        // written — a key on disk whose mnemonic was never shown has no backup.
+        if self.dek_unlocked()?.is_some() && !force {
+            let seed = self.seed_path(&name)?;
+            if seed.exists() {
+                return Err(FfiError::AlreadyExists(seed.display().to_string()));
+            }
+        }
         self.write_identity(&path, &id, force)?;
         // Persist the sealed entropy → the backup mnemonic can be shown again
         // (M4 / IdentityScreen "Show" / downstream #3). Only with
         // a device DEK: plaintext entropy at-rest is not allowed (honestly: without
         // a DEK the mnemonic is handed out only now and cannot be recovered again).
-        self.write_sealed_entropy(&name, &phrase, force)?;
+        if let Err(e) = self.write_sealed_entropy(&name, &phrase, force) {
+            // An I/O failure past the checks: the key goes with it.
+            if let Err(rm) = std::fs::remove_file(&path) {
+                tracing::warn!(error = %rm, "identity_create: key left without its seed");
+            }
+            return Err(e);
+        }
         build_identity_info(&name, &id, Some(phrase))
     }
 

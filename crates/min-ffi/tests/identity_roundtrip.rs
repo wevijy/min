@@ -393,3 +393,79 @@ fn recovery_wrap_rejects_non_32b_dek() {
     let err = recovery_wrap_dek(vec![1u8; 16], "pass".to_string()).unwrap_err();
     assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
 }
+
+/// Files of one extension in the config directory (the stems are hashed).
+fn files_with_ext(dir: &std::path::Path, ext: &str) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == ext)
+        })
+        .count()
+}
+
+/// TASK-273: a `.seed` left by an earlier identity refuses `force=false`
+/// before the key is written. The key used to be written first and the seed
+/// refused after, leaving a key whose mnemonic nobody was shown.
+#[test]
+fn identity_create_refused_by_a_leftover_seed_leaves_no_key() {
+    let dir = temp_dir("leftover-seed");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x47u8; 32])).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
+    assert_eq!(
+        (
+            files_with_ext(&dir, "identity"),
+            files_with_ext(&dir, "seed")
+        ),
+        (1, 1),
+        "the scene: one key and its seed"
+    );
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_some_and(|x| x == "identity") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    let err = api
+        .identity_create("alice".to_string(), false, false)
+        .unwrap_err();
+    assert!(matches!(err, FfiError::AlreadyExists(_)), "got {err:?}");
+    assert_eq!(
+        files_with_ext(&dir, "identity"),
+        0,
+        "no key without its mnemonic"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// TASK-273, the other half: the seed write fails past the checks (here a
+/// directory stands where the seed goes), and the key just written goes too.
+#[test]
+fn identity_create_failing_to_write_the_seed_takes_the_key_back() {
+    let dir = temp_dir("seed-write-fails");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x48u8; 32])).unwrap();
+    api.identity_create("alice".to_string(), false, false)
+        .unwrap();
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_some_and(|x| x == "seed") {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+    }
+
+    let err = api.identity_create("alice".to_string(), true, false);
+    assert!(err.is_err(), "the seed write must fail on the scene");
+    assert_eq!(
+        files_with_ext(&dir, "identity"),
+        0,
+        "no key without its mnemonic"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
