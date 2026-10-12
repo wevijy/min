@@ -334,7 +334,7 @@ const SITES: &[Site] = &[
         "seed derivation, not a signature",
     ),
     site(
-        "min-ffi/src/lib.rs",
+        "min-ffi/src/ble_auth.rs",
         Sign,
         "ble_ephemeral_sign",
         None,
