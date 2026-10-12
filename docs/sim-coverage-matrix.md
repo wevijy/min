@@ -50,6 +50,30 @@ with literals, not with the same constants that the mapping uses.
 
 ## 2. Coverage table
 
+⚠️ **RE-MEASURED 2026-10-12 (`SIM-COVERAGE-HMU-NOT-ZERO`, TASK-272) on all 42
+scenes, tree `dac91e28`.** The survey before it (2026-08-23, 31 scenes, history
+below) had eleven scenes added after it, and one of them broke a zero the
+table still reported:
+
+| cell | 2026-08-23, 31 scenes | 2026-10-12, 42 scenes |
+|---|---|---|
+| Resource HMU `0x04` | 0 / 31 | **1 / 42**, 2 (`res_serialize_contention`) |
+| Data with unknown context | 3 / 31, 5 | **39 / 42**, 2369 |
+
+`res_serialize_contention` (added 2026-09-08, `9ee53529`) sends a
+`payload_bytes = 32768` body, about 76 parts. That is above the HMU threshold
+§3.4 and §7 measured on `long_body` with `--set` (1 HMU at 32 KB, zero at
+16 KB), so §3.4 holds: HMU needs a large transfer, and the default
+`long_body.toml` (4 KB) never sends one.
+
+The second row is not explained by this instrument: `DataOther` merges every
+Data context the table has no row for (`0x09`, `0x0A`, `0x12`, `0x14`). The
+likely source is `CONTEXT_PAIR_ACK 0x14` (2026-09-30, `56c8d1c7`), acked on every
+pair transfer, but splitting the row needs a per-context measurement —
+UNCONFIRMED.
+
+Previous re-measurement, kept as history:
+
 ⚠️ **RE-MEASURED 2026-08-23 (`SIM-COVERAGE-MATRIX-STALE`). The earlier numbers
 were three weeks stale and wrong.** The previous survey was taken on
 **2026-08-02 on tree `6561829`**. Many rows closed in those three weeks, and the
@@ -77,14 +101,17 @@ table and not at a measurement. **A zero in a stale instrument reads as coverage
 exactly like a zero in a missing one**, and the table was created precisely
 against the second.
 
-Truly zero cells remain: **five**, and each zero makes sense:
-`resource_hmu` (arithmetic of §3.4), `link_identify`, `channel` (confirms
+Truly zero cells remain: **four** after the 2026-10-12 survey (five on
+2026-08-23, when `resource_hmu` was the fifth by the arithmetic of §3.4), and
+each zero makes sense: `link_identify`, `channel` (confirms
 `PKT-F13-channel-unwired`), `preauth` (confirms the decision on
 `PKT-F4`: the PQ-Link is not wired into production), `unparsed` (an instrument
 control: there is no packet type on air that the table would silently miss).
 
-Run: **all 31 scenes** of `crates/min-sim/scenarios/*.toml`, one run per scene
-(`--trace off`), 2026-08-23, tree `3bbaff6`.
+Run: **all 42 scenes** of `crates/min-sim/scenarios/*.toml`, one run per scene
+(`--trace off`), 2026-10-12, tree `dac91e28`; 42 of 42 runs finished. The
+table and the grid below are this survey; the 2026-08-23 one (31 scenes, tree
+`3bbaff6`) is replaced.
 
 **A caveat on the strength of the evidence, so you need not infer it
 yourself.** One run per scene is enough to say "the mechanism IS EXECUTED" (one
@@ -99,31 +126,31 @@ surveys you can compare the FACT of execution, not the magnitude.
 
 | mechanism | scenes executing | of them relaying | total transmissions | maximum (scene) |
 |---|---|---|---|---|
-| Announce (own) | **31** / 31 | 13 | 13587 | `scale_probe_ring` 2000 |
-| Answer to PathRequest (`0x0B`) | **7** / 31 | 3 | 149 | `ble_sparse` 136 |
-| PathRequest | **8** / 31 | 5 | 2465 | `ble_sparse` 2319 |
-| LinkRequest | **28** / 31 | 13 | 5274 | `ble_sparse` 4362 |
-| LinkProof | **28** / 31 | 13 | 2624 | `ble_sparse` 1724 |
-| Packet PROOF | **1** / 31 | 0 | 16 | `group_air_cost` 16 |
-| LXMF delivery PROOF | **1** / 31 | 0 | 16 | `group_air_cost` 16 |
-| LXMF Data `0x00` (addressed to the destination) | **1** / 31 | 0 | 38 | `group_air_cost` 38 |
-| MLS handshake + body `0x10` | **25** / 31 | 13 | 7090 | `churn_ring5` 930 |
-| PQ-bundle request `0x11` | **25** / 31 | 12 | 1645 | `ble_sparse` 753 |
-| Resource ADV `0x02` | **27** / 31 | 12 | 1610 | `ble_sparse` 691 |
-| Resource REQ `0x03` | **27** / 31 | 12 | 4932 | `ble_sparse` 2599 |
-| Resource part `0x01` | **27** / 31 | 12 | 14943 | `ble_sparse` 7214 |
-| Resource HMU `0x04` | **0** / 31 | 0 | 0 | — |
-| Resource PRF `0x05` | **27** / 31 | 12 | 1809 | `ble_sparse` 805 |
-| Resource ICL `0x06` | **1** / 31 | 1 | 68 | `ble_sparse` 68 |
-| Resource RCL `0x07` | **1** / 31 | 1 | 37 | `ble_sparse` 37 |
-| KEEPALIVE `0xFA` | **1** / 31 | 1 | 6 | `link_lifecycle` 6 |
-| LRRTT `0xFE` | **28** / 31 | 13 | 1335 | `ble_sparse` 455 |
-| LINKIDENTIFY `0xFB` | **0** / 31 | 0 | 0 | — |
-| LINKCLOSE `0xFC` | **1** / 31 | 0 | 1 | `link_lifecycle` 1 |
-| Channel `0x0E` | **0** / 31 | 0 | 0 | — |
-| PreauthFragment | **0** / 31 | 0 | 0 | — |
-| Data with unknown context | **3** / 31 | 0 | 5 | `chat_then_peer_left` 2 |
-| Failed to parse | **0** / 31 | 0 | 0 | — |
+| Announce (own) | **42** / 42 | 15 | 35029 | `prop_peer_mesh_k5` 4804 |
+| Answer to PathRequest (`0x0B`) | **17** / 42 | 4 | 254 | `ble_sparse` 217 |
+| PathRequest | **18** / 42 | 5 | 2762 | `ble_sparse` 2594 |
+| LinkRequest | **39** / 42 | 15 | 4148 | `ble_sparse` 2867 |
+| LinkProof | **39** / 42 | 15 | 2102 | `ble_sparse` 1113 |
+| Packet PROOF | **3** / 42 | 1 | 485 | `welcome_relay_mesh6` 238 |
+| LXMF delivery PROOF | **3** / 42 | 1 | 436 | `welcome_relay_mesh6` 238 |
+| LXMF Data `0x00` (addressed to the destination) | **3** / 42 | 1 | 1252 | `welcome_relay_mesh6` 693 |
+| MLS handshake + body `0x10` | **27** / 42 | 13 | 6143 | `churn_ring5` 904 |
+| PQ-bundle request `0x11` | **27** / 42 | 13 | 1426 | `ble_sparse` 588 |
+| Resource ADV `0x02` | **39** / 42 | 15 | 5096 | `ble_sparse` 1308 |
+| Resource REQ `0x03` | **39** / 42 | 15 | 11504 | `ble_sparse` 3154 |
+| Resource part `0x01` | **39** / 42 | 15 | 40835 | `ble_sparse` 11811 |
+| Resource HMU `0x04` | **1** / 42 | 0 | 2 | `res_serialize_contention` 2 |
+| Resource PRF `0x05` | **39** / 42 | 15 | 5954 | `ble_sparse` 2161 |
+| Resource ICL `0x06` | **2** / 42 | 2 | 97 | `ble_sparse` 75 |
+| Resource RCL `0x07` | **2** / 42 | 2 | 21 | `ble_sparse` 17 |
+| KEEPALIVE `0xFA` | **11** / 42 | 2 | 310 | `prop_peer_mesh_k5` 74 |
+| LRRTT `0xFE` | **39** / 42 | 15 | 1188 | `ble_sparse` 247 |
+| LINKIDENTIFY `0xFB` | **0** / 42 | 0 | 0 | — |
+| LINKCLOSE `0xFC` | **7** / 42 | 1 | 60 | `ble_sparse` 32 |
+| Channel `0x0E` | **0** / 42 | 0 | 0 | — |
+| PreauthFragment | **0** / 42 | 0 | 0 | — |
+| Data with unknown context | **39** / 42 | 15 | 2369 | `scale_probe_mesh` 354 |
+| Failed to parse | **0** / 42 | 0 | 0 | — |
 
 
 The last two rows are a control of the instrument itself: a zero means that
@@ -133,38 +160,49 @@ miss.
 Grid (row = scene, `+` = executes, `.` = zero):
 
 ```
-scene                 an  pr  pq  lr  lp  pp  pl  lx  ra  pb  ad  rq  pt  hm  pf  ic  rc  ka  rt  li  lc  ch  pa  do  un
-announce_storm        +   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .
-announce_storm_lora   +   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .
-ble_crowd             +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-ble_crowd_pernode     +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-ble_pq_overhead       +   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .
-ble_secure_1_1        +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-ble_sparse            +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   +   +   .   +   .   .   .   .   .   .
-chat_then_peer_left   +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
-churn_cold            +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-churn_direct          +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-churn_ring5           +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-churn_single          +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-group_air_cost        +   .   .   +   +   +   +   +   .   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_conv_L12         +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_conv_L3          +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_conv_L5          +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_conv_L8          +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_convergence      +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_lossy_L3         +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_lossy_L5         +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-line_lossy_L8         +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-link_lifecycle        +   .   .   +   +   .   .   .   +   .   .   .   .   .   .   .   .   +   +   .   +   .   .   .   .
-long_body             +   .   .   +   +   .   .   .   +   .   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-lossy_sweep           +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-meet_then_offline     +   .   .   +   +   .   .   .   .   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
-opportunistic_resume  +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-propagation_offline   +   .   .   +   +   .   .   .   .   .   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
-ring5_static          +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-scale_probe_mesh      +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-scale_probe_ring      +   .   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
-triangle3             +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   .   .
+scene                      an  pr  pq  lr  lp  pp  pl  lx  ra  pb  ad  rq  pt  hm  pf  ic  rc  ka  rt  li  lc  ch  pa  do  un
+announce_storm             +   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .
+announce_storm_lora        +   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .
+ble_crowd                  +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   +   +   .   .   .   .   +   .
+ble_crowd_pernode          +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   +   +   .   .   .   .   +   .
+ble_pq_overhead            +   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .   .
+ble_secure_1_1             +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+ble_sparse                 +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   +   +   +   +   .   +   .   .   +   .
+chat_then_peer_left        +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   +   +   .   +   .   .   +   .
+churn_cold                 +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+churn_direct               +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   +   +   .   +   .   .   +   .
+churn_ring5                +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+churn_single               +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+group_air_cost             +   .   .   +   +   +   +   +   .   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_conv_L12              +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_conv_L3               +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_conv_L5               +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_conv_L8               +   +   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_convergence           +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_lossy_L3              +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_lossy_L5              +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+line_lossy_L8              +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+link_lifecycle             +   .   .   +   +   .   .   .   +   .   +   +   +   .   +   .   .   +   +   .   +   .   .   +   .
+long_body                  +   .   .   +   +   .   .   .   +   .   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+lossy_sweep                +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+meet_then_offline          +   +   +   +   +   .   .   .   .   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+opportunistic_resume       +   .   .   +   +   .   .   .   +   .   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+pair_delivery_under_crowd  +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+prop_fanout_concurrency    +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   +   +   .   .   .   .   +   .
+prop_peer_echo             +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   +   +   .   .   .   .   +   .
+prop_peer_mesh_k3          +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   +   +   .   +   .   .   +   .
+prop_peer_mesh_k4          +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   +   +   .   +   .   .   +   .
+prop_peer_mesh_k5          +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   +   +   .   +   .   .   +   .
+prop_peer_sync             +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+prop_peer_sync_transit     +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+propagation_offline        +   +   +   +   +   .   .   .   .   .   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+res_serialize_contention   +   .   .   +   +   .   .   .   +   .   +   +   +   +   +   .   .   .   +   .   .   .   .   +   .
+ring5_static               +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+scale_probe_mesh           +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+scale_probe_ring           +   .   +   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+triangle3                  +   .   .   +   +   .   .   .   +   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
+welcome_relay_line6        +   .   .   +   +   +   +   +   .   +   +   +   +   .   +   +   +   .   +   .   .   .   .   +   .
+welcome_relay_mesh6        +   .   .   +   +   +   +   +   .   +   +   +   +   .   +   .   .   .   +   .   .   .   .   +   .
 
 an=announce  pr=path_response  pq=path_request  lr=link_request  lp=link_proof
 pp=proof_packet  pl=proof_lxmf  lx=lxmf(0x00)  ra=ratchet  pb=pq_bundle_req
@@ -175,7 +213,7 @@ do=data_other  un=unparsed
 
 ---
 
-## 3. Empty cells: five mechanisms
+## 3. Empty cells: four mechanisms
 
 ⚠️ **THIS SECTION IS PARTLY INVALID AFTER THE 2026-08-23 SURVEY.** It was written
 for thirteen empty cells and explained EACH by a cause. Eight of those
@@ -185,8 +223,10 @@ explanation of "why it is not executed" is false, however convincing it reads:
 `LXMF Data 0x00`, packet PROOF, LXMF delivery PROOF, `KEEPALIVE 0xFA`,
 `LINKCLOSE 0xFC`. Read them below as history, not as fact.
 
-Five remain valid: `resource_hmu`, `link_identify`, `channel`, `preauth`,
-`unparsed`. Each is analysed further down in this section.
+Five remained valid after 2026-08-23: `resource_hmu`, `link_identify`,
+`channel`, `preauth`, `unparsed`. The 2026-10-12 survey (42 scenes) leaves
+**four**: `resource_hmu` is executed by `res_serialize_contention` (§3.4). Each
+is analysed further down in this section.
 
 ⚠️ **Lesson of this section for next time.** An explanation of a zero lives only
 until the next survey, and there was no survey for three weeks. Rule: re-measure
@@ -194,8 +234,8 @@ the table before citing it, and put the survey date next to the number, not only
 in the document header.
 
 Of 25 mechanisms, **13 are not executed by ANY scene** — ⚠️ **survey of
-2026-08-02, NOT re-measured after `d4bdfa5` (2026-08-23), where the group
-mechanisms of §3.6 moved.** The number is certainly too high, by how much is not
+2026-08-02; the 2026-10-12 survey (§2) gives four, read this paragraph as
+history.** The number is certainly too high, by how much is not
 measured; re-measure by table, not by a correction of −N. This is exactly the
 case from the lesson one paragraph above. The causes differ, and must not be
 mixed: some are cured by a scene, one is not cured at all.
@@ -331,7 +371,12 @@ is not on the live path.
 > 32 KB body, 13 at 128 KB; zero at 4 and 16 KB, so the threshold is about where
 > it was expected. Measurements and three conclusions are in §7.
 
-`resource_hmu (0x04)` is zero everywhere. HMU is needed when the hashmap is
+> **✅ Executed by a default scene, survey 2026-10-12:** `res_serialize_contention`
+> (32 KB body, about 76 parts) sends 2 HMU, the only non-zero cell in 42
+> scenes. The cause below is confirmed, not refuted: no other scene sends a
+> Resource large enough.
+
+`resource_hmu (0x04)` was zero everywhere. HMU is needed when the hashmap is
 exhausted, that is, on large transfers. The largest transfer in the scenes is
 part B of the PQ bundle, **12 parts**. The same root as `SIM-LONG-BODY-SCENE`
 and `PKT-F3` (§5.1).
