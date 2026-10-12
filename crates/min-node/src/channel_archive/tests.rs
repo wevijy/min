@@ -7,7 +7,16 @@ use min_identity::PrivateIdentity;
 
 const COST: u32 = 8;
 
+/// A card whose own stamp pays `COST` (`CHANNEL-S7`).
 fn signed_card(key: &PrivateIdentity) -> Vec<u8> {
+    let channel = verify_card(&card_with_stamp(key, [0; CARD_STAMP_LEN]))
+        .unwrap()
+        .destination()
+        .hash;
+    card_with_stamp(key, channel_card::generate_card_stamp(&channel, COST))
+}
+
+fn card_with_stamp(key: &PrivateIdentity, stamp: [u8; CARD_STAMP_LEN]) -> Vec<u8> {
     sign_card(
         key,
         &CardDraft {
@@ -19,7 +28,7 @@ fn signed_card(key: &PrivateIdentity) -> Vec<u8> {
             publishers_version: 1,
             publishers: &[],
             owner: None,
-            stamp: [0; CARD_STAMP_LEN],
+            stamp,
         },
     )
     .unwrap()
@@ -56,12 +65,23 @@ fn policy(enforce_stamps: bool) -> IngestPolicy {
 }
 
 fn ingest(store: &Store, raw: &[u8], enforce_stamps: bool) -> Verdict {
+    ingest_with(store, raw, enforce_stamps, ArchiveLimits::default(), COST)
+}
+
+fn ingest_with(
+    store: &Store,
+    raw: &[u8],
+    enforce_stamps: bool,
+    limits: ArchiveLimits,
+    card_stamp_cost: u32,
+) -> Verdict {
     ingest_upload(
         store,
         raw,
         0,
         policy(enforce_stamps),
-        0,
+        limits,
+        card_stamp_cost,
         &mut StampWorkBudget::unlimited(),
     )
 }
@@ -142,9 +162,68 @@ fn every_verdict_round_trips() {
         Verdict::Refused(ArchiveRefusal::BadPost),
         Verdict::Refused(ArchiveRefusal::OverQuota),
         Verdict::Refused(ArchiveRefusal::NodeFault),
+        Verdict::Refused(ArchiveRefusal::CardStamp),
+        Verdict::Refused(ArchiveRefusal::ArchiveFull),
     ];
     for verdict in all {
         assert_eq!(decode_verdict(&encode_verdict(verdict)), Some(verdict));
     }
-    assert_eq!(decode_verdict(b"MCV1\x0A"), None);
+    assert_eq!(decode_verdict(b"MCV1\x0C"), None);
+}
+
+/// TASK-265 acceptance #1: a channel whose card has not paid for its address
+/// is not archived, as it is not found (`CHANNEL-S7`). Counterfactual in the
+/// same test: at card cost 0 the same bytes are taken.
+#[test]
+fn an_unpaid_card_is_refused_and_taken_at_cost_zero() {
+    let store = Store::open_in_memory().unwrap();
+    let key = PrivateIdentity::generate();
+    let probe = card_with_stamp(&key, [0; CARD_STAMP_LEN]);
+    let channel = verify_card(&probe).unwrap().destination().hash;
+    let unpaid = (0..=u8::MAX)
+        .map(|fill| [fill; CARD_STAMP_LEN])
+        .find(|s| !channel_card::card_stamp_valid(&channel, s, COST))
+        .expect("256 fills cannot all pay at cost 8");
+    let card = card_with_stamp(&key, unpaid);
+    let raw = stamped(&card, &post(&key, &card, 1));
+
+    assert_eq!(
+        ingest(&store, &raw, true),
+        Verdict::Refused(ArchiveRefusal::CardStamp)
+    );
+    assert_eq!(store.channel_archive_card(&channel).unwrap(), None);
+
+    let free = ingest_with(&store, &raw, true, ArchiveLimits::default(), 0);
+    assert_eq!(free, Verdict::Accepted);
+}
+
+/// TASK-265 acceptance #2: past the channel cap a new channel is refused as
+/// `ArchiveFull`, and the archived one keeps its posts and takes new ones.
+#[test]
+fn a_full_archive_refuses_a_new_channel_and_keeps_the_old() {
+    let store = Store::open_in_memory().unwrap();
+    let limits = ArchiveLimits {
+        max_channels: 1,
+        ..ArchiveLimits::default()
+    };
+    let old = PrivateIdentity::generate();
+    let old_card = signed_card(&old);
+    let new = PrivateIdentity::generate();
+    let new_card = signed_card(&new);
+    let take = |raw: &[u8]| ingest_with(&store, raw, true, limits, COST);
+
+    assert_eq!(
+        take(&stamped(&old_card, &post(&old, &old_card, 1))),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        take(&stamped(&new_card, &post(&new, &new_card, 1))),
+        Verdict::Refused(ArchiveRefusal::ArchiveFull)
+    );
+    assert_eq!(
+        take(&stamped(&old_card, &post(&old, &old_card, 2))),
+        Verdict::Accepted
+    );
+    let channel = verify_card(&old_card).unwrap().destination().hash;
+    assert_eq!(store.channel_archive_posts(&channel).unwrap().len(), 2);
 }

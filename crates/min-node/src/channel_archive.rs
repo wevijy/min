@@ -23,7 +23,7 @@
 //! `"MCV1"`, `u8` [`Verdict`] code.
 
 use min_identity::ADDRESS_LEN;
-use min_store::channel_archive::ArchivedPost;
+use min_store::channel_archive::{ArchiveLimits, ArchivedPost};
 use min_store::Store;
 use thiserror::Error;
 
@@ -54,6 +54,10 @@ pub enum ArchiveRefusal {
     OverQuota,
     #[error("the node failed to store the post")]
     NodeFault,
+    #[error("the channel card's stamp is short of the cost")]
+    CardStamp,
+    #[error("the archive is full")]
+    ArchiveFull,
 }
 
 /// The node's answer to an upload.
@@ -79,6 +83,8 @@ impl Verdict {
                 ArchiveRefusal::BadPost => 7,
                 ArchiveRefusal::OverQuota => 8,
                 ArchiveRefusal::NodeFault => 9,
+                ArchiveRefusal::CardStamp => 10,
+                ArchiveRefusal::ArchiveFull => 11,
             },
         }
     }
@@ -96,6 +102,8 @@ impl Verdict {
             7 => refused(ArchiveRefusal::BadPost),
             8 => refused(ArchiveRefusal::OverQuota),
             9 => refused(ArchiveRefusal::NodeFault),
+            10 => refused(ArchiveRefusal::CardStamp),
+            11 => refused(ArchiveRefusal::ArchiveFull),
             _ => None,
         }
     }
@@ -161,14 +169,16 @@ fn length_prefixed(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// Node side: check an upload and archive it. Admission, then the stamp
-/// (the cheap refusals before the work), then the signatures, then the store
-/// under `quota_bytes` per channel.
+/// (the cheap refusals before the work), then the signatures and the card's
+/// own stamp at `card_stamp_cost` (`CHANNEL-S7`, as for a found channel),
+/// then the store under `limits`.
 pub fn ingest_upload(
     store: &Store,
     raw: &[u8],
     now_ms: i64,
     policy: IngestPolicy,
-    quota_bytes: i64,
+    limits: ArchiveLimits,
+    card_stamp_cost: u32,
     work: &mut StampWorkBudget,
 ) -> Verdict {
     let refused = Verdict::Refused;
@@ -195,6 +205,9 @@ pub fn ingest_upload(
         return refused(ArchiveRefusal::BadPost);
     };
     let channel: [u8; ADDRESS_LEN] = card.destination().hash;
+    if !channel_card::card_stamp_valid(&channel, &card.stamp, card_stamp_cost) {
+        return refused(ArchiveRefusal::CardStamp);
+    }
     let put = store.channel_archive_put(
         &ArchivedPost {
             channel: &channel,
@@ -205,13 +218,14 @@ pub fn ingest_upload(
             post: upload.post,
         },
         now_ms,
-        quota_bytes,
+        limits,
     );
     match put {
         Err(e) => {
             tracing::warn!(error = %e, "CHANNEL-S3: archive put failed");
             refused(ArchiveRefusal::NodeFault)
         }
+        Ok(put) if put.full => refused(ArchiveRefusal::ArchiveFull),
         Ok(put) if !put.kept => refused(ArchiveRefusal::OverQuota),
         Ok(put) if !put.inserted => Verdict::Duplicate,
         Ok(_) => Verdict::Accepted,

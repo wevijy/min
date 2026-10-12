@@ -1413,7 +1413,8 @@ async fn archive_upload<T: Transport>(
         raw,
         clock.unix_ms_i64(),
         policy,
-        config.propagation.archive_bytes_per_channel,
+        config.propagation.archive_limits(),
+        config.channels.card_stamp_cost,
         &mut propagation_gate.stamp_work(),
     );
     info!(link_id = %hex::encode(link_id), ?verdict, "CHANNEL-S3: archive upload");

@@ -749,6 +749,13 @@ pub struct PropagationConfig {
     /// **Node:** `CHANNEL-S3`: the cap on the archive of ONE channel, in bytes of posts.
     /// Beyond it, the oldest channel posts are evicted. `0` = no cap.
     pub archive_bytes_per_channel: i64,
+    /// **Node:** TASK-265: how many channels the archive holds. A channel past
+    /// it is refused; the archived ones keep posting. `0` = no cap.
+    pub archive_max_channels: i64,
+    /// **Node:** TASK-265: the cap on the whole archive, in bytes of posts. A
+    /// post that would grow it past the cap is refused; nothing is evicted
+    /// for it. `0` = no cap.
+    pub archive_max_bytes: i64,
     /// **Node:** how many seconds a channel post lives in the archive; GC on the tick
     /// of the queue.
     pub archive_ttl_secs: u64,
@@ -853,6 +860,11 @@ pub const DEFAULT_THROTTLE_SECS: u64 = 60;
 pub const DEFAULT_ARCHIVE_BYTES_PER_CHANNEL: i64 = 1024 * 1024;
 /// `CHANNEL-S3`: the post lifetime in the archive by default: 30 days, as for the queue.
 pub const DEFAULT_ARCHIVE_TTL_SECS: u64 = 30 * 24 * 3600;
+/// TASK-265: channels in the archive by default. The product numbers for
+/// channels are TASK-251's decision; this one only bounds the disk.
+pub const DEFAULT_ARCHIVE_MAX_CHANNELS: i64 = 256;
+/// TASK-265: the whole archive by default: 64 MiB, the size of the queue cap.
+pub const DEFAULT_ARCHIVE_MAX_BYTES: i64 = 64 * 1024 * 1024;
 
 impl Default for PropagationConfig {
     fn default() -> Self {
@@ -867,6 +879,8 @@ impl Default for PropagationConfig {
             max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
             max_queue_bytes_per_dest: DEFAULT_MAX_QUEUE_BYTES_PER_DEST,
             archive_bytes_per_channel: DEFAULT_ARCHIVE_BYTES_PER_CHANNEL,
+            archive_max_channels: DEFAULT_ARCHIVE_MAX_CHANNELS,
+            archive_max_bytes: DEFAULT_ARCHIVE_MAX_BYTES,
             archive_ttl_secs: DEFAULT_ARCHIVE_TTL_SECS,
             node_dest_hex: None,
             peers: Vec::new(),
@@ -878,6 +892,15 @@ impl Default for PropagationConfig {
 }
 
 impl PropagationConfig {
+    /// The archive caps of `CHANNEL-S3` and TASK-265.
+    pub fn archive_limits(&self) -> min_store::channel_archive::ArchiveLimits {
+        min_store::channel_archive::ArchiveLimits {
+            per_channel_bytes: self.archive_bytes_per_channel,
+            max_channels: self.archive_max_channels,
+            total_bytes: self.archive_max_bytes,
+        }
+    }
+
     /// Parse `node_dest_hex` into the node's destination hash.
     /// `None` if the field is not set / invalid hex / wrong width.
     ///

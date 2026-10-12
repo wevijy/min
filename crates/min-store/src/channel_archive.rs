@@ -20,6 +20,21 @@ pub struct ArchivePut {
     pub evicted: usize,
     /// The post is in the archive after the call.
     pub kept: bool,
+    /// The archive is full: a new channel past [`ArchiveLimits::max_channels`],
+    /// or growth past [`ArchiveLimits::total_bytes`]. Nothing was written.
+    pub full: bool,
+}
+
+/// The caps of the archive; `0` turns a cap off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArchiveLimits {
+    /// Bytes of posts per channel; the channel's oldest posts go first.
+    pub per_channel_bytes: i64,
+    /// Channels in the archive; a channel past it is refused.
+    pub max_channels: i64,
+    /// Bytes of posts of the whole archive; a post that would grow it past
+    /// this is refused, and no other channel loses anything for it.
+    pub total_bytes: i64,
 }
 
 /// One post to archive, with the card it was checked against.
@@ -33,16 +48,34 @@ pub struct ArchivedPost<'a> {
 }
 
 impl Store {
-    /// Archive a post and keep the channel under `quota_bytes` (`0` = no
-    /// quota): the oldest posts of the channel go first. The card replaces
-    /// the stored one unless that one was issued later.
+    /// Archive a post under `limits`: the oldest posts of the channel go
+    /// first, and a full archive refuses rather than evicts another channel.
+    /// The card replaces the stored one unless that one was issued later.
     pub fn channel_archive_put(
         &self,
         entry: &ArchivedPost<'_>,
         now_ms: i64,
-        quota_bytes: i64,
+        limits: ArchiveLimits,
     ) -> Result<ArchivePut> {
+        const FULL: ArchivePut = ArchivePut {
+            inserted: false,
+            evicted: 0,
+            kept: false,
+            full: true,
+        };
+        // Dropped without a commit on every early return: nothing is written.
         let tx = self.conn.unchecked_transaction()?;
+        if limits.max_channels > 0 {
+            let (known, channels): (bool, i64) = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM channel_archive_cards WHERE channel = ?1),
+                        (SELECT COUNT(*) FROM channel_archive_cards)",
+                [entry.channel.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if !known && channels >= limits.max_channels {
+                return Ok(FULL);
+            }
+        }
         tx.execute(
             "INSERT INTO channel_archive_cards (channel, card, issued_at, stored_at_ms)
              VALUES (?1, ?2, ?3, ?4)
@@ -70,7 +103,7 @@ impl Store {
                 now_ms
             ],
         )? == 1;
-        let evicted = if quota_bytes > 0 {
+        let evicted = if limits.per_channel_bytes > 0 {
             // Newest first, a running total: whatever pushes it past the
             // quota, and everything older, goes.
             tx.execute(
@@ -80,7 +113,7 @@ impl Store {
                          FROM channel_archive_posts WHERE channel = ?1
                      ) WHERE kept_bytes > ?2
                  )",
-                rusqlite::params![entry.channel.as_slice(), quota_bytes],
+                rusqlite::params![entry.channel.as_slice(), limits.per_channel_bytes],
             )?
         } else {
             0
@@ -95,11 +128,22 @@ impl Store {
             ],
             |r| r.get::<_, i64>(0),
         )? == 1;
+        if limits.total_bytes > 0 && inserted {
+            let total: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(length(post)), 0) FROM channel_archive_posts",
+                [],
+                |r| r.get(0),
+            )?;
+            if total > limits.total_bytes {
+                return Ok(FULL);
+            }
+        }
         tx.commit()?;
         Ok(ArchivePut {
             inserted,
             evicted,
             kept,
+            full: false,
         })
     }
 
@@ -157,7 +201,14 @@ mod tests {
     const CHANNEL: [u8; ADDRESS_LEN] = [1; ADDRESS_LEN];
     const PUBLISHER: [u8; ADDRESS_LEN] = [2; ADDRESS_LEN];
 
-    fn put(store: &Store, seq: u64, post: &[u8], now_ms: i64, quota: i64) -> ArchivePut {
+    fn quota(per_channel_bytes: i64) -> ArchiveLimits {
+        ArchiveLimits {
+            per_channel_bytes,
+            ..ArchiveLimits::default()
+        }
+    }
+
+    fn put(store: &Store, seq: u64, post: &[u8], now_ms: i64, quota_bytes: i64) -> ArchivePut {
         store
             .channel_archive_put(
                 &ArchivedPost {
@@ -169,7 +220,7 @@ mod tests {
                     post,
                 },
                 now_ms,
-                quota,
+                quota(quota_bytes),
             )
             .unwrap()
     }
@@ -218,8 +269,12 @@ mod tests {
             seq: issued_at,
             post: b"p",
         };
-        store.channel_archive_put(&entry(b"new", 5), 0, 0).unwrap();
-        store.channel_archive_put(&entry(b"old", 4), 0, 0).unwrap();
+        store
+            .channel_archive_put(&entry(b"new", 5), 0, quota(0))
+            .unwrap();
+        store
+            .channel_archive_put(&entry(b"old", 4), 0, quota(0))
+            .unwrap();
         assert_eq!(
             store.channel_archive_card(&CHANNEL).unwrap().as_deref(),
             Some(b"new".as_slice())
@@ -243,7 +298,7 @@ mod tests {
                     post: b"c",
                 },
                 2,
-                0,
+                quota(0),
             )
             .unwrap();
         assert_eq!(
@@ -251,6 +306,87 @@ mod tests {
             [b"other".to_vec(), b"card".to_vec()]
         );
         assert_eq!(store.channel_archive_cards(1).unwrap().len(), 1);
+    }
+
+    fn put_to(
+        store: &Store,
+        channel: u8,
+        seq: u64,
+        post: &[u8],
+        limits: ArchiveLimits,
+    ) -> ArchivePut {
+        store
+            .channel_archive_put(
+                &ArchivedPost {
+                    channel: &[channel; ADDRESS_LEN],
+                    card: b"card",
+                    card_issued_at: 1,
+                    publisher: &PUBLISHER,
+                    seq,
+                    post,
+                },
+                0,
+                limits,
+            )
+            .unwrap()
+    }
+
+    /// TASK-265: past the channel cap a new channel is refused and leaves no
+    /// card; the archived channels keep posting.
+    #[test]
+    fn a_new_channel_past_the_channel_cap_is_refused() {
+        let store = Store::open_in_memory().unwrap();
+        let limits = ArchiveLimits {
+            max_channels: 2,
+            ..ArchiveLimits::default()
+        };
+        assert!(put_to(&store, 10, 1, b"a", limits).kept);
+        assert!(put_to(&store, 11, 1, b"b", limits).kept);
+        let third = put_to(&store, 12, 1, b"c", limits);
+        assert!(third.full && !third.kept);
+        assert_eq!(
+            store.channel_archive_card(&[12; ADDRESS_LEN]).unwrap(),
+            None
+        );
+        assert!(put_to(&store, 10, 2, b"a2", limits).kept);
+        assert_eq!(store.channel_archive_cards(16).unwrap().len(), 2);
+    }
+
+    /// TASK-265: a post that would grow the archive past the total cap is
+    /// refused whole, and no other channel's post goes for it.
+    #[test]
+    fn growth_past_the_total_cap_is_refused() {
+        let store = Store::open_in_memory().unwrap();
+        let limits = ArchiveLimits {
+            total_bytes: 8,
+            ..ArchiveLimits::default()
+        };
+        assert!(put_to(&store, 10, 1, b"aaaa", limits).kept);
+        assert!(put_to(&store, 11, 1, b"bbbb", limits).kept);
+        let over = put_to(&store, 12, 1, b"c", limits);
+        assert!(over.full && !over.kept);
+        assert_eq!(
+            store.channel_archive_card(&[12; ADDRESS_LEN]).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.channel_archive_posts(&[10; ADDRESS_LEN]).unwrap(),
+            [b"aaaa"]
+        );
+        assert_eq!(
+            store.channel_archive_posts(&[11; ADDRESS_LEN]).unwrap(),
+            [b"bbbb"]
+        );
+        // A channel at its own quota replaces its posts without growing the total.
+        let both = ArchiveLimits {
+            per_channel_bytes: 4,
+            ..limits
+        };
+        assert!(put_to(&store, 10, 2, b"AAAA", both).kept);
+        assert_eq!(
+            store.channel_archive_posts(&[10; ADDRESS_LEN]).unwrap(),
+            [b"AAAA"]
+        );
     }
 
     #[test]
