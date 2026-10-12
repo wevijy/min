@@ -5870,9 +5870,13 @@ fn plan_prekey_top_up(
     store: &min_store::Store,
     path_table: &PathTable,
     noted: IntentNoted,
+    now_secs: u64,
 ) -> Option<(PublicIdentity, IntentNoted)> {
-    if store.known_dest_prekey(dest_hash).ok().flatten().is_some() {
-        // The key is already there: nothing to catch up.
+    let cached = store.known_dest_prekey(dest_hash).ok().flatten();
+    if cached.is_some_and(|p| min_ratchet::pair_secret::prekey_fits_pair(p.valid_until, now_secs)) {
+        // The key is already there and still opens: nothing to catch up. A
+        // stale one is caught up like a missing one (TASK-280), or nothing
+        // would ever replace it.
         return None;
     }
     // The identity is not yet verified ⇒ part B must NOT be requested: `verify` requires
@@ -6429,7 +6433,7 @@ async fn handle_send_lxmf_secure_routed<T: Transport>(
         // For an unverified peer the pull and part B are provided by
         // `begin_secure_establish` along the common path.
         if let Some((bound_pub, noted)) =
-            plan_prekey_top_up(recipient_hash, &store, path_table, noted)
+            plan_prekey_top_up(recipient_hash, &store, path_table, noted, clock.unix_secs())
         {
             initiate_bundle_pull(
                 recipient_hash,
@@ -6749,6 +6753,7 @@ async fn delivery_tick<T: Transport>(
                 &store,
                 propagation_cfg,
                 events_tx,
+                clock.unix_secs(),
             );
             if let Err(why) = &target {
                 // `BUNDLE-B-LAZY-PULL`: the same discriminator as on the establish timeout.
@@ -8114,7 +8119,8 @@ pub(crate) enum OfflineDecline {
     /// **The cost of `BUNDLE-B-LAZY-PULL`, named explicitly.** The identity of the
     /// addressee is verified, but there is no offline prekey: we did not request part B
     /// from him (we did not intend to write) or did not manage to before he left.
-    /// There is nothing to seal with.
+    /// There is nothing to seal with. A cached prekey too old to be opened
+    /// counts here too (TASK-280).
     ///
     /// The message is NOT lost: the row stays in the long-term queue and will go out by
     /// the direct path when the addressee returns (`MSGR-DELIVERY`). What is deferred is
@@ -8131,7 +8137,9 @@ impl OfflineDecline {
             Self::NodeUnreachable => "no path to the propagation node",
             Self::NodeDeclines => "node announced propagation as disabled",
             Self::RecipientUnknown => "no keys known for the addressee",
-            Self::NoPrekey => "no offline prekey for the addressee (part B not fetched)",
+            Self::NoPrekey => {
+                "no fresh offline prekey for the addressee (part B not fetched or stale)"
+            }
         }
     }
 }
@@ -8147,8 +8155,9 @@ fn offline_target(
     store: &min_store::Store,
     propagation_cfg: &crate::config::PropagationConfig,
     events_tx: &Option<EventSink>,
+    now_secs: u64,
 ) -> Result<OfflineTarget, OfflineDecline> {
-    let out = offline_target_inner(dest, path_table, store, propagation_cfg);
+    let out = offline_target_inner(dest, path_table, store, propagation_cfg, now_secs);
     // `SIM-OFFLINE-DECLINE-ONLY-COUNTS-PREKEY`: we count HERE, not at the callers. The
     // reason is exactly the same as why the selection of prerequisites itself lives in one
     // function (see the doc above): there are two callers, and a count distributed between
@@ -8167,6 +8176,7 @@ fn offline_target_inner(
     path_table: &PathTable,
     store: &min_store::Store,
     propagation_cfg: &crate::config::PropagationConfig,
+    now_secs: u64,
 ) -> Result<OfflineTarget, OfflineDecline> {
     let (node_hash, node_stamp_cost) = propagation_node(dest, path_table, propagation_cfg)?;
     // PREKEY-ROTATION S2: the envelope no longer takes the identity X25519 key,
@@ -8196,6 +8206,11 @@ fn offline_target_inner(
         .inspect_err(|e| warn!(error = %e, "offline seal: prekey unreadable"))
         .ok()
         .flatten()
+        // TASK-280: the recipient opens envelopes only until `valid_until +
+        // GRACE`. A prekey past the pair path's own measure would seal a letter
+        // the node stores and the recipient never opens; it counts as missing,
+        // and the send catches part B up (`plan_prekey_top_up`).
+        .filter(|p| min_ratchet::pair_secret::prekey_fits_pair(p.valid_until, now_secs))
         .and_then(|p| {
             Some(min_ratchet::pq_bundle::SignedPrekey {
                 valid_until: p.valid_until,

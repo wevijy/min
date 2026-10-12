@@ -868,6 +868,22 @@ mod node_helper_tests {
     use crate::clock::Clock;
     use min_identity::ADDRESS_LEN;
 
+    /// Wall clock of the offline-seal and top-up scenes, unix seconds.
+    const OFFLINE_NOW: u64 = 1_800_000_000;
+
+    /// A cached prekey valid until `valid_until`, of a well-formed shape.
+    fn cached_prekey(valid_until: u64) -> min_store::known_dest::PeerPrekey {
+        min_store::known_dest::PeerPrekey {
+            x25519_pub: [0x5Au8; 32],
+            mlkem_ek: vec![0x5Au8; min_ratchet::pqxdh::MLKEM1024_EK_LEN],
+            valid_until,
+        }
+    }
+
+    /// A prekey whose accept window has already closed at [`OFFLINE_NOW`]:
+    /// the recipient no longer opens what is sealed to it.
+    const STALE_VALID_UNTIL: u64 = OFFLINE_NOW - min_ratchet::prekey_rotation::PREKEY_GRACE_SECS;
+
     /// `serve_sync_request`/`advance_sync_response` take `state: &mut
     /// NodeLoopState` whole — a minimum modeled on
     /// `queue1_blocked_send_drops::scene_state`, the fields of this module
@@ -2984,7 +3000,7 @@ mod node_helper_tests {
             },
         );
         let n = noted(&store);
-        assert!(plan_prekey_top_up(dest, &store, &core_only, n).is_none());
+        assert!(plan_prekey_top_up(dest, &store, &core_only, n, OFFLINE_NOW).is_none());
         assert!(
             store
                 .prekey_wanted_is_set(dest, min_store::now_ms(), super::PREKEY_WANTED_TTL_MS)
@@ -3009,7 +3025,7 @@ mod node_helper_tests {
             },
         );
         let n = noted(&store);
-        assert!(plan_prekey_top_up(dest, &store, &bound, n).is_some());
+        assert!(plan_prekey_top_up(dest, &store, &bound, n, OFFLINE_NOW).is_some());
 
         // (3) The key is already there — there is nothing to catch up on, we do not bring up a
         // second Link.
@@ -3028,7 +3044,92 @@ mod node_helper_tests {
             })
             .unwrap();
         let n = noted(&store);
-        assert!(plan_prekey_top_up(dest, &store, &bound, n).is_none());
+        assert!(plan_prekey_top_up(dest, &store, &bound, n, OFFLINE_NOW).is_none());
+
+        // (4) TASK-280: the key is there but stale — the recipient no longer opens
+        // what is sealed to it, so it is caught up like a missing one.
+        store
+            .known_dest_upsert(&min_store::known_dest::KnownDest {
+                dest_hash: dest,
+                identity_pub: peer_pub.stored_bytes(),
+                next_hop: None,
+                hops: 0,
+                last_seen_ms: 0,
+                prekey: Some(cached_prekey(STALE_VALID_UNTIL)),
+            })
+            .unwrap();
+        let n = noted(&store);
+        assert!(
+            plan_prekey_top_up(dest, &store, &bound, n, OFFLINE_NOW).is_some(),
+            "a stale prekey must be caught up, or it is never replaced"
+        );
+    }
+
+    /// TASK-280 (`OFFLINE-SEAL-STALE-PREKEY`): an offline envelope is not sealed
+    /// under a cached prekey whose accept window has closed.
+    ///
+    /// The recipient stops opening envelopes at `valid_until + GRACE`. Sealed
+    /// past it, the letter went to the node, the sender saw it stored, and the
+    /// recipient could never open it. The control is the same scene with a
+    /// fresh prekey: it assembles, so the refusal is the age and not the scene.
+    #[test]
+    fn a_stale_prekey_does_not_seal_an_offline_envelope() {
+        use super::{offline_target, OfflineDecline};
+        use min_identity::{Destination, PrivateIdentity};
+        use min_path::{PathEntry, PathTable};
+
+        let node = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let node_prop = Destination::single_input(&node.public(), "lxmf", &["propagation"])
+            .unwrap()
+            .hash;
+        let peer_dest = Destination::single_input(&peer.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let store = min_store::Store::open_in_memory().unwrap();
+        let cfg = crate::config::PropagationConfig {
+            node_dest_hex: Some(hex::encode(node_prop)),
+            ..Default::default()
+        };
+        let mut table = PathTable::new();
+        for (hash, id) in [(node_prop, node.public()), (peer_dest, peer.public())] {
+            table.seed(
+                hash,
+                PathEntry {
+                    public_identity: id,
+                    hops: 0,
+                    transport_id: None,
+                    app_data: Vec::new(),
+                    last_seen: std::time::Instant::now(),
+                    announce_wire: None,
+                },
+            );
+        }
+        let cache = |valid_until| {
+            store
+                .known_dest_upsert(&min_store::known_dest::KnownDest {
+                    dest_hash: peer_dest,
+                    identity_pub: peer.public().stored_bytes(),
+                    next_hop: None,
+                    hops: 0,
+                    last_seen_ms: 0,
+                    prekey: Some(cached_prekey(valid_until)),
+                })
+                .unwrap();
+        };
+
+        cache(STALE_VALID_UNTIL);
+        assert_eq!(
+            offline_target(peer_dest, &table, &store, &cfg, &None, OFFLINE_NOW).err(),
+            Some(OfflineDecline::NoPrekey),
+            "sealed under a prekey the recipient no longer opens"
+        );
+
+        let fresh = OFFLINE_NOW + 30 * 24 * 60 * 60;
+        cache(fresh);
+        let target = offline_target(peer_dest, &table, &store, &cfg, &None, OFFLINE_NOW)
+            .expect("control: a fresh prekey seals");
+        assert_eq!(target.recipient_prekey.valid_until, fresh);
     }
 
     /// `PKT-F10d` **G6**: a node that declared "I do not hold mail" stops
@@ -3070,7 +3171,7 @@ mod node_helper_tests {
             entry(crate::pn_announce::encode(false, 1, 10, "c")),
         );
         assert_eq!(
-            offline_target(peer_dest, &off, &store, &cfg, &None).unwrap_err(),
+            offline_target(peer_dest, &off, &store, &cfg, &None, OFFLINE_NOW).unwrap_err(),
             OfflineDecline::NodeDeclines,
             "the node said it does not propagate — nothing to upload there"
         );
@@ -3103,7 +3204,7 @@ mod node_helper_tests {
             },
         );
         assert_eq!(
-            offline_target(peer_dest, &on, &store, &cfg, &None).unwrap_err(),
+            offline_target(peer_dest, &on, &store, &cfg, &None, OFFLINE_NOW).unwrap_err(),
             OfflineDecline::NoPrekey
         );
     }
@@ -3157,13 +3258,29 @@ mod node_helper_tests {
 
         // (1) There is no node in the config — the default of a fresh install.
         assert_eq!(
-            offline_target(peer_dest, &PathTable::new(), &store, &no_node, &None).unwrap_err(),
+            offline_target(
+                peer_dest,
+                &PathTable::new(),
+                &store,
+                &no_node,
+                &None,
+                OFFLINE_NOW
+            )
+            .unwrap_err(),
             OfflineDecline::NoNode
         );
 
         // (2) A node is named, but we did not hear its card.
         assert_eq!(
-            offline_target(peer_dest, &PathTable::new(), &store, &with_node, &None).unwrap_err(),
+            offline_target(
+                peer_dest,
+                &PathTable::new(),
+                &store,
+                &with_node,
+                &None,
+                OFFLINE_NOW
+            )
+            .unwrap_err(),
             OfflineDecline::NodeUnreachable
         );
 
@@ -3176,7 +3293,8 @@ mod node_helper_tests {
             crate::pn_announce::encode(false, 1, 10, "c"),
         );
         assert_eq!(
-            offline_target(peer_dest, &declines, &store, &with_node, &None).unwrap_err(),
+            offline_target(peer_dest, &declines, &store, &with_node, &None, OFFLINE_NOW)
+                .unwrap_err(),
             OfflineDecline::NodeDeclines
         );
 
@@ -3186,7 +3304,8 @@ mod node_helper_tests {
         let mut node_ok = PathTable::new();
         seed(&mut node_ok, node_prop, node.public(), Vec::new());
         assert_eq!(
-            offline_target(peer_dest, &node_ok, &store, &with_node, &None).unwrap_err(),
+            offline_target(peer_dest, &node_ok, &store, &with_node, &None, OFFLINE_NOW)
+                .unwrap_err(),
             OfflineDecline::RecipientUnknown
         );
 
@@ -3195,7 +3314,7 @@ mod node_helper_tests {
         seed(&mut known, node_prop, node.public(), Vec::new());
         seed(&mut known, peer_dest, peer.public(), Vec::new());
         assert_eq!(
-            offline_target(peer_dest, &known, &store, &with_node, &None).unwrap_err(),
+            offline_target(peer_dest, &known, &store, &with_node, &None, OFFLINE_NOW).unwrap_err(),
             OfflineDecline::NoPrekey
         );
 
@@ -3205,7 +3324,7 @@ mod node_helper_tests {
         // the prekey. Hence the caveat in the counters' doc: a zero
         // cell does not answer "this prerequisite is in order".
         assert_eq!(
-            offline_target(peer_dest, &known, &store, &no_node, &None).unwrap_err(),
+            offline_target(peer_dest, &known, &store, &no_node, &None, OFFLINE_NOW).unwrap_err(),
             OfflineDecline::NoNode,
             "masking is broken: the late reason overrode the early one"
         );
@@ -3214,7 +3333,15 @@ mod node_helper_tests {
         let mut peer_only = PathTable::new();
         seed(&mut peer_only, peer_dest, peer.public(), Vec::new());
         assert_eq!(
-            offline_target(peer_dest, &peer_only, &store, &with_node, &None).unwrap_err(),
+            offline_target(
+                peer_dest,
+                &peer_only,
+                &store,
+                &with_node,
+                &None,
+                OFFLINE_NOW
+            )
+            .unwrap_err(),
             OfflineDecline::NodeUnreachable
         );
     }

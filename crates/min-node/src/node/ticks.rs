@@ -600,6 +600,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
                 &state.store,
                 &config.propagation,
                 events_tx,
+                clock.unix_secs(),
             );
             // `BUNDLE-B-LAZY-PULL`: the refusal of the offline leg is now
             // NAMED. Previously all causes collapsed into `None`,

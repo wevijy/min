@@ -216,9 +216,13 @@ pub(super) async fn resolve<T: Transport>(
     // There is no "pull the key" button in the UI on purpose: the meaning of the action is
     // "this is my correspondent", not "download 5003 bytes".
     let noted = note_prekey_intent(&state.store, dest_hash, PullIntent::ToSend);
-    if let Some((bound_pub, noted)) =
-        plan_prekey_top_up(dest_hash, &state.store, &state.paths.path_table, noted)
-    {
+    if let Some((bound_pub, noted)) = plan_prekey_top_up(
+        dest_hash,
+        &state.store,
+        &state.paths.path_table,
+        noted,
+        clock.unix_secs(),
+    ) {
         initiate_bundle_pull(
             dest_hash,
             bound_pub,
