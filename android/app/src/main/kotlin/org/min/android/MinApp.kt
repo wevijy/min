@@ -570,6 +570,11 @@ class MinApp : Application() {
          * META-1: string prefs sealed at rest by [PrefSealer] — node
          * addresses and the active identity name. Read and written only
          * through [scalarPrefs] or [AppLockVault.sharedStore].
+         *
+         * TASK-285: and the recovery blob, which a disk image otherwise hands
+         * to an offline password search past the Keystore. Its sealing key
+         * survives B2-logout: nothing deletes `min_sec1c_prefs_master`, and
+         * it needs no user authentication.
          */
         val SEALED_PREF_KEYS = setOf(
             KEY_ACTIVE_ID,
@@ -578,6 +583,7 @@ class MinApp : Application() {
             KEY_PROP_NODE,
             KEY_NODE_ADDRS,
             KEY_ACTIVE_NODES,
+            RecoverySession.KEY_RECOVERY_BLOB,
         )
         // MSGR-DELIVERY: the key "relay_nodes" was removed together with the UI section
         // "Relays" (2026-07-25). The orphaned value in prefs is harmless;

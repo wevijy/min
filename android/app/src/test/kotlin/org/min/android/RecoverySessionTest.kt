@@ -84,6 +84,40 @@ class RecoverySessionTest {
         assertEquals("blob-b64==", rs.recoveryBlob())
     }
 
+    /** Reversible [ValueSealer] whose output never contains its input. */
+    private object ReversingSealer : ValueSealer {
+        override fun seal(plaintext: String): String = plaintext.reversed()
+        override fun unseal(blob: String): String? = blob.reversed()
+    }
+
+    /** The store [RecoverySession.real] gets: sealing over the raw prefs. */
+    private fun sealedSession(raw: FakeStore) = RecoverySession(
+        SealingLockStore(raw, ReversingSealer, MinApp.SEALED_PREF_KEYS),
+        lockOf(raw),
+        opens = { blob, pw -> blob == blobOf(pw) },
+        sleeper = {},
+    )
+
+    /** TASK-285: a disk image does not hand the blob to an offline search. */
+    @Test
+    fun persisted_blob_is_sealed_at_rest() = runTest {
+        val raw = FakeStore()
+        val rs = sealedSession(raw)
+        assertTrue(rs.persistPassword(blobOf("pw"), current = ""))
+        val stored = raw.strings.getValue(RecoverySession.KEY_RECOVERY_BLOB)
+        assertTrue("raw value is sealed: $stored", stored!!.startsWith(PREF_SEAL_SENTINEL))
+        assertEquals(blobOf("pw"), rs.recoveryBlob())
+    }
+
+    /** TASK-285: a blob written open before the fix is resealed on its first read. */
+    @Test
+    fun legacy_open_blob_is_resealed_on_read() {
+        val raw = FakeStore()
+        raw.strings[RecoverySession.KEY_RECOVERY_BLOB] = blobOf("pw")
+        assertEquals(blobOf("pw"), sealedSession(raw).recoveryBlob())
+        assertTrue(raw.strings.getValue(RecoverySession.KEY_RECOVERY_BLOB)!!.startsWith(PREF_SEAL_SENTINEL))
+    }
+
     @Test
     fun logout_disabled_until_recovery_set() = runTest {
         val s = FakeStore()
