@@ -883,6 +883,17 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
         );
         return;
     }
+    // TASK-299: nothing kept it — no ACK, and nothing shown (`LxmfOutcome::not_stored`).
+    // The sender's retry is the same MLS ciphertext, which this session no longer opens,
+    // so the row stays unacknowledged and fails honestly at its TTL unless a new
+    // session re-encrypts it.
+    if lxmf.not_stored {
+        warn!(
+            peer = %hex::encode(peer_dest),
+            "TASK-299: secure body not stored, not acknowledged"
+        );
+        return;
+    }
     // MSGR-DELIVERY (SIM-FIND-8): the message landed on disk (the inbox or the sealed spool while
     // the DEK is locked) ⇒ we acknowledge it. Conditions: the body is non-empty (meta — read,
     // react,

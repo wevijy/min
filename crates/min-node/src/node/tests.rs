@@ -12430,3 +12430,96 @@ mod member_delivery_tests {
         assert!(member_delivery(&PathTable::new(), &cred).is_none());
     }
 }
+
+/// TASK-299: a secure-session body the store refused is neither acknowledged
+/// nor shown. The ACK told the sender it was delivered while nothing kept it.
+/// The control arm acknowledges and shows the same body on a store that writes.
+#[cfg(test)]
+mod secure_body_ack_tests {
+    use super::EventSink;
+    use crate::clock::Clock;
+    use crate::events::NodeEvent;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+    use tokio::sync::mpsc;
+
+    struct SilentTransport;
+    impl Transport for SilentTransport {
+        async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
+            0
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _bytes: Vec<u8>) -> usize {
+            0
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// Feeds Alice's signed body to Bob's secure-path ingest on `store`:
+    /// the queued ACKs and the events that went up.
+    async fn ingest_on(store: min_store::Store) -> (usize, Vec<NodeEvent>) {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let raw = min_lxmf::build_with_fields(&alice, bob_lxmf.hash, 1.0, b"refused", None, None);
+        let mut state = super::delivery_tick_establish_tests::minimal_state(bob_lxmf.hash);
+        state.store = store;
+        state.paths.path_table.record(
+            &min_packet::AnnouncePacket {
+                destination_hash: alice_lxmf.hash,
+                public_key: alice.public().to_bytes(),
+                name_hash: [0u8; 10],
+                random_hash: [0u8; 10],
+                signature: [0u8; 64],
+                app_data: Vec::new(),
+                hops: 0,
+                transport_id: None,
+                is_path_response: false,
+            },
+            alice.public(),
+        );
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(16);
+        let mut acks = Vec::new();
+        crate::node::app_recv::ingest_secure_app_body(
+            Clock::real(),
+            &raw,
+            alice_lxmf.hash,
+            None,
+            &bob,
+            &SilentTransport,
+            &Some(EventSink::test(tx)),
+            &mut acks,
+            &mut state,
+        )
+        .await;
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        (acks.len(), events)
+    }
+
+    fn shown(events: &[NodeEvent]) -> bool {
+        events
+            .iter()
+            .any(|ev| matches!(ev, NodeEvent::LxmfReceived { .. }))
+    }
+
+    #[tokio::test]
+    async fn a_secure_body_the_store_refused_is_not_acknowledged() {
+        let (acks, events) = ingest_on(min_store::Store::open_in_memory().unwrap()).await;
+        assert_eq!(acks, 1, "control: a stored body is acknowledged");
+        assert!(shown(&events), "control: a stored body goes up");
+
+        let (store, path) = crate::handlers::read_only_store("refused-secure");
+        let (acks, events) = ingest_on(store).await;
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(acks, 0, "a body nothing kept was acknowledged");
+        assert!(!shown(&events), "a body nothing kept went up live");
+    }
+}
