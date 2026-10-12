@@ -48,7 +48,8 @@ tokio-util = { workspace = true }
 # `pq_*_2node_e2e`). The feature is dev-only: the release build does not carry the mock pair.
 min-transport = { path = "../min-transport", features = ["test-support"] }
 min-identity = { path = "../min-identity" }
-min-store = { path = "../min-store" }
+# `test-utils` — `Store::test_execute_batch`, to stage a store that refuses a write.
+min-store = { path = "../min-store", features = ["test-utils"] }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
 min-resource = { path = "../min-resource" }

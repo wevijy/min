@@ -837,7 +837,12 @@ pub(super) async fn on_resource_data<T: Transport>(
         else if state.ratchet_registry.dest_for_link(&link_id).is_some()
             && crate::ratchet_session::unwrap_secure_resource(&raw).is_some()
         {
-            send_completion_proof(link_id, completion_proof.take(), transport).await;
+            // TASK-314: the proof marks the sender's row delivered, so it waits
+            // for the body to be kept; the tail of this function sends it or,
+            // when `proof_withheld`, drops its echo. Unproven, the row is
+            // encrypted again at its ACK deadline and lands. A repeat of a body
+            // kept before (its proof was lost) is a duplicate, which counts as
+            // kept, so it is proven.
             let ct = crate::ratchet_session::unwrap_secure_resource(&raw)
                 .expect("checked by the branch condition");
             let rhash_hex = r.completed_rhash_hex.clone();
@@ -881,7 +886,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             plaintext,
                         } = a
                         {
-                            ingest_secure_app_body(
+                            let kept = ingest_secure_app_body(
                                 clock,
                                 &plaintext,
                                 peer_dest,
@@ -893,6 +898,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                                 state,
                             )
                             .await;
+                            proof_withheld |= !kept;
                         }
                     }
                     if !pending_acks.is_empty() {
@@ -910,12 +916,21 @@ pub(super) async fn on_resource_data<T: Transport>(
                         state.ratchet_registry = reg;
                     }
                 }
+                // TASK-314: the store refused the session state, so the
+                // message is lost; unproven, the sender retries it.
+                Err(e @ crate::ratchet_session::RatchetSessionError::Store(_)) => {
+                    proof_withheld = true;
+                    warn!(
+                        error = %e,
+                        link_id = %hex::encode(link_id),
+                        "TASK-314: secure-resource state not saved, proof withheld"
+                    );
+                }
                 Err(e) => {
                     // The bytes arrived, but there is nothing
                     // to open them with (a foreign MLS epoch,
                     // the session was recreated). We must not stay
-                    // silent: the sender has already
-                    // received the Resource proof.
+                    // silent: the sender gets the Resource proof.
                     warn!(
                         error = %e,
                         link_id = %hex::encode(link_id),

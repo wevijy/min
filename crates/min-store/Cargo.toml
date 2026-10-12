@@ -21,6 +21,10 @@ sha2 = { workspace = true }  # ROSTER R-S1: roster_id = sha256(owner_pubkey||cre
 [target.'cfg(target_os = "android")'.dependencies]
 libsqlite3-sys = { version = "0.38", features = ["bundled-sqlcipher-vendored-openssl"] }
 
+[features]
+# Tests of other crates stage store faults the typed API cannot reach.
+test-utils = []
+
 [dev-dependencies]
 hex = { workspace = true }
 

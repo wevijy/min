@@ -130,6 +130,10 @@ pub enum RatchetSessionError {
     /// The registry holds no entry, or one in the wrong state, for the call.
     #[error("registry: {0}")]
     Registry(String),
+    /// TASK-314: the store refused the session state, so a message that
+    /// opened is not kept and must not be proven to its sender.
+    #[error("store: {0}")]
+    Store(String),
 }
 
 /// Outcome of an attempt to start a handshake from the initiator side.
@@ -889,11 +893,7 @@ impl RatchetRegistry {
             None => match store.mls_state_load(peer_dest) {
                 Ok(row) => *persisted_version.insert(row.map_or(0, |r| r.version)),
                 Err(e) if defer(unsaved, &e) => return Ok(()),
-                Err(e) => {
-                    return Err(RatchetSessionError::Registry(format!(
-                        "mls_state_load: {e}"
-                    )))
-                }
+                Err(e) => return Err(RatchetSessionError::Store(format!("mls_state_load: {e}"))),
             },
         };
         let fp = session.state_fingerprint();
@@ -913,7 +913,7 @@ impl RatchetRegistry {
                 Ok(())
             }
             Err(e) if defer(unsaved, &e) => Ok(()),
-            Err(e) => Err(RatchetSessionError::Registry(format!(
+            Err(e) => Err(RatchetSessionError::Store(format!(
                 "mls_state_save_cas: {e}"
             ))),
         }
@@ -4790,6 +4790,26 @@ mod tests {
             );
         }
         assert!(bob.reg.is_established(&alice.dest));
+    }
+
+    /// TASK-314: a message whose session state the store refused is a
+    /// store error, apart from a message that does not open: the node
+    /// withholds the Resource proof on it, so the sender retries.
+    #[test]
+    fn a_refused_state_save_is_a_store_error() {
+        let (mut alice, mut bob) = (side(), side());
+        let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+        run_handshake(&mut alice, &mut bob, lid, key);
+        let (refusing, path) = crate::handlers::read_only_store("task314-session");
+        bob.store = refusing;
+        let ct = app_ct(&mut alice, &bob, b"unsaved");
+
+        let got = feed_as_if_from(&mut bob, &alice, lid, key, &ct);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            matches!(got, Err(RatchetSessionError::Store(_))),
+            "a refused save is a store error: {got:?}"
+        );
     }
 
     /// TASK-177: Alice's session is rolled back two messages; her next one

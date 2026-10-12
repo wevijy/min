@@ -349,6 +349,8 @@ pub(super) async fn apply_ratchet_actions<T: Transport>(
                 dest_hash: peer_dest,
                 plaintext,
             } => {
+                // A single packet has no proof to withhold; a refusal only
+                // keeps the ACK back (TASK-299).
                 ingest_secure_app_body(
                     clock,
                     &plaintext,

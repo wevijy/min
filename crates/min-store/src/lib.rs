@@ -700,6 +700,14 @@ impl Store {
         Ok(user_version == latest)
     }
 
+    /// Tests of other crates: run raw SQL here, to stage a fault the typed
+    /// API cannot reach, such as a trigger that refuses a write.
+    #[cfg(feature = "test-utils")]
+    pub fn test_execute_batch(&self, sql: &str) -> Result<()> {
+        self.conn.execute_batch(sql)?;
+        Ok(())
+    }
+
     /// How many rows the reads skipped as damaged, over this store's life:
     /// a row that did not decrypt ([`Store::keep_readable`]) or a column of
     /// a width no writer produces (TASK-303 STORE2-10). A listing keeps the

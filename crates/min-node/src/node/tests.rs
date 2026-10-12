@@ -12503,9 +12503,13 @@ mod secure_body_ack_tests {
         }
     }
 
-    /// Feeds Alice's signed body to Bob's secure-path ingest on `store`:
-    /// the queued ACKs and the events that went up.
-    async fn ingest_on(store: min_store::Store) -> (usize, Vec<NodeEvent>) {
+    /// Feeds Alice's signed body to Bob's secure-path ingest on `store`,
+    /// `times` times over: per feed, whether it was kept, the queued ACKs and
+    /// the events that went up.
+    async fn ingest_on(
+        store: min_store::Store,
+        times: usize,
+    ) -> Vec<(bool, usize, Vec<NodeEvent>)> {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -12528,24 +12532,29 @@ mod secure_body_ack_tests {
             alice.public(),
         );
         let (tx, mut rx) = mpsc::channel::<NodeEvent>(16);
-        let mut acks = Vec::new();
-        crate::node::app_recv::ingest_secure_app_body(
-            Clock::real(),
-            &raw,
-            alice_lxmf.hash,
-            None,
-            &bob,
-            &SilentTransport,
-            &Some(EventSink::test(tx)),
-            &mut acks,
-            &mut state,
-        )
-        .await;
-        let mut events = Vec::new();
-        while let Ok(ev) = rx.try_recv() {
-            events.push(ev);
+        let sink = Some(EventSink::test(tx));
+        let mut feeds = Vec::new();
+        for _ in 0..times {
+            let mut acks = Vec::new();
+            let kept = crate::node::app_recv::ingest_secure_app_body(
+                Clock::real(),
+                &raw,
+                alice_lxmf.hash,
+                None,
+                &bob,
+                &SilentTransport,
+                &sink,
+                &mut acks,
+                &mut state,
+            )
+            .await;
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            feeds.push((kept, acks.len(), events));
         }
-        (acks.len(), events)
+        feeds
     }
 
     fn shown(events: &[NodeEvent]) -> bool {
@@ -12556,15 +12565,41 @@ mod secure_body_ack_tests {
 
     #[tokio::test]
     async fn a_secure_body_the_store_refused_is_not_acknowledged() {
-        let (acks, events) = ingest_on(min_store::Store::open_in_memory().unwrap()).await;
+        let (kept, acks, events) = ingest_on(min_store::Store::open_in_memory().unwrap(), 1)
+            .await
+            .remove(0);
+        assert!(kept, "control: a stored body is reported kept");
         assert_eq!(acks, 1, "control: a stored body is acknowledged");
         assert!(shown(&events), "control: a stored body goes up");
 
         let (store, path) = crate::handlers::read_only_store("refused-secure");
-        let (acks, events) = ingest_on(store).await;
+        let (kept, acks, events) = ingest_on(store, 1).await.remove(0);
         let _ = std::fs::remove_file(&path);
+        assert!(
+            !kept,
+            "TASK-314: a refused body is reported, so its proof is withheld"
+        );
         assert_eq!(acks, 0, "a body nothing kept was acknowledged");
         assert!(!shown(&events), "a body nothing kept went up live");
+    }
+
+    /// TASK-314 AC #3: a body already in the inbox is kept, so a retry of
+    /// one whose proof was lost is acknowledged rather than refused forever.
+    #[tokio::test]
+    async fn a_body_already_stored_is_kept_and_acknowledged_again() {
+        let feeds = ingest_on(min_store::Store::open_in_memory().unwrap(), 2).await;
+        let (kept, acks, events) = &feeds[0];
+        assert!(
+            *kept && *acks == 1 && shown(events),
+            "control: the first feed is stored"
+        );
+        let (kept, acks, events) = &feeds[1];
+        assert!(*kept, "a duplicate of a stored body was reported refused");
+        assert_eq!(
+            *acks, 1,
+            "a duplicate of a stored body was not acknowledged"
+        );
+        assert!(!shown(events), "a duplicate went up live a second time");
     }
 }
 

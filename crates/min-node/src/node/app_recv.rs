@@ -841,6 +841,9 @@ pub(super) fn apply_incoming_roster_invite(
 ///
 /// The ACK is not sent here but accumulated in `pending_acks`: `encrypt_app` requires an owned
 /// `store`/`registry`, and at both call sites they are occupied by the walk over actions.
+///
+/// TASK-314: `false` when the store refused the body: nothing kept it, so the Resource leg must
+/// not prove it either. A duplicate of a kept body is `true`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn ingest_secure_app_body<T: Transport>(
     clock: Clock,
@@ -852,7 +855,7 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     events_tx: &Option<EventSink>,
     pending_acks: &mut Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
     state: &mut NodeLoopState,
-) {
+) -> bool {
     let path_table = &state.paths.path_table;
     let store = &mut state.store;
     let group_registry = &mut state.group_registry;
@@ -869,7 +872,7 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
         background_delivery,
         rhash_hex,
     ) else {
-        return;
+        return true;
     };
     // `A5-OPPORTUNISTIC-HOLD-LIMITS`: this must not happen on the secure path: a session is raised
     // only after the peer is bound (A4). But "must not" and "does not" are different claims. We do
@@ -881,18 +884,17 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
             "A5-HOLD: secure path handed over an unverifiable sender — A4 invariant broken, \
                 message NOT accepted"
         );
-        return;
+        return true;
     }
     // TASK-299: nothing kept it — no ACK, and nothing shown (`LxmfOutcome::not_stored`).
-    // The sender's retry is the same MLS ciphertext, which this session no longer opens,
-    // so the row stays unacknowledged and fails honestly at its TTL unless a new
-    // session re-encrypts it.
+    // The sender's retry encrypts the row again (`delivery_tick`), so it lands once the
+    // store writes; TASK-314 keeps the Resource proof back for the same reason.
     if lxmf.not_stored {
         warn!(
             peer = %hex::encode(peer_dest),
             "TASK-299: secure body not stored, not acknowledged"
         );
-        return;
+        return false;
     }
     // MSGR-DELIVERY (SIM-FIND-8): the message landed on disk (the inbox or the sealed spool while
     // the DEK is locked) ⇒ we acknowledge it. Conditions: the body is non-empty (meta — read,
@@ -950,4 +952,5 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
         &mut push,
     )
     .await;
+    true
 }
