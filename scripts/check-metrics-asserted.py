@@ -15,11 +15,12 @@ only that someone looks at it. This is a weak claim, and it is deliberately
 weak: the strong one ("checked properly") is not expressible by a script, while the weak one
 catches a whole class — decorations.
 
-Place: `scripts/gate.sh metrics`. Not in `rust`: rarely edited. The price of this
-separation is known and measured from both sides: a run costs 0.16–0.20 s (three
-consecutive runs 2026-09-21 — the "seconds" originally used to justify the separation
-were not confirmed by measurement), while a mode nobody calls
-breaks unnoticed — see below.
+Place: `scripts/gate.sh fast`, hence pre-commit, `rust` and `all` (TASK-271);
+`scripts/gate.sh metrics` runs it alone. It used to sit only in its own mode,
+"rarely edited", and the price of that was paid twice: a run costs 0.16–0.20 s
+(three consecutive runs 2026-09-21), while a mode nobody calls broke unnoticed —
+see below — and then drifted by 28 counters before anyone ran it again
+(TASK-271, 2026-10-09).
 
 **The struct's file is searched for, not given as a literal.** A literal already went stale here:
 the script was born 2026-08-23 with the path `crates/min-node/src/node.rs`; on 2026-08-26
@@ -40,7 +41,7 @@ TREE = Path(__file__).resolve().parent.parent
 CRATES = TREE / "crates"
 
 # Snapshot of the unread ones on 2026-08-23 (31 of 50), cut on 2026-09-21 to 22:
-# nine counters gained a reader. This is a RATCHET, not a permission: the list
+# nine counters gained a reader; cut again by four with TASK-271. This is a RATCHET, not a permission: the list
 # may only SHRINK. A gate that is red from day one does not exist — it
 # gets switched off; but a new counter added without a single reader must
 # go red at once, while its author is still in the file.
@@ -52,7 +53,6 @@ BASELINE_UNREAD = {
     "delivery_redrive_backoff",
     "held_inbound_refused_depth",
     "held_inbound_refused_senders",
-    "held_inbound_refused_size",
     "link_proof_timeout",
     "offline_wait_surfaced",
     "path_evictions",
@@ -60,15 +60,12 @@ BASELINE_UNREAD = {
     "pq_bundle_parts_discarded",
     "pq_bundle_parts_expected",
     "pq_bundle_pull_requested",
-    "pq_bundle_pull_timeout_handshake",
-    "pq_bundle_pull_timeout_transfer",
     "ratchet_hs_exhausted",
     "resource_proof_echoes",
     "resource_proof_knocks",
     "resource_rx_timeout_requests",
     "resource_rx_window_requests",
     "resource_tx_readvertised",
-    "responder_links_evicted",
 }
 
 DECL = re.compile(r"^pub struct MetricsSnapshot \{", re.M)

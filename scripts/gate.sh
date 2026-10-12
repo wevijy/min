@@ -12,7 +12,7 @@
 #   scripts/gate.sh temp     sweep test debris out of the temp dir (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
-#   scripts/gate.sh fast     fmt + mods + spdx + tasks + scripts + licenses + secrets — compiles nothing, ~4s
+#   scripts/gate.sh fast     fmt + mods + spdx + tasks + metrics + scripts + licenses + secrets — compiles nothing, ~4s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh rust     all of the above, in that order   (default)
@@ -331,17 +331,17 @@ case "$MODE" in
   temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    rust_fmt_staged && rust_mods && spdx_check && tasks_check && scripts_tests && licenses_check && secrets_staged ;;
+  fast)    rust_fmt_staged && rust_mods && spdx_check && tasks_check && metrics_asserted && scripts_tests && licenses_check && secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && scripts_tests && licenses_check && secrets_staged && rust_clippy && rust_test ;;
+  rust)    temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && metrics_asserted && scripts_tests && licenses_check && secrets_staged && rust_clippy && rust_test ;;
   android) android_gate ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
   supply)  cargo_deny && maven_cve ;;
-  all)     temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && scripts_tests && licenses_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
+  all)     temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && metrics_asserted && scripts_tests && licenses_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
   *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|scripts|licenses|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all|tree-id}" >&2; exit 2 ;;
 esac
 RC=$?

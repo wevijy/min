@@ -1237,6 +1237,108 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
+    /// TASK-271: the counters added since the ratchet was cut, each fed
+    /// through its own `note_*` a distinct number of times, so a field wired
+    /// to its neighbour's event reads the neighbour's number. The mechanisms
+    /// behind the events are tested in their modules; this arm holds the last
+    /// step, from the event to the field the snapshot shows.
+    #[test]
+    fn newer_counters_are_wired_to_their_own_fields() {
+        use crate::bundle_relay::RelayCounter;
+        use crate::catchup_hold::HoldEvictions;
+        use crate::held_inbound::HoldOutcome;
+        use crate::pair_intake::{PairCounter as C, PairRefusal as R};
+        use crate::pair_proof::{Recorded, ResendCounter};
+        use crate::pair_wait::WaitCounter;
+        use min_ratchet::pair_registry::SenderTrust as T;
+
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
+        let metrics = Arc::new(Metrics::default());
+        let sink = EventSink::test(events_tx).with_metrics(Arc::clone(&metrics));
+
+        let pair = [
+            C::Refused(R::TooOld),
+            C::Refused(R::InFuture),
+            C::Refused(R::Blocked),
+            C::Refused(R::Collision),
+            C::Refused(R::Older),
+            C::Refused(R::Full),
+            C::Evicted(T::Stranger),
+            C::Evicted(T::CoMember),
+            C::Evicted(T::Contact),
+        ];
+        for (i, counter) in pair.into_iter().enumerate() {
+            for _ in 0..=i {
+                sink.note_pair(counter);
+            }
+        }
+        sink.note_bundle_relay(RelayCounter::CacheRefusedFull);
+        sink.note_group_catchup_held_evicted(HoldEvictions {
+            stranger: 1,
+            share: 2,
+            age: 3,
+        });
+        sink.note_group_catchup_held_expired_ttl(4);
+        sink.note_group_catchup_held_expired_left(5);
+        sink.note_bundle_wait(WaitCounter::CatchupTooLarge, 6);
+        sink.note_group_frag_refused_full(7);
+        sink.note_group_parked(true, 8);
+        sink.note_group_parked(false, 9);
+        sink.note_held_inbound_refused(HoldOutcome::RefusedForged);
+        sink.note_resend(ResendCounter::DroppedMember, 10);
+        sink.note_unproven(
+            &Recorded {
+                evicted: 11,
+                evicted_bytes: 12,
+                overflow: true,
+            },
+            0,
+        );
+        sink.note_ratchet_stale_sender();
+
+        let s = metrics.snapshot();
+        assert_eq!(
+            [
+                s.pair_refused_too_old,
+                s.pair_refused_in_future,
+                s.pair_refused_blocked,
+                s.pair_id_collision,
+                s.pair_refused_older,
+                s.inbound_pair_refused_full,
+                s.inbound_pair_evicted_stranger,
+                s.inbound_pair_evicted_co_member,
+                s.inbound_pair_evicted_contact,
+            ],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9],
+            "pair counters, in the order fed"
+        );
+        assert_eq!(s.bundle_cache_refused_full, 1);
+        assert_eq!(
+            (
+                s.group_catchup_held_evicted_share,
+                s.group_catchup_held_evicted_age,
+                s.group_catchup_held_expired_ttl,
+                s.group_catchup_held_expired_left,
+                s.group_catchup_too_large,
+                s.group_frag_refused_full,
+                s.group_parked_on_node,
+                s.group_park_lost,
+            ),
+            (2, 3, 4, 5, 6, 7, 8, 9)
+        );
+        assert_eq!(s.held_inbound_refused_forged, 1);
+        assert_eq!(s.pair_resend_dropped_member, 10);
+        assert_eq!(
+            (
+                s.pair_unproven_evicted,
+                s.pair_unproven_evicted_bytes,
+                s.pair_unproven_overflow,
+            ),
+            (11, 12, 1)
+        );
+        assert_eq!(s.ratchet_stale_sender, 1);
+    }
+
     /// Protective variants, whose drop changes the BEHAVIOUR, not the kind of UI.
     /// Listed by name: "there are six of them" cannot be checked without names.
     fn protective_events() -> Vec<NodeEvent> {
