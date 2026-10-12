@@ -39,11 +39,19 @@ pub struct ArchiveLimits {
 
 /// One post to archive, with the card it was checked against.
 pub struct ArchivedPost<'a> {
+    /// Address of the channel the post belongs to.
     pub channel: &'a [u8; ADDRESS_LEN],
+    /// The channel card's signed bytes, stored as the channel's catalog entry.
     pub card: &'a [u8],
+    /// The card's `issued_at`, unix seconds: a stored card is replaced only by
+    /// one issued at the same moment or later.
     pub card_issued_at: u64,
+    /// Identity hash of the post's publisher.
     pub publisher: &'a [u8; ADDRESS_LEN],
+    /// The publisher's post counter in this channel; with `channel` and
+    /// `publisher` it makes the dedup key.
     pub seq: u64,
+    /// The signed post bytes, kept as received.
     pub post: &'a [u8],
 }
 

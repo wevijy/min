@@ -44,22 +44,42 @@ const OWNER_ID_LEN: usize = 64 + min_identity::ML_DSA_65_PUB_LEN;
 /// magic+policy+ts+owner+name_len. S8c: owner grew 64→2016 ⇒ HEADER shifted.
 const HEADER_LEN: usize = 4 + 1 + 8 + OWNER_ID_LEN + 2;
 
+/// Why [`sign_invite`] or [`parse_invite`] refused an invite.
 #[derive(Debug, Error)]
 pub enum InviteError {
+    /// The blob is shorter than the fixed header plus signature; carries its
+    /// length in bytes.
     #[error("invite too short ({0}B), minimum {min}B", min = HEADER_LEN + SIG_LEN)]
     TooShort(usize),
+    /// The first four bytes are not [`INVITE_MAGIC`]; carries them.
     #[error("wrong magic: expected MRI1, got {0:02x?}")]
     BadMagic([u8; 4]),
+    /// The policy byte names no known [`RosterPolicy`]; carries it.
     #[error("unknown policy byte: {0}")]
     UnknownPolicy(u8),
+    /// The name is longer than [`MAX_NAME_LEN`], on signing or as declared
+    /// in a parsed blob.
     #[error("name_len={got} > MAX_NAME_LEN={max}", max = MAX_NAME_LEN)]
-    NameTooLong { got: usize },
+    NameTooLong {
+        /// Name length in bytes.
+        got: usize,
+    },
+    /// The declared name length runs past the end of the blob.
     #[error("name_len={declared} does not match the actual payload (available {available}B)")]
-    NameLenMismatch { declared: usize, available: usize },
+    NameLenMismatch {
+        /// Name length the blob declares, in bytes.
+        declared: usize,
+        /// Bytes actually present between the header and the signature.
+        available: usize,
+    },
+    /// The name bytes are not valid UTF-8; carries the decoder's message.
     #[error("name is invalid UTF-8: {0}")]
     NameNotUtf8(String),
+    /// The owner identity bytes do not parse as a hybrid public identity;
+    /// carries the parser's message.
     #[error("owner_identity invalid: {0}")]
     InvalidOwnerIdentity(String),
+    /// The owner's signature does not verify over the blob.
     #[error("owner's Ed25519 signature did not pass")]
     BadSignature,
 }
@@ -68,11 +88,16 @@ pub enum InviteError {
 /// Used by the caller for `Store::roster_join`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterInvite {
+    /// Roster id recomputed from `owner_identity` and `created_at_ms`, see
+    /// [`derive_roster_id`].
     pub roster_id: [u8; 16],
     /// S8c: hybrid (2016B). The joiner stores it to address the owner by its binding hash.
     pub owner_identity: Vec<u8>,
+    /// Roster name, at most [`MAX_NAME_LEN`] bytes.
     pub name: String,
+    /// What the roster allows.
     pub policy: RosterPolicy,
+    /// Unix milliseconds the owner created the roster.
     pub created_at_ms: i64,
     /// `ONBOARD-3`: the owner's signature from the blob's tail. The joiner who used the link
     /// returns it to the owner with its join request; it cannot be reproduced without the

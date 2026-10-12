@@ -7,13 +7,21 @@ use rusqlite::params;
 use crate::cells::{self, AttachCells};
 use crate::{ReactionSide, Result, Store};
 
+/// One incoming message as read back from the `inbox` table, with sealed
+/// columns already opened.
 #[derive(Debug, Clone)]
 pub struct InboxEntry {
+    /// Row id in the `inbox` table; the key for the per-row setters.
     pub id: i64,
+    /// LXMF source address of the sender.
     pub from_hash: [u8; ADDRESS_LEN],
+    /// LXMF title bytes, if the message carried one.
     pub title: Option<Vec<u8>>,
+    /// LXMF content bytes as received.
     pub content: Vec<u8>,
+    /// Unix milliseconds the message was received (the recipient's clock).
     pub received_at_ms: i64,
+    /// Set by [`Store::inbox_mark_read`]; `false` on insert.
     pub read: bool,
     /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
     /// It already travels over the LXMF wire as `fields[0xFD]={"min:reply": …}`
@@ -27,16 +35,20 @@ pub struct InboxEntry {
     /// MSGR-REACT (v9): emoji reaction of the CURRENT device to this row
     /// (my reaction to the peer's message). `None` = did not react / cleared.
     pub reaction_mine_emoji: Option<String>,
+    /// Unix milliseconds `reaction_mine_emoji` was set; `None` with it.
     pub reaction_mine_at_ms: Option<i64>,
     /// MSGR-REACT (v9): the peer's emoji self-react to its own message
     /// (the peer left a reaction on its own incoming row to us). `None` —
     /// the trivial case.
     pub reaction_theirs_emoji: Option<String>,
+    /// Unix milliseconds `reaction_theirs_emoji` was set; `None` with it.
     pub reaction_theirs_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): new text if the author edited it. UI:
     /// when present, replace the display and add the label "(edited)". `None` —
     /// the original. Sealed under the device DEK (Tier-2).
     pub edit_content: Option<Vec<u8>>,
+    /// Wall-clock milliseconds of the applied edit; a later edit wins.
+    /// `None` = the original.
     pub edit_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ deleted; UI shows a placeholder
     /// "(deleted)". The original `content` is kept (carry — a tombstone
@@ -67,9 +79,13 @@ pub struct InboxEntry {
 /// from [`Store::inbox_get_attachment`] / [`Store::outbox_get_attachment`].
 #[derive(Debug, Clone)]
 pub struct AttachmentRow {
+    /// Bytes of the attached picture, decrypted; `None` = no picture.
     pub image_bytes: Option<Vec<u8>>,
+    /// Picture format tag ("png"/"jpg"/"webp"); `None` = no picture.
     pub image_type: Option<String>,
+    /// Name of the attached file, decrypted; `None` = no file.
     pub file_name: Option<Vec<u8>>,
+    /// Bytes of the attached file, decrypted; `None` = no file.
     pub file_bytes: Option<Vec<u8>>,
 }
 
@@ -145,18 +161,28 @@ struct RawInbox {
 /// LXMF data (ttl / reply / wire-ts / attach) that the receive path used to
 /// write in separate UPDATEs.
 pub struct InboxInsertFull<'a> {
+    /// LXMF source address of the sender.
     pub from_hash: [u8; ADDRESS_LEN],
+    /// LXMF title bytes, if any.
     pub title: Option<&'a [u8]>,
+    /// LXMF content bytes.
     pub content: &'a [u8],
     /// epoch milliseconds (the recipient's copy).
     pub received_at_ms: i64,
+    /// Absolute unix milliseconds after which the row is deleted (ephemeral
+    /// TTL); `None` = kept.
     pub expires_at_ms: Option<i64>,
+    /// Snapshot of the quote this message replies to; `None` = not a reply.
     pub reply_quote: Option<&'a [u8]>,
     /// LXMF wire timestamp (seconds, f64) — identical on both sides.
     pub lxmf_timestamp_f64: Option<f64>,
+    /// Bytes of the attached picture; `None` = no picture.
     pub image_bytes: Option<&'a [u8]>,
+    /// Picture format tag ("png"/"jpg"/"webp"); `None` = no picture.
     pub image_type: Option<&'a str>,
+    /// Name of the attached file; `None` = no file.
     pub file_name: Option<&'a [u8]>,
+    /// Bytes of the attached file; `None` = no file.
     pub file_bytes: Option<&'a [u8]>,
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the dedup key is
     /// `truncated_hash(signed LXMF wire)`, the same one the sender stores
@@ -528,6 +554,7 @@ impl Store {
         Ok(affected)
     }
 
+    /// Mark row `id` read; a nonexistent id is a no-op.
     pub fn inbox_mark_read(&self, id: i64) -> Result<()> {
         self.conn
             .execute("UPDATE inbox SET read = 1 WHERE id = ?1", params![id])?;

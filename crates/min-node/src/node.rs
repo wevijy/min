@@ -692,13 +692,17 @@ pub(crate) fn ttl_deadline(now_ms: i64, ttl_secs: Option<u32>) -> Option<i64> {
 
 /// Parameters for a single run of `node_loop`.
 pub struct NodeContext {
+    /// Display name this node announces in its profile and propagation app data.
     pub identity_name: String,
+    /// Private identity the node runs as; its destinations derive from it.
     pub me: PrivateIdentity,
+    /// The node's own LXMF destination (`lxmf.<aspect>`), derived from `me`.
     pub my_lxmf_dest: Destination,
     /// Propagation-node destination (`lxmf.propagation`), if the node runs
     /// as a propagation node (`config.propagation.enabled`). `None` = an ordinary
     /// node. Step 4.5 Phase 2b.
     pub my_propagation_dest: Option<Destination>,
+    /// The node's persistent SQLite store.
     pub store: min_store::Store,
     /// Deadline in seconds (`0` = forever).
     pub seconds: u64,

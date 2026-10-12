@@ -83,10 +83,15 @@ pub const WATCHDOG_MAX_SLEEP: Duration = Duration::from_secs(5);
 /// own code, and their number is already bounded by its own queues.
 pub const MAX_RESPONDER_LINKS: usize = 256;
 
+/// Liveness of a Link session, advanced by [`LinkRegistry::tick`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkState {
+    /// The Link works; any inbound packet returns a `Stale` session here.
     Active,
+    /// Silent for longer than the stale time; torn down after `STALE_GRACE`
+    /// more of silence.
     Stale,
+    /// Closed for good; the next `tick` removes the session.
     Closed,
 }
 
@@ -97,7 +102,9 @@ pub enum LinkState {
 /// identically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkRole {
+    /// We sent the LinkRequest; we send the keepalive probes.
     Initiator,
+    /// We answered a peer's LinkRequest; we echo its probes.
     Responder,
 }
 
@@ -127,13 +134,18 @@ impl LinkRole {
 /// + emit LxmfReceived; `Propagation` → parse the `0xC0` batch + ingest into the queue.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum LinkTargetKind {
+    /// A Link to our LXMF delivery destination: payload is decrypted and
+    /// emitted as a received message.
     #[default]
     Delivery,
+    /// A Link to our `lxmf.propagation` destination: payload is a `0xC0`
+    /// batch ingested into the propagation queue.
     Propagation,
     /// `CHANNEL-S1`: a Link to a hosted `min.channel` address, or
     /// one we opened to fetch its card. Carries the address, since the
     /// channel key, not the node identity, answers for it.
     Channel {
+        /// The channel address the Link is bound to.
         dest: [u8; min_identity::ADDRESS_LEN],
     },
 }
@@ -175,6 +187,7 @@ pub enum LinkSecurity {
 /// engine, keyed by `link_id`.
 #[derive(Clone, Debug, Default)]
 pub struct LinkPq {
+    /// Where the upgrade stands: classical, in quarantine, or upgraded.
     pub security: LinkSecurity,
     /// `TB` of the classical handshake (§3.3). `None` where the session was
     /// not built by it (pre-auth PQ Link, tests).
@@ -193,17 +206,21 @@ pub struct LinkPq {
     pub restore_peer: Option<[u8; min_identity::ADDRESS_LEN]>,
 }
 
+/// One established Link: its key, role, purpose and liveness timers.
 #[derive(Clone, Debug)]
 pub struct LinkSession {
+    /// The Link id, the registry key.
     pub link_id: [u8; 16],
     /// SEC-4: the session key is zeroed when the session is dropped (HashMap evict in `tick`/
     /// `close`, or the registry drop). Dereferenced to `&[u8; 64]` / `[u8; 64]` via
     /// `*session.derived_key` for transient use (Token construction, teardown-
     /// packet) — the Token itself is already zeroize-on-drop (SEC-4 keystone).
     pub derived_key: Zeroizing<[u8; 64]>,
+    /// Which side of the handshake we were on.
     pub role: LinkRole,
     /// Purpose of the session (delivery vs propagation). Default `Delivery`.
     pub target_kind: LinkTargetKind,
+    /// Liveness, advanced by [`LinkRegistry::tick`].
     pub state: LinkState,
     /// When the state became `Active`.
     pub activated_at: Instant,
@@ -265,14 +282,20 @@ impl LinkSession {
 #[derive(Clone, PartialEq, Eq)]
 pub enum TickAction {
     /// Send a KEEPALIVE packet (DataPacket context=0xFA, payload=`encrypt([0xFF])`).
-    SendKeepalive { link_id: [u8; 16] },
+    SendKeepalive {
+        /// The Link to probe.
+        link_id: [u8; 16],
+    },
     /// Send a LINKCLOSE packet (DataPacket context=0xFC, payload=encrypt(link_id)).
     /// The session is removed from the registry — the caller must SEND the packet before live_links
     /// mapping drops it. `dir` = `tx_dir` of our role (S4 anti-reflection): we snapshot it
     /// here, since the session has already been evicted from the registry by the time of send.
     SendTeardown {
+        /// The Link being closed.
         link_id: [u8; 16],
+        /// The Link key to seal the LINKCLOSE with, copied from the evicted session.
         derived_key: Zeroizing<[u8; 64]>,
+        /// AAD `dir` byte of our role, see [`LinkRole::tx_dir`].
         dir: u8,
     },
 }
@@ -323,6 +346,7 @@ impl VictimRank {
     }
 }
 
+/// All live Link sessions of the node, keyed by `link_id`.
 #[derive(Default)]
 pub struct LinkRegistry {
     /// Key — `link_id` (not the address): 16 bytes.
@@ -330,6 +354,7 @@ pub struct LinkRegistry {
 }
 
 impl LinkRegistry {
+    /// Empty registry.
     pub fn new() -> Self {
         Self::default()
     }
@@ -497,6 +522,7 @@ impl LinkRegistry {
             .count()
     }
 
+    /// The session of `link_id`, if registered.
     pub fn get(&self, link_id: &[u8; 16]) -> Option<&LinkSession> {
         self.sessions.get(link_id)
     }
@@ -750,10 +776,12 @@ impl LinkRegistry {
         actions
     }
 
+    /// Number of registered sessions, both roles.
     pub fn len(&self) -> usize {
         self.sessions.len()
     }
 
+    /// `true` when no session is registered.
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()
     }

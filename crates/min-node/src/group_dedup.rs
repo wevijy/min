@@ -39,7 +39,10 @@ pub enum Sighting {
     /// Not seen before; now remembered. `evicted_young`: making room pushed
     /// out an entry younger than `GROUP_CATCHUP_MAX_AGE_MS`, so a late copy
     /// of that message would pass this layer.
-    New { evicted_young: bool },
+    New {
+        /// Making room evicted an entry younger than the catch-up age.
+        evicted_young: bool,
+    },
     /// Seen before: no row, no event.
     Repeat,
 }

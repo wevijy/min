@@ -25,11 +25,16 @@ use super::discovery::DiscoveryEvent;
 /// State of one peer. Minimal set: only what the two rules need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerState {
+    /// The peer's link-local address.
     pub addr: Ipv6Addr,
     /// IPv6 scope_id (= ifindex for link-local). Stored so that we send
     /// unicast reverses to the correct interface.
     pub scope_id: u32,
+    /// When a valid peering hash from this peer was last accepted; drives
+    /// the timeout.
     pub last_heard: Instant,
+    /// When a reverse announce to this peer was last sent (set to first-seen
+    /// on admission); `None` before that.
     pub last_reverse_sent: Option<Instant>,
 }
 
@@ -49,7 +54,9 @@ struct Entry {
 /// Event of the peer table going outward (for CLI logging / observability).
 #[derive(Clone, Debug)]
 pub enum PeerEvent {
+    /// A peer was heard for the first time and admitted to the table.
     Connected(PeerState),
+    /// A peer was removed (timed out or displaced); carries its address.
     Disconnected(Ipv6Addr),
 }
 
@@ -263,6 +270,8 @@ pub struct PeerTable {
 }
 
 impl PeerTable {
+    /// Empty table that drops peers silent for `timeout` and owes each live
+    /// peer a reverse announce every `reverse_interval`; watches one interface.
     pub fn new(timeout: Duration, reverse_interval: Duration) -> Self {
         Self {
             peers: HashMap::new(),
@@ -457,10 +466,12 @@ impl PeerTable {
         }
     }
 
+    /// The current peers, in no particular order.
     pub fn peers(&self) -> impl Iterator<Item = &PeerState> {
         self.peers.values().map(|entry| &entry.state)
     }
 
+    /// Number of peers in the table.
     pub fn len(&self) -> usize {
         self.peers.len()
     }
@@ -477,6 +488,7 @@ impl PeerTable {
         self.evicted
     }
 
+    /// Whether the table has no peers.
     pub fn is_empty(&self) -> bool {
         self.peers.is_empty()
     }

@@ -135,7 +135,9 @@ pub struct BundlePull {
     /// the pre-key of a peer whose identity is already verified (`BUNDLE-B-LAZY-PULL`:
     /// the responder learned the identity without part B, and later decided to write itself).
     pub want: PqBundleWant,
+    /// When the pull started; [`PQ_BUNDLE_PULL_HARD_TTL`] runs from it.
     pub created_at: tokio::time::Instant,
+    /// Where the pull stands.
     pub phase: BundlePullPhase,
     /// ANNOUNCE-A5: the saved pull `LinkRequest` — so it is re-sent on
     /// the announce of a returning peer (SIM-FIND-9 for ratchet-LR, here the same
@@ -171,8 +173,11 @@ pub enum BundlePullPhase {
     /// silence, and then the whole pull again (measurement: 23% of sent requests did not
     /// arrive). The same class as SIM-FIND-6 for LR and `kp_req` in A5.
     AwaitingBundle {
+        /// The request packet, kept to repeat it.
         req_wire: Vec<u8>,
+        /// When `req_wire` last went onto the air.
         last_req_sent: tokio::time::Instant,
+        /// Repeats of `req_wire` so far; the retransmit backoff grows with it.
         attempts: u32,
     },
 }
@@ -430,8 +435,10 @@ pub fn build_own_part_b(
 /// Why this node's own offline prekey slots could not be loaded.
 #[derive(Debug, Error)]
 pub enum OwnPrekeysError {
+    /// The store failed to read or write the sidecar.
     #[error("own prekey slots: store: {0}")]
     Store(#[from] min_store::StoreError),
+    /// The saved slots did not decode.
     #[error("own prekey slots: {0}")]
     Format(#[from] PrekeyStoreError),
 }
@@ -866,6 +873,7 @@ pub fn bind_verified_part_b(
 pub struct PartBBound {
     /// The identity part B verified against.
     pub identity: PublicIdentity,
+    /// Part B's `valid_until`, in Unix seconds.
     pub valid_until: u64,
     /// Part B carries this pull's challenge: the owner issued it after the
     /// request.
@@ -875,7 +883,9 @@ pub struct PartBBound {
 /// What [`bind_verified_cached`] bound, as the cache keeps it.
 #[derive(Debug, Clone)]
 pub struct CachedBound {
+    /// Part B carries the pull's challenge: the owner answered about itself.
     pub from_owner: bool,
+    /// The bundle as the cache stores it.
     pub row: min_store::bundle_cache::CachedBundle,
 }
 
@@ -916,23 +926,40 @@ pub fn part_b_ceiling(now_secs: u64) -> u64 {
     now_secs + PREKEY_ROTATION_PERIOD_SECS + PAIR_CLOCK_SKEW_SECS
 }
 
+/// Why a pulled or cached bundle was not bound to its peer.
 #[derive(Debug, Error)]
 pub enum BundleBindError {
+    /// The bundle bytes did not parse.
     #[error("bundle not parsed: {0}")]
     Parse(PqBundleError),
     /// The peer's core keys are unknown — there is nothing to check the bundle against. This
     /// must not happen: the request is sent to an address about which we know something.
     #[error("core keys of peer {peer} unknown — nothing to check the bundle against")]
-    UnknownPeer { peer: String },
+    UnknownPeer {
+        /// The peer's address, hex-encoded.
+        peer: String,
+    },
+    /// The bundle parsed but failed verification against the peer.
     #[error("bundle rejected: {0}")]
     Verify(PqBundleError),
     /// TASK-170 §3.0 future ceiling: no honest slot is valid this far ahead.
     #[error("part B valid until {valid_until}, past the future ceiling {ceiling}")]
-    Future { valid_until: u64, ceiling: u64 },
+    Future {
+        /// Part B's `valid_until`, in Unix seconds.
+        valid_until: u64,
+        /// [`part_b_ceiling`] at the check, in Unix seconds.
+        ceiling: u64,
+    },
     /// TASK-170 §3.0 forward-only: part B not proven to come from the owner
     /// is older than the held one.
     #[error("part B valid until {got} rolls back the held {held}")]
-    Rollback { held: u64, got: u64 },
+    Rollback {
+        /// `valid_until` of the part B already held, in Unix seconds.
+        held: u64,
+        /// `valid_until` of the refused part B, in Unix seconds.
+        got: u64,
+    },
+    /// Writing the bound bundle to the store failed; the string is the error.
     #[error("persist failed: {0}")]
     Store(String),
 }
@@ -974,14 +1001,18 @@ pub struct IntroCardBound {
     pub display_name: String,
 }
 
+/// Why a contact card was not accepted.
 #[derive(Debug, Error)]
 pub enum IntroCardError {
+    /// The card does not parse (length, magic, version, core keys, name);
+    /// the string says what.
     #[error("card not parsed: {0}")]
     Malformed(String),
     /// The core keys in the card do not match its own address. The only thing that
     /// makes the card self-verifying: the keys cannot be replaced while keeping the address.
     #[error("card rejected: {0}")]
     Verify(PqBundleError),
+    /// Writing the accepted card to the store failed; the string is the error.
     #[error("persist failed: {0}")]
     Store(String),
     /// `ONBOARD-1`: the card's pre-key is older than `valid_until + PREKEY_GRACE_SECS` —
@@ -996,8 +1027,11 @@ pub enum IntroCardError {
         "card rejected: pre-key expired {valid_until}+{grace} < {now} — a fresh link is needed"
     )]
     Expired {
+        /// The card's pre-key `valid_until`, in Unix seconds.
         valid_until: u64,
+        /// The grace window after `valid_until`, in seconds.
         grace: u64,
+        /// The local clock at the check, in Unix seconds.
         now: u64,
     },
 }

@@ -41,6 +41,8 @@ pub fn effective_capacity_bps(from_transport: Option<u64>, from_config: u64) -> 
     }
 }
 
+/// Sliding-window byte counter that keeps our outgoing announces under
+/// `cap_percent` of the interface bandwidth.
 pub struct AnnounceRateLimiter {
     capacity_bps: u64,
     cap_percent: f32,
@@ -49,6 +51,8 @@ pub struct AnnounceRateLimiter {
 }
 
 impl AnnounceRateLimiter {
+    /// Limiter for an interface of `capacity_bps` bits/s, allowing announces
+    /// `cap_percent` percent of it, averaged over `window`.
     pub fn new(capacity_bps: u64, cap_percent: f32, window: Duration) -> Self {
         Self {
             capacity_bps,
@@ -287,6 +291,8 @@ impl Default for IncomingPerSourceLimiter {
 }
 
 impl IncomingPerSourceLimiter {
+    /// Limiter with the production per-neighbour and per-originator ceilings
+    /// and no tracked source.
     pub fn new() -> Self {
         Self {
             buckets: HashMap::new(),
@@ -379,11 +385,13 @@ impl IncomingPerSourceLimiter {
         bump(&mut self.originators, originator);
     }
 
+    /// Number of transport addresses (neighbours) with a live bucket.
     #[cfg(test)]
     pub fn tracked_sources(&self) -> usize {
         self.buckets.len()
     }
 
+    /// Number of announce originators with a live bucket.
     #[cfg(test)]
     pub fn tracked_originators(&self) -> usize {
         self.originators.len()
@@ -422,6 +430,7 @@ pub struct AnnounceVerifyBudget {
 }
 
 impl AnnounceVerifyBudget {
+    /// Budget of `capacity` admitted verifications per fixed `window`, starting empty.
     pub fn new(capacity: u32, window: Duration) -> Self {
         Self {
             capacity,

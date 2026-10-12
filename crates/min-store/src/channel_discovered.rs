@@ -19,13 +19,19 @@ pub const DISCOVERED_CAP: i64 = 1024;
 /// One found channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredChannel {
+    /// Address of the channel; one row per channel.
     pub channel: [u8; ADDRESS_LEN],
     /// Channel kind byte of the card format (`0` public, `1` private).
     pub kind: u8,
+    /// Hash of the card the latest pointer or recorded card names.
     pub card_hash: [u8; CARD_HASH_LEN],
+    /// Channel name from the announce pointer or the card; empty for an
+    /// introduced channel until its card arrives.
     pub name: String,
     /// A person handed the channel over (a link); never cleared by the air.
     pub introduced: bool,
+    /// Unix milliseconds the channel was last recorded from an announce or a
+    /// card (or first introduced); the list is ordered by it, newest first.
     pub heard_at_ms: i64,
     /// The verified card of `card_hash`, once fetched.
     pub card: Option<Vec<u8>>,
@@ -35,11 +41,17 @@ pub struct DiscoveredChannel {
 
 /// A verified card to record.
 pub struct VerifiedCard<'a> {
+    /// Address of the channel the card describes.
     pub channel: &'a [u8; ADDRESS_LEN],
+    /// Channel kind byte of the card format (`0` public, `1` private).
     pub kind: u8,
+    /// SHA-256 of the signed card bytes.
     pub card_hash: &'a [u8; CARD_HASH_LEN],
+    /// Channel name the card carries.
     pub name: &'a str,
+    /// The signed card bytes.
     pub card: &'a [u8],
+    /// `lxmf.delivery` address of the owner the card binds, if any.
     pub owner_lxmf: Option<&'a [u8; ADDRESS_LEN]>,
     /// The card's `issued_at`: an older card than the recorded one is ignored.
     pub issued_at: u64,

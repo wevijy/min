@@ -14,6 +14,8 @@
 //! HKDF semantics follow `RNS/Cryptography/HKDF.py`; the code is not copied — the implementation
 //! is based on its description.
 
+#![warn(missing_docs)]
+
 pub mod aead;
 pub mod at_rest;
 pub mod backup;

@@ -42,7 +42,9 @@ pub enum PathfinderError {
     /// No announce for the target came back in time.
     #[error("path-request timeout {secs}s: no announce for {}", hex::encode(.target))]
     PathTimeout {
+        /// How long the request waited, in seconds.
         secs: u64,
+        /// The address whose path was requested.
         target: [u8; ADDRESS_LEN],
     },
     /// The announce that came back does not verify.
@@ -69,7 +71,9 @@ pub enum PathfinderError {
         hex::encode(.target)
     )]
     AddressMismatch {
+        /// The address that was requested.
         target: [u8; ADDRESS_LEN],
+        /// Why the address check of part A failed.
         reason: PqBundleError,
     },
 }

@@ -8,6 +8,8 @@
 //! the caller (CLI or Kotlin/JNI) passes in the built transport and identity,
 //! `node_loop` owns the event loop and the shared state.
 
+#![warn(missing_docs)]
+
 /// MSGR-PROFILE (unit 16): the ceiling on a micro-avatar on the wire. A re-export,
 /// not a copy of the number: `min-ffi` (and through it Kotlin) must compress the picture
 /// to THE SAME boundary from which the packet budget in `min-lxmf` was computed.

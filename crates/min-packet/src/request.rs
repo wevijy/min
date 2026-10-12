@@ -37,8 +37,11 @@ pub const RESPONSE_CONTEXT: u8 = 0x0A;
 /// `RNS.Reticulum.TRUNCATED_HASHLENGTH / 8` = 16 bytes (`Identity.py:84`).
 pub const TRUNCATED_HASH_LEN: usize = min_identity::TRUNCATED_HASH_LEN;
 
+/// Why a REQUEST or RESPONSE payload could not be decoded.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RequestCodecError {
+    /// The payload is not the expected msgpack array; carries what was
+    /// wrong.
     #[error("REQUEST/RESPONSE decode failed: {0}")]
     Decode(String),
 }

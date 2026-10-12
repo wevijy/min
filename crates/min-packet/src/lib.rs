@@ -8,6 +8,8 @@
 //! `python-rns/RNS/Packet.py`, `python-rns/RNS/Destination.py::announce`,
 //! `python-rns/RNS/Interfaces/TCPInterface.py::HDLC`.
 
+#![warn(missing_docs)]
+
 pub mod announce;
 pub mod channel;
 pub(crate) mod data;

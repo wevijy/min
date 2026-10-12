@@ -125,34 +125,49 @@ pub const DEFAULT_POWER_STALE_AFTER_MINS: u64 = 5;
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The `[resource]` section: Resource proof knocks and incoming-byte budgets.
     #[serde(default)]
     pub resource: ResourceConfig,
+    /// The `[transport]` section: whether the node forwards foreign traffic.
     #[serde(default)]
     pub transport: TransportConfig,
+    /// The `[announce]` section: self-announce period and announce rate cap.
     #[serde(default)]
     pub announce: AnnounceConfig,
+    /// The `[path]` section: path-table entry TTL.
     #[serde(default)]
     pub path: PathConfig,
+    /// The `[pathfinder]` section: path-request timeouts and retries.
     #[serde(default)]
     pub pathfinder: PathfinderConfig,
+    /// The `[outbox]` section: outbox tick period and delivery retry timing.
     #[serde(default)]
     pub outbox: OutboxConfig,
+    /// The `[ratchet]` section: the 1-1 secure session handshake.
     #[serde(default)]
     pub ratchet: RatchetConfig,
+    /// The `[propagation]` section: LXMF propagation node and its anti-spam rules.
     #[serde(default)]
     pub propagation: PropagationConfig,
+    /// The `[interface.<name>]` sections, keyed by section name.
     #[serde(default)]
     pub interface: HashMap<String, InterfaceConfig>,
+    /// The `[ble]` section: BLE battery profile.
     #[serde(default)]
     pub ble: BleConfig,
+    /// The `[auto_iface]` section: Wi-Fi multicast peer discovery.
     #[serde(default)]
     pub auto_iface: AutoIfaceConfig,
+    /// The `[power]` section: battery gate on relaying.
     #[serde(default)]
     pub power: PowerConfig,
+    /// The `[link_pq]` section: PQ upgrade of Links.
     #[serde(default)]
     pub link_pq: LinkPqConfig,
+    /// The `[channels]` section: admission of found channels.
     #[serde(default)]
     pub channels: ChannelsConfig,
+    /// The `[bundle_serve]` section: limits on answering bundle requests.
     #[serde(default)]
     pub bundle_serve: BundleServeConfig,
 }
@@ -206,6 +221,7 @@ pub const DEFAULT_BUNDLE_SERVE_MEMBER_ANSWERS: u32 = 64;
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct BundleServeConfig {
+    /// Length of the window the limits below are counted over, in seconds.
     pub window_secs: u64,
     /// Answers about this node's own address, per previous hop.
     pub self_per_hop: u32,
@@ -322,12 +338,15 @@ impl BlePowerMode {
     }
 }
 
+/// The `[ble]` section.
 #[derive(Debug, Deserialize, Clone, Copy, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct BleConfig {
+    /// Battery profile the Android side maps to scan/advertise intervals.
     pub power_mode: BlePowerMode,
 }
 
+/// Whether the node forwards traffic not addressed to it (`[transport] mode`).
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportMode {
@@ -346,9 +365,11 @@ pub enum TransportMode {
     On,
 }
 
+/// The `[transport]` section.
 #[derive(Debug, Deserialize, Clone, Copy, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct TransportConfig {
+    /// Relay policy for foreign traffic; `off` by default.
     pub mode: TransportMode,
 }
 
@@ -419,6 +440,7 @@ impl Default for ResourceConfig {
     }
 }
 
+/// The `[announce]` section: the periodic self-announce and the announce rate cap.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct AnnounceConfig {
@@ -450,6 +472,7 @@ impl Default for AnnounceConfig {
     }
 }
 
+/// The `[path]` section: the path table.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct PathConfig {
@@ -993,6 +1016,7 @@ fn parse_address_hex(h: &str, field: &str, outcome: &str) -> Option<[u8; ADDRESS
 #[derive(Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceConfig {
+    /// Interface mode; only `full` parses today.
     pub mode: InterfaceMode,
     /// Name of the network's IFAC segment (RNS `networkname`). IFAC is active when
     /// name AND/OR passphrase is set.
@@ -1011,6 +1035,7 @@ pub struct InterfaceConfig {
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum InterfaceMode {
+    /// `mode = "full"`, the only accepted value; it changes no behaviour yet.
     #[default]
     Full,
     // PointToPoint / AccessPoint / Roaming / Boundary / Gateway: to be added in Step 6.
@@ -1073,7 +1098,9 @@ pub enum ConfigError {
     /// It answers for the environment, not for the config contents.
     #[error("read config {}", path.display())]
     Read {
+        /// The config file that was opened.
         path: PathBuf,
+        /// The I/O or UTF-8 error the read returned.
         #[source]
         source: std::io::Error,
     },
@@ -1082,7 +1109,9 @@ pub enum ConfigError {
     /// it is fixed by correcting a letter.
     #[error("parse config {}", path.display())]
     Malformed {
+        /// The config file that was parsed.
         path: PathBuf,
+        /// The TOML deserializer's error, with the offending location.
         #[source]
         source: toml::de::Error,
     },
@@ -1091,7 +1120,12 @@ pub enum ConfigError {
     /// IFAC segments with a node-global IFAC context, see
     /// [`Config::validate_ifac`]). It is not fixed by correcting a letter.
     #[error("config {}: {detail}", path.display())]
-    Unsupported { path: PathBuf, detail: String },
+    Unsupported {
+        /// The config file that was parsed.
+        path: PathBuf,
+        /// What the node cannot do, as text for the user.
+        detail: String,
+    },
 }
 
 /// Refusal of [`Config::resolve_ifac`]: the IFAC context in Min is one per node, while

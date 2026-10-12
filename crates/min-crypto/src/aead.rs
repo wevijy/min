@@ -37,11 +37,17 @@ const SUITE_TAG_LEN: usize = 1;
 /// Minimum size of a wire envelope (suite_tag + nonce + empty ct + tag).
 pub const AEAD_MIN_WIRE_LEN: usize = SUITE_TAG_LEN + AEAD_NONCE_LEN + AEAD_TAG_LEN;
 
+/// Why [`open`] rejected a wire envelope.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AeadError {
     /// Buffer shorter than `suite_tag + nonce + tag`.
     #[error("aead wire too short: {got} < {min}")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// Smallest valid envelope length, [`AEAD_MIN_WIRE_LEN`].
+        min: usize,
+    },
     /// suite_tag not recognised / legacy (fail-closed, see [`CryptoSuite::from_tag`]).
     #[error("aead suite: {0}")]
     Suite(#[from] SuiteError),

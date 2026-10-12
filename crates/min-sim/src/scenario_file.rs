@@ -88,16 +88,25 @@ pub const SCENARIO_SCHEMA_VERSION: u32 = 1;
 /// Errors of loading a TOML scenario.
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioFileError {
+    /// The text is not valid TOML or does not fit the file's shape.
     #[error("TOML parse: {0}")]
     Toml(#[from] toml::de::Error),
+    /// `schema_version` is not [`SCENARIO_SCHEMA_VERSION`].
     #[error("schema_version {found} is not supported (expected {SCENARIO_SCHEMA_VERSION})")]
-    UnsupportedVersion { found: u32 },
+    UnsupportedVersion {
+        /// The `schema_version` the file declares.
+        found: u32,
+    },
+    /// A link or medium `preset` name that matches no known preset.
     #[error("unknown channel preset: {0}")]
     UnknownPreset(String),
+    /// A string-valued option outside its allowed set (e.g. `mtu_policy`).
     #[error("unknown kind: {0}")]
     UnknownKind(String),
+    /// Any other inconsistency in the file; the string names it.
     #[error("invalid scenario file: {0}")]
     Invalid(String),
+    /// The built scenario failed [`Scenario::validate`].
     #[error(transparent)]
     Scenario(#[from] ScenarioError),
 }
@@ -105,7 +114,9 @@ pub enum ScenarioFileError {
 /// Result of loading: the scenario + node-config hints for the runner.
 #[derive(Debug, Clone)]
 pub struct LoadedScenario {
+    /// `name` from the TOML.
     pub name: String,
+    /// The validated scenario.
     pub scenario: Scenario,
     /// Nodes with `TransportMode::On` (relay).
     pub relays: Vec<u32>,

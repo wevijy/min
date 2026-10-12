@@ -44,14 +44,20 @@ const RECOVERY_DOMAIN: &[u8] = b"min-recovery-dek-v1";
 /// Place of the sealed DEK inside a recovery blob.
 const RECOVERY_PLACE: &[u8] = b"recovery.dek";
 
+/// Why a recovery blob could not be produced or opened.
 #[derive(Debug, Error)]
 pub enum RecoveryError {
+    /// No `MNR1` marker, or the blob is shorter than its header.
     #[error("not a recovery blob (no MNR1 marker) or truncated")]
     NotRecovery,
+    /// The header names a version other than the supported one; carries
+    /// that version byte.
     #[error("unsupported recovery-blob version: {0}")]
     UnsupportedVersion(u8),
+    /// The sealed DEK did not open: a wrong password, corruption or tampering.
     #[error("wrong password or corrupted recovery blob")]
     WrongPassword,
+    /// Argon2id refused its parameters or output buffer; carries its message.
     #[error("argon2 error (parameters/buffer): {0}")]
     Kdf(String),
 }

@@ -73,6 +73,7 @@ pub const CHANNEL_APP_DATA_TAG: u8 = 0x04;
 
 /// Application name and aspect of the channel address `min.channel`.
 pub const CHANNEL_APP_NAME: &str = "min";
+/// Aspect of the channel address; with [`CHANNEL_APP_NAME`] it makes `min.channel`.
 pub const CHANNEL_ASPECT: &str = "channel";
 
 /// Magic of card format v1.
@@ -110,7 +111,9 @@ const CONTENT_KEY_PRESENT: u8 = 1;
 /// Who may read the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelKind {
+    /// Anyone holding the card reads: the card carries the content key.
     Public,
+    /// Only members read: the card carries no content key, each member is handed it.
     Private,
 }
 
@@ -136,20 +139,29 @@ impl ChannelKind {
 /// Why a card was refused.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CardError {
+    /// The name is longer than [`MAX_NAME_BYTES`]; carries its length in bytes.
     #[error("channel name is {0} bytes, the ceiling is {MAX_NAME_BYTES}")]
     NameTooLong(usize),
+    /// The description is longer than [`MAX_DESCRIPTION_BYTES`]; carries its
+    /// length in bytes.
     #[error("channel description is {0} bytes, the ceiling is {MAX_DESCRIPTION_BYTES}")]
     DescriptionTooLong(usize),
+    /// The card lists more than [`MAX_PUBLISHERS`]; carries the count.
     #[error("card lists {0} publishers, the ceiling is {MAX_PUBLISHERS}")]
     TooManyPublishers(usize),
+    /// Signing: a listed publisher key has no hybrid (ML-DSA) half.
     #[error("a publisher key has no ML-DSA half")]
     ClassicPublisher,
+    /// A public card lacks its content key, or a private one carries one.
     #[error("a public channel carries its content key in the card, a private one does not")]
     ContentKeyMismatch,
+    /// The bytes do not parse as a card, or a key in it does not decode.
     #[error("card is malformed")]
     Malformed,
+    /// The owner's hybrid signature over the channel key does not verify.
     #[error("owner signature does not verify")]
     BadOwnerSignature,
+    /// The channel key's hybrid signature over the card body does not verify.
     #[error("channel signature does not verify")]
     BadChannelSignature,
 }
@@ -157,10 +169,16 @@ pub enum CardError {
 /// A card whose signatures verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelCard {
+    /// Public or private; decides whether the card carries the content key.
     pub kind: ChannelKind,
+    /// When the author signed the card, unix seconds.
     pub issued_at: u64,
+    /// The channel's hybrid key; it signs the card and its hash is the
+    /// channel address.
     pub channel: PublicIdentity,
+    /// Display name, at most [`MAX_NAME_BYTES`] of UTF-8.
     pub name: String,
+    /// Description, at most [`MAX_DESCRIPTION_BYTES`] of UTF-8.
     pub description: String,
     /// `K_ch` of a public channel; a private one hands it to each member.
     pub content_key: Option<[u8; CONTENT_KEY_LEN]>,
@@ -198,13 +216,20 @@ pub fn channel_destination(channel: &PublicIdentity) -> Destination {
 
 /// What a channel author puts into a card.
 pub struct CardDraft<'a> {
+    /// Public or private; must agree with `content_key`.
     pub kind: ChannelKind,
+    /// Signing time, unix seconds.
     pub issued_at: u64,
+    /// Display name, at most [`MAX_NAME_BYTES`] of UTF-8.
     pub name: &'a str,
+    /// Description, at most [`MAX_DESCRIPTION_BYTES`] of UTF-8.
     pub description: &'a str,
     /// `K_ch`: required for a public channel, absent for a private one.
     pub content_key: Option<[u8; CONTENT_KEY_LEN]>,
+    /// Version of the publisher list, as [`ChannelCard::publishers_version`].
     pub publishers_version: u32,
+    /// Publishers besides the channel key, hybrid keys only, at most
+    /// [`MAX_PUBLISHERS`].
     pub publishers: &'a [PublicIdentity],
     /// Personal identity that co-signs the channel key; `None` keeps the
     /// channel unlinked from its author.
@@ -377,7 +402,9 @@ pub fn card_hash(card: &[u8]) -> [u8; HASH_LEN] {
 /// Announce pointer to a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardPointer {
+    /// The kind the pointer claims; unchecked until the card is fetched.
     pub kind: ChannelKind,
+    /// SHA-256 of the full card ([`card_hash`]); a fetched card must match it.
     pub card_hash: [u8; HASH_LEN],
     /// The card's stamp; the announcing address is what it must pay for.
     pub stamp: [u8; CARD_STAMP_LEN],
@@ -429,12 +456,16 @@ pub fn is_channel_app_data(app_data: &[u8]) -> bool {
 /// Why a fetched card was refused.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FetchError {
+    /// The fetched bytes do not hash to the pointer's `card_hash`.
     #[error("card hash differs from the announce pointer")]
     HashMismatch,
+    /// The fetched bytes are not a valid card.
     #[error(transparent)]
     Card(#[from] CardError),
+    /// The card's channel key is not the key that signed the Link proof.
     #[error("card key is not the key that answered the Link")]
     WrongKey,
+    /// The card's channel key does not hash to the address the Link was opened to.
     #[error("card key does not hash to the fetched address")]
     WrongAddress,
 }

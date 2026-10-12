@@ -124,6 +124,7 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
 /// this path (unseal — only on a hit, exactly as before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestoreMarker {
+    /// MLS epoch of the persisted state; sent in plaintext.
     pub epoch: u64,
     /// Fresh 16 bytes on each attempt — what prevents `blinded`
     /// from repeating between reconnects.
@@ -177,11 +178,16 @@ pub fn blind_restore_fingerprint(fingerprint: &[u8; 16], salt: &[u8; 16]) -> [u8
     out
 }
 
+/// A `LINK_REQUEST` packet (initiator to responder).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRequest {
+    /// The responder's destination the Link is requested to.
     pub destination_hash: [u8; ADDRESS_LEN],
+    /// Hop count from the header.
     pub hops: u8,
+    /// The initiator's ephemeral X25519 public key for this Link.
     pub initiator_x25519_pub: [u8; ECPUB_LEN],
+    /// The initiator's ephemeral Ed25519 public key for this Link.
     pub initiator_ed25519_pub: [u8; ECPUB_LEN],
     /// `signalling_bytes` (MTU+mode hint). Our sender ALWAYS includes them;
     /// the parser accepts both variants (present / absent).
@@ -200,12 +206,20 @@ pub struct LinkRequest {
     pub initiator_mlkem_ek: Option<Box<[u8; MLKEM_EK_LEN]>>,
 }
 
+/// An `LRPROOF` packet (responder to initiator), addressed by `link_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkProof {
+    /// Id of the Link being proved, see [`compute_link_id`].
     pub link_id: [u8; LINK_ID_LEN],
+    /// Hop count from the header.
     pub hops: u8,
+    /// Ed25519 signature by the responder's long-term key over
+    /// [`signed_data_for_proof`], or [`signed_data_for_proof_pq`] when an
+    /// ML-KEM ciphertext is present.
     pub signature: [u8; SIG_LEN],
+    /// The responder's X25519 public key for this Link's key exchange.
     pub responder_x25519_pub: [u8; ECPUB_LEN],
+    /// MTU and mode hint (see [`parse_signalling`]); `None` when absent.
     pub signalling: Option<[u8; SIGNALLING_LEN]>,
     /// S6-A4: ML-KEM-1024 ciphertext for the PQ link handshake (1568 B). `Some(_)`
     /// → PQ-LP; `None` → classical. Signed via
@@ -220,20 +234,40 @@ pub struct LinkProof {
     pub responder_mldsa_sig: Option<Box<[u8; MLDSA_SIG_LEN]>>,
 }
 
+/// Why a `LinkRequest` or `LinkProof` could not be parsed.
 #[derive(Debug, Error)]
 pub enum LinkParseError {
+    /// The buffer is shorter than the header plus the smallest payload.
     #[error("buffer too short: {got} bytes, minimum {min}")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// The smallest packet of that kind, in bytes.
+        min: usize,
+    },
+    /// The flags byte is not a HEADER_1 LINK_REQUEST to SINGLE (or LRPROOF
+    /// to LINK) with the context flag clear; carries the byte.
     #[error(
         "unsupported flags 0x{0:02x}: expected LINK_REQUEST (SINGLE+LR) or LRPROOF (LINK+PROOF)"
     )]
     UnsupportedFlags(u8),
+    /// The context byte is not the one this packet kind uses.
     #[error("unexpected context 0x{got:02x}, expected 0x{expected:02x}")]
-    BadContext { expected: u8, got: u8 },
+    BadContext {
+        /// [`LR_CONTEXT_NONE`] or [`LRPROOF_CONTEXT`].
+        expected: u8,
+        /// The context byte received.
+        got: u8,
+    },
+    /// The payload length is no combination of the base part and the
+    /// optional parts.
     #[error("unexpected payload length: {got} bytes, expected {expected_min} or {expected_max}")]
     BadPayloadLen {
+        /// Length of the base payload, with no optional part.
         expected_min: usize,
+        /// Length of the payload with every optional part.
         expected_max: usize,
+        /// Length of the payload received.
         got: usize,
     },
 }
@@ -371,6 +405,7 @@ impl LinkRequest {
 }
 
 impl LinkProof {
+    /// Serialize the LP into wire bytes (HEADER_1).
     pub fn to_bytes(&self) -> Vec<u8> {
         // A special flags byte: when context==LRPROOF, Packet.get_packed_flags forcibly
         // sets destination_type=LINK (Packet.py:171). Here it is LINK too, and packet_type=PROOF.
@@ -408,6 +443,9 @@ impl LinkProof {
         out
     }
 
+    /// Parse wire bytes into `LinkProof`. The payload is the signature and
+    /// the X25519 key followed by any of the optional parts: the signalling
+    /// bytes, the ML-KEM ciphertext, the ML-DSA signature.
     pub fn from_bytes(buf: &[u8]) -> Result<Self, LinkParseError> {
         if buf.len() < LP_HEADER_LEN + LP_PAYLOAD_MIN {
             return Err(LinkParseError::TooShort {

@@ -153,6 +153,8 @@ impl Default for TagCache {
 }
 
 impl TagCache {
+    /// Empty cache with the production window [`TAG_CACHE_TTL`] and cap
+    /// [`TAG_CACHE_CAP`].
     pub fn new() -> Self {
         Self::with_ttl(TAG_CACHE_TTL)
     }
@@ -219,10 +221,12 @@ impl TagCache {
             .retain(|_, t| now.saturating_duration_since(*t) <= ttl);
     }
 
+    /// Number of `(target, tag)` records held, expired ones included until GC.
     pub fn len(&self) -> usize {
         self.seen.len()
     }
 
+    /// `true` when no record is held.
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
     }
@@ -260,6 +264,7 @@ pub struct PacketDedup {
 }
 
 impl PacketDedup {
+    /// Empty dedup whose records live `ttl`, capped at [`REVERSE_PATH_CAP`].
     pub fn new(ttl: Duration) -> Self {
         Self {
             seen: HashMap::new(),
@@ -317,16 +322,19 @@ impl PacketDedup {
         }
     }
 
+    /// Delete records last relayed more than the TTL ago.
     pub fn gc(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.seen
             .retain(|_, (_, t)| now.saturating_duration_since(*t) <= ttl);
     }
 
+    /// Number of packet identities held, expired ones included until GC.
     pub fn len(&self) -> usize {
         self.seen.len()
     }
 
+    /// `true` when no packet identity is held.
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
     }
@@ -355,6 +363,7 @@ pub struct ReversePathTable<A> {
 }
 
 impl<A> ReversePathTable<A> {
+    /// Empty table whose entries live `ttl`, capped at [`REVERSE_PATH_CAP`].
     pub fn new(ttl: Duration) -> Self {
         Self {
             entries: HashMap::new(),
@@ -398,16 +407,19 @@ impl<A> ReversePathTable<A> {
         Some(via)
     }
 
+    /// Delete entries recorded more than the TTL ago.
     pub fn gc(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.entries
             .retain(|_, (_, t)| now.saturating_duration_since(*t) <= ttl);
     }
 
+    /// Number of reverse paths held, expired ones included until GC.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// `true` when no reverse path is held.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -460,6 +472,7 @@ struct LinkPath<A> {
 }
 
 impl<A: PartialEq + Clone> LinkPathTable<A> {
+    /// Empty table whose idle entries live `ttl`, capped at [`REVERSE_PATH_CAP`].
     pub fn new(ttl: Duration) -> Self {
         Self {
             entries: HashMap::new(),
@@ -529,16 +542,19 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         Some(via)
     }
 
+    /// Delete Link paths that carried no packet for longer than the TTL.
     pub fn gc(&mut self, now: Instant) {
         let ttl = self.ttl;
         self.entries
             .retain(|_, p| now.saturating_duration_since(p.last_seen) <= ttl);
     }
 
+    /// Number of Link paths held, expired ones included until GC.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// `true` when no Link path is held.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -590,7 +606,12 @@ pub fn prepare_relayed_announce(
 #[derive(Debug)]
 pub enum AnnounceRelay {
     /// Relay these bytes. `hops` — already incremented (for logs).
-    Send { wire: Vec<u8>, hops: u8 },
+    Send {
+        /// The relayed announce, serialized with our transport id.
+        wire: Vec<u8>,
+        /// Hop count of the relayed copy.
+        hops: u8,
+    },
     /// The signature did not match (or the address did not match the known PQ key of the peer) —
     /// such a thing is not multiplied.
     Unverified(min_packet::AnnounceVerifyError),
@@ -614,7 +635,10 @@ pub enum AnnounceRelay {
     /// [`min_packet::mtu::RELAYED_WIRE_MAX`]. The receive cap on `app_data` is
     /// wider than the wire on purpose (a node accepts what others send), so
     /// the relay checks the copy itself, as `prepare_relayed_data` does.
-    Oversize { len: usize },
+    Oversize {
+        /// Wire length of the relayed copy, in bytes.
+        len: usize,
+    },
 }
 
 /// ANNOUNCE-A6: the relay decision for an announce — **two rules in one place**,
@@ -711,6 +735,9 @@ pub fn oversize_for_relay(relayed: &DataPacket) -> Option<usize> {
     (len > min_packet::mtu::RELAYED_WIRE_MAX).then_some(len)
 }
 
+/// Prepare a relayed copy of a data packet: `hops` + 1 and our transport id.
+/// `None` when the hops are exhausted or the copy is past
+/// [`min_packet::mtu::RELAYED_WIRE_MAX`] (see [`oversize_for_relay`]).
 pub fn prepare_relayed_data(
     src: &DataPacket,
     our_transport_id: [u8; ADDRESS_LEN],
@@ -876,7 +903,9 @@ pub enum LinkRequestRelay {
     /// lay the reverse path along it for the future `LinkProof`, and it is computed
     /// here — there is no need to hash it a second time.
     Send {
+        /// The relayed copy, hops incremented.
         lr: LinkRequest,
+        /// The Link id computed from the LR.
         link_id: [u8; min_packet::LINK_ID_LEN],
     },
     /// We have already relayed a copy of this LR — a loop.
@@ -950,7 +979,12 @@ pub struct LinkTransit<A> {
 #[derive(Debug)]
 pub enum LinkProofRelay<A> {
     /// Forward this copy to the neighbour `via` (the LR's reverse path).
-    Send { lp: LinkProof, via: A },
+    Send {
+        /// The relayed copy, signature verified, hops incremented.
+        lp: LinkProof,
+        /// The neighbour the LR came from.
+        via: A,
+    },
     /// This LR did not pass through us — we are not on the Link's chain.
     NoReversePath,
     /// The LR passed, but we have no responder keys — nothing to verify the signature with.
@@ -1083,7 +1117,12 @@ pub struct ProofTransit<A> {
 #[derive(Debug)]
 pub enum ProofRelay<A> {
     /// Forward this copy to neighbour `via` (the Data's reverse path).
-    Send { proof: ProofPacket, via: A },
+    Send {
+        /// The relayed copy, signature verified, hops incremented.
+        proof: ProofPacket,
+        /// The neighbour the Data came from.
+        via: A,
+    },
     /// This Data did not pass through us, or the record is already consumed.
     NoReversePath,
     /// The Data passed, but we have no key for its addressee: nothing to verify with.
@@ -1271,6 +1310,7 @@ impl<A: Copy + Eq + std::hash::Hash> Default for PathRequestRelayLimiter<A> {
 }
 
 impl<A: Copy + Eq + std::hash::Hash> PathRequestRelayLimiter<A> {
+    /// Limiter with the production `PATH_REQUEST_*` thresholds and no sources.
     pub fn new() -> Self {
         Self {
             sources: HashMap::new(),
@@ -1382,6 +1422,7 @@ impl PathRequestSource {
 /// one struct, they give the relay code exactly what it needs, instead of the whole
 /// environment of the loop.
 pub struct RelayState<A> {
+    /// Anti-loop cache of relayed path-requests, keyed on `(target_hash, tag)`.
     pub tag_cache: TagCache,
     /// `PATH-REQUEST-RELAY-NOT-RATE-LIMITED`: the relay limiter for
     /// path-requests, keyed on the source neighbour.
@@ -1404,6 +1445,8 @@ pub struct RelayState<A> {
 }
 
 impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
+    /// Empty relay state with the production windows, stamping relayed packets
+    /// with `our_transport_id`.
     pub fn new(our_transport_id: [u8; ADDRESS_LEN]) -> Self {
         Self {
             tag_cache: TagCache::new(),

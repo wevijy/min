@@ -160,9 +160,14 @@ fn seal_with_version(
 /// Parsed outer layer of the envelope (borrowed from the source bytes). Node-side routes by
 /// `dest_hash`; `mlkem_ct`/`aead_wire` — recipient-side.
 pub struct OfflineEnvelopeOuter<'a> {
+    /// Address of the recipient the envelope is sealed for.
     pub dest_hash: [u8; DEST_HASH_LEN],
+    /// The sender's one-shot X25519 public key for this envelope.
     pub eph_x25519_pub: [u8; EPH_PUB_LEN],
+    /// ML-KEM-1024 ciphertext encapsulated to the recipient's pre-key.
     pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
+    /// The AEAD wire (`suite_tag ‖ nonce ‖ ct ‖ tag`), without the stamp of a
+    /// `ver=4` envelope.
     pub aead_wire: &'a [u8],
 }
 

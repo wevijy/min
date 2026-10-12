@@ -41,9 +41,13 @@ pub const SEND_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// a scope is not routable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportAddr {
+    /// Remote socket address of a TCP connection.
     Tcp(SocketAddr),
+    /// AutoInterface peer over UDP.
     Udp {
+        /// The peer's link-local IPv6 address.
         addr: Ipv6Addr,
+        /// Scope id (ifindex) of the interface the peer is on.
         scope_id: u32,
     },
     /// BLE peer (Step 6). Key = 16-byte identity hash, NOT the MAC/RPA
@@ -55,10 +59,15 @@ pub enum TransportAddr {
 /// An event that arrives up to `node_loop` from a transport.
 #[derive(Debug)]
 pub enum TransportEvent {
+    /// A peer became reachable through this transport.
     PeerConnected(TransportAddr),
+    /// A peer is no longer reachable through this transport.
     PeerDisconnected(TransportAddr),
+    /// A packet parsed from a frame a peer sent.
     Packet {
+        /// The peer the frame came from.
         from: TransportAddr,
+        /// The parsed packet.
         packet: Box<IncomingPacket>,
     },
 }

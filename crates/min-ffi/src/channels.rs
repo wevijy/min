@@ -23,9 +23,14 @@ use crate::{current_time_ms, parse_dest_hash, FfiError, NodeApi};
 /// A channel this node hosts.
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct HostedChannelInfo {
+    /// The channel's address, hex; pass it to the other `channel_*` calls.
     pub channel_hex: String,
+    /// Channel name from its signed card.
     pub name: String,
+    /// Channel description from its signed card.
     pub description: String,
+    /// `true` = only members read (the card carries no content key);
+    /// `false` = anyone holding the card reads.
     pub is_private: bool,
     /// What a link or QR to the channel carries with its address.
     pub card_hash_hex: String,
@@ -36,7 +41,9 @@ pub struct HostedChannelInfo {
 /// Last seq a reader saw of one publisher; a pull returns what follows.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct ChannelCursorEntry {
+    /// Identity hash of the publisher, hex.
     pub publisher_hex: String,
+    /// Sequence number of that publisher's last post the reader has.
     pub seq: u64,
 }
 
@@ -45,9 +52,12 @@ pub struct ChannelCursorEntry {
 pub struct PulledChannelPost {
     /// Identity hash of the publisher: the channel key or a listed admin.
     pub publisher_hex: String,
+    /// The publisher's sequence number of this post; store the highest one
+    /// per publisher as the next pull's cursor.
     pub seq: u64,
     /// Unix seconds, as the publisher stamped it.
     pub created_at_s: u64,
+    /// Decrypted post text (UTF-8, lossy).
     pub body: String,
 }
 

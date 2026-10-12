@@ -169,14 +169,29 @@ pub enum FragError {
     ZeroTotal,
     /// `seq >= total` — seq out of range.
     #[error("seq {seq} >= total {total}")]
-    SeqOutOfRange { seq: u16, total: u16 },
+    SeqOutOfRange {
+        /// Sequence number from the fragment header.
+        seq: u16,
+        /// Fragment count from the fragment header.
+        total: u16,
+    },
     /// `total` exceeds [`MAX_FRAGMENTS`] (pre-auth clamp).
     #[error("total {total} > MAX_FRAGMENTS {max}")]
-    TooManyFragments { total: u16, max: u16 },
+    TooManyFragments {
+        /// Fragment count from the fragment header.
+        total: u16,
+        /// The clamp, [`MAX_FRAGMENTS`].
+        max: u16,
+    },
     /// The same `seq` arrived with DIFFERENT data. The fragment is rejected, the buffer
     /// is KEPT (drop-not-wipe): integrity is decided by the Ed25519 verification of the bundle.
     #[error("duplicate seq {seq} with conflicting data — fragment rejected")]
-    DuplicateConflict { hs_id: HandshakeId, seq: u16 },
+    DuplicateConflict {
+        /// Handshake whose buffer kept its data.
+        hs_id: HandshakeId,
+        /// Sequence number of the rejected fragment.
+        seq: u16,
+    },
     /// Assembly would exceed [`MAX_REASSEMBLY_BYTES`]. The fragment is rejected.
     #[error("buffer overflowed (> {0}B)")]
     BufferOverflow(usize),
@@ -226,10 +241,12 @@ impl Default for PreauthReassembler {
 }
 
 impl PreauthReassembler {
+    /// An assembler with the default [`ReassemblerLimits`].
     pub fn new() -> Self {
         Self::with_limits(ReassemblerLimits::default())
     }
 
+    /// An assembler bounded by `limits`.
     pub fn with_limits(limits: ReassemblerLimits) -> Self {
         Self {
             buffers: HashMap::new(),

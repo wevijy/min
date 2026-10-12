@@ -27,9 +27,12 @@ use min_node::config::{Config, TransportMode};
 /// /// app events; `Packets` — plus every transport transmission.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TraceLevel {
+    /// No trace records; only `summary.json`.
     Off,
+    /// Every trace record except per-packet `Pkt` ones.
     #[default]
     Events,
+    /// Every trace record, `Pkt` transmissions included.
     Packets,
 }
 
@@ -47,14 +50,18 @@ impl TraceLevel {
 
 /// /// Arguments of [`run_once`] (RORO).
 pub struct RunOnceArgs<'a> {
+    /// The parsed scenario file to run.
     pub loaded: &'a LoadedScenario,
+    /// Which trace records to keep.
     pub trace: TraceLevel,
 }
 
 /// /// Result of the run: the `summary.json` artifact + the collected trace records
 /// /// (empty at [`TraceLevel::Off`]).
 pub struct RunOnce {
+    /// The `summary.json` artifact of the run.
     pub summary: SummaryJson,
+    /// Trace records kept at the run's [`TraceLevel`], in receipt order.
     pub trace: Vec<TraceRecord>,
 }
 

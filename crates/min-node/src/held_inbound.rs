@@ -395,6 +395,7 @@ impl HeldInbound {
             .sum()
     }
 
+    /// `true` when no sender has a held message.
     pub fn is_empty(&self) -> bool {
         self.by_sender.is_empty()
     }

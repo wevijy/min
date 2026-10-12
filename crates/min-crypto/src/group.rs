@@ -167,6 +167,7 @@ const SENDER_PUB_LEN: usize = min_identity::CORE_PUBLIC_LEN;
 pub struct GroupMessage {
     /// Whose Ed25519 verified the signature (identity hash → contact resolution).
     pub sender: PublicIdentity,
+    /// The application bytes the sender signed, after decryption.
     pub payload: Vec<u8>,
 }
 

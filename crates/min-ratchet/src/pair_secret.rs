@@ -43,20 +43,36 @@ pub const PAIR_CLOCK_SKEW_SECS: u64 = 24 * 60 * 60;
 /// The longest a pair can live: a prekey's validity plus its grace.
 pub const PAIR_LIFETIME_SECS: u64 = PREKEY_ROTATION_PERIOD_SECS + PREKEY_GRACE_SECS;
 
+/// Why an offline body or a pair transfer was refused.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PairSecretError {
     /// Neither an ordinary LXMF body for this destination nor a pair body.
     #[error("offline body is neither LXMF for this destination nor a pair transfer")]
     UnrecognisedBody,
+    /// The transfer is dated [`PAIR_LIFETIME_SECS`] or more before `now`.
     #[error("pair transfer dated {established_at}, older than its lifetime at {now}")]
-    TooOld { established_at: u64, now: u64 },
+    TooOld {
+        /// The transfer's date, Unix seconds.
+        established_at: u64,
+        /// The receiver's clock, Unix seconds.
+        now: u64,
+    },
+    /// The transfer is dated more than [`PAIR_CLOCK_SKEW_SECS`] after `now`.
     #[error("pair transfer dated {established_at}, ahead of {now} beyond the allowed skew")]
-    InFuture { established_at: u64, now: u64 },
+    InFuture {
+        /// The transfer's date, Unix seconds.
+        established_at: u64,
+        /// The receiver's clock, Unix seconds.
+        now: u64,
+    },
 }
 
 /// A pair seed as it arrived, with the sender's binding signature.
 pub struct PairTransfer {
+    /// When the sender established the pair, Unix seconds; covered by the
+    /// binding signature.
     pub established_at: u64,
+    /// The transferred pair seed.
     pub pair_seed: Zeroizing<[u8; PAIR_SEED_LEN]>,
     bind_sig: [u8; ED25519_SIG_LEN],
 }
@@ -110,7 +126,10 @@ pub enum OfflineBody<'a> {
     Plain(&'a [u8]),
     /// A pair transfer and the LXMF message that rode along.
     Pair {
+        /// The seed and its binding signature, not yet verified.
         transfer: PairTransfer,
+        /// The LXMF wire after the pair header; it starts with the
+        /// recipient's destination.
         lxmf_wire: &'a [u8],
     },
 }

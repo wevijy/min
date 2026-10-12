@@ -93,6 +93,8 @@ pub(super) const BACKUP_BUNDLE_HEAD_V2_MIN: usize = 1 + 1 + 32 + 2;
 pub struct BackupContent {
     /// M2: the UI shows dest_hash and waits for confirmation before apply.
     pub identity: IdentityInfo,
+    /// Identity name stored in the backup; the name the identity is restored
+    /// under.
     pub name: String,
     /// Device-DEK from the backup. Kotlin MUST write it to Keystore as the
     /// device-DEK BEFORE [`backup_import_apply`] — otherwise messages.db is

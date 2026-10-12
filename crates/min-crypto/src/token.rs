@@ -37,16 +37,28 @@ const HMAC_LEN: usize = 32;
 const IV_LEN: usize = 16;
 const BLOCK: usize = 16;
 
+/// Why a key was refused or a Token did not decrypt.
 #[derive(Debug, Error)]
 pub enum TokenError {
+    /// A key of the wrong length was given (`GroupSecret::from_bytes` takes
+    /// exactly 64 bytes); carries the length received.
     #[error("invalid key length {0}: expected 64")]
     InvalidKeyLength(usize),
+    /// The token is shorter than IV + one block + HMAC.
     #[error("token too short: {got} bytes (minimum {min})")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the token received, in bytes.
+        got: usize,
+        /// Smallest valid token length, in bytes.
+        min: usize,
+    },
+    /// The HMAC does not match: tampering or a wrong key.
     #[error("HMAC tag mismatch (tampered/wrong key)")]
     BadHmac,
+    /// The ciphertext is empty or not a whole number of AES blocks.
     #[error("AES-CBC ciphertext is not a multiple of 16 bytes")]
     BadCiphertextLen,
+    /// The decrypted plaintext does not end in valid PKCS#7 padding.
     #[error("invalid PKCS#7 padding")]
     BadPadding,
 }

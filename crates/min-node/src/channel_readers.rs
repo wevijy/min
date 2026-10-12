@@ -80,6 +80,7 @@ impl std::fmt::Debug for Sketch {
 }
 
 impl Sketch {
+    /// An empty sketch of `week` (a [`week_of`] number).
     pub fn new(week: u32) -> Self {
         Self {
             week,
@@ -87,6 +88,7 @@ impl Sketch {
         }
     }
 
+    /// The week whose tokens the sketch counts, as [`week_of`] numbers it.
     pub fn week(&self) -> u32 {
         self.week
     }
@@ -143,6 +145,7 @@ impl Sketch {
         estimate.round() as u64
     }
 
+    /// The wire form: magic, week, registers; [`SKETCH_LEN`] bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(SKETCH_LEN);
         out.extend_from_slice(SKETCH_MAGIC);

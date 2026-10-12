@@ -25,8 +25,12 @@
 //! The byte semantics of the payload do not depend on this and are checked against the
 //! real python-LXMF (`tests/interop/lxmf_message_stamp_vectors.json`).
 
+#![warn(missing_docs)]
+
 use min_identity::ADDRESS_LEN;
 
+/// Width of `destination_hash` and `source_hash` in the LXMF header, in
+/// bytes: Min's address width, not the 16 of RNS/LXMF.
 pub const DESTINATION_LEN: usize = ADDRESS_LEN;
 
 mod build;

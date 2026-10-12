@@ -38,24 +38,34 @@ const VERDICT_MAGIC: &[u8; 4] = b"MCV1";
 /// Why an archive did not take a post.
 #[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub enum ArchiveRefusal {
+    /// The upload does not parse as magic, card, post and stamp.
     #[error("the upload is malformed")]
     Malformed,
+    /// The node's ingest policy does not admit this uploader.
     #[error("this node does not admit the uploader")]
     NotAdmitted,
+    /// The stamp-checking work budget is spent for now; nothing was checked.
     #[error("the node is checking too many stamps")]
     Throttled,
+    /// The upload's stamp does not meet the node's stamp cost.
     #[error("the upload stamp is not valid")]
     InvalidStamp,
+    /// The channel card's signature or encoding does not verify.
     #[error("the card does not verify")]
     BadCard,
+    /// The post's signature does not verify against the card.
     #[error("the post does not verify against the card")]
     BadPost,
+    /// The post was not kept: the channel's byte quota pushed it out.
     #[error("the post is larger than the channel quota")]
     OverQuota,
+    /// The store failed while writing the post.
     #[error("the node failed to store the post")]
     NodeFault,
+    /// The card's own stamp is short of the node's card stamp cost.
     #[error("the channel card's stamp is short of the cost")]
     CardStamp,
+    /// The archive's channel or total-byte cap refused the post; nothing was written.
     #[error("the archive is full")]
     ArchiveFull,
 }
@@ -63,9 +73,11 @@ pub enum ArchiveRefusal {
 /// The node's answer to an upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
+    /// The node archived the post.
     Accepted,
     /// The node has this post already.
     Duplicate,
+    /// The node did not archive the post, for the given reason.
     Refused(ArchiveRefusal),
 }
 
@@ -109,12 +121,15 @@ impl Verdict {
     }
 }
 
+/// Encode the node's answer: `"MCV1"` and the verdict's code byte.
 pub fn encode_verdict(verdict: Verdict) -> Vec<u8> {
     let mut out = VERDICT_MAGIC.to_vec();
     out.push(verdict.code());
     out
 }
 
+/// Decode an answer made by [`encode_verdict`]; `None` on a wrong magic,
+/// length or unknown code.
 pub fn decode_verdict(bytes: &[u8]) -> Option<Verdict> {
     match bytes.strip_prefix(VERDICT_MAGIC.as_slice())? {
         [code] => Verdict::from_code(*code),

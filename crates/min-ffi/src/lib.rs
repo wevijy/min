@@ -21,6 +21,8 @@
 //! context (for example, from a Kotlin coroutine) panics with
 //! `Cannot drop a runtime in a context where blocking is not allowed`.
 
+#![warn(missing_docs)]
+
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -141,25 +143,45 @@ const COMMANDS_BUFFER: usize = 64;
 /// follows (TASK-207) gets its own window of the same length.
 const NODE_ID_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Error returned by every fallible `NodeApi` call. The message carries a
+/// human-readable cause for logs; branch on the variant, not on the text.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum FfiError {
+    /// An identity key could not be read, unsealed or used: wrong or missing
+    /// device key for a sealed file, a corrupt key file, or a key that cannot
+    /// form an address.
     #[error("identity error: {0}")]
     Identity(String),
+    /// The target already exists: an identity name, its directory, or a
+    /// file the call would have to overwrite. The message names it.
     #[error("identity already exists: {0}")]
     AlreadyExists(String),
+    /// The named identity, roster, channel or record does not exist on this
+    /// device. The message names what was looked up.
     #[error("identity not found: {0}")]
     NotFound(String),
+    /// A file-system operation failed, or a background task running the
+    /// call could not be joined.
     #[error("io error: {0}")]
     Io(String),
+    /// An argument was rejected before any work was done: bad hex, wrong
+    /// length, malformed card or backup, wrong recovery password.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
+    /// The network side failed: an interface could not start, the node loop
+    /// stopped, or a command queue was full. A full queue is transient;
+    /// retry the call.
     #[error("transport error: {0}")]
     Transport(String),
+    /// The local message database failed to read or write.
     #[error("store error: {0}")]
     Store(String),
+    /// The call needs a started node; call one of the `start_*` methods first.
     #[error("node is not running")]
     NotRunning,
+    /// A `start_*` method was called while the node is already running;
+    /// call `stop` first.
     #[error("node is already running")]
     AlreadyRunning,
     /// The pathfinder exhausted its attempts — no path to the destination was resolved.
@@ -305,11 +327,17 @@ pub struct RolledBackStates {
 pub const MAX_IDENTITY_NAME_BYTES: usize = 128;
 const _: () = assert!(MAX_IDENTITY_NAME_BYTES <= BACKUP_NAME_MAX);
 
+/// A local identity as returned by `identity_create` and `identity_load`.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct IdentityInfo {
+    /// The identity's name on this device; also its directory name under
+    /// `config_dir`.
     pub name: String,
+    /// Hash of the public identity, lowercase hex (48 characters).
     pub identity_hash_hex: String,
+    /// The LXMF delivery address peers send messages to, lowercase hex.
     pub destination_hash_hex: String,
+    /// The 64-byte core public key (X25519 ‖ Ed25519), lowercase hex.
     pub public_key_hex: String,
     /// S8c dest_hash binding: 2016B hybrid identity (64B core ‖ 1952B ML-DSA-65
     /// pub) in hex (4032 characters). Needed where a side must reconstruct a
@@ -554,6 +582,9 @@ enum DekState {
     Locked,
 }
 
+/// The app's handle to one Min node: identities, lifecycle, messaging,
+/// groups, channels and history. Create one per process with
+/// [`NodeApi::new`].
 #[derive(uniffi::Object)]
 pub struct NodeApi {
     config_dir: PathBuf,
@@ -745,6 +776,10 @@ pub struct NodeMetrics {
 
 #[uniffi::export]
 impl NodeApi {
+    /// Create the node handle rooted at `config_dir` (see the crate docs for
+    /// the layout). `dek` is the 32-byte device key that seals files at rest;
+    /// `None` keeps them in plaintext. Fails with `InvalidArgument` if `dek`
+    /// is not 32 bytes. The node is not started; call a `start_*` method.
     #[uniffi::constructor]
     pub fn new(config_dir: String, dek: Option<Vec<u8>>) -> Result<Arc<Self>, FfiError> {
         // FT-net bug-1 diagnostics: route tracing → logcat once

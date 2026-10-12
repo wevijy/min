@@ -148,7 +148,10 @@ pub struct RouterOut {
     /// silently (`let Ok(rx) = … else { return }`), that is, the already-existing
     /// cap on `total_parts` was visible to no run.
     pub refused_oversize: u64,
+    /// Refused because `MAX_INCOMING_RESOURCES` incoming Resources were already held.
     pub refused_sessions: u64,
+    /// Refused because the declared size would take the incoming total past
+    /// `MAX_INCOMING_BYTES`.
     pub refused_bytes: u64,
     /// `LINK-BUDGET-PRODUCT`: incoming Resources that REACHED `accept`.
     ///
@@ -784,7 +787,9 @@ pub struct ResourceRouteOutcome {
     /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, by cause
     /// (see the same-named fields of [`RouterOut`]).
     pub refused_oversize: u64,
+    /// Refused for lack of a free incoming slot.
     pub refused_sessions: u64,
+    /// Refused for lack of incoming byte budget.
     pub refused_bytes: u64,
     /// `LINK-BUDGET-PRODUCT`: see [`RouterOut::accepted`].
     pub accepted: u64,

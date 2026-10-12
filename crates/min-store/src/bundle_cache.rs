@@ -17,9 +17,14 @@ use crate::{Result, Store};
 /// A bundle as the caller verified it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedBundle {
+    /// Address of the node the bundle belongs to; the cache key.
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// The owner's classic public key, X25519 ‖ Ed25519.
     pub core_pub: [u8; CORE_PUBLIC_LEN],
+    /// Encoded part A of the bundle, as the caller verified it.
     pub part_a: Vec<u8>,
+    /// Encoded part B of the bundle (the offline prekey), as the caller
+    /// verified it.
     pub part_b: Vec<u8>,
     /// Unix seconds after which the owner stops vouching for part B's
     /// prekey.

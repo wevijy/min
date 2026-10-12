@@ -38,10 +38,15 @@ impl SimReport {
 /// Latency percentiles (nearest-rank over a sorted sample).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct LatencyStats {
+    /// Number of samples.
     pub count: u64,
+    /// Median, ms.
     pub p50_ms: u64,
+    /// 95th percentile, ms.
     pub p95_ms: u64,
+    /// 99th percentile, ms.
     pub p99_ms: u64,
+    /// Largest sample, ms.
     pub max_ms: u64,
 }
 
@@ -75,10 +80,15 @@ impl LatencyStats {
 /// command to the recipient's `NodeEvent::LxmfReceived`.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct WorkloadReport {
+    /// Workload sends issued.
     pub sent: u64,
+    /// Sends whose marker reached their own recipient; each send counts
+    /// once, at its first copy.
     pub delivered: u64,
     /// `delivered / sent`; `0.0` when `sent == 0`.
     pub delivery_ratio: f64,
+    /// Send-to-receipt latency over the delivered sends, virtual ms; `None`
+    /// when nothing was delivered.
     pub latency: Option<LatencyStats>,
     /// P0: sends that ended with an explicit `SendStatus::Failed`.
     /// `sent - delivered - failed` = **silent** losses, that is, those the user
@@ -90,7 +100,9 @@ pub struct WorkloadReport {
 /// Full run report: transport layer + e2e workload.
 #[derive(Debug, Clone, Default)]
 pub struct RunReport {
+    /// Packet-level metrics of the `SimNet`.
     pub transport: SimReport,
+    /// Percentiles of `transport.latency_ms`; `None` without deliveries.
     pub transport_latency: Option<LatencyStats>,
     /// `None` — the scenario ran with [`crate::Workload::None`].
     pub e2e: Option<WorkloadReport>,

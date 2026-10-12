@@ -58,9 +58,13 @@ use thiserror::Error;
 
 use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType};
 
+/// Length of the announced core public key, `X25519_pub || Ed25519_pub`.
 pub const PUBLIC_KEY_LEN: usize = min_identity::CORE_PUBLIC_LEN;
+/// Length of `random_hash`: 5 random bytes and 5 bytes of Unix seconds.
 pub const RANDOM_HASH_LEN: usize = 10;
+/// Length of the Ed25519 signature over `signed_data`.
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
+/// Context byte of a regular announce.
 pub const CONTEXT_NONE: u8 = 0x00;
 /// `Packet.PATH_RESPONSE = 0x0B` — an announce sent in reply to a path request.
 /// The wire format is identical to a regular announce; only the context byte differs.
@@ -108,13 +112,24 @@ pub const MIN_ANNOUNCE_LEN: usize = MIN_ANNOUNCE_LEN_HEADER1;
 /// past the wire (`min_node::relay::AnnounceRelay::Oversize`).
 pub const MAX_APP_DATA_LEN: usize = 512;
 
+/// A slim announce, as built for sending or parsed from the wire (see the
+/// module doc for the layout and what its signature proves).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnouncePacket {
+    /// The announced address; covered by the signature, but not recomputable
+    /// from the card alone.
     pub destination_hash: [u8; ADDRESS_LEN],
+    /// The announcer's core public key, `X25519_pub || Ed25519_pub`.
     pub public_key: [u8; PUBLIC_KEY_LEN],
+    /// Name hash of the announced destination.
     pub name_hash: [u8; NAME_HASH_LEN],
+    /// Supplied by the caller of [`AnnouncePacket::build`]; on the air, 5
+    /// random bytes followed by 5 bytes of Unix seconds, big-endian.
     pub random_hash: [u8; RANDOM_HASH_LEN],
+    /// Ed25519 signature over `signed_data` (see the module doc).
     pub signature: [u8; SIGNATURE_LEN],
+    /// Application data (the profile), at most [`MAX_APP_DATA_LEN`] bytes on
+    /// receipt.
     pub app_data: Vec<u8>,
     /// Hop count on receipt (incremented by each relay).
     pub hops: u8,
@@ -126,18 +141,36 @@ pub struct AnnouncePacket {
     pub is_path_response: bool,
 }
 
+/// Why [`AnnouncePacket::from_bytes`] rejected a buffer.
 #[derive(Debug, Error)]
 pub enum AnnounceParseError {
+    /// The buffer is shorter than the minimum announce for its header type.
     #[error("buffer too short: {got} bytes, minimum {min}")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// [`MIN_ANNOUNCE_LEN_HEADER1`] or [`MIN_ANNOUNCE_LEN_HEADER2`].
+        min: usize,
+    },
+    /// The context byte is neither [`CONTEXT_NONE`] nor
+    /// [`CONTEXT_PATH_RESPONSE`]; carries the byte.
     #[error("unexpected context = 0x{0:02x}, expected 0x00 (NONE) or 0x0B (PATH_RESPONSE)")]
     UnexpectedContext(u8),
+    /// The flags byte is not an announce to a SINGLE destination with the
+    /// context flag clear (a ratchet announce is not supported); carries the
+    /// byte.
     #[error(
         "unsupported flags 0x{0:02x}: expected an announce to SINGLE without the context flag"
     )]
     UnsupportedFlags(u8),
+    /// `app_data` is longer than [`MAX_APP_DATA_LEN`].
     #[error("app_data {got} bytes exceeds the ceiling {max}")]
-    AppDataTooLong { got: usize, max: usize },
+    AppDataTooLong {
+        /// Length of `app_data` received, in bytes.
+        got: usize,
+        /// The ceiling, [`MAX_APP_DATA_LEN`].
+        max: usize,
+    },
 }
 
 impl AnnouncePacket {
@@ -364,12 +397,18 @@ impl AnnouncePacket {
     }
 }
 
+/// Why [`AnnouncePacket::verify`] rejected an announce.
 #[derive(Debug, Error)]
 pub enum AnnounceVerifyError {
+    /// `public_key` does not decode into an identity, or does not combine
+    /// with the known ML-DSA key.
     #[error("public key invalid (Ed25519/X25519 cannot be recovered)")]
     InvalidPublicKey,
+    /// The Ed25519 signature does not verify against `public_key`.
     #[error("announce signature invalid")]
     BadSignature,
+    /// With a known ML-DSA key given, the recomputed address differs from
+    /// `destination_hash`.
     #[error("destination_hash does not match the address computed from the card's core keys and the peer's known ML-DSA key (S8c)")]
     DestinationMismatch,
 }

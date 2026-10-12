@@ -140,10 +140,12 @@ impl NonceCache {
         }
     }
 
+    /// Number of nonces held, expired ones included until eviction.
     pub fn len(&self) -> usize {
         self.seen.len()
     }
 
+    /// `true` when no nonce is held.
     pub fn is_empty(&self) -> bool {
         self.seen.is_empty()
     }
@@ -234,14 +236,17 @@ impl NonceTracker {
         self.cache.evict_expired(now_ms);
     }
 
+    /// Number of nonces in the in-memory cache.
     pub fn len(&self) -> usize {
         self.cache.len()
     }
 
+    /// `true` when the in-memory cache holds no nonce.
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
     }
 
+    /// Number of new nonces waiting for the next persist to the journal.
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }

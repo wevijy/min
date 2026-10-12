@@ -9,6 +9,7 @@ use min_packet::{mtu, DataPacket};
 use thiserror::Error;
 use tracing::warn;
 
+/// Refusal to build a secure-path frame.
 #[derive(Debug, Error)]
 pub enum SenderError {
     /// `PKT-F21`: the stored ciphertext is larger than what could ever go out
@@ -16,7 +17,12 @@ pub enum SenderError {
     /// do the same: "the path was chosen wrongly", not "the packet outgrew the MTU"
     /// (an ordinary message at the gate has already outgrown it, and that is normal).
     #[error("retry frame {len} B belongs to the Resource path (single-packet cap {max} B)")]
-    RetryFrameBelongsToResource { len: usize, max: usize },
+    RetryFrameBelongsToResource {
+        /// Length of the stored ciphertext, in bytes.
+        len: usize,
+        /// The single-packet ceiling it exceeded, [`SECURE_RETRY_FRAME_MAX`].
+        max: usize,
+    },
 }
 
 /// Ceiling of the LXMF BODY on the secure path (MLS-over-Link), at which sending

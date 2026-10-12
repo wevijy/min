@@ -20,10 +20,16 @@ pub enum Topology {
     /// Full graph: everyone with everyone.
     FullMesh,
     /// Star: all leaves are connected only to `hub`.
-    Star { hub: NodeId },
+    Star {
+        /// The centre node every other node links to.
+        hub: NodeId,
+    },
     /// Arbitrary graph from the list of edges (validated: range,
     /// self-loop, duplicates taking undirectedness into account).
-    Graph { edges: Vec<(NodeId, NodeId)> },
+    Graph {
+        /// Undirected edges, each pair listed once.
+        edges: Vec<(NodeId, NodeId)>,
+    },
 }
 
 impl Topology {
@@ -114,8 +120,11 @@ impl Topology {
 /// (other edges get `Scenario::default_link`).
 #[derive(Debug, Clone, Copy)]
 pub struct LinkOverride {
+    /// One end of the edge (order does not matter).
     pub a: NodeId,
+    /// The other end of the edge.
     pub b: NodeId,
+    /// Channel model for this edge instead of the default one.
     pub link: LinkModel,
 }
 
@@ -128,7 +137,10 @@ pub enum PairSelection {
     /// Fixed list of pairs: sends go through it in a cycle.
     Fixed(Vec<(NodeId, NodeId)>),
     /// Everyone sends to one `sink`; senders are iterated in a cycle.
-    AllToOne { sink: NodeId },
+    AllToOne {
+        /// The node every send goes to.
+        sink: NodeId,
+    },
 }
 
 /// SIM-2 P2 S2: what `period_ms` applies to: the whole network or the node.
@@ -167,8 +179,11 @@ impl RateScaling {
 /// up to `payload_bytes` (the marker is for e2e delivery matching).
 #[derive(Debug, Clone, Default)]
 pub enum Workload {
+    /// No workload sends; traffic comes only from the schedule and the
+    /// nodes themselves.
     #[default]
     None,
+    /// One send every network period, from pairs chosen by `pairs`.
     Uniform {
         /// Pause before the first send (virtual ms): a window for
         /// announce convergence of the topology.
@@ -178,6 +193,7 @@ pub enum Workload {
         /// Full payload size (marker + padding); the marker is longer than
         /// the payload, so the payload equals the marker.
         payload_bytes: usize,
+        /// How each send's sender and recipient are chosen.
         pairs: PairSelection,
         /// What `period_ms` applies to (S2).
         rate: RateScaling,
@@ -188,7 +204,9 @@ pub enum Workload {
 /// `at_ms` from the start of the run. The key to offline/store-and-forward scenarios.
 #[derive(Debug, Clone)]
 pub struct ScheduledEvent {
+    /// When the action runs, virtual ms from the start of the run.
     pub at_ms: u64,
+    /// What happens at `at_ms`.
     pub action: ScheduledAction,
 }
 
@@ -204,17 +222,31 @@ pub struct ScheduledEvent {
 pub enum ScheduledAction {
     /// Raise an edge with the given link (may be absent from the topology).
     LinkUp {
+        /// One end of the edge.
         a: NodeId,
+        /// The other end of the edge.
         b: NodeId,
+        /// Channel model of the raised edge.
         link: LinkModel,
     },
     /// Cut the edge.
-    LinkDown { a: NodeId, b: NodeId },
+    LinkDown {
+        /// One end of the edge.
+        a: NodeId,
+        /// The other end of the edge.
+        b: NodeId,
+    },
     /// Node goes offline: ALL its edges are cut from the topology.
-    NodeOffline { id: NodeId },
+    NodeOffline {
+        /// The node going offline.
+        id: NodeId,
+    },
     /// Node returns: topological edges are restored (except
     /// edges to nodes that are themselves offline).
-    NodeOnline { id: NodeId },
+    NodeOnline {
+        /// The node coming back.
+        id: NodeId,
+    },
     /// `SIM-MEET-OVER-AIR`: node `who` gets acquainted with `peer` **over the air**:
     /// `NodeCommand::RequestPqBundle`, i.e. the PQ bundle is pulled over a Link from a
     /// present peer (part A, then part B with the prekey).
@@ -224,7 +256,12 @@ pub enum ScheduledAction {
     /// raises the session only for a waiting send, and there is none here. The difference
     /// matters for the offline leg: the envelope is brewed only when
     /// the recipient is `!is_established` at the moment `SECURE_SEND_ESTABLISH_TTL` expires.
-    MeetOverAir { who: NodeId, peer: NodeId },
+    MeetOverAir {
+        /// The node that pulls the bundle.
+        who: NodeId,
+        /// The node whose bundle is pulled.
+        peer: NodeId,
+    },
     /// `SIM-GROUP-SCENE`: node `owner` creates an MLS group and calls `members`.
     ///
     /// One `NodeCommand::CreateGroup` command starts the whole chain of
@@ -234,8 +271,11 @@ pub enum ScheduledAction {
     /// not because the scene was forgotten, but because the schedule could not
     /// tell a node "create a group".
     GroupCreate {
+        /// The node that creates the group and invites.
         owner: NodeId,
+        /// The nodes invited at creation; the owner is not among them.
         members: Vec<NodeId>,
+        /// Group name passed to `NodeCommand::CreateGroup`.
         name: String,
     },
     /// `SIM-GROUP-SCENE`: `who` sends a message to its group.
@@ -246,14 +286,22 @@ pub enum ScheduledAction {
     /// invite
     /// has not converged), the action is **skipped silently**: this is a state of the scene,
     /// not a schedule error, and it shows as zero in the counters, not as a panic.
-    GroupSend { who: NodeId, payload_bytes: usize },
+    GroupSend {
+        /// The sending member.
+        who: NodeId,
+        /// Plaintext size: the `send_id` marker plus zero padding.
+        payload_bytes: usize,
+    },
     /// TASK-170 (p): `who`, an admin of its group, gives `target` the role
     /// `role` (`Role::to_u8`). The node commits and fans the Commit out to
     /// the remaining members, so this is how a schedule moves the epoch.
     /// Skipped silently when `who` holds no group yet, as `GroupSend` is.
     GroupRole {
+        /// The admin that commits the role change.
         who: NodeId,
+        /// The member whose role changes.
         target: NodeId,
+        /// The new role, as `Role::to_u8` encodes it.
         role: u8,
     },
     /// `SIM-OPPORTUNISTIC-SCENE`: `who` sends a 1-1 message to node `to` at
@@ -268,16 +316,25 @@ pub enum ScheduledAction {
     /// to the destination, not `link_id`). There is no other way to run this path
     /// in a scene: in all 27 earlier scenes it gave zero.
     Send {
+        /// The sender.
         who: NodeId,
+        /// The recipient.
         to: NodeId,
+        /// Payload size: the `send_id` marker plus zero padding.
         payload_bytes: usize,
     },
     /// TASK-170 acceptance: the node's store locks (`NodeCommand::DekLock`),
     /// as the app locks it in the background. What the node takes while
     /// locked lives only in its memory.
-    NodeLock { id: NodeId },
+    NodeLock {
+        /// The node whose store locks.
+        id: NodeId,
+    },
     /// The store opens again under the scene's DEK (`NodeCommand::DekUnlock`).
-    NodeUnlock { id: NodeId },
+    NodeUnlock {
+        /// The node whose store unlocks.
+        id: NodeId,
+    },
     /// The node's loop stops and starts again on the same store file and
     /// identity, unlocked — as the app starts only unlocked. What it held
     /// only in memory is gone, and so is what was in flight to it.
@@ -288,17 +345,27 @@ pub enum ScheduledAction {
     /// once the loop stopped, before anything is deleted; `restore_prekeys`
     /// puts that copy back — the node restored from a backup of its slots.
     NodeRestart {
+        /// The node that restarts.
         id: NodeId,
+        /// Delete the pair sidecar before the start.
         forget_pairs: bool,
+        /// Delete the own prekey sidecar before the start.
         forget_prekeys: bool,
+        /// Copy the own prekey sidecar aside once the loop stopped.
         backup_prekeys: bool,
+        /// Put the copy made by `backup_prekeys` back before the start.
         restore_prekeys: bool,
     },
     /// TASK-170 (m″): the node's wall clock reads `wall_shift_ms` off the
     /// scene's from now on (negative — behind), as a phone's clock set wrong
     /// or put right; its monotonic time is untouched. A shift at 0 is the
     /// clock the node starts with.
-    ClockShift { id: NodeId, wall_shift_ms: i64 },
+    ClockShift {
+        /// The node whose wall clock moves.
+        id: NodeId,
+        /// Offset from the scene's wall clock, ms; negative is behind.
+        wall_shift_ms: i64,
+    },
 }
 
 /// PKT-F9b: LXMF propagation roles in the scene.
@@ -370,55 +437,151 @@ impl PropagationRoles {
 /// the recipient's prekey, and it cannot be obtained from an absent recipient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownPeer {
+    /// The node whose store gets the entry.
     pub who: NodeId,
+    /// The node it knows.
     pub peer: NodeId,
 }
 
 /// Validation errors of [`Scenario`].
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
+    /// [`Topology::Direct`] with a node count other than 2.
     #[error("Topology::Direct requires exactly 2 nodes, set {nodes}")]
-    DirectNeedsTwoNodes { nodes: u32 },
-    #[error("topology {topology} requires at least {min} nodes, set {nodes}")]
-    TooFewNodes {
-        topology: &'static str,
-        min: u32,
+    DirectNeedsTwoNodes {
+        /// The scenario's node count.
         nodes: u32,
     },
+    /// The topology needs more nodes than the scenario has.
+    #[error("topology {topology} requires at least {min} nodes, set {nodes}")]
+    TooFewNodes {
+        /// Name of the topology.
+        topology: &'static str,
+        /// Smallest node count the topology accepts.
+        min: u32,
+        /// The scenario's node count.
+        nodes: u32,
+    },
+    /// The star's hub is not one of the scenario's nodes.
     #[error("hub {hub:?} out of node range 0..{nodes}")]
-    HubOutOfRange { hub: NodeId, nodes: u32 },
+    HubOutOfRange {
+        /// The hub named.
+        hub: NodeId,
+        /// The scenario's node count.
+        nodes: u32,
+    },
+    /// A [`Topology::Graph`] edge names a node outside the scenario.
     #[error("edge {a:?}—{b:?} refers to a node out of range 0..{nodes}")]
-    EdgeOutOfRange { a: NodeId, b: NodeId, nodes: u32 },
+    EdgeOutOfRange {
+        /// One end of the edge.
+        a: NodeId,
+        /// The other end of the edge.
+        b: NodeId,
+        /// The scenario's node count.
+        nodes: u32,
+    },
+    /// A graph edge or a schedule action pairs a node with itself.
     #[error("self-loop {node:?} is not allowed")]
-    SelfLoop { node: NodeId },
+    SelfLoop {
+        /// The node paired with itself.
+        node: NodeId,
+    },
+    /// A [`Topology::Graph`] lists the same undirected edge twice.
     #[error("duplicate edge {a:?}—{b:?}")]
-    DuplicateEdge { a: NodeId, b: NodeId },
+    DuplicateEdge {
+        /// One end of the edge.
+        a: NodeId,
+        /// The other end of the edge.
+        b: NodeId,
+    },
+    /// A [`LinkOverride`] names an edge the topology does not have.
     #[error("link_override for an edge missing from the topology {a:?}—{b:?}")]
-    OverrideUnknownEdge { a: NodeId, b: NodeId },
+    OverrideUnknownEdge {
+        /// One end of the edge.
+        a: NodeId,
+        /// The other end of the edge.
+        b: NodeId,
+    },
+    /// Two [`LinkOverride`]s name the same edge.
     #[error("repeated link_override for edge {a:?}—{b:?}")]
-    DuplicateOverride { a: NodeId, b: NodeId },
+    DuplicateOverride {
+        /// One end of the edge.
+        a: NodeId,
+        /// The other end of the edge.
+        b: NodeId,
+    },
+    /// The [`Workload`] cannot run as set: zero period, too few nodes,
+    /// an empty or out-of-range pair list, a send to self.
     #[error("invalid workload: {reason}")]
-    InvalidWorkload { reason: String },
+    InvalidWorkload {
+        /// Which rule the workload broke.
+        reason: String,
+    },
+    /// A schedule action names a node outside the scenario.
     #[error("schedule refers to node {node:?} out of range 0..{nodes}")]
-    ScheduleOutOfRange { node: NodeId, nodes: u32 },
+    ScheduleOutOfRange {
+        /// The node named.
+        node: NodeId,
+        /// The scenario's node count.
+        nodes: u32,
+    },
+    /// A propagation role names a node outside the scenario.
     #[error("propagation refers to node {node:?} out of range 0..{nodes}")]
-    PropagationOutOfRange { node: NodeId, nodes: u32 },
+    PropagationOutOfRange {
+        /// The node named.
+        node: NodeId,
+        /// The scenario's node count.
+        nodes: u32,
+    },
+    /// A propagation node lists itself among its clients.
     #[error("propagation: node {node:?} is both a node and its client")]
-    PropagationNodeIsItsOwnClient { node: NodeId },
+    PropagationNodeIsItsOwnClient {
+        /// The propagation node.
+        node: NodeId,
+    },
+    /// [`PropagationRoles`] is set but holds no node.
     #[error("propagation: the scene has no node at all")]
     PropagationNoNodes,
+    /// The same node is declared as a propagation node twice.
     #[error("propagation: node {node:?} declared as a node twice")]
-    PropagationDuplicateNode { node: NodeId },
+    PropagationDuplicateNode {
+        /// The repeated node.
+        node: NodeId,
+    },
+    /// One client is assigned to two propagation nodes.
     #[error("propagation: client {client:?} assigned to two nodes — a node has one node_dest_hex")]
-    PropagationClientOfTwoNodes { client: NodeId },
+    PropagationClientOfTwoNodes {
+        /// The doubly assigned client.
+        client: NodeId,
+    },
+    /// A propagation node's peer is not a propagation node itself.
     #[error("propagation: peer {peer:?} of node {node:?} is not a node itself")]
-    PropagationPeerIsNotANode { node: NodeId, peer: NodeId },
+    PropagationPeerIsNotANode {
+        /// The propagation node whose peer list is wrong.
+        node: NodeId,
+        /// The peer that holds no propagation role.
+        peer: NodeId,
+    },
+    /// A propagation node lists itself among its peers.
     #[error("propagation: node {node:?} is its own peer")]
-    PropagationNodeIsItsOwnPeer { node: NodeId },
+    PropagationNodeIsItsOwnPeer {
+        /// The propagation node.
+        node: NodeId,
+    },
+    /// A [`KnownPeer`] names a node outside the scenario.
     #[error("known_peers refers to node {node:?} out of range 0..{nodes}")]
-    KnownPeerOutOfRange { node: NodeId, nodes: u32 },
+    KnownPeerOutOfRange {
+        /// The node named.
+        node: NodeId,
+        /// The scenario's node count.
+        nodes: u32,
+    },
+    /// A [`KnownPeer`] has `who == peer`.
     #[error("known_peers: node {node:?} «introduces» itself to itself")]
-    KnownPeerSelf { node: NodeId },
+    KnownPeerSelf {
+        /// The node introduced to itself.
+        node: NodeId,
+    },
 }
 
 /// `SIM-GATE-LOAD-SENSITIVITY`: the metronome is **off** by default: the measurement
@@ -439,15 +602,18 @@ pub struct Scenario {
     pub seed: u64,
     /// Number of nodes (`NodeId` = `0..nodes`).
     pub nodes: u32,
+    /// Which node pairs are linked.
     pub topology: Topology,
     /// Channel model for all edges not covered by `link_overrides`.
     pub default_link: LinkModel,
+    /// Per-edge channel models; each must name a topology edge, once.
     pub link_overrides: Vec<LinkOverride>,
     /// Duration of the run (virtual ms). Enforced
     /// by the harness ([`crate::harness::SimRun::run`]); for [`Workload::Uniform`] the window of
     /// sends AFTER `warmup_ms` (warmup is not in the budget). For manual
     /// scenarios on top of `Scenario::build` it is only a guide for timeouts.
     pub duration_ms: u64,
+    /// The send pattern the harness drives.
     pub workload: Workload,
     /// Schedule of network events (offline/online, breaks) — executed
     /// by the harness in virtual time.

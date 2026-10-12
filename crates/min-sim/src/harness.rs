@@ -59,6 +59,7 @@ pub const SIM_WALL_EPOCH_MS: u64 = 1_750_000_000_000;
 
 /// Arguments of [`spawn_scenario`] (RORO).
 pub struct SpawnArgs<'a> {
+    /// The scenario to spawn: nodes, topology, links, seed.
     pub scenario: &'a Scenario,
     /// Per-node config: the harness does not impose policy: relay nodes
     /// (`TransportMode::On`), announce intervals, etc. are set by the caller.
@@ -67,14 +68,18 @@ pub struct SpawnArgs<'a> {
 
 /// Handle of one spawned node.
 pub struct SimNodeHandle {
+    /// The node's index in the scenario.
     pub id: NodeId,
     /// LXMF delivery dest-hash of the node (recipient for `SendLxmf`).
     pub dest_hash: [u8; ADDRESS_LEN],
     /// PKT-F9b: `lxmf.propagation` dest-hash, only for nodes assigned
     /// as propagation nodes by the scenario. `None` for all others.
     pub propagation_dest_hash: Option<[u8; ADDRESS_LEN]>,
+    /// Command channel into the node's loop.
     pub cmd_tx: mpsc::Sender<NodeCommand>,
+    /// Cancelling it stops the node; [`SimRun::shutdown`] does so.
     pub cancel: CancellationToken,
+    /// The node's task; it ends when the node stops.
     pub join: JoinHandle<anyhow::Result<()>>,
     /// S1b: node telemetry (rx/tx/dropped/spooled/resource_retransmits),
     /// a shared `Arc` with the node_loop's `EventSink`; the snapshot goes into `RunReport`.
@@ -90,7 +95,9 @@ pub struct SimNodeHandle {
 /// Running scenario: N nodes over one [`SimNet`] + an aggregated stream
 /// of events (stamped with the virtual time at receipt).
 pub struct SimRun {
+    /// The simulated network all nodes are attached to.
     pub net: SimNet,
+    /// One handle per node, in scenario order.
     pub nodes: Vec<SimNodeHandle>,
     scenario: Scenario,
     agg_rx: mpsc::UnboundedReceiver<(NodeId, u64, NodeEvent)>,

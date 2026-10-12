@@ -7,13 +7,21 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum LossModel {
     /// Flat packet-loss probability, `[0.0, 1.0]`.
-    Uniform { p: f64 },
+    Uniform {
+        /// Loss probability per packet, `[0.0, 1.0]` (clamped on use).
+        p: f64,
+    },
     /// BLE semantics: a packet is cut into `ceil(len / frag_payload)` fragments,
     /// loss of ANY fragment = loss of the packet:
     /// `p_pkt = 1 − (1 − p_frag)^n_frags`. Real fragmentation at the SimNet level is
     /// not performed, only the loss multiplier (the serialization delay is still
     /// computed over the full byte count).
-    PerFragment { frag_payload: usize, p_frag: f64 },
+    PerFragment {
+        /// Payload bytes per fragment (treated as at least 1).
+        frag_payload: usize,
+        /// Loss probability per fragment, `[0.0, 1.0]` (clamped on use).
+        p_frag: f64,
+    },
 }
 
 impl LossModel {
@@ -63,6 +71,7 @@ pub struct LinkModel {
     pub reorder_p: f64,
     /// Channel MTU in bytes; behaviour on overflow is [`MtuPolicy`].
     pub mtu: usize,
+    /// What happens to a packet over `mtu`.
     pub mtu_policy: MtuPolicy,
 }
 

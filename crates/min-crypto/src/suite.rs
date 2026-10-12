@@ -46,6 +46,7 @@ pub enum CryptoSuite {
     XChaChaPqHybrid,
 }
 
+/// Why [`CryptoSuite::from_tag`] refused a tag byte.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SuiteError {
     /// Legacy classic-RNS suite byte on the cutover wire — rejected (no-compat).

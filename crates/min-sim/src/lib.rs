@@ -153,6 +153,8 @@
 //! ~4.7 m and gives a p95 tail of tens of seconds). Details are in the headers of
 //! `scenarios/ble_crowd.toml` and `scenarios/ble_sparse.toml`.
 
+#![warn(missing_docs)]
+
 pub mod campaign;
 mod clock;
 pub(crate) mod geo;

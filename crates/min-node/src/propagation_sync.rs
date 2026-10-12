@@ -243,8 +243,11 @@ impl SyncStatus {
     }
 }
 
+/// Failure to decode a propagation-sync request or response.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SyncCodecError {
+    /// The payload is truncated, has trailing bytes, or carries an unknown
+    /// version, op, status or an over-cap count; the text names which.
     #[error("propagation-sync payload decode failed: {0}")]
     Decode(String),
 }
@@ -252,6 +255,7 @@ pub enum SyncCodecError {
 /// One available record in the response to [`SyncOp::List`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncEntry {
+    /// The envelope's id on the node, see [`TRANSIENT_ID_LEN`].
     pub transient_id: [u8; TRANSIENT_ID_LEN],
     /// The size of the envelope in bytes (the client decides what to pull first).
     pub size: u32,
@@ -260,6 +264,7 @@ pub struct SyncEntry {
 /// The client's request to the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncRequest {
+    /// Whether the client asks for the list or for bodies.
     pub op: SyncOp,
     /// The address whose mail the client takes. The node **must** verify
     /// ownership (see `node.rs::authorize_sync_dest`): the address by itself is
@@ -292,6 +297,8 @@ impl SyncRequest {
         }
     }
 
+    /// Serialize to the wire payload; `want` is written only for [`SyncOp::Want`],
+    /// capped at [`MAX_SYNC_IDS`].
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(2 + ADDRESS_LEN + 2 + self.want.len() * TRANSIENT_ID_LEN);
         out.push(PROP_SYNC_V1);
@@ -320,6 +327,7 @@ impl SyncRequest {
         SyncOp::from_byte(buf[1])
     }
 
+    /// Parse a request payload; refuses a count over [`MAX_SYNC_IDS`] and trailing bytes.
     pub fn decode(buf: &[u8]) -> Result<Self, SyncCodecError> {
         let mut cur = Cursor::new(buf);
         cur.expect_version()?;
@@ -354,6 +362,7 @@ pub struct SyncResponse {
     /// have to remember the op by `request_id` (and not mix it up with two
     /// requests in flight).
     pub op: SyncOp,
+    /// Whether the node served the request; any other status carries no body.
     pub status: SyncStatus,
     /// [`SyncOp::List`]: what lies on the node. Otherwise empty.
     pub entries: Vec<SyncEntry>,
@@ -395,6 +404,7 @@ impl SyncResponse {
         }
     }
 
+    /// Serialize to the wire payload; a non-`Ok` status is written without a body.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(5 + self.entries.len() * (TRANSIENT_ID_LEN + 4));
         out.push(PROP_SYNC_V1);
@@ -417,6 +427,7 @@ impl SyncResponse {
         out
     }
 
+    /// Parse a response payload; refuses a count over [`MAX_SYNC_IDS`] and trailing bytes.
     pub fn decode(buf: &[u8]) -> Result<Self, SyncCodecError> {
         let mut cur = Cursor::new(buf);
         cur.expect_version()?;

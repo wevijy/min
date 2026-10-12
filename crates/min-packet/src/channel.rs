@@ -39,12 +39,19 @@ const STREAM_COMPRESSED_BIT: u16 = 0x4000;
 const ENVELOPE_HEADER_LEN: usize = 6;
 const STREAM_HEADER_LEN: usize = 2;
 
+/// Why a Channel `Envelope` or `StreamDataMessage` could not be encoded or
+/// parsed.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ChannelCodecError {
+    /// The buffer is shorter than the 6-byte envelope header; carries its
+    /// length.
     #[error("envelope too short: {0} bytes < {ENVELOPE_HEADER_LEN}-byte header")]
     EnvelopeTooShort(usize),
+    /// The buffer is shorter than the 2-byte stream header; carries its
+    /// length.
     #[error("stream-data too short: {0} bytes < {STREAM_HEADER_LEN}-byte header")]
     StreamDataTooShort(usize),
+    /// On encode, `stream_id` is above [`STREAM_ID_MAX`]; carries the id.
     #[error("stream_id {0} exceeds 14-bit max (0x3FFF)")]
     StreamIdTooLarge(u16),
 }
@@ -54,8 +61,13 @@ pub enum ChannelCodecError {
 /// Wire: `msgtype:u16-BE ‖ sequence:u16-BE ‖ length:u16-BE ‖ data`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
+    /// Message type id; values from [`MSGTYPE_RESERVED`] up are system
+    /// types, such as [`SMT_STREAM_DATA`].
     pub msgtype: u16,
+    /// Sequence number the sending Channel gave this message.
     pub sequence: u16,
+    /// The packed message. On parse, everything after the 6-byte header,
+    /// whatever the `length` field says.
     pub data: Vec<u8>,
 }
 
@@ -100,9 +112,13 @@ impl Envelope {
 /// S1: bz2 is NOT handled — `compressed` is passed through for Buffer (S4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamDataMessage {
+    /// Stream id, at most [`STREAM_ID_MAX`] (14 bits).
     pub stream_id: u16,
+    /// Set on the chunk that ends the stream.
     pub eof: bool,
+    /// Set when `data` is bz2-compressed; carried through, not acted on here.
     pub compressed: bool,
+    /// The chunk bytes.
     pub data: Vec<u8>,
 }
 

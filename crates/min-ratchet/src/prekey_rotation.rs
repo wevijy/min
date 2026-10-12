@@ -134,10 +134,22 @@ const STORE_HEADER_LEN: usize = 1 + 1 + 2;
 /// events, and the log must read them differently.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PrekeyStoreError {
+    /// The format byte is not [`PREKEY_STORE_FORMAT_VER`].
     #[error("slot store: unsupported version {got} (expected {PREKEY_STORE_FORMAT_VER})")]
-    UnsupportedVersion { got: u8 },
+    UnsupportedVersion {
+        /// The format byte read.
+        got: u8,
+    },
+    /// The bytes are shorter than the header, or not the length the header's
+    /// slot count calls for.
     #[error("slot store: invalid length (got {got}, expected {want})")]
-    BadLength { got: usize, want: usize },
+    BadLength {
+        /// Length read, in bytes.
+        got: usize,
+        /// Length required, in bytes.
+        want: usize,
+    },
+    /// The header's slot count is zero; a store always holds a current epoch.
     #[error("slot store: empty — not a single epoch")]
     Empty,
 }
@@ -256,7 +268,9 @@ pub struct OpenedOfflineEnvelope {
     /// Which epoch opened it. [`PREKEY_EPOCH_LEGACY`] means the decrypt-only
     /// fallback to the key derived from the identity seed fired.
     pub epoch: PrekeyEpoch,
+    /// The recipient address from the envelope header.
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// The opened plaintext body.
     pub body: Vec<u8>,
     /// Until when the opening slot accepts: a pair transferred under it
     /// expires no later (`plans/pq-pair-envelope.md` §3.2 step 5). `0` for
@@ -271,7 +285,9 @@ pub struct OpenedOfflineEnvelope {
 /// The epoch-0 key is the one derived from the identity seed. Decrypt-only: it is used
 /// to open what was already sent, but it is no longer announced.
 pub struct LegacyEpochZero<'a> {
+    /// This node's identity; its X25519 key is the epoch-0 X25519 half.
     pub me: &'a PrivateIdentity,
+    /// The ML-KEM decapsulation key derived from the identity seed.
     pub mlkem_dk: &'a OfflineDecapKey,
 }
 

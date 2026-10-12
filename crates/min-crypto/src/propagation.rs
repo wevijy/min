@@ -48,21 +48,43 @@ const EPH_PUB_LEN: usize = min_identity::X25519_PUB_LEN;
 /// After it comes an opaque tail; only the recipient side knows its length.
 pub const PROPAGATION_ENVELOPE_HEADER_LEN: usize = 1 + 1 + DEST_HASH_LEN + EPH_PUB_LEN;
 
+/// Why [`parse_envelope_outer`] rejected the bytes.
 #[derive(Debug, Error)]
 pub enum PropagationEnvelopeError {
+    /// The bytes end before the header, or, for a stamped envelope, before
+    /// the header plus the stamp.
     #[error("envelope shorter than minimum: {got} < {min}")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the bytes received.
+        got: usize,
+        /// Smallest valid length for this envelope version.
+        min: usize,
+    },
+    /// The first byte is not [`PROPAGATION_ENVELOPE_PREFIX`].
     #[error("unknown prefix byte: 0x{got:02X}")]
-    WrongPrefix { got: u8 },
+    WrongPrefix {
+        /// The first byte received.
+        got: u8,
+    },
+    /// The version byte is neither of the live envelope versions.
     #[error("unsupported version: {got} (expected {expected})")]
-    WrongVersion { got: u8, expected: u8 },
+    WrongVersion {
+        /// The version byte received.
+        got: u8,
+        /// Always [`PROPAGATION_ENVELOPE_VER_PQ`], the unstamped live version.
+        expected: u8,
+    },
 }
 
 /// Decoded outer layer (node side: what routing needs, WITHOUT access to the inner part).
 #[derive(Debug, Clone, Copy)]
 pub struct PropagationEnvelopeOuter<'a> {
+    /// Envelope version: [`PROPAGATION_ENVELOPE_VER_PQ`] or
+    /// [`PROPAGATION_ENVELOPE_VER_PQ_STAMPED`].
     pub version: u8,
+    /// Address of the recipient the node routes the envelope to.
     pub dest_hash: [u8; DEST_HASH_LEN],
+    /// The sender's ephemeral X25519 public key, read by the recipient side.
     pub eph_pub: [u8; EPH_PUB_LEN],
     /// The envelope tail (for `ver=3` — `mlkem_ct ‖ aead_wire`) WITHOUT the stamp.
     /// The node stores it as opaque; the recipient side parses it. Borrows from the source

@@ -5,6 +5,8 @@
 //! - `tcp_server` (Step 3a) — our node itself listens for incoming TCP connections,
 //!   allowing peer-to-peer operation without rnsd.
 
+#![warn(missing_docs)]
+
 pub mod auto_iface;
 pub mod ble;
 #[cfg(feature = "tls")]

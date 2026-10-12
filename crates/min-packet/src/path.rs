@@ -63,9 +63,12 @@ pub fn path_request_destination_hash() -> [u8; ADDRESS_LEN] {
     *PATH_REQUEST_DEST
 }
 
+/// A path request, as built for sending or parsed from the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathRequest {
+    /// The destination a path is requested to.
     pub target_hash: [u8; ADDRESS_LEN],
+    /// The sender's random anti-loop nonce.
     pub tag: [u8; TAG_LEN],
     /// The `transport_id` of the requesting node. As a client (non-transport) we do **not** send it
     /// (Transport.py:2771-2772 — only if `transport_enabled`). When parsing
@@ -73,15 +76,26 @@ pub struct PathRequest {
     /// written as numbers, they are derived from `ADDRESS_LEN`/`TAG_LEN` (see
     /// [`PathParseError::BadPayloadLen`]).
     pub transport_id: Option<[u8; ADDRESS_LEN]>,
+    /// Hop count from the header; 0 in a request built here.
     pub hops: u8,
 }
 
+/// Why [`PathRequest::from_bytes`] rejected a buffer.
 #[derive(Debug, Error)]
 pub enum PathParseError {
+    /// The buffer is shorter than the header plus `target_hash` and `tag`.
     #[error("buffer too short: {got} bytes, minimum {min}")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// The smallest path request, in bytes.
+        min: usize,
+    },
+    /// The flags byte is not a HEADER_1 PLAIN DATA packet with the context
+    /// flag clear; carries the byte.
     #[error("unsupported flags 0x{0:02x}: expected PLAIN+DATA path-request")]
     UnsupportedFlags(u8),
+    /// The context byte is not [`PATH_REQUEST_CONTEXT`]; carries the byte.
     #[error("unexpected context 0x{0:02x}, expected 0x00 for path-request")]
     UnexpectedContext(u8),
     /// The lengths are COMPUTED from the constants, not inlined as numbers: at the 16→24 cutover
@@ -92,7 +106,11 @@ pub enum PathParseError {
         ADDRESS_LEN + TAG_LEN,
         ADDRESS_LEN + ADDRESS_LEN + TAG_LEN
     )]
-    BadPayloadLen { got: usize },
+    BadPayloadLen {
+        /// Length of the payload received, in bytes.
+        got: usize,
+    },
+    /// The header's destination is not [`path_request_destination_hash`].
     #[error("destination_hash in the header does not equal the constant PATH_REQUEST hash")]
     WrongDestinationHash,
 }

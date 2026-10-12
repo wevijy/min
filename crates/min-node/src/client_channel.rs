@@ -46,33 +46,43 @@ pub enum ClientLeg {
     /// budget the Link was raised with, carried to [`crate::node`]'s sync
     /// state so the wait for an answer is the same one either way.
     Sync {
+        /// This node's `lxmf.delivery` address, whose mail is taken.
         my_dest: [u8; ADDRESS_LEN],
         /// The storage node: TASK-170 §3.0, it is pushed this node's own
         /// bundle on the same Link.
         node: [u8; ADDRESS_LEN],
+        /// How long the sync waits for the node's answer.
         response_wait: Duration,
     },
     /// `P3-C.2`: one version-3 envelope onto the storage node. The transfer
     /// is tracked, because the node answers it with a verdict of its own and
     /// the answer names a Link, not an envelope.
     Upload {
+        /// The version-3 envelope to upload.
         envelope: Vec<u8>,
+        /// Send id of the outbox row, for the log and the send's events.
         send_id: String,
+        /// The outbox row the node's verdict settles.
         outbox_id: i64,
     },
     /// `P2-A.2` on the PN: one stored envelope to its recipient, over the
     /// recipient's `lxmf.delivery` (§16.4). The stored row goes only on the
     /// recipient's Resource proof; a failed attempt leaves it in the queue.
     Deliver {
+        /// The stored envelope, as the queue holds it.
         envelope: Vec<u8>,
+        /// Transient id of the queue row; the row goes on the recipient's proof.
         transient_id: Vec<u8>,
+        /// The recipient's `lxmf.delivery` address.
         dest_hash: [u8; ADDRESS_LEN],
     },
     /// TASK-170 §3.1: carrying envelopes to `dest` whose direct Link got no
     /// proof, onto the storage node. Untracked: the end-to-end proof is the
     /// pair's ack from `dest`, not the node's verdict.
     Carry {
+        /// The peer whose direct Link got no proof.
         dest: [u8; ADDRESS_LEN],
+        /// The envelopes to `dest`, each carried onto the storage node.
         envelopes: Vec<Vec<u8>>,
     },
     /// §16.5 D5 and §16.6 D6: a chat's secure session with `peer_dest`, over
@@ -80,7 +90,9 @@ pub enum ClientLeg {
     /// (the BUNDLE goes out); `Some` resumes the persisted session, which
     /// the restore request's marker matched at the peer.
     Ratchet {
+        /// The chat peer's `lxmf.delivery` address.
         peer_dest: [u8; ADDRESS_LEN],
+        /// `Some` resumes this persisted session; `None` starts the handshake.
         restore: Option<RatchetResume>,
     },
     /// TASK-170 §3.0 source order item 3: `member`, a member of a group
@@ -89,7 +101,9 @@ pub enum ClientLeg {
     /// is this leg: the responder's aspect is the delivery one, and the leg
     /// only names what the Link carries.
     BundlePull {
+        /// The group member asked, by its `lxmf.delivery` address.
         member: [u8; ADDRESS_LEN],
+        /// The members whose bundles are asked for.
         peers: Vec<[u8; ADDRESS_LEN]>,
     },
 }
@@ -98,7 +112,9 @@ pub enum ClientLeg {
 /// its row version when the request was built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RatchetResume {
+    /// Snapshot of the persisted MLS session, as the store keeps it.
     pub blob: Vec<u8>,
+    /// The store row's version when the request was built.
     pub version: u64,
 }
 
@@ -213,6 +229,7 @@ impl ClientLegs {
         self.legs.len()
     }
 
+    /// `true` when no leg is waiting.
     pub fn is_empty(&self) -> bool {
         self.legs.is_empty()
     }

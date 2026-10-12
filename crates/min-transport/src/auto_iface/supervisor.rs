@@ -37,6 +37,7 @@ use super::peer_table::{CarrierEvent, PeerEvent, PeerTable};
 /// We also move the discovery background tasks here — all of
 /// the AutoInterface background tasks are convenient to keep in one handle.
 pub struct SupervisorHandle {
+    /// Peer connects and disconnects decided by the peer table.
     pub peer_events: mpsc::Receiver<PeerEvent>,
     /// Receive loop of the shared multicast socket.
     pub mcast_recv_task: JoinHandle<()>,
@@ -51,6 +52,8 @@ pub struct SupervisorHandle {
     /// `discovery_port + 1`. Lives in discovery, is moved here by the same
     /// rule: "all AutoInterface background tasks in one handle".
     pub unicast_recv_task: JoinHandle<()>,
+    /// The coordinator loop: owns the peer table, applies discovery events
+    /// and runs the peer job every `PEER_JOB_INTERVAL`.
     pub coordinator_task: JoinHandle<()>,
     /// `TASK-204`: the data plane reports here every `(sender, scope_id)`
     /// whose frame passed its gates, and the table stops letting newcomers

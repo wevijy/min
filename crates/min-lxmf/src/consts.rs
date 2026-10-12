@@ -8,6 +8,7 @@ use crate::*;
 
 pub const DESTINATION_LEN: usize = ADDRESS_LEN;
 
+/// Length of the Ed25519 signature in the LXMF header, in bytes.
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
 pub(crate) const HEADER_LEN: usize = DESTINATION_LEN + DESTINATION_LEN + SIGNATURE_LEN; // 112

@@ -50,8 +50,11 @@ pub const DEFAULT_MAX_SEEN: usize = 4096;
 /// Guard layer config.
 #[derive(Debug, Clone, Copy)]
 pub struct GuardLimits {
+    /// Cap on concurrent pending handshakes from one source address.
     pub max_per_source: usize,
+    /// Lifetime of an incomplete buffer, counted from its first fragment.
     pub ttl: Duration,
+    /// How long a completed or expired `hs_id` stays in the dedup set.
     pub seen_ttl: Duration,
     /// Cap on the number of dedup entries. On overflow the OLDEST one is evicted
     /// — it is also the closest to expiry by `seen_ttl`.
@@ -134,10 +137,12 @@ impl Default for PreauthGuard {
 }
 
 impl PreauthGuard {
+    /// A guard with the default [`GuardLimits`] over a default reassembler.
     pub fn new() -> Self {
         Self::with_limits(GuardLimits::default(), PreauthReassembler::new())
     }
 
+    /// A guard bounded by `limits` over the given reassembler.
     pub fn with_limits(limits: GuardLimits, reasm: PreauthReassembler) -> Self {
         Self {
             reasm,

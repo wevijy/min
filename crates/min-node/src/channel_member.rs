@@ -90,8 +90,10 @@ pub type ContentKey = [u8; CONTENT_KEY_LEN];
 /// Why an invite was not built.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum InviteError {
+    /// The card is of a public channel, which has no invites.
     #[error("the channel is not private")]
     NotPrivate,
+    /// The signer is neither the channel key nor a publisher the card lists.
     #[error("the signer is neither the channel key nor a listed publisher")]
     NotAPublisher,
 }
@@ -99,26 +101,38 @@ pub enum InviteError {
 /// Why a host did not admit a join; the code travels back to the requester.
 #[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub enum JoinRefusal {
+    /// The join or its invite does not parse, or the requester key does not decode.
     #[error("the join is malformed")]
     Malformed,
+    /// The join or its invite names another channel than this host's.
     #[error("the join is for another channel")]
     WrongChannel,
+    /// The host's channel is public; it takes no joins.
     #[error("the channel is not private")]
     NotPrivate,
+    /// The requester's signature over the join does not verify.
     #[error("the join signature does not verify")]
     BadSignature,
+    /// The invite's signer is not on the card, or its signature does not verify.
     #[error("the invite is not signed by the channel or a publisher")]
     BadInvite,
+    /// The invite's `expires` is not after the host's clock.
     #[error("the invite has expired")]
     InviteExpired,
+    /// The requester's `lxmf.delivery` address is not the invite's invitee.
     #[error("the invite was issued to someone else")]
     NotTheInvitee,
+    /// A join without an invite came from someone not on the member list.
     #[error("the requester is not a member")]
     NotAMember,
+    /// The member list is at [`MAX_MEMBERS`], or the host remembers
+    /// [`MAX_REDEEMED_INVITES`] already.
     #[error("the channel has as many members as it takes")]
     Full,
+    /// The host failed to seal the keys to the requester.
     #[error("the host failed to seal the keys")]
     HostFault,
+    /// A non-member presented an invite the host has already redeemed.
     #[error("the invite was already redeemed")]
     InviteUsed,
 }
@@ -153,12 +167,16 @@ impl JoinRefusal {
 /// Why a reader got no keys from an answer.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GrantError {
+    /// The host answered with a refusal; carries its reason.
     #[error("the host refused: {0}")]
     Refused(JoinRefusal),
+    /// The answer, or the key set inside its envelope, does not parse.
     #[error("the answer is malformed")]
     Malformed,
+    /// The envelope does not open with this node's keys.
     #[error("the keys are not sealed to this node")]
     NotForMe,
+    /// The opened key set names another channel than the one asked.
     #[error("the keys are of another channel")]
     WrongChannel,
 }
@@ -166,9 +184,13 @@ pub enum GrantError {
 /// An invite whose signature verified against the card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invite {
+    /// The `min.channel` address the invite admits to.
     pub channel: [u8; ADDRESS_LEN],
+    /// `lxmf.delivery` address of the only person the invite admits.
     pub invitee: [u8; ADDRESS_LEN],
+    /// End of validity, unix seconds; the host refuses the invite from then on.
     pub expires: u64,
+    /// Identity hash of the channel key or the listed publisher that signed.
     pub signer: [u8; ADDRESS_LEN],
 }
 
@@ -348,10 +370,12 @@ impl Membership {
         self.keys.iter().map(|k| **k).collect()
     }
 
+    /// `true` when the person with `lxmf.delivery` address `lxmf` is a member.
     pub fn is_member(&self, lxmf: &[u8; ADDRESS_LEN]) -> bool {
         self.members.contains_key(lxmf)
     }
 
+    /// Number of members on the list.
     pub fn member_count(&self) -> usize {
         self.members.len()
     }

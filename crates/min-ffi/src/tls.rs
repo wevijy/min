@@ -12,6 +12,9 @@ use std::sync::Arc;
 /// A failure inside the platform TLS stack.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum TlsEngineError {
+    /// The platform TLS call failed; the message carries the platform's
+    /// reason. Also raised when the foreign implementation throws an
+    /// unexpected exception.
     #[error("TLS engine: {0}")]
     Failed(String),
 }

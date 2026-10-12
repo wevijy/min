@@ -147,12 +147,20 @@ pub fn events_dropped_spoken() -> u64 {
 pub enum ServerEvent {
     /// A new peer connected. The CLI may (or may not) send it a greeting via
     /// `ServerSender::send_to_peer`.
-    PeerConnected { from: SocketAddr },
+    PeerConnected {
+        /// Remote address of the accepted connection.
+        from: SocketAddr,
+    },
     /// The peer closed the connection or we got an error.
-    PeerDisconnected { from: SocketAddr },
+    PeerDisconnected {
+        /// Remote address of the closed connection.
+        from: SocketAddr,
+    },
     /// A parsed packet from a specific peer.
     Packet {
+        /// Remote address of the connection the packet came on.
         from: SocketAddr,
+        /// The parsed packet.
         packet: Box<IncomingPacket>,
     },
 }
@@ -160,10 +168,13 @@ pub enum ServerEvent {
 /// Error of a targeted send to one peer.
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
+    /// No connected peer has this address.
     #[error("no such peer {0}")]
     PeerNotFound(SocketAddr),
+    /// The peer's handler ended before the bytes were enqueued.
     #[error("peer {0} disconnected during send")]
     PeerClosed(SocketAddr),
+    /// The peer's queue stayed full for [`SEND_ENQUEUE_TIMEOUT`].
     #[error("outbound queue for {0} full for {secs}s (peer not reading)", secs = SEND_ENQUEUE_TIMEOUT.as_secs())]
     EnqueueTimeout(SocketAddr),
 }

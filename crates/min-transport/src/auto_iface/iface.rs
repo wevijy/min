@@ -53,13 +53,18 @@ pub fn find_link_local(ifname: &str) -> io::Result<(Ipv6Addr, u32)> {
 /// "works on my machine" becomes the whole proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IfaceCandidate {
+    /// System interface name, e.g. `wlan0`.
     pub name: String,
+    /// The interface's first link-local IPv6 address.
     pub addr: Ipv6Addr,
+    /// System interface index.
     pub index: u32,
     /// `IFF_POINTOPOINT`. VPN/tunnel: it has no L2 segment on which
     /// neighbours are searched for.
     pub is_p2p: bool,
+    /// Loopback interface; never suitable.
     pub is_loopback: bool,
+    /// Operational status reported as down; never suitable.
     pub is_down: bool,
 }
 
@@ -203,14 +208,22 @@ pub fn find_all_auto_interfaces() -> io::Result<Vec<(String, Ipv6Addr, u32)>> {
 pub enum AddressEvent {
     /// The interface address has changed. Before item 3 closed, this was a silent death of
     /// discovery, indistinguishable from "no neighbours nearby".
-    Changed { from: Ipv6Addr, to: Ipv6Addr },
+    Changed {
+        /// The previously known address.
+        from: Ipv6Addr,
+        /// The address now on the interface.
+        to: Ipv6Addr,
+    },
     /// The interface no longer has a link-local address. We deliberately do NOT forget the last
     /// known address (mirrors the reference: `AutoInterface.py:405-446`, where an empty answer
     /// from `list_addresses` also leaves `adopted_interfaces` as is) — otherwise there would be
     /// nothing to announce.
     Vanished,
     /// The address has reappeared after [`AddressEvent::Vanished`].
-    Restored { to: Ipv6Addr },
+    Restored {
+        /// The address now on the interface.
+        to: Ipv6Addr,
+    },
 }
 
 /// Watcher of our own link-local address.

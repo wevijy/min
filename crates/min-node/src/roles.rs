@@ -27,8 +27,11 @@
 /// (wire stability matters more than matching `Ord`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
+    /// The holder of the owner-binding key; highest rank.
     Owner,
+    /// A member the role registry raises above `Member`.
     Admin,
+    /// Anyone absent from the owner binding and the registry; lowest rank.
     Member,
 }
 
@@ -71,10 +74,15 @@ impl Role {
 /// extensible. `PromoteDemote` covers both promotion and demotion of a role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// Add someone to the group; a `Member` may only in an `Open` group.
     Invite,
+    /// Remove a member of the same or a lower rank; Owner/Admin only.
     Kick,
+    /// Post a message; a `Member` may only in a `Group`, not a `Channel`.
     Write,
+    /// React to a message; every role may.
     Reaction,
+    /// Change the role of a strictly lower rank; Owner/Admin only.
     PromoteDemote,
 }
 
@@ -83,7 +91,9 @@ pub enum Action {
 /// of the migration = `Closed` (current behaviour: invites are owner-driven).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Openness {
+    /// Only Owner/Admin invite.
     Closed,
+    /// Any member invites.
     Open,
 }
 
@@ -113,14 +123,18 @@ impl Openness {
 /// the caller passes it into [`can`] for the write check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKind {
+    /// Every member writes.
     Group,
+    /// Only Owner/Admin write; members read.
     Channel,
 }
 
 /// Group context for [`can`]: openness (invite) + type (write).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupCtx {
+    /// Who may invite.
     pub openness: Openness,
+    /// Who may write.
     pub kind: GroupKind,
 }
 

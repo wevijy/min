@@ -51,6 +51,7 @@ pub type TraceSink = tokio::sync::mpsc::UnboundedSender<TraceRecord>;
 pub struct TraceRecord {
     /// Virtual time of the event, ms from `SimNet::new`.
     pub t: u64,
+    /// What happened; flattened into the line with its `ev` tag.
     #[serde(flatten)]
     pub event: TraceEvent,
 }
@@ -86,15 +87,20 @@ pub enum PktOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PktClass {
+    /// Announce, periodic or a path response.
     Announce,
+    /// Data packet: LXMF and all intra-link traffic.
     Data,
+    /// Path request.
     PathRequest,
     /// SIM-FIND-10: `LinkRequest` and `LinkProof` are SPLIT. The merged class
     /// `Link` hid exactly the difference needed to attribute the storm:
     /// LR has relay dedup (`TagCache`), LP did not. While the class was
     /// one, "Link = 77% of the air" did not point to the culprit.
     LinkRequest,
+    /// Link proof, the answer to a `LinkRequest`.
     LinkProof,
+    /// PROOF of a packet or of LXMF delivery.
     Proof,
     /// Fragment of the pre-Link PQ handshake.
     Preauth,
@@ -210,17 +216,36 @@ impl PktCtx {
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum TraceEvent {
     /// Node spawned.
-    NodeUp { node: u32 },
+    NodeUp {
+        /// Index of the node.
+        node: u32,
+    },
     /// Edge raised (`SimNet::connect`, including schedule).
-    LinkUp { a: u32, b: u32 },
+    LinkUp {
+        /// One end of the edge.
+        a: u32,
+        /// The other end of the edge.
+        b: u32,
+    },
     /// Edge torn down (`SimNet::disconnect`, including schedule).
-    LinkDown { a: u32, b: u32 },
+    LinkDown {
+        /// One end of the edge.
+        a: u32,
+        /// The other end of the edge.
+        b: u32,
+    },
     /// Transport packet (emitted with `--trace packets`).
     Pkt {
+        /// Transmitting node.
         from: u32,
+        /// Receiving node; a broadcast yields one record per neighbour.
         to: u32,
+        /// Packet length on the wire, bytes.
         bytes: u64,
+        /// What became of the packet on this edge.
         outcome: PktOutcome,
+        /// Transmission-to-arrival delay, virtual ms; `0` when the packet was
+        /// dropped before it was scheduled.
         delay_ms: u64,
         /// P0 (schema 2): transmission class — the share of service traffic on the air.
         class: PktClass,
@@ -236,35 +261,58 @@ pub enum TraceEvent {
     },
     /// Workload sent a message.
     LxmfSent {
+        /// Sending node.
         node: u32,
+        /// Marker that identifies the send in the payload.
         send_id: String,
+        /// Recipient node.
         to: u32,
+        /// Requested payload size, bytes.
         bytes: u64,
     },
     /// Workload message delivered to the recipient.
     LxmfDelivered {
+        /// Recipient node.
         node: u32,
+        /// Marker of the delivered send.
         send_id: String,
+        /// From the send command to receipt, virtual ms.
         latency_ms: u64,
     },
     /// Node accepted an announce (hex dest-hash of the source).
-    AnnounceRx { node: u32, dest: String },
+    AnnounceRx {
+        /// Receiving node.
+        node: u32,
+        /// Hex destination hash the announce is for.
+        dest: String,
+    },
     /// P0: bytes went to the transport (`SendStatus::Sending`). Separates "did not
     /// leave the node" from "left and was lost" — without this both situations
     /// looked the same (`sent` without `delivered`).
-    LxmfSending { node: u32, send_id: String },
+    LxmfSending {
+        /// Sending node.
+        node: u32,
+        /// Marker of the send.
+        send_id: String,
+    },
     /// P0: the send ended with a terminal error
     /// (`SendStatus::Failed`). An explicit refusal ≠ a silent loss.
     LxmfFailed {
+        /// Sending node.
         node: u32,
+        /// Marker of the send.
         send_id: String,
+        /// The failure reason the node reported.
         reason: String,
     },
     /// P0: establishing the secure session failed. The main cause of
     /// non-delivery on the secure path (default since P1b).
     SecureFailed {
+        /// Node that tried to establish the session.
         node: u32,
+        /// Hex destination hash of the peer.
         dest: String,
+        /// The failure reason the node reported.
         reason: String,
     },
 }
@@ -272,10 +320,15 @@ pub enum TraceEvent {
 /// `summary.json` — metadata + aggregates of one run.
 #[derive(Debug, Clone, Serialize)]
 pub struct SummaryJson {
+    /// [`SCHEMA_VERSION`] the artifact was written with.
     pub schema_version: u32,
+    /// Scenario name.
     pub name: String,
+    /// Scenario seed of the run.
     pub seed: u64,
+    /// Number of nodes.
     pub nodes: u32,
+    /// Run duration from the scenario, virtual ms.
     pub duration_ms: u64,
     /// `SIM-PROBE-NOT-A-RELIABILITY-SCENE`: whether delivery is meaningful as a
     /// metric for this scene (see [`crate::Scenario::delivery_is_metric`]).
@@ -284,8 +337,11 @@ pub struct SummaryJson {
     /// The struct is only serialised, so no default is needed: the value
     /// always comes from the scenario.
     pub delivery_is_metric: bool,
+    /// One entry per node, in node order.
     pub node_meta: Vec<NodeMeta>,
+    /// Edges of the initial topology, overrides applied.
     pub edges: Vec<EdgeMeta>,
+    /// Packet-level aggregates of the run.
     pub transport: TransportSummary,
     /// `None` for `Workload::None`.
     pub e2e: Option<WorkloadReport>,
@@ -301,8 +357,10 @@ pub struct SummaryJson {
     pub medium: Option<crate::medium::MediumReport>,
 }
 
+/// One node in `summary.json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeMeta {
+    /// Node index (`NodeId`).
     pub id: u32,
     /// Hex LXMF delivery dest-hash.
     pub dest_hash: String,
@@ -311,18 +369,27 @@ pub struct NodeMeta {
     pub pos: Option<[f64; 2]>,
 }
 
+/// One edge of the initial topology in `summary.json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct EdgeMeta {
+    /// One end of the edge.
     pub a: u32,
+    /// The other end of the edge.
     pub b: u32,
+    /// Channel model of the edge.
     pub link: LinkModel,
 }
 
+/// Transport aggregates in `summary.json`, taken from [`SimReport`].
 #[derive(Debug, Clone, Serialize)]
 pub struct TransportSummary {
+    /// Packets delivered ([`SimReport::delivered`]).
     pub delivered: u64,
+    /// Packets lost ([`SimReport::lost`]).
     pub lost: u64,
+    /// Bytes of delivered packets ([`SimReport::bytes_on_wire`]).
     pub bytes_on_wire: u64,
+    /// Delivery latency percentiles; absent without deliveries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<LatencyStats>,
     /// schema 5: how many TRANSMISSIONS of each mechanism went on the air. Counted
@@ -335,6 +402,7 @@ pub struct TransportSummary {
 }
 
 impl TransportSummary {
+    /// Copy the aggregates out of a `SimNet` report.
     pub fn from_report(report: &SimReport) -> Self {
         Self {
             delivered: report.delivered,

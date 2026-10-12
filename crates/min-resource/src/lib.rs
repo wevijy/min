@@ -22,6 +22,8 @@
 //! State-machine constants live in [`consts`] (SDU, window and timeout
 //! derivations written once, against drift).
 
+#![warn(missing_docs)]
+
 pub mod compress;
 pub mod consts;
 pub mod hash;

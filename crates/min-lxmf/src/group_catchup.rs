@@ -34,14 +34,20 @@ pub const GROUP_CATCHUP_PER_MSG_LEN: usize = 12;
 /// One message of a catch-up: its sender's stamp and the body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatchupMessage {
+    /// The stamp the sender set when the message was first sent, in Unix
+    /// milliseconds; every copy of the message carries the same one.
     pub msg_ts_ms: i64,
+    /// The message body, opaque to this codec.
     pub body: Vec<u8>,
 }
 
 /// A decoded `min:group_catchup`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupCatchup {
+    /// The MLS group id the messages belong to; non-empty, at most
+    /// [`MAX_GROUP_ID_BYTES`].
     pub group_id: Vec<u8>,
+    /// The carried messages, `1..=MAX_GROUP_CATCHUP_MSGS` of them.
     pub messages: Vec<CatchupMessage>,
 }
 
@@ -49,12 +55,22 @@ pub struct GroupCatchup {
 /// caller must split, so the builder names it instead of dropping the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GroupCatchupError {
+    /// The group id is empty or longer than [`MAX_GROUP_ID_BYTES`]; carries
+    /// its length.
     #[error("group id of {0} B is empty or over the cap")]
     GroupId(usize),
+    /// The message count is outside `1..=MAX_GROUP_CATCHUP_MSGS`; carries
+    /// the count.
     #[error("{0} messages in one catch-up; 1..={max} allowed", max = MAX_GROUP_CATCHUP_MSGS)]
     Count(usize),
+    /// The encoded value is longer than [`MAX_GROUP_CATCHUP_BYTES`].
     #[error("catch-up is {len} B, over the {cap} B cap of `min:group_catchup`")]
-    TooLarge { len: usize, cap: u64 },
+    TooLarge {
+        /// Encoded length of the catch-up, in bytes.
+        len: usize,
+        /// The cap it exceeded, in bytes.
+        cap: u64,
+    },
 }
 
 impl GroupCatchup {

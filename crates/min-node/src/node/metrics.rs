@@ -183,7 +183,9 @@ pub struct Metrics {
     /// "we were announced a dozen of a megabyte each" have different cures, and one ceiling catches
     /// not what the other does.
     pub resource_rx_refused_oversize: AtomicU64,
+    /// Incoming Resources refused because the Link already has `MAX_INCOMING_RESOURCES` live receivers.
     pub resource_rx_refused_sessions: AtomicU64,
+    /// Incoming Resources refused because the Link's `MAX_INCOMING_BYTES` budget of declared bytes is spent.
     pub resource_rx_refused_bytes: AtomicU64,
     /// `LINK-BUDGET-PRODUCT`: incoming Resources that REACHED `accept`.
     ///
@@ -518,6 +520,7 @@ pub struct Metrics {
     /// A non-zero refusal with an unchanged mirror is the only sign by which the RAM/disk
     /// divergence at startup is measurably visible at all.
     pub opportunistic_restore_refused: AtomicU64,
+    /// Held incoming messages refused by the ceiling when restored at startup.
     pub held_inbound_restore_refused: AtomicU64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS`: an incoming message is NOT held, because this
     /// sender already has a full queue (`MAX_HELD_PER_SENDER`).
@@ -1176,49 +1179,80 @@ impl Metrics {
 /// affect the FFI path.
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct MetricsSnapshot {
+    /// Incoming LXMF messages delivered to the application.
     pub rx: u64,
+    /// Outgoing messages put on the wire, one per send.
     pub tx: u64,
+    /// UI events lost to an overflow of the bounded events lane.
     pub dropped: u64,
+    /// Incoming messages deferred to the sealed spool while the DEK was locked.
     pub spooled: u64,
+    /// Resource packets re-sent by the watchdog tick on a part timeout.
     pub resource_retransmits: u64,
     /// `PKT-F1` (see the same-named fields of [`Metrics`]).
     pub resource_proof_knocks: u64,
+    /// Repeated Resource proofs sent by the receiver from its finished-transfer trace.
     pub resource_proof_echoes: u64,
     /// P0 capacity (see the same-named fields of [`Metrics`]).
     pub announce_rx: u64,
+    /// Foreign announces dropped by the per-source limiter before verification.
     pub announce_rx_rate_limited: u64,
+    /// Own announces held back by the announce lane cap.
     pub announce_tx_capped: u64,
+    /// Announces relayed further by flooding.
     pub announce_relayed: u64,
+    /// Total recipients of relayed announces, i.e. the flood cost in transmissions.
     pub announce_relay_fanout: u64,
+    /// Path table entries evicted by the `MAX_KNOWN_DESTINATIONS` cap.
     pub path_evictions: u64,
     /// `SIM-FIND-13-S3` outcomes of the bundle pull (see the same-named fields of [`Metrics`]).
     pub pq_bundle_pull_started: u64,
+    /// Bundle pulls whose Link came up and whose request went out.
     pub pq_bundle_pull_requested: u64,
+    /// Foreign bundle requests that reached this node, before any check.
     pub pq_bundle_request_rx: u64,
+    /// Foreign bundle requests this node answered with a Resource.
     pub pq_bundle_request_served: u64,
+    /// Bundle pulls that reached the verified key binding.
     pub pq_bundle_pull_bound: u64,
+    /// Bundle pulls that expired before their Link came up.
     pub pq_bundle_pull_timeout_handshake: u64,
+    /// Bundle pulls that expired during the bundle transfer.
     pub pq_bundle_pull_timeout_transfer: u64,
+    /// Parts collected by expired bundle transfers and discarded with them.
     pub pq_bundle_parts_discarded: u64,
+    /// Parts the same expired transfers needed in total; the denominator of [`Self::pq_bundle_parts_discarded`].
     pub pq_bundle_parts_expected: u64,
     /// `PKT-F16` (see the same-named field of [`Metrics`]).
     pub link_proof_timeout: u64,
     /// `PKT-F20` breakdown of Resource-REQs and restarts (see the same-named fields
     /// [`Metrics`]).
     pub resource_rx_timeout_requests: u64,
+    /// Resource part requests sent while a receive was progressing (window closed or a hashmap continuation).
     pub resource_rx_window_requests: u64,
+    /// Incoming Resources abandoned after `MAX_RETRIES`, with a cancel sent to the sender.
     pub resource_rx_gave_up: u64,
+    /// Outgoing Resources cancelled by the receiver.
     pub resource_tx_rejected: u64,
+    /// Incoming Resources refused because the declared size exceeds what an honest sender can produce.
     pub resource_rx_refused_oversize: u64,
+    /// Incoming Resources refused because the Link already has `MAX_INCOMING_RESOURCES` live receivers.
     pub resource_rx_refused_sessions: u64,
+    /// Incoming Resources refused because the Link's `MAX_INCOMING_BYTES` budget of declared bytes is spent.
     pub resource_rx_refused_bytes: u64,
     /// `LINK-BUDGET-PRODUCT` (see the same-named fields of [`Metrics`]).
     pub resource_rx_accepted: u64,
+    /// Peak markup bytes held by incoming Resource transfers across all Links (a gauge).
     pub resource_rx_markup_bytes_max: u64,
+    /// Peak declared body bytes of incoming Resource transfers across all Links (a gauge).
     pub resource_rx_declared_bytes_max: u64,
+    /// Incoming Resources refused by the node-wide receive budget.
     pub resource_rx_refused_global: u64,
+    /// Last observed count of divergences between the global receive budget's level and its map; zero means the level is honest.
     pub resource_rx_budget_drift: u64,
+    /// Outgoing Resources started under a send-queue row; with [`Self::resource_tx_readvertised`] it sums to the advertisements sent.
     pub resource_tx_started: u64,
+    /// Advertisements of an outgoing Resource repeated because the transfer had not started.
     pub resource_tx_readvertised: u64,
     /// `BUNDLE-B-LAZY-PULL` (see the same-named field of [`Metrics`]).
     pub offline_seal_no_prekey: u64,
@@ -1233,6 +1267,7 @@ pub struct MetricsSnapshot {
     pub offline_seal_node_declines: u64,
     /// See [`Self::offline_seal_no_node`].
     pub offline_seal_recipient_unknown: u64,
+    /// Times a message was reported outward as waiting for its addressee.
     pub offline_wait_surfaced: u64,
     /// `QUEUE-1` (see the same-named field of [`Metrics`]).
     pub opportunistic_dropped_overflow: u64,
@@ -1243,100 +1278,189 @@ pub struct MetricsSnapshot {
     pub group_meta_refused_over_cap: u64,
     /// TASK-170 §5 (see the fields of the same name in [`Metrics`]).
     pub group_decrypt_failed_past: u64,
+    /// Group messages refused because their generation is past the forward window.
     pub group_decrypt_failed_future: u64,
+    /// Group messages refused because they belong to another epoch.
     pub group_decrypt_failed_epoch: u64,
+    /// Group messages refused for any other decryption reason.
     pub group_decrypt_failed_other: u64,
+    /// MLS generations spent on group messages, one per encryption by a group session.
     pub group_mls_encrypted: u64,
+    /// Live group messages dropped because this node does not hold the group yet.
     pub group_msg_unknown_group: u64,
+    /// Member copies of group messages dropped at the sender for lack of a path to the member.
     pub group_fanout_no_path: u64,
+    /// Copies of group messages handed to a storage node for a member that showed no life.
     pub group_parked_on_node: u64,
+    /// Copies meant for parking that could not be sealed or that no storage node took.
     pub group_park_lost: u64,
+    /// New group meta cuts refused because every reassembly buffer is taken.
     pub group_frag_refused_full: u64,
+    /// Entries evicted from the in-memory group dedup set while younger than the catch-up age limit.
     pub group_dedup_mem_evicted_young: u64,
+    /// Catch-ups dropped because they were signed for another destination.
     pub group_catchup_wrong_dest: u64,
+    /// Catch-up messages dropped as older than `GROUP_CATCHUP_MAX_AGE_MS`.
     pub group_catchup_stale: u64,
+    /// Catch-up messages kept by a node and taken although older than `GROUP_CATCHUP_MAX_AGE_MS`, so they may show twice.
     pub group_catchup_past_dedup: u64,
+    /// Catch-ups dropped because this node does not hold the group yet.
     pub group_catchup_unheld: u64,
+    /// Held catch-ups of a stranger evicted by a bound.
     pub group_catchup_held_evicted_stranger: u64,
+    /// Held catch-ups evicted because their sender held the largest share.
     pub group_catchup_held_evicted_share: u64,
+    /// Held catch-ups evicted by a newer one from the same sender.
     pub group_catchup_held_evicted_age: u64,
+    /// Held catch-ups expired because the sender did not become a leaf within `GROUP_CATCHUP_HOLD_TTL_MS`.
     pub group_catchup_held_expired_ttl: u64,
+    /// Held catch-ups dropped because this node left the group.
     pub group_catchup_held_expired_left: u64,
+    /// Pair transfers whose binding signature failed; the message is still processed.
     pub pair_bind_rejected: u64,
+    /// Pair transfers refused as established before the acceptance window.
     pub pair_refused_too_old: u64,
+    /// Pair transfers refused as established beyond the allowed clock skew.
     pub pair_refused_in_future: u64,
+    /// Pair transfers refused because the sender is blocked.
     pub pair_refused_blocked: u64,
+    /// Pair transfers whose id is already held under another seed; not acked.
     pub pair_id_collision: u64,
+    /// Pair transfers refused as older than the sender's held pairs.
     pub pair_refused_older: u64,
+    /// Pair transfers refused because the sender's trust level has no room left.
     pub inbound_pair_refused_full: u64,
+    /// Held pairs of a stranger evicted by a new one.
     pub inbound_pair_evicted_stranger: u64,
+    /// Held pairs of a co-member evicted by a new one.
     pub inbound_pair_evicted_co_member: u64,
+    /// Held pairs of a contact evicted by a new one.
     pub inbound_pair_evicted_contact: u64,
+    /// Pair bodies refused because they opened under the legacy epoch-0 key.
     pub pair_refused_legacy_epoch: u64,
+    /// Pair transfers refused because their message is unverified or waits for the sender's bundle.
     pub pair_refused_unverified: u64,
+    /// Pairs held together with a message that waits for the sender's bundle.
     pub pair_held: u64,
+    /// Pair acks sent over the Link the transfer came by.
     pub pair_ack_sent_link: u64,
+    /// Pair acks sent as a single Data packet to the sender's LXMF address.
     pub pair_ack_sent_single: u64,
+    /// Pair re-acks withheld because the peer was acked less than `PAIR_REACK_MIN_MS` ago.
     pub pair_ack_throttled: u64,
+    /// Receipts sent that an SPK is alive, for a pair opened but not taken.
     pub pair_alive_sent: u64,
+    /// Alive receipts withheld because the sender got one less than `PAIR_REACK_MIN_MS` ago.
     pub pair_alive_throttled: u64,
+    /// Acks of a sender's live pairs repeated over a Link it raised.
     pub pair_reack_sent_link: u64,
+    /// Classic Links raised by the sender to carry a pair envelope.
     pub pair_carry_link_raised: u64,
+    /// Pair envelopes sent on a Link raised to carry them.
     pub pair_carry_sent_direct: u64,
+    /// Pair envelopes sent via the storage node after the direct Link got no proof.
     pub pair_carry_sent_node: u64,
+    /// Pair envelopes lost on a leg (cap, no proof and no node, or a bad proof).
     pub pair_carry_lost: u64,
+    /// Pair envelopes waiting for a slot to raise their Link.
     pub pair_carry_waiting: u64,
+    /// Times the sender asked its storage node about a waiting peer's bundle.
     pub bundle_cached_asked: u64,
+    /// Cached bundle answers that bound.
     pub bundle_cached_bound: u64,
+    /// Bundle part B refused as beyond the future ceiling, from any source.
     pub bundle_part_b_future: u64,
+    /// Bundle part B refused as older than the held one, from any source.
     pub bundle_part_b_rollback: u64,
+    /// Client bundle pushes refused by a storage node whose table is full of recent clients.
     pub bundle_cache_refused_full: u64,
+    /// Bundle requests answered busy (`0xCA`) because the requester is past its share.
     pub bundle_busy_sent: u64,
+    /// Busy answers (`0xCA`) received on this node's bundle pull or question.
     pub bundle_busy_heard: u64,
+    /// Times a member of a shared group was asked about a waiting peer's bundle.
     pub bundle_member_asked: u64,
+    /// Roster invites pushed again while their question is still open.
     pub roster_invite_repeat: u64,
+    /// Roster invites refused because their owners are at their limit of open questions.
     pub roster_invite_refused: u64,
+    /// Sends put to wait for the peer's bundle.
     pub needs_bundle_queued: u64,
+    /// Waiting sends released once the peer's bundle was sealed.
     pub needs_bundle_released: u64,
+    /// Waiting sends dropped past their term.
     pub needs_bundle_dropped_ttl: u64,
+    /// Sends refused by the per-peer or byte ceiling of the waiting queue.
     pub needs_bundle_dropped_cap: u64,
+    /// Waiting group messages dropped because the group was gone at release.
     pub needs_bundle_dropped_group: u64,
+    /// Waiting group messages dropped because the peer is no longer a member.
     pub needs_bundle_dropped_member: u64,
+    /// Catch-ups the builder refused as too large.
     pub group_catchup_too_large: u64,
+    /// Unproven messages evicted by their peer's cap.
     pub pair_unproven_evicted: u64,
+    /// Unproven messages evicted by the byte ceiling.
     pub pair_unproven_evicted_bytes: u64,
+    /// Messages not recorded as unproven because the registry is full of peers.
     pub pair_unproven_overflow: u64,
+    /// Unique resend bytes the unproven registry holds now (a gauge).
     pub pair_unproven_bytes: u64,
+    /// Epoch of this node's own prekey slot that part B carries now (a gauge).
     pub own_prekey_epoch: u64,
+    /// Pairs found dead (unproven past the wait while the peer showed life) and dropped.
     pub pair_dead: u64,
+    /// Messages sent again after their pair died.
     pub pair_resent: u64,
+    /// SPKs found stale, so part B is pulled from the peer.
     pub pair_spk_stale: u64,
+    /// Group messages not resent because their group is gone.
     pub pair_resend_dropped_group: u64,
+    /// Group messages not resent because the peer is no longer a member.
     pub pair_resend_dropped_member: u64,
+    /// Undecryptable group messages named back to their carriers in a sent NACK.
     pub group_nack_named: u64,
+    /// Undecryptable group messages left unnamed (NACK queue full, no path, or send dropped).
     pub group_nack_unnamed: u64,
+    /// Group messages resent as a catch-up in answer to a NACK.
     pub group_nack_resent: u64,
+    /// NACK-named group messages not resent.
     pub group_nack_refused: u64,
+    /// Acks that confirmed an outbound pair.
     pub pair_ack_confirmed: u64,
+    /// Acks naming no outbound pair or carrying a wrong tag.
     pub pair_ack_unmatched: u64,
+    /// Alive receipts that cleared transfers from their SPK's misses.
     pub pair_alive_taken: u64,
+    /// One-packet envelopes opened under a live inbound pair.
     pub pair_envelope_opened: u64,
+    /// Packets neither classic nor under a live pair.
     pub pair_envelope_unknown_pair: u64,
+    /// Envelopes whose LXMF source is not their pair's sender.
     pub pair_envelope_source_mismatch: u64,
     /// `QUEUE-1` (see the same-named field of [`Metrics`]).
     pub opportunistic_dropped_no_path: u64,
     /// `A5-OPPORTUNISTIC-HOLD-LIMITS` (see the same-named fields of [`Metrics`]).
     pub opportunistic_dropped_expired: u64,
+    /// Held sends actually released after their peer was bound.
     pub opportunistic_released: u64,
     /// TASK-234 (see the field of the same name on [`Metrics`]).
     pub welcome_relay_forwarded: u64,
+    /// Held sends not released at binding because the bound identity did not assemble.
     pub opportunistic_release_deferred: u64,
+    /// Held outgoing sends refused by the ceiling when restored at startup.
     pub opportunistic_restore_refused: u64,
+    /// Held incoming messages refused by the ceiling when restored at startup.
     pub held_inbound_restore_refused: u64,
+    /// Incoming messages not held because the sender's queue is full (`MAX_HELD_PER_SENDER`).
     pub held_inbound_refused_depth: u64,
+    /// Incoming messages not held because `MAX_HELD_SENDERS` other senders are already held.
     pub held_inbound_refused_senders: u64,
+    /// Incoming messages not held by size: over `MAX_HELD_WIRE` or past the `MAX_HELD_BYTES` budget.
     pub held_inbound_refused_size: u64,
+    /// Incoming messages not held because their signature does not match the declared sender's card key.
     pub held_inbound_refused_forged: u64,
+    /// Held incoming messages dropped on `HELD_INBOUND_TTL` expiry, counted per message.
     pub held_inbound_expired: u64,
     /// `QUEUE-2` (see the same-named field of [`Metrics`]).
     pub transport_dropped_frames: u64,
@@ -1363,6 +1487,7 @@ pub struct MetricsSnapshot {
     pub prop_ingest_refused_admission: u64,
     /// `COLD-START-STALL-UNDER-LOSS` (see the same-named field of [`Metrics`]).
     pub ratchet_hs_exhausted: u64,
+    /// 1-1 sessions dropped because the peer sealed under a spent generation.
     pub ratchet_stale_sender: u64,
     /// `PROP-PEER-SYNC-DRIVER` — rounds, sessions and bodies of the sync with peers (see
     /// the same-named fields of [`Metrics`]). Zero on any of them reads as
@@ -1402,6 +1527,7 @@ pub struct MetricsSnapshot {
     pub prop_peer_offers_denied: u64,
     /// `DELIVERY-REDRIVE-POLICY` (see the same-named fields of [`Metrics`]).
     pub delivery_redrive_backoff: u64,
+    /// Rows taken off backoff by an announce while their ACK wait window is still open.
     pub delivery_redrive_ack_window: u64,
     /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED` — four silent gates
     /// (see the same-named fields of [`Metrics`]). Zero on any of them reads as
@@ -1441,40 +1567,75 @@ pub struct MetricsSnapshot {
     pub relay_duplicate_link_request: u64,
     /// `LINK-PQ-UPGRADE` (see the fields of the same name in [`Metrics`]).
     pub link_pq_upgrade_started: u64,
+    /// Link upgrades that switched the Link to the upgraded keys.
     pub link_pq_upgrade_ok: u64,
+    /// Upgrade announces the responder did not admit.
     pub link_pq_announce_not_admitted: u64,
+    /// Upgrade announces the initiator sent again, freshly sealed.
     pub link_pq_announce_resent: u64,
+    /// Upgrades failed because the responder never acked the announce in time.
     pub link_pq_failed_announce_unacked: u64,
+    /// Upgrades failed because the announce ack echoed another `m1_len`.
     pub link_pq_failed_ack_mismatch: u64,
+    /// Upgrades failed because a later stage ran out of time or the Link proof never came.
     pub link_pq_failed_timeout: u64,
+    /// Upgrades failed because receiving an expected upgrade message failed.
     pub link_pq_failed_resource_rx: u64,
+    /// Upgrades failed because a recognised upgrade message did not parse.
     pub link_pq_failed_codec: u64,
+    /// Upgrades failed because the peers share no upgrade version.
     pub link_pq_failed_no_common_version: u64,
+    /// Upgrades failed because the initiator's address is not the claimed peer address.
     pub link_pq_failed_claim_mismatch: u64,
+    /// Upgrades failed because the responder's signature did not verify.
     pub link_pq_failed_bad_responder_sig: u64,
+    /// Upgrades failed because the responder's identity does not recompute to its destination.
     pub link_pq_failed_responder_addr_mismatch: u64,
+    /// Upgrades failed because the initiator's signature did not verify.
     pub link_pq_failed_bad_initiator_sig: u64,
+    /// Upgrades failed because the final message did not open under the handshake key.
     pub link_pq_failed_aead: u64,
+    /// Upgrades failed on a degenerate X25519 half.
     pub link_pq_failed_degenerate_x25519: u64,
+    /// Upgrades refused because the previous hop's anonymous budget is spent.
     pub link_pq_failed_budget_anon: u64,
+    /// Upgrades refused because the claimed peer's budget is spent.
     pub link_pq_failed_budget_peer: u64,
+    /// Upgrades refused because the budget of the initiator named by a lane ticket is spent.
     pub link_pq_failed_budget_known: u64,
+    /// Upgrades refused by the node-wide anonymous ceiling.
     pub link_pq_failed_budget_anon_global: u64,
+    /// Upgrades refused by the node-wide ceiling of known lanes.
     pub link_pq_failed_budget_known_global: u64,
+    /// Upgrades failed because the Link died under them.
     pub link_pq_failed_link_closed: u64,
+    /// Upgrades where the initiator asked for the responder's part A because only its core identity was known.
     pub link_pq_responder_key_inline: u64,
+    /// Upgrades not attempted because the initiator has no key of the responder.
     pub link_pq_peer_unknown: u64,
+    /// Peer claims with no proved identity of the claimed address.
     pub link_pq_claim_unverifiable: u64,
+    /// Lane tickets the responder did not issue or that expired; the request falls to the anonymous budget.
     pub link_pq_ticket_unknown: u64,
+    /// Lane tickets the responder issued; the request spends the known budget.
     pub link_pq_ticket_known: u64,
+    /// Peer claims the proved identity did not sign.
     pub link_pq_claim_bad: u64,
+    /// Packets refused by the upgrade quarantine.
     pub link_pq_quarantine_drops: u64,
+    /// Packets on an upgraded Link that the upgraded keys do not open.
     pub link_pq_unopened_after_switch: u64,
+    /// Ratchet frames dropped because they arrived on a Link that is not upgraded.
     pub link_pq_classic_ratchet_drop: u64,
+    /// Plain LXMF Resources not delivered because they arrived on a Link that is not upgraded.
     pub link_pq_classic_lxmf_drop: u64,
+    /// Restores refused because the upgrade proved a different peer than the restore marker named.
     pub link_pq_restore_peer_mismatch: u64,
+    /// Times `allow_unstamped` was withheld from a classically bound peer core.
     pub link_identify_peer_core_classic: u64,
+    /// Honest late copies of an upgrade stage already passed.
     pub link_pq_stale_duplicate: u64,
+    /// Announces or acks carrying another `m1_len` where it decides nothing.
     pub link_pq_m1_len_conflict: u64,
     /// `LINK-PQ-UPGRADE` §10 (see [`Metrics`]).
     pub pq_link_responder_disabled: u64,

@@ -24,9 +24,13 @@ use crate::transport::{Transport, TransportAddr, TransportEvent};
 /// (`AutoInterfaceHandle::broadcast` has an inherent method of the same name with a
 /// different signature).
 pub enum Iface {
+    /// A TCP server accepting inbound connections.
     Server(ServerHandle),
+    /// An outbound TCP client connection.
     Client(TcpClientHandle),
+    /// An IPv6 link-local AutoInterface.
     Auto(AutoInterfaceHandle),
+    /// A BLE transport fed by the platform radio.
     Ble(BleTransportHandle),
 }
 

@@ -17,11 +17,14 @@ const LAYOUT_SEED_SALT: u64 = 0x5349_4d4c_4159_4f55; // "SIMLAYOU"
 /// Position of a node on the plane, in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
+    /// X coordinate, metres.
     pub x_m: f64,
+    /// Y coordinate, metres.
     pub y_m: f64,
 }
 
 impl Position {
+    /// Euclidean distance to `other`, metres.
     pub fn distance_m(&self, other: &Position) -> f64 {
         ((self.x_m - other.x_m).powi(2) + (self.y_m - other.y_m).powi(2)).sqrt()
     }
@@ -108,7 +111,9 @@ pub fn layout_positions(
 /// the derived `p(d)` is substituted as `p_frag`.
 #[derive(Debug, Clone, Copy)]
 pub struct RadioProfile {
+    /// Channel every derived link starts from; only its loss is replaced.
     pub base: LinkModel,
+    /// Link radius, metres: no edge beyond it, and `loss_ceil` at it.
     pub max_range_m: f64,
     /// Loss at `d → 0`.
     pub loss_floor: f64,
@@ -121,7 +126,9 @@ pub struct RadioProfile {
 /// Arguments of [`derive_link`] (RORO).
 #[derive(Debug, Clone, Copy)]
 pub struct DeriveLink<'a> {
+    /// Radio profile the link is derived from.
     pub profile: &'a RadioProfile,
+    /// Distance between the two nodes, metres.
     pub distance_m: f64,
 }
 

@@ -100,12 +100,22 @@ const BLE_REASM_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 #[derive(Debug)]
 pub enum BleInbound {
     /// A peer is connected, GATT-MTU negotiated (D2: peer = identity hash).
-    PeerConnected { peer: [u8; ADDRESS_LEN], mtu: u16 },
+    PeerConnected {
+        /// The peer's identity hash.
+        peer: [u8; ADDRESS_LEN],
+        /// Negotiated GATT MTU, in bytes; sets the fragment size for sends.
+        mtu: u16,
+    },
     /// A peer is disconnected (all its addresses; identity level — D2).
-    PeerDisconnected { peer: [u8; ADDRESS_LEN] },
+    PeerDisconnected {
+        /// The peer's identity hash.
+        peer: [u8; ADDRESS_LEN],
+    },
     /// A raw GATT chunk (after the identity handshake; the peer is already known).
     Chunk {
+        /// Identity hash of the sending peer.
         from: [u8; ADDRESS_LEN],
+        /// One fragment, header included, as read from GATT.
         chunk: Vec<u8>,
     },
 }
@@ -147,7 +157,9 @@ impl Drop for QueueSlot {
 /// One outbound chunk FROM the handle TO the radio (to a specific peer).
 #[derive(Debug)]
 pub struct BleOutbound {
+    /// Identity hash of the destination peer.
     pub to: [u8; ADDRESS_LEN],
+    /// One fragment, header included, sized to the peer's MTU.
     pub chunk: Vec<u8>,
     /// An accounting slot in the queue; freed when the radio drops the struct.
     /// Private field: only this module constructs `BleOutbound`, and the slot
@@ -172,7 +184,9 @@ impl Clone for BleOutbound {
 /// The radio side: S3 FFI / `MockBleTransport` hold this in order to
 /// feed inbound and drain outbound.
 pub struct BleRadioPort {
+    /// Where the radio pushes peer events and received chunks.
     pub inbound_tx: mpsc::Sender<BleInbound>,
+    /// Where the radio takes chunks to write to GATT.
     pub outbound_rx: mpsc::Receiver<BleOutbound>,
 }
 

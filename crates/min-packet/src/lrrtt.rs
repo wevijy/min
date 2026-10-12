@@ -22,8 +22,10 @@ use thiserror::Error;
 /// (DataPacket-over-Link). Sending/dispatch = S3b (not here).
 pub const LRRTT_CONTEXT: u8 = 0xFE;
 
+/// Why [`decode_rtt`] rejected a payload.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum LrrttError {
+    /// The payload is not a msgpack f64; carries the reader's error text.
     #[error("LRRTT payload decode failed (expected msgpack f64): {0}")]
     Decode(String),
 }

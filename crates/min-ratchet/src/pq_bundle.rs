@@ -78,49 +78,86 @@ pub const FRESHNESS_LEN: usize = 10;
 /// Length of the Ed25519 signature.
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
 
+/// Why a bundle request, part, cache answer or "busy" answer was refused.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PqBundleError {
+    /// A request or a "busy" answer is not its fixed length.
     #[error("PQ bundle: invalid request length (got {got})")]
-    BadLength { got: usize },
+    BadLength {
+        /// Length received, in bytes.
+        got: usize,
+    },
+    /// The first byte is not the prefix of the message being decoded.
     #[error("PQ bundle: invalid prefix {got:#04x}")]
-    BadPrefix { got: u8 },
+    BadPrefix {
+        /// The first byte received.
+        got: u8,
+    },
+    /// Part A carries another version than [`PQ_BUNDLE_SPLIT_VER`].
     #[error("PQ bundle: unsupported version {got} (supported {PQ_BUNDLE_SPLIT_VER})")]
-    UnsupportedVersion { got: u8 },
+    UnsupportedVersion {
+        /// The version byte received.
+        got: u8,
+    },
     /// The request has its own version (TASK-170 §3.0 S1): a request of
     /// another version carries no challenge and is refused by name.
     #[error("PQ bundle: unsupported request version {got} (supported {PQ_BUNDLE_REQUEST_VER})")]
-    UnsupportedRequestVersion { got: u8 },
+    UnsupportedRequestVersion {
+        /// The version byte received.
+        got: u8,
+    },
     /// The address recomputed from the bundle did not match the requested one. **The main
     /// refusal**: it is exactly this that catches a substitution of the ML-DSA key, the
     /// substitution of someone else's `name_hash`, and replaying the bundle elsewhere.
     #[error("PQ bundle: recomputed destination_hash did not match the requested one")]
     AddressMismatch,
+    /// The core keys, or core keys plus ML-DSA key, do not form a public
+    /// identity.
     #[error("PQ bundle: peer core keys invalid")]
     InvalidPublicKey,
+    /// Part B's Ed25519 signature does not verify.
     #[error("PQ bundle: Ed25519 signature invalid")]
     BadSignature,
+    /// Part B's ML-DSA-65 signature does not verify (the Ed25519 one did).
     #[error("PQ bundle: ML-DSA-65 signature invalid (AND-gate)")]
     BadMldsaSignature,
     /// S4: the length of part A. Deliberately separate from [`PqBundleError::BadLength`] —
     /// "a monolith arrived instead of a part" must be readable in the log, not look
     /// like a broken byte.
     #[error("PQ bundle, part A: invalid length (expected {PQ_BUNDLE_PART_A_WIRE_LEN}, got {got})")]
-    BadPartALength { got: usize },
+    BadPartALength {
+        /// Length received (or `len_a` of a cache answer), in bytes.
+        got: usize,
+    },
+    /// Part B is not [`PQ_BUNDLE_PART_B_WIRE_LEN`] long.
     #[error("PQ bundle, part B: invalid length (expected {PQ_BUNDLE_PART_B_WIRE_LEN}, got {got})")]
-    BadPartBLength { got: usize },
+    BadPartBLength {
+        /// Length received, in bytes.
+        got: usize,
+    },
     /// `PREKEY-ROTATION` S2: part B has its own version since the rotating SPK
     /// went on the wire (hard cutover `ver=2 -> 3`); part A and the request
     /// stay at [`PQ_BUNDLE_SPLIT_VER`], so one shared variant would name the
     /// wrong expected value for one of them.
     #[error("PQ bundle, part B: unsupported version {got} (supported {PQ_BUNDLE_PART_B_VER})")]
-    UnsupportedPartBVersion { got: u8 },
+    UnsupportedPartBVersion {
+        /// The version byte received.
+        got: u8,
+    },
     /// TASK-170 §3.0: length of a cache answer; both parts have fixed sizes.
     #[error(
         "PQ bundle, cache answer: bad length (expected {PQ_BUNDLE_CACHED_WIRE_LEN}, got {got})"
     )]
-    BadCachedLength { got: usize },
+    BadCachedLength {
+        /// Length received, in bytes.
+        got: usize,
+    },
+    /// A request names a part code that is not a [`PqBundleWant`].
     #[error("PQ bundle: unknown requested part code {got:#04x}")]
-    UnknownWant { got: u8 },
+    UnknownWant {
+        /// The part code received.
+        got: u8,
+    },
     /// S4: part B arrived for a peer that does not yet have an ML-DSA key. There is nothing
     /// to check the signature with — part A first.
     #[error("PQ bundle, part B: peer not yet bound (no ML-DSA key) — part A first")]
@@ -232,6 +269,7 @@ impl PqBundleWant {
     const WIRE_PREKEY: u8 = 0x02;
     const WIRE_CACHED: u8 = 0x03;
 
+    /// The one-byte part code of a request.
     pub fn to_wire(self) -> u8 {
         match self {
             Self::Verify => Self::WIRE_VERIFY,
@@ -240,6 +278,8 @@ impl PqBundleWant {
         }
     }
 
+    /// Decode a request's part code; an unknown code is
+    /// [`PqBundleError::UnknownWant`].
     pub fn from_wire(byte: u8) -> Result<Self, PqBundleError> {
         match byte {
             Self::WIRE_VERIFY => Ok(Self::Verify),
@@ -264,8 +304,11 @@ pub const PQ_BUNDLE_SPLIT_REQUEST_WIRE_LEN: usize = 1 + 1 + 1 + ADDRESS_LEN + FR
 /// what lets the asker accept that part B past the forward-only rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PqBundleRequest {
+    /// Address whose bundle is asked for.
     pub wanted: [u8; ADDRESS_LEN],
+    /// Which part is asked for.
     pub want: PqBundleWant,
+    /// The asker's challenge for this pull.
     pub challenge: [u8; FRESHNESS_LEN],
 }
 
@@ -273,7 +316,9 @@ pub struct PqBundleRequest {
 /// address, carries no signatures.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PqBundlePartA {
+    /// The identity's ML-DSA-65 public key.
     pub mldsa_public: [u8; ML_DSA_65_PUB_LEN],
+    /// Name hash of the destination the address is computed from.
     pub name_hash: [u8; NAME_HASH_LEN],
 }
 
@@ -287,6 +332,7 @@ impl std::fmt::Debug for PqBundlePartA {
 }
 
 impl PqBundlePartA {
+    /// Part A of this node for `my_dest`.
     pub fn build(me: &PrivateIdentity, my_dest: &Destination) -> Self {
         Self {
             mldsa_public: me.mldsa_public_bytes(),
@@ -294,6 +340,7 @@ impl PqBundlePartA {
         }
     }
 
+    /// Wire form, [`PQ_BUNDLE_PART_A_WIRE_LEN`] bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQ_BUNDLE_PART_A_WIRE_LEN);
         out.push(PQ_BUNDLE_PART_A_PREFIX);
@@ -303,6 +350,8 @@ impl PqBundlePartA {
         out
     }
 
+    /// Parse the wire form: length, prefix and version only, no
+    /// verification ([`Self::verify`]).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PqBundleError> {
         if bytes.len() != PQ_BUNDLE_PART_A_WIRE_LEN {
             return Err(PqBundleError::BadPartALength { got: bytes.len() });
@@ -351,13 +400,20 @@ impl PqBundlePartA {
 /// unverifiable, and the already received 1964 B would have to be pulled again.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PqBundlePartB {
+    /// Name hash of the owner's destination, part of the signed material.
     pub name_hash: [u8; NAME_HASH_LEN],
+    /// Random bytes, or the asker's challenge when the owner answers about
+    /// itself.
     pub freshness: [u8; FRESHNESS_LEN],
     /// Unix seconds at which the SPK retires (`issued_at + T`).
     pub valid_until: u64,
+    /// X25519 public half of the current SPK.
     pub spk_x25519: [u8; SPK_X25519_LEN],
+    /// ML-KEM-1024 encapsulation key of the current SPK.
     pub spk_mlkem_ek: [u8; MLKEM1024_EK_LEN],
+    /// The owner's Ed25519 signature over the part B signed material.
     pub signature: [u8; SIGNATURE_LEN],
+    /// The owner's ML-DSA-65 signature over the same material.
     pub mldsa_signature: [u8; ML_DSA_65_SIG_LEN],
 }
 
@@ -376,8 +432,11 @@ impl std::fmt::Debug for PqBundlePartB {
 /// `valid_until` orders a peer's keys.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SignedPrekey {
+    /// Unix seconds at which the prekey retires.
     pub valid_until: u64,
+    /// X25519 public half of the prekey.
     pub x25519_pub: [u8; SPK_X25519_LEN],
+    /// ML-KEM-1024 encapsulation key of the prekey.
     pub mlkem_ek: [u8; MLKEM1024_EK_LEN],
 }
 
@@ -421,6 +480,7 @@ impl PqBundlePartB {
         }
     }
 
+    /// Wire form, [`PQ_BUNDLE_PART_B_WIRE_LEN`] bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQ_BUNDLE_PART_B_WIRE_LEN);
         out.push(PQ_BUNDLE_PART_B_PREFIX);
@@ -435,6 +495,8 @@ impl PqBundlePartB {
         out
     }
 
+    /// Parse the wire form: length, prefix and version only, no
+    /// verification ([`Self::verify`]).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PqBundleError> {
         if bytes.len() != PQ_BUNDLE_PART_B_WIRE_LEN {
             return Err(PqBundleError::BadPartBLength { got: bytes.len() });
@@ -544,12 +606,16 @@ pub const PQ_BUNDLE_CACHED_WIRE_LEN: usize =
 /// heard the owner's announce.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PqBundleCached {
+    /// The owner's core public keys (X25519 ‖ Ed25519).
     pub core_pub: [u8; CORE_PUBLIC_LEN],
+    /// The owner's part A.
     pub part_a: PqBundlePartA,
+    /// The owner's part B.
     pub part_b: PqBundlePartB,
 }
 
 impl PqBundleCached {
+    /// Wire form, [`PQ_BUNDLE_CACHED_WIRE_LEN`] bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQ_BUNDLE_CACHED_WIRE_LEN);
         out.push(PQ_BUNDLE_CACHED_PREFIX);
@@ -560,6 +626,8 @@ impl PqBundleCached {
         out
     }
 
+    /// Parse the wire form and both parts, with no verification
+    /// ([`Self::verify`]).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PqBundleError> {
         if bytes.len() != PQ_BUNDLE_CACHED_WIRE_LEN {
             return Err(PqBundleError::BadCachedLength { got: bytes.len() });

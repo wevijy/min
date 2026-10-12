@@ -420,6 +420,8 @@ pub struct IfacVerifyBudget {
 }
 
 impl IfacVerifyBudget {
+    /// A budget admitting at most `capacity` verifies per `window`; the first
+    /// window starts at the first [`Self::try_consume`].
     pub fn new(capacity: u32, window: Duration) -> Self {
         Self {
             capacity,

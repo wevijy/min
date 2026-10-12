@@ -6,6 +6,8 @@
 
 use super::*;
 
+/// Sending side of the node's event lanes: the bounded `events` lane, the
+/// optional unbounded `receipts` lane, and the shared [`Metrics`] counters.
 #[derive(Clone)]
 pub struct EventSink {
     events: mpsc::Sender<NodeEvent>,
@@ -429,6 +431,7 @@ impl EventSink {
         field.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Counts a bundle pull that reached the verified key binding.
     pub fn note_pq_bundle_pull_bound(&self) {
         self.metrics
             .pq_bundle_pull_bound
@@ -741,6 +744,8 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Publishes the registry's cumulative count of handshakes removed on
+    /// exhausted retransmits; `store`, since the registry owns the total.
     pub fn set_ratchet_hs_exhausted(&self, total: u64) {
         self.metrics
             .ratchet_hs_exhausted
@@ -976,6 +981,7 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Counts `count` held sends released after their peer was bound.
     pub fn note_opportunistic_released(&self, count: usize) {
         if count == 0 {
             return;

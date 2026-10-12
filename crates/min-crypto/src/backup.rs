@@ -81,16 +81,24 @@ const BACKUP_ARM_PLACE: &[u8] = b"backup.arm";
 /// HKDF info under which the Argon2id output is mixed with the entropy.
 const AND_KEK_INFO: &[u8] = b"min-backup-and-kek-v2";
 
+/// Why a backup blob could not be opened.
 #[derive(Debug, Error)]
 pub enum BackupError {
+    /// No `MNB1` marker, or the blob ends before its header or its arm.
     #[error("not a backup blob (no MNB1 marker) or truncated")]
     NotBackup,
+    /// The header names a layout version other than the supported one;
+    /// carries that version byte.
     #[error("unsupported backup-blob version: {0}")]
     UnsupportedVersion(u8),
+    /// The arm did not open: the password, the mnemonic or both are wrong.
     #[error("wrong password or mnemonic (which of the two — unknown)")]
     WrongSecrets,
+    /// The arm opened, but the content did not: the blob is corrupted or
+    /// its content was substituted.
     #[error("arm opened, but contents failed HMAC (corruption/substitution)")]
     Corrupt,
+    /// Argon2id refused its parameters or output buffer; carries its message.
     #[error("argon2 error (parameters/buffer): {0}")]
     Kdf(String),
 }

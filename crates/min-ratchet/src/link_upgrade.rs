@@ -281,28 +281,69 @@ pub const PROPAGATION_ASPECT: &str = "propagation";
 /// A recognised message that does not parse. Counter `link_pq_failed_codec`.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CodecError {
+    /// The message is shorter than the header or not the exact length its
+    /// type and version require.
     #[error("link upgrade: {what} is {got} bytes, expected {expected}")]
     BadLength {
+        /// Name of the message being parsed (e.g. `"M2"`).
         what: &'static str,
+        /// Length received, in bytes.
         got: usize,
+        /// Length required, in bytes.
         expected: usize,
     },
+    /// The first byte is not [`LINK_PQ_UPGRADE_MAGIC`].
     #[error("link upgrade: bad magic {got:#04x} in {what}")]
-    BadMagic { what: &'static str, got: u8 },
+    BadMagic {
+        /// Name of the message being parsed.
+        what: &'static str,
+        /// The first byte received.
+        got: u8,
+    },
+    /// The header's type byte names another message than the one expected
+    /// at this step.
     #[error("link upgrade: message type {got:#04x} where {expected:#04x} ({what}) was expected")]
     UnexpectedType {
+        /// Name of the message expected.
         what: &'static str,
+        /// Type byte received.
         got: u8,
+        /// Type byte expected.
         expected: u8,
     },
+    /// The header's version is unknown, or not the version this step is
+    /// bound to.
     #[error("link upgrade: version {got} is not acceptable for {what}")]
-    UnexpectedVersion { what: &'static str, got: u8 },
+    UnexpectedVersion {
+        /// Name of the message being parsed.
+        what: &'static str,
+        /// Version byte received.
+        got: u8,
+    },
+    /// A flag bit in the critical range is set that this version does not
+    /// know.
     #[error("link upgrade: unknown critical flag bits {bits:#04x} in {what}")]
-    UnknownCriticalFlags { what: &'static str, bits: u8 },
+    UnknownCriticalFlags {
+        /// Name of the message being parsed.
+        what: &'static str,
+        /// The unknown critical bits, masked out of the flags byte.
+        bits: u8,
+    },
+    /// M2's part-A-attached bit does not answer what M1 requested.
     #[error("link upgrade: M2 flags {got:#04x} do not match the request {expected:#04x}")]
-    FlagsMismatch { got: u8, expected: u8 },
+    FlagsMismatch {
+        /// M2's flags byte as received.
+        got: u8,
+        /// The part-A-attached bit M1's request calls for (`0` if none).
+        expected: u8,
+    },
+    /// A field of the right length does not decode (key material, part A,
+    /// identity).
     #[error("link upgrade: malformed {what}")]
-    Malformed { what: &'static str },
+    Malformed {
+        /// Name of the field that failed to decode.
+        what: &'static str,
+    },
 }
 
 /// A recognised message that failed a check: the upgrade is `Failed` and the
@@ -311,8 +352,11 @@ pub enum CodecError {
 /// node's.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum UpgradeError {
+    /// A recognised message did not parse.
     #[error(transparent)]
     Codec(#[from] CodecError),
+    /// The local and the peer's version sets share no version this module
+    /// knows.
     #[error("link upgrade: no common version")]
     NoCommonVersion,
     /// Caller error, never a wire outcome: the local destination passed in is
@@ -320,20 +364,35 @@ pub enum UpgradeError {
     /// between M1 and M2.
     #[error("link upgrade: the local destination is not this identity's or this Link's")]
     WrongLocalDestination,
+    /// R: the address recomputed from M3's keys and name is not the one the
+    /// initiator claimed in M1.
     #[error("link upgrade: the initiator's address is not the claimed peer address")]
     ClaimMismatch,
+    /// I: either half of the responder's hybrid signature over TH2 fails.
     #[error("link upgrade: σ_R does not verify")]
     BadResponderSig,
+    /// I: the responder's identity (from the table, or from M2's part A)
+    /// is not PQ-bound or does not recompute to the Link's `dest_R`.
     #[error("link upgrade: the responder's identity does not recompute to dest_R")]
     ResponderAddrMismatch,
+    /// R: either half of the initiator's hybrid signature over TH3 fails.
     #[error("link upgrade: σ_I does not verify")]
     BadInitiatorSig,
+    /// R: M3's AEAD tag does not verify under the handshake key `k_hs`.
     #[error("link upgrade: M3 does not open under k_hs")]
     Aead,
+    /// The X25519 half of the PQXDH exchange gave an all-zero shared secret
+    /// (low-order peer point).
     #[error("link upgrade: degenerate X25519 half")]
     DegenerateX25519,
+    /// I: the ANNOUNCE_ACK echoes another `m1_len` than the ANNOUNCE carried.
     #[error("link upgrade: ANNOUNCE_ACK echoes m1_len {got}, announced {expected}")]
-    AckMismatch { expected: u16, got: u16 },
+    AckMismatch {
+        /// The `m1_len` this side announced.
+        expected: u16,
+        /// The `m1_len` the ACK echoed.
+        got: u16,
+    },
 }
 
 fn from_pqxdh(err: RatchetError) -> UpgradeError {
@@ -1196,11 +1255,17 @@ pub enum ResponderKey {
     /// A PQ-bound identity. Its address is recomputed with `name_hash` of the
     /// target destination, never trusted from the table.
     Bound {
+        /// R's PQ-bound public identity, which σ_R is checked against.
         identity: PublicIdentity,
+        /// Name hash of the target destination, used to recompute `dest_R`.
         name_hash: [u8; NAME_HASH_LEN],
     },
     /// Core keys only: M1 asks for R's part A, M2 must carry it.
-    NeedsBundle { core: PublicIdentity },
+    NeedsBundle {
+        /// R's core keys (X25519 + Ed25519, no ML-DSA), which part A is
+        /// verified against.
+        core: PublicIdentity,
+    },
 }
 
 impl ResponderKey {
@@ -1642,20 +1707,54 @@ pub struct AdvShape {
 /// `link_pq_quarantine_drops`, the upgrade waits for its deadline (§3.2 item 3).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AdvReject {
+    /// The flag byte is not exactly [`RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY`].
     #[error("upgrade ADV: flags {f:#04x}, expected exactly `encrypted`")]
-    Flags { f: u8 },
+    Flags {
+        /// The advertised flag byte.
+        f: u8,
+    },
+    /// The advertisement carries a request id.
     #[error("upgrade ADV: carries a request id")]
     RequestId,
+    /// The Resource is not a single segment (`i` and `l` not both 1).
     #[error("upgrade ADV: segment {i} of {l}")]
-    Segmented { i: u64, l: u64 },
+    Segmented {
+        /// Advertised segment index.
+        i: u64,
+        /// Advertised total segments.
+        l: u64,
+    },
+    /// The data size `d` matches none of the expected payload lengths.
     #[error("upgrade ADV: d = {got} is none of the expected lengths")]
-    DataLen { got: u64 },
+    DataLen {
+        /// Advertised data size, in bytes.
+        got: u64,
+    },
+    /// The transfer size `t` is not the stream length of the matched payload.
     #[error("upgrade ADV: t = {got}, expected {expected}")]
-    StreamLen { got: u64, expected: u64 },
+    StreamLen {
+        /// Advertised transfer size, in bytes.
+        got: u64,
+        /// [`upgrade_stream_len`] of the matched payload length.
+        expected: u64,
+    },
+    /// The part count `n` is not the part count of the matched stream.
     #[error("upgrade ADV: n = {got}, expected {expected}")]
-    Parts { got: u64, expected: u64 },
+    Parts {
+        /// Advertised number of parts.
+        got: u64,
+        /// [`upgrade_parts`] of the matched stream length.
+        expected: u64,
+    },
+    /// The assembled payload is not the length the gate admitted
+    /// ([`check_assembled_len`]).
     #[error("upgrade Resource assembled to {got} bytes, expected {expected}")]
-    AssembledLen { got: usize, expected: usize },
+    AssembledLen {
+        /// Assembled payload length, in bytes.
+        got: usize,
+        /// Length [`adv_gate`] matched, in bytes.
+        expected: usize,
+    },
 }
 
 /// `t` of an uncompressed, encrypted single-segment Resource of `payload_len`:

@@ -64,7 +64,9 @@ pub enum RestoreOutcome {
     /// The `Session` is wrapped in a `Box`: its size is ~1.6 KB, otherwise the enum would
     /// bloat, and each emitted `RestoreOutcome::NoMatch` would cost a heap allocation.
     Match {
+        /// The peer's credential key the session was saved under.
         peer_credential_pk: Vec<u8>,
+        /// The restored MLS session.
         session: Box<Session>,
     },
     /// No match → silent drop; the initiator falls back to vanilla-LR on

@@ -27,6 +27,7 @@ use crate::ble::transport_handle::{
 
 /// Identities of the sides of the mock pair (identity hash, D2).
 pub const MOCK_PEER_A: [u8; ADDRESS_LEN] = [0xAA; ADDRESS_LEN];
+/// Identity hash of side B; side A sees B under it.
 pub const MOCK_PEER_B: [u8; ADDRESS_LEN] = [0xBB; ADDRESS_LEN];
 
 /// Linked mock BLE pair: A↔B. Each side sees the other as a
@@ -34,7 +35,9 @@ pub const MOCK_PEER_B: [u8; ADDRESS_LEN] = [0xBB; ADDRESS_LEN];
 /// (`from` = identity of the sender). The relay task is held by the
 /// returned handle so that it is not dropped.
 pub struct MockBlePair {
+    /// Side A, identity [`MOCK_PEER_A`]; its peer is B.
     pub a: BleTransportHandle,
+    /// Side B, identity [`MOCK_PEER_B`]; its peer is A.
     pub b: BleTransportHandle,
     _relay: JoinHandle<()>,
 }

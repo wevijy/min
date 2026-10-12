@@ -46,6 +46,8 @@ impl NodeApi {
         build_identity_info(&name, &id, Some(phrase))
     }
 
+    /// Load an existing identity by name. `mnemonic` is always `None` here;
+    /// fails with `NotFound` if there is no such identity.
     pub fn identity_load(&self, name: String) -> Result<IdentityInfo, FfiError> {
         let path = self.identity_path(&name)?;
         if !path.exists() {

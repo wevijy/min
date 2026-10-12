@@ -181,7 +181,12 @@ pub enum FragError {
     ZeroTotal,
     /// `seq >= total` — seq outside the packet range.
     #[error("seq {seq} >= total {total}")]
-    SeqOutOfRange { seq: u16, total: u16 },
+    SeqOutOfRange {
+        /// Sequence number from the fragment header.
+        seq: u16,
+        /// Fragment count from the fragment header.
+        total: u16,
+    },
     /// The same `seq` arrived with DIFFERENT data — the buffer is reset (source:
     /// duplicate-with-different-data ⇒ discard + raise).
     #[error("duplicate seq {0} with conflicting data — buffer reset")]
@@ -193,7 +198,14 @@ pub enum FragError {
     /// Assembling the buffer would exceed [`MAX_REASSEMBLY_BYTES`] — the fragment is
     /// rejected, the buffer is reset (memory-DoS guard).
     #[error("reassembly {have}+{add}B > cap {cap}B")]
-    ReassemblyTooLarge { have: usize, add: usize, cap: usize },
+    ReassemblyTooLarge {
+        /// Payload bytes already accepted into the buffer.
+        have: usize,
+        /// Payload bytes of the rejected fragment.
+        add: usize,
+        /// The byte cap, [`MAX_REASSEMBLY_BYTES`].
+        cap: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -234,6 +246,7 @@ pub struct BleReassembler {
 }
 
 impl BleReassembler {
+    /// An assembler with no partial buffers.
     pub fn new() -> Self {
         Self::default()
     }

@@ -9,6 +9,8 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+/// Derive `length` bytes from `input_keying_material` with HKDF-SHA256;
+/// `salt` and `info` follow the RNS semantics described in the module doc.
 pub fn derive(
     input_keying_material: &[u8],
     salt: Option<&[u8]>,

@@ -111,8 +111,13 @@ pub fn scope_matches_interface(addr: Ipv6Addr, scope_id: u32, own_ifindex: u32) 
     !is_unicast_link_local(addr) || scope_id == own_ifindex
 }
 
+/// Default period between multicast peering announces, used as
+/// `announce_interval` of the default discovery config.
 pub const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(1600);
+/// Period of the peer job: the peer-table tick in the supervisor and the
+/// re-query of our own interface address.
 pub const PEER_JOB_INTERVAL: Duration = Duration::from_secs(4);
+/// A peer not heard for longer than this is removed from the peer table.
 pub const PEERING_TIMEOUT: Duration = Duration::from_secs(22);
 
 /// `AutoInterface.MCAST_ECHO_TIMEOUT = 6.5` (`AutoInterface.py:63`).
@@ -129,11 +134,14 @@ pub const REVERSE_PEERING_INTERVAL: Duration = Duration::from_millis(5200);
 /// `MULTICAST_PERMANENT_ADDRESS_TYPE = "0"`, `TEMPORARY = "1"` (default).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MulticastAddressType {
+    /// Permanently assigned multicast address (nibble `0`).
     Permanent = 0,
+    /// Transient multicast address (nibble `1`), the default.
     Temporary = 1,
 }
 
 impl MulticastAddressType {
+    /// The nibble placed right after `ff` in the group address.
     pub fn as_nibble(self) -> u8 {
         self as u8
     }
@@ -142,14 +150,20 @@ impl MulticastAddressType {
 /// Multicast scope, the second nibble after `ff`. Default = `Link`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MulticastScope {
+    /// Link-local scope (nibble `2`).
     Link = 0x2,
+    /// Admin-local scope (nibble `4`).
     Admin = 0x4,
+    /// Site-local scope (nibble `5`).
     Site = 0x5,
+    /// Organisation-local scope (nibble `8`).
     Organisation = 0x8,
+    /// Global scope (nibble `e`).
     Global = 0xe,
 }
 
 impl MulticastScope {
+    /// The nibble placed second after `ff` in the group address.
     pub fn as_nibble(self) -> u8 {
         self as u8
     }

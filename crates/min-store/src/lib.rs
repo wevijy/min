@@ -14,6 +14,8 @@
 //!   `include_str!("migrations/000X_*.sql")`. Current version is
 //!   [`LATEST_SCHEMA_VERSION`] (not duplicated as a number here: it drifts).
 
+#![warn(missing_docs)]
+
 // Used only by the tests in this file (several test modules).
 #[cfg(test)]
 use min_identity::ADDRESS_LEN;
@@ -54,12 +56,19 @@ pub mod roster;
 pub mod roster_invite;
 pub(crate) mod search;
 
+/// Error returned by every fallible [`Store`] operation.
 #[derive(Debug, Error)]
 pub enum StoreError {
+    /// An SQLite call failed (open, query, constraint, transaction).
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    /// A stored value failed validation on read (unknown enum text, invalid
+    /// UTF-8, wrong blob length), or the linked SQLite is not SQLCipher when
+    /// a DEK is given. The string describes the offending value.
     #[error("migration: {0}")]
     Migration(String),
+    /// An at-rest sealed value or the SQLCipher database did not open under
+    /// the DEK: wrong key or corrupted bytes.
     #[error("at-rest decrypt failed (wrong DEK or corruption)")]
     Decrypt,
     /// SEC-9: Store was opened with a DEK, then `lock()` zeroed it. Write/read of
@@ -72,7 +81,12 @@ pub enum StoreError {
     /// or expected mismatch. Indicates either a rollback attempt or a race
     /// between concurrent saves. The caller must re-read the current state.
     #[error("mls-state rollback (stored version {stored}, expected {expected})")]
-    RollbackDetected { stored: u64, expected: u64 },
+    RollbackDetected {
+        /// Version currently on disk (0 when no row exists).
+        stored: u64,
+        /// Version the caller passed as the CAS precondition.
+        expected: u64,
+    },
     /// SEC (backup_export): I/O error around the DB snapshot (`db_snapshot_bytes`).
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -81,15 +95,24 @@ pub enum StoreError {
     /// blob never reaches disk (guard against unbounded growth / OOM). The caller (node)
     /// warns and skips the attachment; the message text/title is kept.
     #[error("attachment too large: {size} bytes (max {max})")]
-    AttachmentTooLarge { size: usize, max: usize },
+    AttachmentTooLarge {
+        /// Length of the rejected blob, in bytes.
+        size: usize,
+        /// The limit it exceeded, [`MAX_ATTACH_BYTES`].
+        max: usize,
+    },
     /// ANNOUNCE-A2: `known_destinations.identity_pub` allows exactly two
     /// lengths — 64 (core-only, PQ key not yet received) and 2016 (hybrid).
     /// We reject on write: a blob of any other length would be silently skipped
     /// by warm-up, and the path to the peer would be lost without a trace.
     #[error("known_dest.identity_pub: unexpected length {got}")]
-    InvalidIdentityPub { got: usize },
+    InvalidIdentityPub {
+        /// Length of the rejected blob, in bytes.
+        got: usize,
+    },
 }
 
+/// `Result` with [`StoreError`] as the error type.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// PROD-STORE-RETENTION: upper bound on the size of a single attachment
@@ -147,7 +170,9 @@ pub fn db_snapshot_bytes(db_path: &Path, dek: Option<&[u8; 32]>) -> Result<Vec<u
 /// which maps it to the column pair `reaction_{mine|theirs}_{emoji,at_ms}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionSide {
+    /// The reaction set on this device.
     Mine,
+    /// The reaction set by the other side of the conversation.
     Theirs,
 }
 

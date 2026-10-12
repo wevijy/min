@@ -50,17 +50,29 @@ const ENVELOPE_KEY_INFO: &[u8] = b"min-pair-envelope-v1";
 const PAIR_ACK_INFO: &[u8] = b"min-pair-ack-v1";
 const PAIR_ALIVE_INFO: &[u8] = b"min-pair-alive-v1";
 
+/// Why [`open`] rejected an envelope.
 #[derive(Debug, Error)]
 pub enum PairEnvelopeError {
+    /// The envelope is shorter than [`PAIR_ENVELOPE_OVERHEAD`].
     #[error("pair envelope too short: {got} bytes (minimum {min})")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the envelope received, in bytes.
+        got: usize,
+        /// Smallest valid envelope length, in bytes.
+        min: usize,
+    },
     /// The sender's ephemeral point is low-order, so the exchange yields a
     /// secret any observer can compute. Refused before any key is derived.
     #[error("X25519 exchange is non-contributory")]
     NonContributoryDh,
     /// The unmasked hint names no pair the receiver holds.
     #[error("no pair with id {}", hex::encode(pair_id))]
-    UnknownPair { pair_id: [u8; PAIR_ID_LEN] },
+    UnknownPair {
+        /// The unmasked pair id from the hint.
+        pair_id: [u8; PAIR_ID_LEN],
+    },
+    /// The inner AEAD wire did not open: wrong pair key, tampering, or a
+    /// rejected suite tag.
     #[error("aead open failed: {0}")]
     Aead(#[from] AeadError),
 }
@@ -68,7 +80,9 @@ pub enum PairEnvelopeError {
 /// An opened envelope: which pair it came under, and its plaintext.
 #[derive(Debug)]
 pub struct OpenedPairEnvelope {
+    /// Id of the pair whose seed opened the envelope, see [`pair_id`].
     pub pair_id: [u8; PAIR_ID_LEN],
+    /// The decrypted payload.
     pub plaintext: Vec<u8>,
 }
 

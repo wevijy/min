@@ -46,16 +46,24 @@ pub const PROOF_CONTEXT_PACKET: u8 = 0x00;
 /// Context byte for application-level PROOF (LXMF parsed and valid).
 pub const PROOF_CONTEXT_LXMF: u8 = 0xFE;
 
+/// Length of the Ed25519 signature over `packet_hash`.
 pub const SIGNATURE_LEN: usize = min_identity::ED25519_SIG_LEN;
+/// Length of a whole PROOF packet; a PROOF has no other length.
 pub const PROOF_PACKET_LEN: usize = 1 + 1 + TRUNCATED_HASH_LEN + 1 + SIGNATURE_LEN; // 83
 
+/// The delivery level a PROOF confirms, carried in its context byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofKind {
+    /// The packet was received and its signature checked
+    /// ([`PROOF_CONTEXT_PACKET`]).
     Packet,
+    /// The LXMF message was parsed and its signature checked
+    /// ([`PROOF_CONTEXT_LXMF`]).
     Lxmf,
 }
 
 impl ProofKind {
+    /// The context byte that carries this kind on the wire.
     pub fn context_byte(self) -> u8 {
         match self {
             Self::Packet => PROOF_CONTEXT_PACKET,
@@ -63,6 +71,7 @@ impl ProofKind {
         }
     }
 
+    /// The kind a context byte names; `None` for any other byte.
     pub fn from_context_byte(b: u8) -> Option<Self> {
         match b {
             PROOF_CONTEXT_PACKET => Some(Self::Packet),
@@ -72,21 +81,36 @@ impl ProofKind {
     }
 }
 
+/// Why [`ProofPacket::from_bytes`] rejected a buffer.
 #[derive(Debug, Error)]
 pub enum ProofParseError {
+    /// The buffer is not exactly [`PROOF_PACKET_LEN`] bytes.
     #[error("invalid length: {got} bytes, expected {expected}")]
-    WrongLen { got: usize, expected: usize },
+    WrongLen {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// [`PROOF_PACKET_LEN`].
+        expected: usize,
+    },
+    /// The flags byte is not a HEADER_1 PROOF to SINGLE with the context flag
+    /// clear; carries the byte.
     #[error("unsupported flags 0x{0:02x}: expected SINGLE+PROOF (HEADER_1)")]
     UnsupportedFlags(u8),
+    /// The context byte names no [`ProofKind`]; carries the byte.
     #[error("unknown PROOF context 0x{0:02x}")]
     UnknownContext(u8),
 }
 
+/// An explicit PROOF: a delivery receipt for one sent packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofPacket {
+    /// Hop count from the header; 0 in a proof built here.
     pub hops: u8,
+    /// Hash of the packet being proved; sent in the destination slot.
     pub packet_hash: [u8; TRUNCATED_HASH_LEN],
+    /// The delivery level the proof confirms.
     pub kind: ProofKind,
+    /// The recipient's Ed25519 signature over `packet_hash`.
     pub signature: [u8; SIGNATURE_LEN],
 }
 
@@ -112,6 +136,7 @@ impl ProofPacket {
         signer_pub.verify(&self.packet_hash, &self.signature)
     }
 
+    /// Serialize into the 83-byte wire packet (HEADER_1, SINGLE, PROOF).
     pub fn to_bytes(&self) -> Vec<u8> {
         let flags = PacketFlags {
             header_type: HeaderType::Header1,
@@ -129,6 +154,8 @@ impl ProofPacket {
         out
     }
 
+    /// Parse wire bytes. Does not verify the signature; see
+    /// [`ProofPacket::verify`].
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ProofParseError> {
         if buf.len() != PROOF_PACKET_LEN {
             return Err(ProofParseError::WrongLen {

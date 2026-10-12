@@ -26,6 +26,8 @@
 //! - in-memory provider (test scaffold; binding to `min-store` deferred to A-S3+);
 //! - NO `min-node` integration, NO `ml-kem` (PQXDH = A-S2).
 
+#![warn(missing_docs)]
+
 pub mod handshake;
 pub mod link_upgrade;
 pub mod offline_envelope;
@@ -113,14 +115,27 @@ pub const MAX_PENDING_KEY_PACKAGES: usize = 64;
 /// storage not grow beyond the cap. A wrong label will break it.
 const KEY_PACKAGE_STORAGE_LABEL: &[u8] = b"KeyPackage";
 
+/// Every failure the ratchet facade reports; openmls errors arrive here as text.
 #[derive(Debug, Error)]
 pub enum RatchetError {
+    /// An openmls (or ML-KEM) call failed or panicked, or a session method
+    /// was called out of order; the string carries the cause.
     #[error("openmls error: {0}")]
     Library(String),
+    /// Input bytes did not decode: a TLS-codec error, or a wrong length,
+    /// magic or version in this crate's own wire formats.
     #[error("tls codec error: {0}")]
     Codec(String),
+    /// The bytes decoded to an MLS message of another kind than the call
+    /// expects.
     #[error("unexpected MLS message body (expected {expected})")]
-    UnexpectedBody { expected: &'static str },
+    UnexpectedBody {
+        /// Name of the message kind the call expected (e.g. `"Welcome"`).
+        expected: &'static str,
+    },
+    /// The message processed to content the called method does not handle
+    /// (e.g. a proposal passed where a commit or application message was
+    /// expected).
     #[error("unsupported processed-content")]
     UnsupportedContent,
     /// HUNT-C2: the `authorize` closure of [`Session::apply_commit_gated`] rejected
@@ -173,7 +188,9 @@ pub enum RatchetError {
     /// the committer alone.
     #[error("add over the carrier: welcome {welcome_len} B, commit {commit_len} B")]
     AddTooLarge {
+        /// Serialized size of the Add's Welcome, in bytes.
         welcome_len: usize,
+        /// Serialized size of the Add's Commit, in bytes.
         commit_len: usize,
     },
     /// An application message the group refused to open for a named reason

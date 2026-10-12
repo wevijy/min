@@ -54,12 +54,22 @@ use super::iface::{spawn_address_refresh, InterfaceLabel};
 ///   `announce_loop` took `group::ANNOUNCE_INTERVAL` directly, ignoring the config.
 #[derive(Clone, Debug)]
 pub struct DiscoveryConfig {
+    /// Group identifier hashed into every peering hash; peers with a different
+    /// one are dropped as another network. Must be equal across all configs
+    /// passed to one [`start`].
     pub group_id: Vec<u8>,
+    /// Multicast group address the announces are sent to and received on.
     pub mcast_addr: Ipv6Addr,
+    /// Name of the network interface, used to re-query its address and index.
     pub ifname: String,
+    /// Starting interface index; replaced when the interface's index changes.
     pub ifindex: u32,
+    /// Our starting link-local address on this interface.
     pub own_link_local: Ipv6Addr,
+    /// UDP port of the multicast discovery socket; reverse announces use the
+    /// next port up.
     pub discovery_port: u16,
+    /// Period between multicast announces.
     pub announce_interval: Duration,
 }
 
@@ -71,8 +81,11 @@ pub struct DiscoveryConfig {
 pub enum DiscoveryEvent {
     /// A valid peering_hash was accepted from a peer.
     PeerAlive {
+        /// The peer's link-local address, taken from the datagram source.
         addr: Ipv6Addr,
+        /// Scope id (interface index) of the datagram source address.
         scope_id: u32,
+        /// When the datagram was received.
         at: Instant,
     },
     /// Heard our own multicast (loop-back from the kernel).
@@ -91,7 +104,12 @@ pub enum DiscoveryEvent {
     /// one: scene 5 of `tests/netns_two_ifaces.rs` logged no carrier loss while
     /// an interface was down. A position, not an ifindex: the ifindex of an
     /// interface changes under us (`IFACE-AUTO-CARRY-2b`), its place does not.
-    SelfEcho { interface: usize, at: Instant },
+    SelfEcho {
+        /// Position of the echoing interface in [`DiscoveryHandle::adopted`].
+        interface: usize,
+        /// When the echo was received.
+        at: Instant,
+    },
 }
 
 /// Our own live address and ifindex on ONE adopted interface —
@@ -104,7 +122,9 @@ pub enum DiscoveryEvent {
 /// announce must carry, are both questions about the set now.
 #[derive(Clone)]
 pub struct OwnInterface {
+    /// Our current link-local address on this interface.
     pub addr: watch::Receiver<Ipv6Addr>,
+    /// The interface's current index.
     pub ifindex: watch::Receiver<u32>,
 }
 
@@ -120,6 +140,7 @@ impl OwnInterface {
 /// background tasks.
 /// `sock` is exposed so the supervisor can send unicast reverse announces through the same socket.
 pub struct DiscoveryHandle {
+    /// Events from the receive loops, for the peer table.
     pub events: mpsc::Receiver<DiscoveryEvent>,
     /// The shared multicast receive socket (one for all adopted interfaces).
     pub sock: Arc<UdpSocket>,

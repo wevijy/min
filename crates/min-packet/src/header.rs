@@ -15,41 +15,63 @@
 //! - `dest_type` (2 bits): SINGLE = 0, GROUP = 1, PLAIN = 2, LINK = 3.
 //! - `packet_type` (2 bits): DATA = 0, ANNOUNCE = 1, LINKREQUEST = 2, PROOF = 3.
 
+/// The `htype` bits: whether the frame carries a `transport_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderType {
+    /// No `transport_id`: the packet is not relayed.
     Header1 = 0,
+    /// A `transport_id` of `ADDRESS_LEN` bytes follows `hops`: the packet is
+    /// relayed through the transport node it names.
     Header2 = 1,
 }
 
+/// The `transport` bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportType {
+    /// Sent without a relay; paired with [`HeaderType::Header1`].
     Broadcast = 0,
+    /// Sent through a relay; paired with [`HeaderType::Header2`].
     Transport = 1,
 }
 
+/// The `dest_type` bits: what kind of destination `dest_hash` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DestinationType {
+    /// One identity's destination.
     Single = 0,
+    /// A group destination whose members share a symmetric key.
     Group = 1,
+    /// A destination with no identity and no encryption.
     Plain = 2,
+    /// An established Link; `dest_hash` is the link id.
     Link = 3,
 }
 
+/// The `packet_type` bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacketType {
+    /// Payload for a destination or a Link.
     Data = 0,
+    /// A destination announcing its public key.
     Announce = 1,
+    /// A request to open a Link.
     LinkRequest = 2,
+    /// A delivery proof or a Link proof.
     Proof = 3,
 }
 
 /// Decoded flags bits (1 byte).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketFlags {
+    /// Bits 7-6.
     pub header_type: HeaderType,
+    /// Bit 5: a context-dependent flag, e.g. a ratchet present in an announce.
     pub context_flag: bool,
+    /// Bit 4.
     pub transport_type: TransportType,
+    /// Bits 3-2.
     pub destination_type: DestinationType,
+    /// Bits 1-0.
     pub packet_type: PacketType,
 }
 
@@ -81,6 +103,7 @@ impl PacketFlags {
         }
     }
 
+    /// Encode into the `flags` byte.
     pub fn pack(self) -> u8 {
         ((self.header_type as u8) << 6)
             | ((self.context_flag as u8) << 5)
@@ -89,6 +112,8 @@ impl PacketFlags {
             | (self.packet_type as u8)
     }
 
+    /// Decode a `flags` byte. Never fails: the reserved `htype` values 2
+    /// and 3 decode as [`HeaderType::Header2`].
     pub fn unpack(byte: u8) -> Self {
         Self {
             header_type: match (byte >> 6) & 0b11 {

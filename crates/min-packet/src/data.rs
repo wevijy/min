@@ -21,6 +21,7 @@ use crate::header::{DestinationType, HeaderType, PacketFlags, PacketType};
 use crate::link::LINK_ID_LEN;
 use crate::mtu;
 
+/// Context byte of a plain data packet.
 pub const CONTEXT_NONE: u8 = 0x00;
 /// A-S4c2 (Min extension, NOT RNS): a DataPacket-over-Link with this context
 /// carries the PQXDH→MLS handshake/app message under the Link AEAD (`seal_link`)
@@ -74,7 +75,9 @@ use mtu::PRE_TARGET_LEN;
 /// the type from the flags before reading the field, so the differing width is unambiguous.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataTarget {
+    /// The recipient's destination hash.
     Single([u8; ADDRESS_LEN]),
+    /// The `link_id` of an established Link.
     Link([u8; LINK_ID_LEN]),
 }
 
@@ -126,22 +129,41 @@ impl DataTarget {
     }
 }
 
+/// A data packet to a SINGLE destination or over a Link, as built for
+/// sending or parsed from the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataPacket {
     /// The addressee: destination hash (`Single`, the envelope under a pair,
     /// `min_crypto::pair_envelope`) or link_id (`Link`, sealed with the Link
     /// AEAD, `min_crypto::link::seal_link`).
     pub target: DataTarget,
+    /// The context byte: [`CONTEXT_NONE`] or one of the other `CONTEXT_*`
+    /// values that name what the payload carries.
     pub context: u8,
+    /// Hop count from the header; 0 in a packet built here.
     pub hops: u8,
+    /// Transport id of the relay. `Some` is written and read as HEADER_2,
+    /// `None` as HEADER_1.
     pub transport_id: Option<[u8; ADDRESS_LEN]>,
+    /// Everything after the context byte: an AEAD envelope, or an open pair
+    /// ack under [`CONTEXT_PAIR_ACK`].
     pub encrypted_token: Vec<u8>,
 }
 
+/// Why [`DataPacket::from_bytes`] rejected a buffer.
 #[derive(Debug, Error)]
 pub enum DataParseError {
+    /// The buffer ends before the header, or before the smallest payload
+    /// its context allows.
     #[error("buffer too short: {got} bytes, minimum {min}")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// The smallest length that check accepts, in bytes.
+        min: usize,
+    },
+    /// The flags byte is not a DATA packet with the context flag clear to a
+    /// SINGLE or LINK destination; carries the byte.
     #[error("unsupported flags 0x{0:02x}: expected a base DATA packet to SINGLE")]
     UnsupportedFlags(u8),
 }

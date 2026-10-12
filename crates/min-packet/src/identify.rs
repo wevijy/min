@@ -45,12 +45,20 @@ pub const PROOF_DATA_LEN: usize = PUBKEY_LEN + SIGNATURE_LEN;
 /// width change would have passed silently.
 pub use crate::link::LINK_ID_LEN;
 
+/// Why an IDENTIFY payload was rejected.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum IdentifyError {
+    /// The payload is not exactly [`PROOF_DATA_LEN`] bytes.
     #[error("IDENTIFY payload length {got}, expected {PROOF_DATA_LEN}")]
-    Length { got: usize },
+    Length {
+        /// Length of the payload received, in bytes.
+        got: usize,
+    },
+    /// The signature does not verify, strictly, over `link_id ‖ pubkey64`.
     #[error("Ed25519 verify failed (signature does not match link_id‖pubkey)")]
     BadSignature,
+    /// The Ed25519 half of `pubkey64` is not a valid verifying key; carries
+    /// the parser's message.
     #[error("Ed25519 verifying-key parse failed: {0}")]
     BadKey(String),
 }
@@ -58,7 +66,10 @@ pub enum IdentifyError {
 /// Plaintext payload of the IDENTIFY packet. `pubkey64 = X25519_pub ‖ Ed25519_pub`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentifyProof {
+    /// The identifying peer's core public key, `X25519_pub ‖ Ed25519_pub`.
     pub pubkey64: [u8; PUBKEY_LEN],
+    /// Ed25519 signature over `link_id ‖ pubkey64`, see
+    /// [`IdentifyProof::signed_data`].
     pub signature: [u8; SIGNATURE_LEN],
 }
 

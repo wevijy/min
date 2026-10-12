@@ -45,7 +45,11 @@ pub fn group_msg_hash(ciphertext: &[u8]) -> [u8; GROUP_MSG_HASH_LEN] {
 /// A decoded `min:group_nack`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupNack {
+    /// The MLS group id the named messages belong to; non-empty, at most
+    /// [`MAX_GROUP_ID_BYTES`].
     pub group_id: Vec<u8>,
+    /// Names of the messages, see [`group_msg_hash`];
+    /// `1..=MAX_GROUP_NACK_HASHES` of them.
     pub hashes: Vec<[u8; GROUP_MSG_HASH_LEN]>,
 }
 
@@ -53,8 +57,12 @@ pub struct GroupNack {
 /// split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GroupNackError {
+    /// The group id is empty or longer than [`MAX_GROUP_ID_BYTES`]; carries
+    /// its length.
     #[error("group id of {0} B is empty or over the cap")]
     GroupId(usize),
+    /// The number of hashes is outside `1..=MAX_GROUP_NACK_HASHES`; carries
+    /// the number.
     #[error("{0} messages in one NACK; 1..={max} allowed", max = MAX_GROUP_NACK_HASHES)]
     Count(usize),
 }

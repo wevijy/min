@@ -61,11 +61,13 @@ pub enum Platform {
 /// `BatteryManager` + `ConnectivityManager`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryReading {
+    /// The battery is charging.
     pub charging: bool,
     /// 0..=100. Values outside that range (impossible from `BatteryManager`)
     /// are not rejected — `> 50` reads the same either way, and there is no
     /// scenario to guard against here.
     pub battery_percent: u8,
+    /// The device is connected to Wi-Fi.
     pub on_wifi: bool,
 }
 

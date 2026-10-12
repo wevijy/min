@@ -38,12 +38,19 @@ pub enum LinkPqFailure {
     ResourceRx,
     /// A recognised upgrade message did not parse.
     Codec,
+    /// No version is in both the local `accepted_versions` and the peer's set.
     NoCommonVersion,
+    /// R: the initiator's address is not the peer address it claimed.
     ClaimMismatch,
+    /// I: R's signature `σ_R` does not verify.
     BadResponderSig,
+    /// I: R's identity does not recompute to the Link's destination.
     ResponderAddrMismatch,
+    /// R: I's signature `σ_I` does not verify.
     BadInitiatorSig,
+    /// R: M3 does not open under `k_hs`.
     Aead,
+    /// An X25519 half of the exchange is degenerate.
     DegenerateX25519,
     /// R: the anonymous budget of the previous hop is spent.
     BudgetAnon,
@@ -177,6 +184,7 @@ pub struct LinkPqSettings {
 }
 
 impl LinkPqSettings {
+    /// The upgrade settings this node's config sets.
     pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
             accepted: config.link_pq.versions(),
@@ -201,6 +209,7 @@ pub struct SlidingBudget<K> {
 const BUDGET_SWEEP_AT: usize = 1024;
 
 impl<K: Hash + Eq + Clone> SlidingBudget<K> {
+    /// An empty budget allowing `per_window` takes in any `window`.
     pub fn new(per_window: u32, window: Duration) -> Self {
         Self {
             per_window,
@@ -293,10 +302,12 @@ impl<K: Hash + Eq + Clone, V> ExpiringMap<K, V> {
         self.entries.get(key).map(|(value, _)| value)
     }
 
+    /// Entries held, expired ones not yet dropped included.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether no entry is held, expired ones included.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -317,6 +328,7 @@ pub fn budget_of(
 /// What §3.2 item 2 reads about a Link when an `ANNOUNCE` arrives.
 #[derive(Clone, Copy, Debug)]
 pub struct AdmissionFacts {
+    /// This node is R on the Link.
     pub responder: bool,
     /// The Link's destination is on the upgrade list: in the first slice the
     /// node's own `lxmf.propagation`.
@@ -325,25 +337,38 @@ pub struct AdmissionFacts {
     pub enabled: bool,
     /// The session was built by the classical handshake, so `TB` exists.
     pub has_tb: bool,
+    /// The Link's security is still `Classical`: no upgrade has switched it.
     pub classical: bool,
+    /// Payload already arrived on the Link (`LinkPq::carried_payload`).
     pub carried_payload: bool,
     /// `verified_identity` is set (a `LINKIDENTIFY` was bound).
     pub identified: bool,
+    /// A Resource is incoming or outgoing on the Link.
     pub resources_in_flight: bool,
+    /// `m1_len` the `ANNOUNCE` announced.
     pub m1_len: u16,
 }
 
 /// Why an `ANNOUNCE` was not admitted; for the log — the counter is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotAdmitted {
+    /// This node is not R on the Link.
     NotResponder,
+    /// The Link's destination is not on the upgrade list.
     NotUpgradeDestination,
+    /// `accepted_versions` is empty.
     Disabled,
+    /// The session has no `TB`: the classical handshake did not build it.
     NoTb,
+    /// The Link is not `Classical` any more.
     NotClassical,
+    /// Payload already arrived on the Link.
     CarriedPayload,
+    /// A `LINKIDENTIFY` is already bound on the Link.
     Identified,
+    /// A Resource is in flight on the Link.
     ResourcesInFlight,
+    /// The announced `m1_len` is not one of the M1 lengths.
     BadM1Len,
 }
 
@@ -387,23 +412,37 @@ pub fn resend_period(rtt: Option<f64>, floor: Duration) -> Duration {
 pub enum Stage {
     /// I: `ANNOUNCE` out, M1 built and held until the `ACK`.
     AwaitAck {
+        /// The initiator state M1 was built with.
         resp: InitiatorAwaitResp,
+        /// When the `ANNOUNCE` was last sent; its resends run from it.
         last_announce: Instant,
     },
     /// I: M1 out.
-    AwaitResp { resp: InitiatorAwaitResp },
+    AwaitResp {
+        /// The initiator state that reads M2.
+        resp: InitiatorAwaitResp,
+    },
     /// I: M3 out, `base'` pending.
-    AwaitDone { done: InitiatorAwaitDone },
+    AwaitDone {
+        /// The initiator state that reads M4 and switches to `base'`.
+        done: InitiatorAwaitDone,
+    },
     /// R: `ANNOUNCE` admitted.
     AwaitInit,
     /// R: M2 out. Boxed: `ResponderAwaitFin` holds the ML-KEM decapsulation
     /// key, and inline it would make every `Stage` 3.5 KB.
-    AwaitFin { fin: Box<ResponderAwaitFin> },
+    AwaitFin {
+        /// The responder state that reads M3.
+        fin: Box<ResponderAwaitFin>,
+    },
     /// R after the switch: M4 is resent until I's first packet under
     /// `base'` (§6.2).
     Done {
+        /// The upgrade version M4 names.
         version: u8,
+        /// M4 resends still allowed.
         resends_left: u32,
+        /// When M4 was last sent; the next resend runs from it.
         last_sent: Instant,
     },
 }
@@ -421,6 +460,7 @@ pub struct Flight {
     pub needs_bundle: bool,
     /// R: the previous hop whose anonymous budget M1 spends.
     pub neighbour: Option<TransportAddr>,
+    /// The stage's crypto state.
     pub stage: Stage,
 }
 
@@ -445,11 +485,15 @@ impl Flight {
 
 /// I: a `LinkRequest` sent for an upgrade, waiting for its `LinkProof`.
 pub struct PendingPqLink {
+    /// The `LinkRequest` the `LinkProof` is matched against.
     pub link: crate::link_initiator::PendingLink,
+    /// What I knows of R's key; it decides whether M2 must carry R's part A.
     pub key: ResponderKey,
     /// The destination I acts for (§8).
     pub my_dest: Destination,
+    /// The peer leg: M1 claims `my_dest` as a peer address (§6.4).
     pub claim: bool,
+    /// When the `LinkRequest` was sent; the RTT of the upgrade starts from it.
     pub sent_at: Instant,
     /// No `LinkProof` within it ⇒ `failed_timeout`.
     pub lp_wait: Duration,
@@ -459,8 +503,11 @@ pub struct PendingPqLink {
 /// initiator's pending requests, each Link's stage crypto, and R's budgets.
 /// `forget_link_satellites` clears a Link's flight (§5.3 item 6).
 pub struct LinkPqEngine {
+    /// The settings the engine was built with.
     pub settings: LinkPqSettings,
+    /// I: upgrade `LinkRequest`s awaiting their `LinkProof`, by expected `link_id`.
     pub pending: HashMap<[u8; 16], PendingPqLink>,
+    /// Each Link's upgrade in progress or in its M4 resends, by `link_id`.
     pub flights: HashMap<[u8; 16], Flight>,
     anon: SlidingBudget<AnonKey>,
     anon_global: SlidingBudget<()>,
@@ -474,6 +521,7 @@ pub struct LinkPqEngine {
 }
 
 impl LinkPqEngine {
+    /// An engine with no upgrade in flight and every budget full.
     pub fn new(settings: LinkPqSettings) -> Self {
         Self {
             settings,

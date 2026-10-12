@@ -14,14 +14,20 @@
 
 use thiserror::Error;
 
+/// Frame delimiter.
 pub const FLAG: u8 = 0x7E;
+/// Escape byte: the next byte is XORed with [`ESC_MASK`].
 pub const ESC: u8 = 0x7D;
+/// XOR mask applied to an escaped byte.
 pub const ESC_MASK: u8 = 0x20;
 
+/// Why a frame could not be unescaped.
 #[derive(Debug, Error)]
 pub enum HdlcError {
+    /// The frame ends on [`ESC`], with no byte left to unescape.
     #[error("HDLC frame aborts on ESC without a next byte")]
     DanglingEsc,
+    /// Nothing between two [`FLAG`] bytes.
     #[error("HDLC frame is empty between FLAG bytes")]
     EmptyFrame,
 }

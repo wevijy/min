@@ -37,6 +37,7 @@ pub const PAIR_EXPIRY_MARGIN_SECS: u64 = 24 * 60 * 60;
 /// Evictions co-members may cause per [`PAIR_EVICT_WINDOW_SECS`]: joining a
 /// large group must not let its members sweep the registry in a minute.
 pub const PAIR_EVICT_PER_WINDOW: usize = 64;
+/// Length of the co-member eviction window, in seconds.
 pub const PAIR_EVICT_WINDOW_SECS: u64 = 10 * 60;
 /// A co-member evicts only a pair unused this long: a sybil inside the
 /// window's budget still cannot sweep active pairs.
@@ -84,18 +85,29 @@ impl SenderTrust {
 
 /// A seed a peer transferred to us.
 pub struct InboundPair {
+    /// Address of the peer that transferred the seed.
     pub sender: Address,
+    /// The pair seed itself; its pair id is derived from it.
     pub seed: Seed,
+    /// When the sender established the pair, Unix seconds, as its transfer
+    /// states; the newest per sender wins.
     pub established_at: u64,
+    /// When the pair stops being usable, Unix seconds.
     pub expires_at: u64,
+    /// The sender's trust, deciding its share and what it may evict.
     pub trust: SenderTrust,
+    /// Last time the pair was stored or used, Unix seconds; least recently
+    /// used goes first on eviction.
     pub last_used: u64,
 }
 
 /// A seed we transferred to a peer.
 pub struct OutboundPair {
+    /// The pair seed transferred to the peer.
     pub seed: Seed,
+    /// When this node established the pair, Unix seconds.
     pub established_at: u64,
+    /// When the pair stops being usable, Unix seconds.
     pub expires_at: u64,
     /// The peer acknowledged it (§3.3).
     pub confirmed: bool,
@@ -109,6 +121,7 @@ pub enum InboundOutcome {
     /// Stored after evicting the least recently used pair the sender's
     /// trust may evict.
     StoredEvicting {
+        /// Pair id of the evicted pair.
         evicted: PairId,
         /// Trust of the evicted pair's sender.
         trust: SenderTrust,
@@ -124,12 +137,22 @@ pub enum InboundOutcome {
     Full,
 }
 
+/// Why [`PairRegistry::from_bytes`] refused the serialised registry.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum PairRegistryError {
+    /// The format byte is not [`PAIR_REGISTRY_FORMAT_VER`].
     #[error("pair registry: unsupported format {got} (expected {PAIR_REGISTRY_FORMAT_VER})")]
-    UnsupportedVersion { got: u8 },
+    UnsupportedVersion {
+        /// The format byte read.
+        got: u8,
+    },
+    /// The bytes are truncated, carry trailing bytes, a bad flag or trust
+    /// byte, a count the rest cannot hold, or a duplicate inbound pair.
     #[error("pair registry: malformed at byte {at}")]
-    Malformed { at: usize },
+    Malformed {
+        /// Offset of the entry or field that failed.
+        at: usize,
+    },
 }
 
 /// Both directions of this node's pairs.
@@ -364,6 +387,7 @@ impl PairRegistry {
         self.inbound.get(id)
     }
 
+    /// Number of inbound pairs held.
     pub fn inbound_len(&self) -> usize {
         self.inbound.len()
     }
@@ -494,6 +518,8 @@ impl PairRegistry {
         self.outbound.values().map(Vec::len).sum()
     }
 
+    /// Serialise both directions in format [`PAIR_REGISTRY_FORMAT_VER`];
+    /// the buffer zeroes on drop, since it carries the seeds.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let n_out = self.outbound_len();
         // Sized up front: a reallocation would leave seed copies behind.
@@ -523,6 +549,8 @@ impl PairRegistry {
         out
     }
 
+    /// Read a registry written by [`Self::to_bytes`]; the eviction budget
+    /// starts fresh and the registry is not dirty.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PairRegistryError> {
         let mut reader = Reader { bytes, at: 0 };
         let ver = reader.byte()?;

@@ -9,7 +9,9 @@ use super::*;
 /// (initiator-side keepalive is not wired).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum LinkRole {
+    /// This node started the session.
     Initiator,
+    /// The peer started the session; this node answered.
     Responder,
 }
 
@@ -26,7 +28,9 @@ impl From<CoreLinkRole> for LinkRole {
 /// and decrypted), `Lxmf` — application level (the LXMF parser + verify passed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiProofKind {
+    /// Transport-level proof: the peer's node received and decrypted the packet.
     Packet,
+    /// Application-level proof: the peer parsed and verified the LXMF message.
     Lxmf,
 }
 
@@ -44,8 +48,11 @@ impl From<CoreProofKind> for FfiProofKind {
 /// if it is interested only in the final application ack.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum SendStatus {
+    /// Stored in the outbox and queued for sending.
     Queued,
+    /// Looking for a path to the addressee.
     Resolving,
+    /// Handed to the transport; waiting for a delivery proof.
     Sending,
     /// The envelope was accepted by the propagation node for storage (its application verdict,
     /// NOT a transport proof). A terminal status of the offline path: no further
@@ -60,10 +67,14 @@ pub enum SendStatus {
     /// transit", and the user saw no difference between "sending right now" and
     /// "waiting a week".
     WaitingForPeer,
+    /// A delivery proof arrived. Comes twice: first `Packet`, then `Lxmf`.
     Delivered {
+        /// Which proof arrived.
         kind: FfiProofKind,
     },
+    /// Terminal: the message will not be delivered (no path, retries exhausted, and the like).
     Failed {
+        /// Human-readable cause, for display and logs.
         reason: String,
     },
 }
@@ -87,7 +98,9 @@ impl From<CoreSendStatus> for SendStatus {
 /// `bytes` — raw content (Kotlin `ByteArray`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Attachment {
+    /// Image format ("png"/"jpg"/"webp") for an image; the file name for a file.
     pub name: String,
+    /// Raw attachment content.
     pub bytes: Vec<u8>,
 }
 
@@ -96,7 +109,9 @@ pub struct Attachment {
 /// (identity hash of width `ADDRESS_LEN` = 24 bytes, D2) over GATT.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BleOutboundChunk {
+    /// Identity hash of the receiving peer, `ADDRESS_LEN` (24) bytes.
     pub to: Vec<u8>,
+    /// Bytes to write to that peer over GATT, unchanged.
     pub chunk: Vec<u8>,
 }
 
@@ -105,14 +120,18 @@ pub struct BleOutboundChunk {
 /// Mirror of `min_store::roster::RosterPolicy` for UniFFI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRosterPolicy {
+    /// Any member may post, and the post reaches every member.
     Group,
 }
 
 /// Mirror of `min_store::roster::RosterRole` for UniFFI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRosterRole {
+    /// Created the roster.
     Owner,
+    /// May manage members like the owner; the app enforces this, the node does not.
     Admin,
+    /// An ordinary member.
     Member,
 }
 
@@ -120,13 +139,16 @@ pub enum FfiRosterRole {
 /// something to hand to QR share, without a separate `roster_share` call).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterCreatedInfo {
+    /// Id of the new roster, hex (16 bytes).
     pub roster_id_hex: String,
+    /// Owner-signed invite: share it as a QR code or link; the receiver passes it to `roster_accept`.
     pub invite_bytes: Vec<u8>,
 }
 
 /// Roster record for FFI/UI.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterInfo {
+    /// Roster id, hex (16 bytes).
     pub roster_id_hex: String,
     /// Hex hybrid identity of the owner: [`min_identity::HYBRID_PUBLIC_LEN`] bytes
     /// (X25519 ‖ Ed25519 ‖ ML-DSA-65 pub) = 4032 characters. Key material,
@@ -137,10 +159,15 @@ pub struct RosterInfo {
     /// hex) — the **address** that `send_roster_leave` goes to. Computed by Rust
     /// ([`lxmf_dest_hash_hex`]); the UI takes it ready-made and recomputes nothing.
     pub owner_dest_hash_hex: String,
+    /// Roster name set by the owner.
     pub name: String,
+    /// What the roster allows.
     pub policy: FfiRosterPolicy,
+    /// This identity's role in the roster.
     pub my_role: FfiRosterRole,
+    /// When the owner created the roster, Unix milliseconds.
     pub created_at_ms: i64,
+    /// When this device created or joined the roster, Unix milliseconds; `roster_list` is ordered by it, newest first.
     pub joined_at_ms: i64,
 }
 
@@ -155,7 +182,9 @@ pub struct RosterMemberInfo {
     /// hex) — the **address** that `send_roster_remove` goes to. Computed by Rust
     /// ([`lxmf_dest_hash_hex`]); the UI takes it ready-made and recomputes nothing.
     pub member_dest_hash_hex: String,
+    /// The member's role.
     pub role: FfiRosterRole,
+    /// When this device recorded the member, Unix milliseconds.
     pub added_at_ms: i64,
 }
 
@@ -172,7 +201,9 @@ pub struct RosterMemberInfo {
 /// fan-out there).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RosterPostOutcome {
+    /// One `send_id` per enqueued send; matches `SendReceipt.send_id`.
     pub send_ids: Vec<String>,
+    /// LXMF addresses (hex) of the members the post did not reach; empty = sent to all.
     pub skipped_members: Vec<String>,
 }
 
@@ -181,17 +212,24 @@ pub struct RosterPostOutcome {
 /// the stable wire byte `Role::to_u8` (0=Owner/1=Admin/2=Member).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct GroupMemberRole {
+    /// The member's LXMF address, lowercase hex.
     pub dest_hash_hex: String,
+    /// Role wire byte: 0 = Owner, 1 = Admin, 2 = Member.
     pub role: u8,
 }
 
 /// R-S4: one persisted channel post (history hydrate for UI-4).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ChannelPostInfo {
+    /// The roster the post belongs to, hex.
     pub roster_id_hex: String,
+    /// LXMF address of the post's sender, hex.
     pub source_hash_hex: String,
+    /// Post text (UTF-8, lossy).
     pub content: String,
+    /// The sender's LXMF timestamp, Unix seconds.
     pub lxmf_timestamp_f64: f64,
+    /// When the post was stored on this device, Unix milliseconds.
     pub received_at_ms: i64,
     /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ the post was written while
     /// transports were off and has not yet been broadcast. See [`GroupHistoryItem::pending`].
@@ -202,15 +240,18 @@ pub struct ChannelPostInfo {
 /// propagation node's catalog, or introduced by a link.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DiscoveredChannelInfo {
+    /// The channel's address, hex.
     pub channel_hex: String,
     /// `true` for a private channel. Authoritative only with `has_card`: an
     /// introduced channel is recorded before its card arrives.
     pub is_private: bool,
+    /// Hash of the channel's card as last announced or recorded, hex.
     pub card_hash_hex: String,
     /// Empty until an announce or the card names the channel.
     pub name: String,
     /// A person handed the channel over (a link or QR).
     pub introduced: bool,
+    /// When the channel was last heard (announce or card) or first introduced, Unix milliseconds; the list is ordered by it, newest first.
     pub heard_at_ms: i64,
     /// The card of `card_hash_hex` is fetched and verified.
     pub has_card: bool,
@@ -223,7 +264,9 @@ pub struct DiscoveredChannelInfo {
 /// decoded strings instead of `Vec<u8>` (Kotlin works with `String` more pleasantly).
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum NodeEvent {
+    /// A peer announced itself; refresh its contact entry.
     AnnounceReceived {
+        /// The peer's LXMF address, hex; identifies the contact.
         destination_hash_hex: String,
         /// ANNOUNCE-A5: `null` until the peer's PQ bundle is fetched — the slim card
         /// carries no ML-DSA key, and without it the address cannot be recomputed.
@@ -243,11 +286,17 @@ pub enum NodeEvent {
         /// saved link of the node with that key.
         endpoint: Option<EndpointHint>,
     },
+    /// A direct message for this identity arrived.
     LxmfReceived {
+        /// The sender's LXMF address, hex.
         source_hash_hex: String,
+        /// The sender's LXMF timestamp, Unix seconds. Identifies the message as `target_ts_f64` in reactions, edits and deletes.
         timestamp_unix: f64,
+        /// LXMF title (UTF-8, lossy); empty if none.
         title: String,
+        /// Message body (UTF-8, lossy).
         content: String,
+        /// `true` = the sender's Ed25519 signature was verified against its known identity.
         verified: bool,
         /// MSGR-REPLY R2: quote snippet (`None` = an ordinary message).
         reply_quote: Option<String>,
@@ -264,21 +313,28 @@ pub enum NodeEvent {
         /// Android draws a "↔↔" icon on the bubble.
         via_relay: bool,
     },
+    /// A transport-level peer connected.
     PeerConnected {
+        /// The peer's transport address: `tcp://host:port`, `udp://[addr%scope]` or `ble://<hex>`.
         addr: String,
     },
+    /// A transport-level peer disconnected.
     PeerDisconnected {
+        /// The peer's transport address, in the `PeerConnected` format.
         addr: String,
     },
     /// Link session established. Right now it is always `role=Responder` (initiator-side
     /// keepalive is not wired — a known Phase 2 limit, Task #31).
     LinkEstablished {
+        /// Link id, hex (16 bytes).
         link_id_hex: String,
+        /// Which side of the Link this node is.
         role: LinkRole,
     },
     /// G7: the initiator identified itself via a LINK_IDENTIFY proof. UI/app may
     /// lock the TOFU binding (carry — UI consumer not wired).
     LinkIdentified {
+        /// Link id, hex (16 bytes).
         link_id_hex: String,
         /// X25519_pub(32) ‖ Ed25519_pub(32) — 128 hex chars.
         pubkey64_hex: String,
@@ -286,26 +342,34 @@ pub enum NodeEvent {
     /// Progress/result of an outgoing LXMF (Stage-4 Phase 3a). `send_id` ↔
     /// the row returned from `send_lxmf()`.
     SendReceipt {
+        /// The id `send_lxmf` returned for the message.
         send_id: String,
+        /// The message's new status.
         status: SendStatus,
     },
     /// A-S4c2: PQXDH→MLS secure session with the peer established. The UI raises the
     /// shield (A-S4d). `dest_hex` = the peer's LXMF dest in hex.
     SecureSessionEstablished {
+        /// The peer's LXMF address, hex.
         dest_hex: String,
+        /// `Initiator` = this node asked for the session; `Responder` = the peer did.
         role: LinkRole,
     },
     /// A-S4c2: the secure session was NOT established (timeout/identity-binding/
     /// MLS error/LP rejected). The UI removes "establishing…".
     SecureSessionFailed {
+        /// The peer's LXMF address, hex.
         dest_hex: String,
+        /// Short diagnostic, for logs.
         reason: String,
     },
     /// MSGR-ATTACH-progress: send progress of a large attachment
     /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
     /// shows a LinearProgressIndicator in the sender's Bubble.
     ResourceSendProgress {
+        /// The message being sent.
         send_id: String,
+        /// Fraction done, 0.0 to 1.0.
         progress: f32,
     },
     /// MSGR-ATTACH-progress-rx: RECEIVE progress of a large attachment
@@ -314,7 +378,9 @@ pub enum NodeEvent {
     /// The UI draws a placeholder on the first event and removes it on the next
     /// LxmfReceived from the same source (when the payload has assembled).
     ResourceReceiveProgress {
+        /// Resource hash, hex; `LxmfReceived.resource_rhash_hex` carries the same value.
         rhash_hex: String,
+        /// Fraction done, 0.0 to 1.0.
         progress: f32,
     },
     /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
@@ -322,8 +388,11 @@ pub enum NodeEvent {
     /// read_to_f64` as read (✓✓ blue in the Bubble). `count` =
     /// the number of marked rows (0 = idempotent re-mark).
     ReadReceiptApplied {
+        /// The peer that read the messages, LXMF address hex.
         peer_hash_hex: String,
+        /// Outgoing messages with an LXMF timestamp up to this one (Unix seconds) are read.
         read_to_f64: f64,
+        /// Rows marked read; 0 = nothing new to mark.
         count: u64,
     },
     /// MSGR-REACT (fresh-outbox-ts fix): right after `outbox_set_lxmf_
@@ -332,7 +401,9 @@ pub enum NodeEvent {
     /// after that, reactions to the freshly sent message (peer→mine AND self-react)
     /// work live without an app restart.
     OutboxLxmfTimestampSet {
+        /// The sent message.
         send_id: String,
+        /// Its LXMF wire timestamp, Unix seconds; use it as `target_ts_f64` for reactions.
         ts_f64: f64,
     },
     /// MSGR-REACT: a reaction was applied to an outbox/inbox row — the UI draws
@@ -343,10 +414,15 @@ pub enum NodeEvent {
     /// the store did not find the target_ts (legacy/pre-v9 row); the UI usually
     /// shows it optimistically.
     ReactionApplied {
+        /// The chat peer, LXMF address hex.
         peer_hash_hex: String,
+        /// LXMF timestamp of the message the reaction is on.
         target_ts_f64: f64,
+        /// The reaction emoji; empty = reaction removed.
         emoji: String,
+        /// Whose reaction slot changed.
         side: ReactionSide,
+        /// Rows updated; 0 = target message not found.
         count: u64,
     },
     /// MSGR-CHANNEL C-S2: a channel post was accepted. `source_hash_hex` =
@@ -357,9 +433,13 @@ pub enum NodeEvent {
     /// text; posts stripped of verified=false do NOT land HERE
     /// (LxmfOutcome::from_parsed zeroes channel_id for !verified).
     ChannelPostReceived {
+        /// The roster the post belongs to, hex.
         roster_id_hex: String,
+        /// LXMF address of the roster owner who sent the post, hex.
         source_hash_hex: String,
+        /// The sender's LXMF timestamp, Unix seconds.
         timestamp_unix: f64,
+        /// Post text (UTF-8, lossy); may be empty.
         content: String,
         /// MSGR-GROUP G-S1: hex Ed25519 pubkey of the original author if the
         /// post arrived via owner-relay (group policy). The UI draws "Bob:".
@@ -371,30 +451,42 @@ pub enum NodeEvent {
     /// replace the text with `new_content` and show the "(edited)" label.
     /// `count`=0 ⇒ the store did not find the target (legacy/pre-v12 row).
     EditApplied {
+        /// The peer that edited its message, LXMF address hex.
         peer_hash_hex: String,
+        /// LXMF timestamp of the edited message.
         target_ts_f64: f64,
+        /// The new message text (UTF-8, lossy).
         new_content: String,
+        /// When this device applied the edit, Unix milliseconds.
         edit_at_ms: i64,
+        /// Rows updated; 0 = target not found or the edit was not applied.
         count: u64,
     },
     /// MSGR-EDITDEL B3: the peer deletes its message to us. The UI replaces the
     /// Bubble with a placeholder "(deleted)"; the original content is still in the
     /// store (carry — a tombstone wipe is possible later).
     DeleteApplied {
+        /// The peer that deleted its message, LXMF address hex.
         peer_hash_hex: String,
+        /// LXMF timestamp of the deleted message.
         target_ts_f64: f64,
+        /// When this device applied the delete, Unix milliseconds.
         deleted_at_ms: i64,
+        /// Rows updated; 0 = target not found or the delete was not applied.
         count: u64,
     },
     /// MSGR-TYPING: the peer sent a typing marker. The UI shows "X is typing…"
     /// for 8 seconds; each new event extends the timer. Verified-only.
     TypingReceived {
+        /// The peer that is typing, LXMF address hex.
         peer_hash_hex: String,
     },
     /// SCRSEC-2 A: the peer sent a screen policy. The UI persists it per conversation
     /// and FLAG_SECUREs the chat screen with this peer. Verified-only.
     ScreenPolicyReceived {
+        /// The peer that sent the policy, LXMF address hex.
         peer_hash_hex: String,
+        /// `true` = the peer asks that this chat not be captured; secure the chat screen.
         no_screenshot: bool,
         /// FWD-POLICY (item 15): the second flag of the same policy message —
         /// the peer asks not to take its messages out of the chat. The UI hides actions
@@ -406,12 +498,15 @@ pub enum NodeEvent {
     /// ≤ `min_lxmf::MAX_AVATAR_BYTES`). The UI puts it on the contact card and
     /// draws it instead of the initial. Verified-only.
     AvatarReceived {
+        /// The peer whose avatar this is, LXMF address hex.
         peer_hash_hex: String,
+        /// WebP image bytes, at most `min_lxmf::MAX_AVATAR_BYTES`.
         avatar: Vec<u8>,
     },
     /// SCRSEC-2 notification: the peer took a screenshot of our chat. The UI shows
     /// a "N took a screenshot" line. Verified-only.
     ScreenshotTaken {
+        /// The peer that took the screenshot, LXMF address hex.
         peer_hash_hex: String,
     },
     /// FT-net4 bug-2/7 (sealed inbound spool, M4): an incoming DM went into the sealed
@@ -419,13 +514,16 @@ pub enum NodeEvent {
     /// (it arrives on drain after unlock) — only `source_hash_hex`, for a content-less
     /// notification "new message [from X]". MinService (FGS) posts it in the background.
     BackgroundMessageSpooled {
+        /// The sender's LXMF address, hex.
         source_hash_hex: String,
     },
     /// GROUP-leave-wire S2: the owner received a "I am leaving" signal from a member.
     /// node.rs has already run `roster_remove_member`. The UI updates the list.
     /// `member_source_hash_hex` = truncated 16B dest_hash of the sender.
     RosterMemberLeft {
+        /// The roster, hex.
         roster_id_hex: String,
+        /// Verified sender hash of the member who left, hex.
         member_source_hash_hex: String,
     },
     /// `ONBOARD-3` join-wire: the owner checked the invite signature in the join request
@@ -433,7 +531,9 @@ pub enum NodeEvent {
     /// `roster_add_member`). The UI updates the members list.
     /// `member_source_hash_hex` = truncated 16B dest_hash of the joiner.
     RosterMemberJoined {
+        /// The roster, hex.
         roster_id_hex: String,
+        /// Verified sender hash of the member who joined, hex.
         member_source_hash_hex: String,
     },
     /// GROUP-remove-wire S2: the owner of a roster removed member M; this event
@@ -441,13 +541,16 @@ pub enum NodeEvent {
     /// run `roster_remove_member`. The UI updates the members list.
     /// `member_identity_hex` = 64B pubkey of the excluded one (128 hex chars).
     RosterMemberRemoved {
+        /// The roster, hex.
         roster_id_hex: String,
+        /// Public key of the removed member, hex.
         member_identity_hex: String,
     },
     /// GROUP-remove-wire S2: I was removed from roster R. node.rs ran
     /// `roster_delete(R)` locally. The UI closes RosterViewScreen and
     /// hides the roster from the list.
     RosterRemovedSelf {
+        /// The roster this identity was removed from, hex.
         roster_id_hex: String,
     },
     /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: a roster owner pushed us an
@@ -456,9 +559,13 @@ pub enum NodeEvent {
     /// owner, but has NOT mutated the store: the UI asks the user and on accept
     /// calls `roster_accept(invite_bytes)`, the same path as a QR invite.
     RosterInviteReceived {
+        /// Id of the offered roster, hex.
         roster_id_hex: String,
+        /// Roster name from the invite.
         name: String,
+        /// Roster policy from the invite.
         policy: FfiRosterPolicy,
+        /// The invite; pass it to `roster_accept` if the user accepts.
         invite_bytes: Vec<u8>,
     },
     /// GROUP-FS F4: an MLS group was created locally (via the `create_group` command
@@ -472,8 +579,11 @@ pub enum NodeEvent {
     /// fresh join or owner. UI: with `true` it draws a separator "new
     /// messages since [this Welcome]".
     GroupCreated {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF addresses (hex) of the members known now, including this node.
         members_hex: Vec<String>,
+        /// `true` = a rejoin of a group this identity had left or was removed from.
         previous_membership: bool,
     },
     /// `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: an invitation to a group came from
@@ -486,8 +596,11 @@ pub enum NodeEvent {
     /// decoration: the notification stays with the QR invitation, otherwise a
     /// stranger would get a person's shade for the price of a single message.
     GroupInviteOffered {
+        /// Verified LXMF address of whoever delivered the invitation, hex.
         sender_hex: String,
+        /// MLS id of the group the invitation leads to, hex.
         group_id_hex: String,
+        /// Owner address the invitation claims, hex; not verified.
         owner_dest_hex: String,
         /// Always `true` on this path: without a pin the address from the binding is not
         /// linked to the key next to it. The UI writes "owner not confirmed"
@@ -503,14 +616,18 @@ pub enum NodeEvent {
     /// senders were refused in the current window. Nothing is sent to the senders
     /// themselves: a refusal that replied would confirm that the address is alive.
     GroupInvitesRefused {
+        /// Distinct senders refused in the current window.
         count: u64,
     },
     /// GROUP-FS F4: a pending invite expired (1h TTL). The UI draws "could not
     /// invite X". Within that hour `kp_req` was repeated automatically
     /// (every 5 s tick), so expiry = the addressee never replied at all.
     GroupMemberInviteFailed {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the invitee, hex.
         member_source_hash_hex: String,
+        /// Diagnostic, for logs.
         reason: String,
     },
     /// GROUP-FS F5: an incoming group application message was decrypted.
@@ -518,8 +635,11 @@ pub enum NodeEvent {
     /// `plaintext` from `sender_hex`. The MLS-internal sender verify is already done; the LXMF
     /// transport verify additionally protects the pointer to the session.
     GroupMessageReceived {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// The sender's LXMF address, hex.
         sender_hex: String,
+        /// The message text as UTF-8 bytes.
         plaintext: Vec<u8>,
         /// TASK-291: `GroupHistoryItem.ts_ms` of the same row; with the
         /// sender and the text it keys the UI's dedup of history and live.
@@ -529,8 +649,11 @@ pub enum NodeEvent {
     /// UI draws "Y was added to the group". `new_epoch` — the current
     /// epoch, for diagnostics / the F9 rejoin distinction.
     GroupMemberAdded {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the added member, hex.
         member_dest_hash_hex: String,
+        /// Group epoch after the add.
         new_epoch: u64,
     },
     /// `GROUP-CONTROL-NO-APPLY-ACK`: `member_dest_hash_hex` confirmed
@@ -538,15 +661,20 @@ pub enum NodeEvent {
     /// transition (decision 2026-09-14): "Invited" (`GroupMemberAdded`) →
     /// "In group" (this event) — exactly two states, no intermediate.
     GroupMemberJoinConfirmed {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the member that confirmed, hex.
         member_dest_hash_hex: String,
+        /// Group epoch the member applied.
         epoch: u64,
     },
     /// GROUP-FS F6 S2: receiver-side emit after `apply_commit` —
     /// an existing member advanced to the new epoch. UI: "group membership
     /// updated" (the concrete add/remove diff is an F11 carry).
     GroupCommitApplied {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// Group epoch after the commit.
         new_epoch: u64,
     },
     /// GROUP-FS F8 S1: a member was removed from the group (owner-side emit after
@@ -555,8 +683,11 @@ pub enum NodeEvent {
     /// it via `GroupCommitApplied` (forward secrecy: its MLS session
     /// stops decrypting new messages).
     GroupMemberRemoved {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the removed member, hex.
         member_dest_hash_hex: String,
+        /// Group epoch after the removal.
         new_epoch: u64,
     },
     /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `remove_group_member` was refused,
@@ -571,13 +702,17 @@ pub enum NodeEvent {
     /// invite them and joined not via their Welcome), the member is the group's owner,
     /// the member is us (for ourselves there is `leave_group`).
     GroupMemberRemoveFailed {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the member that was not removed, hex.
         member_dest_hash_hex: String,
+        /// Human-readable cause; do not branch on it.
         reason: String,
     },
     /// GROUP-FS F8 S2: self-leave emit. The local state is dropped; the UI
     /// must remove the chat from the list + `GroupStore.forget(group_id)`.
     GroupLeft {
+        /// MLS id of the group left, hex.
         group_id_hex: String,
     },
     /// GROUP-FS F8 S2: receiver-side emit on an incoming `min:mls_left` hint
@@ -586,7 +721,9 @@ pub enum NodeEvent {
     /// owner Remove is needed). `member_identity_hash_hex` = identity level
     /// (mirror of `GroupMessageReceived.sender_hex`).
     GroupMemberLeft {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// Sender address of the departing member, hex.
         member_identity_hash_hex: String,
     },
     /// GROUP-FS F9 S3: kicked-side emit on an incoming `min:mls_kicked` hint
@@ -594,12 +731,14 @@ pub enum NodeEvent {
     /// remove the chat from the list + `GroupStore.forget(group_id)` + (optionally)
     /// show a toast "you were removed from X". Mirror of the `GroupLeft` self-action.
     GroupKicked {
+        /// MLS id of the group this identity was removed from, hex.
         group_id_hex: String,
     },
     /// A member other than the inviter confirmed the group we
     /// joined. Sent once; the UI drops the "only the inviter has confirmed"
     /// banner for good.
     GroupLivenessConfirmed {
+        /// MLS group id, hex.
         group_id_hex: String,
     },
     /// Where the copy of one group message for one member stands. Sent at
@@ -607,9 +746,13 @@ pub enum NodeEvent {
     /// and when the member's proof arrives. Keyed by `msg_ts_ms`, the
     /// timestamp of `SendGroupMessage`.
     GroupCopyStatus {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// Stamp of the group message, Unix milliseconds; set once at the first send.
         msg_ts_ms: i64,
+        /// LXMF address of the member whose copy this is, hex.
         member_dest_hash_hex: String,
+        /// Where that copy stands.
         status: GroupCopy,
     },
     /// The role of `target_dest_hash_hex` in the group state changed to
@@ -617,8 +760,11 @@ pub enum NodeEvent {
     /// The UI updates the member's roster badge. Rejected commits never
     /// arrive here.
     GroupRoleChanged {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the member whose role changed, hex.
         target_dest_hash_hex: String,
+        /// Role wire byte: 0 = Owner, 1 = Admin, 2 = Member.
         new_role: u8,
     },
     /// GROUP-ROLES S7: snapshot reply to [`NodeApi::request_group_roles`].
@@ -632,9 +778,13 @@ pub enum NodeEvent {
     /// Unknown group ⇒ empty `members` + `open=false` + `my_invite_role=2`.
     /// Live deltas are `GroupRoleChanged`.
     GroupRolesSnapshot {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// Roles of the requested members.
         members: Vec<GroupMemberRole>,
+        /// `true` = a Member may invite.
         open: bool,
+        /// This node's invite-authorized role now, wire byte (0 = Owner, 1 = Admin, 2 = Member).
         my_invite_role: u8,
         /// Only the inviter has confirmed the epoch we joined at —
         /// the chat shows the banner while this holds.
@@ -646,22 +796,30 @@ pub enum NodeEvent {
     /// [`NodeApi::request_group_blocklist`] hydration. The UI adds the member
     /// either way (Set semantics); ignoring it would lose the hydration.
     GroupMemberBlocked {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the blocked member, hex.
         member_dest_hash_hex: String,
+        /// `false` = already blocked, or a blocklist hydration; add the member either way.
         inserted: bool,
     },
     /// GROUP-FS F10 S1: ack after `unblock_group_member`. Mirror of
     /// [`Self::GroupMemberBlocked`].
     GroupMemberUnblocked {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the unblocked member, hex.
         member_dest_hash_hex: String,
+        /// `false` = the member was not blocked.
         removed: bool,
     },
     /// GROUP-FS F10 S2: `add_group_member` was rejected because the target is
     /// blocked in this group. UI: "cannot invite — the user is blocked".
     /// Mirror of the `GroupMemberInviteFailed`-style.
     GroupMemberBlockedReject {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of the blocked member the add was refused for, hex.
         member_dest_hash_hex: String,
     },
     /// GROUP-FS F10 S4: ack after `generate_invite_token`. The UI builds the QR
@@ -671,8 +829,11 @@ pub enum NodeEvent {
     /// Ed25519 signing key of this node. Without it the scanner cannot
     /// tell the inviter's group from a group fabricated in their name.
     InviteTokenGenerated {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// This node's Ed25519 signing key, hex; goes into the QR as `key`.
         inviter_key_hex: String,
+        /// Invite token, hex (32 bytes); goes into the QR as `token`.
         token_hex: String,
     },
     /// GROUP-FS F10 S4: an incoming `min:qr_invite` validated on the owner side.
@@ -680,7 +841,9 @@ pub enum NodeEvent {
     /// the scanner gets `GroupCreated` (welcomed path) after the Welcome. The event serves
     /// logging only (the UI rarely shows this hint).
     QrInviteAccepted {
+        /// MLS group id, hex.
         group_id_hex: String,
+        /// LXMF address of whoever scanned the invite, hex.
         scanner_dest_hash_hex: String,
     },
     /// `PKT-F10d` **G1**: a mail-pull pass from a propagation node
@@ -705,9 +868,13 @@ pub enum NodeEvent {
     /// There is deliberately no terminal "sync complete": the bodies arrive as
     /// separate Resources and appear as ordinary [`NodeEvent::LxmfReceived`].
     PropagationSyncState {
+        /// One of the stable strings listed above.
         state: String,
+        /// Messages offered in this page; 0 unless `state` is `"offered"`.
         available: u32,
+        /// Of those, how many were requested; 0 unless `state` is `"offered"`.
         wanted: u32,
+        /// Cause for `"no_node"` and `"failed"`; empty otherwise.
         reason: String,
     },
     /// A-S1 S4a: the responder detected MLS state drift via a restore-LR.
@@ -716,8 +883,11 @@ pub enum NodeEvent {
     /// [`NodeApi::reset_ratchet`] with the same `peer_credential_pk_hex`.
     /// The epochs are given for diagnostics (the UI may show "N vs N").
     SessionDesyncDetected {
+        /// Key of the peer's MLS state, hex; pass it to `reset_ratchet`.
         peer_credential_pk_hex: String,
+        /// This side's MLS epoch.
         own_epoch: u64,
+        /// The peer's MLS epoch.
         peer_epoch: u64,
     },
     /// `PROP-ACK-MVP`: announce of a propagation node — a mirror of
@@ -725,6 +895,7 @@ pub enum NodeEvent {
     /// `AnnounceReceived`, so that Kotlin can build the list of nodes WITHOUT
     /// auto-selecting the first one heard.
     PropagationNodeAnnounced {
+        /// The propagation node's address, hex.
         destination_hash_hex: String,
         /// The node accepts mail right now; `false` — show a "does not accept
         /// mail now" badge, do not block the choice.
@@ -739,76 +910,114 @@ pub enum NodeEvent {
     ChannelDiscoveryChanged,
     /// `CHANNEL-S4`: a card or catalog fetch failed; `reason` is for the log.
     ChannelDiscoveryFailed {
+        /// Diagnostic, for logs.
         reason: String,
     },
     /// `channel_create` hosted the channel; it is announced and
     /// kept in the store from now on.
     ChannelHosted {
+        /// Address of the hosted channel, hex.
         channel_hex: String,
     },
     /// The node refused to host the channel.
     ChannelHostRefused {
+        /// Why the node refused.
         reason: String,
     },
     /// `channel_publish` stored the post on this host.
     ChannelPostPublished {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Identity hash of the publisher, hex.
         publisher_hex: String,
+        /// The post's sequence number for that publisher.
         seq: u64,
     },
+    /// `channel_publish` was refused.
     ChannelPostRefused {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Why the post was refused.
         reason: String,
     },
     /// The answer to `channel_pull`. `rejected` counts posts that
     /// did not verify or open; `more` — the source holds posts past these.
     ChannelPostsPulled {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Posts that verified against the channel's card.
         posts: Vec<channels::PulledChannelPost>,
+        /// Number of posts that did not verify or open.
         rejected: u32,
+        /// `true` = the source holds more posts; pull again with the advanced cursor.
         more: bool,
     },
+    /// `channel_pull` ended without posts.
     ChannelPullFailed {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Why the pull failed.
         reason: String,
     },
     /// The archive of `node_hex` took the post.
     ChannelPostArchived {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Address of the propagation node, hex.
         node_hex: String,
     },
+    /// The upload of `channel_archive_latest` did not reach the archive, or the node refused it.
     ChannelArchiveFailed {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Address of the propagation node, hex.
         node_hex: String,
+        /// Which of the two happened.
         reason: String,
     },
     /// `channel_join` got `keys` content keys; pulls open posts.
     ChannelJoined {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Number of content keys received.
         keys: u32,
     },
+    /// `channel_join` got no keys: the host refused, or the answer did not come or did not open.
     ChannelJoinFailed {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Why the join failed.
         reason: String,
     },
     /// A private channel hosted here started a new key; `members`
     /// remain.
     ChannelKeyRotated {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Number of members that remain.
         members: u32,
     },
+    /// `channel_remove_member` changed nothing.
     ChannelMemberRemoveFailed {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Why nothing changed.
         reason: String,
     },
     /// Distinct readers of a hosted channel in `week`.
     ChannelReadersCounted {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Week number: Unix seconds divided by the seconds in a week.
         week: u32,
+        /// Estimated number of distinct readers.
         estimate: u64,
     },
+    /// `channel_count_readers` failed: an archive's sketch did not come or did not parse.
     ChannelReadersFailed {
+        /// The channel's address, hex.
         channel_hex: String,
+        /// Why the count failed.
         reason: String,
     },
 }
@@ -817,7 +1026,9 @@ pub enum NodeEvent {
 /// [`min_store::ReactionSide`] for the UniFFI binding (Kotlin enum).
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionSide {
+    /// This identity's reaction.
     Mine,
+    /// The peer's reaction.
     Theirs,
 }
 

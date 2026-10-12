@@ -63,18 +63,25 @@ pub const POSTS_PATH: &[u8] = b"/posts";
 /// Why a post was not built or not accepted.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PostError {
+    /// Sealing: the body is longer than [`MAX_POST_BODY_BYTES`]; carries its length.
     #[error("post body is {0} bytes, the ceiling is {MAX_POST_BODY_BYTES}")]
     BodyTooLong(usize),
+    /// The bytes do not parse as a post.
     #[error("post is malformed")]
     Malformed,
+    /// The post names another channel than the card's.
     #[error("post belongs to another channel")]
     WrongChannel,
+    /// The publisher is neither the channel key nor one the card lists.
     #[error("post signer is not a publisher of the channel")]
     NotAPublisher,
+    /// The publisher's signature over the post does not verify.
     #[error("post signature does not verify")]
     BadSignature,
+    /// The card carries no content key: a private channel needs explicit keys.
     #[error("no content key for this channel")]
     NoContentKey,
+    /// None of the keys opens the post body.
     #[error("post body does not decrypt")]
     Decrypt,
 }
@@ -82,9 +89,13 @@ pub enum PostError {
 /// A post whose signature verified and whose body decrypted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelPost {
+    /// Identity hash of the publisher whose signature verified.
     pub publisher: [u8; ADDRESS_LEN],
+    /// The publisher's counter in this channel, from 1.
     pub seq: u64,
+    /// Creation time the publisher signed, unix seconds.
     pub created_at: u64,
+    /// Decrypted plaintext, at most [`MAX_POST_BODY_BYTES`].
     pub body: Vec<u8>,
 }
 
@@ -265,6 +276,8 @@ pub fn encode_cursor(cursor: &Cursor) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Parse a cursor made by [`encode_cursor`]; `None` on a wrong length or
+/// above [`MAX_CURSOR_ENTRIES`].
 pub fn decode_cursor(bytes: &[u8]) -> Option<Cursor> {
     let (&count, rest) = bytes.split_first()?;
     let count = usize::from(count);
@@ -302,11 +315,16 @@ pub fn encode_posts_request(
 
 /// A decoded [`POSTS_PATH`] request.
 pub struct PostsRequest {
+    /// The `min.channel` address the reader pulls.
     pub channel: [u8; ADDRESS_LEN],
+    /// What the reader has seen; the host answers with the posts after it.
     pub cursor: Cursor,
+    /// The reader's week token, when the request carried one.
     pub token: Option<Token>,
 }
 
+/// Parse request data made by [`encode_posts_request`]; `None` when it does
+/// not parse.
 pub fn decode_posts_request(bytes: &[u8]) -> Option<PostsRequest> {
     if bytes.len() < ADDRESS_LEN + 1 {
         return None;

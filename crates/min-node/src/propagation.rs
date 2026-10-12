@@ -124,6 +124,7 @@ pub enum UploadReject {
 }
 
 impl UploadReject {
+    /// The wire code of this refusal (the `LXMPeer.ERROR_*` values where one exists).
     pub fn to_byte(self) -> u8 {
         match self {
             UploadReject::QueueFull => 0x02,
@@ -134,6 +135,7 @@ impl UploadReject {
         }
     }
 
+    /// Parse a wire refusal code; `None` for any byte that is not one.
     pub fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x02 => Some(UploadReject::QueueFull),
@@ -187,6 +189,8 @@ pub enum UploadVerdict {
 }
 
 impl UploadVerdict {
+    /// The one-byte verdict sent back to the uploader:
+    /// `0x01` for acceptance or the refusal code.
     pub fn to_byte(self) -> u8 {
         match self {
             UploadVerdict::Accepted => PROP_VERDICT_ACCEPTED,
@@ -194,6 +198,7 @@ impl UploadVerdict {
         }
     }
 
+    /// Parse a verdict byte; `None` when it is neither acceptance nor a known refusal.
     pub fn from_byte(b: u8) -> Option<Self> {
         if b == PROP_VERDICT_ACCEPTED {
             return Some(UploadVerdict::Accepted);
@@ -299,6 +304,7 @@ impl IngestOutcome {
         }
     }
 
+    /// The refusal reason, if the outcome is a refusal.
     pub fn reject(self) -> Option<UploadReject> {
         match self {
             IngestOutcome::Rejected(r) => Some(r),
@@ -371,6 +377,8 @@ pub struct PropagationGate {
 }
 
 impl PropagationGate {
+    /// Gate for the `[propagation]` section: its policy, allow-lists and
+    /// admission mode, with a fresh default stamp-work budget.
     pub fn from_config(cfg: &crate::config::PropagationConfig) -> Self {
         Self {
             base: IngestPolicy::anonymous(cfg),
@@ -560,6 +568,7 @@ impl StampWorkBudget {
         Self::new(0.0, 0.0)
     }
 
+    /// `true` when the rate is removed (`per_sec == 0.0`).
     pub fn is_unlimited(&self) -> bool {
         self.per_sec == 0.0
     }
@@ -641,10 +650,12 @@ impl PropagationThrottle {
         }
     }
 
+    /// Throttle with `throttle_after_rejects` refusals within `throttle_secs`.
     pub fn from_config(cfg: &crate::config::PropagationConfig) -> Self {
         Self::new(cfg.throttle_after_rejects, cfg.throttle_secs as f64)
     }
 
+    /// `true` when `after == 0`: no identity is ever throttled.
     pub fn is_disabled(&self) -> bool {
         self.after == 0
     }

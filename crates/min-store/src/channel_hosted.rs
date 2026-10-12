@@ -15,8 +15,11 @@ pub const CHANNEL_KEY_LEN: usize = 64;
 
 /// A hosted channel as stored.
 pub struct HostedRow {
+    /// Address of the channel; one row per channel.
     pub channel: [u8; ADDRESS_LEN],
+    /// The channel's private identity bytes.
     pub key: Zeroizing<[u8; CHANNEL_KEY_LEN]>,
+    /// The channel's current signed card, as last saved.
     pub card: Vec<u8>,
     /// `min-node`'s snapshot of counters and members.
     pub state: Zeroizing<Vec<u8>>,
@@ -26,6 +29,7 @@ pub struct HostedRow {
 
 /// A joined private channel as stored.
 pub struct JoinedRow {
+    /// Address of the joined channel; one row per channel.
     pub channel: [u8; ADDRESS_LEN],
     /// Content keys, newest first, concatenated.
     pub keys: Zeroizing<Vec<u8>>,

@@ -321,12 +321,17 @@ pub const WELCOME_DEDUP_TTL_MS: i64 = 5 * 60_000;
 /// 3-5 times) and small enough that the snapshot stays cheap.
 pub const MAX_WELCOME_DEDUP_ENTRIES: usize = 4096;
 
+/// Why a [`GroupRegistry`] operation failed.
 #[derive(Debug, Error)]
 pub enum GroupRegistryError {
+    /// An MLS operation of `min-ratchet` failed.
     #[error("min-ratchet error: {0}")]
     Ratchet(#[from] RatchetError),
+    /// A store read or write failed; the string names the call and its error.
     #[error("min-store error: {0}")]
     Store(String),
+    /// Any other refusal of the registry — an unknown group, a malformed
+    /// persisted entry, a request it cannot serve; the string says which.
     #[error("registry: {0}")]
     Registry(String),
     /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: a member cannot be removed — by his
@@ -339,7 +344,9 @@ pub enum GroupRegistryError {
     /// A string cannot be parsed up the stack, but a variant can.
     #[error("member dest_hash={member_dest_hash} is not matched to an MLS credential")]
     MemberCredentialUnknown {
+        /// The group, hex-encoded.
         group_id: String,
+        /// The member asked to be removed, hex-encoded.
         member_dest_hash: String,
     },
     /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: the removal target is the group owner.
@@ -351,7 +358,9 @@ pub enum GroupRegistryError {
     /// removal but a silent split of the group: the initiator alone on the new epoch.
     #[error("the group owner cannot be removed (dest_hash={member_dest_hash})")]
     MemberIsOwner {
+        /// The group, hex-encoded.
         group_id: String,
+        /// The owner's `dest_hash`, hex-encoded.
         member_dest_hash: String,
     },
     /// `GROUP-REMOVE-NO-LOCAL-AUTHZ`: the local side did not check its own rights at all —
@@ -367,9 +376,13 @@ pub enum GroupRegistryError {
             {group_id}"
     )]
     NotAuthorized {
+        /// The group, hex-encoded.
         group_id: String,
+        /// The action that was refused.
         action: Action,
+        /// The role this node holds for the action.
         actor_role: Role,
+        /// The role of the member the action targets.
         target_role: Option<Role>,
     },
     /// `GROUP-SIZE-CEILING-IS-SILENT`, Commit side: the Add would not fit its
@@ -384,7 +397,9 @@ pub enum GroupRegistryError {
         hex::encode(group_id)
     )]
     InviteTooLarge {
+        /// The group the invite was for.
         group_id: Vec<u8>,
+        /// The carrier's refusal, naming what did not fit.
         refused: min_lxmf::GroupMetaTooLarge,
     },
     /// TASK-259: the Commit's epoch is below this node's, which is at
@@ -392,7 +407,12 @@ pub enum GroupRegistryError {
     /// caller acks `epoch` to whoever delivered it, or the sender retries it
     /// every `OUTSTANDING_RETRY_MIN_MS` until it expires.
     #[error("commit below epoch {epoch} of group {}", hex::encode(group_id))]
-    PastEpoch { group_id: Vec<u8>, epoch: u64 },
+    PastEpoch {
+        /// The group the Commit is for.
+        group_id: Vec<u8>,
+        /// This node's current epoch of the group.
+        epoch: u64,
+    },
 }
 
 /// The result of processing an incoming `min:kp_resp`. On success the caller builds
@@ -402,8 +422,11 @@ pub enum GroupRegistryError {
 /// credentials from [`HandleKpRespOut::existing_members_credentials`].
 #[derive(Debug, Clone)]
 pub struct HandleKpRespOut {
+    /// The group the new member is added to.
     pub group_id: Vec<u8>,
+    /// The serialized MLS Welcome for the new member.
     pub welcome_bytes: Vec<u8>,
+    /// The serialized MLS Commit of the Add, for the existing members.
     pub commit_bytes: Vec<u8>,
     /// GROUP-FS F6 S2: snapshot of the existing members **BEFORE** `add_member`
     /// (i.e. self + all prior members, EXCLUDING the new one). For the F4 case
@@ -434,7 +457,9 @@ pub struct HandleKpRespOut {
 /// row made the queue — and its sealed snapshot — grow as n × commit(n).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FanoutKind {
+    /// The Welcome bytes, for the new member.
     Welcome(Arc<[u8]>),
+    /// The Commit bytes, for an existing member.
     Commit(Arc<[u8]>),
 }
 
@@ -476,8 +501,11 @@ struct OutstandingFanout {
 /// to whom, and where (via a path_table lookup by `target_cred`).
 #[derive(Debug, Clone)]
 pub struct OutstandingRetry {
+    /// The group the repeat belongs to.
     pub group_id: Vec<u8>,
+    /// The credential of the member the repeat goes to.
     pub target_cred: Vec<u8>,
+    /// What to resend.
     pub kind: FanoutKind,
     /// `OUTSTANDING-RETRY-BURST-KEYED-BY-GROUP`: the epoch of the invite to which
     /// the repeat belongs. One `add_member` moves the epoch by one and yields
@@ -490,7 +518,9 @@ pub struct OutstandingRetry {
 /// An expired outstanding — the caller emits `GroupMemberInviteFailed`.
 #[derive(Debug, Clone)]
 pub struct OutstandingExpired {
+    /// The group the outstanding belonged to.
     pub group_id: Vec<u8>,
+    /// The credential of the member that never acked.
     pub target_cred: Vec<u8>,
     /// What exactly expired: a Welcome or a Commit. A role-change commit
     /// goes as [`FanoutKind::Commit`] and on expiry is indistinguishable from a commit
@@ -630,7 +660,9 @@ struct BufferedAppMsg {
 /// epoch, or garbage, or a forgery).
 #[derive(Debug, Clone)]
 pub struct BufferedAppMsgOut {
+    /// The buffered ciphertext, as it arrived.
     pub ciphertext: Vec<u8>,
+    /// Source hash of the enclosing LXMF; for diagnostics, not for crypto decisions.
     pub sender_hint: [u8; ADDRESS_LEN],
 }
 
@@ -640,6 +672,7 @@ pub struct BufferedAppMsgOut {
 /// stale).
 #[derive(Debug, Clone)]
 pub struct HandleCommitOut {
+    /// The group the commit applied to.
     pub group_id: Vec<u8>,
     /// The new epoch of the group after `apply_commit`. The UI may show
     /// "group membership updated", but in F6 S2 this is emitted as an event and
@@ -680,7 +713,9 @@ fn role_diff(
 /// The UI uses it for the divider "new messages from [welcome arrival ts]".
 #[derive(Debug, Clone)]
 pub struct HandleWelcomeOut {
+    /// The group joined.
     pub group_id: Vec<u8>,
+    /// `true` on a rejoin of a group this node had left, `false` on a fresh join.
     pub previous_membership: bool,
 }
 
@@ -2039,6 +2074,7 @@ struct PendingInviteOffer {
 pub struct InviteOffer {
     /// Who delivered the Welcome (SEC-5 verified `source_hash`).
     pub sender: [u8; ADDRESS_LEN],
+    /// The group the Welcome invites to.
     pub group_id: Vec<u8>,
     /// The owner the binding names.
     pub owner_dest: [u8; ADDRESS_LEN],
@@ -2649,6 +2685,8 @@ struct ExpectedWelcomeOwner {
     expires_at_ms: i64,
 }
 
+/// The node's MLS groups and everything around joining them: pending
+/// invites, held Welcomes, outstanding fan-outs and buffered messages.
 pub struct GroupRegistry {
     /// The pre-join singleton Identity per node. Used for:
     /// (1) `handle_kp_request` — generating a fresh KP via `keypackage()`;
@@ -2863,6 +2901,7 @@ impl Default for GroupRegistry {
 }
 
 impl GroupRegistry {
+    /// An empty registry: no group, no pending invite, no pre-join identity yet.
     pub fn new() -> Self {
         Self {
             identity: None,
@@ -5362,6 +5401,8 @@ impl GroupRegistry {
         Ok(true)
     }
 
+    /// The role this node's own Add in `group_id` is authorized with by the
+    /// members; `None` for an unknown group.
     pub fn own_invite_role(&self, group_id: &[u8]) -> Option<Role> {
         Some(self.groups.get(group_id)?.own_invite_role())
     }
@@ -5750,6 +5791,10 @@ impl GroupRegistry {
         due
     }
 
+    /// Drop everything invite-related that expired by `now_ms`: pending invites,
+    /// QR tokens, welcome-owner waits, issued KeyPackages, held invitation
+    /// offers and refusals. Returns `(peer, group_id)` of each pending invite
+    /// dropped.
     pub fn gc_expired_pending(&mut self, now_ms: i64) -> Vec<([u8; ADDRESS_LEN], Vec<u8>)> {
         let mut expired = Vec::new();
         self.pending_invites.retain(|(source, _), invite| {

@@ -10,15 +10,22 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::{Result, Store, StoreError};
 
+/// One persisted path-table record: a destination this node heard of, with
+/// the identity and route it was last heard with.
 #[derive(Debug, Clone)]
 pub struct KnownDest {
+    /// Address of the destination; one row per destination.
     pub dest_hash: [u8; ADDRESS_LEN],
     /// The peer's public identity in persist form: [`HYBRID_PUBLIC_LEN`]
     /// bytes if the PQ key was received, or [`CORE_PUBLIC_LEN`] (core-only) if
     /// not yet. Parse only via `PublicIdentity::from_stored_bytes`.
     pub identity_pub: Vec<u8>,
+    /// Transport id of the relay the announce arrived through; `None` when it
+    /// carried none (heard directly).
     pub next_hop: Option<[u8; ADDRESS_LEN]>,
+    /// Hop count of the announce the record was taken from.
     pub hops: u8,
+    /// Unix milliseconds the destination was last heard.
     pub last_seen_ms: i64,
     /// PREKEY-ROTATION S2: the peer's current signed offline prekey, as
     /// verified from part B ver=3. `None` — not learnt yet (the lazy pull
@@ -398,6 +405,7 @@ impl Store {
         Ok(row)
     }
 
+    /// Delete the record of `dest_hash`; an unknown destination is a no-op.
     pub fn known_dest_remove(&self, dest_hash: [u8; ADDRESS_LEN]) -> Result<()> {
         self.conn.execute(
             "DELETE FROM known_destinations WHERE dest_hash = ?1",

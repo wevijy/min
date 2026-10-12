@@ -82,7 +82,9 @@ pub struct PqPendingLink {
 
 /// Result of [`build_pq_link_request`].
 pub struct BuiltPqLinkRequest {
+    /// The PQ `LinkRequest` to send.
     pub lr: LinkRequest,
+    /// What the initiator keeps to finish the handshake when the LP arrives.
     pub pending: PqPendingLink,
 }
 
@@ -373,8 +375,11 @@ pub enum PqDispatch {
     /// The reassembled LR was handled as the responder: establish this session
     /// (`link_id`, 64B base) and send the framed LP fragments back.
     RespondAndEstablish {
+        /// The new Link's id.
         link_id: [u8; 16],
+        /// The 64 B session base of the new Link.
         base: Zeroizing<[u8; 64]>,
+        /// The LP, as ready-to-send framed fragments.
         framed_lp_fragments: Vec<Vec<u8>>,
         /// `lr.destination_hash`: which of our destinations the LR is addressed to.
         /// The caller checks it against the propagation hash to mark the session
@@ -384,8 +389,11 @@ pub enum PqDispatch {
     /// The reassembled LP completed the initiated handshake: establish the session
     /// (`link_id`, 64B base) on the initiator's side.
     FinishAndEstablish {
+        /// The new Link's id.
         link_id: [u8; 16],
+        /// The destination the Link was initiated to.
         dest_hash: [u8; ADDRESS_LEN],
+        /// The 64 B session base of the new Link.
         base: Zeroizing<[u8; 64]>,
         /// RNS-C2-S3b: measured handshake RTT (s) = `now − LR_sent`, if
         /// `initiate` recorded a timestamp. The caller sends it in an LRRTT packet.

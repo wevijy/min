@@ -45,8 +45,11 @@ pub struct Aggregate {
     pub median: f64,
     /// Lower quartile — together with `p75` gives the interquartile spread.
     pub p25: f64,
+    /// Upper quartile, nearest-rank like `median`.
     pub p75: f64,
+    /// Smallest value in the sample.
     pub min: f64,
+    /// Largest value in the sample.
     pub max: f64,
 }
 
@@ -597,7 +600,9 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
 /// One run inside a sweep point.
 #[derive(Debug, Clone, Serialize)]
 pub struct SeedRun {
+    /// Simulator seed of the run.
     pub seed: u64,
+    /// The run's metrics as flat keys ([`metrics_of`]).
     pub metrics: BTreeMap<String, f64>,
 }
 
@@ -608,7 +613,9 @@ pub struct CampaignPoint {
     /// a campaign without a sweep, only over seeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Every run of the point, one per seed.
     pub runs: Vec<SeedRun>,
+    /// Aggregate per metric key, over the runs that report it.
     pub stats: BTreeMap<String, Aggregate>,
 }
 
@@ -640,6 +647,7 @@ impl CampaignPoint {
 /// The `campaign.json` artifact.
 #[derive(Debug, Clone, Serialize)]
 pub struct CampaignJson {
+    /// [`CAMPAIGN_SCHEMA_VERSION`] the file was written with.
     pub schema_version: u32,
     /// Name of the scenario from the TOML.
     pub scenario: String,
@@ -651,6 +659,7 @@ pub struct CampaignJson {
     pub seeds: Vec<u64>,
     /// Constant `--set` overrides of the campaign (for reproducibility).
     pub sets: Vec<(String, String)>,
+    /// One entry per sweep value (a single one without a sweep).
     pub points: Vec<CampaignPoint>,
 }
 

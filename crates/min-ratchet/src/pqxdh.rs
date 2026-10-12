@@ -73,7 +73,9 @@ pub struct InitiatorEphemeral {
 
 /// Public bundle of the initiator, passed to the responder.
 pub struct InitiatorBundle {
+    /// The initiator's ephemeral X25519 public key.
     pub x25519_pub: [u8; 32],
+    /// The initiator's ephemeral ML-KEM-1024 encapsulation key.
     pub mlkem_ek: [u8; MLKEM1024_EK_LEN],
 }
 
@@ -118,7 +120,9 @@ impl InitiatorBundle {
 
 /// The responder's response, passed back to the initiator.
 pub struct ResponderResponse {
+    /// The responder's ephemeral X25519 public key.
     pub x25519_pub: [u8; 32],
+    /// ML-KEM-1024 ciphertext encapsulated to the initiator's `mlkem_ek`.
     pub mlkem_ct: [u8; MLKEM1024_CT_LEN],
 }
 

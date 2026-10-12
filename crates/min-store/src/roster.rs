@@ -25,11 +25,18 @@ use crate::{cells, open_with, seal_with, Result, Store, StoreError};
 /// (`lxmf_timestamp_f64`); `PartialEq` is enough for tests and UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RosterPostRow {
+    /// Row id in the `roster_posts` table.
     pub id: i64,
+    /// Roster the post belongs to.
     pub roster_id: [u8; 16],
+    /// Address of the post's author.
     pub source_hash: [u8; ADDRESS_LEN],
+    /// Post content, already opened.
     pub content: Vec<u8>,
+    /// Sender-set LXMF timestamp, seconds; with `roster_id` and `source_hash`
+    /// it is the dedup key of received posts.
     pub lxmf_timestamp_f64: f64,
+    /// Unix milliseconds the post was stored on this device.
     pub received_at_ms: i64,
     /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: non-`None` ⇒ the post was written
     /// while transports were off and has not yet gone out to the network. The value is
@@ -66,8 +73,11 @@ impl RosterPolicy {
 /// A participant's role in the roster (including the current device — `rosters.my_role`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterRole {
+    /// The roster's creator, whose identity is the roster's `owner_identity`.
     Owner,
+    /// A member ranked above `Member`.
     Admin,
+    /// An ordinary member; the lowest rank.
     Member,
 }
 
@@ -94,15 +104,24 @@ impl RosterRole {
 /// `rosters` row for the caller (name already decrypted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RosterRow {
+    /// Local roster id, see [`derive_roster_id`].
     pub roster_id: [u8; 16],
     /// S8c: hybrid bytes (2016B = 64B core || 1952B ML-DSA pub =
     /// `PublicIdentity::hybrid_bytes()`). The owner is addressed by a binding hash;
     /// the first 64B = core (X25519 pub || Ed25519 pub). The store is length-agnostic.
     pub owner_identity: Vec<u8>,
+    /// Roster name, already decrypted.
     pub name: String,
+    /// What the roster allows.
     pub policy: RosterPolicy,
+    /// This device's role: `Owner` for a roster created here, `Member` for
+    /// one joined by invite.
     pub my_role: RosterRole,
+    /// Unix milliseconds the owner created the roster; an input of
+    /// [`derive_roster_id`].
     pub created_at_ms: i64,
+    /// Unix milliseconds this device created or joined the roster; the list
+    /// is ordered by it, newest first.
     pub joined_at_ms: i64,
 }
 
@@ -112,7 +131,10 @@ pub struct MemberRow {
     /// S8c: hybrid bytes (2016B = core || ML-DSA pub). The first 64B = core.
     /// The member is addressed by a binding hash. The store is length-agnostic.
     pub member_identity: Vec<u8>,
+    /// The member's role in the roster.
     pub role: RosterRole,
+    /// Unix milliseconds the member was added; the member list is ordered by
+    /// it, so the owner comes first.
     pub added_at_ms: i64,
 }
 

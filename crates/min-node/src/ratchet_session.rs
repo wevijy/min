@@ -118,12 +118,16 @@ fn hs_stage_exhausted(now: Instant, last_sent: Instant, attempts: u32, grace: Du
             >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1)) + grace
 }
 
+/// Why a ratchet registry call failed.
 #[derive(Debug, thiserror::Error)]
 pub enum RatchetSessionError {
+    /// The Link AEAD wrap or unwrap failed, or the wrapped bytes were malformed.
     #[error("ratchet wrap/unwrap: {0}")]
     Wrap(String),
+    /// An MLS or handshake operation of `min-ratchet` failed.
     #[error("ratchet: {0}")]
     Ratchet(String),
+    /// The registry holds no entry, or one in the wrong state, for the call.
     #[error("registry: {0}")]
     Registry(String),
 }
@@ -157,25 +161,34 @@ pub enum RatchetAction {
     /// Wrap `plain` via [`wrap_for_ratchet`] and send it as
     /// `DataPacket::new_for_link(link_id, wrapped, CONTEXT_RATCHET)`.
     SendOnLink {
+        /// The Link to send on.
         link_id: [u8; 16],
+        /// The `F_MLS_*` flags byte, sent in clear and authenticated as AAD.
         wrapper_flags: u8,
+        /// The handshake or app bytes to wrap.
         plain: Vec<u8>,
     },
     /// Emit `NodeEvent::SecureSessionEstablished`.
     Established {
+        /// The peer the session is with.
         dest_hash: [u8; ADDRESS_LEN],
+        /// This node's role in the handshake.
         role: LinkRole,
     },
     /// Emit `NodeEvent::SecureSessionFailed{reason}`.
     Failed {
+        /// The peer the handshake was with.
         dest_hash: [u8; ADDRESS_LEN],
+        /// Why it failed, for the event and the log.
         reason: String,
     },
     /// Decrypted app message (TLS bytes of raw signed LXMF by
     /// the `SendLxmfSecure` convention). The caller parses it via `min_lxmf` and
     /// emits `LxmfReceived`.
     DecryptedApp {
+        /// The peer that sent it.
         dest_hash: [u8; ADDRESS_LEN],
+        /// The decrypted bytes.
         plaintext: Vec<u8>,
     },
     /// `A-S1-DRIFT-AUTHENTICATED-PATH`: emit `NodeEvent::SessionDesyncDetected`.
@@ -192,16 +205,23 @@ pub enum RatchetAction {
     /// within one epoch. The two branches do not converge on their own: the peer considers
     /// the session healthy and will not send a BUNDLE_REQUEST.
     DesyncDetected {
+        /// The peer of the session.
         dest_hash: [u8; ADDRESS_LEN],
+        /// The peer's MLS credential key.
         peer_credential_pk: Vec<u8>,
+        /// This node's epoch of the session.
         own_epoch: u64,
+        /// The epoch in the public header of the peer's last undecryptable message.
         peer_epoch: u64,
     },
     /// TASK-177: the peer sealed a new message under a generation we had
     /// opened — its state was rolled back, and every further message would
     /// reuse a message key. The session is already dropped here; the caller
     /// starts a new one.
-    StaleSender { dest_hash: [u8; ADDRESS_LEN] },
+    StaleSender {
+        /// The peer whose session was dropped.
+        dest_hash: [u8; ADDRESS_LEN],
+    },
 }
 
 /// `A-S1-DRIFT-AUTHENTICATED-PATH`: how many failed decrypts in a row on an
@@ -251,6 +271,8 @@ pub fn is_ratchet_context(ctx: u8) -> bool {
 /// on the open body.
 pub const MLS_APP_OVERHEAD_MAX: usize = 146;
 
+/// First byte of a Resource payload that [`wrap_secure_resource`] built: an
+/// MLS ciphertext follows the version byte.
 pub const SECURE_RESOURCE_PREFIX: u8 = 0xC5;
 
 /// Version of the [`SECURE_RESOURCE_PREFIX`] wrapper. A version, not a flag:
@@ -490,6 +512,7 @@ pub struct RatchetRegistry {
 }
 
 impl RatchetRegistry {
+    /// An empty registry for the node whose LXMF destination is `my_dest_hash`.
     pub fn new(my_dest_hash: [u8; ADDRESS_LEN]) -> Self {
         Self {
             entries: HashMap::new(),
@@ -1565,6 +1588,10 @@ impl RatchetRegistry {
         acts
     }
 
+    /// Drop the handshakes that are dead at `now` — past
+    /// [`RATCHET_PENDING_TTL`], or out of stage retransmits when fail-fast is on
+    /// — and clear expired rekey slots silently. Returns each dropped peer with
+    /// why it was dropped.
     pub fn gc_expired(&mut self, now: Instant) -> Vec<([u8; ADDRESS_LEN], ExpiredBy)> {
         // Rekey slots (rotate with a live Established): expired → SILENT clear,
         // WITHOUT a Failed event and WITHOUT going into the returned Vec — the session
@@ -1731,11 +1758,17 @@ impl RatchetRegistry {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkClosedOutcome {
     /// The handshake was riding a dead Link — the caller emits `SecureSessionFailed`.
-    PendingAborted { dest_hash: [u8; ADDRESS_LEN] },
+    PendingAborted {
+        /// The peer the handshake was with.
+        dest_hash: [u8; ADDRESS_LEN],
+    },
     /// The Established session is unbound from the dead Link; the state is persisted ⇒
     /// resumable (restore-LR on the next establish). The caller logs, WITHOUT
     /// `SecureSessionFailed` (the session is not lost; a UI error would be false).
-    EstablishedDetached { dest_hash: [u8; ADDRESS_LEN] },
+    EstablishedDetached {
+        /// The peer of the session.
+        dest_hash: [u8; ADDRESS_LEN],
+    },
 }
 
 /// Identity-binding check after Established: peer_credential ==

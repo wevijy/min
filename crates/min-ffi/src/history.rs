@@ -7,6 +7,7 @@
 /// `MsgStatus` (Kotlin maps it as it already does for `SendStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MsgStatus {
+    /// Queued or in flight; no delivery confirmation yet.
     Sending,
     /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: the envelope was accepted by the
     /// propagation node FOR STORAGE. Between `Sending` and `Delivered`, and in no case
@@ -14,7 +15,10 @@ pub enum MsgStatus {
     /// to learn this while offline. Drawing it as a separate mark ("one tick") is a 📱-leftover;
     /// the UI currently shows it as `Sending`.
     StoredOnNode,
+    /// The addressee confirmed receipt. Also the placeholder status of every
+    /// incoming row.
     Delivered,
+    /// Delivery was given up; the message will not be retried.
     Failed,
     /// Item 12 ("Favourites"): a note to self. It did not travel over the wire, so
     /// it has NO delivery state — the UI must draw neither ticks nor clocks. A separate value,
@@ -48,7 +52,9 @@ pub enum MsgStatus {
 /// !mine→left). Sender = LXMF dest_hash of the sender (16B hex).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct GroupHistoryItem {
+    /// The group this message belongs to, hex.
     pub group_id_hex: String,
+    /// LXMF address of the message author, hex.
     pub sender_hex: String,
     /// `true` = own outgoing (after a successful SendGroupMessage);
     /// `false` = incoming (decrypt from mls_app_msg).
@@ -56,6 +62,8 @@ pub struct GroupHistoryItem {
     /// UTF-8 plaintext of the message (the same one emitted in
     /// `NodeEvent::GroupMessageReceived.plaintext`).
     pub text: String,
+    /// Local time the row was stored on this device, Unix milliseconds; the
+    /// history is ordered by it.
     pub ts_ms: i64,
     /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ the message was written
     /// while transports were off and has not yet gone out to the network. The UI must
@@ -73,14 +81,23 @@ pub struct HistoryItem {
     pub peer_hash_hex: String,
     /// true = sent (outbox), false = received (inbox).
     pub mine: bool,
+    /// Original message body (UTF-8, lossy). If `edit_content` is set, show
+    /// that instead.
     pub text: String,
+    /// LXMF title, if the message carried one (UTF-8, lossy).
     pub title: Option<String>,
+    /// Unix milliseconds: when the message was received (incoming) or
+    /// created (outgoing). The list is sorted by it.
     pub timestamp_ms: i64,
     /// Meaningful only when `mine=true`; for inbox = `Delivered` (placeholder).
     pub status: MsgStatus,
+    /// Local id of an outgoing message, the same `send_id` that send events
+    /// carry. Always `None` for incoming rows.
     pub send_id: Option<String>,
     /// Inbox is always verified (only verified rows get inserted, handlers.rs).
     pub verified: bool,
+    /// Whether the incoming message is marked read on this device. Always
+    /// `true` for outgoing rows.
     pub read: bool,
     /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
     /// `None` = not a reply. Wire/store byte-symmetric with
@@ -107,6 +124,7 @@ pub struct HistoryItem {
     /// MSGR-EDITDEL (v12): new text after the edit (UTF-8). The UI replaces
     /// `text` in the Bubble and draws an "(edited)" label. `None` = not edited.
     pub edit_content: Option<String>,
+    /// When the last edit was applied, Unix milliseconds. `None` = not edited.
     pub edit_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ deleted, the UI shows a placeholder.
     pub deleted_at_ms: Option<i64>,
@@ -146,9 +164,13 @@ pub struct SearchHit {
 /// (`NodeApi::attachment_for`). An image OR a file (one at a time per UX).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AttachmentBlob {
+    /// Encoded image bytes, if the row has an image.
     pub image_bytes: Option<Vec<u8>>,
+    /// Image format tag ("png"/"jpg"), set together with `image_bytes`.
     pub image_type: Option<String>,
+    /// Attachment file name (UTF-8, lossy), if the row has a file.
     pub file_name: Option<String>,
+    /// Raw file bytes, if the row has a file.
     pub file_bytes: Option<Vec<u8>>,
 }
 

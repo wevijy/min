@@ -29,26 +29,42 @@ const READ_CHUNK: usize = 8192;
 /// that sends megabytes without a FLAG. 64 KiB is enough for any valid Reticulum packet.
 const MAX_PENDING_FRAME: usize = 64 * 1024;
 
+/// Errors of a TCP client or of a connection handler.
 #[derive(Debug, Error)]
 pub enum ClientError {
+    /// A socket read, write, connect or shutdown failed.
     #[error("TCP I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// HDLC framing or deframing failed.
     #[error("HDLC framing error: {0}")]
     Hdlc(#[from] HdlcError),
+    /// An announce could not be parsed.
     #[error("announce parse error: {0}")]
     Parse(#[from] AnnounceParseError),
+    /// The connection ended: the peer closed it (a read returned zero
+    /// bytes), or the receiver of the connection's events is gone.
     #[error("peer closed the connection")]
     PeerClosed,
+    /// The incomplete frame in the receive buffer grew past the limit.
     #[error("frame buffer exceeded {limit} bytes, peer possibly malicious")]
-    FrameTooLarge { limit: usize },
+    FrameTooLarge {
+        /// The buffer limit, in bytes.
+        limit: usize,
+    },
     /// `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: the connection was silent in both
     /// directions for longer than the idle cap and was closed by us.
     #[error("connection idle longer than {}s and closed", .after.as_secs())]
-    IdleTimeout { after: std::time::Duration },
+    IdleTimeout {
+        /// The idle cap that was exceeded.
+        after: std::time::Duration,
+    },
     /// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): the peer took no bytes of an
     /// outbound frame within the write timeout and is closed by us.
     #[error("peer did not read for {}s, connection closed", .after.as_secs())]
-    WriteTimeout { after: std::time::Duration },
+    WriteTimeout {
+        /// The write timeout that was exceeded.
+        after: std::time::Duration,
+    },
     /// `TCP-SERVER-HARDENING`: the peer sent a frame that failed our IFAC, so
     /// it is not on our segment and the connection was closed.
     #[error("frame failed the interface access code, peer is not on our segment")]
@@ -281,13 +297,20 @@ pub const PREAUTH_FRAG_MARKER: u8 = 0x0A;
 // enum consumed immediately after construction, so boxing every large variant
 // would only add allocation churn on the hot recv path for marginal stack savings.
 #[allow(clippy::large_enum_variant)]
+/// A packet parsed from one received frame ([`try_parse_packet`]).
 #[derive(Debug)]
 pub enum IncomingPacket {
+    /// An announce (`Announce`, `Single` destination).
     Announce(AnnouncePacket),
+    /// A data packet to a non-`Plain` destination.
     Data(DataPacket),
+    /// A link request (`LinkRequest`, `Single` destination).
     LinkRequest(LinkRequest),
+    /// A link proof (`Proof`, `Link` destination).
     LinkProof(LinkProof),
+    /// A path request (`Data`, `Plain` destination).
     PathRequest(PathRequest),
+    /// A delivery proof for a sent data packet (`Proof`, `Single` destination).
     Proof(min_packet::ProofPacket),
     /// S6-A4c: a pre-Link PQ handshake fragment (`[hs_id|seq|total|payload]`,
     /// marker byte already stripped). Reassembled by the node loop through
@@ -303,11 +326,17 @@ pub enum IncomingPacket {
 /// for one cause must not suppress the first warning for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseFailure {
+    /// A frame flagged as an announce failed to parse.
     Announce,
+    /// A frame flagged as a path request failed to parse.
     PathRequest,
+    /// A frame flagged as a data packet failed to parse.
     Data,
+    /// A frame flagged as a link request failed to parse.
     LinkRequest,
+    /// A frame flagged as a link proof failed to parse.
     LinkProof,
+    /// A frame flagged as a delivery proof failed to parse.
     Proof,
     /// The frame failed HDLC deframing.
     Hdlc,
@@ -516,14 +545,22 @@ const CLIENT_EVENTS_CAPACITY: usize = 64;
 #[derive(Debug)]
 pub enum ClientEvent {
     /// Connection established (emitted before the handler is spawned).
-    Connected { peer_addr: SocketAddr },
+    Connected {
+        /// Address of the server we connected to.
+        peer_addr: SocketAddr,
+    },
     /// A parsed incoming packet.
     Packet {
+        /// Address of the server the packet came from.
         from: SocketAddr,
+        /// The parsed packet.
         packet: Box<IncomingPacket>,
     },
     /// Connection closed (the peer dropped it or we closed it).
-    Disconnected { peer_addr: SocketAddr },
+    Disconnected {
+        /// Address of the server we were connected to.
+        peer_addr: SocketAddr,
+    },
 }
 
 /// Cheap-clone sender of the persistent client. One peer — `broadcast` ≡ `send_to_peer`.
@@ -580,10 +617,13 @@ impl TcpClientSender {
     }
 }
 
+/// Why [`TcpClientSender::send`] did not enqueue the bytes.
 #[derive(Debug, Error)]
 pub enum TcpClientSendError {
+    /// The connection handler has ended, so nothing drains the queue.
     #[error("peer gone (handler task ended)")]
     PeerGone,
+    /// The queue stayed full for [`SEND_ENQUEUE_TIMEOUT`].
     #[error("outbound queue full for {}s (peer not reading)", SEND_ENQUEUE_TIMEOUT.as_secs())]
     EnqueueTimeout,
 }

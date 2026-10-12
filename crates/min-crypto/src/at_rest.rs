@@ -46,12 +46,17 @@ const V2_KEY_INFO: &[u8] = b"min-at-rest-v2-key";
 /// Version 1: 64-byte derived key for `Token` (sign[..32] || enc[32..]).
 const V1_KEY_LEN: usize = 64;
 
+/// Why a sealed blob could not be opened.
 #[derive(Debug, Error)]
 pub enum AtRestError {
+    /// The blob lacks the `MNK1` marker or is shorter than the header.
     #[error("not sealed (no MNK1 marker)")]
     NotSealed,
+    /// The header names a version the called opener does not read; carries
+    /// that version byte.
     #[error("unsupported seal version: {0}")]
     UnsupportedVersion(u8),
+    /// Authentication failed: wrong DEK, domain or place, or a corrupted blob.
     #[error("decryption failed (wrong DEK, domain, place or corruption)")]
     Decrypt,
 }

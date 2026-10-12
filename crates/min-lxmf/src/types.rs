@@ -23,6 +23,8 @@ pub struct EditRef {
     pub new_content: String,
 }
 
+/// A reaction from `fields[0xFD]` (`min:react_t` + `min:react_e`): the
+/// message it targets and the emoji.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReactionRef {
     /// The LXMF wire timestamp of the message being reacted to (f64
@@ -33,13 +35,22 @@ pub struct ReactionRef {
     pub emoji: String,
 }
 
+/// A parsed LXMF message: the wire header, the payload and the Min
+/// extension fields decoded from it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LxmfMessage {
+    /// The recipient's LXMF delivery destination.
     pub destination_hash: [u8; DESTINATION_LEN],
+    /// The sender's LXMF delivery destination (not its identity hash).
     pub source_hash: [u8; DESTINATION_LEN],
+    /// Ed25519 signature of the sender over the signed part (see the crate
+    /// doc).
     pub signature: [u8; SIGNATURE_LEN],
+    /// The sender's timestamp, in seconds as an `f64`.
     pub timestamp: f64,
+    /// The title bytes from the payload.
     pub title: Vec<u8>,
+    /// The content bytes from the payload.
     pub content: Vec<u8>,
     /// MSGR-EPHEMERAL E2: the per-message TTL (sec) from `fields[0xFD]
     /// ["min:ttl_s"]` (Min extension). `None` if the field is absent, the sender
@@ -252,7 +263,9 @@ pub struct LxmfMessage {
 /// non-empty and at most [`MAX_GROUP_ID_BYTES`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupAckRef {
+    /// The MLS group id of the applied Welcome/Commit.
     pub group_id: Vec<u8>,
+    /// The MLS epoch the member reached by applying it.
     pub epoch: u64,
 }
 
@@ -267,9 +280,13 @@ pub struct GroupAckRef {
 /// send side).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupMetaFragRef {
+    /// Id shared by all fragments of one split from one sender.
     pub blob_id: [u8; GROUP_META_FRAG_ID_LEN],
+    /// Position of this fragment, `0..total`.
     pub index: u16,
+    /// Number of fragments in the split, at least 1.
     pub total: u16,
+    /// This fragment's piece of the original signed wire; non-empty.
     pub chunk: Vec<u8>,
 }
 
@@ -285,8 +302,11 @@ pub struct GroupMetaFragRef {
 /// MAX_GROUP_ID_BYTES`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WelcomeRelayRef {
+    /// The joiner the Welcome is to be forwarded to.
     pub target_dest_hash: [u8; DESTINATION_LEN],
+    /// The MLS Welcome message, as serialized by the owner.
     pub welcome_bytes: Vec<u8>,
+    /// The MLS group id the Welcome admits to, written by the owner.
     pub group_id: Vec<u8>,
     /// TASK-234: the members the owner named to forward this Welcome.
     pub forwarders: WelcomeForwarders,
@@ -305,8 +325,11 @@ pub type WelcomeForwarders = [[u8; DESTINATION_LEN]; crate::WELCOME_FORWARDERS];
 /// exactly [`DESTINATION_LEN`] bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemberBlockRef {
+    /// The MLS group id the action applies in.
     pub group_id: Vec<u8>,
+    /// The member being blocked or unblocked.
     pub target_dest_hash: [u8; DESTINATION_LEN],
+    /// `true` blocks the member, `false` unblocks it.
     pub blocked: bool,
 }
 
@@ -350,24 +373,52 @@ pub struct GroupMessageRef {
 /// something to report and to count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum GroupMetaTooLarge {
+    /// The Welcome is longer than [`MAX_WELCOME_CARRIED_BYTES`].
     #[error("MLS Welcome is {len} B, over the {cap} B cap of `min:mls_welcome`")]
-    Welcome { len: usize, cap: u64 },
+    Welcome {
+        /// Length of the Welcome, in bytes.
+        len: usize,
+        /// The cap it exceeded, in bytes.
+        cap: u64,
+    },
+    /// The Commit is longer than [`MAX_COMMIT_CARRIED_BYTES`].
     #[error("MLS Commit is {len} B, over the {cap} B cap of `min:mls_commit`")]
-    Commit { len: usize, cap: u64 },
+    Commit {
+        /// Length of the Commit, in bytes.
+        len: usize,
+        /// The cap it exceeded, in bytes.
+        cap: u64,
+    },
 }
 
+/// Why an LXMF message or propagation batch could not be parsed, verified
+/// or encoded.
 #[derive(Debug, Error)]
 pub enum LxmfError {
+    /// The buffer ends before the fixed header (two addresses and the
+    /// signature).
     #[error("wire buffer too short: {got} bytes (minimum {min})")]
-    TooShort { got: usize, min: usize },
+    TooShort {
+        /// Length of the buffer received, in bytes.
+        got: usize,
+        /// Length of the header, in bytes.
+        min: usize,
+    },
+    /// The msgpack reader failed; carries its error text.
     #[error("msgpack decode error: {0}")]
     MsgpackDecode(String),
+    /// The msgpack is well-formed but not the expected structure: wrong
+    /// array length or element type.
     #[error("unexpected payload structure: expected a msgpack array of 4 elements")]
     BadPayloadShape,
+    /// The Ed25519 signature does not verify against the signer's key.
     #[error("signature invalid")]
     BadSignature,
+    /// The given public identity does not hash to the message's `source_hash`.
     #[error("source public key invalid")]
     BadSourceKey,
+    /// A propagation batch to encode holds more than `u32::MAX` messages;
+    /// carries the count.
     #[error("batch contains too many messages: {0} > u32::MAX")]
     BatchTooLarge(usize),
 }

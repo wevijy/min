@@ -38,16 +38,23 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, \
     deleted_at_ms, image_bytes, CAST(image_type AS BLOB), file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind";
 
+/// Delivery state of an outbox row; the module header lists the transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
+    /// Waiting for the first or next attempt at `next_attempt_at_ms`.
     Pending,
+    /// Sent, waiting for a PROOF until the ACK deadline in `next_attempt_at_ms`.
     InFlight,
+    /// Packet-level PROOF received.
     DeliveredPacket,
+    /// LXMF-level PROOF received: the final "delivered".
     DeliveredLxmf,
     /// The envelope sits on a propagation node. See the module header: this is NOT delivery,
     /// and this row will never be promoted to `DeliveredLxmf`: the offline path
     /// has no proof of hand-over to the recipient on the sender's side, by construction.
     StoredOnNode,
+    /// Given up: no further attempt is scheduled, and only an explicit resend
+    /// can revive the row.
     Dead,
     /// Unit 12 ('Favorites'): the row was created on this device and did NOT
     /// travel over the wire: a note to self. A separate status, not
@@ -73,6 +80,7 @@ pub enum Status {
 }
 
 impl Status {
+    /// Text stored in the `status` column.
     pub fn as_str(self) -> &'static str {
         match self {
             Status::Pending => "pending",
@@ -86,6 +94,7 @@ impl Status {
         }
     }
 
+    /// Inverse of [`Status::as_str`]; `None` for unknown text.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "pending" => Self::Pending,
@@ -147,6 +156,7 @@ pub enum PayloadKind {
 }
 
 impl PayloadKind {
+    /// Integer stored in the `payload_kind` column.
     pub fn as_i64(self) -> i64 {
         match self {
             PayloadKind::Empty => PAYLOAD_KIND_EMPTY,
@@ -157,6 +167,7 @@ impl PayloadKind {
         }
     }
 
+    /// Inverse of [`PayloadKind::as_i64`]; `None` for an unknown value.
     pub fn from_i64(v: i64) -> Option<Self> {
         Some(match v {
             PAYLOAD_KIND_EMPTY => Self::Empty,
@@ -169,9 +180,13 @@ impl PayloadKind {
     }
 }
 
+/// Level of a received PROOF, passed to [`Store::outbox_mark_delivered`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofKind {
+    /// Packet-level PROOF: `in_flight` becomes `delivered_packet`.
     Packet,
+    /// LXMF-level PROOF: `in_flight` or `delivered_packet` becomes
+    /// `delivered_lxmf`.
     Lxmf,
 }
 
@@ -180,10 +195,16 @@ pub enum ProofKind {
 /// re-send). See [`Store::outbox_due_unacked`].
 #[derive(Debug, Clone)]
 pub struct UnackedRow {
+    /// Row id in the `outbox` table.
     pub id: i64,
+    /// Destination address of the message.
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// Times the row has gone in flight so far.
     pub attempts: u32,
+    /// Unix milliseconds the row was queued (moved to the resend moment by a
+    /// resend).
     pub created_at_ms: i64,
+    /// Public send identifier; `None` for rows added before schema v2.
     pub send_id: Option<String>,
     /// Whether a stored MLS frame exists. `false` ⇒ a retry requires re-encrypt from
     /// `content`, i.e. an unlocked DEK (after a session rotate, or for
@@ -194,17 +215,29 @@ pub struct UnackedRow {
     pub payload_kind: PayloadKind,
 }
 
+/// One outgoing message as read back from the `outbox` table, with sealed
+/// columns already opened.
 #[derive(Debug, Clone)]
 pub struct OutboxEntry {
+    /// Row id in the `outbox` table; the key for the per-row setters.
     pub id: i64,
+    /// Destination address of the message.
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// Stored wire bytes, to be read according to `payload_kind`.
     pub payload: Vec<u8>,
     /// `OUTBOX-PAYLOAD-KIND` (v30): what `payload` holds, as its writer said.
     pub payload_kind: PayloadKind,
+    /// Delivery state of the row.
     pub status: Status,
+    /// Times the row has gone in flight so far.
     pub attempts: u32,
+    /// Unix milliseconds the row was queued (moved to the resend moment by a
+    /// resend).
     pub created_at_ms: i64,
+    /// Unix milliseconds of the next attempt for a `pending` row, or the ACK
+    /// deadline for an `in_flight` one.
     pub next_attempt_at_ms: i64,
+    /// Error text of the last failed attempt; cleared by a resend.
     pub last_error: Option<String>,
     /// Public send identifier (Stage-4 Phase 3a). `None` for
     /// legacy rows added before schema v2.
@@ -212,6 +245,8 @@ pub struct OutboxEntry {
     /// Plaintext content/title (schema v3). `None` for legacy rows (< v3):
     /// the payload is sealed, so the text cannot be recovered from them.
     pub content: Option<Vec<u8>>,
+    /// Plaintext title; `None` when the message has none or the row is legacy
+    /// (< v3).
     pub title: Option<Vec<u8>>,
     /// MSGR-REPLY-persist (v7): snapshot of the quote for history rehydrate.
     /// Sealed under device DEK (Tier-2), like content/title.
@@ -228,14 +263,18 @@ pub struct OutboxEntry {
     /// MSGR-REACT (v9): my own self-reaction to my outbox message.
     /// `None` = did not react / removed.
     pub reaction_mine_emoji: Option<String>,
+    /// Unix milliseconds `reaction_mine_emoji` was set; `None` with it.
     pub reaction_mine_at_ms: Option<i64>,
     /// MSGR-REACT (v9): the peer's reaction to my outbox message.
     /// `None` = the peer did not react / removed it.
     pub reaction_theirs_emoji: Option<String>,
+    /// Unix milliseconds `reaction_theirs_emoji` was set; `None` with it.
     pub reaction_theirs_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): new text if the author (us) edited their message.
     /// Sealed under device DEK. UI shows it in the bubble plus a label.
     pub edit_content: Option<Vec<u8>>,
+    /// Wall-clock milliseconds of the applied edit; a later edit wins.
+    /// `None` = the original.
     pub edit_at_ms: Option<i64>,
     /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ this message was deleted by its author.
     /// UI draws a placeholder; the original `content` is kept until tombstone-wipe.
@@ -278,23 +317,35 @@ pub struct OutboxEntry {
 /// instead of `outbox_insert_with_send_id` + 4 setters). All send-path call sites
 /// pass `send_id`, so it is required (not an `Option`).
 pub struct OutboxInsertFull<'a> {
+    /// Public send identifier of the message.
     pub send_id: &'a str,
+    /// Destination address of the message.
     pub dest_hash: [u8; ADDRESS_LEN],
+    /// Wire bytes to store, of the kind `payload_kind` names.
     pub payload: &'a [u8],
     /// `OUTBOX-PAYLOAD-KIND`: what `payload` is. No default on purpose — every
     /// writer states it, because the replay dispatch trusts it blindly.
     pub payload_kind: PayloadKind,
+    /// Plaintext title, if any.
     pub title: Option<&'a [u8]>,
+    /// Plaintext content.
     pub content: &'a [u8],
     /// epoch milliseconds (the moment it was queued).
     pub now_ms: i64,
+    /// Absolute unix milliseconds after which the row is deleted (ephemeral
+    /// TTL); `None` = kept.
     pub expires_at_ms: Option<i64>,
+    /// Snapshot of the quote this message replies to; `None` = not a reply.
     pub reply_quote: Option<&'a [u8]>,
     /// LXMF wire timestamp (seconds, f64): cursor for receipts.
     pub lxmf_timestamp_f64: Option<f64>,
+    /// Bytes of the attached picture; `None` = no picture.
     pub image_bytes: Option<&'a [u8]>,
+    /// Picture format tag ("png"/"jpg"/"webp"); `None` = no picture.
     pub image_type: Option<&'a str>,
+    /// Name of the attached file; `None` = no file.
     pub file_name: Option<&'a [u8]>,
+    /// Bytes of the attached file; `None` = no file.
     pub file_bytes: Option<&'a [u8]>,
 }
 
@@ -1352,6 +1403,7 @@ impl Store {
         Ok(())
     }
 
+    /// Row `id` with sealed columns opened; `None` if there is no such row.
     pub fn outbox_get(&self, id: i64) -> Result<Option<OutboxEntry>> {
         let raw = self
             .conn
