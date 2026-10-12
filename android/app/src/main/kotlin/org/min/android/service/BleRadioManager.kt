@@ -227,11 +227,14 @@ internal fun <D : Any> serverDisconnectCleanup(
 
 /**
  * Analysis of a disconnect on the central leg. Returns the proven peer id (hex), or
- * `null` if the connection never reached `Authed`.
+ * `null` if the connection never reached `Authed` or never held that peer's slot.
  *
  * `BLE-MTU-MAPS-NEVER-EVICTED` — `pendingMtu` had no `remove` at all.
  * `BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID` — the identity is taken from the state of this
  * connection, not from a reverse lookup in a map keyed by the claimed id.
+ * TASK-277 — a connection refused by [claimCentralLabel] is authed under a label
+ * another link holds; reporting that label down would drop the live link's TX and
+ * tell the core the live peer left.
  */
 internal fun <G : Any> centralDisconnectCleanup(
     deviceAddr: String,
@@ -249,8 +252,23 @@ internal fun <G : Any> centralDisconnectCleanup(
     pendingMtu.remove(deviceAddr)
     val peerHex = auth.centralAuthedPeer(deviceAddr)
     auth.forgetCentral(deviceAddr)
-    if (peerHex != null) centralGatts.remove(peerHex, gatt)
+    if (peerHex == null || !centralGatts.remove(peerHex, gatt)) return null
     return peerHex
+}
+
+/**
+ * TASK-277: take the central slot for [peerHex], the label the peripheral presented.
+ * The label is not ours to mint, so a second connection presenting a label overheard
+ * on the air must not take the slot of the link that holds it: the first holder
+ * stays, and `false` tells the caller to drop the newcomer.
+ */
+internal fun <G : Any> claimCentralLabel(
+    centralGatts: ConcurrentMap<String, G>,
+    peerHex: String,
+    gatt: G,
+): Boolean {
+    val holder = centralGatts.putIfAbsent(peerHex, gatt)
+    return holder == null || holder === gatt
 }
 
 /**
@@ -920,7 +938,11 @@ class BleRadioManager(
                 return
             }
             if (dialing.putIfAbsent(addr, true) != null) return
-            device.connectGatt(context, false, gattClientCallback)
+            // TASK-277: a dial the stack refused leaves no callback to clear
+            // its `dialing` entry, which would hold a link slot for good.
+            if (device.connectGatt(context, false, gattClientCallback) == null) {
+                dialing.remove(addr)
+            }
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -1259,7 +1281,11 @@ class BleRadioManager(
         val tx = svc.getCharacteristic(TX_CHAR_UUID) ?: return
         val rx = svc.getCharacteristic(RX_CHAR_UUID) ?: return
         val peerHex = peerId.toHex()
-        centralGatts[peerHex] = gatt
+        if (!claimCentralLabel(centralGatts, peerHex, gatt)) {
+            Timber.w("BLE central: label already held by a live link — drop %s", gatt.device.address)
+            runCatching { gatt.disconnect() }
+            return
+        }
         centralTx[peerHex] = tx
         val mtu = pendingMtu[gatt.device.address] ?: DEFAULT_MTU
         centralMtu[peerHex] = mtu

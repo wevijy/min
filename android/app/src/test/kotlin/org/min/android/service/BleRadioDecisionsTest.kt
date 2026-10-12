@@ -392,8 +392,43 @@ class BleRadioDecisionsTest {
             gatts,
         )
 
-        assertEquals(peerHex, hex)
+        // TASK-277: the dead link never held the slot, so the live peer is not reported down.
+        assertNull(hex)
         assertEquals("live link not removed", "gatt-of-the-live-link", gatts[peerHex])
         assertFalse("connection state forgotten", auth.centralIsAuthed(addr))
+    }
+
+    /** The holder of the slot reports its peer down when it goes. */
+    @Test
+    fun central_disconnect_of_the_holder_reports_its_peer() {
+        val auth = fsm()
+        authCentral(auth, addr, peerHex)
+        val gatts = ConcurrentHashMap<String, String>()
+        gatts[peerHex] = "gatt"
+        val hex = centralDisconnectCleanup(
+            addr,
+            "gatt",
+            auth,
+            ConcurrentHashMap(),
+            ConcurrentHashMap(),
+            ConcurrentHashMap(),
+            ConcurrentHashMap(),
+            gatts,
+        )
+        assertEquals(peerHex, hex)
+        assertTrue(gatts.isEmpty())
+    }
+
+    /**
+     * TASK-277: two centrals present one label (the second overheard it); the
+     * first GATT keeps the slot.
+     */
+    @Test
+    fun a_second_central_with_the_same_label_does_not_displace_the_first() {
+        val gatts = ConcurrentHashMap<String, String>()
+        assertTrue(claimCentralLabel(gatts, peerHex, "gatt-first"))
+        assertFalse(claimCentralLabel(gatts, peerHex, "gatt-second"))
+        assertEquals("gatt-first", gatts[peerHex])
+        assertTrue("the holder re-claims its own slot", claimCentralLabel(gatts, peerHex, "gatt-first"))
     }
 }
