@@ -26,6 +26,11 @@
 //! attacker likes, the per-actor rule sees N distinct actors, and
 //! announce-verified identities cost nothing.
 //!
+//! **Since TASK-290 form 2 has no producer either:** a deferred slot needs a
+//! sender with a leaf in the victim's tree, and a member holds one slot per
+//! epoch. The form-2 arms stay as they are — the burst now takes no slot —
+//! and the boundary arm fills the bucket with two members.
+//!
 //! Pre-registration (written before the run, both readings named for each arm):
 //! * **control** — the quiet members stay quiet. Expected on both trees: Carol
 //!   catches up, `epoch_behind` → `epoch_ahead`, three links.
@@ -697,9 +702,13 @@ fn sybil_entries_spread_across_epochs_do_not_lock_the_honest_chain_out() {
 /// treated tree — the re-send takes a forgery's slot, `prefix == CAUGHT_UP`.
 /// The re-send inside the window is refused on both: the window is a hold,
 /// not a free-for-all.
+///
+/// Since TASK-290 a slot needs a sender with a leaf in Carol's tree and holds
+/// one per sender, so the bucket is filled by two members, Dave and a quiet
+/// one.
 #[test]
 fn an_attacker_holding_a_link_bucket_yields_it_after_the_window() {
-    let mut s = build_scene(0);
+    let mut s = build_scene(1);
     let link1_epoch = s.epoch_behind + 1;
     assert_eq!(
         min_ratchet::peek_epoch(&s.honest[0].commit).expect("public header"),
@@ -707,18 +716,11 @@ fn an_attacker_holding_a_link_bucket_yields_it_after_the_window() {
         "proof of execution: link 1 sits one epoch above Carol",
     );
 
-    let label = s.carol.label();
-    let burst: Vec<Wire> = (0..DEFERRED_COMMITS_PER_EPOCH_MAX)
-        .map(|_| {
-            let mut session = min_ratchet::Session::from_snapshot(&s.bob_at_link1)
-                .expect("bob's session at link 1's epoch");
-            let commit = session
-                .remove_member_by_identity(label.as_slice())
-                .expect("a commit at link 1's epoch");
-            // A fresh sender: the committer check refuses it once Carol reaches the
-            // epoch, so the forgery never applies — it only holds the slot.
-            wire(commit, &Node::new())
-        })
+    let attackers = [&s.dave, &s.quiet[0]];
+    assert_eq!(attackers.len(), DEFERRED_COMMITS_PER_EPOCH_MAX);
+    let burst: Vec<Wire> = attackers
+        .iter()
+        .map(|attacker| forgery_at_link1(&s, attacker))
         .collect();
     let distinct: std::collections::BTreeSet<&Vec<u8>> = burst.iter().map(|w| &w.commit).collect();
     assert_eq!(
@@ -786,4 +788,83 @@ fn an_attacker_holding_a_link_bucket_yields_it_after_the_window() {
         0,
         "the queue unwound completely, the remaining forgery refused at its epoch",
     );
+}
+
+/// A commit in link 1's bucket, sent by `sender`. Minted from Bob's session,
+/// so the committer check refuses it once Carol reaches the epoch unless
+/// `sender` is Bob: the forgery never applies, it only holds a slot.
+fn forgery_at_link1(s: &Scene, sender: &Node) -> Wire {
+    let mut session = min_ratchet::Session::from_snapshot(&s.bob_at_link1)
+        .expect("bob's session at link 1's epoch");
+    let commit = session
+        .remove_member_by_identity(s.carol.label().as_slice())
+        .expect("a commit at link 1's epoch");
+    let w = wire(commit, sender);
+    assert_eq!(
+        min_ratchet::peek_epoch(&w.commit).expect("public header"),
+        s.epoch_behind + 1,
+        "proof of execution: the forgery is in link 1's bucket",
+    );
+    w
+}
+
+/// TASK-290: two forgeries in link 1's bucket, then link 1 at the same
+/// moment. Before the fix one sender filled the bucket and link 1 waited out
+/// [`DEFERRED_COMMIT_HOLD_MS`]; now link 1 gets in at once and the chain
+/// unwinds. Both forgeries in `burst` come from one sender.
+fn link1_gets_in_past_two_forgeries(mut s: Scene, burst: [Wire; 2], held_by_sender: usize) {
+    assert_eq!(
+        burst[0].sender_sign_pub, burst[1].sender_sign_pub,
+        "one sender"
+    );
+    assert_ne!(burst[0].commit, burst[1].commit, "byte-distinct forgeries");
+    for w in &burst {
+        assert!(deliver(&mut s.carol, w).is_none(), "a forgery applied");
+    }
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        held_by_sender,
+        "the slots the sender holds in link 1's bucket",
+    );
+
+    let link1 = s.honest[0].clone();
+    assert!(deliver(&mut s.carol, &link1).is_none());
+    assert_eq!(
+        s.carol.reg.deferred_count_for_group(&s.gid),
+        held_by_sender + 1,
+        "link 1 got in without waiting out the hold window",
+    );
+    for link in s.honest[1..].to_vec().iter() {
+        assert!(deliver(&mut s.carol, link).is_none());
+    }
+    assert_eq!(
+        surviving_prefix(&mut s),
+        CAUGHT_UP,
+        "the chain unwound: Carol {} → {} (expected {})",
+        s.epoch_behind,
+        s.carol.epoch(&s.gid),
+        s.epoch_ahead,
+    );
+}
+
+/// TASK-290, a member: Dave holds a leaf in Carol's tree, so one forgery of
+/// his takes a slot, and his second replaces it instead of taking the other.
+#[test]
+fn one_member_holds_one_slot_of_a_bucket() {
+    let s = build_scene(0);
+    let burst = [forgery_at_link1(&s, &s.dave), forgery_at_link1(&s, &s.dave)];
+    link1_gets_in_past_two_forgeries(s, burst, 1);
+}
+
+/// TASK-290, a stranger: a linked node with no leaf in Carol's tree takes no
+/// slot at all.
+#[test]
+fn a_sender_outside_the_tree_takes_no_slot() {
+    let s = build_scene(0);
+    let stranger = Node::new();
+    let burst = [
+        forgery_at_link1(&s, &stranger),
+        forgery_at_link1(&s, &stranger),
+    ];
+    link1_gets_in_past_two_forgeries(s, burst, 0);
 }

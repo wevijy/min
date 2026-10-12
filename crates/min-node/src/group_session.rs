@@ -4941,7 +4941,8 @@ impl GroupRegistry {
     /// A duplicate of the same bytes does not take a second slot (a repeated fan-out is a
     /// normal event, see `tick_outstanding`).
     ///
-    /// The queue does not evict **by actor**. A full epoch bucket
+    /// The queue does not evict **by actor** across senders; a sender's newer
+    /// entry on an epoch replaces only its own older one (TASK-290). A full epoch bucket
     /// ([`DEFERRED_COMMITS_PER_EPOCH_MAX`]) and a full group queue
     /// ([`DEFERRED_COMMITS_PER_GROUP_MAX`]) refuse the newcomer (with one
     /// exception — [`make_room_for`]: an entry below the farthest one evicts the farthest
@@ -4991,9 +4992,30 @@ impl GroupRegistry {
         let Ok(epoch) = min_ratchet::peek_epoch(commit_bytes) else {
             return;
         };
+        // TASK-290: the header's epoch is unchecked, so the sender is what
+        // the queue can hold to. A sender with no leaf in our tree takes no
+        // slot: otherwise any linked node naming the group_id filled a bucket.
+        // Cost: a committer added in the epochs we missed waits for its
+        // fan-out re-send after the lower links land.
+        let is_member = self
+            .groups
+            .get(group_id)
+            .is_some_and(|entry| entry.session.has_member_signature_key(actor_sign_pub, None));
+        if !is_member {
+            return;
+        }
         let queue = self.deferred_commits.entry(group_id.to_vec()).or_default();
         if queue.iter().any(|d| d.commit_bytes == commit_bytes) {
             return;
+        }
+        // TASK-290: one slot per sender per epoch, the newer string replacing
+        // the older; a member alone can no longer fill a bucket that the
+        // committer race needs two different senders for.
+        if let Some(own) = queue
+            .iter()
+            .position(|d| d.epoch == epoch && d.actor_sign_pub == *actor_sign_pub)
+        {
+            queue.remove(own);
         }
         if !make_room_for(queue, epoch, now_ms) {
             return;
