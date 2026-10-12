@@ -363,7 +363,7 @@ const SITES: &[Site] = &[
     ),
     // `private_bytes()` writes the identity file; it signs nothing.
     site(
-        "min-ffi/src/lib.rs",
+        "min-ffi/src/backup_bundle.rs",
         PrivateBytes,
         "backup_import_apply",
         None,
