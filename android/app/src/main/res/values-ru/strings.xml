@@ -54,9 +54,9 @@
     <string name="nav_profile">Профиль</string>
     <!-- new chat -->
     <string name="newchat_title">Новый чат</string>
-    <string name="newchat_hash_hint">Адрес контакта (32 знака)</string>
+    <string name="newchat_hash_hint">Адрес контакта (знаков: %1$d)</string>
     <string name="newchat_name_hint">Имя (необязательно)</string>
-    <string name="newchat_invalid">Адрес — это 32 знака: цифры 0–9 и буквы a–f</string>
+    <string name="newchat_invalid">Адрес — это %1$d знаков: цифры 0–9 и буквы a–f</string>
     <string name="newchat_start">Начать чат</string>
     <string name="newchat_scan">Сканировать QR</string>
     <string name="newchat_scan_prompt">Наведите на QR-код контакта</string>

@@ -29,6 +29,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.res.stringResource
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import org.min.android.AddressWidth
 import org.min.android.ContactHash
 import org.min.android.PortraitCaptureActivity
 import org.min.android.ContactUri
@@ -136,7 +137,7 @@ fun NewChatDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     isError = showInvalid,
-                    placeholder = { Text(stringResource(R.string.newchat_hash_hint)) },
+                    placeholder = { Text(stringResource(R.string.newchat_hash_hint, AddressWidth.HEX_CHARS)) },
                     textStyle = MaterialTheme.typography.bodyMedium
                         .copy(fontFamily = FontFamily.Monospace),
                     trailingIcon = {
@@ -164,7 +165,7 @@ fun NewChatDialog(
                 if (showInvalid) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        stringResource(R.string.newchat_invalid),
+                        stringResource(R.string.newchat_invalid, AddressWidth.HEX_CHARS),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
