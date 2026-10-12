@@ -375,9 +375,11 @@ pub fn apply_inbound(ctx: Option<&IfacContext>, frame: Vec<u8>) -> Option<Vec<u8
 // existing cheap guards.
 // ───────────────────────────────────────────────────────────────────────────
 
-/// How many unverified frames one IFAC-configured interface may run through
-/// the expensive path ([`apply_inbound`] with `Some(ctx)`) per
-/// [`IFAC_VERIFY_BUDGET_WINDOW`].
+/// How many frames that FAILED the IFAC check one IFAC-configured interface may
+/// run through the expensive path ([`apply_inbound`] with `Some(ctx)`) per
+/// [`IFAC_VERIFY_BUDGET_WINDOW`]. Once it is spent the interface verifies
+/// nothing more until the window ends: a frame's fate is known only after the
+/// work, so the budget cannot pick the honest ones out of a flood.
 ///
 /// **Sized from a measurement, not a guess** (`crates/min-transport/tests/
 /// ifac_cost_probe.rs`, `--release`, current `IFAC_MAX_FRAME_LEN` ceiling):
@@ -387,16 +389,26 @@ pub fn apply_inbound(ctx: Option<&IfacContext>, frame: Vec<u8>) -> Option<Vec<u8
 /// this budget bounds that to **≤ 57 ms of CPU per window** (≈0.1% of one
 /// core), a >1000× cut, regardless of how fast the attacker floods.
 ///
-/// **Headroom for honest traffic**, so the same budget does not cost real
-/// messages: `min_resource::consts::WINDOW_MAX_FAST` (75) bounds one ARQ
-/// transfer's in-flight chunks, so 1000 comfortably covers several
-/// concurrent transfers on a busy segment plus announce/path-request/data
-/// background — all of which sit at a few frames/s even under the project's
-/// own crowd-stress scenes (`min-node/src/announce_rate.rs:122,153`: ~1.1–1.8
-/// rx/s/node). No existing test sends more than 4 legitimate IFAC frames
-/// through one interface inside a window, so this never engages honest
-/// traffic in the test suite either.
+/// `AUTO-IFAC-BUDGET-CAPS-HONEST-THROUGHPUT`: frames that pass are not charged
+/// here. They used to be, and this cap — about 16.7 frames/s — was the whole
+/// interface's honest throughput: a Resource of more than 1000 parts sent
+/// faster than in a minute lost its tail, and the interface went deaf to
+/// everything for the rest of the window. Passed frames have their own
+/// budget, [`IFAC_PASSED_BUDGET_CAPACITY`].
 pub const IFAC_VERIFY_BUDGET_CAPACITY: u32 = 1000;
+
+/// How many frames that PASSED the IFAC check one interface verifies per
+/// [`IFAC_VERIFY_BUDGET_WINDOW`]: 1000 frames/s.
+///
+/// Only a holder of the segment key makes such a frame, so this does not bound
+/// a stranger's flood ([`IFAC_VERIFY_BUDGET_CAPACITY`] does); it bounds a
+/// replay of captured honest frames, which pass the check again at the full
+/// cost. At the costs of `ifac_cost_probe.rs` a window of replays is ≤ 0.8 s
+/// of CPU for 500 B frames (13.2 µs) and ≤ 3.4 s at the 8160 B ceiling, 1.3%
+/// and 5.7% of one core. Honest traffic gets 1000 frames/s, about 400 KB/s in
+/// Resource parts — above what the 16.7 frames/s before it allowed by sixty
+/// times.
+pub const IFAC_PASSED_BUDGET_CAPACITY: u32 = 60_000;
 
 /// Window for [`IFAC_VERIFY_BUDGET_CAPACITY`] — same fixed-window shape and
 /// duration as `min_node::announce_rate::AnnounceVerifyBudget`, the accepted
@@ -404,7 +416,8 @@ pub const IFAC_VERIFY_BUDGET_CAPACITY: u32 = 1000;
 /// pre-authentication verify.
 pub const IFAC_VERIFY_BUDGET_WINDOW: Duration = Duration::from_secs(60);
 
-/// Fixed-window counter gating admission into the expensive IFAC-verify path.
+/// Fixed-window counters gating admission into the expensive IFAC-verify path:
+/// one for frames that failed the check, one for frames that passed it.
 ///
 /// Same shape as `min_node::announce_rate::AnnounceVerifyBudget` (duplicated
 /// rather than shared: `min-transport` does not and should not depend on
@@ -413,50 +426,64 @@ pub const IFAC_VERIFY_BUDGET_WINDOW: Duration = Duration::from_secs(60);
 /// not exported as shared/`Arc` state because nothing outside that loop reads
 /// it.
 pub struct IfacVerifyBudget {
-    capacity: u32,
+    failed_capacity: u32,
+    passed_capacity: u32,
     window: Duration,
-    count: u32,
+    failed: u32,
+    passed: u32,
     window_start: Option<Instant>,
 }
 
 impl IfacVerifyBudget {
-    /// A budget admitting at most `capacity` verifies per `window`; the first
-    /// window starts at the first [`Self::try_consume`].
-    pub fn new(capacity: u32, window: Duration) -> Self {
+    /// A budget admitting verifies while fewer than `failed_capacity` frames
+    /// failed and fewer than `passed_capacity` passed in the current `window`;
+    /// the first window starts at the first [`Self::try_admit`].
+    pub fn new(failed_capacity: u32, passed_capacity: u32, window: Duration) -> Self {
         Self {
-            capacity,
+            failed_capacity,
+            passed_capacity,
             window,
-            count: 0,
+            failed: 0,
+            passed: 0,
             window_start: None,
         }
     }
 
-    /// `true` and charges the budget if the current window still has room;
-    /// `false` and leaves the budget untouched otherwise. Call ONLY when
-    /// about to run the expensive path (`ctx.is_some()`): charging on a
-    /// cheap-guard rejection would spend real budget on work that never
-    /// reaches HKDF/sign.
-    pub fn try_consume(&mut self, now: Instant) -> bool {
+    /// `true` if the current window still has room for one more verify of
+    /// either outcome. Charges nothing: the outcome is told by
+    /// [`Self::settle`] after the work. Call ONLY when about to run the
+    /// expensive path (`ctx.is_some()`).
+    pub fn try_admit(&mut self, now: Instant) -> bool {
         match self.window_start {
             Some(start) if now.saturating_duration_since(start) <= self.window => {}
             _ => {
                 self.window_start = Some(now);
-                self.count = 0;
+                self.failed = 0;
+                self.passed = 0;
             }
         }
-        if self.count >= self.capacity {
-            return false;
+        self.failed < self.failed_capacity && self.passed < self.passed_capacity
+    }
+
+    /// Charge the verify admitted by [`Self::try_admit`] to its outcome.
+    pub fn settle(&mut self, verified: bool) {
+        if verified {
+            self.passed = self.passed.saturating_add(1);
+        } else {
+            self.failed = self.failed.saturating_add(1);
         }
-        self.count += 1;
-        true
     }
 }
 
 impl Default for IfacVerifyBudget {
-    /// Production default: [`IFAC_VERIFY_BUDGET_CAPACITY`] /
-    /// [`IFAC_VERIFY_BUDGET_WINDOW`].
+    /// Production default: [`IFAC_VERIFY_BUDGET_CAPACITY`] failed and
+    /// [`IFAC_PASSED_BUDGET_CAPACITY`] passed per [`IFAC_VERIFY_BUDGET_WINDOW`].
     fn default() -> Self {
-        Self::new(IFAC_VERIFY_BUDGET_CAPACITY, IFAC_VERIFY_BUDGET_WINDOW)
+        Self::new(
+            IFAC_VERIFY_BUDGET_CAPACITY,
+            IFAC_PASSED_BUDGET_CAPACITY,
+            IFAC_VERIFY_BUDGET_WINDOW,
+        )
     }
 }
 
@@ -464,24 +491,57 @@ impl Default for IfacVerifyBudget {
 mod budget_tests {
     use super::*;
 
+    /// Admit and settle one verify; `false` when it was not admitted.
+    fn verify(b: &mut IfacVerifyBudget, now: Instant, verified: bool) -> bool {
+        let admitted = b.try_admit(now);
+        if admitted {
+            b.settle(verified);
+        }
+        admitted
+    }
+
     #[test]
-    fn allows_up_to_capacity_then_refuses() {
-        let mut b = IfacVerifyBudget::new(2, Duration::from_secs(60));
+    fn failed_verifies_are_capped_then_nothing_is_admitted() {
+        let mut b = IfacVerifyBudget::new(2, 100, Duration::from_secs(60));
         let t0 = Instant::now();
-        assert!(b.try_consume(t0));
-        assert!(b.try_consume(t0));
-        assert!(!b.try_consume(t0), "a third claim beyond capacity");
+        assert!(verify(&mut b, t0, false));
+        assert!(verify(&mut b, t0, false));
+        assert!(!b.try_admit(t0), "a third verify after two failures");
+    }
+
+    /// `AUTO-IFAC-BUDGET-CAPS-HONEST-THROUGHPUT`: frames that pass do not
+    /// spend the budget of the failed ones.
+    #[test]
+    fn passed_verifies_do_not_spend_the_failed_budget() {
+        let mut b = IfacVerifyBudget::new(2, 100, Duration::from_secs(60));
+        let t0 = Instant::now();
+        for i in 0..50 {
+            assert!(verify(&mut b, t0, true), "honest frame {i}");
+        }
+        assert!(verify(&mut b, t0, false));
+        assert!(verify(&mut b, t0, false));
+        assert!(!b.try_admit(t0));
+    }
+
+    #[test]
+    fn passed_verifies_have_their_own_cap() {
+        let mut b = IfacVerifyBudget::new(2, 3, Duration::from_secs(60));
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            assert!(verify(&mut b, t0, true));
+        }
+        assert!(!b.try_admit(t0), "a replay beyond the passed cap");
     }
 
     #[test]
     fn resets_after_the_window() {
-        let mut b = IfacVerifyBudget::new(1, Duration::from_secs(60));
+        let mut b = IfacVerifyBudget::new(1, 1, Duration::from_secs(60));
         let t0 = Instant::now();
-        assert!(b.try_consume(t0));
-        assert!(!b.try_consume(t0));
+        assert!(verify(&mut b, t0, false));
+        assert!(!b.try_admit(t0));
         assert!(
-            b.try_consume(t0 + Duration::from_secs(61)),
-            "window expired — the counter must reset"
+            b.try_admit(t0 + Duration::from_secs(61)),
+            "window expired — the counters must reset"
         );
     }
 
@@ -489,12 +549,15 @@ mod budget_tests {
     fn production_default_matches_the_measured_constants() {
         let mut b = IfacVerifyBudget::default();
         let t0 = Instant::now();
+        for i in 0..IFAC_PASSED_BUDGET_CAPACITY - 1 {
+            assert!(verify(&mut b, t0, true), "passed {i} must be admitted");
+        }
         for i in 0..IFAC_VERIFY_BUDGET_CAPACITY {
-            assert!(b.try_consume(t0), "admission {i} must pass under capacity");
+            assert!(verify(&mut b, t0, false), "failed {i} must be admitted");
         }
         assert!(
-            !b.try_consume(t0),
-            "admission beyond IFAC_VERIFY_BUDGET_CAPACITY must be refused"
+            !b.try_admit(t0),
+            "admission beyond IFAC_VERIFY_BUDGET_CAPACITY failures must be refused"
         );
     }
 }

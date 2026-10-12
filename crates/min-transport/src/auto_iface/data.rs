@@ -50,7 +50,8 @@ pub enum DataDrop {
     /// not in the peer table, or it came from another interface.
     UnknownSource,
     /// `IFAC-AMPLIFIER`: the interface exhausted [`crate::ifac::IfacVerifyBudget`]
-    /// within the window — the frame was dropped BEFORE HKDF+Ed25519, without a token decision.
+    /// (failed or passed frames) within the window — the frame was dropped BEFORE
+    /// HKDF+Ed25519, without a token decision.
     IfacBudgetExhausted,
 }
 
@@ -285,7 +286,8 @@ pub(crate) fn source_verdict(
 /// a check of large capacity lost them already at the socket level, before any
 /// budget). The budget is charged ONLY on frames that actually reach the expensive
 /// path: the cheap source gate (`source_verdict`) stands earlier and does not
-/// touch it.
+/// touch it. A frame is charged to its outcome: failed frames have the tight
+/// budget, passed ones a wide one (`AUTO-IFAC-BUDGET-CAPS-HONEST-THROUGHPUT`).
 ///
 /// `confirmations` (`TASK-204`): every frame that passed all the gates above
 /// and parsed reports its `(sender, scope_id)` to the supervisor, which then
@@ -352,7 +354,7 @@ pub(crate) async fn recv_loop(
         // the RIGHT to enter the expensive path at all — the source already passed link-locality
         // and the peer table, yet a foreign segment can be put into it as cheaply
         // as one's own (`IFAC-AMPLIFIER`).
-        if ifac_configured && !ifac_budget.try_consume(Instant::now()) {
+        if ifac_configured && !ifac_budget.try_admit(Instant::now()) {
             if let Some(diag) = drops.diagnose(DataDrop::IfacBudgetExhausted, ifac_configured) {
                 warn!(%sender, scope_id, len = n, "{diag}");
             }
@@ -360,7 +362,13 @@ pub(crate) async fn recv_loop(
             continue;
         }
 
-        let Some(raw) = apply_inbound(ifac.as_ref(), buf[..n].to_vec()) else {
+        let verified = apply_inbound(ifac.as_ref(), buf[..n].to_vec());
+        if ifac_configured {
+            // `AUTO-IFAC-BUDGET-CAPS-HONEST-THROUGHPUT`: the outcome picks the
+            // counter, so honest frames do not spend a stranger's budget.
+            ifac_budget.settle(verified.is_some());
+        }
+        let Some(raw) = verified else {
             if let Some(diag) = drops.diagnose(DataDrop::IfacMismatch, ifac_configured) {
                 warn!(%sender, len = n, "{diag}");
             }
@@ -1192,81 +1200,134 @@ mod tests {
         );
     }
 
-    /// `IFAC-AMPLIFIER`: `CAPACITY + K` frames of ONE honest (own) segment give exactly
-    /// `CAPACITY` delivered and `K` dropped by the budget — not by token parsing (the token
-    /// of all frames matches, `IfacMismatch` stays 0). It is this counter, and not the fact
-    /// of the shortfall, that distinguishes "the budget works" from "frames are lost for some
-    /// other reason".
+    /// The budget scene: `frames` sent from a known peer to a [`recv_loop`] with
+    /// the `alpha` segment and a budget of `failed_cap` failed and `passed_cap`
+    /// passed verifies. Returns how many packets went up and the drop counts,
+    /// once every frame is accounted for: delivered or counted as a drop.
     ///
-    /// The capacity here is a test one (5), not the production `IFAC_VERIFY_BUDGET_CAPACITY`
-    /// (1000): real UDP does not guarantee delivery when sending faster than
-    /// the receiver reads the socket, and on a thousand frames in a row over loopback
-    /// some were lost already at the kernel level, before any budget — the same class of
-    /// fragility that the other arms of this file avoid by keeping `FRAMES`
-    /// in the tens.
-    #[tokio::test]
-    async fn ifac_budget_caps_admission_into_the_expensive_path_then_recovers() {
-        const CAPACITY: u32 = 5;
-        const OVER_BUDGET: u32 = 3;
-
-        let ours = seg("alpha");
-        let framed = wrapped_announce(Some(&ours));
-
+    /// The capacities here are test ones, not the production ones: real UDP does
+    /// not guarantee delivery when sending faster than the receiver reads the
+    /// socket, and on a thousand frames in a row over loopback some were lost
+    /// already at the kernel level, before any budget — the same class of
+    /// fragility that the other arms of this file avoid by keeping `FRAMES` in
+    /// the tens.
+    async fn budget_scene(
+        failed_cap: u32,
+        passed_cap: u32,
+        frames: &[Vec<u8>],
+    ) -> (u64, Arc<DataDropCounts>) {
         let sender = build_data_socket(0).expect("bind sender");
         let listener = Arc::new(build_data_socket(0).expect("bind listener"));
         let listener_port = listener.local_addr().unwrap().port();
 
         let (_addr_tx, addr_rx) = watch::channel("fe80::dead".parse::<Ipv6Addr>().unwrap());
-        let (packets_tx, mut packets_rx) = mpsc::channel(CAPACITY as usize + OVER_BUDGET as usize);
+        let (packets_tx, mut packets_rx) = mpsc::channel(frames.len());
         let drops = Arc::new(DataDropCounts::default());
         let task = tokio::spawn(recv_loop(
             listener,
             vec![addr_rx],
             loopback_peers(),
-            Some(ours),
-            IfacVerifyBudget::new(CAPACITY, Duration::from_secs(60)),
+            Some(seg("alpha")),
+            IfacVerifyBudget::new(failed_cap, passed_cap, Duration::from_secs(60)),
             packets_tx,
             Arc::clone(&drops),
             mpsc::channel(1).0,
         ));
 
         let loopback = "::1".parse::<Ipv6Addr>().unwrap();
-        for _ in 0..(CAPACITY + OVER_BUDGET) {
-            send_to(&sender, loopback, 0, listener_port, &framed)
+        for framed in frames {
+            send_to(&sender, loopback, 0, listener_port, framed)
                 .await
                 .expect("send");
         }
 
-        // Execution evidence: we wait until the loop really counts up to the capacity
-        // of the budget, rather than sleeping blindly — otherwise "did not count up" and
-        // "the budget did not fire" would be one and the same observation.
-        let mut delivered = 0u32;
-        while delivered < CAPACITY {
-            match tokio::time::timeout(Duration::from_secs(5), packets_rx.recv()).await {
-                Ok(Some(_)) => delivered += 1,
-                _ => break,
+        // Execution evidence: wait until every frame is accounted for, rather
+        // than sleeping blindly — otherwise "not counted yet" and "not dropped"
+        // would be one and the same observation.
+        let dropped = |d: &DataDropCounts| {
+            d.count(DataDrop::IfacBudgetExhausted) + d.count(DataDrop::IfacMismatch)
+        };
+        let mut delivered = 0u64;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while delivered + dropped(&drops) < frames.len() as u64
+            && tokio::time::Instant::now() < deadline
+        {
+            if let Ok(Some(_)) =
+                tokio::time::timeout(Duration::from_millis(50), packets_rx.recv()).await
+            {
+                delivered += 1;
             }
         }
         task.abort();
-
         assert_eq!(
-            delivered, CAPACITY,
-            "exactly the budget capacity must reach the top"
+            delivered + dropped(&drops),
+            frames.len() as u64,
+            "every frame sent must be accounted for"
+        );
+        (delivered, drops)
+    }
+
+    /// `AUTO-IFAC-BUDGET-CAPS-HONEST-THROUGHPUT`: frames of OUR segment beyond
+    /// the failed budget all go up. Before the cure every frame was charged,
+    /// the honest too, and `CAPACITY + K` of them gave `CAPACITY` delivered and
+    /// `K` dropped by the budget: 1000 frames a minute was the interface's whole
+    /// honest throughput.
+    #[tokio::test]
+    async fn honest_frames_do_not_spend_the_budget_of_failed_ones() {
+        const CAPACITY: u32 = 5;
+        let ours = seg("alpha");
+        let frames: Vec<Vec<u8>> = (0..CAPACITY + 3)
+            .map(|_| wrapped_announce(Some(&ours)))
+            .collect();
+        let (delivered, drops) = budget_scene(CAPACITY, 100, &frames).await;
+        assert_eq!(delivered, frames.len() as u64, "every honest frame goes up");
+        assert_eq!(drops.count(DataDrop::IfacBudgetExhausted), 0);
+    }
+
+    /// `IFAC-AMPLIFIER`, the counterfactual of the arm above: frames of a
+    /// FOREIGN segment are still capped. `CAPACITY + K` of them give exactly
+    /// `CAPACITY` verifies (`IfacMismatch`) and `K` refused before the
+    /// expensive path — the stranger's CPU bound did not move.
+    #[tokio::test]
+    async fn a_foreign_flood_is_still_capped_before_the_expensive_path() {
+        const CAPACITY: u32 = 5;
+        const OVER_BUDGET: u32 = 3;
+        let theirs = seg("beta");
+        let frames: Vec<Vec<u8>> = (0..CAPACITY + OVER_BUDGET)
+            .map(|_| wrapped_announce(Some(&theirs)))
+            .collect();
+        let (delivered, drops) = budget_scene(CAPACITY, 100, &frames).await;
+        assert_eq!(delivered, 0);
+        assert_eq!(
+            drops.count(DataDrop::IfacMismatch),
+            u64::from(CAPACITY),
+            "exactly the failed budget reaches the token check"
         );
         assert_eq!(
             drops.count(DataDrop::IfacBudgetExhausted),
             u64::from(OVER_BUDGET),
-            "the remainder beyond the capacity must be dropped by the budget, not silently lost"
+            "the remainder must be dropped by the budget, not silently lost"
         );
         assert_eq!(
             drops.spoken(DataDrop::IfacBudgetExhausted),
             1,
             "must warn once, not for every dropped frame"
         );
-        assert_eq!(
-            drops.count(DataDrop::IfacMismatch),
-            0,
-            "this is a budget refusal, not a token one — the token matches for all frames"
-        );
+    }
+
+    /// A replay of captured honest frames passes the check at full cost, so
+    /// passed frames have their own cap: beyond it they are refused by the
+    /// budget, not by the token (`IfacMismatch` stays 0).
+    #[tokio::test]
+    async fn passed_frames_have_their_own_cap() {
+        const PASSED: u32 = 5;
+        let ours = seg("alpha");
+        let frames: Vec<Vec<u8>> = (0..PASSED + 3)
+            .map(|_| wrapped_announce(Some(&ours)))
+            .collect();
+        let (delivered, drops) = budget_scene(100, PASSED, &frames).await;
+        assert_eq!(delivered, u64::from(PASSED));
+        assert_eq!(drops.count(DataDrop::IfacBudgetExhausted), 3);
+        assert_eq!(drops.count(DataDrop::IfacMismatch), 0);
     }
 }

@@ -105,8 +105,10 @@ Reassembly is bounded:
 passphrase key a per-packet authentication tag. Packets without a valid tag
 are dropped before parsing. The port is byte-exact with the reference. The
 one deviation is that Min compares the tag in constant time. Verification is
-rate-limited by `IFAC_VERIFY_BUDGET_CAPACITY` (1000) per
-`IFAC_VERIFY_BUDGET_WINDOW` (60 s).
+rate-limited per `IFAC_VERIFY_BUDGET_WINDOW` (60 s): 1000 frames that fail
+the check (`IFAC_VERIFY_BUDGET_CAPACITY`) and 60 000 that pass it
+(`IFAC_PASSED_BUDGET_CAPACITY`), so honest traffic does not spend the budget
+that bounds a stranger's flood.
 
 **Wrappers `n1` and `t1`** hide that a TCP connection to a node is Min at all.
 The payload is already encrypted. What they remove is the
