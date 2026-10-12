@@ -78,7 +78,8 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     fun openPreview() {
         val summary = metrics?.let { m ->
             "min metrics — rx=${m.rxMessages} tx=${m.txMessages} " +
-                "spooled=${m.spooledMessages} dropped=${m.droppedEvents}"
+                "spooled=${m.spooledMessages} dropped=${m.droppedEvents} " +
+                "ble_dropped=${m.bleChunksDropped}"
         }
         scope.launch {
             preview = withContext(Dispatchers.IO) {
@@ -178,6 +179,10 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                     InfoRow(
                         label = stringResource(R.string.about_metric_dropped),
                         value = m.droppedEvents.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.about_metric_ble_dropped),
+                        value = m.bleChunksDropped.toString(),
                     )
                 }
             }

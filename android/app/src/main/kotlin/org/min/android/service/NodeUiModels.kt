@@ -280,6 +280,8 @@ data class NodeUiState(
      * (single slot per group). Live-only.
      */
     val groupInviteUrls: Map<String, String> = emptyMap(),
+    /** TASK-274: groups whose last invite token the node refused; the QR dialog says so. */
+    val groupInviteFailed: Set<String> = emptySet(),
     /**
      * UX-unified: list of owned+joined rosters (channels and roster groups)
      * for the unified feed of the main screen. Source of truth — Rust DB via

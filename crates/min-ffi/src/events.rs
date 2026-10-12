@@ -260,6 +260,90 @@ pub struct DiscoveredChannelInfo {
     pub owner_lxmf_hex: Option<String>,
 }
 
+/// The command a [`NodeEvent::CommandRefused`] names (TASK-274), with what
+/// the app needs to undo its wait. Mirror of `min_node::RefusedCommand`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RefusedCommand {
+    /// `create_group`; the name the app queued for the group.
+    CreateGroup {
+        /// The name passed with the command.
+        name: String,
+    },
+    /// `leave_group`.
+    LeaveGroup {
+        /// MLS group id, hex.
+        group_id_hex: String,
+    },
+    /// `generate_invite_token`.
+    GenerateInviteToken {
+        /// MLS group id, hex.
+        group_id_hex: String,
+    },
+    /// `change_group_role`.
+    ChangeGroupRole {
+        /// MLS group id, hex.
+        group_id_hex: String,
+        /// LXMF address of the member, hex.
+        member_dest_hash_hex: String,
+    },
+    /// `block_group_member` or `unblock_group_member`.
+    SetGroupMemberBlock {
+        /// MLS group id, hex.
+        group_id_hex: String,
+        /// LXMF address of the member, hex.
+        member_dest_hash_hex: String,
+        /// `true` for a block, `false` for an unblock.
+        blocked: bool,
+    },
+    /// `answer_group_invite`.
+    AnswerGroupInvite {
+        /// LXMF address of the inviter, hex.
+        sender_hex: String,
+    },
+    /// `forget_contact`: the stored rows stayed and come back after a restart.
+    ForgetContact {
+        /// LXMF address of the contact, hex.
+        peer_hash_hex: String,
+    },
+}
+
+impl From<min_node::RefusedCommand> for RefusedCommand {
+    fn from(c: min_node::RefusedCommand) -> Self {
+        use min_node::RefusedCommand as C;
+        match c {
+            C::CreateGroup { name } => Self::CreateGroup { name },
+            C::LeaveGroup { group_id } => Self::LeaveGroup {
+                group_id_hex: hex::encode(group_id),
+            },
+            C::GenerateInviteToken { group_id } => Self::GenerateInviteToken {
+                group_id_hex: hex::encode(group_id),
+            },
+            C::ChangeGroupRole {
+                group_id,
+                member_dest_hash,
+            } => Self::ChangeGroupRole {
+                group_id_hex: hex::encode(group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
+            },
+            C::SetGroupMemberBlock {
+                group_id,
+                member_dest_hash,
+                blocked,
+            } => Self::SetGroupMemberBlock {
+                group_id_hex: hex::encode(group_id),
+                member_dest_hash_hex: hex::encode(member_dest_hash),
+                blocked,
+            },
+            C::AnswerGroupInvite { sender } => Self::AnswerGroupInvite {
+                sender_hex: hex::encode(sender),
+            },
+            C::ForgetContact { peer_hash } => Self::ForgetContact {
+                peer_hash_hex: hex::encode(peer_hash),
+            },
+        }
+    }
+}
+
 /// FFI-level event. An analogue of `min_node::NodeEvent` with UTF-8 lossy
 /// decoded strings instead of `Vec<u8>` (Kotlin works with `String` more pleasantly).
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -905,6 +989,14 @@ pub enum NodeEvent {
         /// The node's name for the UI. May be empty.
         name: String,
     },
+    /// TASK-274: a command the app waits on failed in the node; undo the
+    /// wait `command` names. `reason` is for the log; do not branch on it.
+    CommandRefused {
+        /// The command and what the app needs to undo its wait.
+        command: RefusedCommand,
+        /// Human-readable cause; do not branch on it.
+        reason: String,
+    },
     /// `CHANNEL-S4`: the found channels changed — an announce,
     /// a verified card or a catalog; re-read `channels_discovered`.
     ChannelDiscoveryChanged,
@@ -1153,6 +1245,10 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
                 reason,
             }
         }
+        CoreEvent::CommandRefused { command, reason } => NodeEvent::CommandRefused {
+            command: command.into(),
+            reason,
+        },
         CoreEvent::SessionDesyncDetected {
             peer_credential_pk,
             own_epoch,

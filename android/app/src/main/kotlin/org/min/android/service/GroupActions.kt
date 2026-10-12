@@ -12,6 +12,7 @@ import org.min.android.GroupRole
 import org.min.android.GroupStore
 import org.min.android.InviteUri
 import org.min.android.MinApp
+import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import timber.log.Timber
 import uniffi.min_ffi.NodeEvent
@@ -132,7 +133,12 @@ class GroupActions internal constructor(
         // TASK-190: the token is one-shot. Until the new one arrives the
         // dialog shows "generating", not the previous, possibly spent, QR.
         val gid = groupIdHex.lowercase()
-        state.update { it.copy(groupInviteUrls = it.groupInviteUrls - gid) }
+        state.update {
+            it.copy(
+                groupInviteUrls = it.groupInviteUrls - gid,
+                groupInviteFailed = it.groupInviteFailed - gid,
+            )
+        }
         val nodeApi = app.nodeRepository
         scope.launchFfi("generateInviteToken") {
             nodeApi.generateInviteToken(groupIdHex)
@@ -336,6 +342,11 @@ class GroupActions internal constructor(
                     myDestHashHex = me,
                 )
                 refreshGroups()
+            }
+            is NodeEvent.GroupMemberRemoveFailed -> {
+                // TASK-274: the removal the admin asked for did not happen.
+                Timber.w("GroupMemberRemoveFailed gid=%s: %s", ev.groupIdHex, ev.reason)
+                state.update { it.copy(error = R.string.err_group_member_remove) }
             }
             is NodeEvent.GroupLeft -> {
                 // F8 S4: self-leave confirmed by Rust. Clean up the store

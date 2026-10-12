@@ -442,13 +442,21 @@ impl NodeApi {
     /// MSGR-PROFILE (unit 16): send the peer our micro-avatar. The ceiling
     /// (`avatar_max_bytes`) is the geometry of ONE packet, not a matter of taste: the Resource path
     /// is not built in v1, so the photo must arrive in one opportunistic-
-    /// packet. If the ceiling is exceeded, the node will not send at all (loud warn).
+    /// packet. An empty avatar or one above the ceiling is refused here, before
+    /// the node, which would drop it with only a log line (TASK-274).
     pub async fn send_avatar(
         &self,
         peer_hash_hex: String,
         avatar: Vec<u8>,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        if avatar.is_empty() || avatar.len() > min_node::MAX_AVATAR_BYTES {
+            return Err(FfiError::InvalidArgument(format!(
+                "avatar of {} bytes, the ceiling is 1..={}",
+                avatar.len(),
+                min_node::MAX_AVATAR_BYTES
+            )));
+        }
         self.dispatch_command(CoreCommand::SendAvatar { peer_hash, avatar })
             .await
     }

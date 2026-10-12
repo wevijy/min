@@ -857,6 +857,10 @@ pub struct Metrics {
     /// destinations was reassembled and not answered — the responder side of
     /// the pre-auth handshake is disabled.
     pub pq_link_responder_disabled: AtomicU64,
+    /// TASK-274: inbound BLE events (chunks, connects) the app handed over while
+    /// the bounded inbound lane was full. Counted at the FFI hand-off; the
+    /// chunk is lost and the app only sees an error it does not act on.
+    pub ble_inbound_dropped: AtomicU64,
 }
 
 impl Metrics {
@@ -1159,6 +1163,7 @@ impl Metrics {
             link_pq_stale_duplicate: self.link_pq_stale_duplicate.load(Ordering::Relaxed),
             link_pq_m1_len_conflict: self.link_pq_m1_len_conflict.load(Ordering::Relaxed),
             pq_link_responder_disabled: self.pq_link_responder_disabled.load(Ordering::Relaxed),
+            ble_inbound_dropped: self.ble_inbound_dropped.load(Ordering::Relaxed),
         }
     }
 }
@@ -1629,6 +1634,8 @@ pub struct MetricsSnapshot {
     pub link_pq_m1_len_conflict: u64,
     /// `LINK-PQ-UPGRADE` §10 (see [`Metrics`]).
     pub pq_link_responder_disabled: u64,
+    /// TASK-274 (see [`Metrics`]).
+    pub ble_inbound_dropped: u64,
 }
 
 /// `METRICS-MIRROR-HAS-NO-GATE`: the compiler holds ONE side of the mirror.

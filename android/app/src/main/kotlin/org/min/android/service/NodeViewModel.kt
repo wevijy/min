@@ -54,6 +54,7 @@ import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.RefusedCommand
 import uniffi.min_ffi.EndpointHint
 import uniffi.min_ffi.TcpPeer
 import uniffi.min_ffi.probeNode
@@ -1219,7 +1220,36 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 propagationNodes[info.destinationHashHex] = info
                 _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
             }
+            is NodeEvent.CommandRefused -> onCommandRefused(ev)
             else -> groups.onEvent(ev) || channels.onEvent(ev) || rosters.onEvent(ev)
+        }
+    }
+
+    /**
+     * TASK-274: a command this model waits on failed in the node. Undo the
+     * wait the command names; the core's reason goes to the log only.
+     */
+    private fun onCommandRefused(ev: NodeEvent.CommandRefused) {
+        Timber.w("CommandRefused %s: %s", ev.command, ev.reason)
+        when (val c = ev.command) {
+            is RefusedCommand.CreateGroup -> {
+                // The name would otherwise label the next group created.
+                pendingCreateNames.remove(c.name)
+                syncPendingCreateNamesToPrefs()
+                _state.update { it.copy(groupCreateError = R.string.groups_create_err) }
+            }
+            is RefusedCommand.LeaveGroup ->
+                _state.update { it.copy(error = R.string.err_group_leave) }
+            is RefusedCommand.GenerateInviteToken -> {
+                val gid = c.groupIdHex.lowercase()
+                _state.update { it.copy(groupInviteFailed = it.groupInviteFailed + gid) }
+            }
+            is RefusedCommand.ChangeGroupRole,
+            is RefusedCommand.SetGroupMemberBlock,
+            is RefusedCommand.AnswerGroupInvite ->
+                _state.update { it.copy(error = R.string.err_group_action) }
+            is RefusedCommand.ForgetContact ->
+                _state.update { it.copy(error = R.string.err_forget_contact) }
         }
     }
 

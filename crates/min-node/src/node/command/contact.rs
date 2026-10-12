@@ -5,7 +5,11 @@
 use super::*;
 
 /// [`NodeCommand::ForgetContact`].
-pub(super) fn forget(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
+pub(super) fn forget(
+    state: &mut NodeLoopState,
+    events_tx: &Option<EventSink>,
+    peer_hash: [u8; ADDRESS_LEN],
+) {
     // Contact-delete S2: atomic hard-wipe of the per-peer state
     // (Store + state.path_table + state.ratchet_registry). Step by step, not
     // transactionally across all three (the Store transaction guarantees its own
@@ -20,6 +24,15 @@ pub(super) fn forget(state: &mut NodeLoopState, peer_hash: [u8; ADDRESS_LEN]) {
                 error = %e,
                 "ForgetContact: Store wipe failed (locked?); in-memory cleanup happens \
                     anyway"
+            );
+            // TASK-274: the app dropped the chat at once; the rows stay and
+            // would come back after a restart.
+            emit(
+                events_tx,
+                NodeEvent::CommandRefused {
+                    command: RefusedCommand::ForgetContact { peer_hash },
+                    reason: e.to_string(),
+                },
             );
             None
         }

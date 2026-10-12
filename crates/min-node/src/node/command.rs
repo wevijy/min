@@ -229,8 +229,20 @@ pub(super) async fn on_command<T: Transport>(
                     debug!(%send_id,
                                 "MSGR-DELIVERY: retry without a matching row");
                 }
-                Err(e) => warn!(error = %e, %send_id,
-                            "MSGR-DELIVERY: retry failed"),
+                Err(e) => {
+                    warn!(error = %e, %send_id, "MSGR-DELIVERY: retry failed");
+                    // TASK-274: the app set the bubble to "sending" and
+                    // waits for a receipt; the row was not revived.
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Failed {
+                                reason: e.to_string(),
+                            },
+                        },
+                    );
+                }
             }
         }
         // `CHANNEL-S1`: both need loop-local state and the transport.
@@ -582,7 +594,7 @@ pub(super) async fn handle_command<T: Transport>(
             state.store.lock();
             info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
         }
-        NodeCommand::ForgetContact { peer_hash } => contact::forget(state, peer_hash),
+        NodeCommand::ForgetContact { peer_hash } => contact::forget(state, events_tx, peer_hash),
         NodeCommand::ResetRatchet { peer_credential_pk } => {
             contact::reset_ratchet(state, peer_credential_pk)
         }

@@ -1070,6 +1070,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::RosterInviteReceived { .. } => (Band::Reliable, "RosterInviteReceived"),
         NodeEvent::GroupMemberRemoved { .. } => (Band::Reliable, "GroupMemberRemoved"),
         NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
+        // Reliable: the only carrier of the refusal, and the app holds a wait
+        // on it (a queued group name that would otherwise label the next group).
+        NodeEvent::CommandRefused { .. } => (Band::Reliable, "CommandRefused"),
         // Reliable: sent once, and the banner it drops would otherwise stay
         // until the chat asks for a fresh roles snapshot.
         NodeEvent::GroupLivenessConfirmed { .. } => (Band::Reliable, "GroupLivenessConfirmed"),

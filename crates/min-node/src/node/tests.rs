@@ -12526,3 +12526,150 @@ mod secure_body_ack_tests {
         assert!(!shown(&events), "a body nothing kept went up live");
     }
 }
+
+/// TASK-274: a command the app waits on and that fails in the node answers
+/// with `CommandRefused`, not with a `warn!` line only.
+mod command_refusals {
+    use super::*;
+    use crate::clock::Clock;
+    use crate::events::RefusedCommand;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_transport::{Transport, TransportAddr, TransportEvent};
+
+    struct NullTransport;
+    impl Transport for NullTransport {
+        async fn broadcast(&self, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<TransportEvent> {
+            None
+        }
+    }
+
+    /// Runs `command` through the production arm and returns the reliable
+    /// events it emitted.
+    async fn run(
+        me: &PrivateIdentity,
+        state: &mut NodeLoopState,
+        command: NodeCommand,
+    ) -> Vec<NodeEvent> {
+        let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(64);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let sink = Some(EventSink::new(events_tx, receipts_tx));
+        handle_command(
+            Clock::real(),
+            command,
+            me,
+            &my_lxmf_dest,
+            &NullTransport,
+            &sink,
+            &PathfinderConfig::default(),
+            state,
+        )
+        .await;
+        let mut seen = Vec::new();
+        while let Ok(ev) = receipts_rx.try_recv() {
+            seen.push(ev);
+        }
+        seen
+    }
+
+    fn refusals(events: &[NodeEvent]) -> Vec<RefusedCommand> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                NodeEvent::CommandRefused { command, .. } => Some(command.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn scene() -> (PrivateIdentity, NodeLoopState) {
+        let me = PrivateIdentity::generate();
+        let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let state = super::queue_rebuild_refuses_multi_file::minimal_state(my_dest);
+        (me, state)
+    }
+
+    #[tokio::test]
+    async fn leave_group_on_a_locked_store_is_refused() {
+        let (me, mut state) = scene();
+        let gid = state
+            .group_registry
+            .create_group(&me, &[], &mut state.store, 1_000)
+            .expect("create_group");
+        state.store.lock();
+        let events = run(
+            &me,
+            &mut state,
+            NodeCommand::LeaveGroup {
+                group_id: gid.clone(),
+            },
+        )
+        .await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NodeEvent::GroupLeft { .. })),
+            "execution proof: the leave did not go through on a locked store",
+        );
+        assert_eq!(
+            refusals(&events),
+            vec![RefusedCommand::LeaveGroup { group_id: gid }]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invite_token_for_an_unknown_group_is_refused() {
+        let (me, mut state) = scene();
+        let gid = vec![0x42; 16];
+        let events = run(
+            &me,
+            &mut state,
+            NodeCommand::GenerateInviteToken {
+                group_id: gid.clone(),
+            },
+        )
+        .await;
+        assert_eq!(
+            refusals(&events),
+            vec![RefusedCommand::GenerateInviteToken { group_id: gid }],
+        );
+    }
+
+    #[tokio::test]
+    async fn forget_contact_on_a_locked_store_is_refused() {
+        let (me, mut state) = scene();
+        state.store.lock();
+        let peer_hash = [0x17; ADDRESS_LEN];
+        let events = run(&me, &mut state, NodeCommand::ForgetContact { peer_hash }).await;
+        assert_eq!(
+            refusals(&events),
+            vec![RefusedCommand::ForgetContact { peer_hash }]
+        );
+    }
+
+    /// Control: a command that goes through emits no refusal.
+    #[tokio::test]
+    async fn a_leave_that_goes_through_is_not_refused() {
+        let (me, mut state) = scene();
+        let gid = state
+            .group_registry
+            .create_group(&me, &[], &mut state.store, 1_000)
+            .expect("create_group");
+        let events = run(&me, &mut state, NodeCommand::LeaveGroup { group_id: gid }).await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, NodeEvent::GroupLeft { .. })));
+        assert!(refusals(&events).is_empty());
+    }
+}

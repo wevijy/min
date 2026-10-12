@@ -82,7 +82,7 @@ pub(crate) mod welcome_forwarders;
 pub use clock::Clock;
 pub use events::{
     AnnounceOutcome, DataOutcome, GroupCopy, LinkOutcome, LinkRole, LxmfOutcome, NodeCommand,
-    NodeEvent, ProofOutcome, PropagationSyncStatus, SendStatus,
+    NodeEvent, ProofOutcome, PropagationSyncStatus, RefusedCommand, SendStatus,
 };
 pub use node::{
     handle_incoming_group_meta, node_loop, EventSink, Metrics, MetricsSnapshot, NodeContext,

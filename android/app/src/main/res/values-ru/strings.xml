@@ -150,6 +150,7 @@
     <string name="about_metric_tx">Отправлено</string>
     <string name="about_metric_spooled">Отложено</string>
     <string name="about_metric_dropped">Потеряно событий</string>
+    <string name="about_metric_ble_dropped">Потеряно кусков Bluetooth</string>
     <!-- U6 FT-9/FT-10: хабы настроек -->
     <string name="s_privacy">Приватность</string>
     <string name="s_privacy_sub">Блокировка, защита экрана, заблокированные</string>
@@ -579,6 +580,11 @@
     <string name="group_invite_qr_title">QR приглашение в группу</string>
     <string name="group_invite_qr_body">Покажите этот QR другу или гостю. Один QR — одно приглашение; для следующего человека сгенерируйте новый.</string>
     <string name="group_invite_qr_generating">Готовим приглашение…</string>
+    <string name="group_invite_qr_failed">Не удалось подготовить приглашение. Закройте и попробуйте ещё раз.</string>
+    <string name="err_group_leave">Не удалось выйти из группы. Попробуйте ещё раз.</string>
+    <string name="err_group_action">Изменение в группе не выполнено.</string>
+    <string name="err_group_member_remove">Участник не удалён.</string>
+    <string name="err_forget_contact">Чат скрыт, но его история не стёрта и может вернуться. Разблокируйте приложение и удалите чат ещё раз.</string>
     <string name="invite_accept_title">Принять приглашение?</string>
     <string name="invite_accept_body">%1$s приглашает вас в группу. Принять?</string>
     <string name="invite_accept_confirm">Принять</string>

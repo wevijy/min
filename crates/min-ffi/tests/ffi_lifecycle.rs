@@ -244,6 +244,42 @@ fn stop_without_running_returns_not_running() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// TASK-274: an avatar the node would drop with only a log line is refused
+/// before dispatch. The control, an avatar at the ceiling, passes the check
+/// and reaches dispatch, which answers `NotRunning` on an idle node.
+#[test]
+fn send_avatar_refuses_a_size_the_node_would_drop() {
+    let dir = temp_dir("avatar-size");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    let peer = "11".repeat(ADDRESS_LEN);
+    let ceiling = api.avatar_max_bytes() as usize;
+
+    let test_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        for size in [0, ceiling + 1] {
+            let err = api
+                .send_avatar(peer.clone(), vec![7; size])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, FfiError::InvalidArgument(_)),
+                "size {size}: got {err:?}"
+            );
+        }
+        let err = api
+            .send_avatar(peer.clone(), vec![7; ceiling])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::NotRunning), "control: got {err:?}");
+    });
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ---------------------------------------------------------------------------
 // Regression tests for the known limits of Phase 2 (known limits 1-4,
 // numbered in the comments below) — they must fail on the current code and

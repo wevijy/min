@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::announce_rate::{AnnounceRateLimiter, AnnounceVerifyBudget, IncomingPerSourceLimiter};
 use crate::clock::Clock;
 use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SECS};
-use crate::events::{NodeCommand, NodeEvent, SendStatus};
+use crate::events::{NodeCommand, NodeEvent, RefusedCommand, SendStatus};
 use crate::handlers::{
     build_path_response_announce, build_self_announce, handle_incoming_announce,
     handle_incoming_data_paired, handle_incoming_link_data, handle_incoming_link_request,

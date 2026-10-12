@@ -23,8 +23,8 @@ pub(super) async fn create<T: Transport>(
     // state.group_registry.create_group; the tick prune emits
     // GroupMemberInviteFailed on TTL expiry.
     // The node does not store the name: the app keeps it until `GroupCreated`
-    // (`NodeViewModel.createGroup`, `pendingCreateNames`).
-    let _ = name;
+    // (`NodeViewModel.createGroup`, `pendingCreateNames`), and a refusal
+    // hands it back so the app drops that one.
     let now_ms = clock.unix_ms_i64();
     let group_id =
         match state
@@ -34,6 +34,13 @@ pub(super) async fn create<T: Transport>(
             Ok(gid) => gid,
             Err(e) => {
                 warn!(error = ?e, "CreateGroup: registry.create_group failed");
+                emit(
+                    events_tx,
+                    NodeEvent::CommandRefused {
+                        command: RefusedCommand::CreateGroup { name },
+                        reason: e.to_string(),
+                    },
+                );
                 return;
             }
         };
@@ -438,8 +445,8 @@ pub(super) async fn leave<T: Transport>(
     } = cx;
     // GROUP-FS F8 S2: voluntary leave. Snapshot the fan-out targets
     // BEFORE the drop, broadcast the min:mls_left hint, then drop the local
-    // delete row. Failure (unknown group / state.store-error) — silent
-    // log + emit nothing (idempotent).
+    // delete row. Failure (unknown group / state.store-error) — log +
+    // `CommandRefused` (TASK-274): the app waits for `GroupLeft`.
     let outcome = match state
         .group_registry
         .leave_group(&group_id, &mut state.store)
@@ -450,6 +457,13 @@ pub(super) async fn leave<T: Transport>(
                 error = ?e,
                 group = %hex::encode(&group_id),
                 "LeaveGroup failed",
+            );
+            emit(
+                events_tx,
+                NodeEvent::CommandRefused {
+                    command: RefusedCommand::LeaveGroup { group_id },
+                    reason: e.to_string(),
+                },
             );
             return;
         }
@@ -538,6 +552,13 @@ pub(super) fn generate_invite_token<T: Transport>(
                 error = ?e,
                 group = %hex::encode(&group_id),
                 "GenerateInviteToken failed (unknown group?)",
+            );
+            emit(
+                events_tx,
+                NodeEvent::CommandRefused {
+                    command: RefusedCommand::GenerateInviteToken { group_id },
+                    reason: e.to_string(),
+                },
             );
         }
     }
@@ -739,6 +760,15 @@ pub(super) async fn answer_invite<T: Transport>(
                 "AnswerGroupInvite: no question waiting — expired or already answered",
             );
         }
-        Err(e) => warn!(error = ?e, "AnswerGroupInvite failed"),
+        Err(e) => {
+            warn!(error = ?e, "AnswerGroupInvite failed");
+            emit(
+                events_tx,
+                NodeEvent::CommandRefused {
+                    command: RefusedCommand::AnswerGroupInvite { sender },
+                    reason: e.to_string(),
+                },
+            );
+        }
     }
 }

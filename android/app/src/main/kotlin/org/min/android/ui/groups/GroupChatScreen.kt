@@ -328,6 +328,7 @@ fun GroupChatScreen(
     if (showInviteQr) {
         InviteQrDialog(
             url = state.groupInviteUrls[gid],
+            failed = gid in state.groupInviteFailed,
             onDismiss = { showInviteQr = false },
         )
     }
@@ -675,7 +676,7 @@ internal fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
 }
 
 @Composable
-private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
+private fun InviteQrDialog(url: String?, failed: Boolean, onDismiss: () -> Unit) {
     MinDialog(
         onDismissRequest = onDismiss,
         // TASK-213: an invite grants membership — no screenshots or recording.
@@ -690,7 +691,9 @@ private fun InviteQrDialog(url: String?, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 if (url == null) {
                     Text(
-                        stringResource(R.string.group_invite_qr_generating),
+                        stringResource(
+                            if (failed) R.string.group_invite_qr_failed else R.string.group_invite_qr_generating,
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {

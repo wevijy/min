@@ -336,6 +336,16 @@ pub(super) async fn change_role<T: Transport>(
     // travels and retries exactly like any other commit.
     let Some(role) = crate::roles::Role::from_u8(new_role) else {
         warn!(new_role, "ChangeGroupRole: reserved role byte refused");
+        emit(
+            events_tx,
+            NodeEvent::CommandRefused {
+                command: RefusedCommand::ChangeGroupRole {
+                    group_id,
+                    member_dest_hash: target_dest_hash,
+                },
+                reason: format!("reserved role byte {new_role}"),
+            },
+        );
         return;
     };
     match state
@@ -381,6 +391,16 @@ pub(super) async fn change_role<T: Transport>(
                 new_role,
                 reason = ?reason,
                 "ChangeGroupRole refused",
+            );
+            emit(
+                events_tx,
+                NodeEvent::CommandRefused {
+                    command: RefusedCommand::ChangeGroupRole {
+                        group_id,
+                        member_dest_hash: target_dest_hash,
+                    },
+                    reason: reason.to_string(),
+                },
             );
         }
     }
@@ -489,6 +509,17 @@ async fn dispatch_member_block<T: Transport>(
                 blocked,
                 reason = ?reason,
                 "GROUP-ROLES S6c: member_block rejected (fail-closed)",
+            );
+            emit(
+                events_tx,
+                NodeEvent::CommandRefused {
+                    command: RefusedCommand::SetGroupMemberBlock {
+                        group_id,
+                        member_dest_hash,
+                        blocked,
+                    },
+                    reason: format!("{reason:?}"),
+                },
             );
             return;
         }

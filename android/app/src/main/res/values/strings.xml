@@ -150,6 +150,7 @@
     <string name="about_metric_tx">Sent</string>
     <string name="about_metric_spooled">Queued</string>
     <string name="about_metric_dropped">Dropped events</string>
+    <string name="about_metric_ble_dropped">Lost Bluetooth chunks</string>
     <!-- U6 FT-9/FT-10: settings hubs -->
     <string name="s_privacy">Privacy</string>
     <string name="s_privacy_sub">App lock, screen security, blocked</string>
@@ -574,6 +575,11 @@
     <string name="group_invite_qr_title">Group invite QR</string>
     <string name="group_invite_qr_body">Show this QR to a friend or guest. One QR — one invite; for the next person, generate a new one.</string>
     <string name="group_invite_qr_generating">Preparing invite…</string>
+    <string name="group_invite_qr_failed">Could not prepare the invite. Close and try again.</string>
+    <string name="err_group_leave">Could not leave the group. Try again.</string>
+    <string name="err_group_action">The group change was not made.</string>
+    <string name="err_group_member_remove">The member was not removed.</string>
+    <string name="err_forget_contact">The chat is hidden, but its history was not erased and may come back. Unlock the app and delete it again.</string>
     <string name="invite_accept_title">Accept invite?</string>
     <string name="invite_accept_body">%1$s invites you to a group. Accept?</string>
     <string name="invite_accept_confirm">Accept</string>

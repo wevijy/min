@@ -754,6 +754,8 @@ pub struct NodeMetrics {
     pub dropped_events: u64,
     /// Incoming messages deferred to the spool because the DEK was locked.
     pub spooled_messages: u64,
+    /// Inbound BLE chunks lost because the core's inbound lane was full.
+    pub ble_chunks_dropped: u64,
 }
 
 #[uniffi::export]
@@ -863,6 +865,7 @@ impl NodeApi {
             tx_messages: m.tx,
             dropped_events: m.dropped,
             spooled_messages: m.spooled,
+            ble_chunks_dropped: m.ble_inbound_dropped,
         }
     }
 
@@ -1039,6 +1042,10 @@ impl NodeApi {
         let tx = guard.as_ref().ok_or(FfiError::NotRunning)?;
         tx.try_send(ev).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
+                // TASK-274: Kotlin drops this error; the count is what shows the loss.
+                self.metrics
+                    .ble_inbound_dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 FfiError::Transport("ble inbound buffer full".to_string())
             }
             mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
@@ -2539,6 +2546,39 @@ mod ffi_panic_barrier_tests {
 /// (`finalize_start`), and it crashes for real (`panic!`, a real unwind,
 /// a real `JoinError`) — it is the same mechanism, tested on a minimal
 /// bench, not a restatement of the expected behaviour.
+/// TASK-274: Kotlin drops the error of a chunk handed over into a full
+/// inbound lane, so the loss is visible only as this count.
+#[cfg(test)]
+mod ble_inbound_drop_tests {
+    use super::*;
+
+    #[test]
+    fn a_chunk_into_a_full_inbound_lane_is_counted() {
+        let api = super::event_channel_closed_tests::bare_api();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, _rx) = mpsc::channel::<BleInbound>(1);
+            *api.ble_inbound.lock().await = Some(tx);
+            let peer = vec![0x11; ADDRESS_LEN];
+            api.ingest_ble_chunk(peer.clone(), vec![1])
+                .await
+                .expect("the first chunk fits");
+            assert_eq!(
+                api.metrics().ble_chunks_dropped,
+                0,
+                "a chunk that fit is not counted"
+            );
+            let err = api.ingest_ble_chunk(peer, vec![2]).await.unwrap_err();
+            assert!(matches!(err, FfiError::Transport(_)), "got {err:?}");
+            assert_eq!(api.metrics().ble_chunks_dropped, 1);
+            assert_eq!(api.metrics.snapshot().ble_inbound_dropped, 1);
+        });
+    }
+}
+
 #[cfg(test)]
 mod event_channel_closed_tests {
     use super::*;
@@ -2546,7 +2586,7 @@ mod event_channel_closed_tests {
     /// `NodeApi` without runtime/identity — suitable only when `recv_event`
     /// is called on the test's own runtime (`rt.block_on`), not via
     /// `self.runtime`/`finalize_start`.
-    fn bare_api() -> NodeApi {
+    pub(super) fn bare_api() -> NodeApi {
         NodeApi {
             config_dir: PathBuf::new(),
             dek: std::sync::Mutex::new(DekState::Absent),

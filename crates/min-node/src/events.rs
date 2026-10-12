@@ -36,6 +36,54 @@ pub enum GroupCopy {
     Lost,
 }
 
+/// A command that a refusal names in [`NodeEvent::CommandRefused`], with what
+/// the app needs to undo its wait (TASK-274).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefusedCommand {
+    /// [`NodeCommand::CreateGroup`]; the name the app queued for the group.
+    CreateGroup {
+        /// The name passed with the command.
+        name: String,
+    },
+    /// [`NodeCommand::LeaveGroup`].
+    LeaveGroup {
+        /// The group the leave targeted.
+        group_id: Vec<u8>,
+    },
+    /// [`NodeCommand::GenerateInviteToken`].
+    GenerateInviteToken {
+        /// The group the token was asked for.
+        group_id: Vec<u8>,
+    },
+    /// [`NodeCommand::ChangeGroupRole`].
+    ChangeGroupRole {
+        /// The group.
+        group_id: Vec<u8>,
+        /// The member whose role was to change.
+        member_dest_hash: [u8; ADDRESS_LEN],
+    },
+    /// [`NodeCommand::BlockGroupMember`] or [`NodeCommand::UnblockGroupMember`].
+    SetGroupMemberBlock {
+        /// The group.
+        group_id: Vec<u8>,
+        /// The member the block targeted.
+        member_dest_hash: [u8; ADDRESS_LEN],
+        /// `true` for a block, `false` for an unblock.
+        blocked: bool,
+    },
+    /// [`NodeCommand::AnswerGroupInvite`].
+    AnswerGroupInvite {
+        /// The sender of the invitation.
+        sender: [u8; ADDRESS_LEN],
+    },
+    /// [`NodeCommand::ForgetContact`]: the stored rows stayed and come back
+    /// after a restart.
+    ForgetContact {
+        /// The contact.
+        peer_hash: [u8; ADDRESS_LEN],
+    },
+}
+
 /// A high-level node event.
 #[derive(Debug, Clone)]
 pub enum NodeEvent {
@@ -603,6 +651,16 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         /// The member the removal targeted.
         member_dest_hash: [u8; ADDRESS_LEN],
+        /// Refusal text for humans; not for matching.
+        reason: String,
+    },
+    /// TASK-274: a command the app waits on failed in the node. Before this
+    /// the failure was a `warn!` line only: the app kept waiting for the
+    /// success event (a group chat that never closed after "leave", an
+    /// invite dialog that stayed on "generating").
+    CommandRefused {
+        /// The command and what the app needs to undo its wait.
+        command: RefusedCommand,
         /// Refusal text for humans; not for matching.
         reason: String,
     },
