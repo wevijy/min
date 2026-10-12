@@ -37,10 +37,20 @@ pub const MAX_FRAGMENTS: usize = 65535;
 /// Ceiling on simultaneous partial reassembly buffers (shared by all peers of
 /// one converter task). Without it an authenticated peer, staying
 /// connected, pins up to ~65534 incomplete buffers by sending START-only
-/// fragments with unique `total` (C3, resource DoS). Checked against
-/// `preauth_frag::DEFAULT_MAX_BUFFERS` (256) — lower here, since the BLE mesh
-/// holds a handful of simultaneous peers; legit in-flight ≈ 1 per peer.
-pub const MAX_PARTIAL_BUFFERS: usize = 64;
+/// fragments with unique `total` (C3, resource DoS).
+///
+/// `BLE-PARTIAL-BUFFERS-SHARE`: a full share for every peer the transport
+/// admits, [`crate::ble::MAX_BLE_PEERS`] × [`MAX_PARTIAL_BUFFERS_PER_PEER`]
+/// (256, the same as `preauth_frag::DEFAULT_MAX_BUFFERS`). It was 64, eight
+/// shares: eight free identities holding theirs stopped reassembly for every
+/// other peer until the TTL. The cost is the worst-case memory, 256 ×
+/// [`MAX_REASSEMBLY_BYTES`] = 16 MiB against 4 — and to reach it 32 peers
+/// must each push 512 KiB of fragments over BLE within
+/// [`PARTIAL_BUFFER_TTL`]; holding a share costs one START fragment, filling
+/// it costs the bytes. The other way, a share of 64 / 32 = 2, keeps the
+/// memory but makes two packets of different length sent back to back hit
+/// the share (the key includes `total`).
+pub const MAX_PARTIAL_BUFFERS: usize = crate::ble::MAX_BLE_PEERS * MAX_PARTIAL_BUFFERS_PER_PEER;
 
 /// `BLE-REASM-CAP-GLOBAL-AND-TTL-RESETTABLE`: the ceiling of partial buffers of ONE
 /// peer. [`MAX_PARTIAL_BUFFERS`] counts the whole map (`buffers.len()`),
@@ -50,9 +60,8 @@ pub const MAX_PARTIAL_BUFFERS: usize = 64;
 ///
 /// 8, not 1: the doc block of [`MAX_PARTIAL_BUFFERS`] names legit in-flight ≈1 per
 /// peer, but `total` is part of the buffer key, and packets of different sizes, sent
-/// back to back, legitimately produce several keys. 64/8 = 8 peers are needed to
-/// fill the map entirely — with [`crate::ble::MAX_BLE_PEERS`] that is certainly
-/// fewer than the peers.
+/// back to back, legitimately produce several keys. [`MAX_PARTIAL_BUFFERS`] is
+/// sized so that every admitted peer keeps this whole share.
 pub const MAX_PARTIAL_BUFFERS_PER_PEER: usize = 8;
 
 /// Ceiling on the assembled size of ONE buffer. `total` (u16) allows up to 65535
@@ -801,5 +810,34 @@ mod tests {
         out.extend_from_slice(&total.to_be_bytes());
         out.extend_from_slice(data);
         out
+    }
+
+    /// `BLE-PARTIAL-BUFFERS-SHARE`: eight identities that each hold their full
+    /// share do not stop reassembly for a ninth peer. Before the cure the
+    /// global ceiling (64) was exactly eight shares, so the ninth got
+    /// `CapacityExhausted` until the TTL freed a buffer.
+    #[test]
+    fn eight_peers_holding_their_shares_do_not_stop_a_ninth() {
+        let t0 = Instant::now();
+        let mut reasm = BleReassembler::new();
+        for p in 0..8u8 {
+            let peer: SenderId = [0x40 + p; ADDRESS_LEN];
+            for k in 0..MAX_PARTIAL_BUFFERS_PER_PEER {
+                let f = build_fragment(TYPE_START, 0, 2 + k as u16, &[0x00]);
+                assert_eq!(reasm.receive_fragment_at(&f, peer, t0), Ok(None));
+            }
+            assert_eq!(
+                reasm.buffer_count_for_peer(peer),
+                MAX_PARTIAL_BUFFERS_PER_PEER
+            );
+        }
+        let ninth: SenderId = [0x99; ADDRESS_LEN];
+        let start = build_fragment(TYPE_START, 0, 2, &[0xC0]);
+        let end = build_fragment(TYPE_END, 1, 2, &[0xC1]);
+        assert_eq!(reasm.receive_fragment_at(&start, ninth, t0), Ok(None));
+        assert_eq!(
+            reasm.receive_fragment_at(&end, ninth, t0),
+            Ok(Some(vec![0xC0, 0xC1]))
+        );
     }
 }
