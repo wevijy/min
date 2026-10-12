@@ -338,4 +338,39 @@ class ContactStoreTest {
         assertNull(s.cachedName("h"))
         assertEquals(0, prefs.puts.size)
     }
+
+    /** TASK-266: a chat opened by an intent is named by the saved alias. */
+    @Test
+    fun a_deep_link_chat_takes_the_saved_alias() {
+        val s = ContactStore(FakePrefs())
+        val h = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        s.setName(h, "Mom")
+        assertEquals(h to "Mom", chatDeepLink(h, s))
+    }
+
+    /**
+     * TASK-266: an address with no alias shows its prefix, even when the
+     * network named it (an announce or a card is the sender's own claim).
+     */
+    @Test
+    fun a_deep_link_to_an_unnamed_address_shows_its_prefix() {
+        val s = ContactStore(FakePrefs())
+        val h = "fedcba9876543210fedcba9876543210fedcba9876543210"
+        s.setCachedName(h, "Mom")
+        assertEquals(h to "fedcba98", chatDeepLink(h, s))
+    }
+
+    /**
+     * TASK-266 #2: a `min://intro` card for an existing contact writes the
+     * announce shelf (`setCachedName`), never the alias the user gave.
+     */
+    @Test
+    fun a_card_name_does_not_overwrite_the_alias() {
+        val s = ContactStore(FakePrefs())
+        val h = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        s.setName(h, "Mom")
+        s.setCachedName(h, "Eve")
+        assertEquals("Mom", s.nameFor(h))
+        assertEquals("Eve", s.cachedName(h))
+    }
 }

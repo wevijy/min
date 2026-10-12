@@ -708,9 +708,8 @@ class MinService : Service() {
         // a channel opens the app (their nav-arg is different).
         val soleKey = perSender.keys.singleOrNull()
         if (soleKey != null && MissedSource.isDirect(soleKey)) {
-            tapIntent
-                .putExtra(EXTRA_OPEN_CHAT_HASH, soleKey)
-                .putExtra(EXTRA_OPEN_CHAT_NAME, missedName(soleKey))
+            // TASK-266: the hash alone; the activity names the chat itself.
+            tapIntent.putExtra(EXTRA_OPEN_CHAT_HASH, soleKey)
         }
         val tap = PendingIntent.getActivity(
             this,
@@ -852,7 +851,6 @@ class MinService : Service() {
 
         // MSGR-NOTIFY N2: single-sender deep-link → a specific chat.
         const val EXTRA_OPEN_CHAT_HASH = "open_chat_hash"
-        const val EXTRA_OPEN_CHAT_NAME = "open_chat_name"
 
         // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND: how many events we keep
         // while there is no subscriber. Matches extraBufferCapacity of the live stream —

@@ -92,10 +92,13 @@ class MainActivity : FragmentActivity() {
     private fun consumeChatExtra() {
         val i = intent ?: return
         val hash = i.getStringExtra(MinService.EXTRA_OPEN_CHAT_HASH) ?: return
-        val name = i.getStringExtra(MinService.EXTRA_OPEN_CHAT_NAME).orEmpty()
         i.removeExtra(MinService.EXTRA_OPEN_CHAT_HASH)
-        i.removeExtra(MinService.EXTRA_OPEN_CHAT_NAME)
-        pendingChat.value = hash to name
+        pendingChat.value = chatDeepLink(hash, contactAliases)
+    }
+
+    /** TASK-266: the saved aliases, which alone name a chat opened from outside. */
+    private val contactAliases: ContactStore by lazy {
+        ContactStore(sealedContactPrefs(getSharedPreferences(MinApp.PREFS, Context.MODE_PRIVATE)))
     }
 
     // ONBOARD-1: deep link `min://intro?c=...` (a contact-card link) → the exchange
@@ -467,3 +470,13 @@ class MainActivity : FragmentActivity() {
         }
     }
 }
+
+/**
+ * TASK-266: the route of a chat opened by an intent. `MainActivity` is
+ * exported, so any app can send the extra; a name taken from it put the
+ * attacker's address under a trusted contact's name, in the title and in the
+ * "contact not verified" prompt alike. The title is the saved alias, or the
+ * address prefix every unnamed chat shows.
+ */
+internal fun chatDeepLink(hash: String, aliases: ContactStore): Pair<String, String> =
+    hash to (aliases.nameFor(hash) ?: hash.take(8))
