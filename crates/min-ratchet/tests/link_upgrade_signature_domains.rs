@@ -377,13 +377,6 @@ const SITES: &[Site] = &[
         "not a format: `at_rest::seal` of the identity file",
     ),
     site(
-        "min-ffi/src/lib.rs",
-        PrivateBytes,
-        "read_identity_with_dek",
-        None,
-        "not a format: `at_rest::seal` of a legacy plaintext identity file",
-    ),
-    site(
         "min-node/src/channel_readers.rs",
         PrivateBytes,
         "reader_secret",

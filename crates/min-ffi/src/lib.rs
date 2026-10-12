@@ -1128,9 +1128,8 @@ impl NodeApi {
     }
 
     /// Load an identity, auto-detecting the format (marker `MNK1` → sealed,
-    /// otherwise 64B legacy plaintext). If the file is legacy and a DEK is set — silently
-    /// migrate (re-seal atomically, `tracing::info!`): once, on
-    /// the first launch after the upgrade.
+    /// otherwise 64B plaintext). A plaintext file is read only without a
+    /// device DEK: under a DEK it is refused, not resealed (TASK-174).
     fn read_identity(&self, path: &std::path::Path) -> Result<PrivateIdentity, FfiError> {
         Self::read_identity_with_dek(path, self.dek_copy())
     }
@@ -1153,21 +1152,15 @@ impl NodeApi {
             })?;
             return Ok(PrivateIdentity::from_private_bytes(&arr));
         }
-        // legacy plaintext: exactly 64B (X25519||Ed25519).
+        if dek_opt.is_some() {
+            return Err(FfiError::Identity(
+                "identity is plaintext, but a device DEK is set".into(),
+            ));
+        }
+        // Plaintext: exactly 64B (X25519||Ed25519).
         let arr = <[u8; 64]>::try_from(buf.as_slice())
             .map_err(|_| FfiError::Identity(format!("identity bad size {}", buf.len())))?;
-        let id = PrivateIdentity::from_private_bytes(&arr);
-        if let Some(dek) = dek_opt.as_ref() {
-            // SEC-4: see the id_priv binding above.
-            let id_priv = id.private_bytes();
-            let blob = at_rest::seal(&id_priv[..], dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
-            Self::atomic_write_0600(path, &blob)?;
-            tracing::info!(
-                path = %path.display(),
-                "SEC-1: migrated legacy plaintext identity → sealed at-rest"
-            );
-        }
-        Ok(id)
+        Ok(PrivateIdentity::from_private_bytes(&arr))
     }
 
     /// SEC-13: path of the sealed-entropy file under the hashed stem.

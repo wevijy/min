@@ -130,6 +130,36 @@ fn legacy_named_identity_is_not_read() {
 }
 
 #[test]
+fn plaintext_identity_is_refused_under_a_dek() {
+    // TASK-174: a plaintext identity is no longer resealed when a device
+    // DEK appears; under a DEK it is refused and left as it was.
+    let dir = temp_dir("plaintext-under-dek");
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "alice".to_string();
+    let plain = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    plain.identity_create(name.clone(), false, false).unwrap();
+    assert!(
+        plain.identity_load(name.clone()).is_ok(),
+        "control: without a DEK the plaintext identity loads"
+    );
+    drop(plain);
+
+    let sealed = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x5A; 32])).unwrap();
+    let err = sealed.identity_load(name.clone()).unwrap_err();
+    assert!(
+        matches!(err, FfiError::Identity(_)),
+        "expected Identity, got: {err:?}"
+    );
+    let again = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    assert!(
+        again.identity_load(name).is_ok(),
+        "the refused file is not rewritten"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn install_salt_file_is_created_and_stable() {
     // SEC-13: `.identity_salt` is created on the first identity_create and
     // is NOT regenerated on repeated calls (otherwise the paths would change
