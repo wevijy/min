@@ -36,18 +36,6 @@ pub fn ingest_link_lxmf(
             return None;
         }
     };
-    // FT-net4 bug-2/7 (Resource-over-Link follow-up): true ⇒ a verified DM went
-    // into the sealed spool due to a locked DEK (background). Suppresses live emit (drain
-    // emits on unlock), node.rs sends `BackgroundMessageSpooled`. Mirror of
-    // `handle_incoming_data` for Resource-over-Link large attachments.
-    let mut spooled = false;
-    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: see `handle_incoming_data` — the dedup key
-    // is the same on both receive paths.
-    let msg_hash = min_identity::truncated_hash(raw_signed_lxmf);
-    let mut duplicate = false;
-    // TASK-282: see `LxmfOutcome::not_stored`.
-    let mut not_stored = false;
-
     // source_hash = the sender's delivery-dest → direct lookup in path_table.
     let source_pub: Option<PublicIdentity> = table
         .get(&lxmf.source_hash)
@@ -84,13 +72,89 @@ pub fn ingest_link_lxmf(
         return Some(out);
     }
 
+    let StoreFate {
+        spooled,
+        duplicate,
+        not_stored,
+    } = store_verified_carried(
+        clock,
+        me,
+        store,
+        background_delivery,
+        &lxmf,
+        raw_signed_lxmf,
+        verified,
+    );
+
+    // SEC-5: with verified=false the plaintext content does NOT go up.
+    let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
+    // `resource_rhash_hex` is a wire path label, not plaintext content, so
+    // it is NOT zeroed for verified=false (the unverified UI needs it too, to
+    // remove the progress-bar placeholder).
+    outcome.resource_rhash_hex = resource_rhash_hex;
+    outcome.duplicate = duplicate;
+    outcome.not_stored = not_stored;
+    // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
+    // `data.hops`, the number of hops THIS packet went through. A payload
+    // assembled by a Resource has no such number at all: the hops sit on the
+    // Link's packets, and the assembled body does not inherit them. So a large attachment
+    // that arrived by exactly the same route as the text did not get the 'via relay'
+    // icon, not because the route was different, but because there was nothing
+    // to measure it with.
+    //
+    // The same question (did it pass through others' nodes) is answered here by the
+    // distance to the sender from the path table, recorded from the `hops` of its announce.
+    // This is an ESTIMATE of the route length, not the route itself: the entry lives
+    // its own life and may be updated after the Link is already up. An update to a shorter
+    // path on a relayed Link gives a false negative, which is safe (no icon where it would
+    // have been appropriate); an update to a longer one on a direct Link gives a false
+    // positive and contradicts the rule below. Only remembering `hops` at establish time
+    // fixes this; it is not filed as a separate item, because the case is rare and the
+    // cost is state on the Link.
+    //
+    // If the path is unknown (`None`), leave `false`: the icon must mean
+    // 'certainly via relay', not 'possibly'.
+    outcome.via_relay = crate::link_budget::hops_to(&outcome.source_hash, Some(table), store)
+        .is_some_and(|h| h > 0);
+    // FT-net4 bug-2/7: went into the spool (locked, background) ⇒ signal node.rs NOT to emit
+    // LxmfReceived now (drain emits on unlock), but to send a content-less
+    // `BackgroundMessageSpooled`. The spool is only possible in the verified branch ⇒
+    // `source_hash` is reliable.
+    if spooled {
+        outcome.spooled_sender = Some(outcome.source_hash);
+    }
+    Some(outcome)
+}
+
+/// Write a verified carried DM: the inbox row, or the sealed spool while
+/// the store is locked. Meta messages and channel posts write nothing.
+fn store_verified_carried(
+    clock: Clock,
+    me: &PrivateIdentity,
+    store: Option<&min_store::Store>,
+    background_delivery: bool,
+    lxmf: &min_lxmf::LxmfMessage,
+    raw_signed_lxmf: &[u8],
+    verified: bool,
+) -> StoreFate {
+    // FT-net4 bug-2/7 (Resource-over-Link follow-up): true ⇒ a verified DM went
+    // into the sealed spool due to a locked DEK (background). Suppresses live emit (drain
+    // emits on unlock), node.rs sends `BackgroundMessageSpooled`. Mirror of
+    // `handle_incoming_data` for Resource-over-Link large attachments.
+    let mut spooled = false;
+    // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: see `handle_incoming_data` — the dedup key
+    // is the same on both receive paths.
+    let msg_hash = min_identity::truncated_hash(raw_signed_lxmf);
+    let mut duplicate = false;
+    // TASK-282: see `LxmfOutcome::not_stored`.
+    let mut not_stored = false;
     if verified {
         // MSGR-READ/REACT: meta messages do NOT go into the inbox (see
         // handle_incoming_data, the same skip criterion).
         // MSGR-CHANNEL C-S2: channel-post is NOT in the inbox either (roster history,
         // not a DM thread). Persist channel-post = carry.
         let is_meta_msg =
-            lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(&lxmf);
+            lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(lxmf);
         let is_channel_post = lxmf.channel_id.is_some();
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
@@ -145,7 +209,7 @@ pub fn ingest_link_lxmf(
                     // handshake on the returned `lxmf` independently of the inbox, and an
                     // empty-content spool would produce a phantom notification and an empty row.
                     Err(e) => {
-                        if carries_group_meta(&lxmf) {
+                        if carries_group_meta(lxmf) {
                             warn!(error = %e,
                                 "resource-lxmf inbox_insert Locked for group-meta — drop \
                                     (group-meta handler processes it separately)");
@@ -155,7 +219,7 @@ pub fn ingest_link_lxmf(
                                 &e,
                                 me,
                                 background_delivery,
-                                &lxmf,
+                                lxmf,
                                 received_at,
                                 msg_hash,
                             );
@@ -166,45 +230,11 @@ pub fn ingest_link_lxmf(
             }
         }
     }
-
-    // SEC-5: with verified=false the plaintext content does NOT go up.
-    let mut outcome = LxmfOutcome::from_parsed(lxmf, verified);
-    // `resource_rhash_hex` is a wire path label, not plaintext content, so
-    // it is NOT zeroed for verified=false (the unverified UI needs it too, to
-    // remove the progress-bar placeholder).
-    outcome.resource_rhash_hex = resource_rhash_hex;
-    outcome.duplicate = duplicate;
-    outcome.not_stored = not_stored;
-    // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
-    // `data.hops`, the number of hops THIS packet went through. A payload
-    // assembled by a Resource has no such number at all: the hops sit on the
-    // Link's packets, and the assembled body does not inherit them. So a large attachment
-    // that arrived by exactly the same route as the text did not get the 'via relay'
-    // icon, not because the route was different, but because there was nothing
-    // to measure it with.
-    //
-    // The same question (did it pass through others' nodes) is answered here by the
-    // distance to the sender from the path table, recorded from the `hops` of its announce.
-    // This is an ESTIMATE of the route length, not the route itself: the entry lives
-    // its own life and may be updated after the Link is already up. An update to a shorter
-    // path on a relayed Link gives a false negative, which is safe (no icon where it would
-    // have been appropriate); an update to a longer one on a direct Link gives a false
-    // positive and contradicts the rule below. Only remembering `hops` at establish time
-    // fixes this; it is not filed as a separate item, because the case is rare and the
-    // cost is state on the Link.
-    //
-    // If the path is unknown (`None`), leave `false`: the icon must mean
-    // 'certainly via relay', not 'possibly'.
-    outcome.via_relay = crate::link_budget::hops_to(&outcome.source_hash, Some(table), store)
-        .is_some_and(|h| h > 0);
-    // FT-net4 bug-2/7: went into the spool (locked, background) ⇒ signal node.rs NOT to emit
-    // LxmfReceived now (drain emits on unlock), but to send a content-less
-    // `BackgroundMessageSpooled`. The spool is only possible in the verified branch ⇒
-    // `source_hash` is reliable.
-    if spooled {
-        outcome.spooled_sender = Some(outcome.source_hash);
+    StoreFate {
+        spooled,
+        duplicate,
+        not_stored,
     }
-    Some(outcome)
 }
 
 /// G7: outcome of processing an incoming DataPacket-over-Link. Right now the only

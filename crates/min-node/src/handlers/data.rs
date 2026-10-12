@@ -561,10 +561,10 @@ fn verify_single_source(
 }
 
 /// Where a verified single DM went: the inbox, a duplicate, or the spool.
-struct StoreFate {
-    spooled: bool,
-    duplicate: bool,
-    not_stored: bool,
+pub(super) struct StoreFate {
+    pub(super) spooled: bool,
+    pub(super) duplicate: bool,
+    pub(super) not_stored: bool,
 }
 
 /// Write a verified single DM: the inbox row, or the sealed spool while
