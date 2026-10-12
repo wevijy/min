@@ -582,8 +582,10 @@ pub struct BackupContent {
 
 /// TASK-270 NEW-8: an identity name is a directory name; past this many bytes
 /// the file system refuses it anyway (NAME_MAX is 255), and well before that
-/// the name stops being a name.
-const MAX_IDENTITY_NAME_BYTES: usize = 128;
+/// the name stops being a name. Below `BACKUP_NAME_MAX`, so every name an
+/// identity can carry fits a backup.
+pub const MAX_IDENTITY_NAME_BYTES: usize = 128;
+const _: () = assert!(MAX_IDENTITY_NAME_BYTES <= BACKUP_NAME_MAX);
 
 fn validate_identity_name(name: &str) -> Result<(), FfiError> {
     // SEC: "."/".." — path traversal (config_dir/../x) bypassing the separator filter.

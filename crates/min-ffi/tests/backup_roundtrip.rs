@@ -5,7 +5,10 @@
 //! dest_hash after restore and the readability of the sealed messages.db under the
 //! backup DEK. The Kotlin side (UI/Keystore handoff) is S3.
 
-use min_ffi::{backup_export, backup_import_apply, backup_import_parse, FfiError, NodeApi};
+use min_ffi::{
+    backup_export, backup_import_apply, backup_import_parse, FfiError, NodeApi,
+    MAX_IDENTITY_NAME_BYTES,
+};
 use min_identity::ADDRESS_LEN;
 use std::path::PathBuf;
 
@@ -281,6 +284,11 @@ fn apply_refuses_existing_then_force_overwrites() {
 /// was checked only when PARSING a bundle. Export accepted a name of any length
 /// ⇒ it issued a copy its own import rejected (257…65535), and
 /// at 65536, `as u16` truncated the name length and the name/DB boundary shifted.
+///
+/// TASK-270 NEW-8: an identity name is now bounded at
+/// `MAX_IDENTITY_NAME_BYTES`, below the bundle's ceiling, so the longest name
+/// an identity can carry is the scene control, and export refuses a longer
+/// one before it reads anything.
 #[test]
 fn export_refuses_name_that_import_would_reject() {
     let dir = temp_dir("namelen");
@@ -288,7 +296,7 @@ fn export_refuses_name_that_import_would_reject() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
 
     // Exactly at the ceiling — a scene control: the export→parse path IS executed.
-    let at_cap = "n".repeat(256);
+    let at_cap = "n".repeat(MAX_IDENTITY_NAME_BYTES);
     let phrase = api
         .identity_create(at_cap.clone(), false, false)
         .unwrap()
@@ -304,13 +312,12 @@ fn export_refuses_name_that_import_would_reject() {
     let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
     assert_eq!(
         parsed.name, at_cap,
-        "256 characters — a legitimate boundary"
+        "the longest name — a legitimate boundary"
     );
 
-    // One character above the ceiling the export must refuse here, not hand out
+    // Above the bundle's ceiling the export must refuse here, not hand out
     // a bundle that will not open later.
     let over_cap = "n".repeat(257);
-    api.identity_create(over_cap.clone(), false, false).unwrap();
     let err = backup_export(
         dir.to_string_lossy().into_owned(),
         over_cap,
@@ -319,7 +326,7 @@ fn export_refuses_name_that_import_would_reject() {
     )
     .unwrap_err();
     assert!(
-        matches!(err, FfiError::InvalidArgument(ref m) if m.contains("name too long")),
+        matches!(err, FfiError::InvalidArgument(_)),
         "export must refuse a long name, got {err:?}"
     );
 
