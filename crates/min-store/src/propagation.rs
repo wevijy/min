@@ -514,7 +514,7 @@ impl Store {
 
     /// Evict the queue to fit the caps. Port of `LXMRouter.clean_message_store`
     /// (`LXMF/LXMRouter.py:1130-1170`): when the limit is exceeded, rows are sorted by
-    /// **weight** `max(1, age_in_quarter_weeks) × size` and the heaviest are deleted
+    /// **weight** `max(1, age_in_four_day_units) × size` and the heaviest are deleted
     /// until it fits. Old and large go first.
     ///
     /// Two deviations from the reference, both intentional:
@@ -564,9 +564,27 @@ impl Store {
         budget_bytes: i64,
         only_dest: Option<&[u8]>,
     ) -> Result<usize> {
-        /// Quarter-week in ms — the age unit in the LXMF weight
-        /// (`(now - lxm_rcvd)/60/60/24/4`, seconds → days → quarters).
-        const AGE_UNIT_MS: f64 = 4.0 * 24.0 * 60.0 * 60.0 * 1000.0 / 4.0;
+        /// Four days in ms — the age unit in the LXMF weight
+        /// (`(now - lxm_rcvd)/60/60/24/4`, seconds → days → four-day units).
+        const AGE_UNIT_MS: f64 = 4.0 * 24.0 * 60.0 * 60.0 * 1000.0;
+
+        // The sum first: this runs after every accepted envelope, and a queue
+        // under its budget needs no rows read.
+        let mut total: i64 = match only_dest {
+            Some(d) => self.conn.query_row(
+                "SELECT COALESCE(SUM(msg_size), 0) FROM propagation_queue WHERE dest_hash = ?1",
+                [d],
+                |r| r.get(0),
+            )?,
+            None => self.conn.query_row(
+                "SELECT COALESCE(SUM(msg_size), 0) FROM propagation_queue",
+                [],
+                |r| r.get(0),
+            )?,
+        };
+        if total <= budget_bytes {
+            return Ok(0);
+        }
 
         struct Row {
             tid: Vec<u8>,
@@ -606,10 +624,6 @@ impl Store {
             }
         };
 
-        let mut total: i64 = rows.iter().map(|r| r.size).sum();
-        if total <= budget_bytes {
-            return Ok(0);
-        }
         // Heaviest first; for equal weight by transient_id, otherwise the order
         // of deletion would depend on SQLite's output order (non-deterministic).
         rows.sort_by(|a, b| {
@@ -1112,6 +1126,25 @@ mod tests {
             tid(2),
             "the large one evicted, the small one alive"
         );
+    }
+
+    #[test]
+    fn age_counts_in_four_day_units() {
+        // TASK-263: LXMF weighs age in units of four days. A three-day-old
+        // message is still at the floor weight 1, so a fresh one twice its
+        // size is heavier; counted in days, the old one would be.
+        let s = Store::open_in_memory().unwrap();
+        let day = 24 * 60 * 60 * 1000i64;
+        let now = 100 * day;
+        s.propagation_store(&tid(1), D1, &vec![1; 1000], now - 3 * day, None)
+            .unwrap();
+        s.propagation_store(&tid(2), D1, &vec![2; 2000], now, None)
+            .unwrap();
+
+        assert_eq!(s.propagation_evict_to_fit(now, 2000, 0).unwrap(), 1);
+        let left = s.propagation_list_for_dest(D1).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].transient_id, tid(1), "the fresh, larger one goes");
     }
 
     #[test]
