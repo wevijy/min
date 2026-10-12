@@ -100,44 +100,31 @@ fn identity_load_missing_returns_not_found() {
 }
 
 #[test]
-fn legacy_named_identity_migrates_on_load() {
-    // SEC-13: a pre-existing `{name}.identity` (legacy filename) at the first
-    // identity_load is renamed atomically to the hashed stem. The content
-    // and the hash are identical (rename, not reseal).
+fn legacy_named_identity_is_not_read() {
+    // TASK-174: a `{name}.identity` under the pre-SEC-13 human-readable
+    // filename is not migrated: the load does not find it and leaves it alone.
     use min_identity::storage::save_identity;
     use min_identity::PrivateIdentity;
 
-    let dir = temp_dir("legacy-migrate");
+    let dir = temp_dir("legacy-not-read");
     std::fs::create_dir_all(&dir).unwrap();
     let name = "alice".to_string();
-    let legacy_path = dir.join(format!("{name}.identity"));
-    let id = PrivateIdentity::generate();
-    save_identity(&legacy_path, &id, false).unwrap();
-    let want_hash = id.hash();
-
-    // load through FFI triggers the migration (identity_path → migrate +
-    // hashed_stem).
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    let info = api.identity_load(name.clone()).unwrap();
-    assert_eq!(info.identity_hash_hex, hex::encode(want_hash));
+    api.identity_create(name.clone(), false, false).unwrap();
+    assert!(
+        api.identity_load(name.clone()).is_ok(),
+        "control: an identity under the hashed stem loads"
+    );
 
-    // The legacy path must no longer exist; the hashed one must.
-    assert!(!legacy_path.exists(), "legacy filename must be renamed");
-    let any_identity: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("identity"))
-        .collect();
-    assert_eq!(any_identity.len(), 1);
-    let stem = any_identity[0]
-        .path()
-        .file_stem()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    assert_eq!(stem.len(), 16);
-    assert!(stem.chars().all(|c| c.is_ascii_hexdigit()));
-    assert_ne!(stem, name, "stem must differ from human name");
+    let other = "bob".to_string();
+    let legacy_path = dir.join(format!("{other}.identity"));
+    save_identity(&legacy_path, &PrivateIdentity::generate(), false).unwrap();
+    let err = api.identity_load(other).unwrap_err();
+    assert!(
+        matches!(err, FfiError::NotFound(_)),
+        "expected NotFound, got: {err:?}"
+    );
+    assert!(legacy_path.exists(), "the legacy file is left in place");
 
     std::fs::remove_dir_all(&dir).ok();
 }

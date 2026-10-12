@@ -367,9 +367,7 @@ pub fn backup_export(
     let dek = Zeroizing::new(dek);
     let base = PathBuf::from(&config_dir);
 
-    // SEC-13: hashed-stem path + migration of the legacy `{name}.seed`/`.identity`
-    // if backup_export runs for the first time after an upgrade.
-    migrate_legacy_pair_if_needed(&base, &name)?;
+    // SEC-13: hashed-stem path.
     let seed_path = seed_file_path(&base, &name)?;
     if !seed_path.exists() {
         return Err(FfiError::NotFound(format!(
@@ -466,11 +464,7 @@ pub fn backup_import_apply(
     let entropy: &[u8] = &content.entropy;
     let base = PathBuf::from(&config_dir);
 
-    // SEC-13: hashed-stem paths. A legacy file must not exist on the restore path
-    // (wipeIdentityFiles deletes all *.identity/*.seed before restore); if
-    // one does exist (a crash after decode), migration still runs via the
-    // identity_path() semantics. Here — a direct helper (no &self).
-    migrate_legacy_pair_if_needed(&base, &content.name)?;
+    // SEC-13: hashed-stem paths. Here — a direct helper (no &self).
     let id_path = identity_file_path(&base, &content.name)?;
     if id_path.exists() && !force {
         return Err(FfiError::AlreadyExists(id_path.display().to_string()));

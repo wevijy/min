@@ -87,10 +87,6 @@ impl NodeApi {
         if old_name == new_name {
             return self.identity_load(new_name);
         }
-        // Bring the legacy `{old}.identity`/`.seed` to the hashed stem, so that
-        // the rename source matches identity_file_path(old).
-        migrate_legacy_pair_if_needed(&self.config_dir, &old_name)?;
-
         let old_id = identity_file_path(&self.config_dir, &old_name)?;
         if !old_id.exists() {
             return Err(FfiError::NotFound(old_name));

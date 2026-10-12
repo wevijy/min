@@ -1063,11 +1063,8 @@ impl NodeApi {
         })
     }
 
-    /// SEC-13: path of the identity file under the hashed stem. Before returning,
-    /// it performs an idempotent migration of the legacy `{name}.identity`/`.seed`
-    /// (rename → hashed) — once, on the first load after the upgrade.
+    /// SEC-13: path of the identity file under the hashed stem.
     fn identity_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        migrate_legacy_pair_if_needed(&self.config_dir, name)?;
         identity_file_path(&self.config_dir, name)
     }
 
@@ -1173,11 +1170,8 @@ impl NodeApi {
         Ok(id)
     }
 
-    /// SEC-13: path of the sealed-entropy file under the hashed stem. Migration
-    /// of the legacy `{name}.seed` goes together with `.identity` (via
-    /// `migrate_legacy_pair_if_needed`); a separate rename is not needed here.
+    /// SEC-13: path of the sealed-entropy file under the hashed stem.
     fn seed_path(&self, name: &str) -> Result<PathBuf, FfiError> {
-        migrate_legacy_pair_if_needed(&self.config_dir, name)?;
         seed_file_path(&self.config_dir, name)
     }
 

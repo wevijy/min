@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Identity files: the per-install name salt, hashed file stems, the identity and seed paths, legacy pair migration, and the identity name rule.
+//! Identity files: the per-install name salt, hashed file stems, the identity and seed paths, and the identity name rule.
 //!
 //! Moved out of `lib.rs` verbatim (TASK-167 row J); only visibility changed.
 
@@ -71,7 +71,7 @@ pub(super) fn hashed_stem(salt: &[u8], name: &str) -> String {
     hex::encode(&d[..IDENTITY_NAME_HASH_BYTES])
 }
 
-/// SEC-13: path of the identity file under the hashed stem (after legacy migration).
+/// SEC-13: path of the identity file under the hashed stem.
 pub(super) fn identity_file_path(
     config_dir: &std::path::Path,
     name: &str,
@@ -89,49 +89,6 @@ pub(super) fn seed_file_path(
     validate_identity_name(name)?;
     let salt = name_salt(config_dir)?;
     Ok(config_dir.join(format!("{}.{}", hashed_stem(&salt, name), SEED_EXT)))
-}
-
-/// SEC-13: one-time migration `{name}.identity`/`{name}.seed` → hashed.
-/// Atomic rename (one filesystem → one inode); if the new file is absent and
-/// the legacy one exists, rename it. Safe when there is no legacy file.
-///
-/// `FFI-SEC13-NAME-LEAKS-TO-LOG`: only the hashed stem is printed to the log.
-/// The earlier field `from = %legacy_id.display()` carried `{name}.{ext}`, i.e. it
-/// returned to logcat exactly the human-readable name that SEC-13 existed to remove.
-/// The same class is already recognized in `min-node` ("app_data carries the
-/// display-name (PII) — we log only its length").
-pub(super) fn migrate_legacy_pair_if_needed(
-    config_dir: &std::path::Path,
-    name: &str,
-) -> Result<(), FfiError> {
-    let io = |e: std::io::Error| FfiError::Io(e.to_string());
-    let new_id = identity_file_path(config_dir, name)?;
-    let new_seed = seed_file_path(config_dir, name)?;
-    let legacy_id = config_dir.join(format!("{name}.{IDENTITY_EXT}"));
-    let legacy_seed = config_dir.join(format!("{name}.{SEED_EXT}"));
-    // The stem is one per pair of files and no longer contains the name; take it
-    // from the ready path so the salt file is not read again.
-    let stem = new_id
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if !new_id.exists() && legacy_id.exists() {
-        std::fs::rename(&legacy_id, &new_id).map_err(io)?;
-        tracing::info!(
-            stem = %stem,
-            ext = IDENTITY_EXT,
-            "SEC-13: migrated legacy identity filename → hashed stem"
-        );
-    }
-    if !new_seed.exists() && legacy_seed.exists() {
-        std::fs::rename(&legacy_seed, &new_seed).map_err(io)?;
-        tracing::info!(
-            stem = %stem,
-            ext = SEED_EXT,
-            "SEC-13: migrated legacy seed filename → hashed stem"
-        );
-    }
-    Ok(())
 }
 
 pub(super) fn validate_identity_name(name: &str) -> Result<(), FfiError> {
