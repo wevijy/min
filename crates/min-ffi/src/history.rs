@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+//! History: message statuses, the history and search rows handed to the app, attachment blobs, and the store status mapping.
+//!
+//! Moved out of `lib.rs` verbatim (TASK-167 row J); only visibility changed.
+
+/// Status of an outgoing message for history readback. Mirrors the Android
+/// `MsgStatus` (Kotlin maps it as it already does for `SendStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MsgStatus {
+    Sending,
+    /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`: the envelope was accepted by the
+    /// propagation node FOR STORAGE. Between `Sending` and `Delivered`, and in no case
+    /// `Delivered`: the addressee has not received the envelope yet, and the sender has no way
+    /// to learn this while offline. Drawing it as a separate mark ("one tick") is a 📱-leftover;
+    /// the UI currently shows it as `Sending`.
+    StoredOnNode,
+    Delivered,
+    Failed,
+    /// Item 12 ("Favourites"): a note to self. It did not travel over the wire, so
+    /// it has NO delivery state — the UI must draw neither ticks nor clocks. A separate value,
+    /// not `Delivered`: overwriting someone else's status would be a lie in the data of exactly the
+    /// class that items 9 and 10 removed.
+    Local,
+    /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: the message was written while transports
+    /// are disabled and sits in the queue until they are enabled. Not `Sending`: nothing
+    /// is going anywhere and there is nothing to fly over — the node is not running. Not
+    /// `Failed`: the mail is alive and will go out by itself as soon as
+    /// any transport is up.
+    AwaitingTransport,
+    /// `OFFLINE-WAIT-NOT-DURABLE`: the addressee is unreachable and there is no one to hand
+    /// the mail to — neither a pre-key nor a propagation node. A mirror of the live
+    /// [`SendStatus::WaitingForPeer`], but restored from the DB rather than from an event.
+    ///
+    /// It was introduced because until now this state existed ONLY in the live event:
+    /// the chat history is assembled from `outbox`, where a waiting row is
+    /// indistinguishable from one being sent (both `in_flight`), and after a restart the bubble
+    /// showed "sending" for the whole remainder of the backoff — up to an hour.
+    ///
+    /// It is derived from the PAIR (status is not terminal AND `waiting_peer_since_ms`
+    /// is set), not from a single mark: a delivered row is entitled to carry the mark with it, and
+    /// reading a single column would give a wrong answer for it.
+    WaitingForPeer,
+}
+
+/// F5-group-history-ffi: one row of group history from `group_inbox`
+/// (incoming MLS app-msg + outgoing SendGroupMessage in one table,
+/// `mine` discriminator). Android maps it to `GroupChatMsg` (mine→right,
+/// !mine→left). Sender = LXMF dest_hash of the sender (16B hex).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupHistoryItem {
+    pub group_id_hex: String,
+    pub sender_hex: String,
+    /// `true` = own outgoing (after a successful SendGroupMessage);
+    /// `false` = incoming (decrypt from mls_app_msg).
+    pub mine: bool,
+    /// UTF-8 plaintext of the message (the same one emitted in
+    /// `NodeEvent::GroupMessageReceived.plaintext`).
+    pub text: String,
+    pub ts_ms: i64,
+    /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: `true` ⇒ the message was written
+    /// while transports were off and has not yet gone out to the network. The UI must
+    /// distinguish it from the sent ones: the bubble stands in the chat, but "delivered"
+    /// would lie about it.
+    pub pending: bool,
+}
+
+/// One row of chat history (inbox or outbox) from the on-device `messages.db`.
+/// Android groups by `peer_hash_hex` and restores the chats on startup.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HistoryItem {
+    /// outbox.dest_hash / inbox.from_hash, hex (LXMF dest = `ADDRESS_LEN`
+    /// = 24 bytes ⇒ 48 characters).
+    pub peer_hash_hex: String,
+    /// true = sent (outbox), false = received (inbox).
+    pub mine: bool,
+    pub text: String,
+    pub title: Option<String>,
+    pub timestamp_ms: i64,
+    /// Meaningful only when `mine=true`; for inbox = `Delivered` (placeholder).
+    pub status: MsgStatus,
+    pub send_id: Option<String>,
+    /// Inbox is always verified (only verified rows get inserted, handlers.rs).
+    pub verified: bool,
+    pub read: bool,
+    /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
+    /// `None` = not a reply. Wire/store byte-symmetric with
+    /// `NodeEvent::LxmfReceived.reply_quote` (live-rx) — Android maps it
+    /// uniformly into `ChatMsg.replyQuote`.
+    pub reply_quote: Option<String>,
+    /// MSGR-READ (v8): wall-clock moment the incoming read receipt was applied
+    /// (`outbox.read_at_ms`). `Some` ⇒ the UI draws ✓✓ blue. `None` ⇒
+    /// unread. Inbox rows are always `None` (Min treats incoming messages
+    /// as read when the chat is first opened locally, without a standard
+    /// `inbox.read` column in HistoryItem).
+    pub read_at_ms: Option<i64>,
+    /// MSGR-REACT (v9): sender-set LXMF wire timestamp (seconds, f64) —
+    /// the row identifier for wire reactions. The UI passes it to `send_reaction`
+    /// as `target_ts_f64`. `None` = legacy/pre-v8 row (cannot
+    /// react). Identical on both sides (see MSGR-READ S2).
+    pub lxmf_timestamp_f64: Option<f64>,
+    /// MSGR-REACT (v9): emoji of the reaction of the CURRENT device (mine). `None`
+    /// if I did not react or removed it. The UI draws a chip under the bubble.
+    pub reaction_mine_emoji: Option<String>,
+    /// MSGR-REACT (v9): emoji of the peer's reaction. `None` if the peer did not
+    /// react or removed it. The UI draws a chip under the bubble.
+    pub reaction_theirs_emoji: Option<String>,
+    /// MSGR-EDITDEL (v12): new text after the edit (UTF-8). The UI replaces
+    /// `text` in the Bubble and draws an "(edited)" label. `None` = not edited.
+    pub edit_content: Option<String>,
+    pub edit_at_ms: Option<i64>,
+    /// MSGR-EDITDEL (v12): `Some(ts)` ⇒ deleted, the UI shows a placeholder.
+    pub deleted_at_ms: Option<i64>,
+    /// MSGR-ATTACH persist (v17): format tag ("png"/"jpg"). `ChatMsg.imageType`.
+    /// Presence ⇒ the row has an image (bytes are loaded lazily — see below).
+    pub image_type: Option<String>,
+    /// MSGR-FILE persist (v17): attachment file name (UTF-8 lossy). `ChatMsg.fileName`.
+    pub file_name: Option<String>,
+    /// PROD-ANDROID-ATTACH-RAM: image size in bytes (without reading the blob).
+    /// `history()` NO LONGER carries the bytes themselves (OOM on ≤500 rows) — the UI
+    /// draws a placeholder by `image_type`/`image_size` and loads the bytes lazily via
+    /// [`NodeApi::attachment_for`]. `None` = no image.
+    pub image_size: Option<u32>,
+    /// PROD-ANDROID-ATTACH-RAM: file size in bytes. See `image_size`.
+    pub file_size: Option<u32>,
+}
+
+/// MSGR-SEARCH: one match of the global search over message bodies. Android
+/// groups/pages by `peer_hash_hex` and opens the chat on tap; `text` is the
+/// decrypted body of the matched message for the preview.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SearchHit {
+    /// inbox.from_hash / outbox.dest_hash, hex (the chat key, like `HistoryItem`).
+    pub peer_hash_hex: String,
+    /// true = mine (outbox), false = incoming (inbox).
+    pub mine: bool,
+    /// Decrypted body of the matched message (UTF-8 lossy) — for the preview.
+    pub text: String,
+    /// received_at_ms / created_at_ms — the UI sorts and shows the time.
+    pub timestamp_ms: i64,
+    /// Row identifier in the chat (`MSGR-READ/REACT`) for navigating to the
+    /// specific message. `None` = legacy row without a wire ts.
+    pub lxmf_timestamp_f64: Option<f64>,
+}
+
+/// PROD-ANDROID-ATTACH-RAM: lazily loaded attachment bytes of one row
+/// (`NodeApi::attachment_for`). An image OR a file (one at a time per UX).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AttachmentBlob {
+    pub image_bytes: Option<Vec<u8>>,
+    pub image_type: Option<String>,
+    pub file_name: Option<String>,
+    pub file_bytes: Option<Vec<u8>>,
+}
+
+/// `min_store::outbox::Status` → FFI `MsgStatus`. delivered_packet and
+/// delivered_lxmf collapse into Delivered (as the live receipt in NodeViewModel).
+///
+/// `OFFLINE-WAIT-NOT-DURABLE`: takes a PAIR, not a single status. "Waiting for the addressee"
+/// is not recorded in `outbox.status` and cannot be; the row is honestly
+/// `in_flight`/`pending`; the `waiting_peer_since_ms` mark distinguishes it.
+/// The pair is required in both directions: without the status, a delivered row with a
+/// leftover mark would claim waiting; without the mark, a waiting row is indistinguishable
+/// from one being sent — that is, exactly the original defect.
+pub(super) fn map_status(
+    s: min_store::outbox::Status,
+    waiting_peer_since_ms: Option<i64>,
+) -> MsgStatus {
+    use min_store::outbox::Status;
+    match s {
+        Status::Pending | Status::InFlight if waiting_peer_since_ms.is_some() => {
+            MsgStatus::WaitingForPeer
+        }
+        Status::Pending | Status::InFlight => MsgStatus::Sending,
+        Status::DeliveredPacket | Status::DeliveredLxmf => MsgStatus::Delivered,
+        Status::StoredOnNode => MsgStatus::StoredOnNode,
+        Status::Dead => MsgStatus::Failed,
+        Status::Local => MsgStatus::Local,
+        Status::AwaitingTransport => MsgStatus::AwaitingTransport,
+    }
+}
