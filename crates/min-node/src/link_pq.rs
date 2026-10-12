@@ -123,6 +123,9 @@ pub enum LinkPqCounter {
     /// A PQXDH→MLS frame on a Link that is not upgraded (§16.5 D5): no
     /// ratchet session binds to a classical Link.
     ClassicRatchetDrop,
+    /// A plain LXMF Resource on a Link that is not upgraded (TASK-281): its
+    /// signature is Ed25519 only, so it is not delivered.
+    ClassicLxmfDrop,
     /// R: a restore marker named one peer and the upgrade proved another
     /// (§16.6 D6); the session is not resumed and the Link is closed.
     RestorePeerMismatch,

@@ -112,12 +112,10 @@ improving on the analysis is:
   metadata — who talks to whom, when, and how much. It does not let them
   read or alter content, nor pass as the peer: messages travel under the
   hybrid pair envelope or an upgraded Link, and a peer's keys come in a
-  bundle signed with Ed25519 and ML-DSA-65. One carrier is an open exception:
-  a node accepts a plain LXMF Resource over a Link that was not upgraded and
-  marks its sender verified on Ed25519 alone, so an attacker who breaks
-  Ed25519 in real time can pass as a contact there. Tracked as
-  `LINK-RESOURCE-LXMF-ON-CLASSIC-LINK`. Any relay on the path can drop
-  and observe the same way. A one-to-one message without a proof of
+  bundle signed with Ed25519 and ML-DSA-65. A plain LXMF Resource, signed
+  with Ed25519 alone, is taken only over an upgraded Link; over one that was
+  not upgraded the receiver drops it (`LINK-RESOURCE-LXMF-ON-CLASSIC-LINK`).
+  Any relay on the path can drop and observe the same way. A one-to-one message without a proof of
   delivery is retried, through a propagation node among other paths.
   Tracked as
   `SLIM-ANNOUNCE-PQ-SIGNATURE`; refused for now on size.

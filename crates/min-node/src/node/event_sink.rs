@@ -855,6 +855,7 @@ impl EventSink {
             C::QuarantineDrop => &m.link_pq_quarantine_drops,
             C::UnopenedAfterSwitch => &m.link_pq_unopened_after_switch,
             C::ClassicRatchetDrop => &m.link_pq_classic_ratchet_drop,
+            C::ClassicLxmfDrop => &m.link_pq_classic_lxmf_drop,
             C::RestorePeerMismatch => &m.link_pq_restore_peer_mismatch,
             C::IdentifyPeerCoreClassic => &m.link_identify_peer_core_classic,
             C::StaleDuplicate => &m.link_pq_stale_duplicate,

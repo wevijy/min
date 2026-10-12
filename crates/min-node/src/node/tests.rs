@@ -11960,7 +11960,13 @@ mod bundle_relay_node_tests {
                     announce_wire: None,
                 },
             );
-            bob.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+            // TASK-281: a plain LXMF Resource is taken only on an upgraded
+            // Link, the one an honest sender pushes it on.
+            bob.link(
+                ASK_LINK,
+                crate::link_state::LinkTargetKind::Delivery,
+                Some((&alice, alice_dest.hash)),
+            );
             if busy {
                 let now = tokio::time::Instant::now();
                 let until = now + std::time::Duration::from_secs(60);

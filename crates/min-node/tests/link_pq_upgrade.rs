@@ -2815,16 +2815,22 @@ fn delivery_starting_with(first: u8) -> PrivateIdentity {
     panic!("no address starting with {first:#04x} in 4096 draws");
 }
 
-/// N12: an LXMF whose first byte is the upgrade's magic, over a delivery
-/// Link, is delivered. The first byte of the wire is the recipient's
-/// address, so the address is what the scene picks.
-async fn n12_scene(first_byte: u8) {
+/// What a plain LXMF Resource did at the node: the mail that came up, and the
+/// two counters that tell its drops apart.
+struct PlainLxmfOutcome {
+    mail: Option<Vec<u8>>,
+    quarantine_drops: u64,
+    classic_lxmf_drop: u64,
+}
+
+/// A plain LXMF from a PQ-bound Alice, sent as a Resource over a delivery
+/// Link to a node whose address starts with `first_byte`. With `upgrade`,
+/// Alice upgrades the Link first. The first byte of the wire is the
+/// recipient's address, so the address is what the scene picks.
+async fn plain_lxmf_on_link(first_byte: u8, upgrade: bool) -> PlainLxmfOutcome {
     let me = delivery_starting_with(first_byte);
-    let alice = PrivateIdentity::generate();
-    let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
-        .unwrap()
-        .hash;
-    let alice_row = bound_row(alice_dest, &alice);
+    let alice = Client::new();
+    let alice_row = bound_row(alice.delivery.hash, &alice.me);
     let mut node = Node::start("r", me, Config::default(), false, move |store| {
         store.known_dest_upsert(&alice_row).unwrap();
     });
@@ -2832,7 +2838,19 @@ async fn n12_scene(first_byte: u8) {
     assert_eq!(dest[0], first_byte);
     let mut frames = Frames::of(&mut node);
     let mut link = ScriptedLink::initiate(&node, &mut frames, dest, addr(0x21)).await;
-    let body = min_lxmf::build(&alice, dest, 1_700.0, b"n12 mail");
+    if upgrade {
+        link.i_upgrade(
+            &node,
+            &mut frames,
+            &alice.me,
+            &alice.delivery,
+            false,
+            bound_delivery_key(&node),
+        )
+        .await
+        .expect("the upgrade finishes");
+    }
+    let body = min_lxmf::build(&alice.me, dest, 1_700.0, b"n12 mail");
     assert_eq!(body[0], first_byte, "the wire starts with the address");
     let (context, payload) = link
         .rctx
@@ -2844,7 +2862,7 @@ async fn n12_scene(first_byte: u8) {
         &DataPacket::new_for_link(link.link_id, payload, context).to_bytes(),
     )
     .await;
-    let mut got = None;
+    let mut mail = None;
     for _ in 0..64 {
         let idle = matches!(
             link.pump(&node, &mut frames, Duration::from_millis(200), &[])
@@ -2855,17 +2873,46 @@ async fn n12_scene(first_byte: u8) {
             NodeEvent::LxmfReceived { content, .. } => Some(content),
             _ => None,
         }) {
-            got = Some(content);
+            mail = Some(content);
             break;
         }
         if idle {
             break;
         }
     }
-    assert_eq!(got.as_deref(), Some(&b"n12 mail"[..]), "the mail arrived");
     node.barrier().await;
-    assert_eq!(node.snapshot().link_pq_quarantine_drops, 0);
+    let snapshot = node.snapshot();
     node.stop();
+    PlainLxmfOutcome {
+        mail,
+        quarantine_drops: snapshot.link_pq_quarantine_drops,
+        classic_lxmf_drop: snapshot.link_pq_classic_lxmf_drop,
+    }
+}
+
+/// N12: an LXMF whose first byte is the upgrade's magic, over an upgraded
+/// delivery Link, is delivered and not taken for an upgrade message.
+async fn n12_scene(first_byte: u8) {
+    let outcome = plain_lxmf_on_link(first_byte, true).await;
+    assert_eq!(
+        outcome.mail.as_deref(),
+        Some(&b"n12 mail"[..]),
+        "the mail arrived"
+    );
+    assert_eq!(outcome.quarantine_drops, 0);
+    assert_eq!(outcome.classic_lxmf_drop, 0);
+}
+
+/// TASK-281: a plain LXMF Resource from a PQ-bound contact on a classical
+/// Link is not delivered. Its signature is Ed25519 only, and the classical
+/// Link adds no second lock, so whoever breaks Ed25519 could pass as the
+/// contact. N12 above is the control: the same scene upgraded delivers. The
+/// counter proves the drop is this gate, not a lost transfer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_lxmf_resource_on_a_classical_link_is_dropped() {
+    let outcome = plain_lxmf_on_link(0x00, false).await;
+    assert_eq!(outcome.mail, None, "delivered on a classical Link");
+    assert_eq!(outcome.classic_lxmf_drop, 1, "the drop is counted");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

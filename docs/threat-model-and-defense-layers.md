@@ -697,9 +697,10 @@ section only places them in the model.
 **A quantum adversary who breaks Ed25519 in real time.** The wire is hybrid by
 design (X25519 ∧ ML-KEM-1024, Ed25519 ∧ ML-DSA-65), so this adversary should
 gain nothing from breaking the classical half alone. The audit found one
-carrier where it still does: a plain LXMF Resource over a Link that was not
-upgraded is accepted on Ed25519 alone (`LINK-RESOURCE-LXMF-ON-CLASSIC-LINK`).
-Announces signed only with Ed25519 stay a deliberate, documented limit.
+carrier where it still did: a plain LXMF Resource over a Link that was not
+upgraded was accepted on Ed25519 alone. Since
+`LINK-RESOURCE-LXMF-ON-CLASSIC-LINK` the receiver drops it. Announces signed
+only with Ed25519 stay a deliberate, documented limit.
 
 **The holder of a disk image or an old copy of the device's storage.** This is
 the adversary that at-rest sealing exists for: root, a forensic extraction, a

@@ -988,8 +988,22 @@ pub(super) async fn on_resource_data<T: Transport>(
                         (None, None)
                     }
                 }
-            } else {
+            } else if phase == super::pq_upgrade::Phase::Upgraded {
                 (Some(raw), None)
+            } else {
+                // TASK-281: a plain LXMF is signed with Ed25519 alone. A
+                // single packet travels only under a pair, and a Resource only
+                // on an upgraded Link (`MetaResourcePush::link_upgraded` on
+                // the sending side); on a classical Link nothing adds the PQ
+                // lock, and a forged signature would pass as the contact.
+                warn!(
+                    link_id = %hex::encode(link_id),
+                    "TASK-281: plain LXMF Resource on a Link that is not upgraded, drop"
+                );
+                if let Some(sink) = events_tx.as_ref() {
+                    sink.note_link_pq(crate::link_pq::LinkPqCounter::ClassicLxmfDrop);
+                }
+                (None, None)
             };
             // MSGR-ATTACH-progress receiver-bar:
             // Resource path → emit rhash_hex
