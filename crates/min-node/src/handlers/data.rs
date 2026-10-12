@@ -442,8 +442,10 @@ fn open_single_under_pair(
         return None;
     }
     // TASK-224: the cache above forgets after an hour or 10k nonces; the
-    // pair's record of what it opened lives as long as the pair. A store
-    // that refuses the write (locked) leaves the cache alone on guard.
+    // pair's record of what it opened lives as long as the pair. The table
+    // writes while the store is locked, so a refusal is the database itself
+    // (TASK-304 HND-5): the packet is dropped, as `spool_count` does, and the
+    // sender resends what nothing kept.
     if let (Some(s), Some(eph)) = (
         store,
         min_crypto::pair_envelope::pair_ephemeral_of(&data.encrypted_token),
@@ -454,7 +456,10 @@ fn open_single_under_pair(
                 warn!("replay of a single data packet its pair opened before, drop");
                 return None;
             }
-            Err(e) => warn!(error = %e, "pair_seen not written, the nonce cache alone guards"),
+            Err(e) => {
+                warn!(error = %e, "pair_seen not written, single data dropped");
+                return None;
+            }
         }
     }
     // TASK-197: only an opened packet spends its nonce. Recorded before

@@ -36,13 +36,35 @@ impl GroupRegistry {
         frag: &min_lxmf::GroupMetaFragRef,
         now_ms: i64,
     ) -> Option<Vec<u8>> {
+        self.record_fragment_on((source_hash, frag.blob_id, false), frag, now_ms)
+    }
+
+    /// TASK-304 VULN-1: [`Self::record_fragment`] for a sender whose
+    /// signature cannot be checked yet, in buffers of its own. The price: a
+    /// split begun before the sender's bundle and ended after it is not
+    /// stitched, and the sender's retry carries it.
+    pub fn record_unverified_fragment(
+        &mut self,
+        source_hash: [u8; ADDRESS_LEN],
+        frag: &min_lxmf::GroupMetaFragRef,
+        now_ms: i64,
+    ) -> Option<Vec<u8>> {
+        self.record_fragment_on((source_hash, frag.blob_id, true), frag, now_ms)
+    }
+
+    fn record_fragment_on(
+        &mut self,
+        key: FragKey,
+        frag: &min_lxmf::GroupMetaFragRef,
+        now_ms: i64,
+    ) -> Option<Vec<u8>> {
+        let source_hash = key.0;
         // `GROUP-FRAGMENT-BUFFER-EXHAUSTION`: the parser already cuts such
         // fragments, but the method is public, and a buffer with `total == 0` would
         // never assemble.
         if frag.total == 0 || frag.index >= frag.total {
             return None;
         }
-        let key = (source_hash, frag.blob_id);
         if !self.frag_bufs.contains_key(&key) {
             let stranger = !self.frag_source_is_known(&source_hash);
             if !self.frag_buf_has_room(frag.total, stranger.then_some(&source_hash)) {
@@ -158,7 +180,11 @@ impl GroupRegistry {
         };
         let strangers = || self.frag_bufs.values().filter(|b| b.stranger);
         let stranger_parts: usize = strangers().map(|b| usize::from(b.total)).sum();
-        let from_source = self.frag_bufs.keys().filter(|(s, _)| s == source).count();
+        let from_source = self
+            .frag_bufs
+            .keys()
+            .filter(|(s, _, _)| s == source)
+            .count();
         fits_pool
             && strangers().count() < MAX_STRANGER_FRAG_BUFS
             && stranger_parts + usize::from(total) <= MAX_STRANGER_FRAG_PARTS
@@ -189,7 +215,7 @@ impl GroupRegistry {
         strangers_only: bool,
     ) -> bool {
         let mut held: HashMap<[u8; ADDRESS_LEN], usize> = HashMap::new();
-        for ((source, _), buf) in &self.frag_bufs {
+        for ((source, _, _), buf) in &self.frag_bufs {
             if buf.stranger || !strangers_only {
                 *held.entry(*source).or_default() += 1;
             }
@@ -207,7 +233,9 @@ impl GroupRegistry {
         let oldest = self
             .frag_bufs
             .iter()
-            .filter(|((source, _), buf)| *source == heaviest && (buf.stranger || !strangers_only))
+            .filter(|((source, _, _), buf)| {
+                *source == heaviest && (buf.stranger || !strangers_only)
+            })
             .min_by_key(|(_, buf)| buf.first_seen_ms)
             .map(|(key, _)| *key);
         oldest.is_some_and(|key| self.frag_bufs.remove(&key).is_some())

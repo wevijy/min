@@ -111,6 +111,11 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     let my_long_term_ed25519_pub = me.public().sign_pub_bytes();
 
     let shared = my_ephemeral.diffie_hellman(&lr.initiator_x25519_pub);
+    // TASK-304 HND-1: a low-order share makes a key anyone can compute.
+    if !min_identity::x25519_shared_is_contributory(&shared) {
+        tracing::debug!(link_id = %hex::encode(link_id), peer = ?from, "LR with a low-order X25519 share — dropped");
+        return None;
+    }
     // SEC-4: key material is wrapped at the point of computation — zeroized on any
     // exit from the function (including the early return below).
     let derived_key: Zeroizing<[u8; 64]> =
@@ -240,19 +245,21 @@ pub fn handle_incoming_proof(
         }
     };
 
-    let entry = match path_table.get(&outbox.dest_hash) {
-        Some(e) => e,
-        None => {
-            tracing::debug!(
-                dest = %hex::encode(outbox.dest_hash),
-                outbox_id,
-                "no identity in path table for verify PROOF — ignored"
-            );
-            return None;
-        }
+    // TASK-304 HND-6: the bound identity, RAM then disk, as a pair proof is
+    // checked (`prove_unproven`). The path table alone forgot the peer on a
+    // restart, and could hold a core no address commits to.
+    let Some(identity) =
+        crate::pq_bundle_session::bound_identity(&outbox.dest_hash, path_table, Some(store))
+    else {
+        tracing::debug!(
+            dest = %hex::encode(outbox.dest_hash),
+            outbox_id,
+            "no bound identity to verify PROOF — ignored"
+        );
+        return None;
     };
 
-    if !proof.verify(&entry.public_identity) {
+    if !proof.verify(&identity) {
         tracing::warn!(
             dest = %hex::encode(outbox.dest_hash),
             outbox_id,

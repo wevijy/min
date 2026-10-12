@@ -654,6 +654,39 @@ fn parity_of(chunks: &[&[u8]], width: usize) -> Vec<u8> {
     out
 }
 
+/// TASK-304 VULN-1: a fragment whose sender is unverified does not touch a
+/// verified split — neither a slot it overwrites nor a buffer it opens first
+/// under another `total`.
+#[test]
+fn an_unverified_fragment_does_not_touch_a_verified_split() {
+    let source = [7u8; ADDRESS_LEN];
+    let (a, b) = (&b"AAAA"[..], &b"BB"[..]);
+
+    let mut reg = GroupRegistry::new();
+    assert_eq!(reg.record_fragment(source, &frag(0, 3, a), 1_000), None);
+    assert_eq!(
+        reg.record_unverified_fragment(source, &frag(0, 3, b"EVIL"), 1_000),
+        None
+    );
+    assert_eq!(
+        reg.record_fragment(source, &frag(1, 3, b), 1_000),
+        Some(b"AAAABB".to_vec()),
+        "an unverified part overwrote a verified one",
+    );
+
+    let mut reg = GroupRegistry::new();
+    assert_eq!(
+        reg.record_unverified_fragment(source, &frag(0, 5, b"EVIL"), 1_000),
+        None
+    );
+    assert_eq!(reg.record_fragment(source, &frag(0, 3, a), 1_000), None);
+    assert_eq!(
+        reg.record_fragment(source, &frag(1, 3, b), 1_000),
+        Some(b"AAAABB".to_vec()),
+        "an unverified buffer refused the verified split",
+    );
+}
+
 #[test]
 fn parity_recovers_a_lost_middle_chunk() {
     let mut reg = GroupRegistry::new();

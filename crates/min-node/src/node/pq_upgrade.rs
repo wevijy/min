@@ -522,7 +522,15 @@ fn quarantine(
     let Some((key, rx_dir, _)) = link_keys(state, &link_id) else {
         return;
     };
-    if open(&key, &link_id, rx_dir, data).is_some() {
+    // TASK-304 pq N-1: I in `AwaitDone` also tries the pending `base'` — R
+    // may have switched before its M4 arrived, and that loss is counted too.
+    let pending_base = match state.link_pq.flights.get(&link_id).map(|f| &f.stage) {
+        Some(Stage::AwaitDone { done }) => Some(Zeroizing::new(*done.pending_base())),
+        _ => None,
+    };
+    let opened = open(&key, &link_id, rx_dir, data).is_some()
+        || pending_base.is_some_and(|base| open(&base, &link_id, rx_dir, data).is_some());
+    if opened {
         note(events_tx, LinkPqCounter::QuarantineDrop);
         debug!(
             link_id = %hex::encode(link_id),

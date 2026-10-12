@@ -157,6 +157,10 @@ pub fn complete_initiated_link(pending: &PendingLink, lp: &LinkProof) -> Option<
         return None;
     }
     let shared = pending.ephemeral.diffie_hellman(&lp.responder_x25519_pub);
+    // TASK-304 HND-1: a low-order share makes a key anyone can compute.
+    if !min_identity::x25519_shared_is_contributory(&shared) {
+        return None;
+    }
     Some(min_crypto::derive_session_key(
         &shared,
         &pending.expected_link_id,
@@ -226,6 +230,27 @@ mod tests {
         let built = build_direct_link_request([0x01; ADDRESS_LEN], peer.public().to_bytes());
         let (mut lp, _) = simulate_responder(&built.lr, &peer);
         lp.link_id = [0xFF; 16]; // foreign
+        assert!(complete_initiated_link(&built.pending, &lp).is_none());
+    }
+
+    /// TASK-304 HND-1: an LP whose X25519 share is a low-order point is
+    /// refused even when the responder signed it.
+    #[test]
+    fn a_low_order_responder_share_is_refused() {
+        let peer = PrivateIdentity::generate();
+        let built = build_direct_link_request([0x01; ADDRESS_LEN], peer.public().to_bytes());
+        let (mut lp, _) = simulate_responder(&built.lr, &peer);
+        assert!(
+            complete_initiated_link(&built.pending, &lp).is_some(),
+            "control: a proper LP completes"
+        );
+        lp.responder_x25519_pub = [0; 32];
+        lp.signature = peer.sign(&signed_data_for_proof(
+            &lp.link_id,
+            &lp.responder_x25519_pub,
+            &peer.public().sign_pub_bytes(),
+            lp.signalling.as_ref(),
+        ));
         assert!(complete_initiated_link(&built.pending, &lp).is_none());
     }
 

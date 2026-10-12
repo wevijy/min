@@ -215,6 +215,38 @@ async fn kp_request_writes_a_versioned_snapshot() {
     );
 }
 
+/// TASK-304 node1-3: a repeat from the same source is answered from the
+/// memo and mints nothing, so it writes nothing either.
+#[tokio::test]
+async fn a_repeated_kp_request_writes_no_snapshot() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let mut bob_store = min_store::Store::open_in_memory().expect("bob store");
+    let mut bob_reg = GroupRegistry::new();
+    let key = bob.public().sign_pub_bytes().to_vec();
+    let version = |store: &min_store::Store| {
+        store
+            .group_prejoin_load(&key)
+            .expect("load")
+            .expect("snapshot")
+            .version
+    };
+
+    let first = bob_answers_kp_request(&bob, &mut bob_reg, &mut bob_store, &alice).await;
+    assert_eq!(
+        version(&bob_store),
+        1,
+        "control: the first issue is written"
+    );
+    let again = bob_answers_kp_request(&bob, &mut bob_reg, &mut bob_store, &alice).await;
+    assert_eq!(first, again, "scene: the repeat was served from the memo");
+    assert_eq!(
+        version(&bob_store),
+        1,
+        "a repeat from the memo wrote a snapshot"
+    );
+}
+
 /// **The main requirement of the task, and it is about WRITING, not reading.** A locked
 /// Tier-2 DEK (`SEC-9`, screen locked) must leave the KeyPackage issuance working:
 /// before persistence it went through RAM happily in this situation, and the natural

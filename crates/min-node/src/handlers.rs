@@ -668,6 +668,32 @@ mod proof_after_verify_tests {
         );
     }
 
+    /// TASK-304 HND-5: a store that refuses the pair's record of what it
+    /// opened drops the packet, as `spool_count` does; the nonce cache alone
+    /// forgets within the hour.
+    #[test]
+    fn a_refused_pair_record_drops_the_packet() {
+        let s = scene();
+        let wire = min_lxmf::build(&s.sender, s.my_lxmf.hash, 1700.0, b"real body");
+        assert!(feed(&s, &wire).lxmf.is_some(), "control: the packet opens");
+        // Only the record is refused: the inbox still writes.
+        s.store
+            .test_execute_batch(
+                "CREATE TRIGGER hnd5 BEFORE INSERT ON pair_seen \
+                 BEGIN SELECT RAISE(ABORT, 'TASK-304: staged refusal'); END;",
+            )
+            .unwrap();
+        let out = feed(&s, &wire);
+        assert!(
+            out.lxmf.is_none(),
+            "a packet with no record of it was opened"
+        );
+        assert!(
+            out.proofs.is_empty(),
+            "a packet with no record of it was proven"
+        );
+    }
+
     /// Anyone who has heard our card can seal junk to us.
     /// It cannot be parsed as LXMF — and a receipt cannot be sent for it either.
     #[test]
@@ -3346,5 +3372,120 @@ mod spool_seal_overhead_tests {
         // alone (the rest of the payload is counted in by the guard too, so
         // the constant errs on the safe side by those few bytes).
         assert_eq!(sealed.len() - attachment, SPOOL_SEAL_OVERHEAD);
+    }
+}
+
+/// TASK-304 HND-1: a Link whose X25519 share is a low-order point has a
+/// session key anyone can compute; the responder refuses it.
+#[cfg(test)]
+mod noncontributory_link_tests {
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Transport for Count {
+        async fn broadcast(&self, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn broadcast_except(&self, _e: TransportAddr, _b: Vec<u8>) -> usize {
+            0
+        }
+        async fn send_to(&self, _a: TransportAddr, _b: Vec<u8>) -> std::io::Result<()> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<min_transport::TransportEvent> {
+            None
+        }
+    }
+
+    /// Whether the responder took an LR, and how many LPs it sent.
+    async fn respond(low_order: bool) -> (bool, usize) {
+        let me = PrivateIdentity::generate();
+        let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let mut lr =
+            crate::link_initiator::build_direct_link_request(my_dest.hash, me.public().to_bytes())
+                .lr;
+        if low_order {
+            lr.initiator_x25519_pub = [0; 32];
+        }
+        let sent = Count::default();
+        let taken = handle_incoming_link_request(
+            Clock::real(),
+            &lr,
+            &me,
+            &my_dest,
+            None,
+            &sent,
+            TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
+            &mut LinkRegistry::new(),
+        )
+        .await
+        .is_some();
+        (taken, sent.0.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test]
+    async fn a_low_order_initiator_share_is_refused() {
+        assert_eq!(
+            respond(false).await,
+            (true, 1),
+            "control: an LR is answered"
+        );
+        assert_eq!(
+            respond(true).await,
+            (false, 0),
+            "a low-order share was answered"
+        );
+    }
+}
+
+/// TASK-304 HND-6: a PROOF is checked against the peer's bound identity,
+/// RAM then disk, as `prove_unproven` checks a pair proof.
+#[cfg(test)]
+mod proof_identity_tests {
+    use super::*;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_packet::{ProofKind, ProofPacket};
+    use min_store::known_dest::KnownDest;
+
+    /// Whether bob's proof of a row to him marks it delivered, with bob's
+    /// identity on disk or nowhere, and an empty path table (a restart).
+    fn proven(bob_on_disk: bool) -> bool {
+        let bob = PrivateIdentity::generate();
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let store = min_store::Store::open_in_memory().unwrap();
+        if bob_on_disk {
+            store
+                .known_dest_upsert(&KnownDest {
+                    dest_hash: bob_dest,
+                    identity_pub: bob.public().hybrid_bytes().unwrap(),
+                    next_hop: None,
+                    hops: 0,
+                    last_seen_ms: 1,
+                    prekey: None,
+                })
+                .unwrap();
+        }
+        let row = store.outbox_insert(bob_dest, b"wire", 1).unwrap();
+        let packet_hash = [0x42; 16];
+        store
+            .proof_record_outgoing(packet_hash, row, bob_dest, 1)
+            .unwrap();
+        let proof = ProofPacket::build(packet_hash, ProofKind::Packet, &bob);
+        handle_incoming_proof(&proof, &store, &PathTable::new()).is_some()
+    }
+
+    #[test]
+    fn a_proof_by_a_peer_bound_on_disk_is_taken() {
+        assert!(
+            !proven(false),
+            "control: an unknown peer's proof is not taken"
+        );
+        assert!(proven(true), "a proof by a peer bound on disk was ignored");
     }
 }

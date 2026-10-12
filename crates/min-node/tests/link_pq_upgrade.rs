@@ -3638,9 +3638,10 @@ async fn n2_control_honest_responder_upgrades() {
 }
 
 /// Audit 2026-10-09, pq N-1: R has switched, M4 has not reached I yet, and R's
-/// first ordinary packet under `base'` arrives at I in `AwaitDone`. Pins what
-/// happens to it: dropped, and the upgrade still finishes once M4 lands. The counter-arm sends the same packet under `base` first, so a
-/// zero for the `base'` packet is not a dead counter.
+/// first ordinary packet under `base'` arrives at I in `AwaitDone`. It is
+/// dropped, and the upgrade still finishes once M4 lands; TASK-304: the
+/// quarantine opens it under the pending `base'` too, so the loss is counted.
+/// The counter-arm sends the same packet under `base` first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn n_audit_base_prime_packet_before_m4_is_dropped_at_i() {
     let mut peer = node_as_i(true);
@@ -3670,11 +3671,9 @@ async fn n_audit_base_prime_packet_before_m4_is_dropped_at_i() {
     peer.node.barrier().await;
     let m = peer.node.snapshot();
     let under_base_prime = m.link_pq_quarantine_drops - under_base;
-    // Today I holds only `base` here, so the `base'` packet is dropped
-    // without a count (TASK-270, pq N-1); flip this when it is counted.
     assert_eq!(
-        under_base_prime, 0,
-        "a `base'` packet in AwaitDone is not opened"
+        under_base_prime, 1,
+        "a `base'` packet dropped in AwaitDone was not counted"
     );
     assert_eq!(m.link_pq_upgrade_ok, 0, "I is still in AwaitDone");
 

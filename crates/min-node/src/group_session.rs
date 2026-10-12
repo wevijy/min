@@ -325,6 +325,10 @@ pub const WELCOME_DEDUP_TTL_MS: i64 = 5 * 60_000;
 /// 3-5 times) and small enough that the snapshot stays cheap.
 pub const MAX_WELCOME_DEDUP_ENTRIES: usize = 4096;
 
+/// TASK-304 GS1-2: distinct senders of refused invitations kept for the
+/// count the user sees; about 40 bytes each.
+pub const MAX_REFUSED_INVITE_SENDERS: usize = 4096;
+
 /// Why a [`GroupRegistry`] operation failed.
 #[derive(Debug, Error)]
 pub enum GroupRegistryError {
@@ -1487,10 +1491,11 @@ pub struct GroupRegistry {
     /// by the counterfactual arms.
     invite_prompt_limits: InvitePromptLimits,
     /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: the reassembly buffer for a split
-    /// (`min:group_meta_frag`), key `(source_hash, blob_id)`. Different
-    /// senders and concurrent splits from one sender (a different
-    /// `blob_id`) do not overlap. See [`GroupRegistry::record_fragment`].
-    frag_bufs: HashMap<([u8; ADDRESS_LEN], [u8; min_lxmf::GROUP_META_FRAG_ID_LEN]), FragBuf>,
+    /// (`min:group_meta_frag`), key `(source_hash, blob_id, unverified)`.
+    /// Different senders and concurrent splits from one sender (a different
+    /// `blob_id`) do not overlap, and neither do the verified and the
+    /// unverified path (TASK-304 VULN-1). See [`GroupRegistry::record_fragment`].
+    frag_bufs: HashMap<FragKey, FragBuf>,
     /// TASK-256: new cuts refused for want of room in [`Self::frag_bufs`].
     frag_refused_full: u64,
     /// TASK-253: the `group_prejoin` row version last read or written (0:
@@ -1502,6 +1507,16 @@ pub struct GroupRegistry {
     /// TASK-253: the spool row holding the snapshot a locked store refused.
     prejoin_journal_row: Option<i64>,
 }
+
+/// Key of [`FragBuf`]: the claimed sender, the split, and whether the
+/// sender's signature was unchecked. TASK-304 VULN-1: a sender whose
+/// signature cannot be checked yet claims any `source_hash`, so its parts
+/// must not land in, or open first, the buffer of a verified split.
+type FragKey = (
+    [u8; ADDRESS_LEN],
+    [u8; min_lxmf::GROUP_META_FRAG_ID_LEN],
+    bool,
+);
 
 /// `GROUP-META-EXCEEDS-MTU-ON-SINGLE-PACKET`: an unfinished assembly of one
 /// split. `chunks[i] = Some(..)` ⇔ fragment `i` has already been received.

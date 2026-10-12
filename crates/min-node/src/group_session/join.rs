@@ -71,6 +71,21 @@ impl GroupRegistry {
         Ok(group_id)
     }
 
+    /// The KeyPackage already issued to `source` that a repeat `min:kp_req`
+    /// is served from: still within its TTL and its private half still held.
+    fn memoized_keypackage(&self, source: &[u8; ADDRESS_LEN], now_ms: i64) -> Option<&[u8]> {
+        let issued = self.issued_keypackages.get(source)?;
+        (now_ms.saturating_sub(issued.minted_at_ms) < PENDING_INVITE_TTL_MS
+            && self.holds_issued_keypackage(&issued.bytes))
+        .then_some(issued.bytes.as_slice())
+    }
+
+    /// A `min:kp_req` from `source` now would be served from the memo: it
+    /// mints nothing, so nothing new needs persisting (TASK-304 node1-3).
+    pub fn kp_request_is_repeat(&self, source: &[u8; ADDRESS_LEN], now_ms: i64) -> bool {
+        self.memoized_keypackage(source, now_ms).is_some()
+    }
+
     /// Incoming `min:kp_req`: return a KeyPackage over the singleton Identity.
     /// A fresh one is minted only for a NEW source — a repeat from the same
     /// gets the SAME KP (`KP-REQ-NO-RATE-LIMIT`), otherwise a legitimate retry
@@ -109,12 +124,8 @@ impl GroupRegistry {
         // the invite and eviction from the pool release it, while the memo is keyed
         // by the requester's address and knows nothing of them — without this check a repeat
         // would get a KeyPackage whose Welcome can no longer be opened.
-        if let Some(issued) = self.issued_keypackages.get(&source) {
-            if now_ms.saturating_sub(issued.minted_at_ms) < PENDING_INVITE_TTL_MS
-                && self.holds_issued_keypackage(&issued.bytes)
-            {
-                return Ok(issued.bytes.clone());
-            }
+        if let Some(bytes) = self.memoized_keypackage(&source, now_ms) {
+            return Ok(bytes.to_vec());
         }
         // `KP-POOL-EVICTION-KILLS-PENDING-INVITE`: minting beyond the pool does not
         // "add a KeyPackage" — it **evicts the oldest private

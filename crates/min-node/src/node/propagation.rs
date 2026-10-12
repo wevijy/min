@@ -1146,7 +1146,13 @@ pub(super) async fn serve_sync_request<T: Transport>(
                 .map(|rctx| rctx.delivery_in_flight_ids().map(|t| t.to_vec()).collect())
                 .unwrap_or_default();
             let mut to_send: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            // TASK-304 NODE2-1: an id repeated inside one request is served
+            // once; the filter above sees only transfers already flying.
+            let mut asked = std::collections::HashSet::new();
             for tid in &parsed.want {
+                if !asked.insert(*tid) {
+                    continue;
+                }
                 if in_flight.contains(tid.as_slice()) {
                     tracing::debug!(
                         tid = %hex::encode(tid),

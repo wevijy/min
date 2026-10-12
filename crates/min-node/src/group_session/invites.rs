@@ -131,7 +131,7 @@ impl GroupRegistry {
                     // Refuse the new one rather than evict a waiting one: a
                     // row the user has not seen yet is the thing the queue
                     // exists to protect. The sender is told nothing.
-                    self.refused_invite_senders.insert(source_hash, now_ms);
+                    self.note_refused_sender(source_hash, now_ms);
                     tracing::info!(
                         sender = %hex::encode(source_hash),
                         from_stranger,
@@ -271,6 +271,16 @@ impl GroupRegistry {
         self.pending_invite_offers
             .get(sender)
             .map(|offer| offer.superseded)
+    }
+
+    /// Count a refused sender. TASK-304 GS1-2: the table stops growing at
+    /// [`MAX_REFUSED_INVITE_SENDERS`]; a sender past it is still refused, and
+    /// the count reads "at least this many".
+    fn note_refused_sender(&mut self, source_hash: [u8; ADDRESS_LEN], now_ms: i64) {
+        let known = self.refused_invite_senders.contains_key(&source_hash);
+        if known || self.refused_invite_senders.len() < MAX_REFUSED_INVITE_SENDERS {
+            self.refused_invite_senders.insert(source_hash, now_ms);
+        }
     }
 
     /// Distinct senders refused for lack of room inside the current window.
@@ -502,5 +512,30 @@ impl GroupRegistry {
             now_ms.saturating_sub(*refused_at_ms) < PENDING_INVITE_TTL_MS
         });
         expired
+    }
+}
+
+#[cfg(test)]
+mod refused_sender_cap_tests {
+    use super::*;
+
+    #[test]
+    fn refused_senders_stop_at_the_cap() {
+        let mut registry = GroupRegistry::new();
+        let sender = |n: usize| {
+            let mut hash = [0u8; ADDRESS_LEN];
+            hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            hash
+        };
+        for n in 0..MAX_REFUSED_INVITE_SENDERS + 10 {
+            registry.note_refused_sender(sender(n), 1);
+        }
+        assert_eq!(
+            registry.refused_invite_senders(),
+            MAX_REFUSED_INVITE_SENDERS
+        );
+        // A sender already counted is refreshed, not refused a place.
+        registry.note_refused_sender(sender(0), 2);
+        assert_eq!(registry.refused_invite_senders.get(&sender(0)), Some(&2));
     }
 }

@@ -2812,6 +2812,11 @@ mod node_helper_tests {
             path_hash: [0x01; min_packet::request::TRUNCATED_HASH_LEN],
             data: Some(SyncRequest::want(bob_dest, vec![TID]).encode()),
         };
+        // TASK-304 NODE2-1: the same id repeated inside one request.
+        let want_repeated = min_packet::request::Request {
+            data: Some(SyncRequest::want(bob_dest, vec![TID; 16]).encode()),
+            ..want.clone()
+        };
 
         let mut state = sync_scene_state(bob_dest);
         state.store = store;
@@ -2823,7 +2828,7 @@ mod node_helper_tests {
             serve_sync_request(
                 LINK_ID,
                 [0x02; min_packet::request::TRUNCATED_HASH_LEN],
-                &want,
+                if round == 1 { &want_repeated } else { &want },
                 &transport,
                 &gate,
                 1.0,
@@ -11659,6 +11664,70 @@ mod bundle_relay_node_tests {
         // again in a new window.
         bob.state.bundles.bundle_serve = Default::default();
         assert_eq!(bob.ask_on(other_link, &bob_hash).await.len(), 1);
+    }
+
+    /// TASK-304 node1-4: an LP for a pull already awaiting its bundle is let
+    /// through unverified (the pending half is spent), so it is no sign of
+    /// life: anyone who heard the LR knows the `link_id`, and a forged LP kept
+    /// a dead pull alive until its hard TTL.
+    #[tokio::test]
+    async fn an_unverified_lp_does_not_refresh_a_pull_awaiting_its_bundle() {
+        const PULL_LINK: [u8; 16] = [0x56; 16];
+        let mut alice = Node::new(false);
+        let (_bob, bob_dest) = identity();
+        let now = tokio::time::Instant::now();
+        let silent_since = now
+            .checked_sub(std::time::Duration::from_secs(5))
+            .expect("scene: the clock is past five seconds");
+        alice.state.bundles.bundle_pulls.insert(
+            PULL_LINK,
+            crate::pq_bundle_session::BundlePull {
+                peer: bob_dest.hash,
+                want: PqBundleWant::Verify,
+                created_at: silent_since,
+                phase: crate::pq_bundle_session::BundlePullPhase::AwaitingBundle {
+                    req_wire: Vec::new(),
+                    last_req_sent: silent_since,
+                    attempts: 0,
+                },
+                lr_wire: Vec::new(),
+                challenge: [0; 10],
+                last_lr_sent: silent_since,
+                last_progress: silent_since,
+                part_a: None,
+            },
+        );
+        let forged = min_packet::LinkProof {
+            link_id: PULL_LINK,
+            hops: 0,
+            signature: [0; min_identity::ED25519_SIG_LEN],
+            responder_x25519_pub: [9; 32],
+            signalling: None,
+            responder_mlkem_ct: None,
+            responder_mldsa_sig: None,
+        };
+        super::recv_link_proof::on_link_proof(
+            forged,
+            TransportAddr::Tcp("127.0.0.1:1".parse().unwrap()),
+            Clock::real(),
+            &Arc::clone(&alice.me),
+            &alice.dest,
+            &alice.out,
+            &alice.sink,
+            &mut alice.state,
+        )
+        .await;
+
+        let pull = alice
+            .state
+            .bundles
+            .bundle_pulls
+            .get(&PULL_LINK)
+            .expect("control: the pull is kept");
+        assert!(
+            pull.last_progress == silent_since,
+            "a forged LP counted as the peer's life"
+        );
     }
 
     /// §3.0 at the asker: the owner's "busy" on this node's direct pull sends

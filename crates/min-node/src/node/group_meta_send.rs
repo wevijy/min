@@ -179,9 +179,10 @@ pub(super) fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
 /// * `Some(wire)`: hold this (the stitched message, or something that is not a fragment at all);
 /// * `None`: the fragment was counted by the buffer, there is nothing to hold back.
 ///
-/// The buffer is the same as that of the verified path (`handle_incoming_group_meta`), and the key
-/// is the same `(source_hash, blob_id)`, so a split started before the bundle pull and completed
-/// after it is stitched without a gap.
+/// The buffers are apart from those of the verified path (`handle_incoming_group_meta`;
+/// TASK-304 VULN-1): this sender is unverified and claims any `source_hash`, and a part it
+/// overwrote in a verified split lost that split. A split started before the bundle pull and
+/// completed after it is therefore not stitched; the sender's retry carries it.
 ///
 /// ⚠️ The price, named explicitly: `GroupRegistry::frag_bufs` is now also filled by an UNVERIFIED
 /// sender. Strangers all together can take half of `MAX_FRAG_PARTS_DECLARED` = 64 × 255 declared
@@ -199,7 +200,7 @@ pub(super) fn absorb_frag_before_hold(
     match frag {
         Some(frag) => {
             let refused = group_registry.frag_refused_full();
-            let recorded = group_registry.record_fragment(src, &frag, now_ms);
+            let recorded = group_registry.record_unverified_fragment(src, &frag, now_ms);
             note_frag_refused(tx, group_registry, refused);
             recorded
         }

@@ -1,33 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `MLS-WELCOME-RELAY-UNVERIFIED`: a witness, not a fix.
+//! `MLS-WELCOME-RELAY-UNVERIFIED` (TASK-304 node1-1): a stranger cannot
+//! drive a member's relay.
 //!
-//! The line is marked `🔒 design` — "needs a design, not an edit", and no edit
-//! is actually made here. The test exists so that the design decision has a
-//! **number on the current tree**, not a paraphrase of the code.
+//! The relay arm (`node/group_meta_recv.rs`, arm 4b) used to check only
+//! `am_member_of(group_id)` — the membership of the **relayer**, not of the
+//! packet's sender. `group_id` travels in plain text in every relay frame, so
+//! anyone who had seen one could send a member `min:mls_welcome_relay` with
+//! arbitrary `welcome_bytes` and the member forwarded them to the named
+//! victim. The recipient refused such a Welcome at join (owner binding, F1a),
+//! so the cost was honest nodes used as a forwarding leg, not a breach.
 //!
-//! What is measured. The forge-protection gate on the relay (`node.rs`, arm 4b) checks
-//! `am_member_of(group_id)` — i.e. it checks the membership of the **relayer**, not of the
-//! packet's sender. `group_id` travels in plain text in every relay frame,
-//! so it is known to anyone who has seen such a frame. Consequence: an outsider
-//! (not a group member) sends a member `min:mls_welcome_relay` with arbitrary
-//! `welcome_bytes` — and the member forwards them to the named victim.
-//!
-//! What does NOT break in this case: the recipient rejects such a Welcome at join
-//! (`join_welcome`: an owner binding in GroupContext is mandatory, the signer must be
-//! the owner the binding names, plus the TOFU pin). So the cost of the
-//! defect is the use of honest nodes as a forwarding leg, not a breach of the
-//! group.
-//!
-//! The test is marked `#[ignore]`, because it asserts the **defective** behaviour:
-//! keeping it active would paint the defect green. When the design
-//! arrives — invert the assert and remove `ignore`.
-//! Run: `cargo test -p min-node --test welcome_relay_sender_unverified
-//! -- --ignored`.
+//! The arm now also requires the sender to be a member, as `mls_left` does.
+//! The control — a relay from the owner is forwarded — is
+//! `welcome_relay_handler_integ.rs::bob_member_forwards_welcome_relay_to_carol`.
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
 use min_node::group_session::GroupRegistry;
 use min_node::handle_incoming_group_meta;
+use min_node::Metrics;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};
@@ -85,9 +76,7 @@ fn seed_path(table: &mut PathTable, who: &PublicIdentity, dest: [u8; ADDRESS_LEN
 }
 
 #[tokio::test]
-#[ignore = "witness of defect MLS-WELCOME-RELAY-UNVERIFIED: asserts the current \
-            (defective) behavior; invert together with the design decision"]
-async fn a_stranger_can_drive_a_members_relay() {
+async fn a_stranger_cannot_drive_a_members_relay() {
     // Bob is a member of the group (owner of his own): `am_member_of` is true for him.
     let bob = PrivateIdentity::generate();
     let carol = PrivateIdentity::generate();
@@ -121,11 +110,12 @@ async fn a_stranger_can_drive_a_members_relay() {
     min_lxmf::verify(&parsed, &mallory.public(), &wire).expect("verify relay");
     let outcome = LxmfOutcome::from_parsed(parsed, /* verified = */ true);
 
+    let metrics = Arc::new(Metrics::default());
     let (transport, sent) = CountingTransport::new();
     let (events_tx, _events_rx) = mpsc::channel(64);
     let handled = handle_incoming_group_meta(
         min_node::Clock::real(),
-        &Some(min_node::EventSink::test(events_tx)),
+        &Some(min_node::EventSink::test(events_tx).with_metrics(Arc::clone(&metrics))),
         &mut bob_store,
         &bob,
         &transport,
@@ -138,8 +128,12 @@ async fn a_stranger_can_drive_a_members_relay() {
     assert!(handled, "the relay arm must absorb the event");
 
     let n = *sent.lock().unwrap();
+    // The counter, not only the air: this short Welcome waits for the
+    // target's prekey and puts nothing on the air even when forwarded.
     assert_eq!(
-        n, 1,
-        "the number of forwards on a stranger's request (expected witness count — 1)",
+        metrics.snapshot().welcome_relay_forwarded,
+        0,
+        "a member forwarded a stranger's relay"
     );
+    assert_eq!(n, 0, "a stranger's relay reached the air");
 }

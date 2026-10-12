@@ -427,14 +427,19 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
         // The memory of the issue — the delivery-dest of the requester (the same that
         // addresses the reply), not `lxmf.source_hash`: it was resolved above and
         // the Welcome will arrive exactly by it.
-        match group_registry.handle_kp_request(me, *sender_dest, clock.unix_ms_i64()) {
+        let now_ms = clock.unix_ms_i64();
+        let repeat = group_registry.kp_request_is_repeat(sender_dest, now_ms);
+        match group_registry.handle_kp_request(me, *sender_dest, now_ms) {
             Ok(kp_bytes) => {
                 // `F4-PREJOIN`: in the pre-join identity the private init key of the
                 // KeyPackage just issued has settled. Write-through BEFORE sending: a restart
                 // between issuing and the arrival of the Welcome would otherwise bury the
                 // invitation silently (the inviter would already have rotated the epoch).
                 // Fail-soft — a locked DEK has no right to cancel the issue.
-                group_registry.persist_prejoin(me, store);
+                // A repeat served from the memo minted nothing (TASK-304 node1-3).
+                if !repeat {
+                    group_registry.persist_prejoin(me, store);
+                }
                 if let Some((recipient_dest, recipient_pub)) = source_resolved.as_ref() {
                     let signed_lxmf =
                         min_lxmf::build_kp_response(me, *recipient_dest, now_f64, &kp_bytes);
@@ -1028,6 +1033,19 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 source = %hex::encode(lxmf.source_hash),
                 group = %hex::encode(group_id),
                 "GROUP-FS F6 S4: welcome_relay for a NOT-our group — drop (forge-protection)",
+            );
+            return true;
+        }
+        // TASK-304 node1-1: and the sender is a member too, as in `mls_left`.
+        // `group_id` travels in plain text, so the check above alone let a
+        // stranger who saw one relay frame use a member as a forwarding leg.
+        // The source is signature-verified (SEC-5); no path is needed to
+        // name it, and a member whose path this node lacks still relays.
+        if !group_registry.is_member(group_id, &lxmf.source_hash, &lxmf.source_hash) {
+            tracing::debug!(
+                source = %hex::encode(lxmf.source_hash),
+                group = %hex::encode(group_id),
+                "GROUP-FS F6 S4: welcome_relay from a non-member — drop (sender-membership)",
             );
             return true;
         }

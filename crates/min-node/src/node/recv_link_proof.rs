@@ -112,16 +112,15 @@ pub(super) async fn on_link_proof<T: Transport>(
         let challenge = pull.challenge;
         let last_lr_sent = pull.last_lr_sent;
         let part_a = pull.part_a;
-        // S3: LP is a sign of life: the peer is online,
-        // and we count the silence afresh.
-        let last_progress = tokio::time::Instant::now();
+        let last_progress = pull.last_progress;
         match pull.phase {
             // A duplicate LP on an already-up Link (the responder
             // is idempotent, SIM-FIND-4): the request has already
             // been sent — we return the record and wait for the reply.
             // The retry state of the request (S3) is carried over
             // as is: resetting it would mean starting the
-            // backoff afresh on every duplicate LP.
+            // backoff afresh on every duplicate LP. So is the silence count:
+            // the gate lets this LP through unverified (TASK-304 node1-4).
             awaiting @ BundlePullPhase::AwaitingBundle { .. } => {
                 state.bundles.bundle_pulls.insert(
                     lp.link_id,
@@ -229,7 +228,9 @@ pub(super) async fn on_link_proof<T: Transport>(
                                 lr_wire,
                                 challenge,
                                 last_lr_sent,
-                                last_progress,
+                                // S3: a verified LP is a sign of life: the
+                                // peer is online, and the silence counts afresh.
+                                last_progress: tokio::time::Instant::now(),
                                 part_a,
                             },
                         );
