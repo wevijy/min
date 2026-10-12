@@ -46,7 +46,8 @@ pub use tcp_client::{
 };
 pub use tcp_server::{
     events_dropped_on_full, events_dropped_spoken, serve, serve_obfs, SendError, ServerEvent,
-    ServerHandle, ServerSender, MAX_TCP_PEERS, PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT,
+    ServerHandle, ServerSender, MAX_TCP_PEERS, MAX_TCP_PEERS_PER_IP, PEER_IDLE_TIMEOUT,
+    PEER_WRITE_TIMEOUT,
 };
 pub use tls_client::{install_tls_connector, TlsConnector, TlsEngine};
 pub use transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};

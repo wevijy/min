@@ -75,17 +75,25 @@ const OUTBOUND_PEER_CAPACITY: usize = 512;
 /// of 64 frames for every extra connection.
 pub const MAX_TCP_PEERS: usize = 256;
 
-/// How long a connection may stay silent in BOTH directions before we close it.
+/// `TCP-SERVER-HARDENING` (TASK-278): cap on concurrent connections from one IP
+/// address. Without it one host could take all [`MAX_TCP_PEERS`] slots; with it
+/// one address holds at most a sixteenth of them. The cost is named: more than
+/// this many honest peers behind one NAT address are refused as well. Counted
+/// per address, so an IPv6 host with a /64 is not held by it.
+pub const MAX_TCP_PEERS_PER_IP: usize = 16;
+
+/// How long a peer may send us nothing before we close the connection.
 ///
 /// The second half of the same line: `handle_peer` had no idle timeout, and
 /// all 3000 connections were held after 7.5 s of idleness, every one of them.
 ///
 /// The number is chosen so that a live connection cannot reach it by
 /// construction, not by luck: the link layer sends a keepalive every
-/// `min_node::link_state::KEEPALIVE` = 360 s, so a connection with any live
-/// session sees bytes twice as often as the cap. The deadline is moved by BOTH directions —
-/// reading and writing — so a peer that only listens to our announces
-/// also stays.
+/// `min_node::link_state::KEEPALIVE` = 360 s, and a Min node announces itself
+/// every `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS` = 240 s, so a live peer sends
+/// bytes at least three times per cap. Only inbound bytes move the deadline
+/// (`TCP-SERVER-HARDENING`): when our writes moved it too, a peer that only
+/// listened to our announces held its slot for as long as we announced.
 pub const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(720);
 
 /// `TCP-PEER-WRITE-NO-TIMEOUT` (TASK-214): how long one outbound frame may
@@ -94,6 +102,10 @@ pub const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(720);
 /// one that never reads would otherwise hold its `MAX_TCP_PEERS` slot for
 /// good, since each outbound frame also pushes [`PEER_IDLE_TIMEOUT`] forward.
 pub const PEER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `TCP-SERVER-HARDENING`: pause after a failed `accept`, the same as the
+/// client's first reconnect backoff (`tcp_client::RECONNECT_BACKOFF_MIN`).
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(500);
 
 /// `PARSE-FAILURE-WARNS-PER-PACKET`, the amplifiers on the server side: an overflow
 /// of the event channel arrives on EVERY connection until the consumer drains it,
@@ -393,7 +405,10 @@ async fn accept_loop(
         let (stream, peer_addr) = match accepted {
             Ok(p) => p,
             Err(e) => {
-                warn!(error = %e, "TCP accept error, continuing");
+                // `TCP-SERVER-HARDENING`: on `EMFILE` the error repeats at once,
+                // and without a pause the loop spun and logged without bound.
+                warn!(error = %e, backoff = ?ACCEPT_ERROR_BACKOFF, "TCP accept error, continuing");
+                tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
                 continue;
             }
         };
@@ -401,20 +416,17 @@ async fn accept_loop(
         // before any allocation: neither a task nor a 64-frame queue is given to the
         // extra connection. `stream` is dropped right here, that is, the FIN
         // goes out at once — the refusal is visible to the sender, not look like a hang.
-        {
-            let taken = lock_peers(&peers).len();
-            if taken >= MAX_TCP_PEERS {
-                let total = refused.fetch_add(1, Ordering::Relaxed) + 1;
-                warn!(
-                    %peer_addr,
-                    taken,
-                    cap = MAX_TCP_PEERS,
-                    refused_total = total,
-                    "TCP: connection ceiling reached, incoming rejected"
-                );
-                drop(stream);
-                continue;
-            }
+        let full = cap_reached(&lock_peers(&peers), peer_addr);
+        if let Some(cap) = full {
+            let total = refused.fetch_add(1, Ordering::Relaxed) + 1;
+            warn!(
+                %peer_addr,
+                cap,
+                refused_total = total,
+                "TCP: connection ceiling reached, incoming rejected"
+            );
+            drop(stream);
+            continue;
         }
         if let Err(e) = stream.set_nodelay(true) {
             warn!(error = %e, "failed to set_nodelay on incoming");
@@ -467,8 +479,8 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         // handshake, so the cap is checked again where the peer is counted
         // (TASK-203).
         let mut map = lock_peers(peers);
-        if map.len() >= MAX_TCP_PEERS {
-            warn!(%peer_addr, cap = MAX_TCP_PEERS, "TCP: connection ceiling reached after handshake, peer dropped");
+        if let Some(cap) = cap_reached(&map, peer_addr) {
+            warn!(%peer_addr, cap, "TCP: connection ceiling reached after handshake, peer dropped");
             return true;
         }
         map.insert(peer_addr, out_tx);
@@ -505,6 +517,20 @@ fn start_peer<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let _ = events.try_send(ServerEvent::PeerDisconnected { from: peer_addr });
     });
     true
+}
+
+/// Which cap a new connection from `peer_addr` would exceed: the total
+/// [`MAX_TCP_PEERS`] or the per-address [`MAX_TCP_PEERS_PER_IP`]. `None` — it
+/// may be admitted.
+fn cap_reached(
+    map: &HashMap<SocketAddr, PeerOutbound>,
+    peer_addr: SocketAddr,
+) -> Option<&'static str> {
+    if map.len() >= MAX_TCP_PEERS {
+        return Some("MAX_TCP_PEERS");
+    }
+    let same_ip = map.keys().filter(|a| a.ip() == peer_addr.ip()).count();
+    (same_ip >= MAX_TCP_PEERS_PER_IP).then_some("MAX_TCP_PEERS_PER_IP")
 }
 
 /// AUDIT-4: drop `peer_addr` from the map only if the entry is still this
@@ -553,9 +579,8 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
     let mut rx_buf: Vec<u8> = Vec::with_capacity(READ_CHUNK);
     let mut read_chunk = vec![0u8; READ_CHUNK];
     let mut pending: VecDeque<IncomingPacket> = VecDeque::new();
-    // `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: the idle deadline. It is moved by
-    // BOTH directions, so a peer that only listens to our announces lives
-    // as long as the talking one.
+    // `TCP-SERVER-NO-CONN-CAP-NO-IDLE-TIMEOUT`: the idle deadline. Only what
+    // the peer sends moves it (`TCP-SERVER-HARDENING`, [`PEER_IDLE_TIMEOUT`]).
     let mut idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
 
     loop {
@@ -572,7 +597,7 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
                         if rx_buf.len() > MAX_PENDING_FRAME {
                             return Err(ClientError::FrameTooLarge { limit: MAX_PENDING_FRAME });
                         }
-                        drain_frames(&mut rx_buf, peer_addr, &mut pending, ifac.as_ref());
+                        drain_frames(&mut rx_buf, peer_addr, &mut pending, ifac.as_ref())?;
                     }
                     Err(e) => return Err(ClientError::Io(e)),
                 }
@@ -597,7 +622,6 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
 
             // Outgoing per-peer: send the frame to this peer.
             out_res = out_rx.recv() => {
-                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match out_res {
                     Some(raw) => {
                         let framed = hdlc_encode(&apply_outbound(ifac.as_ref(), &raw));
@@ -645,17 +669,26 @@ async fn handle_peer<S: AsyncRead + AsyncWrite + Unpin>(
 /// `TCP-SERVER-SHARED-EVENT-CHANNEL`: previously `try_send` went from here with a
 /// silent drop on overflow, that is, one noisy peer pushed out
 /// the packets of the others.
+///
+/// `TCP-SERVER-HARDENING`: a frame that fails our IFAC ends the connection.
+/// The source of a TCP connection is fixed by its handshake, so a peer off our
+/// segment stays off it, and verifying every frame of its stream (HKDF and
+/// Ed25519 each) only spent our CPU. One rejection per connection is the
+/// whole budget; the frames after it are not verified.
 fn drain_frames(
     rx_buf: &mut Vec<u8>,
     peer_addr: SocketAddr,
     pending: &mut VecDeque<IncomingPacket>,
     ifac: Option<&IfacContext>,
-) {
-    pending.extend(crate::tcp_client::parse_frames(
-        rx_buf,
-        Some(peer_addr),
-        ifac,
-    ));
+) -> Result<(), ClientError> {
+    let (packets, rejected) =
+        crate::tcp_client::parse_frames_gated(rx_buf, Some(peer_addr), ifac, true);
+    pending.extend(packets);
+    if rejected {
+        debug!(%peer_addr, "frame failed IFAC, closing the connection");
+        return Err(ClientError::IfacRejected);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

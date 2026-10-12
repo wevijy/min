@@ -49,6 +49,10 @@ pub enum ClientError {
     /// outbound frame within the write timeout and is closed by us.
     #[error("peer did not read for {}s, connection closed", .after.as_secs())]
     WriteTimeout { after: std::time::Duration },
+    /// `TCP-SERVER-HARDENING`: the peer sent a frame that failed our IFAC, so
+    /// it is not on our segment and the connection was closed.
+    #[error("frame failed the interface access code, peer is not on our segment")]
+    IfacRejected,
 }
 
 /// A byte stream a handler runs on: a plain socket, or the handler's end of
@@ -854,6 +858,19 @@ pub(crate) fn parse_frames(
     peer: Option<SocketAddr>,
     ifac: Option<&IfacContext>,
 ) -> Vec<IncomingPacket> {
+    parse_frames_gated(rx_buf, peer, ifac, false).0
+}
+
+/// [`parse_frames`], which with `stop_on_ifac_reject` stops at the first frame
+/// that fails IFAC and reports it as `true`: the frames after it are left
+/// undecoded and unverified. The server ends such a connection
+/// (`TCP-SERVER-HARDENING`).
+pub(crate) fn parse_frames_gated(
+    rx_buf: &mut Vec<u8>,
+    peer: Option<SocketAddr>,
+    ifac: Option<&IfacContext>,
+    stop_on_ifac_reject: bool,
+) -> (Vec<IncomingPacket>, bool) {
     let frames = drain_hdlc_frames(rx_buf);
     let mut out = Vec::with_capacity(frames.len());
     for frame in frames {
@@ -867,6 +884,9 @@ pub(crate) fn parse_frames(
         };
         // IFAC: strip the wrapper (None ⇒ foreign segment/forged/non-IFAC → drop).
         let Some(raw) = apply_inbound(ifac, decoded) else {
+            if stop_on_ifac_reject {
+                return (out, true);
+            }
             trace!(?peer, "IFAC reject (not our segment), skipping");
             continue;
         };
@@ -875,7 +895,7 @@ pub(crate) fn parse_frames(
             None => trace!(?peer, "unknown packet type, skipping"),
         }
     }
-    out
+    (out, false)
 }
 
 async fn drain_client_frames(
