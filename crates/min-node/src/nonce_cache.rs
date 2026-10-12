@@ -205,6 +205,24 @@ impl NonceTracker {
         std::mem::take(&mut self.pending)
     }
 
+    /// TASK-283: journal the pending nonces, capped at the cache's capacity.
+    /// A batch the store refused goes back to the front of `pending` for the
+    /// next tick: dropped, its nonces were missing from the journal, and a
+    /// restart reopened their replay window.
+    pub fn persist_pending(&mut self, store: &mut min_store::Store) -> min_store::Result<()> {
+        let batch = self.drain_pending();
+        if let Err(e) = store.nonce_journal_append_batch(&batch, DEFAULT_CAPACITY) {
+            let newer = std::mem::replace(&mut self.pending, batch);
+            self.pending.extend(newer);
+            // A store that keeps refusing must not grow RAM in its place:
+            // the journal could not hold more than this either.
+            let excess = self.pending.len().saturating_sub(DEFAULT_CAPACITY);
+            self.pending.drain(..excess);
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Restore the cache at boot from the journal. Accepts entries that are already
     /// sorted (see `Store::nonce_journal_load_recent`).
     pub fn populate_from(&mut self, entries: Vec<([u8; 32], i64)>) {
@@ -235,6 +253,27 @@ mod tests {
 
     fn n(b: u8) -> [u8; 32] {
         [b; 32]
+    }
+
+    /// TASK-283: a batch the store refused stays pending for the next tick,
+    /// and the next tick, on a store that writes, journals it.
+    #[test]
+    fn a_refused_batch_stays_pending() {
+        let mut tracker = NonceTracker::new();
+        tracker.record(n(1), 100);
+        tracker.record(n(2), 200);
+        let (mut refusing, path) = crate::handlers::read_only_store("nonce-journal");
+        assert!(tracker.persist_pending(&mut refusing).is_err());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(tracker.pending_len(), 2, "the refused batch was dropped");
+
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        tracker.persist_pending(&mut store).unwrap();
+        assert_eq!(tracker.pending_len(), 0);
+        let journaled = store
+            .nonce_journal_load_recent(1_000, DEFAULT_TTL_MS, DEFAULT_CAPACITY)
+            .unwrap();
+        assert_eq!(journaled, vec![(n(1), 100), (n(2), 200)]);
     }
 
     #[test]

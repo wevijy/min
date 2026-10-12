@@ -101,11 +101,8 @@ pub(super) fn on_pair_prune(clock: Clock, state: &mut NodeLoopState) {
 pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
     // C-S3c: async-batched persist + periodic gc for NonceTracker.
     let now = clock.unix_ms_i64();
-    let pending = state.nonce_tracker.drain_pending();
-    if !pending.is_empty() {
-        if let Err(e) = state.store.nonce_journal_append_batch(&pending) {
-            warn!(error = %e, "nonce_journal append_batch failed");
-        }
+    if let Err(e) = state.nonce_tracker.persist_pending(&mut state.store) {
+        warn!(error = %e, "nonce_journal append_batch failed, kept for the next tick");
     }
     state.nonce_tracker.evict_expired(now);
     if let Err(e) = state

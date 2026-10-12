@@ -2257,6 +2257,30 @@ pub fn handle_incoming_proof(
     }
 }
 
+/// A file store opened again after its file was made read-only: every
+/// write fails with an SQLite error, which is not `Locked`. The guard
+/// write proves the scene before a test leans on it.
+#[cfg(test)]
+pub(crate) fn read_only_store(tag: &str) -> (min_store::Store, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!(
+        "min-ro-{tag}-{}-{}.db",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    drop(min_store::Store::open(&path, None).expect("a store of its own file"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let store = min_store::Store::open(&path, None).expect("the same file, read-only");
+    assert!(
+        matches!(
+            store.pair_seen_insert(&[0u8; 32], 0),
+            Err(min_store::StoreError::Sqlite(_))
+        ),
+        "the scene did not assemble: a write did not fail with an SQLite error"
+    );
+    (store, path)
+}
+
 /// A gate for tests that are about dispatch, not about payment for entry:
 /// a node WITHOUT anti-spam (`enforce_stamps = false`) is a valid production configuration,
 /// not a test loophole. `PKT-F10b` itself is checked separately
@@ -3526,29 +3550,6 @@ mod channel_post_tests {
             0,
             "Locked + bg OFF ⇒ drop, spool empty"
         );
-    }
-
-    /// A file store opened again after its file was made read-only: every
-    /// write fails with an SQLite error, which is not `Locked`. The guard
-    /// write proves the scene before a test leans on it.
-    pub(crate) fn read_only_store(tag: &str) -> (min_store::Store, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!(
-            "min-ro-{tag}-{}-{}.db",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        drop(min_store::Store::open(&path, None).expect("a store of its own file"));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let store = min_store::Store::open(&path, None).expect("the same file, read-only");
-        assert!(
-            matches!(
-                store.pair_seen_insert(&[0u8; 32], 0),
-                Err(min_store::StoreError::Sqlite(_))
-            ),
-            "the scene did not assemble: a write did not fail with an SQLite error"
-        );
-        (store, path)
     }
 
     /// TASK-282: a DM the store refused (an error other than `Locked`) is

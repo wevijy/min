@@ -7,6 +7,11 @@
 //! the caller sorts them and feeds them into `NonceCache::populate_from`.
 //!
 //! TTL purge: [`Store::nonce_journal_purge_expired`], called on the gc tick.
+//!
+//! TASK-283: the TTL alone did not bound the table. A Link anyone can open
+//! writes a nonce per packet, so an hour of one peer's traffic grew the
+//! journal without limit while the RAM cache kept 10 000. Both the write and
+//! the boot read now take a row ceiling — the caller passes the cache's.
 
 use rusqlite::params;
 
@@ -14,8 +19,13 @@ use crate::{Result, Store};
 
 impl Store {
     /// Write a batch of nonces with their observation time `seen_at_ms`. Duplicates
-    /// are ignored (PRIMARY KEY conflict → IGNORE).
-    pub fn nonce_journal_append_batch(&mut self, entries: &[([u8; 32], i64)]) -> Result<()> {
+    /// are ignored (PRIMARY KEY conflict → IGNORE). Then the oldest rows beyond
+    /// `max_rows` are evicted, in the same transaction.
+    pub fn nonce_journal_append_batch(
+        &mut self,
+        entries: &[([u8; 32], i64)],
+        max_rows: usize,
+    ) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -28,23 +38,32 @@ impl Store {
                 stmt.execute(params![&nonce[..], at])?;
             }
         }
+        tx.execute(
+            "DELETE FROM nonce_journal WHERE nonce IN (\
+                SELECT nonce FROM nonce_journal \
+                ORDER BY seen_at DESC, nonce DESC LIMIT -1 OFFSET ?1)",
+            params![i64::try_from(max_rows).unwrap_or(i64::MAX)],
+        )?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Read the nonces seen within the last `ttl_ms` relative to `now_ms`.
-    /// Records are returned sorted by `seen_at` ASC, ready for
+    /// Read the newest `limit` nonces seen within the last `ttl_ms` relative
+    /// to `now_ms`. Records are returned sorted by `seen_at` ASC, ready for
     /// `NonceCache::populate_from`.
     pub fn nonce_journal_load_recent(
         &self,
         now_ms: i64,
         ttl_ms: i64,
+        limit: usize,
     ) -> Result<Vec<([u8; 32], i64)>> {
         let cutoff = now_ms.saturating_sub(ttl_ms);
         let mut stmt = self.conn.prepare(
-            "SELECT nonce, seen_at FROM nonce_journal WHERE seen_at >= ?1 ORDER BY seen_at ASC",
+            "SELECT nonce, seen_at FROM nonce_journal WHERE seen_at >= ?1 \
+             ORDER BY seen_at DESC, nonce DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![cutoff], |r| {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![cutoff, limit], |r| {
             let blob: Vec<u8> = r.get(0)?;
             let seen_at: i64 = r.get(1)?;
             Ok((blob, seen_at))
@@ -59,6 +78,7 @@ impl Store {
             arr.copy_from_slice(&blob);
             out.push((arr, seen_at));
         }
+        out.reverse();
         Ok(out)
     }
 
@@ -81,16 +101,48 @@ mod tests {
         [b; 32]
     }
 
+    /// A ceiling no test below reaches.
+    const CAP: usize = 1_000;
+
     fn store() -> Store {
         Store::open_in_memory().expect("open in-memory store")
+    }
+
+    fn rows(s: &Store) -> i64 {
+        s.conn
+            .query_row("SELECT COUNT(*) FROM nonce_journal", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// TASK-283: a batch past the ceiling evicts the oldest rows, and the
+    /// boot read returns no more than its limit — the newest, oldest first.
+    #[test]
+    fn the_journal_keeps_the_newest_rows_under_its_ceiling() {
+        let mut s = store();
+        let batch: Vec<_> = (0..10u8).map(|b| (n(b), 1_000 + i64::from(b))).collect();
+        s.nonce_journal_append_batch(&batch, 4).unwrap();
+        assert_eq!(rows(&s), 4, "rows past the ceiling stayed");
+        let got = s.nonce_journal_load_recent(2_000, 10_000, CAP).unwrap();
+        let kept: Vec<_> = got.iter().map(|(nonce, _)| nonce[0]).collect();
+        assert_eq!(
+            kept,
+            vec![6, 7, 8, 9],
+            "not the newest, or not oldest first"
+        );
+
+        s.nonce_journal_append_batch(&batch, CAP).unwrap();
+        assert_eq!(rows(&s), 10);
+        let limited = s.nonce_journal_load_recent(2_000, 10_000, 3).unwrap();
+        let kept: Vec<_> = limited.iter().map(|(nonce, _)| nonce[0]).collect();
+        assert_eq!(kept, vec![7, 8, 9], "the boot read ignored its limit");
     }
 
     #[test]
     fn append_then_load_recent() {
         let mut s = store();
-        s.nonce_journal_append_batch(&[(n(1), 100), (n(2), 200)])
+        s.nonce_journal_append_batch(&[(n(1), 100), (n(2), 200)], CAP)
             .unwrap();
-        let got = s.nonce_journal_load_recent(1_000, 10_000).unwrap();
+        let got = s.nonce_journal_load_recent(1_000, 10_000, CAP).unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0], (n(1), 100));
         assert_eq!(got[1], (n(2), 200));
@@ -99,9 +151,9 @@ mod tests {
     #[test]
     fn load_recent_filters_by_cutoff() {
         let mut s = store();
-        s.nonce_journal_append_batch(&[(n(1), 100), (n(2), 2_000), (n(3), 5_000)])
+        s.nonce_journal_append_batch(&[(n(1), 100), (n(2), 2_000), (n(3), 5_000)], CAP)
             .unwrap();
-        let got = s.nonce_journal_load_recent(5_000, 4_000).unwrap();
+        let got = s.nonce_journal_load_recent(5_000, 4_000, CAP).unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].0, n(2));
         assert_eq!(got[1].0, n(3));
@@ -110,9 +162,9 @@ mod tests {
     #[test]
     fn append_duplicate_ignored() {
         let mut s = store();
-        s.nonce_journal_append_batch(&[(n(1), 100)]).unwrap();
-        s.nonce_journal_append_batch(&[(n(1), 999)]).unwrap();
-        let got = s.nonce_journal_load_recent(10_000, 100_000).unwrap();
+        s.nonce_journal_append_batch(&[(n(1), 100)], CAP).unwrap();
+        s.nonce_journal_append_batch(&[(n(1), 999)], CAP).unwrap();
+        let got = s.nonce_journal_load_recent(10_000, 100_000, CAP).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1, 100);
     }
@@ -120,11 +172,11 @@ mod tests {
     #[test]
     fn purge_expired_drops_old_rows() {
         let mut s = store();
-        s.nonce_journal_append_batch(&[(n(1), 100), (n(2), 9_500)])
+        s.nonce_journal_append_batch(&[(n(1), 100), (n(2), 9_500)], CAP)
             .unwrap();
         let dropped = s.nonce_journal_purge_expired(10_000, 4_000).unwrap();
         assert_eq!(dropped, 1);
-        let got = s.nonce_journal_load_recent(10_000, 100_000).unwrap();
+        let got = s.nonce_journal_load_recent(10_000, 100_000, CAP).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].0, n(2));
     }
@@ -132,8 +184,8 @@ mod tests {
     #[test]
     fn empty_batch_is_noop() {
         let mut s = store();
-        s.nonce_journal_append_batch(&[]).unwrap();
-        let got = s.nonce_journal_load_recent(10_000, 100_000).unwrap();
+        s.nonce_journal_append_batch(&[], CAP).unwrap();
+        let got = s.nonce_journal_load_recent(10_000, 100_000, CAP).unwrap();
         assert!(got.is_empty());
     }
 }

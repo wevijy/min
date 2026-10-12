@@ -185,12 +185,16 @@ fn boot_replay_from_nonce_journal_blocks_captured_packet() {
     let mut nonce_id = [0u8; 32];
     nonce_id[..24].copy_from_slice(&nonce24);
     store
-        .nonce_journal_append_batch(&[(nonce_id, 1000)])
+        .nonce_journal_append_batch(&[(nonce_id, 1000)], min_node::nonce_cache::DEFAULT_CAPACITY)
         .unwrap();
 
     // "Second run": load_recent + populate → the captured replay is blocked.
     let recent = store
-        .nonce_journal_load_recent(2000, 60 * 60 * 1000)
+        .nonce_journal_load_recent(
+            2000,
+            60 * 60 * 1000,
+            min_node::nonce_cache::DEFAULT_CAPACITY,
+        )
         .unwrap();
     let mut tracker = NonceTracker::new();
     tracker.populate_from(recent);

@@ -4362,8 +4362,11 @@ pub async fn node_loop<T: Transport>(
             let pairs = crate::pair_store::NodePairs::boot(&store, clock.unix_secs());
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
-            let nonce_load = store
-                .nonce_journal_load_recent(clock.unix_ms_i64(), crate::nonce_cache::DEFAULT_TTL_MS);
+            let nonce_load = store.nonce_journal_load_recent(
+                clock.unix_ms_i64(),
+                crate::nonce_cache::DEFAULT_TTL_MS,
+                crate::nonce_cache::DEFAULT_CAPACITY,
+            );
             let mut group_registry = crate::group_session::GroupRegistry::new();
             // TASK-252: group state a dead run journaled while locked.
             let mut store = store;
