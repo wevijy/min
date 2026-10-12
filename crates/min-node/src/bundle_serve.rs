@@ -186,16 +186,21 @@ impl ServeBudget {
 
     /// The pool of the unidentified askers, in equal parts among their
     /// previous hops, and at most `answers_per_link` answers on one Link.
+    /// A hop joins the division when it is answered: the asking hop counts
+    /// for its own ask, but a refusal leaves no trace (TASK-287), or a
+    /// stranger cycling hops would dilute the served ones to nothing.
     fn fits_anon(
-        &mut self,
+        &self,
         limits: &BundleServeConfig,
         hop: AnonKey,
         link_id: [u8; 16],
         bytes: u64,
     ) -> bool {
         let pool = limits.node_bytes / ANON_SHARE_DIVISOR;
-        let spent = *self.anon.entry(hop).or_default();
-        let share = pool / self.anon.len() as u64;
+        let spent = self.anon.get(&hop).copied();
+        let hops = self.anon.len() + usize::from(spent.is_none());
+        let spent = spent.unwrap_or(0);
+        let share = pool / hops as u64;
         let on_link = self
             .anon_answers_by_link
             .get(&link_id)
@@ -442,6 +447,31 @@ mod tests {
         }
         assert!(b.anon_total <= 10, "the pool holds");
         assert_eq!(b.take_client(&l, who(1), LINK, 8, t0), Serve::Answer);
+    }
+
+    /// TASK-287: a hop that was refused does not share the pool. Every
+    /// asking hop used to stay in `anon`, so a stranger cycling previous
+    /// hops with asks the pool could never answer cut the served hop's
+    /// share to zero for the rest of the window.
+    #[test]
+    fn refused_hops_do_not_dilute_a_served_hop() {
+        let (l, mut b, t0) = (limits(), ServeBudget::default(), Instant::now());
+        assert_eq!(
+            b.take_client(&l, Asker::Anon(hop(1)), [1; 16], 2, t0),
+            Serve::Answer
+        );
+        // Pool 10: an ask of 11 is refused by any count of hops.
+        for n in 2..=20 {
+            assert!(matches!(
+                b.take_client(&l, Asker::Anon(hop(n)), [n; 16], 11, t0),
+                Serve::Busy { .. }
+            ));
+        }
+        assert_eq!(
+            b.take_client(&l, Asker::Anon(hop(1)), [21; 16], 2, t0),
+            Serve::Answer,
+            "the refused hops took the served hop's share"
+        );
     }
 
     #[test]
