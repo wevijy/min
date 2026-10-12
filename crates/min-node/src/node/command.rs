@@ -416,21 +416,18 @@ pub(super) async fn on_command<T: Transport>(
         // the pairs funnel. Interception here — mirror of SendLxmfSecure:
         // the secure send needs owned Store/RatchetRegistry for spawn_blocking
         // encrypt (unreachable through &mut of the god signature handle_command).
-        command if sends_secure(&command) => {
-            let NodeCommand::SendLxmf {
-                send_id,
-                recipient_hash,
-                title,
-                content,
-                ttl_secs,
-                reply_quote,
-                image,
-                files,
-                ..
-            } = command
-            else {
-                unreachable!("confirmed by the pattern above")
-            };
+        NodeCommand::SendLxmf {
+            send_id,
+            recipient_hash,
+            title,
+            content,
+            ttl_secs,
+            reply_quote,
+            image,
+            files,
+            channel_id_hex,
+            ..
+        } if routes_secure(&channel_id_hex, &image, &files) => {
             let (st, reg) = handle_send_lxmf_secure_routed(
                 clock,
                 SendRequest {
@@ -479,8 +476,17 @@ pub(super) fn sends_secure(command: &NodeCommand) -> bool {
     matches!(
         command,
         NodeCommand::SendLxmf { channel_id_hex, image, files, .. }
-            if channel_id_hex.is_none() || image.is_some() || !files.is_empty()
+            if routes_secure(channel_id_hex, image, files)
     )
+}
+
+/// The rule of [`sends_secure`] on the fields of a `SendLxmf`.
+fn routes_secure(
+    channel_id_hex: &Option<String>,
+    image: &Option<(String, Vec<u8>)>,
+    files: &[(String, Vec<u8>)],
+) -> bool {
+    channel_id_hex.is_none() || image.is_some() || !files.is_empty()
 }
 
 /// Dispatch of a command that [`on_command`] does not intercept to the

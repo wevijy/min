@@ -22,7 +22,9 @@ pub(super) async fn create<T: Transport>(
     // SendTyping). The pending-invite TTL (1h) is registered inside
     // state.group_registry.create_group; the tick prune emits
     // GroupMemberInviteFailed on TTL expiry.
-    let _ = name; // F4-scope: name is not yet persisted at the wire level
+    // The node does not store the name: the app keeps it until `GroupCreated`
+    // (`NodeViewModel.createGroup`, `pendingCreateNames`).
+    let _ = name;
     let now_ms = clock.unix_ms_i64();
     let group_id =
         match state

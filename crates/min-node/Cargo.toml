@@ -11,6 +11,11 @@ authors.workspace = true
 name = "min_node"
 path = "src/lib.rs"
 
+[features]
+# Test-only levers (`resource_session::set_serialize_outgoing_measurement`),
+# exposed to other crates' tests without being part of the production API.
+test-utils = []
+
 [dependencies]
 min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
@@ -56,6 +61,13 @@ min-path = { path = "../min-path" }
 serde_json = "1"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# The serialize lever exists only under `test-utils`. A workspace build turns
+# it on through min-sim's dev-dependency (features unify across members); a
+# lone `cargo test -p min-node` skips this target.
+[[test]]
+name = "res_serialize_head_of_line_measure"
+required-features = ["test-utils"]
 
 [lints]
 workspace = true

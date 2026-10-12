@@ -891,16 +891,27 @@ fn referenced_hash(context: u8, plain: &[u8]) -> Option<Vec<u8>> {
 /// `outgoing_pending` and returns `Ok(None)`; [`ResourceLinkContext::tick`]
 /// starts the next deferred one when `outgoing` is freed (proof/
 /// ICL/timeout) — with a delay of up to one tick period; draining happens only there.
+///
+/// Behind `test-utils`: without it the lever does not exist and the
+/// behaviour is the default.
+#[cfg(any(test, feature = "test-utils"))]
 static SERIALIZE_OUTGOING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// See [`SERIALIZE_OUTGOING`].
+#[cfg(any(test, feature = "test-utils"))]
 pub fn set_serialize_outgoing_measurement(on: bool) {
     SERIALIZE_OUTGOING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 fn serialize_outgoing_measurement() -> bool {
     SERIALIZE_OUTGOING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(any(test, feature = "test-utils")))]
+fn serialize_outgoing_measurement() -> bool {
+    false
 }
 
 /// One deferred `start_send_*` under `serialize_outgoing`

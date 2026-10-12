@@ -1778,6 +1778,27 @@ mod tests {
         (pid, dest, pub32)
     }
 
+    /// TASK-264 p. 5: the first bytes that `recv_resource` tells an assembled
+    /// Resource apart by are pairwise distinct. `INTRO_CARD_MAGIC` shares
+    /// `0xC5` but is not here: the card is a container for a medium, not a
+    /// Resource.
+    #[test]
+    fn resource_demux_prefixes_are_distinct() {
+        let prefixes = [
+            (
+                "PROPAGATION_ENVELOPE_PREFIX",
+                min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX,
+            ),
+            ("SECURE_RESOURCE_PREFIX", SECURE_RESOURCE_PREFIX),
+            ("HANDSHAKE_RESOURCE_PREFIX", HANDSHAKE_RESOURCE_PREFIX),
+        ];
+        for (i, (a, x)) in prefixes.iter().enumerate() {
+            for (b, y) in &prefixes[i + 1..] {
+                assert_ne!(x, y, "{a} and {b} share the byte {x:#04x}");
+            }
+        }
+    }
+
     /// `PKT-F12-mtu-policy`: the wrapper survives a round-trip and is not confused with
     /// its neighbours in the byte namespace.
     #[test]

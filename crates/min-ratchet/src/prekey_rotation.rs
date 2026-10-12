@@ -195,7 +195,8 @@ impl PrekeySlot {
     }
 }
 
-/// HKDF-Expand of the seed into 32 bytes under the given domain.
+/// HKDF-SHA256 (extract without salt, then expand) of the seed into 32 bytes
+/// under the given domain.
 fn expand32(seed: &[u8; PREKEY_SLOT_SEED_LEN], info: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, seed)

@@ -175,6 +175,14 @@ improving on the analysis is:
   implementation gap — closing it would mean rewriting these FFI signatures to
   carry `ByteArray` end to end, a protocol-level change, not a Kotlin-side fix.
   Tracked as `KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE`.
+- **A network passphrase can be guessed offline from recorded frames.** The
+  interface access code (IFAC) key comes from the network name and passphrase
+  through hashing and one HKDF, with no slow key stretching
+  (`derive_ifac_key`, `crates/min-transport/src/ifac.rs`). Whoever records
+  frames from a protected interface can test candidate passphrases offline at
+  hashing speed. Reticulum derives the key the same way. A long random
+  passphrase is the defence. IFAC decides who may use an interface; message
+  content does not rest on it.
 
 The internal audit's other open findings — denial of service against the TCP
 server and against bundle serving, and reliability defects without a

@@ -70,6 +70,11 @@ const TEST_ONLY: &[(&str, &str)] = &[
         "TASK-124 arms D3/W2: replaces the two queue limits; production reads \
          the constants",
     ),
+    (
+        "set_serialize_outgoing_measurement",
+        "RES-OUTGOING-NOT-SERIALIZED measurement lever, behind `test-utils`; \
+         production keeps parallel outgoing Resources",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

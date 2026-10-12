@@ -4963,8 +4963,11 @@ impl NodeApi {
     /// `NodeEvent::SendReceipt { send_id, status }` arrives in the order
     /// `Queued → Sending → Delivered{Packet} → Delivered{Lxmf}` or `Failed`.
     ///
-    /// Phase 3a known limit: if `recipient_hash` is unknown to PathTable —
-    /// immediately `Failed { reason: "NoPath" }` (pathfinder in Phase 3b).
+    /// An unknown `recipient_hash` does not fail at once: the node sends a path
+    /// request and waits. A channel post ends `Failed { reason: "NoPath" }` when
+    /// the pathfinder's retries run out; a 1-1 body waits for its secure
+    /// session, and a path that does not resolve within the node's
+    /// `RATCHET_ESTABLISH_PATH_TTL` arrives as `SecureSessionFailed`.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_lxmf(
         &self,

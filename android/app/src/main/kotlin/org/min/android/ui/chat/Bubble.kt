@@ -497,11 +497,6 @@ private fun BubbleStatus(
 }
 
 /**
- * MSGR-REACT (v9): reaction chips (mine + theirs) in the bubble's bottom
- * line, left of the status. Shown if at least one slot is set. Mine —
- * primary tint, theirs — surface tint.
- */
-/**
  * The text of a message; a channel invite (TASK-246) shows as a label and a
  * join button instead of a few kilobytes of hex.
  */
@@ -571,6 +566,11 @@ object BubbleTags {
     const val CHANNEL_OPEN = "bubble_channel_open"
 }
 
+/**
+ * MSGR-REACT (v9): reaction chips (mine + theirs) in the bubble's bottom
+ * line, left of the status. Shown if at least one slot is set. Mine —
+ * primary tint, theirs — surface tint.
+ */
 @Composable
 private fun BubbleReactions(msg: ChatMsg, modifier: Modifier = Modifier) {
     val mine = msg.reactionMineEmoji

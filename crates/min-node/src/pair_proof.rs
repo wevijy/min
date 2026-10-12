@@ -540,7 +540,9 @@ impl ProofWait {
         peers.sort_unstable();
         let mut dead = Vec::with_capacity(peers.len());
         for peer in peers {
-            let entries = self.peers.get_mut(&peer).expect("listed");
+            let Some(entries) = self.peers.get_mut(&peer) else {
+                continue;
+            };
             let mut kept = VecDeque::new();
             let mut taken = Vec::new();
             for mut entry in entries.drain(..) {
