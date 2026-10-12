@@ -72,6 +72,7 @@ import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.takeWithoutSplitting
 
 @Composable
 fun ChatScreen(
@@ -599,7 +600,7 @@ fun ChatScreen(
                 text = {
                     androidx.compose.material3.OutlinedTextField(
                         value = text,
-                        onValueChange = { v: String -> text = v.take(8192) },
+                        onValueChange = { v: String -> text = v.takeWithoutSplitting(8192) },
                         maxLines = 8,
                         modifier = Modifier.fillMaxWidth(),
                     )

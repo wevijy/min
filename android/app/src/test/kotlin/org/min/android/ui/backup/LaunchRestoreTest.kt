@@ -39,4 +39,33 @@ class LaunchRestoreTest {
 
         assertEquals(listOf("teardown", "apply", "finish:true"), events)
     }
+
+    /**
+     * TASK-306 B F4: the teardown waits for the node to stop, so no late
+     * write of the old node lands after `apply` moved its files to staging.
+     */
+    @Test
+    fun apply_waits_for_the_node_to_stop() = runTest {
+        val screenScope = CoroutineScope(Job() + StandardTestDispatcher(testScheduler))
+        val stopped = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+
+        screenScope.launchRestore(
+            teardown = {
+                stopped.await()
+                events += "node stopped"
+            },
+            apply = {
+                events += "apply"
+                true
+            },
+            finish = { events += "finish:$it" },
+        )
+        runCurrent()
+        assertEquals("apply ran before the node stopped", emptyList<String>(), events)
+
+        stopped.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("node stopped", "apply", "finish:true"), events)
+    }
 }

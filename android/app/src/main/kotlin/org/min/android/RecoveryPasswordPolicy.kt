@@ -35,5 +35,6 @@ object RecoveryPasswordPolicy {
 
     /** `true` = the password satisfies policy #1 (length AND variety). */
     fun isValid(pw: String): Boolean =
-        pw.length >= MIN_LEN && classesOf(pw) >= MIN_CLASSES
+        // Code points, as `min_crypto::recovery::ensure_recovery_password`.
+        pw.codePointCount(0, pw.length) >= MIN_LEN && classesOf(pw) >= MIN_CLASSES
 }

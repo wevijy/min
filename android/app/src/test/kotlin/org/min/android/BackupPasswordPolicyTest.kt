@@ -23,6 +23,15 @@ class BackupPasswordPolicyTest {
     }
 
     @Test
+    fun length_counts_code_points_as_the_rust_guard() {
+        // TASK-306: twelve emoji are 24 UTF-16 units but 12 scalars; the
+        // Rust guard counts scalars and refuses them, so the UI must too.
+        val emoji = "\uD83D\uDE00".repeat(12)
+        assertEquals("scene: UTF-16 length", 24, emoji.length)
+        assertFalse(BackupPasswordPolicy.isValid(emoji))
+    }
+
+    @Test
     fun twenty_chars_waive_the_class_rule() {
         // A four-word phrase of lowercase letters only: it does not satisfy the class rule, but
         // costs 191 years of

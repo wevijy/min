@@ -29,6 +29,13 @@ class RecoveryPasswordPolicyTest {
     }
 
     @Test
+    fun length_counts_code_points_as_the_rust_guard() {
+        // TASK-306: two letters and three emoji are 8 UTF-16 units but 5
+        // scalars; `recovery::wrap` counts scalars and refuses them.
+        assertFalse(RecoveryPasswordPolicy.isValid("ab" + "\uD83D\uDE00".repeat(3)))
+    }
+
+    @Test
     fun empty_rejected() {
         assertFalse(RecoveryPasswordPolicy.isValid(""))
     }

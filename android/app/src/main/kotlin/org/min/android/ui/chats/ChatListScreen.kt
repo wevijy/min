@@ -75,6 +75,7 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.takeWithoutSplitting
 
 /**
  * UX-unified: a Telegram-style main screen. One LazyColumn
@@ -833,7 +834,7 @@ private fun RenameContactDialog(
         text = {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it.take(64) },
+                onValueChange = { input = it.takeWithoutSplitting(64) },
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.chat_rename_hint)) },
             )

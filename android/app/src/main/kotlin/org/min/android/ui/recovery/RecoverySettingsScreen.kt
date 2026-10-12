@@ -39,6 +39,7 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.takeWithoutSplitting
 
 /**
  * IDEXPORT #1 — the recovery-password settings. Set/Change = wrap the current
@@ -278,7 +279,7 @@ private fun PasswordSetDialog(
 private fun PasswordField(value: String, onChange: (String) -> Unit, label: String) {
     OutlinedTextField(
         value = value,
-        onValueChange = { onChange(it.take(64)) },
+        onValueChange = { onChange(it.takeWithoutSplitting(64)) },
         label = { Text(label) },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),

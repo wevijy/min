@@ -60,6 +60,38 @@ pub enum RecoveryError {
     /// Argon2id refused its parameters or output buffer; carries its message.
     #[error("argon2 error (parameters/buffer): {0}")]
     Kdf(String),
+    /// The password is under the policy [`ensure_recovery_password`] names.
+    #[error("recovery password too weak: need >=8 characters and >=2 of {{lowercase, uppercase, digit, other}}")]
+    WeakPassword,
+}
+
+/// Floor of the recovery-password policy. Mirrored by Kotlin's
+/// `RecoveryPasswordPolicy`, which guards the one product call; this is the
+/// second line (TASK-306 CRYPTO-B-2).
+pub const RECOVERY_PASS_MIN_LEN: usize = 8;
+const RECOVERY_PASS_MIN_CLASSES: usize = 2;
+
+/// The recovery-password policy: at least [`RECOVERY_PASS_MIN_LEN`]
+/// characters, counted as Unicode scalars, and two of the classes ASCII
+/// lowercase, ASCII uppercase, ASCII digit, anything else.
+pub fn ensure_recovery_password(password: &str) -> Result<(), RecoveryError> {
+    let (mut lower, mut upper, mut digit, mut other) = (false, false, false, false);
+    for c in password.chars() {
+        match c {
+            'a'..='z' => lower = true,
+            'A'..='Z' => upper = true,
+            '0'..='9' => digit = true,
+            _ => other = true,
+        }
+    }
+    let classes = [lower, upper, digit, other]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+    if password.chars().count() < RECOVERY_PASS_MIN_LEN || classes < RECOVERY_PASS_MIN_CLASSES {
+        return Err(RecoveryError::WeakPassword);
+    }
+    Ok(())
 }
 
 /// Argon2id(password, salt) → 32-byte KEK. A thin delegate to
@@ -69,9 +101,11 @@ fn derive_kek(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; DEK_LEN]>, 
     crate::pwkdf::argon2id_kek(password, salt).map_err(RecoveryError::Kdf)
 }
 
-/// Seal `dek` under `password`. A fresh cryptographic salt on
-/// EVERY call (one password → different blobs; the KDF is not reused).
+/// Seal `dek` under `password`, which must pass [`ensure_recovery_password`].
+/// A fresh cryptographic salt on EVERY call (one password → different blobs;
+/// the KDF is not reused).
 pub fn wrap(dek: &[u8; DEK_LEN], password: &str) -> Result<Vec<u8>, RecoveryError> {
+    ensure_recovery_password(password)?;
     let mut salt = [0u8; SALT_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut salt);
     let kek = derive_kek(password.as_bytes(), &salt)?;
@@ -116,6 +150,19 @@ mod tests {
             *b = (i as u8).wrapping_mul(7).wrapping_add(3);
         }
         d
+    }
+
+    /// TASK-306 CRYPTO-B-2: `wrap` refuses what the UI policy refuses.
+    #[test]
+    fn a_weak_password_is_refused() {
+        for weak in ["short1A", "alllowercase", "ab\u{1F600}\u{1F600}\u{1F600}"] {
+            assert!(
+                matches!(wrap(&dek(), weak), Err(RecoveryError::WeakPassword)),
+                "{weak:?} was sealed"
+            );
+        }
+        // Control: two classes at the floor pass.
+        assert!(wrap(&dek(), "abcdefg1").is_ok());
     }
 
     #[test]

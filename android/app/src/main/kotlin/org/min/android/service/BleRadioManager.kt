@@ -161,10 +161,22 @@ class BleRadioManager(
         }
         started = true
 
-        startGattServerAndAdvertise(ad)
-        startScan(ad)
-        startOutboundPump()
-        Timber.i("BLE radio started")
+        // TASK-306: a step that throws (a permission revoked between the
+        // check and the call) is rolled back by `stop()`, so the next
+        // `start()` runs again instead of returning on a dead radio.
+        val up = startOrRollBack(
+            steps = {
+                startGattServerAndAdvertise(ad)
+                startScan(ad)
+                startOutboundPump()
+            },
+            rollBack = ::stop,
+        )
+        if (up) {
+            Timber.i("BLE radio started")
+        } else {
+            Timber.w("BLE: radio start failed — rolled back")
+        }
     }
 
     /** Full teardown. Idempotent. */

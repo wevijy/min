@@ -314,7 +314,10 @@ class MainActivity : FragmentActivity() {
      * a fresh Service+NodeApi, and `IdentityDek.getOrCreate` returns the
      * backup DEK already saved (step C).
      */
-    fun onRestoreTeardown() {
+    suspend fun onRestoreTeardown() {
+        // TASK-306 B F4: ACTION_STOP stops the node asynchronously; restore
+        // stages the files next, so the loop must have ended first.
+        MinApp.from(this).stopRunningNode()
         startService(
             Intent(this, MinService::class.java).setAction(MinService.ACTION_STOP),
         )

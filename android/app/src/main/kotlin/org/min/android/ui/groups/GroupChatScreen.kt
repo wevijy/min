@@ -54,6 +54,7 @@ import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.takeWithoutSplitting
 
 /**
  * GROUP-FS F11-S5: a minimal chat screen for an MLS group. LazyColumn of messages +
@@ -473,7 +474,7 @@ private fun GroupComposer(onSend: (String) -> Unit) {
     ) {
         OutlinedTextField(
             value = draft,
-            onValueChange = { draft = it.take(4096) },
+            onValueChange = { draft = it.takeWithoutSplitting(4096) },
             modifier = Modifier.weight(1f),
             placeholder = { Text(stringResource(R.string.group_chat_placeholder)) },
             singleLine = false,

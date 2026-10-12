@@ -64,6 +64,7 @@ import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.BackupContent
 import java.io.File
 import timber.log.Timber
+import org.min.android.ui.takeWithoutSplitting
 
 /**
  * `BACKUP-IMPORT-CAP-EXCEEDS-DEVICE-MEMORY` — the ceiling on a readable backup file
@@ -435,13 +436,15 @@ private enum class ExportStage { IDLE, ACK, RECOVERY, PASS }
 
 /**
  * Runs a restore that must finish once it has started (TASK-190). [teardown]
- * takes the node down, so a screen scope cancelled mid-way (Back, leaving the
+ * takes the node down and returns once it has stopped (TASK-306: a late write
+ * of the old node would land in staging and be lost), so a screen scope
+ * cancelled mid-way (Back, leaving the
  * screen) must not strand it: the sequence runs non-cancellable and [finish]
  * always brings the node back. If the scope is cancelled before the job
  * starts, none of it runs.
  */
 internal fun CoroutineScope.launchRestore(
-    teardown: () -> Unit,
+    teardown: suspend () -> Unit,
     apply: suspend () -> Boolean,
     finish: (Boolean) -> Unit,
 ): Job = launch {
@@ -637,7 +640,7 @@ private fun SecretDialog(onSubmit: (String, String) -> Unit, onDismiss: () -> Un
                 PassField(pass, { pass = it }, stringResource(R.string.recovery_pw_label))
                 OutlinedTextField(
                     value = words,
-                    onValueChange = { words = it.take(256) },
+                    onValueChange = { words = it.takeWithoutSplitting(256) },
                     label = { Text(stringResource(R.string.backup_mnem_label)) },
                     singleLine = false,
                     maxLines = 6,
@@ -737,7 +740,7 @@ private fun WipeConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
 private fun PassField(value: String, onChange: (String) -> Unit, label: String) {
     OutlinedTextField(
         value = value,
-        onValueChange = { onChange(it.take(128)) },
+        onValueChange = { onChange(it.takeWithoutSplitting(128)) },
         label = { Text(label) },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),

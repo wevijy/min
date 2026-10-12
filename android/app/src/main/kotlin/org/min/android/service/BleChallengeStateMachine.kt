@@ -107,6 +107,11 @@ class BleChallengeStateMachine(
     // --- peripheral state (by device address) ---
     private val peripheralStates = ConcurrentHashMap<String, PeripheralState>()
 
+    // TASK-306 B N-5: every transition after the entry is a compare-and-set
+    // against the state it read (`replace(key, old, new)`): a `forget*` from
+    // the disconnect callback that lands mid-transition stays forgotten,
+    // instead of being overwritten by a late `Authed`.
+
     /**
      * Central: we got the peer's identity-hash from the READ of the Identity char on
      * the connection [deviceAddr]. Returns a 32B nonce, which the caller needs to
@@ -138,7 +143,7 @@ class BleChallengeStateMachine(
         }
         val peerIdHashHex = state.claimedIdHex
         if (response.size != COMBINED_RESPONSE_LEN) {
-            centralStates[deviceAddr] = CentralState.Failed
+            centralStates.replace(deviceAddr, state, CentralState.Failed)
             return AuthResult.Reject(
                 "response len=${response.size}, expected $COMBINED_RESPONSE_LEN",
             )
@@ -151,18 +156,20 @@ class BleChallengeStateMachine(
         val sigOk = try {
             verifyCallback(edPub, xPub, state.nonce, sig)
         } catch (t: Throwable) {
-            centralStates[deviceAddr] = CentralState.Failed
+            centralStates.replace(deviceAddr, state, CentralState.Failed)
             return AuthResult.Reject("verify threw: ${t.message}")
         }
         if (!sigOk) {
-            centralStates[deviceAddr] = CentralState.Failed
+            centralStates.replace(deviceAddr, state, CentralState.Failed)
             return AuthResult.Reject("Ed25519 verify failed")
         }
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the pair is one-off; there is no binding to
         // the declared address any more and there cannot be (nothing to check against
         // by construction). `addressVerified = false` always — recognition of the
         // permanent counterpart is decided by the layer above, not the BLE transport.
-        centralStates[deviceAddr] = CentralState.Authed(peerIdHashHex)
+        if (!centralStates.replace(deviceAddr, state, CentralState.Authed(peerIdHashHex))) {
+            return AuthResult.Reject("connection forgotten during verify")
+        }
         return AuthResult.Ok(addressVerified = false)
     }
 
@@ -191,7 +198,9 @@ class BleChallengeStateMachine(
      */
     fun peripheralOnIdWrite(deviceAddr: String, peerId: ByteArray) {
         if (peerId.size != ID_LEN) return
-        peripheralStates[deviceAddr] = PeripheralState.AwaitingChallenge(peerId)
+        // TASK-306 edge-6: the handshake starts once per connection; a second
+        // id write does not restart it ([forgetPeripheral] ends it).
+        peripheralStates.putIfAbsent(deviceAddr, PeripheralState.AwaitingChallenge(peerId))
     }
 
     /**
@@ -210,22 +219,22 @@ class BleChallengeStateMachine(
             return ChallengeOutcome.Reject("challenge in state=$state")
         }
         if (nonce.size != NONCE_LEN) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return ChallengeOutcome.Reject("nonce len=${nonce.size}, expected $NONCE_LEN")
         }
         val es = try {
             ephemeralSign(nonce)
         } catch (t: Throwable) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return ChallengeOutcome.Reject("sign threw: ${t.message}")
         }
         val (sig, edPub, xPub) = Triple(es.sig, es.edPub, es.x25519Pub)
         if (sig.size != SIG_LEN) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return ChallengeOutcome.Reject("sig len=${sig.size}, expected $SIG_LEN")
         }
         if (edPub.size != PUB_LEN || xPub.size != PUB_LEN) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return ChallengeOutcome.Reject("own pub keys bad len")
         }
         val peerNonce = rng()
@@ -235,7 +244,10 @@ class BleChallengeStateMachine(
         System.arraycopy(edPub, 0, response, SIG_LEN, PUB_LEN)
         System.arraycopy(xPub, 0, response, SIG_LEN + PUB_LEN, PUB_LEN)
         System.arraycopy(peerNonce, 0, response, RESPONSE_LEN, NONCE_LEN)
-        peripheralStates[deviceAddr] = PeripheralState.AwaitingPeerProof(state.peerId, peerNonce)
+        val next = PeripheralState.AwaitingPeerProof(state.peerId, peerNonce)
+        if (!peripheralStates.replace(deviceAddr, state, next)) {
+            return ChallengeOutcome.Reject("connection forgotten during sign")
+        }
         return ChallengeOutcome.Respond(response)
     }
 
@@ -258,7 +270,7 @@ class BleChallengeStateMachine(
             return AuthResult.Reject("peer proof in state=$state")
         }
         if (proof.size != RESPONSE_LEN) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return AuthResult.Reject("peer proof len=${proof.size}, expected $RESPONSE_LEN")
         }
         val sig = proof.copyOfRange(0, SIG_LEN)
@@ -268,16 +280,18 @@ class BleChallengeStateMachine(
         val sigOk = try {
             verifyCallback(edPub, xPub, state.peerNonce, sig)
         } catch (t: Throwable) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return AuthResult.Reject("verify threw: ${t.message}")
         }
         if (!sigOk) {
-            peripheralStates[deviceAddr] = PeripheralState.Failed
+            peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
             return AuthResult.Reject("Ed25519 verify failed")
         }
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: see centralOnResponse — the pair is
         // one-off; there is no longer a binding to the claimed id.
-        peripheralStates[deviceAddr] = PeripheralState.Authed(state.peerId)
+        if (!peripheralStates.replace(deviceAddr, state, PeripheralState.Authed(state.peerId))) {
+            return AuthResult.Reject("connection forgotten during verify")
+        }
         return AuthResult.Ok(addressVerified = false)
     }
 

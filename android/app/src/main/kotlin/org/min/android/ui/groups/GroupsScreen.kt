@@ -41,6 +41,7 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.ErrorNote
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.takeWithoutSplitting
 
 /**
  * GROUP-FS F11-S3: main screen of MLS groups. List + FAB. Detail (chat view) —
@@ -127,7 +128,7 @@ private fun CreateGroupDialog(
             Column {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(64) },
+                    onValueChange = { name = it.takeWithoutSplitting(64) },
                     label = { Text(stringResource(R.string.groups_name_label)) },
                     singleLine = true,
                 )

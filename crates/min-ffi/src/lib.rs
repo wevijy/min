@@ -242,7 +242,9 @@ impl From<recovery::RecoveryError> for FfiError {
             // re-auth. The Kotlin side treats ANY err from `recovery_unwrap_
             // dek` as "wrong password" (gate + throttle, S4).
             R::WrongPassword => FfiError::InvalidArgument("wrong recovery password".into()),
-            R::NotRecovery | R::UnsupportedVersion(_) => FfiError::InvalidArgument(err.to_string()),
+            R::NotRecovery | R::UnsupportedVersion(_) | R::WeakPassword => {
+                FfiError::InvalidArgument(err.to_string())
+            }
             R::Kdf(m) => FfiError::Identity(format!("argon2: {m}")),
         }
     }

@@ -21,6 +21,7 @@ import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
 import timber.log.Timber
+import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.installPlatformTls
 
@@ -165,6 +166,17 @@ class MinApp : Application() {
      */
     val nodeRepository: NodeRepository
         get() = NodeRepository(nodeApi)
+
+    /**
+     * TASK-306 B F4: stop the node loop, if one runs, and return once it has
+     * ended (`NodeApi.stop` awaits the loop). Creates no NodeApi.
+     */
+    suspend fun stopRunningNode() {
+        val api = _nodeApi ?: return
+        runCatching { api.stop() }.onFailure {
+            if (it !is FfiException.NotRunning) Timber.w(it, "node stop before restore failed")
+        }
+    }
 
     /** Reset the holder (logout). The next access creates a fresh NodeApi. */
     fun resetNode() {

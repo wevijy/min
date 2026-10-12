@@ -512,4 +512,78 @@ class BleChallengeStateMachineTest {
         val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
         assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Reject)
     }
+
+    /**
+     * TASK-306 B N-5: a disconnect that lands while the response is being
+     * verified forgets the connection; the verdict must not write `Authed`
+     * back over the forgotten state.
+     */
+    @Test
+    fun a_forget_during_central_verify_is_not_overwritten() {
+        val own = fakeIdentity(0x33, 0x44)
+        val peer = fakeIdentity(0x11, 0x22)
+        val secret = byteArrayOf(5, 5, 5)
+        lateinit var sm: BleChallengeStateMachine
+        sm = BleChallengeStateMachine(
+            ephemeralSign = { nonce ->
+                BleEphemeralSignature(edPub = own.edPub, x25519Pub = own.xPub, sig = fakeSign(secret, nonce))
+            },
+            verifyCallback = { _, _, _, _ ->
+                sm.forgetCentral(PEER_ADDR)
+                true
+            },
+            rng = { FIXED_NONCE.copyOf() },
+        )
+        sm.centralOnIdentityClaimed(PEER_ADDR, peer.idHashHex)
+        val response = fakeSign(secret, FIXED_NONCE) + peer.edPub + peer.xPub +
+            ByteArray(BleChallengeStateMachine.NONCE_LEN)
+        val result = sm.centralOnResponse(PEER_ADDR, response)
+        assertFalse("a forgotten connection came back Authed", sm.centralIsAuthed(PEER_ADDR))
+        assertTrue("the caller was told Ok", result is BleChallengeStateMachine.AuthResult.Reject)
+    }
+
+    /** TASK-306 B N-5, the peripheral half. */
+    @Test
+    fun a_forget_during_peripheral_verify_is_not_overwritten() {
+        val own = fakeIdentity(0x33, 0x44)
+        val secret = byteArrayOf(6, 6, 6)
+        lateinit var sm: BleChallengeStateMachine
+        sm = BleChallengeStateMachine(
+            ephemeralSign = { nonce ->
+                BleEphemeralSignature(edPub = own.edPub, x25519Pub = own.xPub, sig = fakeSign(secret, nonce))
+            },
+            verifyCallback = { _, _, _, _ ->
+                sm.forgetPeripheral(PEER_ADDR)
+                true
+            },
+            rng = { FIXED_NONCE.copyOf() },
+        )
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN) { 1 })
+        assertTrue(
+            "scene: the challenge is answered",
+            sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE) is BleChallengeStateMachine.ChallengeOutcome.Respond,
+        )
+        val result = sm.peripheralOnPeerProof(PEER_ADDR, ByteArray(BleChallengeStateMachine.RESPONSE_LEN))
+        assertFalse("a forgotten connection came back Authed", sm.peripheralIsAuthed(PEER_ADDR))
+        assertTrue("the caller was told Ok", result is BleChallengeStateMachine.AuthResult.Reject)
+    }
+
+    /**
+     * TASK-306 edge-6: a second identity write on a connection already past
+     * the handshake does not restart it — `Authed` stays.
+     */
+    @Test
+    fun a_second_id_write_does_not_reset_an_authed_peripheral() {
+        val own = fakeIdentity(0x33, 0x44)
+        val secret = byteArrayOf(8, 8, 8)
+        val sm = fsm(own, signSecret = secret, verifySecret = secret)
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN) { 1 })
+        sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        val proof = fakeSign(secret, FIXED_NONCE) + own.edPub + own.xPub
+        sm.peripheralOnPeerProof(PEER_ADDR, proof)
+        assertTrue("scene: the peripheral is Authed", sm.peripheralIsAuthed(PEER_ADDR))
+
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN) { 2 })
+        assertTrue("a second id write reset the handshake", sm.peripheralIsAuthed(PEER_ADDR))
+    }
 }

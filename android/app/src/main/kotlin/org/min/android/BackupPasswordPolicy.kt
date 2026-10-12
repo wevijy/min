@@ -88,8 +88,12 @@ object BackupPasswordPolicy {
     }
 
     /** `true` = the password satisfies policy #3 (length AND variety). */
-    fun isValid(pw: String): Boolean =
-        pw.length >= MIN_LEN &&
-            (classesOf(pw) >= MIN_CLASSES || pw.length >= MIN_LEN_WAIVES_CLASSES) &&
+    fun isValid(pw: String): Boolean {
+        // Code points, as the Rust guard counts `chars()`: UTF-16 units
+        // would pass twelve emoji the core refuses (TASK-306).
+        val len = pw.codePointCount(0, pw.length)
+        return len >= MIN_LEN &&
+            (classesOf(pw) >= MIN_CLASSES || len >= MIN_LEN_WAIVES_CLASSES) &&
             pw.filter { it.isLetter() }.lowercase() !in COMMON_ROOTS
+    }
 }

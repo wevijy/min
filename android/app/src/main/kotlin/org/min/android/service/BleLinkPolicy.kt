@@ -20,6 +20,20 @@ import uniffi.min_ffi.NodeApi
 internal fun attReadSlice(value: ByteArray, offset: Int): ByteArray? =
     if (offset < 0 || offset > value.size) null else value.copyOfRange(offset, value.size)
 
+/**
+ * TASK-306: bring the radio up with [steps]; if one throws, [rollBack] tears
+ * down whatever came up and the radio is not left "started" but dead.
+ * `false` = the start failed and was rolled back.
+ */
+internal fun startOrRollBack(steps: () -> Unit, rollBack: () -> Unit): Boolean =
+    try {
+        steps()
+        true
+    } catch (e: RuntimeException) {
+        rollBack()
+        false
+    }
+
 /** Identity hash in lowercase hex. Kept apart from the [BleRadioManager] member so that
  *  extracted decisions do not pull the class (and with it the BLE stack) into unit tests. */
 internal fun ByteArray.bleIdHex(): String = joinToString("") { "%02x".format(it) }
