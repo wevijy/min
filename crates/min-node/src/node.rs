@@ -4642,112 +4642,14 @@ pub async fn node_loop<T: Transport>(
     // the whole set of keys anyway.
     let mut blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant> = HashMap::new();
 
-    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: we raise both queues from the durable
-    // mirror (migration 0027).
-    //
-    // Both lived only in RAM, and a restart took them away without passing through a
-    // single loss counter: the release tool had none at all, and all four `dropped`
-    // sites were silent. "Nothing was lost" and "the queue vanished along with the
-    // process" read the same. For a mobile node this cost the first message to every
-    // new correspondent at every kill of the process by the system.
-    //
-    // The timestamps are restored TOGETHER with the queues: the lifetime of both is
-    // measured from an `Instant`, which does not exist after a restart. Without
-    // carrying the timestamp across, the restored entry would either live forever
-    // (`blocked_sends`: with no mark, `drive_blocked_sends` never recognises it as
-    // stale) or get its full lifetime again (`HeldInbound`).
-    let restore_now = tokio::time::Instant::now();
-    let restore_now_ms = clock.unix_ms_i64();
-    match store.blocked_send_load_all() {
-        Ok(spooled) => {
-            let mut wires = 0usize;
-            let mut refused = 0usize;
-            for mut q in spooled {
-                // The caps hold on the way up too, by the same numbers as on receipt. Otherwise the
-                // mirror would bypass them: a spool accumulated over several process lives would
-                // raise into RAM more peers and more sends than `send_opportunistic` allows at all,
-                // and `QUEUE-1`/`QUEUE-3` would guard only one of the two entries. The excess is
-                // DROPPED (as on receipt), not evicted.
-                let want = q.wires.len();
-                if blocked_sends.len() >= MAX_BLOCKED_SEND_PEERS {
-                    q.wires.clear();
-                } else {
-                    q.wires.truncate(MAX_BLOCKED_SENDS_PER_PEER);
-                }
-                let got = q.wires.len();
-                refused += want - got;
-                // The mirror and RAM must match: the `Queued` shown to the user is a promise that a
-                // copy will still go, and after a restart that promise holds exactly as far as the
-                // DB content matched the restored queue.
-                //
-                // We TRUNCATE the queue rather than clear it entirely: the survivors are NOT
-                // written back, and a full clear would lose durability exactly for the queues the
-                // mirror was set up for. Re-appending them is not allowed either:
-                // `blocked_send_push` sets the `now_ms` mark and resets the age.
-                if got < want {
-                    if let Some(sink) = events_tx.as_ref() {
-                        sink.note_opportunistic_restore_refused(want - got);
-                    }
-                    if let Err(e) = store.blocked_send_trim_peer(&q.peer, got) {
-                        warn!(source = %hex::encode(q.peer), error = %e,
-                            "A5-HOLD: mirror not truncated to the ceiling — RAM and disk diverged");
-                    }
-                }
-                if got == 0 {
-                    continue;
-                }
-                wires += got;
-                blocked_since.insert(
-                    q.peer,
-                    wall_mark_as_instant(restore_now, restore_now_ms, q.since_ms),
-                );
-                blocked_sends.insert(q.peer, q.wires);
-            }
-            if wires > 0 || refused > 0 {
-                info!(
-                    peers = blocked_sends.len(),
-                    wires, refused, "A5-HOLD: held sends survived a restart"
-                );
-            }
-        }
-        Err(e) => warn!(error = %e, "A5-HOLD: held-sends mirror not read"),
-    }
-    match store.held_inbound_load_all() {
-        Ok(spooled) => {
-            let mut restored = 0usize;
-            let mut refused = 0usize;
-            for q in spooled {
-                let want = q.wires.len();
-                let got = awaiting_sender_bundle.restore(
-                    q.peer,
-                    q.wires,
-                    wall_mark_as_instant(restore_now, restore_now_ms, q.since_ms),
-                );
-                restored += got;
-                refused += want - got;
-                // The same as for the outgoing one: truncation to the prefix that fitted, not a
-                // full clear. `restore` stops for this at the first record that did not fit: what
-                // is kept must be a prefix, otherwise there would be nothing to truncate the
-                // mirror by.
-                if got < want {
-                    if let Some(sink) = events_tx.as_ref() {
-                        sink.note_held_inbound_restore_refused(want - got);
-                    }
-                    if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
-                        warn!(source = %hex::encode(q.peer), error = %e,
-                            "A5-HOLD: inbound mirror not truncated — RAM and disk diverged");
-                    }
-                }
-            }
-            if restored > 0 || refused > 0 {
-                info!(
-                    restored,
-                    refused, "A5-HOLD: held inbound survived a restart"
-                );
-            }
-        }
-        Err(e) => warn!(error = %e, "A5-HOLD: held-inbound mirror not read"),
-    }
+    restore_held_queues(
+        clock,
+        &store,
+        &events_tx,
+        &mut blocked_sends,
+        &mut blocked_since,
+        &mut awaiting_sender_bundle,
+    );
     // ANNOUNCE-A3b (the responder's side): on which Links the bundle has already been
     // handed out. A repeat request on the same Link is an idempotent no-op, not a
     // second transfer of 6.9 KB: a loss is repaired by the Resource's own ARQ, not by a
@@ -10642,6 +10544,125 @@ async fn drive_held_inbound<T: Transport>(
             // the card until its expiry.
             PqReadiness::Unknown => {}
         }
+    }
+}
+
+/// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: raises the held queues of `node_loop`
+/// (outgoing `blocked_sends`, incoming `awaiting_sender_bundle`) from their
+/// durable mirror, under the same caps as on receipt.
+fn restore_held_queues(
+    clock: Clock,
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    blocked_since: &mut HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    awaiting_sender_bundle: &mut crate::held_inbound::HeldInbound,
+) {
+    // `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: we raise both queues from the durable
+    // mirror (migration 0027).
+    //
+    // Both lived only in RAM, and a restart took them away without passing through a
+    // single loss counter: the release tool had none at all, and all four `dropped`
+    // sites were silent. "Nothing was lost" and "the queue vanished along with the
+    // process" read the same. For a mobile node this cost the first message to every
+    // new correspondent at every kill of the process by the system.
+    //
+    // The timestamps are restored TOGETHER with the queues: the lifetime of both is
+    // measured from an `Instant`, which does not exist after a restart. Without
+    // carrying the timestamp across, the restored entry would either live forever
+    // (`blocked_sends`: with no mark, `drive_blocked_sends` never recognises it as
+    // stale) or get its full lifetime again (`HeldInbound`).
+    let restore_now = tokio::time::Instant::now();
+    let restore_now_ms = clock.unix_ms_i64();
+    match store.blocked_send_load_all() {
+        Ok(spooled) => {
+            let mut wires = 0usize;
+            let mut refused = 0usize;
+            for mut q in spooled {
+                // The caps hold on the way up too, by the same numbers as on receipt. Otherwise the
+                // mirror would bypass them: a spool accumulated over several process lives would
+                // raise into RAM more peers and more sends than `send_opportunistic` allows at all,
+                // and `QUEUE-1`/`QUEUE-3` would guard only one of the two entries. The excess is
+                // DROPPED (as on receipt), not evicted.
+                let want = q.wires.len();
+                if blocked_sends.len() >= MAX_BLOCKED_SEND_PEERS {
+                    q.wires.clear();
+                } else {
+                    q.wires.truncate(MAX_BLOCKED_SENDS_PER_PEER);
+                }
+                let got = q.wires.len();
+                refused += want - got;
+                // The mirror and RAM must match: the `Queued` shown to the user is a promise that a
+                // copy will still go, and after a restart that promise holds exactly as far as the
+                // DB content matched the restored queue.
+                //
+                // We TRUNCATE the queue rather than clear it entirely: the survivors are NOT
+                // written back, and a full clear would lose durability exactly for the queues the
+                // mirror was set up for. Re-appending them is not allowed either:
+                // `blocked_send_push` sets the `now_ms` mark and resets the age.
+                if got < want {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_opportunistic_restore_refused(want - got);
+                    }
+                    if let Err(e) = store.blocked_send_trim_peer(&q.peer, got) {
+                        warn!(source = %hex::encode(q.peer), error = %e,
+                            "A5-HOLD: mirror not truncated to the ceiling — RAM and disk diverged");
+                    }
+                }
+                if got == 0 {
+                    continue;
+                }
+                wires += got;
+                blocked_since.insert(
+                    q.peer,
+                    wall_mark_as_instant(restore_now, restore_now_ms, q.since_ms),
+                );
+                blocked_sends.insert(q.peer, q.wires);
+            }
+            if wires > 0 || refused > 0 {
+                info!(
+                    peers = blocked_sends.len(),
+                    wires, refused, "A5-HOLD: held sends survived a restart"
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "A5-HOLD: held-sends mirror not read"),
+    }
+    match store.held_inbound_load_all() {
+        Ok(spooled) => {
+            let mut restored = 0usize;
+            let mut refused = 0usize;
+            for q in spooled {
+                let want = q.wires.len();
+                let got = awaiting_sender_bundle.restore(
+                    q.peer,
+                    q.wires,
+                    wall_mark_as_instant(restore_now, restore_now_ms, q.since_ms),
+                );
+                restored += got;
+                refused += want - got;
+                // The same as for the outgoing one: truncation to the prefix that fitted, not a
+                // full clear. `restore` stops for this at the first record that did not fit: what
+                // is kept must be a prefix, otherwise there would be nothing to truncate the
+                // mirror by.
+                if got < want {
+                    if let Some(sink) = events_tx.as_ref() {
+                        sink.note_held_inbound_restore_refused(want - got);
+                    }
+                    if let Err(e) = store.held_inbound_trim_sender(&q.peer, got) {
+                        warn!(source = %hex::encode(q.peer), error = %e,
+                            "A5-HOLD: inbound mirror not truncated — RAM and disk diverged");
+                    }
+                }
+            }
+            if restored > 0 || refused > 0 {
+                info!(
+                    restored,
+                    refused, "A5-HOLD: held inbound survived a restart"
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "A5-HOLD: held-inbound mirror not read"),
     }
 }
 
