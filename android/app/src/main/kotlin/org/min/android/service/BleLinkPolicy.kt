@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentMap
+import org.min.android.AddressWidth
+import uniffi.min_ffi.NodeApi
+
+/**
+ * `BLE-GATT-READ-IGNORES-OFFSET`: the tail of the characteristic value for ATT
+ * READ_BLOB. `null` means the offset is past the end of the value, so the response goes out as
+ * `GATT_INVALID_OFFSET`, not silently the start of the buffer again.
+ *
+ * A separate function, not an expression in the callback: the callback pulls in the BLE stack and
+ * cannot be unit-tested, while the offset arithmetic can be (same trick as
+ * [BleChallengeStateMachine], extracted from this file for the test).
+ */
+internal fun attReadSlice(value: ByteArray, offset: Int): ByteArray? =
+    if (offset < 0 || offset > value.size) null else value.copyOfRange(offset, value.size)
+
+/** Identity hash in lowercase hex. Kept apart from the [BleRadioManager] member so that
+ *  extracted decisions do not pull the class (and with it the BLE stack) into unit tests. */
+internal fun ByteArray.bleIdHex(): String = joinToString("") { "%02x".format(it) }
+
+/**
+ * `BLE-IDENTITY-CHAR-WORLD-READABLE`: a one-off label for the GATT connection
+ * instead of the stable `ownId`. Minted EXACTLY once per `deviceAddr` (via
+ * [cache]) and then returned with the same value. Otherwise repeated READs of the
+ * Identity char at different offsets ([attReadSlice]) would slice DIFFERENT buffers, and
+ * the first write to RX and the later read of the Identity char on the same connection
+ * would disagree.
+ *
+ * A pure function for testing (same trick as [attReadSlice],
+ * [registerAuthedServerPeer]): the caller supplies [mint] and [cache] itself,
+ * so the source of randomness is checked without the BLE stack.
+ */
+internal fun linkLabel(
+    deviceAddr: String,
+    mint: () -> ByteArray,
+    cache: MutableMap<String, ByteArray>,
+): ByteArray = cache.getOrPut(deviceAddr, mint)
+
+/**
+ * The real source of [linkLabel]: `SecureRandom`, width
+ * [AddressWidth.BYTES] (the same width `ownId` had, so `attReadSlice`/
+ * `warnIdentityLength`/`BLE-IDENTITY-CHAR-MTU` stay unaffected).
+ */
+internal fun mintLinkLabel(): ByteArray =
+    ByteArray(AddressWidth.BYTES).also { SecureRandom().nextBytes(it) }
+
+/**
+ * `BLE-EGRESS-NO-AUTH-GATE`, central side: may an outgoing chunk be written to the
+ * RX of a peer we connected to?
+ *
+ * The old pump asked nothing about this: authentication gated receiving but not
+ * sending, so the node's traffic went to a side that had not proven it owns the key.
+ * The decision was moved out of the pump, because the pump pulls in `NodeApi` and GATT,
+ * while the question itself is pure (same trick as [attReadSlice]).
+ */
+internal fun egressToLinkedPeripheralAllowed(
+    auth: BleChallengeStateMachine,
+    deviceAddr: String,
+): Boolean = auth.centralIsAuthed(deviceAddr)
+
+/**
+ * `BLE-EGRESS-NO-AUTH-GATE`, peripheral side: may a NOTIFY be sent to a
+ * central that connected to us?
+ *
+ * A CCCD subscription (`subscribed`) proves nothing: anyone who can reach the GATT
+ * server can set it. The previous revision looked at that alone.
+ */
+internal fun egressToSubscribedCentralAllowed(
+    auth: BleChallengeStateMachine,
+    deviceAddr: String,
+    subscribed: Boolean,
+): Boolean = subscribed && auth.peripheralIsAuthed(deviceAddr)
+
+/**
+ * `BLE-UNBOUNDED-CONCURRENT-DIAL`: whether to open one more central connection.
+ *
+ * `activeLinks` = links being dialed + links already established. Without a cap, a dense air
+ * opened as many GATT clients as it managed to scan, and the Android stack
+ * started returning `status=133` and dropped the live links as well.
+ *
+ * `BLE-MAC-ARBITRATION-DEAD`: the decision deliberately has **no** MAC input. The
+ * ordering "the smaller MAC initiates connect" was here, but it was not an arbitration:
+ * `BluetoothAdapter.getAddress()` returns a constant to our own app, while a neighbour's
+ * address is real and rotates.
+ */
+internal fun shouldDialPeer(
+    alreadyConnected: Boolean,
+    activeLinks: Int,
+    maxLinks: Int,
+): Boolean = !alreadyConnected && activeLinks < maxLinks
+
+/** `BLE-PREPARED-WRITE-UNHANDLED`: what to do with a fragment of an ATT write. */
+internal enum class BleWriteDisposition {
+    /** A normal write: we run the protocol. */
+    PROCESS,
+
+    /** Prepared write: queued in the controller until EXECUTE. Our protocol does not use long
+     *  writes, so we answer `GATT_REQUEST_NOT_SUPPORTED`.
+     *  The previous revision executed such a fragment at once, as a plain
+     *  write, so the protocol went through twice and in the wrong order. */
+    REJECT_UNSUPPORTED,
+}
+
+internal fun preparedWriteDisposition(preparedWrite: Boolean): BleWriteDisposition =
+    if (preparedWrite) BleWriteDisposition.REJECT_UNSUPPORTED else BleWriteDisposition.PROCESS
+
+/** `BLE-IDENTITY-CHAR-MTU`: what to do with the link after a failed MTU negotiation. */
+internal enum class MtuFailureDisposition {
+    /** `mtu` still carries `idLen` bytes in the READ response, so we carry on as usual. */
+    PROCEED,
+
+    /** The identity char is guaranteed to be cut at this MTU, so carrying the link on to
+     *  `discoverServices()`/`readCharacteristic()` is pointless: it spends two
+     *  round-trips on an outcome that is already known here. */
+    DISCONNECT,
+}
+
+/**
+ * `BLE-IDENTITY-CHAR-MTU`: the outcome is already known in `onMtuChanged`, not via
+ * two callbacks on a truncated `onCharacteristicRead`. We compute it here, with a
+ * direct function rather than only a log line, so the behaviour is checkable by a test.
+ */
+internal fun mtuFailureDisposition(mtu: Int, idLen: Int): MtuFailureDisposition =
+    if (BleRadioManager.maxReadPayload(mtu) < idLen) {
+        MtuFailureDisposition.DISCONNECT
+    } else {
+        MtuFailureDisposition.PROCEED
+    }
+
+/**
+ * Registering the peer in the outgoing routing map AFTER the FSM has recognised
+ * the connection as `Authed`. Extracted into its own function for the same reason as
+ * the other decisions in this file: the `put` itself cannot be checked on a device,
+ * while the question "should we even get here?" has the answer yes
+ * (`BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION-GATE-IS-FREE`).
+ *
+ * The function gates nothing itself: it does what the inline statement
+ * `serverDeviceById[peer.toHex()] = device` used to do (an unconditional `put` that
+ * evicts the previous entry under this key). The gate lives in the CALLER: before the fix
+ * for `SEC-BLE-SYMMETRIC-AUTH`, the caller reached this point having proven only ITS OWN
+ * identity (the peripheral answered the central's challenge), while the central's identity,
+ * the claimed `peerIdHex`, was not checked at all. It returns the evicted entry (or `null`),
+ * so the caller and the tests see the price of the call as a number,
+ * not as "fell / did not fall".
+ */
+internal fun <D : Any> registerAuthedServerPeer(
+    peerIdHex: String,
+    device: D,
+    serverDeviceById: ConcurrentMap<String, D>,
+): D? = serverDeviceById.put(peerIdHex, device)
+
+/**
+ * Analysis of a disconnect on the server-side (peripheral) leg. Returns the id of the peer
+ * whose disconnect must be reported to the core, or `null`.
+ *
+ * Three backlog lines converge here:
+ * * `BLE-PEER-DISCONNECT-UNAUTHENTICATED` — we notify the core only if the peer was
+ *   authenticated. The old condition checked `peer != null`, i.e. what the neighbour itself
+ *   wrote first with an `ID_LEN`-byte write. An unauthenticated neighbour's disconnect
+ *   dropped the victim's live link. The FSM response is read **before**
+ *   `forgetPeripheral`, otherwise it has already been erased.
+ * * `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION` — only **its own** pair is removed from the
+ *   routing map (two-argument `remove`), otherwise the entry of a peer whose id this
+ *   neighbour claimed as its own would go too.
+ * * `BLE-MTU-MAPS-NEVER-EVICTED` — `serverMtu` loses the address here; previously there was
+ *   no `remove` on any path, and the map grew with a rotating RPA.
+ *
+ * Generalised over the device type, so that the test can substitute a string for
+ * `BluetoothDevice`.
+ */
+internal fun <D : Any> serverDisconnectCleanup(
+    deviceAddr: String,
+    device: D,
+    auth: BleChallengeStateMachine,
+    serverPeerByAddr: MutableMap<String, ByteArray>,
+    serverSubscribed: MutableMap<String, Boolean>,
+    serverAuthRespSubscribed: MutableMap<String, Boolean>,
+    serverMtu: MutableMap<String, Int>,
+    serverDeviceById: ConcurrentMap<String, D>,
+): ByteArray? {
+    val wasAuthed = auth.peripheralIsAuthed(deviceAddr)
+    val peer = serverPeerByAddr.remove(deviceAddr)
+    serverSubscribed.remove(deviceAddr)
+    serverAuthRespSubscribed.remove(deviceAddr)
+    serverMtu.remove(deviceAddr)
+    auth.forgetPeripheral(deviceAddr)
+    if (peer == null || !wasAuthed) return null
+    serverDeviceById.remove(peer.bleIdHex(), device)
+    return peer
+}
+
+/**
+ * Analysis of a disconnect on the central leg. Returns the proven peer id (hex), or
+ * `null` if the connection never reached `Authed` or never held that peer's slot.
+ *
+ * `BLE-MTU-MAPS-NEVER-EVICTED` — `pendingMtu` had no `remove` at all.
+ * `BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID` — the identity is taken from the state of this
+ * connection, not from a reverse lookup in a map keyed by the claimed id.
+ * TASK-277 — a connection refused by [claimCentralLabel] is authed under a label
+ * another link holds; reporting that label down would drop the live link's TX and
+ * tell the core the live peer left.
+ */
+internal fun <G : Any> centralDisconnectCleanup(
+    deviceAddr: String,
+    gatt: G,
+    auth: BleChallengeStateMachine,
+    dialing: MutableMap<String, Boolean>,
+    pendingChallengeNonce: MutableMap<String, ByteArray>,
+    pendingPeerId: MutableMap<String, ByteArray>,
+    pendingMtu: MutableMap<String, Int>,
+    centralGatts: ConcurrentMap<String, G>,
+): String? {
+    dialing.remove(deviceAddr)
+    pendingChallengeNonce.remove(deviceAddr)
+    pendingPeerId.remove(deviceAddr)
+    pendingMtu.remove(deviceAddr)
+    val peerHex = auth.centralAuthedPeer(deviceAddr)
+    auth.forgetCentral(deviceAddr)
+    if (peerHex == null || !centralGatts.remove(peerHex, gatt)) return null
+    return peerHex
+}
+
+/**
+ * TASK-277: take the central slot for [peerHex], the label the peripheral presented.
+ * The label is not ours to mint, so a second connection presenting a label overheard
+ * on the air must not take the slot of the link that holds it: the first holder
+ * stays, and `false` tells the caller to drop the newcomer.
+ */
+internal fun <G : Any> claimCentralLabel(
+    centralGatts: ConcurrentMap<String, G>,
+    peerHex: String,
+    gatt: G,
+): Boolean {
+    val holder = centralGatts.putIfAbsent(peerHex, gatt)
+    return holder == null || holder === gatt
+}
