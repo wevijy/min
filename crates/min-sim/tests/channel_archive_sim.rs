@@ -57,6 +57,7 @@ fn spawn_node(
     name: &str,
     iface: min_sim::SimInterface,
     archive_quota: Option<i64>,
+    stamp_cost: u32,
     store: Store,
 ) -> (Node, [u8; ADDRESS_LEN]) {
     let me = PrivateIdentity::generate();
@@ -69,7 +70,7 @@ fn spawn_node(
     config.channels.card_stamp_cost = CARD_STAMP_COST;
     if let Some(quota) = archive_quota {
         config.propagation.enabled = true;
-        config.propagation.stamp_cost = STAMP_COST;
+        config.propagation.stamp_cost = stamp_cost;
         config.propagation.archive_bytes_per_channel = quota;
     }
     let cancel = CancellationToken::new();
@@ -104,6 +105,15 @@ fn spawn_line(quota: i64) -> (min_sim::SimNet, Vec<Node>, [u8; ADDRESS_LEN]) {
 }
 
 fn spawn_line_with(quota: i64, store_b: Store) -> (min_sim::SimNet, Vec<Node>, [u8; ADDRESS_LEN]) {
+    spawn_line_costing(quota, STAMP_COST, store_b)
+}
+
+/// The line with P asking `stamp_cost` for an upload.
+fn spawn_line_costing(
+    quota: i64,
+    stamp_cost: u32,
+    store_b: Store,
+) -> (min_sim::SimNet, Vec<Node>, [u8; ADDRESS_LEN]) {
     let scenario = Scenario {
         seed: 158,
         nodes: 3,
@@ -130,9 +140,15 @@ fn spawn_line_with(quota: i64, store_b: Store) -> (min_sim::SimNet, Vec<Node>, [
     let (net, ifaces) = scenario.build().expect("valid Line scenario");
     let mut ifaces = ifaces.into_iter();
     let memory = || Store::open_in_memory().unwrap();
-    let (a, _) = spawn_node("alice", ifaces.next().unwrap(), None, memory());
-    let (p, archive) = spawn_node("pn", ifaces.next().unwrap(), Some(quota), memory());
-    let (b, _) = spawn_node("bob", ifaces.next().unwrap(), None, store_b);
+    let (a, _) = spawn_node("alice", ifaces.next().unwrap(), None, stamp_cost, memory());
+    let (p, archive) = spawn_node(
+        "pn",
+        ifaces.next().unwrap(),
+        Some(quota),
+        stamp_cost,
+        memory(),
+    );
+    let (b, _) = spawn_node("bob", ifaces.next().unwrap(), None, stamp_cost, store_b);
     (net, vec![a, p, b], archive)
 }
 
@@ -255,20 +271,7 @@ async fn publish_and_archive(
     archive: [u8; ADDRESS_LEN],
     body: &[u8],
 ) {
-    a.cmd_tx
-        .send(NodeCommand::PublishChannelPost {
-            destination_hash: channel,
-            publisher: key.clone(),
-            body: body.to_vec(),
-        })
-        .await
-        .unwrap();
-    let post = wait_for(&mut a.ev_rx, "ChannelPostPublished", |e| match e {
-        NodeEvent::ChannelPostPublished { post, .. } => Some(post),
-        NodeEvent::ChannelPostRefused { reason, .. } => panic!("post refused: {reason}"),
-        _ => None,
-    })
-    .await;
+    let post = publish(a, channel, key, body).await;
     a.cmd_tx
         .send(NodeCommand::ArchiveChannelPost {
             destination_hash: channel,
@@ -418,4 +421,115 @@ async fn an_empty_archive_lists_no_channel() {
     let (catalog, with_card, _) = catalog_after(0).await;
     assert!(catalog.is_empty(), "{catalog:?}");
     assert!(with_card.is_empty(), "{with_card:?}");
+}
+
+/// TASK-279 (`STAMP-AWAIT-STALLS-NODE-LOOP`) arm. The archive stamp is real
+/// work at [`STALL_STAMP_COST`]: seconds of a core. While it is worked A
+/// gets a second command, a publish that needs no network; its answer is
+/// timed on the wall clock against the archive verdict, which cannot come
+/// before the stamp is done. A loop that awaits the stamp answers the probe
+/// only after it, so the two times are nearly equal; a loop that works the
+/// stamp off itself answers at once.
+///
+/// Virtual time stands still while a blocking task runs (tokio inhibits
+/// auto-advance), so the wall clock is the only instrument. A stamp that
+/// happened to be found fast says nothing either way: such an attempt is
+/// discarded and the arm retries with the next post, up to
+/// [`STALL_ATTEMPTS`] times.
+#[tokio::test(start_paused = true)]
+#[allow(clippy::print_stdout)]
+async fn the_node_answers_while_an_archive_stamp_is_worked() {
+    let (_net, mut nodes, archive) =
+        spawn_line_costing(0, STALL_STAMP_COST, Store::open_in_memory().unwrap());
+    settle().await;
+    let key = Arc::new(PrivateIdentity::generate());
+    let card = card(&key);
+    let channel = host(&mut nodes[0], &key, &card).await;
+    let a = &mut nodes[0];
+    let mut measured = Vec::new();
+    for attempt in 0..STALL_ATTEMPTS {
+        let post = publish(a, channel, &key, &body(2 * attempt)).await;
+        let started = std::time::Instant::now();
+        a.cmd_tx
+            .send(NodeCommand::ArchiveChannelPost {
+                destination_hash: channel,
+                node: archive,
+                post,
+            })
+            .await
+            .unwrap();
+        a.cmd_tx
+            .send(NodeCommand::PublishChannelPost {
+                destination_hash: channel,
+                publisher: key.clone(),
+                body: body(2 * attempt + 1),
+            })
+            .await
+            .unwrap();
+        let (mut probe, mut verdict) = (None, None);
+        while probe.is_none() || verdict.is_none() {
+            let event = tokio::time::timeout(STEP, a.ev_rx.recv())
+                .await
+                .expect("probe and verdict within a step")
+                .expect("events closed");
+            match event {
+                NodeEvent::ChannelPostPublished { .. } => probe = Some(started.elapsed()),
+                NodeEvent::ChannelPostArchived { node, .. } if node == archive => {
+                    verdict = Some(started.elapsed())
+                }
+                NodeEvent::ChannelArchiveFailed { reason, .. } => {
+                    panic!("archive failed: {reason}")
+                }
+                _ => {}
+            }
+        }
+        let (probe, verdict) = (probe.unwrap(), verdict.unwrap());
+        println!("TASK-279 attempt {attempt}: probe {probe:?}, archive verdict {verdict:?}");
+        measured.push((probe, verdict));
+        if verdict < STALL_FLOOR {
+            continue;
+        }
+        assert!(
+            probe * 4 < verdict,
+            "the node answered the probe only {probe:?} after it was sent, the stamp took \
+             {verdict:?}: the loop waited for the stamp"
+        );
+        shutdown(nodes).await;
+        return;
+    }
+    panic!("inconclusive: every stamp was found under {STALL_FLOOR:?}: {measured:?}");
+}
+
+/// Price of the archive stamp in the TASK-279 arm: seconds of work on one
+/// desktop core (measured 0.65-2.53 s at 14 in a debug build, seven runs).
+const STALL_STAMP_COST: u32 = 15;
+/// A verdict faster than this means the stamp was found by luck: the attempt
+/// is not a measurement.
+const STALL_FLOOR: Duration = Duration::from_millis(300);
+/// Attempts of the TASK-279 arm. The search for a stamp is geometric, so one
+/// attempt falls under the floor with probability about 1 - e^(-floor/mean);
+/// three make an inconclusive run rare.
+const STALL_ATTEMPTS: u8 = 3;
+
+/// Publish `body` on A; the sealed post.
+async fn publish(
+    a: &mut Node,
+    channel: [u8; ADDRESS_LEN],
+    key: &Arc<PrivateIdentity>,
+    body: &[u8],
+) -> Vec<u8> {
+    a.cmd_tx
+        .send(NodeCommand::PublishChannelPost {
+            destination_hash: channel,
+            publisher: key.clone(),
+            body: body.to_vec(),
+        })
+        .await
+        .unwrap();
+    wait_for(&mut a.ev_rx, "ChannelPostPublished", |e| match e {
+        NodeEvent::ChannelPostPublished { post, .. } => Some(post),
+        NodeEvent::ChannelPostRefused { reason, .. } => panic!("post refused: {reason}"),
+        _ => None,
+    })
+    .await
 }

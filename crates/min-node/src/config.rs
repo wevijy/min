@@ -856,7 +856,8 @@ pub const DEFAULT_STAMP_COST: u32 = 10;
 /// `generate_envelope_stamp` spins a `loop` with no iteration limit. That is,
 /// a declared 257 or above is not "expensive" but infeasible, with zero
 /// probability of exit: the `spawn_blocking` thread burns a core forever (on a phone
-/// that is the battery), and the result is awaited with `.await` right in the `node_loop` arm.
+/// that is the battery). The loop itself no longer waits for it (TASK-279), but the
+/// send would never finish.
 ///
 /// **Value = 16**: the LXMF reference maximum (`PROPAGATION_COST`) and the upper
 /// point of the measured scale of [`PropagationConfig::stamp_cost`]: 22.4 s on one core

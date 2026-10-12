@@ -317,57 +317,100 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
             return false;
         }
     };
-    // PoW takes seconds and must go off the runtime: exactly the case for which
-    // `spawn_blocking` exists. The envelope is already assembled, so the work is computed over
-    // its final bytes and the tail is appended to them.
-    let envelope = if stamped_upload {
-        // G6: the PRICE is set by the NODE, not by our config. The config remains the fallback
-        // for nodes whose card carries no PN fields (an old node or another implementation).
-        let cost = node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost);
-        // `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: the price is declared by a FOREIGN node
-        // (`pn_announce::decode` takes the `u32` as it is), and until this check nothing bounded
-        // it. Above 256 a stamp does not exist at all (`stamp::stamp_valid` is unconditionally
-        // false), and `generate_envelope_stamp` is a `loop` without an iteration limit: a pool
-        // thread would burn the core forever, and `node_loop` would stall on its `.await`. The
-        // `spawn_blocking` cannot be cancelled, so the ENTRY is cured, not the call: above the
-        // ceiling we simply do not upload, and the caller tells the user an honest `Failed`.
-        if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
-            warn!(
-                send_id = %item.send_id,
-                announced = cost,
-                max = crate::config::MAX_ACCEPTED_STAMP_COST,
-                "PKT-F10d G6: node asks a price above the ceiling — upload not made"
-            );
-            return false;
-        }
-        if node_stamp_cost.is_some_and(|c| c != propagation_cfg.stamp_cost) {
-            info!(
-                announced = cost,
-                configured = propagation_cfg.stamp_cost,
-                "PKT-F10d G6: paying the price the node announced, not our own"
-            );
-        }
-        let material = crate::stamp::envelope_stamp_material(&envelope);
-        let stamp = match tokio::task::spawn_blocking(move || {
-            crate::stamp::generate_envelope_stamp(&material, cost)
-        })
-        .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(send_id = %item.send_id, error = %e,
-                        "P3-C.2: stamp generation join failed — honest Failed");
-                return false;
-            }
-        };
-        let mut stamped = envelope;
-        stamped.extend_from_slice(&stamp);
-        stamped
-    } else {
-        envelope
+    let upload = StampedUpload {
+        envelope,
+        send_id: item.send_id.to_string(),
+        outbox_id: item.outbox_id,
+        recipient,
+        node_dest,
     };
+    if !stamped_upload {
+        return upload_envelope(
+            upload,
+            clock,
+            my_lxmf_dest,
+            store,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+    }
+    // G6: the PRICE is set by the NODE, not by our config. The config remains the fallback
+    // for nodes whose card carries no PN fields (an old node or another implementation).
+    let cost = node_stamp_cost.unwrap_or(propagation_cfg.stamp_cost);
+    // `OFFLINE-STAMP-COST-FROM-NODE-UNBOUNDED`: the price is declared by a FOREIGN node
+    // (`pn_announce::decode` takes the `u32` as it is), and until this check nothing bounded
+    // it. Above 256 a stamp does not exist at all (`stamp::stamp_valid` is unconditionally
+    // false), and `generate_envelope_stamp` is a `loop` without an iteration limit: a pool
+    // thread would burn the core forever. The `spawn_blocking` cannot be cancelled, so the
+    // ENTRY is cured, not the call: above the ceiling we simply do not upload, and the row
+    // stays queued.
+    if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
+        warn!(
+            send_id = %item.send_id,
+            announced = cost,
+            max = crate::config::MAX_ACCEPTED_STAMP_COST,
+            "PKT-F10d G6: node asks a price above the ceiling — upload not made"
+        );
+        return false;
+    }
+    if node_stamp_cost.is_some_and(|c| c != propagation_cfg.stamp_cost) {
+        info!(
+            announced = cost,
+            configured = propagation_cfg.stamp_cost,
+            "PKT-F10d G6: paying the price the node announced, not our own"
+        );
+    }
+    // TASK-279: the PoW takes seconds, and it is worked off the loop; the stamp arm of
+    // `node_loop` finishes the upload ([`upload_envelope`]). The envelope is already
+    // assembled, so the work is computed over its final bytes and the tail is appended
+    // to them. `true` here means "the upload is under way", the same as a raised leg.
+    if state.propagation.stamps.uploading(upload.outbox_id) {
+        debug!(
+            outbox_id = upload.outbox_id,
+            "P3-C.2: the stamp of this row is being worked"
+        );
+        return true;
+    }
+    let material = crate::stamp::envelope_stamp_material(&upload.envelope);
+    state
+        .propagation
+        .stamps
+        .spawn(vec![material], cost, FollowUp::Upload(upload));
+    true
+}
+
+/// TASK-279: an offline upload sealed and waiting for its stamp, or, unstamped,
+/// going at once.
+pub(super) struct StampedUpload {
+    pub(super) envelope: Vec<u8>,
+    pub(super) send_id: String,
+    pub(super) outbox_id: i64,
+    recipient: [u8; ADDRESS_LEN],
+    node_dest: [u8; ADDRESS_LEN],
+}
+
+/// The upload leg of P3-C.2 once the envelope is final (stamped when the node
+/// charges). `true`: the leg to the node is raised.
+pub(super) async fn upload_envelope<T: Transport>(
+    upload: StampedUpload,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    let StampedUpload {
+        envelope,
+        send_id,
+        outbox_id,
+        recipient,
+        node_dest,
+    } = upload;
     if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
-        warn!(send_id = %item.send_id, len = envelope.len(),
+        warn!(send_id = %send_id, len = envelope.len(),
             "P3-C.2: PQ envelope exceeds Resource MAX_EFFICIENT_SIZE — honest Failed");
         return false;
     }
@@ -377,15 +420,15 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
     // the upgrade. TTL RESOURCE_LINK_TTL: no LP → an honest Failed (GC tick), NOT a
     // classic-opportunistic leak.
     if let Err(e) = store.outbox_update_payload(
-        item.outbox_id,
+        outbox_id,
         &envelope,
         min_store::outbox::PayloadKind::PropagationEnvelope,
     ) {
-        warn!(error = %e, outbox_id = item.outbox_id,
+        warn!(error = %e, outbox_id,
             "P3-C.2: outbox_update_payload failed");
     }
-    if let Err(e) = store.outbox_promote_to_in_flight(item.outbox_id) {
-        warn!(error = %e, outbox_id = item.outbox_id,
+    if let Err(e) = store.outbox_promote_to_in_flight(outbox_id) {
+        warn!(error = %e, outbox_id,
             "P3-C.2: outbox_promote_to_in_flight failed");
     }
 
@@ -410,11 +453,10 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
         &state.paths.path_table,
         store,
     );
-    let send_id = item.send_id.to_string();
     let leg = crate::client_channel::ClientLeg::Upload {
         envelope,
         send_id: send_id.clone(),
-        outbox_id: item.outbox_id,
+        outbox_id,
     };
     match client_channel::open(
         node_dest,

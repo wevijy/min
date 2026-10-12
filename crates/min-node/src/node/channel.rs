@@ -573,12 +573,11 @@ pub(super) async fn pull<T: Transport>(
 /// `NodeCommand::ArchiveChannelPost`: upload a post of a hosted channel to
 /// the archive of `node`, stamped at the price the node announced (our own
 /// `stamp_cost` when it announced none).
-pub(super) async fn archive<T: Transport>(
+pub(super) fn archive(
     channel: [u8; ADDRESS_LEN],
     node: [u8; ADDRESS_LEN],
     post: Vec<u8>,
     propagation: &crate::config::PropagationConfig,
-    transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
@@ -614,18 +613,60 @@ pub(super) async fn archive<T: Transport>(
     if cost > crate::config::MAX_ACCEPTED_STAMP_COST {
         return fail(format!("the node asks for stamp cost {cost}"));
     }
+    // TASK-279: the work is done off the loop; `finish_archive` uploads.
     let material = crate::stamp::envelope_stamp_material(&body);
-    let stamp = match tokio::task::spawn_blocking(move || {
-        crate::stamp::generate_envelope_stamp(&material, cost)
-    })
-    .await
-    {
-        Ok(stamp) => stamp,
-        Err(e) => return fail(format!("stamp work failed: {e}")),
+    let archive = StampedArchive {
+        channel,
+        node,
+        link_key,
+        body,
     };
-    let mut upload = body;
-    upload.extend_from_slice(&stamp);
-    let purpose = Purpose::Archive { node, upload };
+    state
+        .propagation
+        .stamps
+        .spawn(vec![material], cost, FollowUp::Archive(archive));
+}
+
+/// TASK-279: an archive upload waiting for its stamp.
+pub(super) struct StampedArchive {
+    channel: [u8; ADDRESS_LEN],
+    node: [u8; ADDRESS_LEN],
+    link_key: [u8; 64],
+    body: Vec<u8>,
+}
+
+/// The stamp of `archive` is worked: upload the stamped body to the node.
+pub(super) async fn finish_archive<T: Transport>(
+    archive: StampedArchive,
+    stamps: Result<Vec<[u8; crate::stamp::STAMP_SIZE]>, String>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let StampedArchive {
+        channel,
+        node,
+        link_key,
+        mut body,
+    } = archive;
+    let stamp = match stamps.as_deref() {
+        Ok([stamp]) => *stamp,
+        other => {
+            let reason = format!("stamp work failed: {:?}", other.err());
+            warn!(%reason, "CHANNEL-S3: post not archived");
+            emit(
+                events_tx,
+                NodeEvent::ChannelArchiveFailed {
+                    destination_hash: channel,
+                    node,
+                    reason,
+                },
+            );
+            return;
+        }
+    };
+    body.extend_from_slice(&stamp);
+    let purpose = Purpose::Archive { node, upload: body };
     start(
         channel, node, link_key, purpose, transport, events_tx, state,
     )

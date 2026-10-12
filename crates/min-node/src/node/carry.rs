@@ -112,19 +112,22 @@ pub(super) async fn raise_waiting_carries<T: Transport>(
 /// envelope was sealed once; a node that charges a stamp gets its stamped
 /// body (`stamped_body_of`) with the work paid over it.
 ///
-/// TASK-245: `true` when the client leg to the node opened with them; the
-/// group copies parked for a member who showed no life go the same way.
+/// TASK-245: the group copies parked for a member who showed no life go the
+/// same way, and `report` tells their fate once it is known: when the client
+/// leg to the node opened with them, or did not. TASK-279: with a stamp that
+/// is after the work, in the loop's stamp arm.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn carry_via_node<T: Transport>(
     dest: [u8; ADDRESS_LEN],
     carried_envelopes: Vec<Vec<u8>>,
+    report: Option<ParkReport>,
     clock: Clock,
     propagation_cfg: &crate::config::PropagationConfig,
     my_lxmf_dest: &Destination,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
-) -> bool {
+) {
     let held = carried_envelopes.len();
     let (node_hash, node_stamp_cost) =
         match propagation_node(dest, &state.paths.path_table, propagation_cfg) {
@@ -137,7 +140,7 @@ pub(super) async fn carry_via_node<T: Transport>(
                     "TASK-170: direct Link got no proof and no storage node takes the envelopes"
                 );
                 client_channel::note_carry_lost(events_tx, held);
-                return false;
+                return report_parked(events_tx, dest, report, false);
             }
         };
     let stamped = propagation_cfg.upload_auth == crate::config::UploadAuth::Stamp;
@@ -149,36 +152,99 @@ pub(super) async fn carry_via_node<T: Transport>(
             "TASK-170: the storage node asks a stamp above the cap, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, held);
-        return false;
+        return report_parked(events_tx, dest, report, false);
     }
-    let mut envelopes = Vec::with_capacity(held);
-    for envelope in carried_envelopes {
-        let envelope = if stamped {
-            let Some(mut body) = min_ratchet::offline_envelope::stamped_body_of(&envelope) else {
-                client_channel::note_carry_lost(events_tx, 1);
-                continue;
-            };
-            let material = crate::stamp::envelope_stamp_material(&body);
-            match tokio::task::spawn_blocking(move || {
-                crate::stamp::generate_envelope_stamp(&material, cost)
-            })
-            .await
-            {
-                Ok(stamp) => body.extend_from_slice(&stamp),
-                Err(e) => {
-                    warn!(error = %e, "TASK-170: carry stamp join failed");
-                    client_channel::note_carry_lost(events_tx, 1);
-                    continue;
-                }
-            }
-            body
-        } else {
-            envelope
+    if !stamped {
+        let carry = StampedCarry {
+            dest,
+            node_hash,
+            bodies: carried_envelopes,
+            report,
         };
-        envelopes.push(envelope);
+        return open_carry(carry, clock, my_lxmf_dest, transport, events_tx, state).await;
     }
+    let mut bodies = Vec::with_capacity(held);
+    for envelope in carried_envelopes {
+        match min_ratchet::offline_envelope::stamped_body_of(&envelope) {
+            Some(body) => bodies.push(body),
+            None => client_channel::note_carry_lost(events_tx, 1),
+        }
+    }
+    if bodies.is_empty() {
+        return report_parked(events_tx, dest, report, false);
+    }
+    let materials = bodies
+        .iter()
+        .map(|body| crate::stamp::envelope_stamp_material(body))
+        .collect();
+    let carry = StampedCarry {
+        dest,
+        node_hash,
+        bodies,
+        report,
+    };
+    state
+        .propagation
+        .stamps
+        .spawn(materials, cost, FollowUp::Carry(carry));
+}
+
+/// TASK-279: envelopes to carry via `node_hash`, waiting for their stamps
+/// (or, unstamped, going at once).
+pub(super) struct StampedCarry {
+    dest: [u8; ADDRESS_LEN],
+    node_hash: [u8; ADDRESS_LEN],
+    bodies: Vec<Vec<u8>>,
+    report: Option<ParkReport>,
+}
+
+/// TASK-245: the group copies a parked carry stands for.
+pub(super) struct ParkReport {
+    copies: Vec<(Vec<u8>, i64)>,
+}
+
+/// The stamps of `carry` are worked: append each to its body and carry them.
+pub(super) async fn finish_carry<T: Transport>(
+    mut carry: StampedCarry,
+    stamps: Result<Vec<[u8; crate::stamp::STAMP_SIZE]>, String>,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    match stamps {
+        Ok(stamps) if stamps.len() == carry.bodies.len() => {
+            for (body, stamp) in carry.bodies.iter_mut().zip(stamps) {
+                body.extend_from_slice(&stamp);
+            }
+        }
+        other => {
+            warn!(outcome = ?other.err(), "TASK-170: carry stamp work failed");
+            client_channel::note_carry_lost(events_tx, carry.bodies.len());
+            return report_parked(events_tx, carry.dest, carry.report, false);
+        }
+    }
+    open_carry(carry, clock, my_lxmf_dest, transport, events_tx, state).await;
+}
+
+/// Raise the client leg to the node with the final envelopes of `carry`.
+async fn open_carry<T: Transport>(
+    carry: StampedCarry,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let StampedCarry {
+        dest,
+        node_hash,
+        bodies: envelopes,
+        report,
+    } = carry;
     if envelopes.is_empty() {
-        return false;
+        return report_parked(events_tx, dest, report, false);
     }
     let carried = envelopes.len();
     let facts = pq_upgrade::responder_facts(
@@ -207,9 +273,9 @@ pub(super) async fn carry_via_node<T: Transport>(
             "TASK-170: no post-quantum Link to the storage node, envelopes not carried"
         );
         client_channel::note_carry_lost(events_tx, carried);
-        return false;
+        return report_parked(events_tx, dest, report, false);
     }
-    true
+    report_parked(events_tx, dest, report, true);
 }
 
 /// TASK-245: the group copies to a member who showed no life since they
@@ -243,43 +309,60 @@ pub(super) async fn park_on_node<T: Transport>(
             })
             .collect();
         let envelopes = park_envelopes(me, peer, parked.resend, events_tx, now_ms, state);
-        let on_node = !envelopes.is_empty()
-            && carry_via_node(
-                peer,
-                envelopes,
-                clock,
-                propagation_cfg,
-                my_lxmf_dest,
-                transport,
-                events_tx,
-                state,
-            )
-            .await;
-        if let Some(sink) = events_tx {
-            sink.note_group_parked(on_node, copies.len());
+        let report = Some(ParkReport { copies });
+        if envelopes.is_empty() {
+            report_parked(events_tx, peer, report, false);
+            continue;
         }
-        info!(
-            dest = %hex::encode(peer),
-            copies = copies.len(),
-            on_node,
-            "TASK-245: group copies to a member with no life parked on a storage node"
+        carry_via_node(
+            peer,
+            envelopes,
+            report,
+            clock,
+            propagation_cfg,
+            my_lxmf_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+    }
+}
+
+/// TASK-245: the fate of the parked group copies `report` names, once known.
+fn report_parked(
+    events_tx: &Option<EventSink>,
+    peer: [u8; ADDRESS_LEN],
+    report: Option<ParkReport>,
+    on_node: bool,
+) {
+    let Some(ParkReport { copies }) = report else {
+        return;
+    };
+    if let Some(sink) = events_tx {
+        sink.note_group_parked(on_node, copies.len());
+    }
+    info!(
+        dest = %hex::encode(peer),
+        copies = copies.len(),
+        on_node,
+        "TASK-245: group copies to a member with no life parked on a storage node"
+    );
+    let status = if on_node {
+        crate::events::GroupCopy::OnNode
+    } else {
+        crate::events::GroupCopy::Lost
+    };
+    for (group_id, msg_ts_ms) in copies {
+        emit(
+            events_tx,
+            NodeEvent::GroupCopyStatus {
+                group_id,
+                msg_ts_ms,
+                member_dest_hash: peer,
+                status,
+            },
         );
-        let status = if on_node {
-            crate::events::GroupCopy::OnNode
-        } else {
-            crate::events::GroupCopy::Lost
-        };
-        for (group_id, msg_ts_ms) in copies {
-            emit(
-                events_tx,
-                NodeEvent::GroupCopyStatus {
-                    group_id,
-                    msg_ts_ms,
-                    member_dest_hash: peer,
-                    status,
-                },
-            );
-        }
     }
 }
 

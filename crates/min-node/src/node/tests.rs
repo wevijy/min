@@ -180,6 +180,7 @@ mod queue1_blocked_send_drops {
                 peer_table: Default::default(),
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
+                stamps: Default::default(),
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -917,6 +918,7 @@ mod node_helper_tests {
                 peer_table: Default::default(),
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
+                stamps: Default::default(),
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -3600,6 +3602,28 @@ mod node_helper_tests {
             node_stamp_cost,
         )
         .await;
+        // TASK-279: a stamped upload is finished by the loop's stamp arm once
+        // the work is done; before that no leg exists.
+        if pushed && !state.propagation.stamps.is_idle() {
+            assert!(state.client_legs.is_empty(), "no leg before the stamp");
+            let done = state
+                .propagation
+                .stamps
+                .next()
+                .await
+                .expect("the stamp job");
+            std::mem::swap(&mut state.store, &mut store);
+            super::on_stamp_done(
+                done,
+                crate::Clock::real(),
+                &my_lxmf_dest,
+                &transport,
+                &None,
+                &mut state,
+            )
+            .await;
+            std::mem::swap(&mut state.store, &mut store);
+        }
         if !pushed {
             // The refusal must be complete: neither a waiting shoulder, nor bytes sent,
             // nor a promotion of the queue row — otherwise "not uploaded" would mean
@@ -4462,6 +4486,7 @@ mod delivery_tick_establish_tests {
                 peer_table: Default::default(),
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
+                stamps: Default::default(),
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -4703,7 +4728,7 @@ mod delivery_tick_establish_tests {
         state.paths.path_table = path_table;
         state.resources.tracked_uploads = tracked;
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
-        let (_store, _registry, _needs) = delivery_tick(
+        let (store, _registry, _needs) = delivery_tick(
             clock,
             DeliveryPolicy::from_config(&crate::config::OutboxConfig {
                 offline_handoff_after_attempts: handoff_after,
@@ -4720,6 +4745,11 @@ mod delivery_tick_establish_tests {
             &mut state,
         )
         .await;
+        // TASK-279: the stamp is worked off the loop; let it finish the upload.
+        state.store = store;
+        let events = Some(EventSink::test(mpsc::channel::<NodeEvent>(16).0));
+        super::stamp_work::finish_all(clock, &my_lxmf_dest, &SilentTransport, &events, &mut state)
+            .await;
         // `LINK-PQ-ALL-LEGS`: the upload now waits for the upgrade, not for a `LinkProof`,
         // and it must be counted where it waits.
         state.client_legs.len()
@@ -4836,6 +4866,7 @@ mod prekey_rotation_tick_tests {
                 peer_table: Default::default(),
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
+                stamps: Default::default(),
             },
             pending_ratchet_links: std::collections::HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -5188,6 +5219,7 @@ mod queue_rebuild_refuses_multi_file {
                 peer_table: Default::default(),
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
+                stamps: Default::default(),
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),
@@ -8940,6 +8972,15 @@ mod pair_carry_direct_tests {
             &scene.out,
             &scene.sink,
             &PathfinderConfig::default(),
+            &mut scene.state,
+        )
+        .await;
+        // TASK-279: and the stamp arm the loop runs once the stamps are worked.
+        super::stamp_work::finish_all(
+            Clock::real(),
+            &scene.alice_dest,
+            &scene.out,
+            &scene.sink,
             &mut scene.state,
         )
         .await;

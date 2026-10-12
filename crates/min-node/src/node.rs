@@ -82,6 +82,7 @@ mod recv_resource;
 mod relay_forward;
 mod secure_establish;
 mod secure_send;
+mod stamp_work;
 mod ticks;
 
 use app_recv::*;
@@ -116,6 +117,7 @@ use relay_forward::*;
 pub(crate) use relay_forward::{RelayDupKind, RelayHopKind};
 use secure_establish::*;
 use secure_send::*;
+use stamp_work::{on_stamp_done, FollowUp};
 use ticks::{
     on_announce_tick, on_ephemeral, on_group_pending, on_kp_req_retry, on_nonce_persist,
     on_outbox_tick, on_pair_prune, on_path_gc, on_path_retry, on_prekey_rotation, on_proof_gc,
@@ -866,6 +868,8 @@ struct PropagationState {
     /// `PROP-PEER-SYNC-DRIVER` (decision F4(b)): which peer an envelope came
     /// from, in memory only, so it is not offered back to it.
     peer_origins: crate::peer_sync::PeerOrigins,
+    /// TASK-279: the proof-of-work stamps being worked off the loop.
+    stamps: stamp_work::StampWork,
 }
 
 /// Announces: rate limits, verify budget, held announces, our app data.
@@ -1577,6 +1581,7 @@ pub async fn node_loop<T: Transport>(
             peer_table,
             peer_rounds: Default::default(),
             peer_origins: Default::default(),
+            stamps: Default::default(),
         },
         pending_ratchet_links,
         pq_link_state,
@@ -1843,6 +1848,11 @@ pub async fn node_loop<T: Transport>(
         _ = held_announce_tick.tick() => {
             recv_announce::on_held_announce_release(&env, &transport, &mut state)
             .await;
+        }
+
+        // TASK-279: a stamp worked off the loop is ready; finish its send.
+        Some(done) = state.propagation.stamps.next(), if !state.propagation.stamps.is_idle() => {
+            on_stamp_done(done, clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
         }
 
         ev = transport.recv() => {

@@ -1054,6 +1054,7 @@ mod role_change_fanout_retry_tests {
                 peer_table: Default::default(),
                 peer_rounds: Default::default(),
                 peer_origins: Default::default(),
+                stamps: Default::default(),
             },
             pending_ratchet_links: HashMap::new(),
             pq_link_state: crate::pq_link::PqLinkState::new([0xC0; 32]),

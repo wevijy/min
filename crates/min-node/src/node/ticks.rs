@@ -1018,6 +1018,7 @@ pub(super) async fn on_path_retry<T: Transport>(
         super::carry_via_node(
             carry.dest,
             carry.envelopes,
+            None,
             clock,
             &config.propagation,
             my_lxmf_dest,

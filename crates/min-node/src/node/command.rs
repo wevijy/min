@@ -292,11 +292,9 @@ pub(super) async fn on_command<T: Transport>(
                 node,
                 post,
                 &config.propagation,
-                transport,
                 events_tx,
                 state,
-            )
-            .await;
+            );
         }
         // `CHANNEL-S4`: the same loop-local state.
         NodeCommand::FetchChannelCatalog { node } => {
