@@ -5,7 +5,6 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,6 +19,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import timber.log.Timber
 import uniffi.min_ffi.ChannelCursorEntry
+import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.PulledChannelPost
 
 /**
@@ -332,6 +332,66 @@ class ChannelActions internal constructor(
                 setChannelJoin(channelHex, ChannelJoinState.FAILED)
             }
         }
+    }
+
+    /**
+     * The node's channel events, folded into [NodeUiState] (moved here from
+     * the view model's reducer).
+     * @return `false` for an event that is not about channels.
+     */
+    internal fun onEvent(ev: NodeEvent): Boolean {
+        when (ev) {
+            is NodeEvent.ChannelDiscoveryChanged -> {
+                state.update { it.copy(channelDiscoveryFetching = emptySet()) }
+                refreshFoundChannels()
+                joinPendingChannels()
+            }
+            is NodeEvent.ChannelDiscoveryFailed -> {
+                Timber.w("channel discovery failed: %s", ev.reason)
+                state.update {
+                    it.copy(
+                        channelDiscoveryError = R.string.channel_err_discovery,
+                        channelDiscoveryFetching = emptySet(),
+                    )
+                }
+                failPendingJoins()
+            }
+            is NodeEvent.ChannelJoined -> {
+                setChannelJoin(ev.channelHex, ChannelJoinState.JOINED)
+                refreshFoundChannels()
+            }
+            is NodeEvent.ChannelJoinFailed -> {
+                Timber.w("channel join failed: %s", ev.reason)
+                setChannelJoin(ev.channelHex, ChannelJoinState.FAILED)
+            }
+            is NodeEvent.ChannelHosted -> refreshHostedChannels()
+            is NodeEvent.ChannelPostPublished -> {
+                refreshHostedChannels()
+                pullChannel(ev.channelHex)
+            }
+            is NodeEvent.ChannelPostsPulled -> mergeChannelPosts(ev.channelHex, ev.posts, ev.more)
+            is NodeEvent.ChannelHostRefused -> {
+                Timber.w("channel host refused: %s", ev.reason)
+                state.update { it.copy(channelError = ChannelError(null, R.string.channel_err_create)) }
+            }
+            is NodeEvent.ChannelPostRefused -> {
+                Timber.w("channel post refused: %s", ev.reason)
+                state.update {
+                    it.copy(channelError = ChannelError(ev.channelHex, R.string.channel_err_publish))
+                }
+            }
+            is NodeEvent.ChannelPullFailed -> {
+                Timber.w("channel pull failed: %s", ev.reason)
+                state.update {
+                    it.copy(
+                        channelError = ChannelError(ev.channelHex, R.string.channel_err_pull),
+                        channelsPulling = it.channelsPulling - ev.channelHex,
+                    )
+                }
+            }
+            else -> return false
+        }
+        return true
     }
 
     private companion object {

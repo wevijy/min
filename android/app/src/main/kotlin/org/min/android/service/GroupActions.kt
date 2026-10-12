@@ -4,10 +4,10 @@ package org.min.android.service
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.min.android.GroupReducer
 import org.min.android.GroupRole
 import org.min.android.GroupStore
 import org.min.android.InviteUri
@@ -233,5 +233,263 @@ class GroupActions internal constructor(
                 state.update { NodeStateReducer.applyGroupSendFailed(it, gid, msg.id, failed = true) }
             }
         }
+    }
+
+    /** F11-S3: recompute `state.groups` from `GroupStore`. Cheap O(N) read. */
+    internal fun refreshGroups() {
+        val list = groupStore.allGroupIds().map { gid ->
+            val name = groupStore.nameFor(gid)?.takeIf { it.isNotBlank() }
+                ?: "Group ${gid.take(8)}"
+            // +1 for ourselves: the store holds ONLY the other known members
+            // (mirrors ContactStore.nameFor — we never store our own name).
+            val memberCount = groupStore.knownMembers(gid).size + 1
+            GroupSummary(
+                groupIdHex = gid,
+                name = name,
+                memberCount = memberCount,
+                role = groupStore.roleFor(gid),
+            )
+        }
+        state.update { it.copy(groups = list) }
+    }
+
+    /**
+     * The node's group events, folded into [NodeUiState] (moved here from the
+     * view model's reducer). `GroupCreated` stays there: it pairs the name
+     * the view model queued with the new group.
+     * @return `false` for an event that is not handled here.
+     */
+    internal fun onEvent(ev: NodeEvent): Boolean {
+        when (ev) {
+            is NodeEvent.GroupInviteOffered -> {
+                // `GROUP-UNPINNED-WELCOME-JOINS-SILENTLY`: nothing was joined
+                // and nothing is notified. One row per sender: a newer
+                // invitation from the same sender replaced the older one in
+                // the core, so it replaces it here too.
+                state.update { NodeStateReducer.applyGroupInviteOffered(it, ev) }
+            }
+            is NodeEvent.GroupInvitesRefused -> {
+                state.update { it.copy(refusedGroupInvites = ev.count.toLong()) }
+            }
+            is NodeEvent.GroupMemberAdded -> {
+                val me = selfDest() ?: return true
+                // Self-filter at the caller level: F6 emits GroupMemberAdded ONLY
+                // for newly joined members, ≠ us. If Rust ever breaks this
+                // invariant, GroupReducer hard-fails, which is better than a silent
+                // double-count.
+                if (ev.memberDestHashHex.lowercase() == me.lowercase()) return true
+                GroupReducer.onGroupMemberAdded(
+                    store = groupStore,
+                    groupIdHex = ev.groupIdHex,
+                    memberDestHashHex = ev.memberDestHashHex,
+                    myDestHashHex = me,
+                )
+                refreshGroups()
+            }
+            is NodeEvent.GroupMemberInviteFailed -> {
+                // The pending kp_req TTL=1h expired (offline / path miss / refusal).
+                // The store is not touched (the member was never in knownMembers);
+                // the UI chip "could not invite" is set via state.
+                val (gid, member) = GroupReducer.onGroupMemberInviteFailed(
+                    ev.groupIdHex, ev.memberSourceHashHex,
+                )
+                state.update { st ->
+                    val updated = st.groupMemberInviteFailed.toMutableMap()
+                    updated[gid] = (updated[gid] ?: emptySet()) + member
+                    st.copy(groupMemberInviteFailed = updated)
+                }
+            }
+            is NodeEvent.GroupCommitApplied -> {
+                // receiver-side confirmation of the advance to the new epoch.
+                // There is no UI effect yet (member diff = F9 carry); the event serves
+                // for diagnostics/logging.
+                Timber.d(
+                    "GroupCommitApplied gid=%s epoch=%d",
+                    ev.groupIdHex, ev.newEpoch.toLong(),
+                )
+            }
+            is NodeEvent.GroupMessageReceived -> {
+                // F11-S5: append an incoming message to groupMessages.
+                // Plaintext UTF-8; gid lowercase for compatibility with UI keys.
+                val gid = ev.groupIdHex.lowercase()
+                val text = ev.plaintext.toString(Charsets.UTF_8)
+                // TASK-291: the time the core stored the row under, so a
+                // parked event and the history row it duplicates match.
+                val msg = GroupMsg(
+                    id = "grx-${ev.tsMs}-${java.util.UUID.randomUUID()}",
+                    mine = false,
+                    senderHex = ev.senderHex.lowercase(),
+                    text = text,
+                    timeMs = ev.tsMs,
+                )
+                state.update { NodeStateReducer.appendGroupMessage(it, gid, msg) }
+            }
+            is NodeEvent.GroupMemberRemoved -> {
+                // F8 S4: owner-side emit — someone was removed from the group. Drop
+                // them from knownMembers + refresh.
+                val me = selfDest() ?: return true
+                if (ev.memberDestHashHex.lowercase() == me.lowercase()) return true
+                GroupReducer.onGroupMemberRemoved(
+                    store = groupStore,
+                    groupIdHex = ev.groupIdHex,
+                    memberDestHashHex = ev.memberDestHashHex,
+                    myDestHashHex = me,
+                )
+                refreshGroups()
+            }
+            is NodeEvent.GroupLeft -> {
+                // F8 S4: self-leave confirmed by Rust. Clean up the store
+                // + state.groupMessages + groupRejoinAt for the gid. The UI
+                // (GroupChatScreen) navigates back via its own
+                // LaunchedEffect(groups).
+                val gid = ev.groupIdHex.lowercase()
+                GroupReducer.onGroupLeft(groupStore, gid)
+                state.update { st ->
+                    val updatedMsgs = st.groupMessages.toMutableMap()
+                    updatedMsgs.remove(gid)
+                    val updatedRejoin = st.groupRejoinAt.toMutableMap()
+                    updatedRejoin.remove(gid)
+                    st.copy(
+                        groupMessages = updatedMsgs,
+                        groupRejoinAt = updatedRejoin,
+                    )
+                }
+                refreshGroups()
+            }
+            is NodeEvent.GroupMemberLeft -> {
+                // F8 S4: a hint from the leaving member (member_identity_hash —
+                // identity hash, not the LXMF dest_hash). MVP: log + nothing else;
+                // the store is not touched (the other members' epochs are NOT advanced
+                // automatically; an owner-driven Remove is needed). Carry: a UI prompt
+                // for the owner to remove manually.
+                Timber.d(
+                    "GroupMemberLeft hint: gid=%s member_identity=%s",
+                    ev.groupIdHex,
+                    ev.memberIdentityHashHex,
+                )
+            }
+            is NodeEvent.GroupLivenessConfirmed -> {
+                // A member other than the inviter confirmed the
+                // group — the banner goes for good.
+                val gid = ev.groupIdHex.lowercase()
+                state.update { st ->
+                    st.copy(groupOnlyInviterVouches = st.groupOnlyInviterVouches - gid)
+                }
+            }
+            is NodeEvent.GroupKicked -> {
+                // F9 S3: we were kicked from the group (min:mls_kicked from the owner).
+                // Rust has already made the leave_group tombstone (blob=&[], prev=true);
+                // the UI cleans up GroupStore + groupMessages + rejoin-ts + blocked set.
+                // GroupChatScreen is popped via LaunchedEffect(state.groups).
+                val gid = ev.groupIdHex.lowercase()
+                GroupReducer.onGroupLeft(groupStore, gid)
+                state.update { st ->
+                    val updatedMsgs = st.groupMessages.toMutableMap()
+                    updatedMsgs.remove(gid)
+                    val updatedRejoin = st.groupRejoinAt.toMutableMap()
+                    updatedRejoin.remove(gid)
+                    val updatedBlocked = st.groupBlocked.toMutableMap()
+                    updatedBlocked.remove(gid)
+                    st.copy(
+                        groupMessages = updatedMsgs,
+                        groupRejoinAt = updatedRejoin,
+                        groupBlocked = updatedBlocked,
+                    )
+                }
+                refreshGroups()
+            }
+            is NodeEvent.GroupMemberBlocked -> {
+                // F10 S2: incremental update — add to blocked-set. Idempotent
+                // (Set semantics). `inserted=false` is a repeat or a
+                // `loadGroupBlocklist` hydration: it is added all the same.
+                state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
+            }
+            is NodeEvent.GroupMemberUnblocked -> {
+                state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
+            }
+            is NodeEvent.GroupMemberBlockedReject -> {
+                // F10 S2: AddGroupMember was rejected by the admin-block check on the send
+                // side. UI effect: a log + (carry) a chip "Y is blocked, cannot
+                // invite" — added to groupMemberInviteFailed (the same
+                // chip channel) for visual feedback. The member was NOT added.
+                val gid = ev.groupIdHex.lowercase()
+                val member = ev.memberDestHashHex.lowercase()
+                Timber.d("GroupMemberBlockedReject gid=%s member=%s", gid, member)
+                state.update { st ->
+                    val updated = st.groupMemberInviteFailed.toMutableMap()
+                    updated[gid] = (updated[gid] ?: emptySet()) + member
+                    st.copy(groupMemberInviteFailed = updated)
+                }
+            }
+            is NodeEvent.InviteTokenGenerated -> {
+                // F10 S4b: Rust generated the token; we assemble the min://invite URL for the QR.
+                val gid = ev.groupIdHex.lowercase()
+                val me = selfDest()
+                if (me == null) {
+                    Timber.w("InviteTokenGenerated arrived before selfDest() loaded")
+                    return true
+                }
+                val url = InviteUri.build(
+                    groupIdHex = gid,
+                    inviterHashHex = me,
+                    // `GROUP-FABRICATED-IN-OWNERS-NAME`: the signing key arrives in an
+                    // event. It cannot be derived from the address — the address is its hash.
+                    inviterKeyHex = ev.inviterKeyHex,
+                    tokenHex = ev.tokenHex,
+                )
+                state.update { st ->
+                    st.copy(groupInviteUrls = st.groupInviteUrls + (gid to url))
+                }
+            }
+            is NodeEvent.QrInviteAccepted -> {
+                // F10 S4b: owner-side notification. The UI rarely shows this hint;
+                // the member list is refreshed via the regular GroupMemberAdded.
+                Timber.d(
+                    "QrInviteAccepted gid=%s scanner=%s",
+                    ev.groupIdHex,
+                    ev.scannerDestHashHex,
+                )
+            }
+            is NodeEvent.GroupRolesSnapshot -> {
+                // GROUP-ROLES S7: snapshot of authoritative roles (reply to
+                // loadGroupRoles). We overwrite the per-group map entirely +
+                // openness. We sync our own role into GroupStore (the snapshot
+                // includes our dest) so that groupRole() stays authoritative.
+                val gid = ev.groupIdHex.lowercase()
+                val roleMap = ev.members.associate {
+                    it.destHashHex.lowercase() to GroupRole.fromU8(it.role)
+                }
+                state.update { st ->
+                    st.copy(
+                        groupMemberRoles = st.groupMemberRoles + (gid to roleMap),
+                        groupOpen = st.groupOpen + (gid to ev.open),
+                        groupOnlyInviterVouches =
+                            st.groupOnlyInviterVouches + (gid to ev.onlyInviterVouches),
+                    )
+                }
+                val me = selfDest()?.lowercase()
+                if (me != null) roleMap[me]?.let { groupStore.setRole(gid, it) }
+            }
+            is NodeEvent.GroupRoleChanged -> {
+                // GROUP-ROLES S3/S4: incremental delta of a member's role
+                // (an applied role-registry commit). We update the map; if
+                // OUR role changed — we write to GroupStore + refreshGroups
+                // (the main screen shows our role on the group chip).
+                val gid = ev.groupIdHex.lowercase()
+                val target = ev.targetDestHashHex.lowercase()
+                val role = GroupRole.fromU8(ev.newRole)
+                state.update { st ->
+                    val cur = st.groupMemberRoles[gid] ?: emptyMap()
+                    st.copy(groupMemberRoles = st.groupMemberRoles + (gid to (cur + (target to role))))
+                }
+                val me = selfDest()?.lowercase()
+                if (me != null && target == me) {
+                    groupStore.setRole(gid, role)
+                    refreshGroups()
+                }
+            }
+            else -> return false
+        }
+        return true
     }
 }
