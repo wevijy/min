@@ -4149,6 +4149,123 @@ struct LoopEnv<'a> {
     events_tx: &'a Option<EventSink>,
 }
 
+/// How often the nonce tracker is flushed to `nonce_journal` and GC-ed.
+const NONCE_PERSIST_TICK: Duration = Duration::from_millis(500);
+/// How often the store is swept: proofs, propagation queue, prekey intents, retention.
+const PROOF_GC_TICK: Duration = Duration::from_secs(60);
+/// How often pending invites and group fan-outs are retried or expired.
+const GROUP_PENDING_TICK: Duration = Duration::from_secs(60);
+
+/// The timers of `node_loop`'s `select!`. Where an arm must not fire at
+/// once, its first tick is consumed here.
+struct LoopTimers {
+    announce_tick: tokio::time::Interval,
+    watchdog_tick: tokio::time::Interval,
+    resource_watchdog_tick: tokio::time::Interval,
+    path_gc_tick: tokio::time::Interval,
+    outbox_tick: tokio::time::Interval,
+    proof_gc_tick: tokio::time::Interval,
+    held_announce_tick: tokio::time::Interval,
+    peer_sync_at: tokio::time::Instant,
+    ephemeral_tick: tokio::time::Interval,
+    prekey_rotation_tick: tokio::time::Interval,
+    nonce_persist_tick: tokio::time::Interval,
+    group_pending_tick: tokio::time::Interval,
+    kp_req_retry_tick: tokio::time::Interval,
+    blocked_pull_tick: tokio::time::Interval,
+    path_retry_tick: tokio::time::Interval,
+    secure_flush_tick: tokio::time::Interval,
+}
+
+impl LoopTimers {
+    async fn start(config: &Config) -> Self {
+        let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
+        let mut nonce_persist_tick = tokio::time::interval(NONCE_PERSIST_TICK);
+        nonce_persist_tick.tick().await; // skip immediate
+
+        // ANNOUNCE-A6: the announce interval stays a CONSTANT from the config. The
+        // adaptive variant (a rest ceiling of 240 s plus acceleration to 60 s while there
+        // is unfinished work with peers) was implemented and ROLLED BACK by measurement:
+        // at a fixed N=15 the `ble_crowd` delivery was 0.503 [0.437..0.530] against
+        // 0.467 [0.387..0.510] for a flat 240 s and 0.477 [0.383..0.607] for a flat 60 s:
+        // the three arms overlap completely, while the air used by announces doubled
+        // (0.3% → 0.6%). On churn scenes at the same interval p95 moved from 89 s to 85 s
+        // (churn_cold) and did not move at all on churn_direct/ring5: a returning peer is
+        // repaired by the durable MSGR-DELIVERY queue, not by the announce.
+        let announce_tick = tokio::time::interval(self_announce_interval);
+        let watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
+
+        // PKT-F7: the Resource watchdog is a SEPARATE timer (see the docs at
+        // [`RESOURCE_WATCHDOG_PERIOD`]). Both RNS constants were transcribed, but only one
+        // loop was set up, at the Link's 5 s.
+        let resource_watchdog_tick = tokio::time::interval(RESOURCE_WATCHDOG_PERIOD);
+        let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
+        path_gc_tick.tick().await; // skip immediate tick
+        let mut outbox_tick =
+            tokio::time::interval(Duration::from_secs(config.outbox.tick_interval_secs.max(1)));
+        outbox_tick.tick().await;
+        let mut proof_gc_tick = tokio::time::interval(PROOF_GC_TICK);
+        proof_gc_tick.tick().await;
+        let mut held_announce_tick =
+            tokio::time::interval(crate::announce_hold::HELD_ANNOUNCE_POLL_INTERVAL);
+        held_announce_tick.tick().await;
+
+        // `PROP-PEER-SYNC-DRIVER` (decision F3(c)): the peer tick carries a random
+        // shift, so it is a moving deadline rather than an `Interval`. The draw is
+        // the node's own generator and is not seeded — bit-identical runs are
+        // impossible anyway (the crypto layer takes `OsRng`), and a predictable
+        // tick is what an observer correlates against the uploads it sees.
+        let peer_sync_at = tokio::time::Instant::now()
+            + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
+        let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
+        ephemeral_tick.tick().await; // skip immediate (startup sweep below)
+
+        // `PREKEY-ROTATION` S3: skip the immediate tick — `boot_own_prekeys`
+        // above already rotated/pruned once at `now`, and firing again 0s later
+        // adds nothing.
+        let mut prekey_rotation_tick =
+            tokio::time::interval(Duration::from_secs(PREKEY_ROTATION_TICK_SECS));
+        prekey_rotation_tick.tick().await;
+        let mut group_pending_tick = tokio::time::interval(GROUP_PENDING_TICK);
+        group_pending_tick.tick().await; // skip immediate
+        let mut kp_req_retry_tick = tokio::time::interval(KP_REQ_RETRY_INTERVAL);
+        kp_req_retry_tick.tick().await; // skip immediate
+        let mut blocked_pull_tick = tokio::time::interval(BLOCKED_SEND_PULL_KICK);
+
+        // `A5-PULL-STARTS-ON-A-TIMER`: the first tick is NOT consumed: it IS the early
+        // start (the arm is closed by a condition anyway while the queue is empty).
+        // `Delay`, not the default `Burst`: while the arm is off the timer is not polled,
+        // the deadline slides into the past, and `Burst` would deliver a batch of missed
+        // ticks in a row, the same number of extra passes over the queue.
+        blocked_pull_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
+        path_retry_tick.tick().await; // skip immediate fire
+
+        // PQ-BODY-1 P1b: flush tick of the queue of deferred secure 1-1 messages.
+        let mut secure_flush_tick =
+            tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
+        secure_flush_tick.tick().await; // skip immediate fire
+        Self {
+            announce_tick,
+            watchdog_tick,
+            resource_watchdog_tick,
+            path_gc_tick,
+            outbox_tick,
+            proof_gc_tick,
+            held_announce_tick,
+            peer_sync_at,
+            ephemeral_tick,
+            prekey_rotation_tick,
+            nonce_persist_tick,
+            group_pending_tick,
+            kp_req_retry_tick,
+            blocked_pull_tick,
+            path_retry_tick,
+            secure_flush_tick,
+        }
+    }
+}
+
 /// Run the node on `transport` until `ctx`'s cancel token fires or its
 /// `seconds` run out. There is no failure exit: trouble inside is logged and
 /// counted, and the loop goes on. The error type is `Infallible`, so a caller
@@ -4184,7 +4301,6 @@ pub async fn node_loop<T: Transport>(
     let (legacy_offline_dk, _) =
         min_ratchet::pqxdh::derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
 
-    let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
     let path_ttl = Duration::from_secs(config.path.ttl_secs);
     let our_transport_id = me.public().hash();
 
@@ -4291,8 +4407,24 @@ pub async fn node_loop<T: Transport>(
         }
         Err(e) => warn!(error = %e, "nonce_journal load_recent failed (continuing)"),
     }
-    let mut nonce_persist_tick = tokio::time::interval(Duration::from_millis(500));
-    nonce_persist_tick.tick().await; // skip immediate
+    let LoopTimers {
+        mut announce_tick,
+        mut watchdog_tick,
+        mut resource_watchdog_tick,
+        mut path_gc_tick,
+        mut outbox_tick,
+        mut proof_gc_tick,
+        mut held_announce_tick,
+        mut peer_sync_at,
+        mut ephemeral_tick,
+        mut prekey_rotation_tick,
+        mut nonce_persist_tick,
+        mut group_pending_tick,
+        mut kp_req_retry_tick,
+        mut blocked_pull_tick,
+        mut path_retry_tick,
+        mut secure_flush_tick,
+    } = LoopTimers::start(&config).await;
 
     // `PKT-F10b`: the policy for accepting into the propagation queue (payment + caps)
     // and the parsed allow-list. Computed once at start: the config does not change
@@ -4336,54 +4468,9 @@ pub async fn node_loop<T: Transport>(
     let deadline =
         (seconds > 0).then(|| tokio::time::Instant::now() + Duration::from_secs(seconds));
 
-    // ANNOUNCE-A6: the announce interval stays a CONSTANT from the config. The
-    // adaptive variant (a rest ceiling of 240 s plus acceleration to 60 s while there
-    // is unfinished work with peers) was implemented and ROLLED BACK by measurement:
-    // at a fixed N=15 the `ble_crowd` delivery was 0.503 [0.437..0.530] against
-    // 0.467 [0.387..0.510] for a flat 240 s and 0.477 [0.383..0.607] for a flat 60 s:
-    // the three arms overlap completely, while the air used by announces doubled
-    // (0.3% → 0.6%). On churn scenes at the same interval p95 moved from 89 s to 85 s
-    // (churn_cold) and did not move at all on churn_direct/ring5: a returning peer is
-    // repaired by the durable MSGR-DELIVERY queue, not by the announce.
-    let mut announce_tick = tokio::time::interval(self_announce_interval);
-
-    let mut watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
-
-    // PKT-F7: the Resource watchdog is a SEPARATE timer (see the docs at
-    // [`RESOURCE_WATCHDOG_PERIOD`]). Both RNS constants were transcribed, but only one
-    // loop was set up, at the Link's 5 s.
-    let mut resource_watchdog_tick = tokio::time::interval(RESOURCE_WATCHDOG_PERIOD);
-
-    let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
-    path_gc_tick.tick().await; // skip immediate tick
-
-    let mut outbox_tick =
-        tokio::time::interval(Duration::from_secs(config.outbox.tick_interval_secs.max(1)));
-    outbox_tick.tick().await;
     // MSGR-DELIVERY (SIM-FIND-8): the reliable 1-1 delivery policy, read once from the
     // config and then passed by value (Copy) into the send path and the delivery tick.
     let delivery_policy = DeliveryPolicy::from_config(&config.outbox);
-    let mut proof_gc_tick = tokio::time::interval(Duration::from_secs(60));
-    proof_gc_tick.tick().await;
-    let mut held_announce_tick =
-        tokio::time::interval(crate::announce_hold::HELD_ANNOUNCE_POLL_INTERVAL);
-    held_announce_tick.tick().await;
-    // `PROP-PEER-SYNC-DRIVER` (decision F3(c)): the peer tick carries a random
-    // shift, so it is a moving deadline rather than an `Interval`. The draw is
-    // the node's own generator and is not seeded — bit-identical runs are
-    // impossible anyway (the crypto layer takes `OsRng`), and a predictable
-    // tick is what an observer correlates against the uploads it sees.
-    let mut peer_sync_at = tokio::time::Instant::now()
-        + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
-    let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
-    ephemeral_tick.tick().await; // skip immediate (startup sweep below)
-
-    // `PREKEY-ROTATION` S3: skip the immediate tick — `boot_own_prekeys`
-    // above already rotated/pruned once at `now`, and firing again 0s later
-    // adds nothing.
-    let mut prekey_rotation_tick =
-        tokio::time::interval(Duration::from_secs(PREKEY_ROTATION_TICK_SECS));
-    prekey_rotation_tick.tick().await;
 
     // `ANNOUNCE-CAP-BANDWIDTH`: the limiter's budget is a percentage of the band, and
     // the band can now be named by the transport itself. The choice is named in the
@@ -4719,38 +4806,22 @@ pub async fn node_loop<T: Transport>(
             warn!(error = %e, "GROUP restore_from_store failed (SQL-level); continuing fresh")
         }
     }
-    let mut group_pending_tick = tokio::time::interval(Duration::from_secs(60));
-    group_pending_tick.tick().await; // skip immediate
-    let mut kp_req_retry_tick = tokio::time::interval(KP_REQ_RETRY_INTERVAL);
-    kp_req_retry_tick.tick().await; // skip immediate
-    let mut blocked_pull_tick = tokio::time::interval(BLOCKED_SEND_PULL_KICK);
-    // `A5-PULL-STARTS-ON-A-TIMER`: the first tick is NOT consumed: it IS the early
-    // start (the arm is closed by a condition anyway while the queue is empty).
-    // `Delay`, not the default `Burst`: while the arm is off the timer is not polled,
-    // the deadline slides into the past, and `Burst` would deliver a batch of missed
-    // ticks in a row, the same number of extra passes over the queue.
-    blocked_pull_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
-    path_retry_tick.tick().await; // skip immediate fire
-                                  // PKT-F15: foreign path requests that we are about to answer from
-                                  // our own table:
-                                  // `target_hash → when to answer`. The pause
-                                  // (`PATH_REQUEST_GRACE`) is needed,
-                                  // because in the mesh ALL neighbours know the path at once:
-                                  // without it they would
-                                  // answer in one burst. The entry is removed as soon as the card
-                                  // of this addressee
-                                  // is heard, whether or not a neighbour answered or the addressee
-                                  // itself announced.
-                                  // There is no need for a separate timer: the `path_retry_tick`
-                                  // tick (500 ms) already
-                                  // has a suitable frequency, and its non-synchronisation between
-                                  // nodes works as
-                                  // jitter and helps one answer win over the others.
+    // PKT-F15: foreign path requests that we are about to answer from
+    // our own table:
+    // `target_hash → when to answer`. The pause
+    // (`PATH_REQUEST_GRACE`) is needed,
+    // because in the mesh ALL neighbours know the path at once:
+    // without it they would
+    // answer in one burst. The entry is removed as soon as the card
+    // of this addressee
+    // is heard, whether or not a neighbour answered or the addressee
+    // itself announced.
+    // There is no need for a separate timer: the `path_retry_tick`
+    // tick (500 ms) already
+    // has a suitable frequency, and its non-synchronisation between
+    // nodes works as
+    // jitter and helps one answer win over the others.
     let pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant> = HashMap::new();
-    // PQ-BODY-1 P1b: flush tick of the queue of deferred secure 1-1 messages.
-    let mut secure_flush_tick = tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
-    secure_flush_tick.tick().await; // skip immediate fire
 
     // Stage-4 Phase 3c: startup replay, raising the outbox after a restart.
     // resurrect_in_flight + list_pending + emit Queued + process_outbox_row
