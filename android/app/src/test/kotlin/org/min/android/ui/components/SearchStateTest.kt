@@ -29,11 +29,15 @@ class SearchStateTest {
     private val runs = mutableListOf<String>()
     private var seen: String? = null
 
-    private fun show(found: List<String>) {
+    /** A one-page search that finds [found]. */
+    private fun show(found: List<String>) = showPages { PagedHits(found) }
+
+    /** A search that answers each cursor (`null` = first page) with [page]. */
+    private fun showPages(page: (String?) -> PagedHits<String, String>) {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             seen = query.trim()
-            state = rememberSearch(query) { q -> runs += q; found }
+            state = rememberSearch(query) { q, cursor: String? -> runs += q; page(cursor) }
         }
         compose.mainClock.advanceTimeByFrame()
     }
@@ -76,5 +80,33 @@ class SearchStateTest {
         assertFalse(state.pending)
         assertTrue(state.hits.isEmpty())
         assertEquals(emptyList<String>(), runs)
+    }
+
+    /**
+     * The store searched only the newest page: the screen says so, and
+     * "search further" adds the next page's hits; after the last page the
+     * line goes away.
+     */
+    @Test
+    fun search_further_appends_the_next_page_and_the_line_goes_away() {
+        showPages { cursor ->
+            when (cursor) {
+                null -> PagedHits(listOf("new"), scanned = 5000, next = "c1")
+                "c1" -> PagedHits(listOf("old"), scanned = 7, next = null)
+                else -> error("unexpected cursor $cursor")
+            }
+        }
+        type("garden")
+        compose.mainClock.advanceTimeBy(SEARCH_DEBOUNCE_MS + 100)
+        assertEquals(listOf("new"), state.hits)
+        assertTrue("older messages left unsearched: the line is shown", state.truncated)
+        assertEquals(5000, state.scanned)
+
+        compose.runOnUiThread { state.loadMore() }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(listOf("new", "old"), state.hits)
+        assertFalse("everything searched: the line is gone", state.truncated)
+        assertEquals(5007, state.scanned)
+        assertEquals(listOf("garden", "garden"), runs)
     }
 }

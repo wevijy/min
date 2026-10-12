@@ -69,6 +69,7 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.rememberSearch
+import uniffi.min_ffi.SearchCursor
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.chatWallpaperColor
 import org.min.android.ui.theme.minColors
@@ -243,7 +244,9 @@ fun ChatScreen(
     }
     // Debounce as in the chat list: decode-on-query decrypts bodies, and calling
     // FFI on every character is expensive.
-    val search = rememberSearch(searchQuery, key = peerHashHex) { nodeVm.searchInChat(peerHashHex, it) }
+    val search = rememberSearch(searchQuery, key = peerHashHex) { q, cursor: SearchCursor? ->
+        nodeVm.searchInChat(peerHashHex, q, cursor)
+    }
 
     LaunchedEffect(peerHashHex) {
         nodeVm.markRead(peerHashHex)
@@ -368,8 +371,7 @@ fun ChatScreen(
             // is read directly in the result row (the honest remainder is named in the
             // report of unit 13).
             ChatSearchResults(
-                hits = search.hits,
-                pending = search.pending,
+                search = search,
                 todayStr = todayStr,
                 yesterdayStr = yesterdayStr,
                 modifier = Modifier.weight(1f).fillMaxWidth(),

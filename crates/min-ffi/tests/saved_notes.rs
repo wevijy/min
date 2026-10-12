@@ -78,8 +78,9 @@ fn note_is_found_by_the_ordinary_search() {
     api.saved_add("alice".to_string(), "пароль от роутера".to_string())
         .unwrap();
     let hits = api
-        .search_messages("alice".to_string(), "роутер".to_string(), 10)
-        .unwrap();
+        .search_messages("alice".to_string(), "роутер".to_string(), 10, None)
+        .unwrap()
+        .hits;
     assert_eq!(hits.len(), 1);
     assert!(hits[0].text.contains("роутера"));
 }

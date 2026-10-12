@@ -49,12 +49,15 @@ import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.chats.orderedForFeed
+import org.min.android.ui.components.PagedHits
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.RefusedCommand
+import uniffi.min_ffi.SearchCursor
+import uniffi.min_ffi.SearchPage
 import uniffi.min_ffi.EndpointHint
 import uniffi.min_ffi.TcpPeer
 import uniffi.min_ffi.probeNode
@@ -640,24 +643,22 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * matches with the resolved chat name, freshest first; an empty/blank
      * query → an empty list. Off-Main (Dispatchers.IO): the FFI opens the Store
      * and decrypts the bodies. Before onboarding (`activeIdentity == null`) → empty.
+     *
+     * One call is one page of the newest messages: [cursor] `null` starts there,
+     * the result's `next` continues into older ones.
      */
-    suspend fun searchMessages(query: String): List<MsgSearchResult> {
-        if (query.isBlank()) return emptyList()
-        val identity = getApplication<MinApp>().activeIdentity ?: return emptyList()
-        val hits = withContext(Dispatchers.IO) {
+    suspend fun searchMessages(
+        query: String,
+        cursor: SearchCursor?,
+    ): PagedHits<MsgSearchResult, SearchCursor> {
+        if (query.isBlank()) return PagedHits()
+        val identity = getApplication<MinApp>().activeIdentity ?: return PagedHits()
+        val page = withContext(Dispatchers.IO) {
             runCatching {
-                getApplication<MinApp>().nodeRepository.searchMessages(identity, query, SEARCH_LIMIT)
+                getApplication<MinApp>().nodeRepository.searchMessages(identity, query, SEARCH_LIMIT, cursor)
             }.onFailure { Timber.w(it, "search failed") }.getOrNull()
-        } ?: return emptyList()
-        return hits.map {
-            MsgSearchResult(
-                peerHashHex = it.peerHashHex,
-                peerName = nameFor(it.peerHashHex),
-                mine = it.mine,
-                text = it.text,
-                timeMs = it.timestampMs,
-            )
-        }
+        } ?: return PagedHits()
+        return toPagedHits(page)
     }
 
     /**
@@ -666,27 +667,38 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * results by time across all chats, so filtering from outside loses the match of the
      * target chat when a neighbour fills the limit with fresh hits (measured by
      * `arm_before_narrowing_outside_loses_the_chat` in min-store). The rest is
-     * the same as global search: off-Main, read-only, freshest first.
+     * the same as global search: off-Main, read-only, freshest first, paged.
      */
-    suspend fun searchInChat(peerHashHex: String, query: String): List<MsgSearchResult> {
-        if (query.isBlank()) return emptyList()
-        val identity = getApplication<MinApp>().activeIdentity ?: return emptyList()
-        val hits = withContext(Dispatchers.IO) {
+    suspend fun searchInChat(
+        peerHashHex: String,
+        query: String,
+        cursor: SearchCursor?,
+    ): PagedHits<MsgSearchResult, SearchCursor> {
+        if (query.isBlank()) return PagedHits()
+        val identity = getApplication<MinApp>().activeIdentity ?: return PagedHits()
+        val page = withContext(Dispatchers.IO) {
             runCatching {
                 getApplication<MinApp>().nodeRepository
-                    .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT)
+                    .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT, cursor)
             }.onFailure { Timber.w(it, "in-chat search failed") }.getOrNull()
-        } ?: return emptyList()
-        return hits.map {
-            MsgSearchResult(
-                peerHashHex = it.peerHashHex,
-                peerName = nameFor(it.peerHashHex),
-                mine = it.mine,
-                text = it.text,
-                timeMs = it.timestampMs,
-            )
-        }
+        } ?: return PagedHits()
+        return toPagedHits(page)
     }
+
+    private fun toPagedHits(page: SearchPage): PagedHits<MsgSearchResult, SearchCursor> =
+        PagedHits(
+            hits = page.hits.map {
+                MsgSearchResult(
+                    peerHashHex = it.peerHashHex,
+                    peerName = nameFor(it.peerHashHex),
+                    mine = it.mine,
+                    text = it.text,
+                    timeMs = it.timestampMs,
+                )
+            },
+            scanned = page.scanned.toInt(),
+            next = page.next,
+        )
 
     // Priority (advisor): live nearby announce > saved alias >
     // name from the session chat > hex placeholder.

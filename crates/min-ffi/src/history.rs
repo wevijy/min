@@ -164,6 +164,96 @@ pub struct SearchHit {
     pub lxmf_timestamp_f64: Option<f64>,
 }
 
+/// Where one table's scan resumes. Part of [`SearchCursor`]; the app does not
+/// read it, it only passes the cursor back.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct SearchScanPosition {
+    /// received_at_ms / created_at_ms of the bound.
+    pub timestamp_ms: i64,
+    /// Row id of the bound.
+    pub row_id: i64,
+}
+
+/// Continuation of a message search past one page: pass it back as `cursor`
+/// to search the older messages. Opaque to the app.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct SearchCursor {
+    /// Resume point in incoming messages; `None` = nothing left there.
+    pub inbox: Option<SearchScanPosition>,
+    /// Resume point in outgoing messages; `None` = nothing left there.
+    pub outbox: Option<SearchScanPosition>,
+}
+
+/// One page of a message search: each page scans at most the store's page
+/// size of the newest not yet searched messages.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SearchPage {
+    /// Matches of this page, freshest first.
+    pub hits: Vec<SearchHit>,
+    /// How many messages in scope this page searched; summed over pages it is
+    /// the N of "results over the last N messages".
+    pub scanned: u32,
+    /// `Some` = older messages are left unsearched (the UI offers to go on);
+    /// `None` = everything kept has been searched.
+    pub next: Option<SearchCursor>,
+}
+
+impl From<min_store::ScanPosition> for SearchScanPosition {
+    fn from(p: min_store::ScanPosition) -> Self {
+        Self {
+            timestamp_ms: p.timestamp_ms,
+            row_id: p.row_id,
+        }
+    }
+}
+
+impl From<SearchScanPosition> for min_store::ScanPosition {
+    fn from(p: SearchScanPosition) -> Self {
+        Self {
+            timestamp_ms: p.timestamp_ms,
+            row_id: p.row_id,
+        }
+    }
+}
+
+impl From<min_store::SearchCursor> for SearchCursor {
+    fn from(c: min_store::SearchCursor) -> Self {
+        Self {
+            inbox: c.inbox.map(Into::into),
+            outbox: c.outbox.map(Into::into),
+        }
+    }
+}
+
+impl From<SearchCursor> for min_store::SearchCursor {
+    fn from(c: SearchCursor) -> Self {
+        Self {
+            inbox: c.inbox.map(Into::into),
+            outbox: c.outbox.map(Into::into),
+        }
+    }
+}
+
+impl From<min_store::SearchPage> for SearchPage {
+    fn from(page: min_store::SearchPage) -> Self {
+        Self {
+            hits: page
+                .hits
+                .into_iter()
+                .map(|h| SearchHit {
+                    peer_hash_hex: hex::encode(h.peer_hash),
+                    mine: h.mine,
+                    text: String::from_utf8_lossy(&h.text).into_owned(),
+                    timestamp_ms: h.timestamp_ms,
+                    lxmf_timestamp_f64: h.lxmf_timestamp_f64,
+                })
+                .collect(),
+            scanned: u32::try_from(page.scanned).unwrap_or(u32::MAX),
+            next: page.next.map(Into::into),
+        }
+    }
+}
+
 /// PROD-ANDROID-ATTACH-RAM: lazily loaded attachment bytes of one row
 /// (`NodeApi::attachment_for`). An image OR a file (one at a time per UX).
 #[derive(Debug, Clone, uniffi::Record)]

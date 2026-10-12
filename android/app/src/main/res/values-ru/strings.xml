@@ -608,6 +608,13 @@
     <string name="search_clear">Очистить</string>
     <string name="search_no_results">Ничего не найдено</string>
     <string name="search_you_prefix">Вы:</string>
+    <plurals name="search_scanned_last">
+        <item quantity="one">Показаны результаты по последнему %1$d сообщению</item>
+        <item quantity="few">Показаны результаты по последним %1$d сообщениям</item>
+        <item quantity="many">Показаны результаты по последним %1$d сообщениям</item>
+        <item quantity="other">Показаны результаты по последним %1$d сообщениям</item>
+    </plurals>
+    <string name="search_more">Искать дальше</string>
     <string name="new_conv_title">Новый разговор</string>
     <string name="new_conv_chat_title">Новый чат</string>
     <string name="new_conv_chat_sub">Личный 1:1 чат с контактом</string>

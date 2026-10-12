@@ -68,6 +68,7 @@ import org.min.android.ui.components.ConfirmStopDialog
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.NoSearchResults
+import org.min.android.ui.components.SearchMoreLine
 import org.min.android.ui.components.rememberSearch
 import org.min.android.ui.components.ConfigIgnoredBanner
 import org.min.android.ui.components.StatusChip
@@ -76,6 +77,7 @@ import org.min.android.ui.theme.minColors
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.takeWithoutSplitting
+import uniffi.min_ffi.SearchCursor
 
 /**
  * UX-unified: a Telegram-style main screen. One LazyColumn
@@ -129,7 +131,7 @@ fun ChatListScreen(
     }
     var folderIdx by rememberSaveable { mutableStateOf(0) }
     // Debounce: do not call the FFI on every character (decode-on-query decrypts).
-    val search = rememberSearch(searchQuery) { nodeVm.searchMessages(it) }
+    val search = rememberSearch(searchQuery) { q, cursor: SearchCursor? -> nodeVm.searchMessages(q, cursor) }
     val searchResults = search.hits
     if (showNewChat) {
         NewChatDialog(
@@ -308,7 +310,7 @@ fun ChatListScreen(
             if (searchQuery.isNotBlank()) {
                 // MSGR-SEARCH: results mode. Each match → open the chat.
                 if (searchResults.isEmpty()) {
-                    NoSearchResults(search.pending, Modifier.fillMaxSize().padding(32.dp))
+                    NoSearchResults(search, Modifier.fillMaxSize().padding(32.dp))
                 } else {
                     val keys = remember(searchResults) {
                         searchKeys(searchResults) { "${it.peerHashHex}:${it.timeMs}:${it.mine}" }
@@ -320,6 +322,7 @@ fun ChatListScreen(
                                 onOpen = { onOpenChat(hit.peerHashHex, hit.peerName) },
                             )
                         }
+                        item(key = "search-more") { SearchMoreLine(search) }
                     }
                 }
             } else if (!chatListHasRows(filteredFeed.size, ui.pendingGroupInvites.size, ui.refusedGroupInvites)) {

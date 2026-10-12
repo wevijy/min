@@ -41,20 +41,35 @@ fn hit_is_visible_in_its_own_chat_and_only_there() {
     let stranger = "00112233445566778899aabbccddeeff00112233445566ff".to_string();
 
     assert_eq!(
-        api.search_messages("alice".to_string(), "домофон".to_string(), 10)
+        api.search_messages("alice".to_string(), "домофон".to_string(), 10, None)
             .unwrap()
+            .hits
             .len(),
         1,
         "a global match exists — otherwise the test below distinguishes nothing"
     );
     let mine = api
-        .search_messages_in_chat("alice".to_string(), me.clone(), "домофон".to_string(), 10)
-        .unwrap();
+        .search_messages_in_chat(
+            "alice".to_string(),
+            me.clone(),
+            "домофон".to_string(),
+            10,
+            None,
+        )
+        .unwrap()
+        .hits;
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].peer_hash_hex, me);
     assert!(api
-        .search_messages_in_chat("alice".to_string(), stranger, "домофон".to_string(), 10)
+        .search_messages_in_chat(
+            "alice".to_string(),
+            stranger,
+            "домофон".to_string(),
+            10,
+            None
+        )
         .unwrap()
+        .hits
         .is_empty());
 }
 
@@ -68,15 +83,17 @@ fn blank_query_is_empty_and_bad_peer_is_an_error() {
     let me = api.saved_chat_hash("alice".to_string()).unwrap();
 
     assert!(api
-        .search_messages_in_chat("alice".to_string(), me, "   ".to_string(), 10)
+        .search_messages_in_chat("alice".to_string(), me, "   ".to_string(), 10, None)
         .unwrap()
+        .hits
         .is_empty());
     assert!(api
         .search_messages_in_chat(
             "alice".to_string(),
             "не-hex".to_string(),
             "заметка".to_string(),
-            10
+            10,
+            None
         )
         .is_err());
 }

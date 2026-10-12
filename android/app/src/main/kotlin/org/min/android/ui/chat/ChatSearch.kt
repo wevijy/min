@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.semantics
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
 import org.min.android.ui.components.NoSearchResults
+import org.min.android.ui.components.SearchMoreLine
+import org.min.android.ui.components.SearchState
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -92,14 +94,14 @@ internal fun ChatSearchBar(
  */
 @Composable
 internal fun ChatSearchResults(
-    hits: List<MsgSearchResult>,
-    pending: Boolean,
+    search: SearchState<MsgSearchResult>,
     todayStr: String,
     yesterdayStr: String,
     modifier: Modifier = Modifier,
 ) {
+    val hits = search.hits
     if (hits.isEmpty()) {
-        NoSearchResults(pending, modifier)
+        NoSearchResults(search, modifier)
         return
     }
     val ctx = LocalContext.current
@@ -129,5 +131,6 @@ internal fun ChatSearchResults(
             }
             HorizontalDivider(color = MaterialTheme.minColors.border)
         }
+        item(key = "search-more") { SearchMoreLine(search) }
     }
 }

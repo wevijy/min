@@ -57,6 +57,7 @@ pub mod roster_invite;
 pub(crate) mod search;
 
 pub use group_inbox::GROUP_AUTHOR_UNKNOWN;
+pub use search::{ScanPosition, SearchCursor, SearchPage};
 
 /// Error returned by every fallible [`Store`] operation.
 #[derive(Debug, Error)]

@@ -604,6 +604,11 @@
     <string name="search_clear">Clear</string>
     <string name="search_no_results">Nothing found</string>
     <string name="search_you_prefix">You:</string>
+    <plurals name="search_scanned_last">
+        <item quantity="one">Showing results from the last %1$d message</item>
+        <item quantity="other">Showing results from the last %1$d messages</item>
+    </plurals>
+    <string name="search_more">Search further</string>
     <string name="new_conv_title">New conversation</string>
     <string name="new_conv_chat_title">New chat</string>
     <string name="new_conv_chat_sub">Direct 1:1 chat with a contact</string>

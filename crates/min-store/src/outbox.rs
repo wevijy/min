@@ -1470,19 +1470,30 @@ impl Store {
     /// they are loaded lazily via [`Store::outbox_get_attachment`]. `payload`/
     /// `content`/`title` decrypt as in the full variant.
     pub fn outbox_list_lite(&self, limit: usize) -> Result<Vec<OutboxEntry>> {
+        self.outbox_list_lite_older_than(crate::inbox::NEWEST, limit)
+    }
+
+    /// Like [`Store::outbox_list_lite`], but only the rows strictly older than
+    /// `before` = `(created_at_ms, id)`: where a search page resumes after the
+    /// previous one.
+    pub(crate) fn outbox_list_lite_older_than(
+        &self,
+        before: (i64, i64),
+        limit: usize,
+    ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
                  SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind \
                  FROM outbox \
-                 WHERE content IS NOT NULL \
+                 WHERE content IS NOT NULL AND (created_at_ms, id) < (?2, ?3) \
                  ORDER BY created_at_ms DESC, id DESC \
                  LIMIT ?1 \
              ) ORDER BY created_at_ms ASC, id ASC",
             )?;
             let rows = stmt
-                .query_map(params![limit as i64], row_to_raw_lite)?
+                .query_map(params![limit as i64, before.0, before.1], row_to_raw_lite)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
