@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: Apache-2.0
+//! History exports of `NodeApi`: saved messages, PQ bindings, chat history and search, attachments and group history.
+//!
+//! Moved out of `lib.rs` verbatim (TASK-167 row J).
+
+use super::*;
+
+#[uniffi::export]
+impl NodeApi {
+    /// Unit 12 ("Favourites"): save a note to yourself. The row goes into
+    /// `outbox` with status `local` and the address of ITS OWN LXMF delivery, so
+    /// "Favourites" is an ordinary 1:1 chat for `history`/`search_messages`, not
+    /// a fourth feed entity and not a new table.
+    ///
+    /// The store-direct path, like `history`: **the node loop is not needed**. This is not
+    /// a convenience but a requirement — the note must be saved on a disabled
+    /// transport, otherwise it would inherit `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`
+    /// (without a single enabled transport the node does not start, and the write via
+    /// `dispatch_command` does not reach the DB at all).
+    ///
+    /// Returns the note's `send_id` — by it the note is later deleted
+    /// [`Self::saved_delete`].
+    pub fn saved_add(&self, identity: String, text: String) -> Result<String, FfiError> {
+        if text.trim().is_empty() {
+            return Err(FfiError::InvalidArgument("empty note".into()));
+        }
+        let me = self.saved_dest_hash(&identity)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let send_id = format!("note-{}", generate_send_id());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        store
+            .outbox_insert_local_note(&send_id, me, text.as_bytes(), now_ms)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
+    /// Unit 12: delete a note by `send_id`. `false` = there is no such note
+    /// (including when `send_id` points to a real message — the gate
+    /// `status = 'local'` sits in the DELETE itself, not here).
+    pub fn saved_delete(&self, identity: String, send_id: String) -> Result<bool, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        store
+            .outbox_delete_local(&send_id)
+            .map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// Unit 12: the "Favourites" chat address = the own LXMF delivery address.
+    /// The same one that `identity_load().destination_hash_hex` returns — and
+    /// this is frozen by a test: if they diverged, the notes would go to a chat that is
+    /// not on the screen.
+    pub fn saved_chat_hash(&self, identity: String) -> Result<String, FfiError> {
+        Ok(hex::encode(self.saved_dest_hash(&identity)?))
+    }
+
+    /// `ONBOARD-PQ-BOUND-NOT-IN-UI`: PQ binding of a single peer.
+    ///
+    /// Read-only path: the live node is NOT needed, the answer lies entirely in
+    /// `known_destinations` (`KnownDest::is_pq_bound` distinguishes
+    /// `HYBRID_PUBLIC_LEN` from `CORE_PUBLIC_LEN`), and a third state is given by
+    /// the absence of a row. Synchronous — this is a store read, not a command to the node.
+    pub fn pq_binding(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+    ) -> Result<PqBinding, FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store = self.open_store(&identity)?;
+        binding_of(&store, peer_hash).map_err(|e| FfiError::Store(e.to_string()))
+    }
+
+    /// Batch variant of [`Self::pq_binding`] for a list of contacts: one
+    /// trip through FFI and ONE opening of the store for the whole list instead of
+    /// opening per row.
+    ///
+    /// **The order of the response matches the order of the input, the length matches.**
+    /// An unknown peer gives [`PqBinding::Unknown`], not a skip: a skip would
+    /// shift the indices, and the UI would silently attribute the state to a neighbouring row.
+    ///
+    /// Malformed hex is an error of the CALLER, not an "unknown peer", so
+    /// the method refuses as a whole rather than substituting `Unknown`: the substitution
+    /// would hide a typo in the UI code under the guise of a legitimate state.
+    pub fn pq_bindings(
+        &self,
+        identity: String,
+        peer_hash_hexes: Vec<String>,
+    ) -> Result<Vec<PqBinding>, FfiError> {
+        let hashes: Vec<[u8; ADDRESS_LEN]> = peer_hash_hexes
+            .iter()
+            .map(|h| parse_dest_hash(h))
+            .collect::<Result<_, _>>()?;
+        let store = self.open_store(&identity)?;
+        hashes
+            .into_iter()
+            .map(|h| binding_of(&store, h).map_err(|e| FfiError::Store(e.to_string())))
+            .collect()
+    }
+
+    /// Rebuild the chat history from the on-device `messages.db`. The node loop does NOT
+    /// have to be running — read-only path, it opens the Store directly. `limit` —
+    /// a cap per table (inbox/outbox) separately. Returns a flat
+    /// list sorted by `timestamp_ms` ASC; Android groups by
+    /// `peer_hash_hex`. Empty/nonexistent store → `Ok(vec![])`.
+    pub fn history(&self, identity: String, limit: u32) -> Result<Vec<HistoryItem>, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let n = limit as usize;
+        let mut items: Vec<HistoryItem> = Vec::new();
+
+        for e in store
+            .inbox_list_lite(n)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            items.push(HistoryItem {
+                peer_hash_hex: hex::encode(e.from_hash),
+                mine: false,
+                text: String::from_utf8_lossy(&e.content).into_owned(),
+                title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
+                timestamp_ms: e.received_at_ms,
+                status: MsgStatus::Delivered,
+                send_id: None,
+                verified: true,
+                read: e.read,
+                reply_quote: e
+                    .reply_quote
+                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                read_at_ms: None,
+                lxmf_timestamp_f64: e.lxmf_timestamp_f64,
+                reaction_mine_emoji: e.reaction_mine_emoji,
+                reaction_theirs_emoji: e.reaction_theirs_emoji,
+                edit_content: e
+                    .edit_content
+                    .map(|c| String::from_utf8_lossy(&c).into_owned()),
+                edit_at_ms: e.edit_at_ms,
+                deleted_at_ms: e.deleted_at_ms,
+                // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
+                // are loaded lazily via attachment_for (lite-list without blob).
+                image_type: e.image_type,
+                file_name: e
+                    .file_name
+                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                image_size: e.image_size,
+                file_size: e.file_size,
+            });
+        }
+        for e in store
+            .outbox_list_lite(n)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            // outbox_list already filters content IS NOT NULL.
+            let content = e.content.unwrap_or_default();
+            items.push(HistoryItem {
+                peer_hash_hex: hex::encode(e.dest_hash),
+                mine: true,
+                text: String::from_utf8_lossy(&content).into_owned(),
+                title: e.title.map(|t| String::from_utf8_lossy(&t).into_owned()),
+                timestamp_ms: e.created_at_ms,
+                status: map_status(e.status, e.waiting_peer_since_ms),
+                send_id: e.send_id,
+                verified: true,
+                read: true,
+                reply_quote: e
+                    .reply_quote
+                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                read_at_ms: e.read_at_ms,
+                lxmf_timestamp_f64: e.lxmf_timestamp_f64,
+                reaction_mine_emoji: e.reaction_mine_emoji,
+                reaction_theirs_emoji: e.reaction_theirs_emoji,
+                edit_content: e
+                    .edit_content
+                    .map(|c| String::from_utf8_lossy(&c).into_owned()),
+                edit_at_ms: e.edit_at_ms,
+                deleted_at_ms: e.deleted_at_ms,
+                // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
+                // are loaded lazily via attachment_for (lite-list without blob).
+                image_type: e.image_type,
+                file_name: e
+                    .file_name
+                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                image_size: e.image_size,
+                file_size: e.file_size,
+            });
+        }
+        items.sort_by_key(|i| i.timestamp_ms);
+        Ok(items)
+    }
+
+    /// MSGR-SEARCH: global substring (case-insensitive) search over the bodies
+    /// of messages in all 1:1 chats. Read-only path like `history()` — it opens the
+    /// Store directly, the node loop is not needed. Decode-on-query over Tier-2 sealed
+    /// (decryption at the moment of the query). `limit` — the maximum number of matches; an empty
+    /// query → `Ok(vec![])`. Returns the freshest first. On a locked Store
+    /// (`SEC-9`) it returns `FfiError::Store` (the search is honestly refused, without plaintext).
+    pub fn search_messages(
+        &self,
+        identity: String,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<SearchHit>, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let hits = store
+            .search_messages(&query, limit as usize)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchHit {
+                peer_hash_hex: hex::encode(h.peer_hash),
+                mine: h.mine,
+                text: String::from_utf8_lossy(&h.text).into_owned(),
+                timestamp_ms: h.timestamp_ms,
+                lxmf_timestamp_f64: h.lxmf_timestamp_f64,
+            })
+            .collect())
+    }
+
+    /// Unit 13: the same search, but INSIDE one chat. The narrowing is done by the Store
+    /// (before the cut by `limit`) — filtering the global result on the
+    /// UI side is not allowed: `limit` cuts it by time across all chats, and the match of the
+    /// needed chat disappears as soon as a neighbouring chat fills `limit` with fresh entries
+    /// (measurement `arm_before_narrowing_outside_loses_the_chat` in min-store).
+    /// `peer_hash_hex` — the same chat key as for `history()`.
+    pub fn search_messages_in_chat(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<SearchHit>, FfiError> {
+        let peer = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let hits = store
+            .search_messages_in_chat(peer, &query, limit as usize)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchHit {
+                peer_hash_hex: hex::encode(h.peer_hash),
+                mine: h.mine,
+                text: String::from_utf8_lossy(&h.text).into_owned(),
+                timestamp_ms: h.timestamp_ms,
+                lxmf_timestamp_f64: h.lxmf_timestamp_f64,
+            })
+            .collect())
+    }
+
+    /// PROD-ANDROID-ATTACH-RAM: lazily load the bytes of the attachment of ONE row of
+    /// the history by `(peer_hash_hex, mine, lxmf_ts_f64)`. `mine=true` → outbox,
+    /// otherwise inbox (resolver `(dest/from_hash, lxmf_timestamp_f64)` — the same
+    /// as for edit/react). `Ok(None)` if the row is absent (pre-v17 / NULL lxmf_ts).
+    /// The UI calls this off-Main when rendering a picture / ▶voice (PROD-ANDROID-CONC).
+    pub fn attachment_for(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        mine: bool,
+        lxmf_ts_f64: f64,
+    ) -> Result<Option<AttachmentBlob>, FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let row = if mine {
+            store.outbox_get_attachment(peer_hash, lxmf_ts_f64)
+        } else {
+            store.inbox_get_attachment(peer_hash, lxmf_ts_f64)
+        }
+        .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(row.map(|a| AttachmentBlob {
+            image_bytes: a.image_bytes,
+            image_type: a.image_type,
+            file_name: a
+                .file_name
+                .map(|n| String::from_utf8_lossy(&n).into_owned()),
+            file_bytes: a.file_bytes,
+        }))
+    }
+
+    /// F5-group-history-ffi: history of application messages of a group from the
+    /// on-device `messages.db` (mirror of [`Self::history`] for 1:1 chats). The node
+    /// loop does NOT have to run — read-only path. Returns the rows
+    /// sorted by `ts_ms` ASC (incoming + outgoing mixed in the
+    /// order they appeared). Empty/nonexistent store → `Ok(vec![])`.
+    pub fn group_history(
+        &self,
+        identity: String,
+        group_id_hex: String,
+        limit: u32,
+    ) -> Result<Vec<GroupHistoryItem>, FfiError> {
+        let group_id = hex::decode(&group_id_hex)
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id hex: {e}")))?;
+        let store_path = self.store_path(&identity)?;
+        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let entries = store
+            .group_history(&group_id, limit as i64)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let items: Vec<GroupHistoryItem> = entries
+            .into_iter()
+            .map(|e| GroupHistoryItem {
+                group_id_hex: hex::encode(&e.group_id),
+                sender_hex: hex::encode(e.sender),
+                mine: e.mine,
+                text: String::from_utf8_lossy(&e.plaintext).into_owned(),
+                ts_ms: e.ts_ms,
+                pending: e.pending_send_id.is_some(),
+            })
+            .collect();
+        Ok(items)
+    }
+
+    // ---- Lifecycle (async, Phase 2) ----
+}
