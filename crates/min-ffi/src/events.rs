@@ -721,8 +721,12 @@ pub enum NodeEvent {
     GroupMessageReceived {
         /// MLS group id, hex.
         group_id_hex: String,
-        /// The sender's LXMF address, hex.
-        sender_hex: String,
+        /// The author's LXMF address, hex; `None` while no binding names
+        /// it (TASK-317) — the UI shows "group member", never the carrier.
+        sender_hex: Option<String>,
+        /// The MLS sender's credential, hex. A later message of the same
+        /// key that names its author names the earlier ones too.
+        sender_key_hex: String,
         /// The message text as UTF-8 bytes.
         plaintext: Vec<u8>,
         /// TASK-291: `GroupHistoryItem.ts_ms` of the same row; with the
@@ -1641,11 +1645,13 @@ fn convert_membership_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::GroupMessageReceived {
             group_id,
             sender,
+            sender_key,
             plaintext,
             ts_ms,
         } => NodeEvent::GroupMessageReceived {
             group_id_hex: hex::encode(&group_id),
-            sender_hex: hex::encode(sender),
+            sender_hex: sender.map(hex::encode),
+            sender_key_hex: hex::encode(sender_key),
             plaintext,
             ts_ms,
         },

@@ -269,6 +269,39 @@ impl Scene {
         rows
     }
 
+    /// `member`'s live message stamped `msg_ts_ms`, carried to Bob by
+    /// `carrier`.
+    async fn relay(
+        &mut self,
+        member: &PrivateIdentity,
+        member_reg: &mut GroupRegistry,
+        carrier: [u8; ADDRESS_LEN],
+        msg_ts_ms: i64,
+        body: &[u8],
+    ) {
+        let ct = member_reg
+            .session_mut(&self.gid)
+            .unwrap()
+            .encrypt(&frame_live(msg_ts_ms, body))
+            .expect("encrypt");
+        let wire =
+            min_lxmf::build_mls_app_msg(member, self.bob_dest(), ENVELOPE_TS, &self.gid, &ct);
+        let mut outcome = LxmfOutcome::from_parsed(min_lxmf::parse(&wire).unwrap(), true);
+        outcome.source_hash = carrier;
+        self.feed_outcome(outcome).await;
+    }
+
+    /// The `sender` of each `GroupMessageReceived` so far.
+    fn senders(&mut self) -> Vec<Option<[u8; ADDRESS_LEN]>> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.events.try_recv() {
+            if let NodeEvent::GroupMessageReceived { sender, .. } = ev {
+                out.push(sender);
+            }
+        }
+        out
+    }
+
     fn received(&mut self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         while let Ok(ev) = self.events.try_recv() {
@@ -431,9 +464,9 @@ async fn on_a_locked_store_a_repeat_is_delivered_once() {
 }
 
 /// §5 step 4: the dedup key is the sender's key, not the author dest.
-/// Carol's credential is unknown to Bob's map, so `author_of` names each
-/// copy's carrier: her resend carried by Carol herself and by Dave, whom
-/// Bob does not know either, get two authors. They are one message.
+/// Carol's resend comes carried by Carol herself and by Dave, and Bob learns
+/// her binding between the copies, so the first has no author and the
+/// second names her (TASK-317: the carrier never does). They are one message.
 #[tokio::test(start_paused = true)]
 async fn copies_from_two_carriers_are_one_message() {
     let mut s = scene();
@@ -457,21 +490,86 @@ async fn feed_two_carriers(s: &mut Scene, lock: bool) {
     s.feed(commit).await;
     let carol_dest = lxmf_dest(&carol.public());
     let dave_dest = lxmf_dest(&PrivateIdentity::generate().public());
-    let gid = s.gid.clone();
     if lock {
         s.bob_store.lock();
     }
-    for carrier in [carol_dest, dave_dest] {
-        let ct = carol_reg
-            .session_mut(&gid)
-            .unwrap()
-            .encrypt(&frame_live(NOW_MS - 5_000, b"carried"))
-            .expect("encrypt");
-        let wire = min_lxmf::build_mls_app_msg(&carol, s.bob_dest(), ENVELOPE_TS, &gid, &ct);
-        let mut outcome = LxmfOutcome::from_parsed(min_lxmf::parse(&wire).unwrap(), true);
-        outcome.source_hash = carrier;
-        s.feed_outcome(outcome).await;
-    }
+    s.relay(
+        &carol,
+        &mut carol_reg,
+        carol_dest,
+        NOW_MS - 5_000,
+        b"carried",
+    )
+    .await;
+    s.know(&carol);
+    s.relay(
+        &carol,
+        &mut carol_reg,
+        dave_dest,
+        NOW_MS - 5_000,
+        b"carried",
+    )
+    .await;
+}
+
+/// TASK-317: Carol's message carried by Dave, while Bob has no binding for
+/// either of them, is not Dave's. Dave only delivered it; the author is
+/// unknown until Carol's binding arrives.
+#[tokio::test(start_paused = true)]
+async fn a_relayed_message_of_an_unbound_sender_is_not_the_carriers() {
+    let mut s = scene();
+    let (carol, mut carol_reg, commit) = s.add_carol();
+    s.feed(commit).await;
+    let dave_dest = lxmf_dest(&PrivateIdentity::generate().public());
+    s.relay(
+        &carol,
+        &mut carol_reg,
+        dave_dest,
+        NOW_MS - 5_000,
+        b"relayed",
+    )
+    .await;
+
+    let rows = s.bob_store.group_history(&s.gid, 100).unwrap();
+    assert_eq!(rows.len(), 1, "execution proof: the message was stored");
+    assert_ne!(rows[0].sender, dave_dest, "the carrier is not the author");
+    assert_eq!(rows[0].sender, min_store::GROUP_AUTHOR_UNKNOWN);
+    assert_eq!(s.senders(), vec![None], "the UI hears no author either");
+}
+
+/// TASK-317: once Carol's binding is known (her announce reaches Bob's path
+/// table), her next message — relayed by Dave again — is hers, and so is the
+/// one Bob stored without an author.
+#[tokio::test(start_paused = true)]
+async fn a_late_binding_names_the_earlier_messages_of_its_sender() {
+    let mut s = scene();
+    let (carol, mut carol_reg, commit) = s.add_carol();
+    s.feed(commit).await;
+    let carol_dest = lxmf_dest(&carol.public());
+    let dave_dest = lxmf_dest(&PrivateIdentity::generate().public());
+    s.relay(&carol, &mut carol_reg, dave_dest, NOW_MS - 6_000, b"before")
+        .await;
+    assert_eq!(s.senders(), vec![None], "precondition: no binding yet");
+
+    s.know(&carol);
+    s.relay(&carol, &mut carol_reg, dave_dest, NOW_MS - 5_000, b"after")
+        .await;
+
+    assert_eq!(s.senders(), vec![Some(carol_dest)]);
+    let rows: Vec<_> = s
+        .bob_store
+        .group_history(&s.gid, 100)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.plaintext, r.sender))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (b"before".to_vec(), carol_dest),
+            (b"after".to_vec(), carol_dest)
+        ]
+    );
 }
 
 /// §5 step 5: a catch-up message is delivered at its sender's stamp.

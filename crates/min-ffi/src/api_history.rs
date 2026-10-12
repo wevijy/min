@@ -315,7 +315,9 @@ impl NodeApi {
             .into_iter()
             .map(|e| GroupHistoryItem {
                 group_id_hex: hex::encode(&e.group_id),
-                sender_hex: hex::encode(e.sender),
+                sender_hex: (e.sender != min_store::GROUP_AUTHOR_UNKNOWN)
+                    .then(|| hex::encode(e.sender)),
+                sender_key_hex: e.sender_key.map(hex::encode),
                 mine: e.mine,
                 text: String::from_utf8_lossy(&e.plaintext).into_owned(),
                 ts_ms: e.ts_ms,

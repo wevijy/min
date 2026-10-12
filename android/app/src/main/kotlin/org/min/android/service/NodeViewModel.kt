@@ -523,6 +523,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         senderHex = it.senderHex,
                         text = it.text,
                         timeMs = it.tsMs,
+                        senderKeyHex = it.senderKeyHex,
                     )
                 }
             }

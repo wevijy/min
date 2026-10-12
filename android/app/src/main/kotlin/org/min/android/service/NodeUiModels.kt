@@ -44,7 +44,8 @@ data class MsgSearchResult(
 data class GroupMsg(
     val id: String,
     val mine: Boolean,
-    val senderHex: String,
+    /** TASK-317: `null` while the core cannot name the author; never the carrier. */
+    val senderHex: String?,
     val text: String,
     val timeMs: Long,
     /** TASK-190: our send of this message failed; the bubble offers a retry. */
@@ -54,6 +55,11 @@ data class GroupMsg(
      * `SendReceipt(Failed)` finds the bubble. `null` on received messages.
      */
     val sendId: String? = null,
+    /**
+     * TASK-317: the MLS sender's key, hex, on received messages. A later
+     * message of the same key that names its author names this one too.
+     */
+    val senderKeyHex: String? = null,
 )
 
 /**

@@ -311,29 +311,20 @@ impl GroupRegistry {
             .unwrap_or_default()
     }
 
-    /// Author dest of a group message whose MLS sender is `sender_cred` and
-    /// whose LXMF envelope came from `carrier` (TASK-208).
+    /// Author dest of a group message whose MLS sender is `sender_cred`
+    /// (TASK-208): the dest that `dest_hash_map` binds to it.
     ///
-    /// The carrier is only who delivered the packet: any member can forward
-    /// another member's ciphertext. The author is the dest that
-    /// `dest_hash_map` binds to `sender_cred`; the carrier stands in only
-    /// when that binding is unknown and nothing contradicts it. `None` when
-    /// the map proves the carrier is someone else — the author is then
-    /// unknown, and naming the carrier would attribute the message to it.
-    pub fn author_of(
-        &self,
-        group_id: &[u8],
-        sender_cred: &[u8],
-        carrier: [u8; ADDRESS_LEN],
-    ) -> Option<[u8; ADDRESS_LEN]> {
-        let map = &self.groups.get(group_id)?.dest_hash_map;
-        if let Some((dest, _)) = map.iter().find(|(_, c)| c.as_slice() == sender_cred) {
-            return Some(*dest);
-        }
-        match map.get(&carrier) {
-            Some(c) if c.as_slice() != sender_cred => None,
-            _ => Some(carrier),
-        }
+    /// The LXMF carrier never stands in (TASK-317): any member can forward
+    /// another member's ciphertext, so the carrier is only who delivered the
+    /// packet, and naming it would attribute the message to it. `None` while
+    /// the binding is unknown.
+    pub fn author_of(&self, group_id: &[u8], sender_cred: &[u8]) -> Option<[u8; ADDRESS_LEN]> {
+        self.groups
+            .get(group_id)?
+            .dest_hash_map
+            .iter()
+            .find(|(_, c)| c.as_slice() == sender_cred)
+            .map(|(dest, _)| *dest)
     }
 
     /// `GROUP-ROSTER-NEVER-REACHES-JOINERS`: record the pairs

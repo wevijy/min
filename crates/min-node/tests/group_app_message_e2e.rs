@@ -193,10 +193,11 @@ async fn group_app_message_2node_loopback() {
     .await
     .expect("bob GroupMessageReceived 15s");
     assert_eq!(bob_rx.0, alice_group_id, "bob: byte-equal group_id");
-    // sender = the LXMF delivery-dest of the sender (node.rs:837 `lxmf.source_hash`),
-    // not the identity hash (python-LXMF compat).
+    // sender = the LXMF delivery-dest of the author (bound to the owner's
+    // credential at join), not the identity hash (python-LXMF compat).
     assert_eq!(
-        bob_rx.1, alice_dest_hash,
+        bob_rx.1,
+        Some(alice_dest_hash),
         "bob: sender = alice delivery-dest"
     );
     assert_eq!(bob_rx.2, plaintext, "bob: byte-equal plaintext");

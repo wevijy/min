@@ -356,6 +356,42 @@ class NodeStateReducerTest {
         assertEquals(2, merged.size)
     }
 
+    // TASK-317: a message whose author the core cannot name yet carries no
+    // sender, only the sender's key; a later message of that key that names
+    // its author names the earlier ones too.
+
+    private fun unnamed(id: String, key: String, text: String = id) =
+        GroupMsg(id = id, mine = false, senderHex = null, senderKeyHex = key, text = text, timeMs = NOW)
+
+    @Test
+    fun a_named_message_names_the_earlier_ones_of_its_key() {
+        val start = NodeUiState(
+            groupMessages = mapOf(GID to listOf(unnamed("a", key = "k1"), unnamed("b", key = "k2"))),
+        )
+        val named = unnamed("c", key = "k1").copy(senderHex = MEMBER)
+        val next = NodeStateReducer.appendGroupMessage(start, GID, named)
+        assertEquals(
+            listOf(MEMBER, null, MEMBER),
+            next.groupMessages.getValue(GID).map { it.senderHex },
+        )
+    }
+
+    @Test
+    fun an_unnamed_message_names_nothing() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(unnamed("a", key = "k1"))))
+        val next = NodeStateReducer.appendGroupMessage(start, GID, unnamed("b", key = "k1"))
+        assertEquals(listOf(null, null), next.groupMessages.getValue(GID).map { it.senderHex })
+    }
+
+    /** The core named the history row after the event was parked unnamed. */
+    @Test
+    fun a_parked_unnamed_event_after_its_named_history_row_is_one_bubble() {
+        val row = unnamed("grx-hist-0", key = "k1", text = "hi").copy(senderHex = MEMBER)
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(row)))
+        val next = NodeStateReducer.appendGroupMessage(start, GID, unnamed("grx-live", key = "k1", text = "hi"))
+        assertEquals(listOf("grx-hist-0"), next.groupMessages.getValue(GID).map { it.id })
+    }
+
     @Test
     fun a_1_1_chat_holds_a_received_message_by_its_wire_timestamp() {
         val list = listOf(theirs(5.0))

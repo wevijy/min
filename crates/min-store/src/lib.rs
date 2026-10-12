@@ -56,6 +56,8 @@ pub mod roster;
 pub mod roster_invite;
 pub(crate) mod search;
 
+pub use group_inbox::GROUP_AUTHOR_UNKNOWN;
+
 /// Error returned by every fallible [`Store`] operation.
 #[derive(Debug, Error)]
 pub enum StoreError {

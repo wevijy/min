@@ -869,13 +869,13 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                         let mut redelivered = 0;
                         for (carrier, plaintext, sender_cred) in decrypted {
                             // TASK-208: the author is the MLS sender, not the carrier.
-                            let author =
-                                group_registry.author_of(&out.group_id, &sender_cred, carrier);
+                            let author = resolve_author(
+                                group_registry,
+                                path_table,
+                                &out.group_id,
+                                &sender_cred,
+                            );
                             senders.push(sender_cred.clone());
-                            let Some(author) = author else {
-                                warn_unattributed(&out.group_id, carrier);
-                                continue;
-                            };
                             let Some((msg_ts_ms, body)) = crate::group_app::parse_live(&plaintext)
                             else {
                                 warn_unframed(&out.group_id, carrier);
@@ -1450,12 +1450,8 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 }
                 note_group_sender(group_registry, &app.group_id, &sender_cred, store, tx);
                 // TASK-208: the author is the MLS sender, not the carrier.
-                let Some(author) =
-                    group_registry.author_of(&app.group_id, &sender_cred, lxmf.source_hash)
-                else {
-                    warn_unattributed(&app.group_id, lxmf.source_hash);
-                    return true;
-                };
+                let author =
+                    resolve_author(group_registry, path_table, &app.group_id, &sender_cred);
                 let Some((msg_ts_ms, body)) = crate::group_app::parse_live(&plaintext) else {
                     warn_unframed(&app.group_id, lxmf.source_hash);
                     return true;
@@ -1926,10 +1922,11 @@ pub(super) fn deliver_catchup(
     now_ms: i64,
 ) {
     note_group_sender(group_registry, group_id, sender_key, store, tx);
-    let Some(author) = group_registry.author_of(group_id, sender_key, source) else {
-        warn_unattributed(group_id, source);
-        return;
-    };
+    // A catch-up's carrier is its sender: `source` signed it, and its
+    // verified identity holds `sender_key` (`receive_group_catchup`).
+    let author = group_registry
+        .author_of(group_id, sender_key)
+        .or(Some(source));
     for (msg_ts_ms, body) in messages {
         deliver_group_message(
             group_registry,
@@ -1980,17 +1977,20 @@ pub(super) fn release_held_catchups(
     }
 }
 
-/// A group message from `sender_cred` decrypted. The first one
-/// from a member other than the inviter confirms a group we joined; the
-/// UI hears it once through `GroupLivenessConfirmed`.
-/// TASK-208: a group message whose MLS sender the map places at a dest other
-/// than its carrier, while its own dest is unknown, has no author we can name.
-pub(super) fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
-    warn!(
-        group = %hex::encode(group_id),
-        carrier = %hex::encode(carrier),
-        "group message dropped: its MLS sender is not the carrier and its dest is unknown",
-    );
+/// TASK-317: the author dest of a live group message from `sender_cred`, or
+/// `None` while no binding names it. A binding is the group's
+/// `dest_hash_map` or, failing it, the announce-verified `path_table` — the
+/// proof `learn_member_credentials` takes its pairs from. The LXMF carrier
+/// is never one: any member can forward another member's ciphertext.
+fn resolve_author(
+    group_registry: &crate::group_session::GroupRegistry,
+    path_table: &PathTable,
+    group_id: &[u8],
+    sender_cred: &[u8],
+) -> Option<[u8; ADDRESS_LEN]> {
+    group_registry
+        .author_of(group_id, sender_cred)
+        .or_else(|| member_delivery(path_table, sender_cred).map(|(dest, _)| dest))
 }
 
 /// TASK-170 §5, hard cutover (§8): a group plaintext without the live frame
@@ -2003,7 +2003,12 @@ pub(super) fn warn_unattributed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
 /// set is the only dedup until then. Returns whether it was delivered.
 ///
 /// A repeat is keyed by `sender_key` (the MLS credential), not by `author`:
-/// `author` can name the carrier, and two copies can come by two.
+/// the author dest of one sender can be unknown for one copy and known for
+/// the next.
+///
+/// TASK-317: `author` is `None` while no binding names the sender's dest;
+/// the row stores `GROUP_AUTHOR_UNKNOWN` and the UI shows "group member". A
+/// known author also names that sender's earlier unknown rows.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn deliver_group_message(
     group_registry: &mut crate::group_session::GroupRegistry,
@@ -2011,13 +2016,20 @@ pub(super) fn deliver_group_message(
     tx: &Option<EventSink>,
     spool: GroupSpool<'_>,
     group_id: &[u8],
-    author: [u8; ADDRESS_LEN],
+    author: Option<[u8; ADDRESS_LEN]>,
     sender_key: &[u8],
     msg_ts_ms: i64,
     body: Vec<u8>,
     now_ms: i64,
 ) -> bool {
     use crate::group_dedup::Sighting;
+    // Before the dedup: a repeat that comes with a known author still names
+    // the row its first copy left without one.
+    if let Some(author) = author {
+        if let Err(e) = store.group_inbox_resolve_author(group_id, sender_key, author) {
+            warn!(error = %e, "TASK-317: naming the earlier rows of a group sender failed");
+        }
+    }
     match group_registry.sight_message(group_id, sender_key, msg_ts_ms, &body, now_ms) {
         Sighting::Repeat => return false,
         Sighting::New { evicted_young } => {
@@ -2028,16 +2040,17 @@ pub(super) fn deliver_group_message(
             }
         }
     }
+    let row_author = author.unwrap_or(min_store::GROUP_AUTHOR_UNKNOWN);
     let recv_ts_ms = group_recv_ts_ms(msg_ts_ms, now_ms);
     match store.group_inbox_insert(
-        group_id, author, sender_key, false, &body, msg_ts_ms, recv_ts_ms,
+        group_id, row_author, sender_key, false, &body, msg_ts_ms, recv_ts_ms,
     ) {
         Ok(Some(_)) => {}
         Ok(None) => return false,
         Err(min_store::StoreError::Locked) => {
             let rec = crate::spool::GroupSpoolRecord {
                 group_id: group_id.to_vec(),
-                author,
+                author: row_author,
                 sender_key: sender_key.to_vec(),
                 msg_ts_ms,
                 recv_ts_ms,
@@ -2059,6 +2072,7 @@ pub(super) fn deliver_group_message(
         NodeEvent::GroupMessageReceived {
             group_id: group_id.to_vec(),
             sender: author,
+            sender_key: sender_key.to_vec(),
             plaintext: body,
             ts_ms: recv_ts_ms,
         },
@@ -2074,6 +2088,9 @@ pub(super) fn warn_unframed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
     );
 }
 
+/// A group message from `sender_cred` decrypted. The first one
+/// from a member other than the inviter confirms a group we joined; the
+/// UI hears it once through `GroupLivenessConfirmed`.
 pub(super) fn note_group_sender(
     group_registry: &mut crate::group_session::GroupRegistry,
     group_id: &[u8],

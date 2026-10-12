@@ -18,6 +18,14 @@ use rusqlite::params;
 
 use crate::{cells, Result, Store};
 
+/// TASK-317: the `sender` of a received row whose author is not known yet —
+/// no binding names the dest of its MLS sender. The carrier is not stored in
+/// its place: it only delivered the message. No dest hashes to all zeros,
+/// and a row of another width is skipped as damaged (TASK-303), so the
+/// value is free. [`Store::group_inbox_resolve_author`] replaces it once the
+/// sender's dest is known.
+pub const GROUP_AUTHOR_UNKNOWN: [u8; ADDRESS_LEN] = [0; ADDRESS_LEN];
+
 /// HKDF info of the key `group_inbox.body_mac` is taken under.
 const GROUP_DEDUP_INFO: &[u8] = b"min-store-group-dedup-v1";
 
@@ -32,7 +40,11 @@ fn body_mac(dek: Option<&[u8; 32]>, plaintext: &[u8]) -> [u8; 32] {
 pub struct GroupInboxEntry {
     pub id: i64,
     pub group_id: Vec<u8>,
+    /// The author dest; [`GROUP_AUTHOR_UNKNOWN`] while it is not known.
     pub sender: [u8; ADDRESS_LEN],
+    /// The sender's MLS credential; `None` on a post of our own still
+    /// waiting for a transport and on rows from before migration 0042.
+    pub sender_key: Option<Vec<u8>>,
     /// `true` ⇒ outgoing (our own send_group_message);
     /// `false` ⇒ incoming (decrypted from mls_app_msg).
     pub mine: bool,
@@ -52,6 +64,7 @@ struct RawGroupInbox {
     id: i64,
     group_id: Vec<u8>,
     sender: [u8; ADDRESS_LEN],
+    sender_key: Option<Vec<u8>>,
     mine: bool,
     plaintext: Vec<u8>,
     ts_ms: i64,
@@ -103,11 +116,28 @@ impl Store {
         Ok((inserted > 0).then(|| self.conn.last_insert_rowid()))
     }
 
+    /// TASK-317: name `author` on the received rows of `group_id` whose
+    /// sender key is `sender_key` and whose author was stored as
+    /// [`GROUP_AUTHOR_UNKNOWN`]. Returns how many rows it named.
+    pub fn group_inbox_resolve_author(
+        &self,
+        group_id: &[u8],
+        sender_key: &[u8],
+        author: [u8; ADDRESS_LEN],
+    ) -> Result<usize> {
+        let affected = self.conn.execute(
+            "UPDATE group_inbox SET sender = ?3 \
+             WHERE group_id = ?1 AND sender_key = ?2 AND sender = ?4 AND mine = 0",
+            params![group_id, sender_key, &author[..], &GROUP_AUTHOR_UNKNOWN[..]],
+        )?;
+        Ok(affected)
+    }
+
     /// Per-group history in ascending `ts_ms` order (like inbox for 1:1: the caller
     /// renders it straight to the UI in arrival order). Decrypts the sealed `plaintext`.
     pub fn group_history(&self, group_id: &[u8], limit: i64) -> Result<Vec<GroupInboxEntry>> {
         let raws = self.group_inbox_raw(
-            "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id \
+            "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id, sender_key \
              FROM group_inbox WHERE group_id = ?1 \
              ORDER BY ts_ms ASC, id ASC LIMIT ?2",
             params![group_id, limit],
@@ -123,7 +153,7 @@ impl Store {
     /// order in which they were written.
     pub fn group_inbox_list_pending(&self, limit: i64) -> Result<Vec<GroupInboxEntry>> {
         let raws = self.group_inbox_raw(
-            "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id \
+            "SELECT id, group_id, sender, mine, plaintext, ts_ms, pending_send_id, sender_key \
              FROM group_inbox WHERE pending_send_id IS NOT NULL \
              ORDER BY ts_ms ASC, id ASC LIMIT ?1",
             params![limit],
@@ -153,6 +183,7 @@ impl Store {
                 plaintext: r.get(4)?,
                 ts_ms: r.get(5)?,
                 pending_send_id: r.get(6)?,
+                sender_key: r.get(7)?,
             }))
         })?;
         let mut out: Vec<RawGroupInbox> = Vec::new();
@@ -174,6 +205,7 @@ impl Store {
                 id: raw.id,
                 group_id: raw.group_id,
                 sender: raw.sender,
+                sender_key: raw.sender_key,
                 mine: raw.mine,
                 ts_ms: raw.ts_ms,
                 pending_send_id: raw.pending_send_id,
@@ -567,6 +599,53 @@ mod tests {
             .unwrap();
         assert_eq!(other_carrier, None);
         assert_eq!(rows(&store), 1);
+    }
+
+    /// TASK-317: an unknown author is named on that sender's unknown rows
+    /// only; a row with an author keeps it.
+    #[test]
+    fn a_resolved_author_names_only_its_senders_unknown_rows() {
+        let store = Store::open_in_memory().unwrap();
+        let carol_key = [0xC0; 32];
+        let dave_key = [0xD0; 32];
+        let carol = [0xC1; ADDRESS_LEN];
+        for (ts, key, body) in [
+            (1, &carol_key, &b"one"[..]),
+            (2, &carol_key, b"two"),
+            (3, &dave_key, b"dave"),
+        ] {
+            store
+                .group_inbox_insert(&G, GROUP_AUTHOR_UNKNOWN, key, false, body, ts, ts)
+                .unwrap();
+        }
+        store
+            .group_inbox_insert(&G, ALICE, &carol_key, false, b"named", 4, 4)
+            .unwrap();
+
+        let named = store
+            .group_inbox_resolve_author(&G, &carol_key, carol)
+            .unwrap();
+
+        assert_eq!(named, 2);
+        let senders: Vec<_> = store
+            .group_history(&G, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.plaintext, r.sender, r.sender_key))
+            .collect();
+        assert_eq!(
+            senders,
+            vec![
+                (b"one".to_vec(), carol, Some(carol_key.to_vec())),
+                (b"two".to_vec(), carol, Some(carol_key.to_vec())),
+                (
+                    b"dave".to_vec(),
+                    GROUP_AUTHOR_UNKNOWN,
+                    Some(dave_key.to_vec())
+                ),
+                (b"named".to_vec(), ALICE, Some(carol_key.to_vec())),
+            ]
+        );
     }
 
     /// The mac is keyed by the DEK: not the plain hash of the body, and not

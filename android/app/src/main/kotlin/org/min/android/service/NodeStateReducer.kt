@@ -207,19 +207,41 @@ object NodeStateReducer {
      * is stored under and the text. A service that outlives the Activity
      * parks its events, and a new view model loads the history that already
      * holds their rows before it takes them.
+     *
+     * TASK-317: the sender is its key when both carry one — the core may
+     * have named a row's author after the event for it was parked unnamed.
      */
-    fun sameGroupMessage(a: GroupMsg, b: GroupMsg): Boolean =
-        !a.mine && !b.mine && a.senderHex == b.senderHex && a.timeMs == b.timeMs && a.text == b.text
+    fun sameGroupMessage(a: GroupMsg, b: GroupMsg): Boolean {
+        val sameSender = if (a.senderKeyHex != null && b.senderKeyHex != null) {
+            a.senderKeyHex == b.senderKeyHex
+        } else {
+            a.senderHex == b.senderHex
+        }
+        return !a.mine && !b.mine && sameSender && a.timeMs == b.timeMs && a.text == b.text
+    }
 
     /** TASK-291: history first, then the live messages it does not hold. */
     fun mergeGroupHistory(hist: List<GroupMsg>, live: List<GroupMsg>): List<GroupMsg> =
         hist + live.filterNot { l -> hist.any { sameGroupMessage(it, l) } }
 
-    /** TASK-291: append a received group message unless the chat holds it. */
+    /**
+     * TASK-291: append a received group message unless the chat holds it.
+     * TASK-317: a message that names its author names the earlier unnamed
+     * ones of the same sender key.
+     */
     fun appendGroupMessage(state: NodeUiState, groupIdHex: String, msg: GroupMsg): NodeUiState {
         val current = state.groupMessages[groupIdHex] ?: emptyList()
-        if (current.any { sameGroupMessage(it, msg) }) return state
-        return state.copy(groupMessages = state.groupMessages + (groupIdHex to current + msg))
+        val named = nameEarlier(current, msg)
+        val next = if (named.any { sameGroupMessage(it, msg) }) named else named + msg
+        if (next === current) return state
+        return state.copy(groupMessages = state.groupMessages + (groupIdHex to next))
+    }
+
+    private fun nameEarlier(list: List<GroupMsg>, msg: GroupMsg): List<GroupMsg> {
+        val author = msg.senderHex ?: return list
+        val key = msg.senderKeyHex ?: return list
+        if (list.none { it.senderHex == null && it.senderKeyHex == key }) return list
+        return list.map { if (it.senderHex == null && it.senderKeyHex == key) it.copy(senderHex = author) else it }
     }
 
     /**

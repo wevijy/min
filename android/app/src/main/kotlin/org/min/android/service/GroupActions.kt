@@ -324,9 +324,10 @@ class GroupActions internal constructor(
                 val msg = GroupMsg(
                     id = "grx-${ev.tsMs}-${java.util.UUID.randomUUID()}",
                     mine = false,
-                    senderHex = ev.senderHex.lowercase(),
+                    senderHex = ev.senderHex?.lowercase(),
                     text = text,
                     timeMs = ev.tsMs,
+                    senderKeyHex = ev.senderKeyHex.lowercase(),
                 )
                 state.update { NodeStateReducer.appendGroupMessage(it, gid, msg) }
             }

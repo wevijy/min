@@ -274,6 +274,8 @@
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Via relay</string>
     <string name="group_msg_not_sent">Not sent — tap to try again</string>
+    <!-- TASK-317: the author of a group message whose dest is not known yet. -->
+    <string name="group_author_unknown">Group member</string>
     <string name="chat_retry">Send again</string>
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>

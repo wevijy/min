@@ -787,7 +787,13 @@ private fun AddGroupMemberDialog(
 internal fun GroupBubble(msg: GroupMsg, nameFor: (String) -> String?, onRetry: () -> Unit) {
     val retryLabel = stringResource(R.string.chat_retry)
     val time = rememberClockTime(msg.timeMs)
-    val displayName = if (msg.mine) null else (nameFor(msg.senderHex) ?: msg.senderHex.take(8))
+    // TASK-317: an author the core cannot name yet is "a group member".
+    val unknownAuthor = stringResource(R.string.group_author_unknown)
+    val displayName = when {
+        msg.mine -> null
+        msg.senderHex == null -> unknownAuthor
+        else -> nameFor(msg.senderHex) ?: msg.senderHex.take(8)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

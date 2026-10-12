@@ -563,16 +563,21 @@ pub enum NodeEvent {
         reason: String,
     },
     /// GROUP-FS F5: an incoming group application message was decrypted.
-    /// `group_id` identifies the chat in the UI; `sender` = the LXMF source_hash
-    /// (transport level) — the MLS-internal sender verification has already run in
+    /// `group_id` identifies the chat in the UI; `sender` = the author's dest
+    /// (TASK-208, TASK-317) — the MLS-internal sender verification has already run in
     /// `Session::decrypt`. `plaintext` — the UTF-8 bytes of the message. The UI draws it
     /// in the `group_id` chat from `sender` (the member role is resolved via the roster
     /// in F11).
     GroupMessageReceived {
         /// The group the message belongs to.
         group_id: Vec<u8>,
-        /// LXMF source address of the sender.
-        sender: [u8; ADDRESS_LEN],
+        /// The author's LXMF address: the dest a binding names for the MLS
+        /// sender, never the carrier. `None` while no binding is known
+        /// (TASK-317); the UI shows "group member".
+        sender: Option<[u8; ADDRESS_LEN]>,
+        /// The MLS sender's credential. When a later message of the same
+        /// key names its author, the UI names the earlier ones with it.
+        sender_key: Vec<u8>,
         /// The decrypted message bytes (UTF-8).
         plaintext: Vec<u8>,
         /// TASK-291: the time the row is stored under in `group_inbox` (the

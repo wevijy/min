@@ -47,4 +47,16 @@ class GroupBubbleTest {
         compose.onNodeWithText(notSent).assertDoesNotExist()
         compose.onNodeWithText("hello").assertHasNoClickAction()
     }
+
+    /** TASK-317: an author the core cannot name yet is "a group member", not a carrier. */
+    @Test
+    fun an_unnamed_author_is_a_group_member() {
+        val unknown = RuntimeEnvironment.getApplication().getString(R.string.group_author_unknown)
+        val theirs = GroupMsg(id = "g2", mine = false, senderHex = null, text = "hi", timeMs = 0L)
+        compose.setContent {
+            MinTheme { GroupBubble(msg = theirs, nameFor = { "carrier" }, onRetry = {}) }
+        }
+        compose.onNodeWithText(unknown).assertExists()
+        compose.onNodeWithText("carrier").assertDoesNotExist()
+    }
 }

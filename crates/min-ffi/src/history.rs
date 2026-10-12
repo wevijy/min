@@ -54,8 +54,12 @@ pub enum MsgStatus {
 pub struct GroupHistoryItem {
     /// The group this message belongs to, hex.
     pub group_id_hex: String,
-    /// LXMF address of the message author, hex.
-    pub sender_hex: String,
+    /// LXMF address of the message author, hex; `None` while no binding
+    /// names it (TASK-317) — the UI shows "group member".
+    pub sender_hex: Option<String>,
+    /// The MLS sender's credential, hex; `None` on rows that have none (a
+    /// post of our own still waiting for a transport, rows before TASK-170).
+    pub sender_key_hex: Option<String>,
     /// `true` = own outgoing (after a successful SendGroupMessage);
     /// `false` = incoming (decrypt from mls_app_msg).
     pub mine: bool,

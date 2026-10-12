@@ -276,6 +276,7 @@
     <!-- UX-D-3 (2026-05-28): per-message via-relay icon. -->
     <string name="chat_via_relay">Через ретранслятор</string>
     <string name="group_msg_not_sent">Не отправлено — нажмите, чтобы повторить</string>
+    <string name="group_author_unknown">Участник группы</string>
     <string name="chat_retry">Отправить снова</string>
     <string name="chat_reply">Ответить</string>
     <string name="chat_reply_cancel">Отменить ответ</string>
