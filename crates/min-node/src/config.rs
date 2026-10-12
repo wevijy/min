@@ -355,13 +355,12 @@ pub enum TransportMode {
     Off,
     /// Always forward (explicit opt-in).
     ///
-    /// `"auto"` is a historical alias of this same mode; the battery condition
-    /// is absent. A separate variant promised the Briar pattern ("on charge + Wi-Fi +
-    /// battery > 50%"), but the condition was implemented nowhere, and the three-arm measurement
-    /// on one scene (`ble_relay_e2e`) showed `on` and `auto` indistinguishable
-    /// (1.82 s both) with total absence of delivery on `off`. The alias is kept,
-    /// so that an existing config with `mode = "auto"` does not stop parsing.
-    #[serde(alias = "auto")]
+    /// There is no battery-aware mode. A former `auto` variant promised the
+    /// Briar pattern ("on charge + Wi-Fi + battery > 50%"), but the condition
+    /// was implemented nowhere, and the three-arm measurement on one scene
+    /// (`ble_relay_e2e`) showed `on` and `auto` indistinguishable (1.82 s both)
+    /// with total absence of delivery on `off`. `mode = "auto"` no longer
+    /// parses (TASK-174).
     On,
 }
 
@@ -1602,16 +1601,12 @@ mod tests {
         assert_eq!(cfg.transport.mode, TransportMode::Off);
     }
 
+    /// TASK-174: the retired `auto` spelling is refused, not read as `on`.
     #[test]
-    fn transport_mode_auto_is_alias_for_on() {
-        // There is no separate `Auto` variant any more, but an old config must
-        // keep parsing: a silent refusal to read the file is worse than a line
-        // meaning exactly the mode it actually was.
-        let aliased: Config = toml::from_str(r#"transport.mode = "auto""#).unwrap();
-        assert_eq!(aliased.transport.mode, TransportMode::On);
-
+    fn transport_mode_auto_is_refused() {
         let explicit: Config = toml::from_str(r#"transport.mode = "on""#).unwrap();
-        assert_eq!(explicit.transport.mode, TransportMode::On);
+        assert_eq!(explicit.transport.mode, TransportMode::On, "control");
+        assert!(toml::from_str::<Config>(r#"transport.mode = "auto""#).is_err());
     }
 
     #[test]

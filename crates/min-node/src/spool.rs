@@ -21,24 +21,22 @@
 //!   | ttl: flag(1) [+ u32 BE]
 //!   | title: opt_blob
 //!   | reply_quote: opt_blob
-//!   | [ver≥2] image: opt_attach   (type:String + bytes)
-//!   | [ver≥2] file:  opt_attach   (name:String + bytes)
-//!   | [ver≥3] msg_hash: opt_blob   (16 bytes)
+//!   | image: opt_attach   (type:String + bytes)
+//!   | file:  opt_attach   (name:String + bytes)
+//!   | msg_hash: opt_blob   (16 bytes)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
 //! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
 //! [+ u32 BE name_len + name + u32 BE bytes_len + bytes].
 //!
-//! **Versions:** v1 (legacy) = without the attachment fields — old spool rows
-//! written before the attachment follow-up remain drainable (decode reads them
-//! as `image=None`/`file=None`). v2 carries an inline attachment, so that a photo/file
-//! arriving while the DEK is locked is not lost on drain. v3 (current encode)
-//! adds `msg_hash` — without it the dedup of incoming messages
-//! (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`) would have a hole in exactly the most frequent
-//! case on the phone: both copies of a message arrive while the app is
-//! backgrounded, both get spooled, and on unlock two rows would land in the chat. Records
-//! v1/v2 are drained with `msg_hash = None`, i.e. they stay outside dedup — as does
-//! any inbox row written before migration 0022.
+//! **Version:** v3 is the only one written and read. The inline attachment
+//! keeps a photo/file arriving while the DEK is locked from being lost on
+//! drain; `msg_hash` closes the dedup of incoming messages
+//! (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`) in exactly the most frequent case
+//! on the phone: both copies of a message arrive while the app is
+//! backgrounded, both get spooled, and on unlock two rows would land in the
+//! chat. v1 (no attachments) and v2 (no `msg_hash`) are refused as an
+//! unsupported version (TASK-174).
 //!
 //! TASK-219: a group message a locked store refused rides the same spool as
 //! a [`GroupSpoolRecord`]. Its first byte, [`SPOOL_GROUP_VER`], is none of
@@ -73,12 +71,8 @@ use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
 use min_ratchet::RatchetError;
 use thiserror::Error;
 
-/// Current record version (encode writes it). v1/v2 are accepted on decode for
-/// backward compatibility with rows written before the attachment follow-up
-/// and before incoming dedup.
+/// The record version, the only one written and read.
 const SPOOL_VER: u8 = 3;
-const SPOOL_VER_ATTACH: u8 = 2;
-const SPOOL_VER_LEGACY: u8 = 1;
 /// TASK-219: the tag of a group message row ('G'), apart from the LXMF
 /// versions.
 const SPOOL_GROUP_VER: u8 = 0x47;
@@ -113,18 +107,18 @@ pub struct SpoolRecord {
     pub ttl_secs: Option<u32>,
     pub reply_quote: Option<Vec<u8>>,
     pub lxmf_timestamp: f64,
-    /// Inline picture `(mime_type, bytes)` (`lxmf.image`), v2+.
+    /// Inline picture `(mime_type, bytes)` (`lxmf.image`).
     pub image: Option<(String, Vec<u8>)>,
-    /// The first inline file `(name, bytes)` (`lxmf.files.first()`), v2+.
+    /// The first inline file `(name, bytes)` (`lxmf.files.first()`).
     /// The inbox persists only one file ⇒ we spool only the first (parity).
     pub file: Option<(String, Vec<u8>)>,
-    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER` (v3+): the incoming dedup key is
-    /// `truncated_hash` of the signed LXMF wire. `None` for v1/v2 records.
+    /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the incoming dedup key is
+    /// `truncated_hash` of the signed LXMF wire.
     pub msg_hash: Option<[u8; min_identity::TRUNCATED_HASH_LEN]>,
 }
 
 impl SpoolRecord {
-    /// Serialize to length-prefixed bytes v2 (see the module format).
+    /// Serialize to length-prefixed bytes v3 (see the module format).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34 + self.content.len());
         out.push(SPOOL_VER);
@@ -150,11 +144,10 @@ impl SpoolRecord {
     }
 
     /// Parse back. Loud on any truncation/garbage (not a silent default).
-    /// Accepts v1 (without attachments) and v2 (with attachments).
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
         let mut c = Cursor { buf, pos: 0 };
         let ver = c.u8()?;
-        if ver != SPOOL_VER && ver != SPOOL_VER_ATTACH && ver != SPOOL_VER_LEGACY {
+        if ver != SPOOL_VER {
             return Err(SpoolError::BadVersion(ver));
         }
         let source_hash = c.address()?;
@@ -167,23 +160,13 @@ impl SpoolRecord {
         };
         let title = c.opt_blob()?;
         let reply_quote = c.opt_blob()?;
-        // v1 rows carry no attachment fields — content follows directly.
-        let (image, file) = if ver >= SPOOL_VER_ATTACH {
-            (c.opt_attach()?, c.opt_attach()?)
-        } else {
-            (None, None)
-        };
-        // v1/v2 carry no msg_hash — such records stay outside dedup.
-        let msg_hash = if ver >= SPOOL_VER {
-            match c.opt_blob()? {
-                Some(b) => Some(
-                    <[u8; min_identity::TRUNCATED_HASH_LEN]>::try_from(b.as_slice())
-                        .map_err(|_| SpoolError::BadRecord("msg_hash wrong width"))?,
-                ),
-                None => None,
-            }
-        } else {
-            None
+        let (image, file) = (c.opt_attach()?, c.opt_attach()?);
+        let msg_hash = match c.opt_blob()? {
+            Some(b) => Some(
+                <[u8; min_identity::TRUNCATED_HASH_LEN]>::try_from(b.as_slice())
+                    .map_err(|_| SpoolError::BadRecord("msg_hash wrong width"))?,
+            ),
+            None => None,
         };
         let clen = u32::from_be_bytes(c.take(4)?.try_into().unwrap()) as usize;
         let content = c.take(clen)?.to_vec();
@@ -585,13 +568,14 @@ mod tests {
         assert_eq!(SpoolRecord::decode(&file_only.encode()).unwrap(), file_only);
     }
 
+    /// TASK-174: a v1 row (no attachment fields) is refused, not read as v3.
     #[test]
-    fn v1_legacy_record_decodes_without_attachments() {
-        // Simulate a v1 row (written by the old code): same prefix, but
-        // version byte = 1 and WITHOUT the two opt_attach before content.
+    fn v1_record_is_refused() {
+        const RETIRED_V1: u8 = 1;
         let rec = sample(b"legacy body", Some(b"Old"), Some(10), Some(b"oldq"));
+        assert_eq!(SpoolRecord::decode(&rec.encode()).unwrap(), rec, "control");
         let mut v1 = Vec::new();
-        v1.push(SPOOL_VER_LEGACY);
+        v1.push(RETIRED_V1);
         v1.extend_from_slice(&rec.source_hash);
         v1.extend_from_slice(&rec.received_at.to_be_bytes());
         v1.extend_from_slice(&rec.lxmf_timestamp.to_be_bytes());
@@ -602,8 +586,10 @@ mod tests {
         v1.extend_from_slice(&(rec.content.len() as u32).to_be_bytes());
         v1.extend_from_slice(&rec.content);
 
-        let back = SpoolRecord::decode(&v1).unwrap();
-        assert_eq!(back, rec, "v1 decodes as v2 with image/file=None");
+        assert!(matches!(
+            SpoolRecord::decode(&v1),
+            Err(SpoolError::BadVersion(RETIRED_V1))
+        ));
     }
 
     #[test]
@@ -659,10 +645,8 @@ mod tests {
 
     #[test]
     fn the_group_tag_is_none_of_the_lxmf_versions() {
-        for ver in [SPOOL_VER, SPOOL_VER_ATTACH, SPOOL_VER_LEGACY] {
-            assert_ne!(ver, SPOOL_GROUP_VER);
-            assert_ne!(ver, SPOOL_GROUP_STATE_VER);
-            assert_ne!(ver, SPOOL_PREJOIN_VER);
+        for tag in [SPOOL_GROUP_VER, SPOOL_GROUP_STATE_VER, SPOOL_PREJOIN_VER] {
+            assert_ne!(SPOOL_VER, tag);
         }
         assert_ne!(SPOOL_GROUP_VER, SPOOL_GROUP_STATE_VER);
         assert_ne!(SPOOL_GROUP_VER, SPOOL_PREJOIN_VER);

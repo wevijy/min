@@ -548,8 +548,7 @@ private fun AddDialog(
  * There are exactly two states, and now there are two in the enum itself: the `Auto` variant was
  * removed
  * on 2026-08-23 (the promised "on charge" condition was never in the code, measurement of
- * unit 10). The string `mode = "auto"` in the config remains an alias of `on` —
- * a silent refusal to read an existing config is worse than a change of meaning.
+ * unit 10).
  */
 @Composable
 private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {

@@ -302,8 +302,7 @@ class MinApp : Application() {
      * benefit over a runtime command: the setting survives a service restart on its own,
      * without a re-push (cf. [backgroundDelivery]).
      *
-     * There are exactly two states. The string `mode = "auto"` in the config still parses, but
-     * since 2026-08-23 it is just an alias of `on`: the enum variant was removed, and the
+     * There are exactly two states: the `auto` variant was removed on 2026-08-23, and the
      * promised battery condition was never in the code (measurement of unit 10). The feature
      * itself is tracked separately — `TRANSPORT-BATTERY-AWARE`.
      */

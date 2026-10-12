@@ -6,7 +6,8 @@
 //! [u16 prekey_len BE][prekey]`) is versioned by a tag in the first byte. `0x02` —
 //! a control character that never occurs as the first byte of a UTF-8 display name, so
 //! [`decode`] reliably tells the structured format apart from a legacy plain-name announce
-//! (name only, no tag) and from the earlier v1 (`0x01`, no pre-key). An error/
+//! (name only, no tag). The earlier v1 (`0x01`, no pre-key) is not read
+//! (TASK-174): it falls to the plain-name fallback like any foreign tag. An error/
 //! length mismatch while parsing → legacy fallback (the whole buffer = the name, status
 //! is empty, pre-key None) — the receiver does not panic on a broken or foreign app_data.
 //!
@@ -26,15 +27,11 @@ use std::net::{IpAddr, SocketAddr};
 
 use min_ratchet::pqxdh::MLKEM1024_EK_LEN;
 
-/// Profile version tag v1 (display name + status, no pre-key). Accepted on
-/// receive for backward compatibility; no longer emitted on send.
-const PROFILE_V1: u8 = 0x01;
-
-/// Profile version tag v2 (v1 + offline ML-KEM pre-key). Emitted on send.
+/// Profile version tag v2 (name + status + offline ML-KEM pre-key). Emitted on send.
 const PROFILE_V2: u8 = 0x02;
 
 /// Upper bound of the display name in bytes: truncation at a char boundary on send
-/// ([`encode`]) and on ALL receive branches ([`decode`], v1 and v2).
+/// ([`encode`]) and on ALL receive branches ([`decode`], v2 and the fallback).
 /// `PROFILE-V2-NAME-NO-RX-CAP`: previously the ceiling stood only on send and in the
 /// legacy branch, so a foreign name in v1/v2 arrived at ≈508 B — our decoder
 /// was more lenient than our own format.
@@ -71,7 +68,7 @@ pub struct Profile {
     /// sent a legacy plain-name announce.
     pub status: String,
     /// PQ-BODY-1 B.3: the peer's static ML-KEM-1024 offline pre-key (1568B), if
-    /// it declared one in the announce (v2). `None` — legacy/v1 announce or a wrong
+    /// it declared one in the announce (v2). `None` — a plain-name announce or a wrong
     /// length. The consumer (P3-C offline-seal) encrypts the offline envelope with it.
     pub mlkem_prekey: Option<Vec<u8>>,
     /// Where a wrapped node listens now, if it said so.
@@ -193,7 +190,7 @@ pub fn encode_with_endpoint(
 }
 
 /// Decode app_data into a [`Profile`]. Order: an empty buffer → an empty
-/// profile; tag `0x02` → v2; tag `0x01` → v1 (pre-key `None`); otherwise (or on a
+/// profile; tag `0x02` → v2; otherwise (or on a
 /// length mismatch) → legacy fallback (the whole buffer = the UTF-8 lossy name,
 /// status empty, pre-key `None`). Never panics.
 pub fn decode(app_data: &[u8]) -> Profile {
@@ -211,18 +208,10 @@ pub fn decode(app_data: &[u8]) -> Profile {
     if crate::channel_card::is_channel_app_data(app_data) {
         return Profile::default();
     }
-    match app_data[0] {
-        PROFILE_V2 => {
-            if let Some(p) = decode_v2(&app_data[1..]) {
-                return p;
-            }
+    if app_data[0] == PROFILE_V2 {
+        if let Some(p) = decode_v2(&app_data[1..]) {
+            return p;
         }
-        PROFILE_V1 => {
-            if let Some(p) = decode_v1(&app_data[1..]) {
-                return p;
-            }
-        }
-        _ => {}
     }
     // Tag not recognised / body broken — legacy fallback. The name is truncated by the same
     // ceiling as on send: in this branch there is NO field framing at all, the length of the
@@ -230,7 +219,7 @@ pub fn decode(app_data: &[u8]) -> Profile {
     // has already bounded it, but this branch answers for itself with its own format — `decode`
     // is public and is called on raw foreign bytes.
     //
-    // `PROFILE-V2-NAME-NO-RX-CAP` (that very "separate line"): the v1/v2 branches now
+    // `PROFILE-V2-NAME-NO-RX-CAP` (that very "separate line"): the v2 branch now
     // cut with the same ceilings. The earlier argument "the name there is framed by
     // `read_field`, so it is bounded by the buffer" is true as a statement about memory,
     // but the ceiling is needed not against DoS: `MAX_NAME_BYTES` is the bound of OUR
@@ -246,25 +235,8 @@ pub fn decode(app_data: &[u8]) -> Profile {
     }
 }
 
-/// Parse the v1 body (`[u16 name_len][name][u16 status_len][status]`).
-/// `None` on any overrun of the buffer — the caller will do the fallback.
-fn decode_v1(body: &[u8]) -> Option<Profile> {
-    let mut cursor = 0usize;
-    let name = read_field(body, &mut cursor)?;
-    let status = read_field(body, &mut cursor)?;
-    // The buffer must be consumed exactly — otherwise the format is suspicious.
-    if cursor != body.len() {
-        return None;
-    }
-    Some(Profile {
-        name: capped_name(name),
-        status: capped_status(status),
-        mlkem_prekey: None,
-        endpoint: None,
-    })
-}
-
-/// Parse the v2 body (v1 fields + `[u16 prekey_len][prekey]` + optional
+/// Parse the v2 body (`[u16 name_len][name][u16 status_len][status]` +
+/// `[u16 prekey_len][prekey]` + optional
 /// `[u16 len][endpoint hint]`). A wrong length
 /// of the pre-key ⇒ `mlkem_prekey = None` (fail-safe), the profile stays valid;
 /// the same for a hint of a length no address family has.
@@ -387,15 +359,23 @@ mod tests {
         assert_eq!(dec.mlkem_prekey, None);
     }
 
+    /// TASK-174: the earlier v1 layout (tag 0x01, no prekey field) is not
+    /// parsed as a profile; the same fields under tag 0x02 are (control).
     #[test]
-    fn decode_v1_still_supported() {
-        // The earlier v1 byte format (tag 0x01, no prekey field) is read,
-        // pre-key None. We assemble v1 by hand (encode no longer emits it).
-        let v1 = vec![0x01, 0x00, 0x03, b'i', b'v', b'a', 0x00, 0x00];
-        let dec = decode(&v1);
-        assert_eq!(dec.name, "iva");
-        assert_eq!(dec.status, "");
-        assert_eq!(dec.mlkem_prekey, None);
+    fn v1_is_not_parsed() {
+        const RETIRED_V1: u8 = 0x01;
+        let body = [
+            0x00, 0x03, b'i', b'v', b'a', 0x00, 0x02, b'h', b'i', 0x00, 0x00,
+        ];
+        let v2 = decode(&[&[PROFILE_V2][..], &body].concat());
+        assert_eq!(
+            (v2.name.as_str(), v2.status.as_str()),
+            ("iva", "hi"),
+            "control"
+        );
+        let v1 = decode(&[&[RETIRED_V1][..], &body[..body.len() - 2]].concat());
+        assert_ne!(v1.name, "iva");
+        assert_eq!(v1.status, "");
     }
 
     #[test]
@@ -445,9 +425,6 @@ mod tests {
             out.extend_from_slice(&(f.len() as u16).to_be_bytes());
             out.extend_from_slice(f);
         }
-        if tag == PROFILE_V1 {
-            out.truncate(1 + 2 + name.len() + 2 + status.len());
-        }
         out
     }
 
@@ -471,20 +448,6 @@ mod tests {
             "the name must be under the ceiling"
         );
         assert_eq!(p.status.len(), MAX_STATUS_BYTES, "the status too");
-    }
-
-    /// The same ceiling on the v1 branch: the class is common, there are two sites.
-    #[test]
-    fn v1_name_and_status_are_capped_on_receive() {
-        let raw = handmade(
-            PROFILE_V1,
-            "n".repeat(400).as_bytes(),
-            "s".repeat(400).as_bytes(),
-            &[],
-        );
-        let p = decode(&raw);
-        assert_eq!(p.name.len(), MAX_NAME_BYTES);
-        assert_eq!(p.status.len(), MAX_STATUS_BYTES);
     }
 
     /// Control arm: the cap must not touch normal values. Without it
