@@ -371,11 +371,15 @@ impl NodeApi {
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
-        let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-        let cursor = store
-            .inbox_max_lxmf_timestamp(peer_hash)
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let dek = self.dek_unlocked()?;
+        // TASK-305: the open and the read run off the async worker.
+        let cursor = tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.inbox_max_lxmf_timestamp(peer_hash))
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("mark_chat_read join: {e}")))??;
         let Some(read_to_f64) = cursor else {
             return Ok(()); // an empty inbox from the peer — nothing to acknowledge
         };

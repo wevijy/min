@@ -342,14 +342,23 @@ impl NodeApi {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        self.open_store(&identity)?
-            .channel_discovered_introduce(
-                &channel,
-                min_node::channel_card::ChannelKind::Public.to_byte(),
-                &card_hash,
-                now_ms,
-            )
-            .map_err(|e| FfiError::Store(e.to_string()))?;
+        // TASK-305: the open and the write run off the async worker.
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| {
+                    store.channel_discovered_introduce(
+                        &channel,
+                        min_node::channel_card::ChannelKind::Public.to_byte(),
+                        &card_hash,
+                        now_ms,
+                    )
+                })
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("channel_introduce join: {e}")))??;
         self.channel_fetch_card(channel_hex, card_hash_hex).await
     }
 
