@@ -318,6 +318,34 @@ impl Store {
         Ok(())
     }
 
+    /// TASK-268: add a member unless the roster already holds `cap` and this
+    /// one is not among them. `true` — the identity is a member now.
+    pub fn roster_add_member_capped(
+        &self,
+        roster_id: &[u8; 16],
+        member_identity: &[u8],
+        role: RosterRole,
+        now_ms: i64,
+        cap: usize,
+    ) -> Result<bool> {
+        let full: bool = self.conn.query_row(
+            "SELECT COUNT(*) >= ?2 AND NOT EXISTS (
+                 SELECT 1 FROM roster_members WHERE roster_id = ?1 AND member_identity = ?3
+             ) FROM roster_members WHERE roster_id = ?1",
+            params![
+                &roster_id[..],
+                i64::try_from(cap).unwrap_or(i64::MAX),
+                member_identity
+            ],
+            |r| r.get(0),
+        )?;
+        if full {
+            return Ok(false);
+        }
+        self.roster_add_member(roster_id, member_identity, role, now_ms)?;
+        Ok(true)
+    }
+
     /// Remove a member.
     pub fn roster_remove_member(
         &self,

@@ -19,6 +19,10 @@ use min_store::roster::RosterRole;
 use min_store::roster_invite;
 use tracing::warn;
 
+/// TASK-268: members of one open channel at most, the owner included. The
+/// same bound as a private channel's: a post goes out one copy per member.
+pub const MAX_ROSTER_MEMBERS: usize = crate::channel_member::MAX_MEMBERS;
+
 /// Apply an incoming join request at the roster owner.
 ///
 /// Returns the hybrid identity of the enrolled member, or `None` — on any
@@ -127,14 +131,25 @@ pub fn apply_incoming_roster_join(
             return None;
         }
     }
-    // A repeated join is idempotent: `roster_add_member` is `INSERT OR IGNORE`.
-    if let Err(e) =
-        store.roster_add_member(&roster_id, &known.identity_pub, RosterRole::Member, now_ms)
-    {
-        warn!(error = %e, "roster_add_member failed (rost_join drop)");
-        return None;
+    // A repeated join is idempotent, also at the cap. Identities are free, so
+    // without the cap one holder of the link enrols any number of them.
+    match store.roster_add_member_capped(
+        &roster_id,
+        &known.identity_pub,
+        RosterRole::Member,
+        now_ms,
+        MAX_ROSTER_MEMBERS,
+    ) {
+        Ok(true) => Some(known.identity_pub),
+        Ok(false) => {
+            warn!(roster = %roster_id_hex, "rost_join: roster full — drop");
+            None
+        }
+        Err(e) => {
+            warn!(error = %e, "roster_add_member failed (rost_join drop)");
+            None
+        }
     }
-    Some(known.identity_pub)
 }
 
 /// Hex → 16B roster_id. `None` = invalid (drop, forward-compat).
@@ -317,6 +332,59 @@ mod tests {
         );
         assert!(added.is_none());
         assert_eq!(store.roster_list_members(&rid).unwrap().len(), 1);
+    }
+
+    /// Fills the owner's roster up to the cap with stand-in members.
+    fn fill_to_cap(store: &Store, rid: &[u8; 16]) {
+        for i in store.roster_list_members(rid).unwrap().len()..MAX_ROSTER_MEMBERS {
+            store
+                .roster_add_member(rid, &(i as u64).to_be_bytes(), RosterRole::Member, 0)
+                .unwrap();
+        }
+    }
+
+    /// TASK-268 acceptance: past the cap a join is refused silently and the
+    /// roster does not grow.
+    #[test]
+    fn a_join_past_the_cap_is_refused() {
+        let (store, rid, sig) = owner_scene(false);
+        fill_to_cap(&store, &rid);
+        let added = apply_incoming_roster_join(
+            &store,
+            &owner(),
+            dest_of(&joiner()),
+            &hex::encode(rid),
+            &sig,
+            CREATED_AT_MS,
+        );
+        assert!(added.is_none());
+        assert_eq!(
+            store.roster_list_members(&rid).unwrap().len(),
+            MAX_ROSTER_MEMBERS
+        );
+    }
+
+    /// A member already in a full roster joins again as before.
+    #[test]
+    fn a_member_repeats_a_join_at_the_cap() {
+        let (store, rid, sig) = owner_scene(false);
+        let join = || {
+            apply_incoming_roster_join(
+                &store,
+                &owner(),
+                dest_of(&joiner()),
+                &hex::encode(rid),
+                &sig,
+                CREATED_AT_MS,
+            )
+        };
+        assert!(join().is_some());
+        fill_to_cap(&store, &rid);
+        assert_eq!(join(), Some(joiner().public_hybrid_bytes()));
+        assert_eq!(
+            store.roster_list_members(&rid).unwrap().len(),
+            MAX_ROSTER_MEMBERS
+        );
     }
 
     /// An unknown roster — a silent refusal: an attacker must not learn
