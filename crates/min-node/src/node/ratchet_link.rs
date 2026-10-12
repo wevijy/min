@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Ratchet links: link closure, prekey intents and the bookkeeping that ties a ratchet session to its link.
+//!
+//! Moved out of `node.rs` verbatim (TASK-167 row C); only visibility changed.
+
+use super::*;
+
+/// A-S4c2-link-reuse (lifetime sync): the Link was evicted from the LinkRegistry
+/// (local STALE teardown or the peer's LINKCLOSE), so synchronise the RatchetRegistry.
+/// A pending handshake → an honest `SecureSessionFailed`; Established → a silent
+/// detach (the persisted snapshot stays, and the next send re-establishes via the
+/// restore-LR fast path: a `SecureSessionFailed` here would be a false error).
+pub(super) fn note_ratchet_link_closed(
+    ratchet_registry: &mut RatchetRegistry,
+    link_id: &[u8; 16],
+    events_tx: &Option<EventSink>,
+) {
+    use crate::ratchet_session::LinkClosedOutcome;
+    match ratchet_registry.on_link_closed(link_id) {
+        Some(LinkClosedOutcome::PendingAborted { dest_hash }) => {
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: "Link torn down mid-handshake".into(),
+                },
+            );
+        }
+        Some(LinkClosedOutcome::EstablishedDetached { dest_hash }) => {
+            info!(
+                dest = %hex::encode(dest_hash),
+                link_id = %hex::encode(link_id),
+                "A-S4c2: Link died — Established session unbound (resume via restore-LR)"
+            );
+        }
+        None => {}
+    }
+}
+
+/// `LINK-COUNT-UNCAPPED`: remove from the `node_loop` maps everything that lives
+/// exactly as long as the Link itself.
+///
+/// `RESOURCE-PROOF-DROPS-WHOLE-LINK-CONTEXT`: whether the Link is empty enough
+/// that the per-Link Resource context can be torn down.
+///
+/// It is asked at the proof of ONE transfer, where an unconditional `remove` used
+/// to stand. Both halves are named explicitly:
+///
+/// · outgoing: [`ResourceLinkContext::has_pending_transfers`];
+/// · untracked outgoing — [`ResourceLinkContext::has_outgoing`]: a handshake
+///   stage or a bundle answer is in neither of the maps the first predicate
+///   reads, and a tracked body proving first used to take the context with
+///   the stage unfinished (`RESOURCE-IDLE-BLIND-TO-UNTRACKED`);
+/// · incoming: [`ResourceLinkContext::incoming_count`], a **positive** discriminator:
+///   the number of live receivers, not "there was no refusal".
+///
+/// ⚠️ The prediction of this function's author, "they will widen the first
+/// predicate, and the second will become redundant but not false", **came true the
+/// same day**: `HAS-PENDING-TRANSFERS-BLIND-TO-INBOUND` is closed, and
+/// `has_pending_transfers` now itself asks `incoming_count() > 0`.
+/// The second term is not removed from here on purpose: it remains the only place
+/// where the condition is stated as a NUMBER of live receivers rather than as the
+/// boolean answer of someone else's predicate, and it turns red if that predicate
+/// is narrowed again. The earlier version of this doc block claimed that
+/// `has_pending_transfers` "knows nothing at all about inbound": with the closure of
+/// that line the claim became false and was withdrawn.
+///
+/// Returning `true` for a missing context means not "empty by default" but "there
+/// is nothing left to tear down": the caller calls `remove` straight after this.
+///
+/// The budget is also closed as a side effect: teardown is possible only when
+/// `incoming_count() == 0`, and `incoming_declared_bytes()` is the sum over the same
+/// receiver map, so on this path it is zero and there is nothing to return. Returning
+/// the live budget stays with `forget_link_satellites`, where the Link dies.
+pub(super) fn link_resource_context_is_idle(
+    resource_links: &HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+) -> bool {
+    resource_links
+        .get(link_id)
+        .map(|c| !c.has_pending_transfers() && !c.has_outgoing() && c.incoming_count() == 0)
+        .unwrap_or(true)
+}
+
+/// Satellites are created on EVERY established Link (`resource_links`, unconditionally
+/// at establish; `bundle_served`, at the first bundle request; `sync_links`, on the
+/// client leg of the sync), and have no lifetime of their own: their only collector
+/// is the Link's death. Skipping even one map here means leaving a leak that nothing
+/// will pick up: the watchdog walks `link_registry`, and a link_id evicted from there
+/// does not exist for it.
+/// That is exactly how `resource_links` leaked on LINKCLOSE: `registry.close` tore
+/// down the session, the arm cleaned the neighbouring maps, and the Resource context
+/// stayed hanging forever, one entry for each Link closed by the peer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn forget_link_satellites(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    resource_budget: &mut crate::resource_budget::GlobalRxBudget,
+    bundle_served: &mut std::collections::HashSet<(
+        [u8; min_packet::LINK_ID_LEN],
+        [u8; ADDRESS_LEN],
+        u8,
+    )>,
+    sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+    ratchet_registry: &mut RatchetRegistry,
+    link_pq: &mut crate::link_pq::LinkPqEngine,
+    store: &min_store::Store,
+    events_tx: &Option<EventSink>,
+    reason: &str,
+) {
+    bundle_served.retain(|(l, _, _)| l != link_id);
+    // `LINK-PQ-UPGRADE` §5.3 item 6: the stage crypto of an upgrade lives in
+    // the engine's map, a satellite like the others. A Link that dies
+    // mid-upgrade fails it; after the switch only M4 resends were left.
+    if let Some(flight) = link_pq.flights.remove(link_id) {
+        if !flight.is_done() {
+            pq_upgrade::report_failure(
+                events_tx,
+                flight.dest,
+                Some(*link_id),
+                crate::link_pq::LinkPqFailure::LinkClosed,
+            );
+        }
+    }
+    // `PKT-F10b-UPLOAD-REJECT-SILENT`: the binding "an upload is flying on this Link"
+    // is a fifth satellite of the same class. On a dead Link the refusal will no
+    // longer come, and the map has no lifetime of its own. It was set up in wave E
+    // separately from the other four, so it was cleaned on only two of the five
+    // death paths: exactly the leak the header of this function warns about.
+    tracked_uploads.remove(link_id);
+    if sync_links.remove(link_id).is_some() {
+        emit(
+            events_tx,
+            NodeEvent::PropagationSyncState {
+                status: crate::events::PropagationSyncStatus::Failed {
+                    reason: format!("Link to node died ({reason}) before reply"),
+                },
+            },
+        );
+    }
+    if let Some(mut rctx) = resource_links.remove(link_id) {
+        // `LINK-BUDGET-PRODUCT`: return the global budget held by this Link's incoming
+        // Resources. The MOST dangerous spot of the slice: without this return an
+        // attacker takes the budget 256 times, gets evicted 256 times, and the node
+        // stays forever with an exhausted global budget and an empty map. The new
+        // ceiling would become a permanent refusal at the cost of 256 packets of
+        // 94 B. The return is here, not in `route`: eviction tears down the whole
+        // context outside the sans-io path. The watchdog is `GlobalRxBudget::reconcile`
+        // on the tick: a skipped return turns red as `drift`.
+        resource_budget.release(rctx.incoming_declared_bytes());
+        for (sid, oid) in rctx.drain_outgoing() {
+            // PKT-F9: the queue row survives a Link drop, but it must not stay silent,
+            // otherwise the send hangs in the UI as "in transit" forever.
+            fail_upload_attempt(
+                store,
+                events_tx,
+                oid,
+                sid,
+                &format!("Resource-Link torn down ({reason})"),
+                "Resource-Link torn down before delivery",
+            );
+        }
+    }
+    note_ratchet_link_closed(ratchet_registry, link_id, events_tx);
+}
+
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): the `plain` of this stage is a handshake, and it
+/// does not fit into one Link frame (`min_packet::mtu::LINK_MDU`). Kept separate from
+/// the app body (`PKT-F12-mtu-policy`, tag `0xC5`): the tag and marker there differ.
+pub(super) fn oversized_handshake_stage(wrapper_flags: u8, plain: &[u8]) -> bool {
+    wrapper_flags & min_crypto::wrapper::flags::F_MLS_HANDSHAKE != 0
+        && plain.len() > min_packet::mtu::LINK_MDU
+}
+
+/// `RELAY-DOES-NOT-CHECK-MTU` (R): send one `RatchetAction::SendOnLink`
+/// as a raw frame if it fits, otherwise as a Resource over the already raised Link
+/// (the same trick as `PKT-F12-mtu-policy` for the app body, tag `0xC6` instead of
+/// `0xC5`). BUNDLE_REQUEST is preceded by an empty raw marker
+/// (`F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE`): the only stage for which the receiving side
+/// has no `dest_for_link` yet (see `ratchet_session::accepts_resource_handshake`).
+/// The common caller for the three production sites (`recv_link_proof.rs`,
+/// `recv_data.rs`, `ticks.rs`): the decision "raw or as a Resource" lives in one place.
+pub(super) async fn send_ratchet_stage<T: Transport>(
+    transport: &T,
+    resource_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    link_id: [u8; 16],
+    dir: u8,
+    wrapper_flags: u8,
+    plain: &[u8],
+    link_key: &[u8; 64],
+) {
+    if !oversized_handshake_stage(wrapper_flags, plain) {
+        let wrapped = wrap_for_ratchet(plain, &link_id, dir, wrapper_flags, link_key);
+        let pkt = DataPacket::new_for_link(link_id, wrapped, min_packet::CONTEXT_RATCHET);
+        transport.broadcast(pkt.to_bytes()).await;
+        return;
+    }
+    if crate::ratchet_session::handshake_stage_needs_announce(plain) {
+        let marker = wrap_for_ratchet(
+            &[],
+            &link_id,
+            dir,
+            min_crypto::wrapper::flags::F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE,
+            link_key,
+        );
+        let marker_pkt = DataPacket::new_for_link(link_id, marker, min_packet::CONTEXT_RATCHET);
+        transport.broadcast(marker_pkt.to_bytes()).await;
+    }
+    let Some(rctx) = resource_links.get_mut(&link_id) else {
+        warn!(
+            link_id = %hex::encode(link_id),
+            "RELAY-DOES-NOT-CHECK-MTU: oversized handshake stage without Resource context on the \
+                Link, drop"
+        );
+        return;
+    };
+    let wire = crate::ratchet_session::wrap_handshake_resource(plain);
+    let mut adv: Option<(u8, Vec<u8>)> = None;
+    for attempt in 0..3 {
+        match rctx.start_send_stage(&wire, &random4(), &random4()) {
+            Ok(Some(a)) => {
+                adv = Some(a);
+                break;
+            }
+            Ok(None) => break,
+            Err(e) if attempt < 2 => {
+                warn!(error = %e, attempt, "RELAY-DOES-NOT-CHECK-MTU: handshake start_send collision, retry")
+            }
+            Err(e) => warn!(error = %e, "RELAY-DOES-NOT-CHECK-MTU: handshake start_send failed"),
+        }
+    }
+    if let Some((ctx, payload)) = adv {
+        let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+        transport.broadcast(pkt.to_bytes()).await;
+    }
+}
+
+/// `RELAY-DOES-NOT-CHECK-MTU` (R) / ANNOUNCE-A4: the common gate for the
+/// single-packet (`on_ratchet_data`) and Resource-delivered (`on_resource_data`)
+/// handshake receives. The `link_id` may have just received a fresh binding
+/// (`dest_for_link`): if the PQ identity of this peer is not yet verified, remove
+/// the just-created `PendingResponder` and fetch the bundle instead of answering
+/// with RESPONSE_AND_KP. `drop_pending_responder` is the single self-gate: for
+/// PendingInitiator/Established it is `false`, so the call is safe after ANY stage,
+/// not only BUNDLE_REQUEST. `true` ⇒ the caller must discard the actions of the
+/// parse it has just finished (the record they refer to no longer exists).
+pub(super) async fn announce_a4_gate<T: Transport>(
+    link_id: [u8; 16],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    let Some(peer) = state.ratchet_registry.dest_for_link(&link_id) else {
+        return false;
+    };
+    let PqReadiness::NeedsBundle(core) = pq_readiness(&peer, &state.paths.path_table, &state.store)
+    else {
+        return false;
+    };
+    if !state.ratchet_registry.drop_pending_responder(&peer) {
+        return false;
+    }
+    info!(
+        peer = %hex::encode(peer),
+        "A4: handshake from an unverified identity — its PQ bundle first"
+    );
+    // The peer is alive and has just written: the Link must not go stale because we
+    // deferred the answer.
+    state.link_registry.note_inbound(&link_id, clock.now());
+    let noted = note_prekey_intent(&state.store, peer, PullIntent::ToVerify);
+    initiate_bundle_pull(
+        peer,
+        core,
+        PqBundleWant::Verify,
+        noted,
+        transport,
+        &state.bundles.bundle_relay,
+        &mut state.bundles.bundle_pulls,
+        events_tx,
+    )
+    .await;
+    true
+}
+
+/// Apply the actions returned from parsing a ratchet message (single-packet OR
+/// Resource-delivered, `RELAY-DOES-NOT-CHECK-MTU` R): the common tail of
+/// `on_ratchet_data` and the handshake branch of `on_resource_data`. `rhash_hex` is
+/// meaningful only for a completed Resource receive (progress attribution in
+/// `ingest_secure_app_body`); `None` for the single-packet path.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn apply_ratchet_actions<T: Transport>(
+    actions: Vec<RatchetAction>,
+    my_dir: u8,
+    link_key: &[u8; 64],
+    rhash_hex: Option<String>,
+    clock: Clock,
+    me: &Arc<PrivateIdentity>,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let mut pending_acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])> = Vec::new();
+    for a in actions {
+        match a {
+            RatchetAction::SendOnLink {
+                link_id: lid,
+                wrapper_flags,
+                plain,
+            } => {
+                send_ratchet_stage(
+                    transport,
+                    &mut state.resources.resource_links,
+                    lid,
+                    my_dir,
+                    wrapper_flags,
+                    &plain,
+                    link_key,
+                )
+                .await;
+            }
+            RatchetAction::Established { dest_hash, role } => {
+                // MSGR-DELIVERY (SIM-FIND-8): the session with the peer was established
+                // AGAIN ⇒ the saved frames were made with the previous ratchet and belong
+                // to the past MLS epoch: the recipient will reject them ("Wrong Epoch").
+                // We reset them so that the delivery tick re-encrypts the row with the
+                // current session.
+                if let Err(e) = state.store.outbox_clear_retry_frames(dest_hash) {
+                    warn!(error = %e,
+                        "MSGR-DELIVERY: frame reset after establish failed");
+                }
+                // PKT-F19: this peer's rows are sendable again: lift the backoff
+                // and push them through with the nearest flush tick.
+                redrive_after_session_up(&state.store, dest_hash, clock.unix_ms_i64());
+                state.delivery.delivery_kick = true;
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionEstablished { dest_hash, role },
+                );
+            }
+            RatchetAction::Failed { dest_hash, reason } => {
+                emit(
+                    events_tx,
+                    NodeEvent::SecureSessionFailed { dest_hash, reason },
+                );
+            }
+            RatchetAction::DecryptedApp {
+                dest_hash: peer_dest,
+                plaintext,
+            } => {
+                ingest_secure_app_body(
+                    clock,
+                    &plaintext,
+                    peer_dest,
+                    rhash_hex.clone(),
+                    me,
+                    transport,
+                    events_tx,
+                    &mut pending_acks,
+                    state,
+                )
+                .await;
+            }
+            RatchetAction::DesyncDetected {
+                dest_hash,
+                peer_credential_pk,
+                own_epoch,
+                peer_epoch,
+            } => emit_session_desync(
+                events_tx,
+                dest_hash,
+                peer_credential_pk,
+                own_epoch,
+                peer_epoch,
+            ),
+            RatchetAction::StaleSender { dest_hash } => {
+                start_over_with_stale_sender(dest_hash, me, transport, events_tx, state).await;
+            }
+        }
+    }
+    if !pending_acks.is_empty() {
+        let (st, reg) = send_delivery_acks(
+            pending_acks,
+            clock,
+            me,
+            std::mem::take(&mut state.store),
+            std::mem::take(&mut state.ratchet_registry),
+            &state.link_registry,
+            transport,
+        )
+        .await;
+        state.store = st;
+        state.ratchet_registry = reg;
+    }
+}
+
+/// A-S4c2: the common seam for "bring up a direct Link under the PQXDH→MLS handshake".
+/// Called from `EstablishSecureSession` (HIT) and from the MISS resume (after the path
+/// resolution on `AnnounceReceived`). On an error, `start_initiator` emits
+/// `SecureSessionFailed`. A mirror of the R4b-integ HIT large-attach initiator.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn initiate_ratchet_link<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    recipient_pub: PublicIdentity,
+    me: &PrivateIdentity,
+    ratchet_registry: &mut RatchetRegistry,
+    transport: &T,
+    pending_ratchet_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    events_tx: &Option<EventSink>,
+    // `&mut` (not `&`): Store is not Sync (RefCell), so `&Store` is !Send and the
+    // future would be !Send at an await inside node_loop. `&mut Store` is Send (Store: Send).
+    store: &mut min_store::Store,
+    allow_restore: bool,
+    // `PKT-F16`: a fresh RAM table of paths, for the distance to the addressee
+    // (`link_budget::hops_to`) and for its key (§16.5 D5).
+    path_table: &PathTable,
+    client_legs: &crate::client_channel::ClientLegs,
+) {
+    // §16.5 D5: past its LP the attempt waits for its upgrade in
+    // `client_legs`, where the callers' «LR in flight» checks do not look. A
+    // second LR here would be a second handshake to the same peer, and the
+    // SIM-FIND-9 sweep below would take the first one's `PendingInitiator`
+    // for an orphan.
+    if client_legs.chat_in_flight(&dest_hash) {
+        tracing::debug!(
+            dest = %hex::encode(dest_hash),
+            "LINK-PQ-DELIVERY-LEGS: chat Link already upgrading — no second LR"
+        );
+        return;
+    }
+    // §16.5 D5: the chat's Link carries nothing before its upgrade, so the
+    // key of the peer's `lxmf.delivery` is checked before the LR — a refused
+    // attempt sends nothing.
+    let key = match pq_upgrade::responder_facts(
+        &dest_hash,
+        crate::link_pq::PqLeg::Delivery,
+        path_table,
+        store,
+    ) {
+        Ok(facts) => facts.into_key(),
+        Err(reason) => {
+            pq_upgrade::report_failure(events_tx, Some(dest_hash), None, reason);
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: format!("PQ upgrade impossible: {reason:?}"),
+                },
+            );
+            return;
+        }
+    };
+    let hops = crate::link_budget::hops_to(&dest_hash, Some(path_table), Some(&*store));
+    let lp_wait = crate::link_budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
+    // A-S1 S3c: if a persisted MLS session with the peer exists, try a resume without
+    // a BUNDLE, via restore-LR (epoch + fingerprint marker). The responder looks for
+    // a match through `resolve_restore_marker`; no match ⇒ silent drop ⇒ no LP ⇒
+    // the RATCHET_LINK_TTL falls back to vanilla (allow_restore=false). A locked
+    // store or a broken snapshot ⇒ silently vanilla. We do NOT call start_initiator
+    // in restore mode (the BUNDLE handshake is not used; on the LP the
+    // `restore_established`).
+    if allow_restore {
+        if let Ok(Some(row)) = store.mls_state_load(&dest_hash).inspect_err(
+            |e| warn!(error = %e, "restore-LR: mls_state unreadable, vanilla handshake"),
+        ) {
+            // Session (!Send): drop it right after extracting the fingerprint, otherwise
+            // holding it across transport.broadcast().await would make the future !Send.
+            let fp_opt = min_ratchet::Session::from_snapshot(&row.blob)
+                .ok()
+                .map(|s| s.state_fingerprint());
+            if let Some(fp) = fp_opt {
+                let built = crate::link_initiator::build_restore_link_request(
+                    dest_hash,
+                    recipient_pub.to_bytes(),
+                    fp,
+                );
+                let expected_link_id = built.pending.expected_link_id;
+                let lr_wire = built.lr.to_bytes();
+                transport.broadcast(lr_wire.clone()).await;
+                let sent_at = tokio::time::Instant::now();
+                pending_ratchet_links.insert(
+                    expected_link_id,
+                    PendingRatchetLink {
+                        pending: built.pending,
+                        peer_dest_hash: dest_hash,
+                        created_at: sent_at,
+                        restore: Some(crate::client_channel::RatchetResume {
+                            blob: row.blob,
+                            version: row.version,
+                        }),
+                        key,
+                        lr_wire,
+                        last_lr_sent: sent_at,
+                        attempts: 0,
+                        lp_wait,
+                    },
+                );
+                info!(
+                    dest = %hex::encode(dest_hash),
+                    link_id = %hex::encode(expected_link_id),
+                    epoch = fp.epoch,
+                    hops = ?hops,
+                    lp_wait_s = lp_wait.as_secs(),
+                    "A-S1 S3c: secure session → restore-Link initiated (resume on match)"
+                );
+                return;
+            }
+        }
+    }
+    // Vanilla path: fresh BUNDLE handshake.
+    // SIM-FIND-9: if the previous LR died by TTL (there is no pending_ratchet_links
+    // entry for this dest), its pre-LP PendingInitiator in the registry is an orphan
+    // (no one left to process the LP) and only blocks start_initiator until the 30 s GC.
+    // We remove it.
+    let lr_in_flight = pending_ratchet_links
+        .values()
+        .any(|p| p.peer_dest_hash == dest_hash);
+    if !lr_in_flight && ratchet_registry.clear_orphaned_initiator(&dest_hash) {
+        tracing::debug!(
+            dest = %hex::encode(dest_hash),
+            "SIM-FIND-9: orphaned PendingInitiator removed (LR died by TTL)"
+        );
+    }
+    match ratchet_registry.start_initiator(dest_hash, me) {
+        Ok(crate::ratchet_session::StartInitiator::Started) => {}
+        Ok(crate::ratchet_session::StartInitiator::AlreadyInFlight) => {
+            // ANNOUNCE-A5: not a refusal but "already coming up". A second LR here
+            // would mean a second handshake to the same peer.
+            tracing::debug!(
+                dest = %hex::encode(dest_hash),
+                "handshake already in flight — repeated establish skipped"
+            );
+            return;
+        }
+        Err(e) => {
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash,
+                    reason: format!("start_initiator: {e}"),
+                },
+            );
+            return;
+        }
+    }
+    let built_lr =
+        crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+    let expected_link_id = built_lr.pending.expected_link_id;
+    let lr_wire = built_lr.lr.to_bytes();
+    transport.broadcast(lr_wire.clone()).await;
+    let sent_at = tokio::time::Instant::now();
+    pending_ratchet_links.insert(
+        expected_link_id,
+        PendingRatchetLink {
+            pending: built_lr.pending,
+            peer_dest_hash: dest_hash,
+            created_at: sent_at,
+            restore: None,
+            key,
+            lr_wire,
+            last_lr_sent: sent_at,
+            attempts: 0,
+            lp_wait,
+        },
+    );
+    info!(
+        dest = %hex::encode(dest_hash),
+        link_id = %hex::encode(expected_link_id),
+        hops = ?hops,
+        lp_wait_s = lp_wait.as_secs(),
+        "A-S4c2: secure session → direct-Link initiated"
+    );
+}
+
+/// ANNOUNCE-A3b: raise a classic Link for the peer's PQ-bundle fetch.
+///
+/// A map separate from `pending_ratchet_links`: the post-LP action is different: not a
+/// handshake but a request and a wait for the reply.
+///
+/// The classic Link is sufficient here and creates no chicken-and-egg problem: it
+/// rests on X25519 + Ed25519, and ML-DSA is not needed on this path.
+/// That is exactly why the bundle can be pulled from a peer about whom ONLY the
+/// core keys are known.
+/// `BUNDLE-B-LAZY-PULL`: proof that the intent for this peer is already recorded in
+/// the Store. Only [`note_prekey_intent`] can construct it, so a new pull site
+/// physically cannot "forget" to answer the question "why are we pulling": the type
+/// will not compile.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct IntentNoted(pub(super) PullIntent);
+
+/// Record the intent before a bundle pull. **Synchronous, and before any `.await`:**
+/// `min_store::Store` is not `Sync`, and a reference to it living across a wait point
+/// would make the whole `node_loop` !Send.
+///
+/// The mark is set BEFORE the idempotent exit of [`initiate_bundle_pull`]: otherwise
+/// "already pulling for the signature check" would consume the intent "now I write to
+/// him myself", and part B would never arrive.
+#[must_use]
+pub(super) fn note_prekey_intent(
+    store: &min_store::Store,
+    dest_hash: [u8; ADDRESS_LEN],
+    intent: PullIntent,
+) -> IntentNoted {
+    if intent == PullIntent::ToSend {
+        if let Err(e) = store.prekey_wanted_mark(dest_hash, min_store::now_ms()) {
+            warn!(
+                dest = %hex::encode(dest_hash),
+                error = %e,
+                "BUNDLE-B-LAZY-PULL: intent not saved (locked store?) — part B will arrive at \
+                    the next meeting"
+            );
+        }
+    }
+    IntentNoted(intent)
+}
