@@ -334,35 +334,9 @@ pub fn handle_incoming_link_data(
             ..Default::default()
         };
     };
-    // S4 (WIRE-CRYPTO-2): non-Resource Link data is decrypted via
-    // `open_link` (XChaCha20-Poly1305). `expected_dir` = our rx_dir
-    // (anti-reflection): our own packet reflected back carries our tx_dir,
-    // so the AEAD tag will not match. key = 64B base from the registry (HKDF inside open_link).
-    let Some(expected_dir) = registry.get(&link_id).map(|s| s.role.rx_dir()) else {
+    let Some(plain) = open_link_data(data, registry, link_id, &key, nonce_tracker, now_ms) else {
         return LinkDataOutcome::default();
     };
-    // S4 replay BEFORE decrypt: nonce_id comes from the 24B AEAD nonce
-    // (replacing the trailing HMAC; the tag is now 16B). A captured replay gives the same nonce.
-    let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
-        warn!("link data too short for AEAD nonce, drop");
-        return LinkDataOutcome::default();
-    };
-    let mut nonce_id = [0u8; 32];
-    nonce_id[..24].copy_from_slice(&nonce24);
-    if nonce_tracker.is_replay(&nonce_id, now_ms) {
-        warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
-        return LinkDataOutcome::default();
-    }
-    let (_flags, plain) =
-        match min_crypto::open_link(&key, &link_id, expected_dir, &data.encrypted_token) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(error = ?e, "open link data failed");
-                return LinkDataOutcome::default();
-            }
-        };
-    // TASK-197: the nonce is spent only by a packet that opened.
-    nonce_tracker.record(nonce_id, now_ms);
 
     let now = clock.now();
     let mut outcome = LinkDataOutcome {
@@ -385,41 +359,7 @@ pub fn handle_incoming_link_data(
 
     match data.context {
         min_packet::CONTEXT_KEEPALIVE => {
-            // RNS-2, mirror Link.py:974 + 1149-1153:
-            // - responder + probe 0xFF → refresh + echo-reply 0xFE;
-            // - reply 0xFE (any role) → refresh, no echo;
-            // - initiator + probe 0xFF → ignore WITHOUT refresh (exception
-            //   in Link.py::receive: a foreign probe is not a sign of the peer being alive).
-            let role = registry.get(&link_id).map(|s| s.role);
-            match (role, plain.as_slice()) {
-                (Some(link_state::LinkRole::Responder), [link_state::KEEPALIVE_PROBE]) => {
-                    registry.note_inbound(&link_id, now);
-                    outcome.keepalive_reply = Some(link_id);
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        "KEEPALIVE probe received — echo reply"
-                    );
-                }
-                (Some(_), [link_state::KEEPALIVE_REPLY]) => {
-                    registry.note_inbound(&link_id, now);
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        "KEEPALIVE reply received"
-                    );
-                }
-                (Some(link_state::LinkRole::Initiator), [link_state::KEEPALIVE_PROBE]) => {
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        "KEEPALIVE probe on the initiator side — ignored"
-                    );
-                }
-                _ => {
-                    tracing::warn!(
-                        link_id = %hex::encode(link_id),
-                        "KEEPALIVE with invalid payload (expected 0xFF/0xFE) — ignored"
-                    );
-                }
-            }
+            on_keepalive(registry, link_id, &plain, now, &mut outcome);
         }
         min_packet::CONTEXT_LINKCLOSE => {
             if plain.as_slice() != link_id.as_slice() {
@@ -489,173 +429,28 @@ pub fn handle_incoming_link_data(
             outcome.pair_ack = Some(plain.to_vec());
         }
         min_packet::CONTEXT_PQ_BUNDLE_REQ => {
-            // ANNOUNCE-A3b: 'give the PQ bundle of this address'. The response is built
-            // by node_loop (it needs the node's identity + destinations + a Resource over
-            // this same Link), here there is only parsing.
-            registry.note_inbound(&link_id, now);
-            // TASK-170 §3.0: the context also carries the "busy" answer,
-            // told from a request by its first byte.
-            if plain.first() == Some(&min_ratchet::pq_bundle::PQ_BUNDLE_BUSY_PREFIX) {
-                match min_ratchet::pq_bundle::decode_bundle_busy(&plain) {
-                    Ok(retry_after) => outcome.pq_bundle_busy = Some((link_id, retry_after)),
-                    Err(e) => warn!(
-                        link_id = %hex::encode(link_id),
-                        error = %e,
-                        "TASK-170: bundle busy answer malformed, drop"
-                    ),
-                }
-            } else {
-                match min_ratchet::pq_bundle::decode_split_bundle_request(&plain) {
-                    Ok(request) => {
-                        tracing::debug!(
-                            link_id = %hex::encode(link_id),
-                            wanted = %hex::encode(request.wanted),
-                            part = ?request.want,
-                            "A3b: PQ-bundle request received"
-                        );
-                        outcome.pq_bundle_request = Some((link_id, request));
-                    }
-                    Err(e) => {
-                        warn!(
-                            link_id = %hex::encode(link_id),
-                            error = %e,
-                            "A3b: PQ-bundle request malformed, drop"
-                        );
-                    }
-                }
-            }
+            on_pq_bundle_context(registry, link_id, &plain, now, &mut outcome);
         }
         min_packet::identify::LINKIDENTIFY_CONTEXT => {
-            // G7: the initiator signed `link_id ‖ pubkey64` with its Ed25519,
-            // we validate and (on success) record pubkey64 in the session.
-            // Mirror of the `validate_request_proof`-like step in `Link.py:1015-1024`.
-            registry.note_inbound(&link_id, now);
-            match min_packet::identify::IdentifyProof::unpack(&plain) {
-                Ok(proof) => match proof.verify(&link_id) {
-                    // `LINK-PQ-UPGRADE` §5.4: the event follows the binding,
-                    // and an upgrading or upgraded Link refuses it.
-                    Ok(()) if registry.note_identified(&link_id, proof.pubkey64) => {
-                        info!(
-                            link_id = %hex::encode(link_id),
-                            "Link IDENTIFY accepted (peer pubkey64 bound to session)"
-                        );
-                        outcome.identified = Some((link_id, proof.pubkey64));
-                    }
-                    Ok(()) => {
-                        tracing::debug!(
-                            link_id = %hex::encode(link_id),
-                            "Link IDENTIFY not bound: the Link is upgrading or upgraded"
-                        );
-                    }
-                    Err(e) => {
-                        warn!(
-                            link_id = %hex::encode(link_id),
-                            error = %e,
-                            "LINK_IDENTIFY verify failed, drop"
-                        );
-                    }
-                },
-                Err(e) => {
-                    warn!(
-                        link_id = %hex::encode(link_id),
-                        error = %e,
-                        "LINK_IDENTIFY payload malformed, drop"
-                    );
-                }
-            }
+            on_link_identify(registry, link_id, &plain, now, &mut outcome);
         }
         min_packet::CONTEXT_NONE => {
-            registry.note_inbound(&link_id, now);
-            let kind = registry.get(&link_id).map(|s| s.target_kind);
-            match kind {
-                Some(link_state::LinkTargetKind::Propagation) => {
-                    // Who is uploading is known only to the session registry: `LINKIDENTIFY`
-                    // on this same Link could name the uploader's key.
-                    let (policy, withheld) = gate.for_link_uploader(
-                        registry.verified_identity(&link_id),
-                        registry.classic_peer_core(&link_id),
-                    );
-                    outcome.peer_core_classic_withheld = withheld;
-                    let (ingest, verdict) = handle_propagation_data(
-                        &plain,
-                        store,
-                        now_ms,
-                        policy,
-                        &mut gate.stamp_work(),
-                    );
-                    outcome.propagation_ingest = ingest;
-                    outcome.upload_verdict_out = verdict.map(|verdict| (link_id, verdict));
-                }
-                _ => {
-                    // SEC-7: plaintext payload is not written to release logs (≥INFO).
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        text_len = plain.len(),
-                        "data over link"
-                    );
-                }
-            }
+            on_link_payload(
+                registry,
+                link_id,
+                &plain,
+                now,
+                store,
+                now_ms,
+                gate,
+                &mut outcome,
+            );
         }
         crate::propagation::PROPAGATION_VERDICT_CONTEXT => {
-            // `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-
-            // TRANSPORT-PROOF` (client half): the node named the outcome of our
-            // upload. Mirror of `LXMRouter.propagation_transfer_signalling_packet`
-            // (`LXMRouter.py:2498-2511`). The decision on the queue entry is made by
-            // `node_loop`; here there is only parsing.
-            registry.note_inbound(&link_id, now);
-            match crate::propagation::decode_upload_verdict(&plain) {
-                Some(verdict) => {
-                    match verdict {
-                        crate::propagation::UploadVerdict::Accepted => info!(
-                            link_id = %hex::encode(link_id),
-                            "propagation node accepted our upload for storage"
-                        ),
-                        crate::propagation::UploadVerdict::Rejected(reject) => warn!(
-                            link_id = %hex::encode(link_id),
-                            code = format!("0x{:02X}", reject.to_byte()),
-                            "propagation node rejected our upload"
-                        ),
-                    }
-                    outcome.upload_verdict_in = Some((link_id, verdict));
-                }
-                None => warn!(
-                    link_id = %hex::encode(link_id),
-                    len = plain.len(),
-                    "upload-verdict with an unparsed body — ignored"
-                ),
-            }
+            on_upload_verdict(registry, link_id, &plain, now, &mut outcome);
         }
         min_packet::LRRTT_CONTEXT => {
-            // RNS-C2-S3b: the peer (initiator) sent a measured handshake RTT
-            // (`Link.py:440`). Decode, then store in the session (feeds the Resource
-            // retransmission). bad decode = ignore and keep the link: the packet was decrypted
-            // (AEAD-authentic), but the payload is malformed, so only the value is dropped;
-            // the link stays alive (note_inbound has already refreshed the keepalive).
-            registry.note_inbound(&link_id, now);
-            match min_packet::decode_rtt(&plain) {
-                Ok(rtt) if rtt.is_finite() && rtt >= 0.0 => {
-                    registry.note_rtt(&link_id, rtt);
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        rtt_s = rtt,
-                        "LRRTT received — link RTT recorded"
-                    );
-                }
-                Ok(bad) => {
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        rtt_s = bad,
-                        "LRRTT with invalid RTT (neg/nan/inf), ignore + keep-link"
-                    );
-                }
-                Err(e) => {
-                    tracing::debug!(
-                        link_id = %hex::encode(link_id),
-                        error = %e,
-                        "LRRTT decode failed, ignore + keep-link"
-                    );
-                }
-            }
+            on_lrrtt(registry, link_id, &plain, now);
         }
         other => {
             registry.note_inbound(&link_id, now);
@@ -668,6 +463,293 @@ pub fn handle_incoming_link_data(
         }
     }
     outcome
+}
+
+/// Open a packet on the live Link `link_id` under `key`, dropping a replay;
+/// `None` drops the packet.
+fn open_link_data(
+    data: &DataPacket,
+    registry: &LinkRegistry,
+    link_id: [u8; 16],
+    key: &[u8; 64],
+    nonce_tracker: &mut NonceTracker,
+    now_ms: i64,
+) -> Option<Vec<u8>> {
+    // S4 (WIRE-CRYPTO-2): non-Resource Link data is decrypted via
+    // `open_link` (XChaCha20-Poly1305). `expected_dir` = our rx_dir
+    // (anti-reflection): our own packet reflected back carries our tx_dir,
+    // so the AEAD tag will not match. key = 64B base from the registry (HKDF inside open_link).
+    let expected_dir = registry.get(&link_id).map(|s| s.role.rx_dir())?;
+    // S4 replay BEFORE decrypt: nonce_id comes from the 24B AEAD nonce
+    // (replacing the trailing HMAC; the tag is now 16B). A captured replay gives the same nonce.
+    let Some(nonce24) = min_crypto::link_nonce_of(&data.encrypted_token) else {
+        warn!("link data too short for AEAD nonce, drop");
+        return None;
+    };
+    let mut nonce_id = [0u8; 32];
+    nonce_id[..24].copy_from_slice(&nonce24);
+    if nonce_tracker.is_replay(&nonce_id, now_ms) {
+        warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
+        return None;
+    }
+    let (_flags, plain) =
+        match min_crypto::open_link(key, &link_id, expected_dir, &data.encrypted_token) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(error = ?e, "open link data failed");
+                return None;
+            }
+        };
+    // TASK-197: the nonce is spent only by a packet that opened.
+    nonce_tracker.record(nonce_id, now_ms);
+    Some(plain)
+}
+
+/// `KEEPALIVE`: refresh the Link, and echo a responder's probe.
+fn on_keepalive(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    outcome: &mut LinkDataOutcome,
+) {
+    // RNS-2, mirror Link.py:974 + 1149-1153:
+    // - responder + probe 0xFF → refresh + echo-reply 0xFE;
+    // - reply 0xFE (any role) → refresh, no echo;
+    // - initiator + probe 0xFF → ignore WITHOUT refresh (exception
+    //   in Link.py::receive: a foreign probe is not a sign of the peer being alive).
+    let role = registry.get(&link_id).map(|s| s.role);
+    match (role, plain) {
+        (Some(link_state::LinkRole::Responder), [link_state::KEEPALIVE_PROBE]) => {
+            registry.note_inbound(&link_id, now);
+            outcome.keepalive_reply = Some(link_id);
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                "KEEPALIVE probe received — echo reply"
+            );
+        }
+        (Some(_), [link_state::KEEPALIVE_REPLY]) => {
+            registry.note_inbound(&link_id, now);
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                "KEEPALIVE reply received"
+            );
+        }
+        (Some(link_state::LinkRole::Initiator), [link_state::KEEPALIVE_PROBE]) => {
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                "KEEPALIVE probe on the initiator side — ignored"
+            );
+        }
+        _ => {
+            tracing::warn!(
+                link_id = %hex::encode(link_id),
+                "KEEPALIVE with invalid payload (expected 0xFF/0xFE) — ignored"
+            );
+        }
+    }
+}
+
+/// `CONTEXT_PQ_BUNDLE_REQ`: a request for a PQ bundle, or the "busy" answer to ours.
+fn on_pq_bundle_context(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    outcome: &mut LinkDataOutcome,
+) {
+    // ANNOUNCE-A3b: 'give the PQ bundle of this address'. The response is built
+    // by node_loop (it needs the node's identity + destinations + a Resource over
+    // this same Link), here there is only parsing.
+    registry.note_inbound(&link_id, now);
+    // TASK-170 §3.0: the context also carries the "busy" answer,
+    // told from a request by its first byte.
+    if plain.first() == Some(&min_ratchet::pq_bundle::PQ_BUNDLE_BUSY_PREFIX) {
+        match min_ratchet::pq_bundle::decode_bundle_busy(plain) {
+            Ok(retry_after) => outcome.pq_bundle_busy = Some((link_id, retry_after)),
+            Err(e) => warn!(
+                link_id = %hex::encode(link_id),
+                error = %e,
+                "TASK-170: bundle busy answer malformed, drop"
+            ),
+        }
+    } else {
+        match min_ratchet::pq_bundle::decode_split_bundle_request(plain) {
+            Ok(request) => {
+                tracing::debug!(
+                    link_id = %hex::encode(link_id),
+                    wanted = %hex::encode(request.wanted),
+                    part = ?request.want,
+                    "A3b: PQ-bundle request received"
+                );
+                outcome.pq_bundle_request = Some((link_id, request));
+            }
+            Err(e) => {
+                warn!(
+                    link_id = %hex::encode(link_id),
+                    error = %e,
+                    "A3b: PQ-bundle request malformed, drop"
+                );
+            }
+        }
+    }
+}
+
+/// `LINKIDENTIFY`: the initiator names its key; bind it to the session.
+fn on_link_identify(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    outcome: &mut LinkDataOutcome,
+) {
+    // G7: the initiator signed `link_id ‖ pubkey64` with its Ed25519,
+    // we validate and (on success) record pubkey64 in the session.
+    // Mirror of the `validate_request_proof`-like step in `Link.py:1015-1024`.
+    registry.note_inbound(&link_id, now);
+    match min_packet::identify::IdentifyProof::unpack(plain) {
+        Ok(proof) => match proof.verify(&link_id) {
+            // `LINK-PQ-UPGRADE` §5.4: the event follows the binding,
+            // and an upgrading or upgraded Link refuses it.
+            Ok(()) if registry.note_identified(&link_id, proof.pubkey64) => {
+                info!(
+                    link_id = %hex::encode(link_id),
+                    "Link IDENTIFY accepted (peer pubkey64 bound to session)"
+                );
+                outcome.identified = Some((link_id, proof.pubkey64));
+            }
+            Ok(()) => {
+                tracing::debug!(
+                    link_id = %hex::encode(link_id),
+                    "Link IDENTIFY not bound: the Link is upgrading or upgraded"
+                );
+            }
+            Err(e) => {
+                warn!(
+                    link_id = %hex::encode(link_id),
+                    error = %e,
+                    "LINK_IDENTIFY verify failed, drop"
+                );
+            }
+        },
+        Err(e) => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                error = %e,
+                "LINK_IDENTIFY payload malformed, drop"
+            );
+        }
+    }
+}
+
+/// `CONTEXT_NONE`: a propagation upload on a propagation Link, otherwise plain data.
+#[allow(clippy::too_many_arguments)]
+fn on_link_payload(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    store: Option<&min_store::Store>,
+    now_ms: i64,
+    gate: &crate::propagation::PropagationGate,
+    outcome: &mut LinkDataOutcome,
+) {
+    registry.note_inbound(&link_id, now);
+    let kind = registry.get(&link_id).map(|s| s.target_kind);
+    match kind {
+        Some(link_state::LinkTargetKind::Propagation) => {
+            // Who is uploading is known only to the session registry: `LINKIDENTIFY`
+            // on this same Link could name the uploader's key.
+            let (policy, withheld) = gate.for_link_uploader(
+                registry.verified_identity(&link_id),
+                registry.classic_peer_core(&link_id),
+            );
+            outcome.peer_core_classic_withheld = withheld;
+            let (ingest, verdict) =
+                handle_propagation_data(plain, store, now_ms, policy, &mut gate.stamp_work());
+            outcome.propagation_ingest = ingest;
+            outcome.upload_verdict_out = verdict.map(|verdict| (link_id, verdict));
+        }
+        _ => {
+            // SEC-7: plaintext payload is not written to release logs (≥INFO).
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                text_len = plain.len(),
+                "data over link"
+            );
+        }
+    }
+}
+
+/// The propagation node's verdict on our upload.
+fn on_upload_verdict(
+    registry: &mut LinkRegistry,
+    link_id: [u8; 16],
+    plain: &[u8],
+    now: std::time::Instant,
+    outcome: &mut LinkDataOutcome,
+) {
+    // `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-
+    // TRANSPORT-PROOF` (client half): the node named the outcome of our
+    // upload. Mirror of `LXMRouter.propagation_transfer_signalling_packet`
+    // (`LXMRouter.py:2498-2511`). The decision on the queue entry is made by
+    // `node_loop`; here there is only parsing.
+    registry.note_inbound(&link_id, now);
+    match crate::propagation::decode_upload_verdict(plain) {
+        Some(verdict) => {
+            match verdict {
+                crate::propagation::UploadVerdict::Accepted => info!(
+                    link_id = %hex::encode(link_id),
+                    "propagation node accepted our upload for storage"
+                ),
+                crate::propagation::UploadVerdict::Rejected(reject) => warn!(
+                    link_id = %hex::encode(link_id),
+                    code = format!("0x{:02X}", reject.to_byte()),
+                    "propagation node rejected our upload"
+                ),
+            }
+            outcome.upload_verdict_in = Some((link_id, verdict));
+        }
+        None => warn!(
+            link_id = %hex::encode(link_id),
+            len = plain.len(),
+            "upload-verdict with an unparsed body — ignored"
+        ),
+    }
+}
+
+/// `LRRTT`: the initiator's measured handshake RTT.
+fn on_lrrtt(registry: &mut LinkRegistry, link_id: [u8; 16], plain: &[u8], now: std::time::Instant) {
+    // RNS-C2-S3b: the peer (initiator) sent a measured handshake RTT
+    // (`Link.py:440`). Decode, then store in the session (feeds the Resource
+    // retransmission). bad decode = ignore and keep the link: the packet was decrypted
+    // (AEAD-authentic), but the payload is malformed, so only the value is dropped;
+    // the link stays alive (note_inbound has already refreshed the keepalive).
+    registry.note_inbound(&link_id, now);
+    match min_packet::decode_rtt(plain) {
+        Ok(rtt) if rtt.is_finite() && rtt >= 0.0 => {
+            registry.note_rtt(&link_id, rtt);
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                rtt_s = rtt,
+                "LRRTT received — link RTT recorded"
+            );
+        }
+        Ok(bad) => {
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                rtt_s = bad,
+                "LRRTT with invalid RTT (neg/nan/inf), ignore + keep-link"
+            );
+        }
+        Err(e) => {
+            tracing::debug!(
+                link_id = %hex::encode(link_id),
+                error = %e,
+                "LRRTT decode failed, ignore + keep-link"
+            );
+        }
+    }
 }
 
 /// Link propagation push after the link-layer decrypt. **C-S2 SEC-3:**
