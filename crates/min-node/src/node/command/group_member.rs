@@ -149,14 +149,7 @@ pub(super) async fn remove<T: Transport>(
     // Commit fan-out HIT-only to the remaining members. Path miss =
     // silent drop (the S3 retry heals it — the outstanding queue below).
     for cred in &outcome.fanout_targets {
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
-            .paths
-            .path_table
-            .destinations()
-            .find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            });
+        let resolved = member_delivery(&state.paths.path_table, cred);
         let Some((dest_hash, member_pub)) = resolved else {
             tracing::debug!(
                 cred = %hex::encode(cred),
@@ -526,11 +519,7 @@ async fn dispatch_member_block<T: Transport>(
     // mirror of role_change S4). Path miss = silent drop: convergence by ts heals
     // the divergence at the next action.
     for cred in group_registry.other_members_credentials(&group_id) {
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> =
-            path_table.destinations().find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            });
+        let resolved = member_delivery(path_table, &cred);
         let Some((dest_hash, member_pub)) = resolved else {
             tracing::debug!(
                 cred = %hex::encode(&cred),
@@ -596,14 +585,7 @@ async fn fan_out_group_commit<T: Transport>(
             new_epoch,
             now_ms,
         );
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
-            .paths
-            .path_table
-            .destinations()
-            .find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            });
+        let resolved = member_delivery(&state.paths.path_table, cred);
         let Some((dest_hash, member_pub)) = resolved else {
             tracing::debug!(
                 cred = %hex::encode(cred),

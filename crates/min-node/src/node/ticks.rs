@@ -1439,14 +1439,7 @@ pub(super) async fn on_group_pending<T: Transport>(
             let crate::group_session::FanoutKind::Welcome(w) = &r.kind else {
                 return None;
             };
-            let newcomer_dest = state
-                .paths
-                .path_table
-                .destinations()
-                .find_map(|(d, entry)| {
-                    (entry.public_identity.sign_pub_bytes().as_slice() == r.target_cred.as_slice())
-                        .then_some(*d)
-                })?;
+            let (newcomer_dest, _) = member_delivery(&state.paths.path_table, &r.target_cred)?;
             let commit = retries.iter().find_map(|o| match &o.kind {
                 crate::group_session::FanoutKind::Commit(c)
                     if o.group_id == r.group_id && o.target_epoch == r.target_epoch =>
@@ -1472,15 +1465,7 @@ pub(super) async fn on_group_pending<T: Transport>(
                     && o.group_id == r.group_id
                     && o.target_epoch == r.target_epoch
             }) {
-                let Some(dest) = state
-                    .paths
-                    .path_table
-                    .destinations()
-                    .find_map(|(d, entry)| {
-                        (entry.public_identity.sign_pub_bytes().as_slice()
-                            == o.target_cred.as_slice())
-                        .then_some(*d)
-                    })
+                let Some((dest, _)) = member_delivery(&state.paths.path_table, &o.target_cred)
                 else {
                     continue;
                 };
@@ -1508,14 +1493,7 @@ pub(super) async fn on_group_pending<T: Transport>(
         if i > 0 {
             tokio::time::sleep(GROUP_BURST_FANOUT_PACING).await;
         }
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
-            .paths
-            .path_table
-            .destinations()
-            .find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == retry.target_cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            });
+        let resolved = member_delivery(&state.paths.path_table, &retry.target_cred);
         let Some((dest_hash, member_pub)) = resolved else {
             tracing::debug!(
                 cred = %hex::encode(&retry.target_cred),
@@ -1612,16 +1590,9 @@ pub(super) async fn on_group_pending<T: Transport>(
         // mapping onto dest_hash we use state.path_table. If
         // the path has vanished → we send an all-zero dest (the UI draws it as
         // "unknown", which is honest: we do not know exactly whom).
-        let member_source_hash: [u8; ADDRESS_LEN] = state
-            .paths
-            .path_table
-            .destinations()
-            .find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice()
-                    == expired.target_cred.as_slice())
-                .then_some(*d)
-            })
-            .unwrap_or([0u8; ADDRESS_LEN]);
+        let member_source_hash: [u8; ADDRESS_LEN] =
+            member_delivery(&state.paths.path_table, &expired.target_cred)
+                .map_or([0u8; ADDRESS_LEN], |(dest, _)| dest);
         emit(
             events_tx,
             NodeEvent::GroupMemberInviteFailed {

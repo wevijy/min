@@ -244,16 +244,7 @@ pub(super) async fn send_message<T: Transport>(
             )
             .map(|identity| (*dest, identity))
         });
-        let resolved = mapped.or_else(|| {
-            state
-                .paths
-                .path_table
-                .destinations()
-                .find_map(|(d, entry)| {
-                    (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                        .then(|| (*d, entry.public_identity.clone()))
-                })
-        });
+        let resolved = mapped.or_else(|| member_delivery(&state.paths.path_table, cred));
         let Some((dest_hash, recipient_pub)) = resolved else {
             if let Some(sink) = events_tx {
                 sink.note_group_fanout_no_path();
@@ -468,14 +459,7 @@ pub(super) async fn leave<T: Transport>(
     }
     let now_f64 = clock.unix_secs_f64();
     for cred in &outcome.fanout_targets {
-        let resolved: Option<([u8; ADDRESS_LEN], min_identity::PublicIdentity)> = state
-            .paths
-            .path_table
-            .destinations()
-            .find_map(|(d, entry)| {
-                (entry.public_identity.sign_pub_bytes().as_slice() == cred.as_slice())
-                    .then(|| (*d, entry.public_identity.clone()))
-            });
+        let resolved = member_delivery(&state.paths.path_table, cred);
         let Some((dest_hash, member_pub)) = resolved else {
             tracing::debug!(
                 cred = %hex::encode(cred),

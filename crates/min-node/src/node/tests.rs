@@ -2245,8 +2245,14 @@ mod node_helper_tests {
         let alice = PrivateIdentity::generate();
         let bob = PrivateIdentity::generate();
         let stranger = PrivateIdentity::generate();
-        let alice_dest = [0xa1u8; ADDRESS_LEN];
-        let bob_dest = [0xb2u8; ADDRESS_LEN];
+        // TASK-293: the address a member is resolved to is its delivery one.
+        let delivery = |who: &PrivateIdentity| {
+            min_identity::Destination::single_input(&who.public(), "lxmf", &["delivery"])
+                .unwrap()
+                .hash
+        };
+        let alice_dest = delivery(&alice);
+        let bob_dest = delivery(&bob);
 
         let mut pt = min_path::PathTable::new();
         for (dest, who) in [(alice_dest, &alice), (bob_dest, &bob)] {
@@ -12334,5 +12340,93 @@ mod offline_envelope_replay_tests {
         sc.store.pair_seen_forget(&eph).unwrap();
         assert!(sc.deliver(), "the retry opens again");
         assert_eq!(sc.inbox_len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod member_delivery_tests {
+    //! TASK-293: a member who also runs a propagation node announces two
+    //! destinations under one key, and the Commit goes to `lxmf.delivery`
+    //! whichever the table yields first.
+    use super::member_delivery;
+    use crate::clock::Clock;
+    use crate::handlers::build_self_announce;
+    use min_identity::{Destination, PrivateIdentity};
+    use min_path::PathTable;
+
+    #[test]
+    fn a_member_with_a_propagation_node_is_reached_at_delivery() {
+        let member = PrivateIdentity::generate();
+        let delivery = Destination::single_input(&member.public(), "lxmf", &["delivery"]).unwrap();
+        let propagation =
+            Destination::single_input(&member.public(), "lxmf", &["propagation"]).unwrap();
+        let cred = member.public().sign_pub_bytes().to_vec();
+        // A fresh table is a fresh hash seed: 64 of them made the old
+        // lookup pick propagation 27 times.
+        for _ in 0..64 {
+            let mut table = PathTable::new();
+            for dest in [&propagation, &delivery] {
+                table.record(
+                    &build_self_announce(&member, b"m", dest, Clock::real()),
+                    member.public(),
+                );
+            }
+            assert_eq!(table.destinations().count(), 2, "setup: both announced");
+            let (dest, identity) = member_delivery(&table, &cred).expect("the member resolves");
+            assert_eq!(dest, delivery.hash, "the Commit goes to lxmf.delivery");
+            assert_eq!(identity.sign_pub_bytes(), member.public().sign_pub_bytes());
+        }
+    }
+
+    /// A member heard only as a propagation node is not reached there: the
+    /// Commit waits for the delivery announce, as for a member with no path.
+    #[test]
+    fn a_propagation_entry_alone_is_not_taken() {
+        let member = PrivateIdentity::generate();
+        let propagation =
+            Destination::single_input(&member.public(), "lxmf", &["propagation"]).unwrap();
+        let mut table = PathTable::new();
+        table.record(
+            &build_self_announce(&member, b"m", &propagation, Clock::real()),
+            member.public(),
+        );
+        let cred = member.public().sign_pub_bytes().to_vec();
+        assert!(member_delivery(&table, &cred).is_none());
+    }
+
+    /// A disk seed has no announce: a bound identity names the address by
+    /// recomputing it.
+    #[test]
+    fn a_seeded_bound_member_is_reached_at_delivery() {
+        let member = PrivateIdentity::generate();
+        let delivery = Destination::single_input(&member.public(), "lxmf", &["delivery"]).unwrap();
+        let propagation =
+            Destination::single_input(&member.public(), "lxmf", &["propagation"]).unwrap();
+        let cred = member.public().sign_pub_bytes().to_vec();
+        for _ in 0..64 {
+            let mut table = PathTable::new();
+            for dest in [propagation.hash, delivery.hash] {
+                table.seed(
+                    dest,
+                    min_path::PathEntry {
+                        public_identity: member.public(),
+                        hops: 1,
+                        transport_id: None,
+                        app_data: Vec::new(),
+                        last_seen: std::time::Instant::now(),
+                        announce_wire: None,
+                    },
+                );
+            }
+            let (dest, _) = member_delivery(&table, &cred).expect("the member resolves");
+            assert_eq!(dest, delivery.hash);
+        }
+    }
+
+    #[test]
+    fn a_member_without_an_announce_is_not_resolved() {
+        let member = PrivateIdentity::generate();
+        let cred = member.public().sign_pub_bytes().to_vec();
+        assert!(member_delivery(&PathTable::new(), &cred).is_none());
     }
 }
