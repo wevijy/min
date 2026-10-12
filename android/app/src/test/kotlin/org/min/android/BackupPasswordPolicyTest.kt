@@ -89,10 +89,14 @@ class BackupPasswordPolicyTest {
     @Test
     fun common_roots_match_the_rust_guard() {
         // Two copies of one list drift silently; the Rust side holds the
-        // same list in `BACKUP_PASS_COMMON_ROOTS`.
-        val rust = java.io.File("../../crates/min-ffi/src/lib.rs").readText()
-        val block = rust.substringAfter("const BACKUP_PASS_COMMON_ROOTS: &[&str] = &[")
-            .substringBefore("];")
+        // same list in `BACKUP_PASS_COMMON_ROOTS`. A missing marker fails here:
+        // `substringAfter` alone returns the whole file, and the test then
+        // compared the first list it found (the constant moved out of
+        // `lib.rs` in TASK-311).
+        val rust = java.io.File("../../crates/min-ffi/src/backup_bundle.rs").readText()
+        val marker = "const BACKUP_PASS_COMMON_ROOTS: &[&str] = &["
+        assertTrue("$marker not found in backup_bundle.rs", rust.contains(marker))
+        val block = rust.substringAfter(marker).substringBefore("];")
         val rustRoots = Regex("\"([^\"]+)\"").findAll(block).map { it.groupValues[1] }.toList()
         assertEquals(rustRoots, BackupPasswordPolicy.COMMON_ROOTS)
     }
