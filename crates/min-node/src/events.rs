@@ -407,6 +407,10 @@ pub enum NodeEvent {
         group_id: Vec<u8>,
         sender: [u8; ADDRESS_LEN],
         plaintext: Vec<u8>,
+        /// TASK-291: the time the row is stored under in `group_inbox` (the
+        /// history's `ts_ms`). A UI that loads history and then receives the
+        /// same message as a parked event tells the two apart by it.
+        ts_ms: i64,
     },
     /// GROUP-FS F6 S2: a new member was added to an existing group
     /// (owner-side emit after a successful `add_member` + fan-out). The UI

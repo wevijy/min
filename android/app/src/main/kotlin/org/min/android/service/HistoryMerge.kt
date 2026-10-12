@@ -28,6 +28,8 @@ internal fun mergeHistory(
         if (h.peerHashHex in blockedPeers) return@forEach
         if (only != null && h.peerHashHex != only) return@forEach
         val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
+        // TASK-291: a live event got here before the history did.
+        if (!h.mine && NodeStateReducer.holdsReceived(list, h.lxmfTimestampF64)) return@forEach
         val id =
             if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
             else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"

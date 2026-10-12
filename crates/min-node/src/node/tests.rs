@@ -7366,6 +7366,60 @@ mod group_dedup_eviction_tests {
         assert_eq!(store.spool_count().unwrap(), 0, "the spool row is used up");
     }
 
+    /// TASK-291: the event names the `ts_ms` its row is stored under, on an
+    /// open store and through the spool of a locked one alike — the key the
+    /// UI dedups history against a parked event with.
+    #[test]
+    fn the_event_carries_the_stored_ts() {
+        let me = min_identity::PrivateIdentity::generate();
+        let mut store = min_store::Store::open_in_memory().unwrap();
+        let mut reg = GroupRegistry::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let sink = Some(EventSink::test(tx));
+        let group = [0xE4; 32];
+        let author = [0xA4; ADDRESS_LEN];
+        let spool = GroupSpool {
+            me: &me,
+            background_delivery: true,
+        };
+        let mut sent_ts = Vec::new();
+        for (locked, msg_ts, body) in [(false, 700, b"open"), (true, 9_000, b"lock")] {
+            if locked {
+                store.lock();
+            }
+            assert!(deliver_group_message(
+                &mut reg,
+                &store,
+                &sink,
+                spool,
+                &group,
+                author,
+                &author,
+                msg_ts,
+                body.to_vec(),
+                1_000,
+            ));
+            match rx.try_recv().expect("the event goes at once") {
+                crate::NodeEvent::GroupMessageReceived { ts_ms, .. } => sent_ts.push(ts_ms),
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+        store.unlock([0x3C; 32]);
+        assert!(super::drain_inbound_spool_sync(&store, &me).is_empty());
+
+        let stored: Vec<i64> = store
+            .group_history(&group, 10)
+            .unwrap()
+            .iter()
+            .map(|row| row.ts_ms)
+            .collect();
+        assert_eq!(stored.len(), 2, "both rows are in the history");
+        assert_eq!(sent_ts, vec![700, 1_000], "a future timestamp is clamped");
+        for ts in &sent_ts {
+            assert!(stored.contains(ts), "event ts {ts} names a row: {stored:?}");
+        }
+    }
+
     /// TASK-219: with «background delivery» off a locked store keeps nothing
     /// of a group message on disk, as for a 1-1 one.
     #[test]

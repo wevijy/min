@@ -2253,6 +2253,9 @@ pub enum NodeEvent {
         group_id_hex: String,
         sender_hex: String,
         plaintext: Vec<u8>,
+        /// TASK-291: `GroupHistoryItem.ts_ms` of the same row; with the
+        /// sender and the text it keys the UI's dedup of history and live.
+        ts_ms: i64,
     },
     /// GROUP-FS F6 S2: a new member was added to the group (owner side).
     /// UI draws "Y was added to the group". `new_epoch` — the current
@@ -2928,10 +2931,12 @@ fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
             group_id,
             sender,
             plaintext,
+            ts_ms,
         } => NodeEvent::GroupMessageReceived {
             group_id_hex: hex::encode(&group_id),
             sender_hex: hex::encode(sender),
             plaintext,
+            ts_ms,
         },
         CoreEvent::GroupMemberAdded {
             group_id,

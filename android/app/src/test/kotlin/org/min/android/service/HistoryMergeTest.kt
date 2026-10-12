@@ -17,7 +17,13 @@ class HistoryMergeTest {
     private val alice = "a".repeat(48)
     private val bob = "b".repeat(48)
 
-    private fun row(peer: String, ts: Long, mine: Boolean = false, read: Boolean = false) =
+    private fun row(
+        peer: String,
+        ts: Long,
+        mine: Boolean = false,
+        read: Boolean = false,
+        lxmfTs: Double? = null,
+    ) =
         HistoryItem(
             peerHashHex = peer,
             mine = mine,
@@ -30,7 +36,7 @@ class HistoryMergeTest {
             read = read,
             replyQuote = null,
             readAtMs = null,
-            lxmfTimestampF64 = null,
+            lxmfTimestampF64 = lxmfTs,
             reactionMineEmoji = null,
             reactionTheirsEmoji = null,
             editContent = null,
@@ -92,5 +98,18 @@ class HistoryMergeTest {
         merge(blocked = setOf(bob))
         assertEquals(setOf(alice), msgMap.keys)
         assertEquals(setOf(alice), chatMap.keys)
+    }
+
+    /**
+     * TASK-291: a parked `LxmfReceived` reached the new view model before its
+     * history did; the history row of the same wire timestamp adds no bubble.
+     */
+    @Test
+    fun a_received_message_already_shown_live_is_one_bubble() {
+        msgMap[alice] = mutableListOf(
+            ChatMsg(id = "rx-live", mine = false, text = "m1", timeMs = 1L, lxmfTimestampF64 = 1.5),
+        )
+        mergeHistory(listOf(row(alice, 1, lxmfTs = 1.5)), msgMap, chatMap, emptySet(), { it.take(4) })
+        assertEquals(1, msgMap.getValue(alice).size)
     }
 }

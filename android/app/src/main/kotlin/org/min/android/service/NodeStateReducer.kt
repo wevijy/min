@@ -202,6 +202,34 @@ object NodeStateReducer {
         return state.copy(groupMessages = state.groupMessages + (groupIdHex to out))
     }
 
+    /**
+     * TASK-291: the same received group message: sender, the time its row
+     * is stored under and the text. A service that outlives the Activity
+     * parks its events, and a new view model loads the history that already
+     * holds their rows before it takes them.
+     */
+    fun sameGroupMessage(a: GroupMsg, b: GroupMsg): Boolean =
+        !a.mine && !b.mine && a.senderHex == b.senderHex && a.timeMs == b.timeMs && a.text == b.text
+
+    /** TASK-291: history first, then the live messages it does not hold. */
+    fun mergeGroupHistory(hist: List<GroupMsg>, live: List<GroupMsg>): List<GroupMsg> =
+        hist + live.filterNot { l -> hist.any { sameGroupMessage(it, l) } }
+
+    /** TASK-291: append a received group message unless the chat holds it. */
+    fun appendGroupMessage(state: NodeUiState, groupIdHex: String, msg: GroupMsg): NodeUiState {
+        val current = state.groupMessages[groupIdHex] ?: emptyList()
+        if (current.any { sameGroupMessage(it, msg) }) return state
+        return state.copy(groupMessages = state.groupMessages + (groupIdHex to current + msg))
+    }
+
+    /**
+     * TASK-291: whether a 1-1 chat already holds the received message with
+     * wire timestamp [lxmfTs] — the key history and `LxmfReceived` share
+     * (`inbox.lxmf_timestamp_f64`).
+     */
+    fun holdsReceived(list: List<ChatMsg>, lxmfTs: Double?): Boolean =
+        lxmfTs != null && list.any { !it.mine && it.lxmfTimestampF64 == lxmfTs }
+
     /** TASK-286: record [sendId] as the latest attempt of group message [msgId]. */
     fun applyGroupSendId(state: NodeUiState, groupIdHex: String, msgId: String, sendId: String): NodeUiState {
         val list = state.groupMessages[groupIdHex] ?: return state

@@ -1531,7 +1531,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     val merged = st.groupMessages.toMutableMap()
                     for ((gid, hist) in per) {
                         val live = merged[gid] ?: emptyList()
-                        merged[gid] = hist + live
+                        merged[gid] = NodeStateReducer.mergeGroupHistory(hist, live)
                     }
                     st.copy(groupMessages = merged)
                 }
@@ -1941,6 +1941,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 if (_state.value.blocked.contains(ev.sourceHashHex)) return
                 val now = System.currentTimeMillis()
                 val list = msgMap.getOrPut(ev.sourceHashHex) { mutableListOf() }
+                // TASK-291: a parked event whose row the history already brought.
+                if (NodeStateReducer.holdsReceived(list, ev.timestampUnix)) return
                 list.add(
                     ChatMsg(
                         id = "rx-$now-${list.size}",
@@ -2288,19 +2290,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Plaintext UTF-8; gid lowercase for compatibility with UI keys.
                 val gid = ev.groupIdHex.lowercase()
                 val text = ev.plaintext.toString(Charsets.UTF_8)
+                // TASK-291: the time the core stored the row under, so a
+                // parked event and the history row it duplicates match.
                 val msg = GroupMsg(
-                    id = "grx-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}",
+                    id = "grx-${ev.tsMs}-${java.util.UUID.randomUUID()}",
                     mine = false,
                     senderHex = ev.senderHex.lowercase(),
                     text = text,
-                    timeMs = System.currentTimeMillis(),
+                    timeMs = ev.tsMs,
                 )
-                _state.update { st ->
-                    val current = st.groupMessages[gid] ?: emptyList()
-                    val updated = st.groupMessages.toMutableMap()
-                    updated[gid] = current + msg
-                    st.copy(groupMessages = updated)
-                }
+                _state.update { NodeStateReducer.appendGroupMessage(it, gid, msg) }
             }
             is NodeEvent.GroupMemberRemoved -> {
                 // F8 S4: owner-side emit — someone was removed from the group. Drop

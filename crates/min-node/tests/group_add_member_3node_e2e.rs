@@ -351,6 +351,7 @@ async fn add_member_3node_loopback() {
             group_id,
             sender,
             plaintext,
+            ..
         } => Some((group_id.clone(), *sender, plaintext.clone())),
         _ => None,
     })
@@ -363,6 +364,7 @@ async fn add_member_3node_loopback() {
             group_id,
             sender,
             plaintext,
+            ..
         } => Some((group_id.clone(), *sender, plaintext.clone())),
         _ => None,
     })

@@ -30,7 +30,7 @@ class MissedSourceTest {
 
     @Test
     fun group_message_keys_by_group() {
-        val ev = NodeEvent.GroupMessageReceived(GID, SRC, "hi".toByteArray())
+        val ev = NodeEvent.GroupMessageReceived(GID, SRC, "hi".toByteArray(), 0L)
         assertEquals("g:$GID", MissedSource.keyFor(ev, none, none))
     }
 
@@ -47,14 +47,14 @@ class MissedSourceTest {
         // Muting a person does not mute the group they write in.
         assertEquals(
             "g:$GID",
-            MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, byteArrayOf()), mutedSrc, none),
+            MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, byteArrayOf(), 0L), mutedSrc, none),
         )
     }
 
     @Test
     fun muted_group_and_channel_are_silenced() {
         val mutedChats: (String) -> Boolean = { it == "g:$GID" || it == "c:$RID" }
-        assertNull(MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, byteArrayOf()), none, mutedChats))
+        assertNull(MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, byteArrayOf(), 0L), none, mutedChats))
         assertNull(MissedSource.keyFor(NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null), none, mutedChats))
         // A direct chat is not silenced by a chat-mute of some group.
         assertEquals(SRC, MissedSource.keyFor(NodeEvent.BackgroundMessageSpooled(SRC), none, mutedChats))
@@ -62,7 +62,7 @@ class MissedSourceTest {
 
     @Test
     fun ids_are_lowercased_like_ui_keys() {
-        val ev = NodeEvent.GroupMessageReceived(GID.uppercase(), SRC, byteArrayOf())
+        val ev = NodeEvent.GroupMessageReceived(GID.uppercase(), SRC, byteArrayOf(), 0L)
         assertEquals("g:$GID", MissedSource.keyFor(ev, none, none))
     }
 

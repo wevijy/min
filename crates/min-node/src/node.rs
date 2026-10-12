@@ -2753,6 +2753,7 @@ fn deliver_group_message(
             group_id: group_id.to_vec(),
             sender: author,
             plaintext: body,
+            ts_ms: recv_ts_ms,
         },
     );
     true

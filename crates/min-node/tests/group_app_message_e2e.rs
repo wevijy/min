@@ -183,6 +183,7 @@ async fn group_app_message_2node_loopback() {
                     group_id,
                     sender,
                     plaintext,
+                    ..
                 }) => break (group_id, sender, plaintext),
                 Some(_) => continue,
                 None => panic!("bob events closed before GroupMessageReceived"),

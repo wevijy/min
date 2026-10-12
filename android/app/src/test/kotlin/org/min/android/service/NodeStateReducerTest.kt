@@ -320,4 +320,48 @@ class NodeStateReducerTest {
         assertSame(start, NodeStateReducer.applyGroupSendFailed(start, GID, "zz", failed = true))
         assertSame(start, NodeStateReducer.applyGroupSendFailed(start, "other", "a", failed = true))
     }
+
+    // TASK-291: a message that came while the Activity was closed is in the
+    // history the new view model loads, and again in the event the service
+    // parked for it.
+
+    private fun received(id: String, text: String = "hi") =
+        GroupMsg(id = id, mine = false, senderHex = MEMBER, text = text, timeMs = NOW)
+
+    @Test
+    fun a_parked_group_event_after_its_history_row_is_one_bubble() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(received("grx-hist-0"))))
+        val next = NodeStateReducer.appendGroupMessage(start, GID, received("grx-live"))
+        assertEquals(1, next.groupMessages.getValue(GID).size)
+    }
+
+    @Test
+    fun history_loaded_after_the_event_is_one_bubble() {
+        val merged = NodeStateReducer.mergeGroupHistory(
+            hist = listOf(received("grx-hist-0")),
+            live = listOf(received("grx-live")),
+        )
+        assertEquals(listOf("grx-hist-0"), merged.map { it.id })
+    }
+
+    @Test
+    fun another_message_of_the_same_sender_is_kept() {
+        val start = NodeUiState(groupMessages = mapOf(GID to listOf(received("grx-hist-0"))))
+        val next = NodeStateReducer.appendGroupMessage(start, GID, received("grx-live", text = "bye"))
+        assertEquals(2, next.groupMessages.getValue(GID).size)
+        val merged = NodeStateReducer.mergeGroupHistory(
+            listOf(received("grx-hist-0")),
+            listOf(received("grx-live", text = "bye")),
+        )
+        assertEquals(2, merged.size)
+    }
+
+    @Test
+    fun a_1_1_chat_holds_a_received_message_by_its_wire_timestamp() {
+        val list = listOf(theirs(5.0))
+        assertTrue(NodeStateReducer.holdsReceived(list, 5.0))
+        assertFalse(NodeStateReducer.holdsReceived(list, 6.0))
+        assertFalse(NodeStateReducer.holdsReceived(list, null))
+        assertFalse(NodeStateReducer.holdsReceived(listOf(mine(5.0)), 5.0))
+    }
 }
