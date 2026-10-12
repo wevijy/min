@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Pending drains: group messages and roster posts queued while the node was down, handed to the node once it starts.
+//! Pending drains: group messages and roster posts written while transports were off, put into the starting node's command queue.
 //!
 //! Moved out of `lib.rs` verbatim (TASK-167 row J); only visibility changed.
 
