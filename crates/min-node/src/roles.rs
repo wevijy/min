@@ -15,9 +15,8 @@
 
 /// Member role in a group.
 ///
-/// **Discriminants are stable** — they are read from the legacy blob V4–V7
-/// ([`Role::to_u8`]) and go as a byte through the FFI (`ChangeGroupRole`,
-/// `GroupRoleChanged`). DO NOT reorder them and DO NOT change the values.
+/// **Discriminants are stable** — they go as a byte ([`Role::to_u8`]) through
+/// the FFI (`ChangeGroupRole`, `GroupRoleChanged`). DO NOT reorder them and DO NOT change the values.
 /// `3` (Moderator) and `4` (Observer) are reserved for extending the SimpleX-
 /// set; not used in the MVP (decided 2026-06-13: only owner/admin/member).
 ///

@@ -52,15 +52,15 @@ class SealingContactPrefsTest {
     }
 
     @Test
-    fun legacy_plaintext_is_migrated_on_read() {
+    fun unsealed_value_reads_as_missing_and_is_left_alone() {
         val inner = FakeInnerPrefs()
-        // A simulation of a write BEFORE SEC-1c: plaintext directly, without a sentinel.
+        // A foreign write: plaintext directly, without a sentinel.
         inner.putString("contact.h", "Bob")
         val sealed = SealingContactPrefs(inner, FakeSealer())
-        // The first read: returns the source AND rewrites it sealed.
-        assertEquals("Bob", sealed.getString("contact.h"))
-        assertEquals("s1c:F:Bob", inner.map["contact.h"])
-        // A repeated read already goes through the sealed path — the same result.
+        assertNull(sealed.getString("contact.h"))
+        assertEquals("Bob", inner.map["contact.h"])
+        // Control: a sealed value under the same key reads back.
+        sealed.putString("contact.h", "Bob")
         assertEquals("Bob", sealed.getString("contact.h"))
     }
 

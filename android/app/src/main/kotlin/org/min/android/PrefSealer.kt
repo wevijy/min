@@ -42,7 +42,7 @@ import timber.log.Timber
  * Verification boundary (honest, as for SEC-1 Tier-2): the crypto primitive is
  * Keystore AES-256-GCM, the same mechanism as SEC-1 (on-device proof in
  * this slice — a different key, format and call site, not the SEC-1 precedent);
- * the decorator and the legacy migration are plain-JVM unit-locked ([ValueSealer] seam,
+ * the decorator is plain-JVM unit-locked ([ValueSealer] seam,
  * `SealingContactPrefsTest`).
  */
 interface ValueSealer {
@@ -54,8 +54,8 @@ interface ValueSealer {
 }
 
 /**
- * The sealed view of [prefs] (SEC-1c): values sealed by [PrefSealer], legacy
- * plaintext migrated on read, writes queued with `apply()`. TASK-213: this
+ * The sealed view of [prefs] (SEC-1c): values sealed by [PrefSealer], an
+ * unsealed value reads as missing, writes queued with `apply()`. TASK-213: this
  * adapter was written out inline six times; it has one owner now.
  */
 fun sealedContactPrefs(prefs: SharedPreferences): ContactPrefs = SealingContactPrefs(
@@ -73,12 +73,11 @@ fun sealedContactPrefs(prefs: SharedPreferences): ContactPrefs = SealingContactP
 
 /**
  * A decorator for [ContactPrefs]: transparently seals values through
- * [ValueSealer] and migrates legacy plaintext on read.
+ * [ValueSealer]; a value without the sentinel reads as missing.
  *
- * The sentinel `"s1c:"` belongs to the decorator, NOT to the sealer: `unseal→null`
- * is ambiguous (legacy plaintext vs corrupt ciphertext), while the reactions differ
- * (migrate vs treat-as-missing) — they can be told apart only by the presence
- * of the prefix before the call to unseal.
+ * The sentinel `"s1c:"` belongs to the decorator, NOT to the sealer: the decorator
+ * checks it before the call to unseal, so a foreign unsealed write never reaches
+ * the sealer.
  */
 class SealingContactPrefs(
     private val inner: ContactPrefs,
@@ -104,12 +103,9 @@ class SealingContactPrefs(
             opened[key] = raw to value
             return value
         }
-        // Legacy plaintext (before SEC-1c): return it as is AND at once
-        // rewrite it sealed — a one-time transparent migration on
-        // read (like SEC-1 Tier-1 S2). Only this path can break silently —
-        // it is covered by an explicit test.
-        inner.putString(key, PREF_SEAL_SENTINEL + sealer.seal(raw))
-        return raw
+        // Unsealed: every writer seals, so this is a foreign write; it reads
+        // as missing and is left as it was (TASK-174).
+        return null
     }
 
     override fun putString(key: String, value: String) {
@@ -133,8 +129,8 @@ internal const val PREF_SEAL_SENTINEL = "s1c:"
  * onboarding flags), so sealing only in [MinApp]'s accessors would leave that
  * path writing plaintext.
  *
- * Read policy mirrors [SealingContactPrefs]: legacy plaintext is returned and
- * resealed at once; a sealed value that fails to open reads as missing.
+ * Read policy mirrors [SealingContactPrefs]: an unsealed value, and a sealed
+ * one that fails to open, read as missing.
  */
 class SealingLockStore(
     private val inner: LockStore,
@@ -145,11 +141,8 @@ class SealingLockStore(
     override fun string(key: String): String? {
         val raw = inner.string(key) ?: return null
         if (key !in sealedKeys) return raw
-        if (raw.startsWith(PREF_SEAL_SENTINEL)) {
-            return sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
-        }
-        inner.write(strings = mapOf(key to PREF_SEAL_SENTINEL + sealer.seal(raw)))
-        return raw
+        if (!raw.startsWith(PREF_SEAL_SENTINEL)) return null
+        return sealer.unseal(raw.removePrefix(PREF_SEAL_SENTINEL))
     }
 
     override fun bool(key: String): Boolean = inner.bool(key)

@@ -85,22 +85,12 @@ class MinApp : Application() {
                     ?.forEach { it.delete() }
             }
         }
+        // `config.toml` is rewritten from the prefs at every start.
+        NodeConfig.write(filesDir, relayForwarding)
         // FGS only when there is something to run: before onboarding / without an identity the node
         // does not exist — we do not show an idle notification or create a Service for nothing.
         // After onboarding the Service is started by MainActivity.onOnboardingComplete().
-        migrateSealedPrefs()
         if (canRunNode()) startNodeService()
-    }
-
-    /**
-     * META-1: seal legacy plaintext of [SEALED_PREF_KEYS] now rather than on
-     * the first read of each key — a key nobody reads would otherwise stay
-     * open on disk. Also rewrites `config.toml`, which before META-1 carried
-     * the delivery node hash (`[propagation] node_dest_hex`).
-     */
-    private fun migrateSealedPrefs() {
-        SEALED_PREF_KEYS.forEach { scalarPrefs.getString(it) }
-        NodeConfig.write(filesDir, relayForwarding)
     }
 
     /** META-1: sealing view of [prefs] for the [SEALED_PREF_KEYS] scalars. */
@@ -130,8 +120,8 @@ class MinApp : Application() {
     }
 
     // SEC-1 (Slice 3): device DEK from an AndroidKeyStore-wrapped key →
-    // Rust seals <name>.identity at rest. A legacy plaintext file
-    // is migrated to sealed on first load (Rust read_identity).
+    // Rust seals <name>.identity at rest; a plaintext file is refused
+    // on load (Rust read_identity).
     //
     // IDEXPORT #1: resettable holder (NOT `by lazy` — it cannot be reset).
     // logout → [resetNode] drops the last Kotlin reference: after
@@ -517,32 +507,24 @@ class MinApp : Application() {
      * NET-REDESIGN: the list of saved connection nodes (host:port). Order
      * = order of addition. The active TCP node (green dot) is the one in
      * [lastNodeAddress] when [tcpOn]. Stored as a newline-separated string
-     * (an address does not contain `\n`). Migration: when the key is empty we seed from the
-     * legacy single [lastNodeAddress], so old installs do not lose their node.
+     * (an address does not contain `\n`).
      */
     var nodeAddresses: List<String>
         get() = scalarPrefs.getString(KEY_NODE_ADDRS)
             ?.split('\n')?.filter { it.isNotBlank() }
-            ?: listOfNotNull(lastNodeAddress?.takeIf { it.isNotBlank() })
+            ?: emptyList()
         set(value) = putSealed(KEY_NODE_ADDRS, value.joinToString("\n"))
 
     /**
      * Saved nodes (entries of [nodeAddresses], as typed) the TCP
      * client holds at once. [tcpOn] is true exactly when this is non-empty;
-     * [MinService] writes both. Migration: with the key absent, an install
-     * that ran one node seeds the list from [lastNodeAddress] — the list entry
-     * whose endpoint it is, or the bare `host:port` itself.
+     * [MinService] writes both.
      */
     var activeNodes: List<String>
         get() = scalarPrefs.getString(KEY_ACTIVE_NODES)
             ?.split('\n')?.filter { it.isNotBlank() }
-            ?: legacyActiveNode()
+            ?: emptyList()
         set(value) = putSealed(KEY_ACTIVE_NODES, value.joinToString("\n"))
-
-    private fun legacyActiveNode(): List<String> {
-        val ep = lastNodeAddress?.takeIf { tcpOn && it.isNotBlank() } ?: return emptyList()
-        return listOf(nodeAddresses.firstOrNull { nodeEndpointOf(it) == ep } ?: ep)
-    }
 
     companion object {
         const val PREFS = "min_prefs"

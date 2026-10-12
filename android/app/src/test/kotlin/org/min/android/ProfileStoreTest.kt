@@ -58,21 +58,6 @@ class ProfileStoreTest {
         assertNull(s.avatarPhoto("old"))
     }
 
-    /**
-     * Unit 16: the old `avatar_uri` record is no longer a source of the photo —
-     * it was an unenforceable promise (the picker grant lives until restart).
-     * It is kept in exactly one capacity: [ProfileStore.clear] wipes it.
-     */
-    @Test
-    fun legacy_uri_entry_is_only_cleaned_never_read() {
-        val prefs = FakeProfilePrefs()
-        val s = ProfileStore(prefs)
-        prefs.map["profile.id.avatar_uri"] = "content://media/picker/1"
-        assertNull("a URI is no longer counted as a photo", s.avatarPhoto("id"))
-        s.clear("id")
-        assertNull(prefs.map["profile.id.avatar_uri"])
-    }
-
     @Test
     fun migrate_same_name_is_noop() {
         val s = ProfileStore(FakeProfilePrefs())

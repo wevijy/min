@@ -84,17 +84,13 @@ class PrefSealerInstrumentedTest {
     }
 
     @Test
-    fun legacy_plaintext_migrates_on_device() {
-        // A simulation of a write BEFORE SEC-1c: plaintext directly into the real prefs.
+    fun unsealed_value_reads_as_missing_on_device() {
+        // A foreign write: plaintext directly into the real prefs.
         realPrefs().edit().putString("contact.h", LEGACY).commit()
 
         val sealed = SealingContactPrefs(realContactPrefs(), PrefSealer)
-        assertEquals("legacy returned transparently", LEGACY, sealed.getString("contact.h"))
-
-        // After reading, the disk already holds the sealed form; the plaintext is gone.
-        val migrated = realPrefs().getString("contact.h", null)!!
-        assertTrue(migrated.startsWith("s1c:"))
-        assertFalse(migrated.contains(LEGACY))
+        assertNull("unsealed reads as missing", sealed.getString("contact.h"))
+        assertEquals("left as it was", LEGACY, realPrefs().getString("contact.h", null))
     }
 
     private companion object {

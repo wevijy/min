@@ -353,9 +353,8 @@ impl Store {
     /// Insert a new outgoing message. Returns the row id.
     ///
     /// `OUTBOX-PAYLOAD-KIND`: `payload` is an opportunistic `DataPacket` wire
-    /// ([`PayloadKind::DataPacket`]) — the only thing the table held before it
-    /// learned other kinds, and what the one production caller (`min-cli`)
-    /// stores. Any other kind goes through [`Store::outbox_insert_full`] or
+    /// ([`PayloadKind::DataPacket`]). Only tests call it; the send path uses
+    /// [`Store::outbox_insert_full`], and any other kind goes through it or
     /// [`Store::outbox_update_payload`].
     pub fn outbox_insert(
         &self,
@@ -377,9 +376,9 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Insert a new outgoing message with an explicit `send_id`.
-    /// Used by the Phase 3a `node_loop`, so that the caller (FFI) can correlate
-    /// `NodeCommand::SendLxmf { send_id }` with the subsequent `SendReceipt` events.
+    /// Insert a new outgoing message with an explicit `send_id`, the key that
+    /// correlates `NodeCommand::SendLxmf { send_id }` with its `SendReceipt`
+    /// events. Only tests call it; the send path uses [`Store::outbox_insert_full`].
     /// `payload` is a `DataPacket` wire, as for [`Store::outbox_insert`].
     pub fn outbox_insert_with_send_id(
         &self,

@@ -37,9 +37,9 @@ interface ByteSealer {
  * GCM-IV reuse) — the same link as [IdentityDek]↔[PrefSealer].
  *
  * Difference from SEC-1c: the sentinel `"s1c_pin:"` lives **in the sealer**, not in
- * the decorator. SEC-1c's decorator distinguished legacy plaintext from
- * corrupt ciphertext (it needed a prefix BEFORE unseal). Here the feature is new —
- * there are NO legacy values → no migration → no decorator needed →
+ * the decorator. SEC-1c's decorator checks the prefix BEFORE unseal, so an
+ * unsealed write reads as missing. Here the feature is new — there are NO
+ * unsealed values → no decorator needed →
  * the sentinel is encapsulated in the sealer (simpler, fewer moving parts).
  *
  * Error policy: log + `null` (a corrupt blob = "PIN not set" → the vault

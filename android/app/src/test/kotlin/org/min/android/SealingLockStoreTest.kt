@@ -66,16 +66,17 @@ class SealingLockStoreTest {
     }
 
     @Test
-    fun legacy_plaintext_is_migrated_on_read() {
+    fun unsealed_value_reads_as_missing_and_is_left_alone() {
         val inner = FakeLockStore()
         inner.strings[key] = "bob"
         val sealer = FakeLockSealer()
         val store = SealingLockStore(inner, sealer, setOf(key))
+        assertNull(store.string(key))
+        assertEquals("bob", inner.strings[key])
+        assertEquals(0, sealer.seals)
+        // Control: a sealed value under the same key reads back.
+        store.write(strings = mapOf(key to "bob"))
         assertEquals("bob", store.string(key))
-        assertEquals("s1c:F:bob", inner.strings[key])
-        // Second read unseals without sealing again.
-        assertEquals("bob", store.string(key))
-        assertEquals(1, sealer.seals)
     }
 
     @Test

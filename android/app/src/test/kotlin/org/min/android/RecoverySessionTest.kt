@@ -109,13 +109,13 @@ class RecoverySessionTest {
         assertEquals(blobOf("pw"), rs.recoveryBlob())
     }
 
-    /** TASK-285: a blob written open before the fix is resealed on its first read. */
+    /** TASK-285: an unsealed blob is not a recovery blob; it is left as it was. */
     @Test
-    fun legacy_open_blob_is_resealed_on_read() {
+    fun open_blob_reads_as_missing() {
         val raw = FakeStore()
         raw.strings[RecoverySession.KEY_RECOVERY_BLOB] = blobOf("pw")
-        assertEquals(blobOf("pw"), sealedSession(raw).recoveryBlob())
-        assertTrue(raw.strings.getValue(RecoverySession.KEY_RECOVERY_BLOB)!!.startsWith(PREF_SEAL_SENTINEL))
+        assertNull(sealedSession(raw).recoveryBlob())
+        assertEquals(blobOf("pw"), raw.strings.getValue(RecoverySession.KEY_RECOVERY_BLOB))
     }
 
     @Test

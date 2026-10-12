@@ -28,8 +28,6 @@ class ProfileStore(private val prefs: ContactPrefs) {
     private fun statusKey(id: String) = "profile.$id.status"
     private fun hueKey(id: String) = "profile.$id.hue"
     private fun colorKey(id: String) = "profile.$id.color"
-    /// Key of the previous (refuted) scheme — kept for cleanup in [clear].
-    private fun avatarUriKey(id: String) = "profile.$id.avatar_uri"
     private fun avatarPhotoKey(id: String) = "profile.$id.avatar_webp"
 
     /** The profile status text, or `null` if not set. */
@@ -108,7 +106,6 @@ class ProfileStore(private val prefs: ContactPrefs) {
         prefs.remove(statusKey(id))
         prefs.remove(hueKey(id))
         prefs.remove(colorKey(id))
-        prefs.remove(avatarUriKey(id))
         prefs.remove(avatarPhotoKey(id))
     }
 
