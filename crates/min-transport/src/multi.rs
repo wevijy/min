@@ -222,6 +222,9 @@ pub struct MultiTransport {
     /// Round-robin start for the `recv` poll — otherwise `ifaces[0]` would starve
     /// the others under load (advisor).
     next: usize,
+    /// TASK-269: interfaces whose event stream ended, in the order of
+    /// `ifaces`. `recv` skips them and ends only when all have.
+    closed: Vec<bool>,
     /// G9. A `Mutex` because `broadcast_except` = `&self` (trait); it is locked
     /// BRIEFLY (sync hash+check), the guard is dropped BEFORE the async fan-out —
     /// no holding across an await.
@@ -246,6 +249,7 @@ impl MultiTransport {
             "MultiTransport requires ≥1 Iface (an empty set → recv-lockup)"
         );
         Self {
+            closed: vec![false; ifaces.len()],
             ifaces,
             next: 0,
             tunnel: Mutex::new(TunnelTable::default()),
@@ -426,23 +430,32 @@ impl Transport for MultiTransport {
         // outside the cancel point); `futs` is recreated on each recv call,
         // node_loop recreates recv on every select! iteration.
         //
-        // N>1 close semantics (one iface returned None ≠ node closed) —
-        // introduced in S2; with N=1 the behaviour is identical to the previous one
-        // (single-iface close → node_loop exit) ⇒ wire-neutral.
+        // TASK-269: one interface ending is not the node ending — its `None`
+        // takes it off the poll, and `None` goes up only once all have ended.
         let len = self.ifaces.len();
         let start = self.next;
         self.next = (self.next + 1) % len;
 
+        let closed = &mut self.closed;
         let mut futs: Vec<_> = self.ifaces.iter_mut().map(|i| Box::pin(i.recv())).collect();
 
         poll_fn(|cx| {
             for off in 0..len {
                 let idx = (start + off) % len;
-                if let Poll::Ready(ev) = futs[idx].as_mut().poll(cx) {
-                    return Poll::Ready(ev);
+                if closed[idx] {
+                    continue;
+                }
+                match futs[idx].as_mut().poll(cx) {
+                    Poll::Ready(Some(ev)) => return Poll::Ready(Some(ev)),
+                    Poll::Ready(None) => closed[idx] = true,
+                    Poll::Pending => {}
                 }
             }
-            Poll::Pending
+            if closed.iter().all(|c| *c) {
+                Poll::Ready(None)
+            } else {
+                Poll::Pending
+            }
         })
         .await
     }
