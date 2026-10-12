@@ -142,9 +142,13 @@ improving on the analysis is:
   nodes have no anchor at all — a filesystem snapshot, a backup or a
   hosting provider can roll their whole store back unnoticed. Analysed as
   `AT-REST-ROLLBACK`. The pair registry, kept in a sidecar file next to the
-  database, has no anchor on any platform, Android included: an old genuine
-  copy brings back pair seeds that were already erased, undoing the forward
-  secrecy of pairs. Tracked as `PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`.
+  database, carries no generation of its own: on Android it is dropped
+  together with the one-to-one states when the database is caught rolled
+  back, and its senders recover by a resend. An old genuine sidecar put back
+  while the database stays current still brings back pair seeds that were
+  already erased, undoing the forward secrecy of pairs; elsewhere the
+  sidecar shares the database's lack of an anchor
+  (`PAIR-SIDECAR-NO-ROLLBACK-ANCHOR`).
 - **A disk image of an Android device allows offline guessing of the recovery
   password.** The recovery blob — the data encryption key wrapped under a key
   derived from the password with Argon2id — sits in the app's preferences unsealed,

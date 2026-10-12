@@ -166,9 +166,11 @@ impl NodePairs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use min_crypto::pair_envelope::{pair_id, PAIR_SEED_LEN};
+    use min_crypto::pair_envelope::{pair_ack, pair_id, PAIR_SEED_LEN};
     use min_identity::ADDRESS_LEN;
-    use min_ratchet::pair_registry::{InboundPair, SenderTrust, PAIR_LAST_USED_WRITE_SECS};
+    use min_ratchet::pair_registry::{
+        InboundPair, OutboundPair, SenderTrust, PAIR_LAST_USED_WRITE_SECS,
+    };
     use min_store::pair_secrets::pair_secrets_path_for;
     use std::path::{Path, PathBuf};
 
@@ -236,6 +238,55 @@ mod tests {
             restarted.registry.inbound(&id).map(|p| p.last_used),
             Some(used)
         );
+        cleanup(&db);
+    }
+
+    /// TASK-288: a sidecar copied before `confirm_outbound` and put back by
+    /// a rollback does not return the seed the confirm erased, once the
+    /// platform has dropped the rolled-back states.
+    #[tokio::test]
+    async fn a_rolled_back_sidecar_does_not_return_an_erased_seed() {
+        let db = db_path("rollback");
+        cleanup(&db);
+        let peer = [9u8; ADDRESS_LEN];
+        let outbound = |n: u8, at: u64| OutboundPair {
+            seed: Zeroizing::new([n; PAIR_SEED_LEN]),
+            established_at: at,
+            expires_at: at + 21 * DAY,
+            confirmed: false,
+        };
+        let mut store = Store::open(&db, Some(DEK)).unwrap();
+        let mut pairs = NodePairs::boot(&store, NOW);
+        pairs.registry.start_outbound(peer, outbound(1, NOW));
+        assert!(pairs
+            .registry
+            .confirm_outbound(&peer, &pair_ack(&[1; PAIR_SEED_LEN])));
+        pairs.registry.start_outbound(peer, outbound(2, NOW + 1));
+        pairs.flush(&store, NOW, Instant::now()).await;
+        let sidecar = pair_secrets_path_for(&db);
+        let copy = std::fs::read(&sidecar).unwrap();
+
+        assert!(pairs
+            .registry
+            .confirm_outbound(&peer, &pair_ack(&[2; PAIR_SEED_LEN])));
+        pairs.flush(&store, NOW, Instant::now()).await;
+        let confirmed = |pairs: &NodePairs| {
+            pairs
+                .registry
+                .outbound_confirmed(&peer, NOW + 2)
+                .map(|held| held.seed[0])
+        };
+        assert_eq!(confirmed(&NodePairs::boot(&store, NOW)), Some(2));
+
+        std::fs::write(&sidecar, &copy).unwrap();
+        assert_eq!(
+            confirmed(&NodePairs::boot(&store, NOW)),
+            Some(1),
+            "the scene: the copy carries the erased seed"
+        );
+        store.forget_rolled_back_states().unwrap();
+        let restarted = NodePairs::boot(&store, NOW);
+        assert_eq!(confirmed(&restarted), None);
         cleanup(&db);
     }
 

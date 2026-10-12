@@ -66,6 +66,21 @@ impl Store {
         }
     }
 
+    /// Erase the registry, on disk or in memory; absent is fine. TASK-288: a
+    /// rolled-back sidecar would bring back seeds `confirm_outbound`,
+    /// `drop_outbound` and `prune` erased since, and the format carries no
+    /// generation to tell; a sender without its pair recovers by a resend.
+    pub fn pair_secrets_forget(&self) -> Result<()> {
+        let Some(path) = self.pair_secrets_path() else {
+            *self.memory_sidecars.pair_secrets.borrow_mut() = None;
+            return Ok(());
+        };
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Seal the registry bytes for [`SealedPairSecrets::write`], which may run
     /// off the thread that owns the store. `Ok(None)` for an in-memory store,
     /// which keeps the bytes in memory at once; `Err(Locked)` while locked.

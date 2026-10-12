@@ -42,13 +42,14 @@ impl Store {
         Ok(())
     }
 
-    /// Drop every 1:1 MLS state of a file found rolled back and count its
-    /// group states. The node must not be running: it holds live sessions
+    /// Drop every 1:1 MLS state and the pair secrets of a file found rolled
+    /// back, and count its group states. The node must not be running: it holds live sessions
     /// whose next save would expect the dropped rows.
     pub fn forget_rolled_back_states(&mut self) -> Result<RolledBackStates> {
         if self.locked {
             return Err(StoreError::Locked);
         }
+        self.pair_secrets_forget()?;
         let pair_sessions = self.conn.execute("DELETE FROM mls_state", [])?;
         let groups: i64 = self
             .conn
@@ -79,13 +80,15 @@ mod tests {
     }
 
     #[test]
-    fn a_rolled_back_file_drops_pair_sessions_and_keeps_groups() {
+    fn a_rolled_back_file_drops_pair_sessions_and_secrets_and_keeps_groups() {
         let mut store = Store::open_in_memory().unwrap();
         store.mls_state_save(b"alice", b"state a", None).unwrap();
         store.mls_state_save(b"bob", b"state b", None).unwrap();
         store
             .mls_group_save(b"group", b"me", b"group state", 1, false)
             .unwrap();
+
+        store.pair_secrets_save(b"pair registry").unwrap();
 
         let found = store.forget_rolled_back_states().unwrap();
 
@@ -99,5 +102,6 @@ mod tests {
         assert!(store.mls_state_load(b"alice").unwrap().is_none());
         assert!(store.mls_state_load(b"bob").unwrap().is_none());
         assert!(store.mls_group_load(b"group").unwrap().is_some());
+        assert_eq!(store.pair_secrets_load().unwrap(), None);
     }
 }
