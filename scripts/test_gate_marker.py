@@ -73,6 +73,18 @@ class TreeId(MarkerCase):
         (self.tree / "a.txt").write_text("two\n")
         self.assertNotEqual(self.tree_id(), before)
 
+    def test_edit_hidden_by_matching_stat_changes_it(self):
+        # Coarse timestamps let an edit of the same size keep the stat data the
+        # index recorded; only re-hashing the file sees it.
+        git(self.tree, "config", "core.trustctime", "false")
+        path = self.tree / "a.txt"
+        old = 1_000_000_000_000_000_000
+        os.utime(path, ns=(old, old))
+        git(self.tree, "update-index", "--refresh")
+        path.write_text("two\n")
+        os.utime(path, ns=(old, old))
+        self.assertNotEqual(self.tree_id(), git(self.tree, "rev-parse", "HEAD^{tree}"))
+
     def test_untracked_file_changes_it(self):
         before = self.tree_id()
         (self.tree / "new.txt").write_text("x\n")

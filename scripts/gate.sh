@@ -286,13 +286,16 @@ android_gate() {
 
 # The working tree as `git add -A` would commit it: tracked edits plus
 # untracked, not ignored files. Built in a throwaway copy of the index, because
-# the real one is shared with parallel sessions (AGENTS.md §Gotchas).
+# the real one is shared with parallel sessions (AGENTS.md §Gotchas). The
+# throwaway index is read from HEAD, not copied: a copy carries stat data, and
+# an edit of the same size within the timestamp granularity then reads as
+# unchanged. `read-tree` leaves the stat data empty, so every file is hashed.
 tree_id() {
   local index
   index="$(mktemp)" || return 1
-  cp "$(git -C "$TREE" rev-parse --path-format=absolute --git-path index)" "$index" \
-    2>/dev/null || rm -f "$index"
-  ( cd "$TREE" && GIT_INDEX_FILE="$index" git add -A &&
+  rm -f "$index"
+  ( cd "$TREE" && { GIT_INDEX_FILE="$index" git read-tree HEAD 2>/dev/null || true; } &&
+      GIT_INDEX_FILE="$index" git add -A &&
       GIT_INDEX_FILE="$index" git write-tree )
   local rc=$?
   rm -f "$index"
