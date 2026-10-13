@@ -58,7 +58,7 @@
 use min_identity::ADDRESS_LEN;
 use thiserror::Error;
 
-use crate::propagation_sync::{SyncStatus, TRANSIENT_ID_LEN};
+use crate::propagation::sync::{SyncStatus, TRANSIENT_ID_LEN};
 
 /// The request path, the reference's own (`LXMPeer.MESSAGE_OFFER_PATH`,
 /// `LXMPeer.py:14`).
@@ -536,7 +536,7 @@ mod tests {
     fn the_path_hash_is_its_own() {
         assert_ne!(
             offer_path_hash(),
-            crate::propagation_sync::sync_path_hash(),
+            crate::propagation::sync::sync_path_hash(),
             "/offer and /get must not collide: one node serves both"
         );
         assert_eq!(

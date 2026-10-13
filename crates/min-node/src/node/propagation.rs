@@ -881,7 +881,7 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
 /// Returns `false` if the Link is already gone (the key cannot be obtained).
 pub(super) async fn send_sync_request<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
-    req: &crate::propagation_sync::SyncRequest,
+    req: &crate::propagation::sync::SyncRequest,
     transport: &T,
     clock: Clock,
     state: &mut NodeLoopState,
@@ -897,7 +897,7 @@ pub(super) async fn send_sync_request<T: Transport>(
         &dk,
         session.role.tx_dir(),
         clock.unix_secs_f64(),
-        crate::propagation_sync::sync_path_hash(),
+        crate::propagation::sync::sync_path_hash(),
         Some(req.encode()),
     );
     transport.broadcast(pkt.to_bytes()).await;
@@ -927,7 +927,7 @@ pub(super) async fn send_sync_request<T: Transport>(
 /// except that for us it is also mandatory because of the address width.
 ///
 /// The price is stated honestly: a client whose card the node has never heard will get
-/// [`crate::propagation_sync::SyncStatus::NotFound`] and must announce itself first. Reachability
+/// [`crate::propagation::sync::SyncStatus::NotFound`] and must announce itself first. Reachability
 /// in the other direction is not required for this: the card goes from the client outward, in
 /// the same direction as its Link.
 ///
@@ -941,8 +941,8 @@ pub(super) fn authorize_sync_dest(
     path_table: &PathTable,
     store: &min_store::Store,
     gate: &crate::propagation::PropagationGate,
-) -> crate::propagation_sync::SyncStatus {
-    use crate::propagation_sync::SyncStatus;
+) -> crate::propagation::sync::SyncStatus {
+    use crate::propagation::sync::SyncStatus;
     let Some(proven) = verified_identity else {
         return SyncStatus::NoIdentity;
     };
@@ -1003,7 +1003,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
     // but feeds it. Otherwise the operator's only lever on the frequency of `/get` would not
     // act at all.
     let throttle = &mut state.propagation.propagation_throttle;
-    use crate::propagation_sync::{
+    use crate::propagation::sync::{
         SyncEntry, SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, TRANSIENT_ID_LEN,
     };
 
@@ -1223,7 +1223,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     use crate::events::PropagationSyncStatus;
-    use crate::propagation_sync::{
+    use crate::propagation::sync::{
         SyncOp, SyncRequest, SyncResponse, SyncStatus, MAX_SYNC_IDS, MAX_SYNC_ROUNDS,
     };
 

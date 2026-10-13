@@ -409,8 +409,8 @@ impl EventSink {
     /// were offered, how many came back wanted — because the question the
     /// phase has to answer is "what did it cost against what it saved", and
     /// that is an amount, not a count of rounds.
-    pub(crate) fn note_peer_offer(&self, counter: crate::prop_offer::OfferCounter) {
-        use crate::prop_offer::OfferCounter as C;
+    pub(crate) fn note_peer_offer(&self, counter: crate::propagation::offer::OfferCounter) {
+        use crate::propagation::offer::OfferCounter as C;
         let m = &self.metrics;
         let (field, by) = match counter {
             C::Sent => (&m.prop_peer_offers_sent, 1),

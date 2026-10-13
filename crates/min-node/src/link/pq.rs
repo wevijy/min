@@ -164,8 +164,8 @@ impl PqLeg {
     /// The aspect R's address is recomputed with from its proved key.
     pub fn responder_aspect(self) -> &'static str {
         match self {
-            Self::Peer | Self::Client => crate::prop_peer::PROPAGATION_ASPECT,
-            Self::Delivery => crate::prop_peer::DELIVERY_ASPECT,
+            Self::Peer | Self::Client => crate::propagation::peer::PROPAGATION_ASPECT,
+            Self::Delivery => crate::propagation::peer::DELIVERY_ASPECT,
         }
     }
 }

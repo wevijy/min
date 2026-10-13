@@ -42,12 +42,12 @@ pub type OutPacket = (u8, Vec<u8>);
 /// (there is nothing to match an incoming Resource to its page with — `transient_id` is not
 /// written in it), so in the worst case the Link carries
 /// `(1 + MAX_SYNC_ROUNDS) × MAX_SYNC_IDS` transfers. This number is already derived and
-/// explained at [`crate::propagation_sync::MAX_SYNC_ROUNDS`]; we take it
+/// explained at [`crate::propagation::sync::MAX_SYNC_ROUNDS`]; we take it
 /// from there, rather than rewriting it here as a literal.
 ///
 /// Fewer would break mail sync; more is not needed by any honest scene.
-pub const MAX_INCOMING_RESOURCES: usize =
-    (1 + crate::propagation_sync::MAX_SYNC_ROUNDS as usize) * crate::propagation_sync::MAX_SYNC_IDS;
+pub const MAX_INCOMING_RESOURCES: usize = (1 + crate::propagation::sync::MAX_SYNC_ROUNDS as usize)
+    * crate::propagation::sync::MAX_SYNC_IDS;
 
 /// `RES-INCOMING-UNCAPPED`: a cap on the total DECLARED bytes of concurrent
 /// incoming Resources of a Link.

@@ -31,7 +31,7 @@ use min_packet::LINK_ID_LEN;
 
 use crate::link::pq::{LinkPqEngine, LinkPqFailure};
 use crate::link::state::LinkRegistry;
-use crate::prop_peer::{PeerAdmission, PeerTable};
+use crate::propagation::peer::{PeerAdmission, PeerTable};
 
 /// A secure session with a peer: the Link an upgrade proved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

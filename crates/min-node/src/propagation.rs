@@ -20,11 +20,19 @@
 //! and the entry cost for a stranger.
 //!
 //! Dedup by the first 16 bytes of `SHA-256(envelope)`.
+//!
+//! Submodules: the `/offer` codec between propagation nodes (`offer`), the
+//! state of a neighbouring propagation node (`peer`), and offer/want between
+//! a client and a propagation node (`sync`).
 
 // Used only in this file's tests (several test modules).
 #[cfg(test)]
 use min_identity::ADDRESS_LEN;
 use min_store::Store;
+
+pub(crate) mod offer;
+pub mod peer;
+pub mod sync;
 
 /// `PKT-F10b-UPLOAD-REJECT-SILENT` + `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`:
 /// context of the Link packet with which the node **tells the client the outcome of the upload**.
@@ -39,7 +47,7 @@ use min_store::Store;
 ///
 /// **Why a separate packet, not a RESPONSE.** The upload has no REQUEST: the envelope
 /// arrives as raw link-data or as a Resource, so `request_id` has nowhere to come from, and the
-/// `/get` mechanism ([`crate::propagation_sync::SyncResponse`]) is
+/// `/get` mechanism ([`crate::propagation::sync::SyncResponse`]) is
 /// inapplicable as a whole — not "a variant is missing from the enum", but there is no channel.
 /// LXMF solves this exactly the same way — **with a separate packet over the same Link**:
 /// `reject_data = msgpack.packb([LXMPeer.ERROR_INVALID_STAMP]);
@@ -63,7 +71,7 @@ use min_store::Store;
 pub const PROPAGATION_VERDICT_CONTEXT: u8 = 0x12;
 
 /// Version of the verdict-packet body — the same trick as in `/get`
-/// (`propagation_sync::PROP_SYNC_V1`): one byte in front, so that
+/// (`propagation::sync::PROP_SYNC_V1`): one byte in front, so that
 /// a second format version differs from the first not by length.
 const PROP_VERDICT_V1: u8 = 0x01;
 
@@ -89,7 +97,7 @@ const PROP_VERDICT_ACCEPTED: u8 = 0x01;
 /// `PKT-F10b-UPLOAD-REJECT-SILENT`: why the node rejected the upload.
 ///
 /// The numbers are the same as LXMF's (`LXMPeer.py:24-30`), for the same reason as for
-/// [`crate::propagation_sync::SyncStatus`]: with divergent implementations one and the
+/// [`crate::propagation::sync::SyncStatus`]: with divergent implementations one and the
 /// same refusal would be read as two different codes, and there would be
 /// nothing to compare them with.
 /// Ported: `ERROR_INVALID_DATA`, `ERROR_INVALID_STAMP` and — with the arrival of

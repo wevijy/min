@@ -14,7 +14,6 @@
 use min_crypto::link::{open_link, seal_link, LINK_DIR_INITIATOR, LINK_DIR_RESPONDER};
 use min_crypto::xor_resource_stream;
 use min_node::events::LinkRole;
-use min_node::prop_peer;
 use min_node::resource_session::{ResourceLinkContext, ResourceRouteOutcome};
 use min_packet::mtu::HEADER_MINSIZE_LINK;
 use min_packet::resource::{compose_adv_flags, ResourceAdvertisement, RANDOM_HASH_SIZE};
@@ -121,8 +120,14 @@ fn u19_mirrored_geometry_equals_its_owners() {
         RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY
     );
     // The name a claimed address is recomputed with (S1).
-    assert_eq!(PROPAGATION_APP_NAME, prop_peer::LXMF_APP_NAME);
-    assert_eq!(PROPAGATION_ASPECT, prop_peer::PROPAGATION_ASPECT);
+    assert_eq!(
+        PROPAGATION_APP_NAME,
+        min_node::propagation::peer::LXMF_APP_NAME
+    );
+    assert_eq!(
+        PROPAGATION_ASPECT,
+        min_node::propagation::peer::PROPAGATION_ASPECT
+    );
 }
 
 #[test]

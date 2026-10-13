@@ -266,7 +266,7 @@ const _: () = assert!(
 /// Width of `transient_id` that `0026_propagation_transient_id_cutover.sql` was written for,
 /// the same as what live ingest writes (`SHA-256(envelope)[..16]`) and what the client
 /// sync addresses
-/// (`min_node::propagation_sync::TRANSIENT_ID_LEN`).
+/// (`min_node::propagation::sync::TRANSIENT_ID_LEN`).
 ///
 /// The trap is the same as for [`ADDRESS_LEN_AT_MIGRATION_0021`]: the literal `16` inside
 /// SQL is a historical fact of the 32→16 cutover, and on the next width change
@@ -274,7 +274,7 @@ const _: () = assert!(
 /// CORRECT rows on a fresh DB. The SQL compiler does not read it, so a width change must
 /// break the build — but the constant lives in `min-node` (where the protocol is),
 /// and the dependency points the other way for us. So equality is asserted on the
-/// `min-node` side (`propagation_sync.rs`, `const _: () = assert!(…)`), and here stands
+/// `min-node` side (`propagation/sync.rs`, `const _: () = assert!(…)`), and here stands
 /// a **number anchor** that that check refers to.
 pub const TRANSIENT_ID_LEN_AT_MIGRATION_0026: usize = 16;
 

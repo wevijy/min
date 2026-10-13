@@ -975,7 +975,7 @@ impl PropagationConfig {
     /// there would be no way to tell this apart from "no peers set".
     ///
     /// The order is kept, duplicates are **not** removed: both are
-    /// decisions of the peer-table level ([`crate::prop_peer::PeerTable`]), which
+    /// decisions of the peer-table level ([`crate::propagation::peer::PeerTable`]), which
     /// knows the node's own address; config parsing does not know its own address.
     pub fn peer_hashes(&self) -> Vec<[u8; ADDRESS_LEN]> {
         self.peers

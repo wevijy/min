@@ -50,7 +50,7 @@ use min_node::events::{
     SendStatus as CoreSendStatus,
 };
 use min_node::pathfinder::resolve_via_path_request_with_retries;
-use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
+use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
 use min_node::{node_loop, EventSink, Metrics, NodeContext};
 use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};

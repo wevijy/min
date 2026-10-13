@@ -330,7 +330,7 @@ pub(super) async fn on_link_data<T: Transport>(
             // Answered by the channel module.
         } else if config.propagation.enabled
             && is_prop_link
-            && req.path_hash == crate::propagation_sync::sync_path_hash()
+            && req.path_hash == crate::propagation::sync::sync_path_hash()
         {
             serve_sync_request(
                 *link_id,
@@ -344,7 +344,7 @@ pub(super) async fn on_link_data<T: Transport>(
             .await;
         } else if config.propagation.enabled
             && is_prop_link
-            && req.path_hash == crate::prop_offer::offer_path_hash()
+            && req.path_hash == crate::propagation::offer::offer_path_hash()
         {
             // `PROP-OFFER-WIRE` (side B): the same three gates `/get` passes
             // — this node is a propagation node, the Link came to its

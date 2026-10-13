@@ -414,7 +414,7 @@ pub fn own_bundle_dest<'a>(
 /// [`PQ_BUNDLE_PULL_TTL`] and report `PqBundleFailed` after a bind that
 /// succeeded.
 pub fn serves_prekey(peer: &[u8; ADDRESS_LEN], proved: &PublicIdentity) -> bool {
-    crate::prop_peer::propagation_dest_of(proved).as_ref() != Some(peer)
+    crate::propagation::peer::propagation_dest_of(proved).as_ref() != Some(peer)
 }
 
 /// Build part B ABOUT ITSELF. The caller provides `freshness` — as with the monolith.

@@ -2519,8 +2519,8 @@ mod node_helper_tests {
     fn sync_authorization_needs_both_a_name_and_a_binding() {
         use super::authorize_sync_dest;
         use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::propagation::sync::SyncStatus;
         use crate::propagation::PropagationGate;
-        use crate::propagation_sync::SyncStatus;
         use min_identity::{Destination, PrivateIdentity, PublicIdentity};
         use min_path::PathTable;
         use min_store::known_dest::KnownDest;
@@ -2642,8 +2642,8 @@ mod node_helper_tests {
     fn upgraded_link_takes_only_the_proved_mailbox() {
         use super::authorize_sync_dest;
         use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::propagation::sync::SyncStatus;
         use crate::propagation::PropagationGate;
-        use crate::propagation_sync::SyncStatus;
         use min_identity::{Destination, PrivateIdentity, PublicIdentity};
         use min_path::PathTable;
         use min_store::known_dest::KnownDest;
@@ -2727,8 +2727,8 @@ mod node_helper_tests {
         use super::serve_sync_request;
         use crate::config::PropagationConfig;
         use crate::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use crate::propagation::sync::{SyncRequest, TRANSIENT_ID_LEN};
         use crate::propagation::{PropagationGate, PropagationThrottle};
-        use crate::propagation_sync::{SyncRequest, TRANSIENT_ID_LEN};
         use min_identity::{Destination, PrivateIdentity};
         use min_store::known_dest::KnownDest;
         use min_transport::{Transport, TransportAddr, TransportEvent};
@@ -2863,7 +2863,7 @@ mod node_helper_tests {
     #[tokio::test]
     async fn a_node_that_never_answers_with_a_list_cannot_loop_the_client() {
         use super::{advance_sync_response, SyncLinkState};
-        use crate::propagation_sync::{SyncResponse, MAX_SYNC_ROUNDS};
+        use crate::propagation::sync::{SyncResponse, MAX_SYNC_ROUNDS};
         use min_identity::{Destination, PrivateIdentity};
         use min_transport::{Transport, TransportAddr};
         use std::collections::{HashMap, HashSet};

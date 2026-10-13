@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::PropagationConfig;
 use crate::link::state::{LinkRole, LinkSession, LinkState, LinkTargetKind};
-use crate::prop_offer::OFFER_MASK_BITS;
+use crate::propagation::offer::OFFER_MASK_BITS;
 use min_identity::{Destination, PrivateIdentity};
 use min_ratchet::link_upgrade::VerifiedPeer;
 use min_transport::{TransportAddr, TransportEvent};

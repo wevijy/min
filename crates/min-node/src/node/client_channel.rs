@@ -475,7 +475,7 @@ async fn start_sync<T: Transport>(
             identify_retried: true,
         },
     );
-    let req = crate::propagation_sync::SyncRequest::list(my_dest);
+    let req = crate::propagation::sync::SyncRequest::list(my_dest);
     if send_sync_request(link_id, &req, transport, clock, state).await {
         info!(
             link_id = %hex::encode(link_id),

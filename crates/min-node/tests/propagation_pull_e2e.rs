@@ -329,10 +329,10 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
     /// of the Resource leg (that is measured by `resource_e2e`).
     const QUEUE_DEPTH: usize = 18;
     /// The ceiling of one response. Duplicating
-    /// `min_node::propagation_sync::MAX_SYNC_IDS` as a number is not allowed — the test must
+    /// `min_node::propagation::sync::MAX_SYNC_IDS` as a number is not allowed — the test must
     /// fail if the ceiling changes, rather than silently checking 'some two
     /// pages'.
-    const PAGE: u32 = min_node::propagation_sync::MAX_SYNC_IDS as u32;
+    const PAGE: u32 = min_node::propagation::sync::MAX_SYNC_IDS as u32;
 
     let drained = drain_seeded_queue(QUEUE_DEPTH, "deep").await;
     let offered = drained.offered;
@@ -360,7 +360,7 @@ async fn a_queue_deeper_than_one_response_is_drained_by_a_single_sync() {
 ///   ask for exactly the 20 left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queue_past_the_round_cap_is_drained_without_another_command() {
-    use min_node::propagation_sync::{MAX_SYNC_IDS, MAX_SYNC_ROUNDS};
+    use min_node::propagation::sync::{MAX_SYNC_IDS, MAX_SYNC_ROUNDS};
     use min_node::sync_debt::SYNC_CONTINUE_AFTER_CAP;
 
     const REMAINDER: usize = 20;

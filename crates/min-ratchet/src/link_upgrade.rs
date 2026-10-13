@@ -267,7 +267,7 @@ pub const RESOURCE_ADV_FLAGS_ENCRYPTED_ONLY: u8 = 1 << 0;
 
 // ─────────────────────────────── peer-claim names ─────────────────────────────
 //
-// Mirrors of `min_node::prop_peer::{LXMF_APP_NAME, PROPAGATION_ASPECT}`: the
+// Mirrors of `min_node::propagation::peer::{LXMF_APP_NAME, PROPAGATION_ASPECT}`: the
 // name a claimed address is recomputed with (§6.4). Pinned against the owners
 // in `crates/min-node/tests/link_upgrade_adv_gate.rs`.
 
@@ -1033,7 +1033,7 @@ pub fn verify_peer_claim(
 }
 
 /// The `lxmf.propagation` address of a PQ-bound identity, as
-/// `min_node::prop_peer::propagation_dest_of` computes it; `None` for a
+/// `min_node::propagation::peer::propagation_dest_of` computes it; `None` for a
 /// core-only identity, whose hash is not an address.
 fn propagation_address(identity: &PublicIdentity) -> Option<[u8; ADDRESS_LEN]> {
     if !identity.is_pq_bound() {

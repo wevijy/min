@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `PROP-OFFER-WIRE` (design `PROP-PEER-SYNC`): the node half of
 //! `/offer` — the parts that need a store, a clock and a transport. The
-//! format and the gate's decision are [`crate::prop_offer`].
+//! format and the gate's decision are [`crate::propagation::offer`].
 //!
 //! Three entry points, one per side of the exchange:
 //!
@@ -22,13 +22,13 @@
 use super::*;
 use crate::link::state::LinkRegistry;
 use crate::peer_sync::PeerSyncCounter;
-use crate::prop_offer::{
+use crate::propagation::offer::{
     authorize_offer, offer_path_hash, want_mask, OfferAuth, OfferCounter, OfferRequest,
     OfferResponse, MAX_OFFER_IDS,
 };
-use crate::prop_peer::PeerTable;
+use crate::propagation::peer::PeerTable;
+use crate::propagation::sync::{SyncStatus, TRANSIENT_ID_LEN};
 use crate::propagation::PropagationThrottle;
-use crate::propagation_sync::{SyncStatus, TRANSIENT_ID_LEN};
 
 fn count(events_tx: &Option<EventSink>, counter: OfferCounter) {
     if let Some(sink) = events_tx.as_ref() {

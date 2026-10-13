@@ -29,7 +29,7 @@ use min_node::config::Config;
 use min_node::handlers::{build_self_announce, generate_random_hash};
 use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::pathfinder::resolve_via_path_request_with_retries;
-use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
+use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
 use min_node::{
     node_loop, CancellationToken, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus,
 };

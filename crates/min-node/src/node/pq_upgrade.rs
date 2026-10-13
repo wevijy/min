@@ -130,7 +130,7 @@ pub(super) fn responder_facts(
         crate::pq_bundle_session::PqReadiness::Bound(identity) => {
             let target = Destination::single_input(
                 &identity,
-                crate::prop_peer::LXMF_APP_NAME,
+                crate::propagation::peer::LXMF_APP_NAME,
                 &[leg.responder_aspect()],
             );
             match target {
@@ -1079,8 +1079,8 @@ async fn on_m1<T: Transport>(
         Some(crate::link::state::LinkTargetKind::Propagation) => my_propagation_dest.clone(),
         Some(crate::link::state::LinkTargetKind::Delivery) => Destination::single_input(
             &me.public(),
-            crate::prop_peer::LXMF_APP_NAME,
-            &[crate::prop_peer::DELIVERY_ASPECT],
+            crate::propagation::peer::LXMF_APP_NAME,
+            &[crate::propagation::peer::DELIVERY_ASPECT],
         )
         .ok(),
         Some(crate::link::state::LinkTargetKind::Channel { .. }) | None => None,
@@ -1416,7 +1416,7 @@ fn switch(
         return false;
     };
     let peer_addr = peer.address;
-    let peer_node = crate::prop_peer::propagation_dest_of(&peer.identity);
+    let peer_node = crate::propagation::peer::propagation_dest_of(&peer.identity);
     if !state.link_registry.upgrade(&link_id, base, peer) {
         return false;
     }

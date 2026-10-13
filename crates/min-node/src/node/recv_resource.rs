@@ -1430,7 +1430,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         // exists to keep the row from being offered back; with no row there
         // is nothing to offer, and keeping the pair would be a trace with no
         // purpose.
-        if let Ok(tid) = <[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
+        if let Ok(tid) = <[u8; crate::propagation::sync::TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
             state.propagation.peer_origins.forget(&tid);
         }
         // `PKT-F10d` G1: the context is cleared only

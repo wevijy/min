@@ -1048,12 +1048,12 @@ pub enum PropagationSyncStatus {
     /// asked to be sent.
     ///
     /// `PKT-F10d-G1-SYNC-CAP`: the event is about a page, not the whole sync.
-    /// The ceiling [`crate::propagation_sync::MAX_SYNC_IDS`] is the limit of one
+    /// The ceiling [`crate::propagation::sync::MAX_SYNC_IDS`] is the limit of one
     /// node reply; a full page means the queue has not ended there,
     /// and the client **itself** asks for the next one (`Requested` → `Offered` again),
     /// until a page arrives incomplete. The queue depth is observable as the sum of
     /// `wanted` over the pages; there is intentionally no separate 'how many remain' field
-    /// on the wire (see [`crate::propagation_sync::MAX_SYNC_ROUNDS`]).
+    /// on the wire (see [`crate::propagation::sync::MAX_SYNC_ROUNDS`]).
     ///
     /// `available > wanted` means exactly one thing: part of what was offered we already
     /// asked for in this sync (this is how a node looks when it does not advance the page).

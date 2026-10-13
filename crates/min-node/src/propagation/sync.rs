@@ -183,7 +183,7 @@ pub enum SyncStatus {
 }
 
 impl SyncStatus {
-    /// `pub(crate)` for `crate::prop_offer`: `/offer` answers with the same
+    /// `pub(crate)` for `crate::propagation::offer`: `/offer` answers with the same
     /// numbers, and a second table of them would be a second place to get
     /// them wrong.
     pub(crate) fn to_byte(self) -> u8 {

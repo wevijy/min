@@ -234,9 +234,9 @@ struct SyncLinkState {
     /// will return the same page on a repeated `List`. Without this set a client would
     /// request the same bodies round after round; with it, a round that brought not a
     /// single new id honestly ends the sync.
-    requested: HashSet<[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>,
+    requested: HashSet<[u8; crate::propagation::sync::TRANSIENT_ID_LEN]>,
     /// How many CONTINUATION pages have been requested — against
-    /// [`crate::propagation_sync::MAX_SYNC_ROUNDS`]. It is counted where the continuation
+    /// [`crate::propagation::sync::MAX_SYNC_ROUNDS`]. It is counted where the continuation
     /// is sent, not where the list is parsed: the arm is chosen by the `op` in the node's
     /// response, and a counter living in a foreign arm
     /// the node could not advance at all.
@@ -248,7 +248,7 @@ struct SyncLinkState {
     /// `SYNC-IDENTIFY-RETRY`: the last `SyncRequest` sent on the air — needed so that on
     /// `SyncStatus::NoIdentity` exactly THE SAME request is repeated, rather than replaying
     /// the sync from the start. `None` until the first [`send_sync_request`].
-    last_request: Option<crate::propagation_sync::SyncRequest>,
+    last_request: Option<crate::propagation::sync::SyncRequest>,
     /// `SYNC-IDENTIFY-RETRY`: LINKIDENTIFY has already been re-sent once on this
     /// Link. It targets the loss of the identify packet ITSELF (the node learned nothing),
     /// not a repeated refusal from a node that already knows us — a second
@@ -861,7 +861,7 @@ struct PropagationState {
     /// this node to sync with. Built once at start from the config, and from
     /// `PROP-PEER-SYNC-DRIVER` on it lives here rather than in a local — the
     /// tick, the card arm and side B's admission all read it.
-    peer_table: crate::prop_peer::PeerTable,
+    peer_table: crate::propagation::peer::PeerTable,
     /// `PROP-PEER-SYNC-DRIVER`: side A's rounds — a page per peer and where
     /// it stands.
     peer_rounds: crate::peer_sync::PeerRounds,
@@ -1252,7 +1252,7 @@ pub async fn node_loop<T: Transport>(
     // the list is not silently swallowed: a non-empty one goes to a `warn`, otherwise
     // a typo in the config would read as "peering works".
     let peer_table = if config.propagation.enabled {
-        crate::prop_peer::PeerTable::from_config(
+        crate::propagation::peer::PeerTable::from_config(
             &config.propagation.peer_hashes(),
             my_propagation_dest.as_ref().map(|d| &d.hash),
         )
@@ -1264,7 +1264,7 @@ pub async fn node_loop<T: Transport>(
                     will happen"
             );
         }
-        crate::prop_peer::PeerTable::default()
+        crate::propagation::peer::PeerTable::default()
     };
     tracing::info!(
         peer_count = peer_table.len(),

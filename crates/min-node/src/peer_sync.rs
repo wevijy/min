@@ -4,7 +4,7 @@
 //!
 //! **The page is offered first** (`PROP-OFFER-WIRE`): A sends the page's
 //! transient ids as an `/offer` request and the peer answers with a mask of
-//! those it wants (`crate::prop_offer`), so only those are pushed. A body goes over the
+//! those it wants (`crate::propagation::offer`), so only those are pushed. A body goes over the
 //! same upload arm a client uses, and a duplicate the mask missed is still
 //! caught by the peer's own queue and seen table. A round offers once; a peer
 //! that does not serve `/offer` is written off by
@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use min_identity::ADDRESS_LEN;
 
-use crate::propagation_sync::TRANSIENT_ID_LEN;
+use crate::propagation::sync::TRANSIENT_ID_LEN;
 
 /// How often side A looks at its peers, before the shift below.
 ///
@@ -87,7 +87,7 @@ pub const PEER_SYNC_TICK_JITTER_MS: u64 =
     PEER_SYNC_TICK_BASE_MS * PEER_SYNC_TICK_JITTER_PERCENT / 100;
 
 /// Rows taken per round. Parity with the page of `/get`
-/// (`propagation_sync::MAX_SYNC_IDS`): the next page follows on the next tick
+/// (`propagation::sync::MAX_SYNC_IDS`): the next page follows on the next tick
 /// (`STRATEGY_PERSISTENT`, `LXMPeer.py:33-35`), so this bounds one round and
 /// not the queue.
 pub const PEER_SYNC_PAGE_ROWS: usize = 16;
