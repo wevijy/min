@@ -299,6 +299,8 @@ class MinService : Service() {
         MinApp.from(this).setBackgroundDeliveryAsync(MinApp.from(this).backgroundDelivery)
         // MSGR-DELIVERY: the same logic for the outgoing half ("Background resend").
         MinApp.from(this).setBackgroundResendAsync(MinApp.from(this).backgroundResend)
+        // TASK-334: the node starts with its own default file limits.
+        MinApp.from(this).pushFileLimitsAsync()
         // MSGR-PROFILE: re-push the self status of the active identity after the (re)start
         // of the node (otherwise the announce would carry an empty status until a manual edit).
         MinApp.from(this).pushProfileStatusAsync()

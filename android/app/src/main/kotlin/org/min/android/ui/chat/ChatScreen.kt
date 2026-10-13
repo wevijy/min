@@ -54,7 +54,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.media.BYTES_PER_MIB
 import org.min.android.media.ImageAttachment
-import org.min.android.media.MAX_FILE_ATTACH_BYTES
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
@@ -195,38 +194,39 @@ fun ChatScreen(
             }
         }
     }
-    // MSGR-FILE R4d (P2): arbitrary file (LXMF FIELD_0x05).
-    // GetContent("*/*") + DISPLAY_NAME for the name. Small → opportunistic
-    // (R4b); large → honest FAILED (Resource-over-Link carry).
+    // TASK-334: "File" in the paperclip goes by reference, whatever its
+    // size: the picked file's descriptor is sealed by the core, never read
+    // into the heap, and the recipient pulls the content.
     val pickFile = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null) pickScope.launch {
-            // TASK-275: a file over the store's ceiling is refused unread.
-            var tooLarge = false
-            val picked = withContext(Dispatchers.IO) {
-                val cr = ctx.contentResolver
-                cr.openInputStream(uri)
-                    ?.use { s -> s.readAtMost(MAX_FILE_ATTACH_BYTES).also { tooLarge = it == null } }
-                    ?.let { bytes ->
-                        val name = cr.query(
-                            uri,
-                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                            null, null, null,
-                        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
-                        name to bytes
-                    }
-            }
-            if (tooLarge) refuseTooLarge(ctx, MAX_FILE_ATTACH_BYTES)
-            if (picked != null) {
-                val (name, bytes) = picked
-                guardedSend {
-                    nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
-                    draft = ""
-                    pendingReply = null
-                }
+        if (uri != null) guardedSend {
+            nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
+            draft = ""
+            pendingReply = null
+        }
+    }
+    // TASK-334: a file bubble's taps. Open and share hand the chosen app a
+    // virtual file; with no app for the type the user is told so.
+    val fileActions = remember(nodeVm, ctx) {
+        val files = nodeVm.files
+        fun launch(intent: android.content.Intent?, chooser: Boolean) {
+            if (intent == null) return
+            val start = if (chooser) android.content.Intent.createChooser(intent, null) else intent
+            try {
+                ctx.startActivity(start)
+            } catch (_: android.content.ActivityNotFoundException) {
+                android.widget.Toast.makeText(ctx, R.string.file_no_app, android.widget.Toast.LENGTH_LONG).show()
             }
         }
+        FileRefActions(
+            info = files::info,
+            download = files::download,
+            pause = files::pause,
+            open = { id -> pickScope.launch { launch(files.openIntent(id), chooser = false) } },
+            share = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
+            save = { id -> pickScope.launch { files.saveToDownloads(id) } },
+        )
     }
     var attachMenu by remember { mutableStateOf(false) }
     var showVoiceDialog by remember { mutableStateOf(false) }
@@ -437,6 +437,19 @@ fun ChatScreen(
                         channelJoins = ui.channelJoins,
                         onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                         onOpenChannel = onOpenChannel,
+                        fileRef = msg.fileIdHex?.let { id ->
+                            { chipModifier ->
+                                FileRefChip(
+                                    fileIdHex = id,
+                                    fallbackName = msg.fileName,
+                                    mine = msg.mine,
+                                    live = ui.fileTransfers[id],
+                                    peerReceived = ui.filePeerProgress[id],
+                                    actions = fileActions,
+                                    modifier = chipModifier,
+                                )
+                            }
+                        },
                         onReply = {
                             pendingReply =
                                 if (msg.deletedAtMs != null) deletedLabel else msg.text

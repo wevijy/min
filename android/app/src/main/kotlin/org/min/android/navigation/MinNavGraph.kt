@@ -41,6 +41,7 @@ import org.min.android.ui.recovery.RecoverySettingsScreen
 import org.min.android.ui.rosters.RosterInviteDialog
 import org.min.android.ui.rosters.RosterViewScreen
 import org.min.android.ui.rosters.RostersScreen
+import org.min.android.ui.settings.DataStorageSettingsScreen
 import org.min.android.ui.settings.InterfaceSettingsScreen
 import org.min.android.ui.settings.NetSettingsScreen
 import org.min.android.ui.settings.SettingsScreen
@@ -54,6 +55,7 @@ object Routes {
     const val APPLOCK = "applock"
     const val PRIVACY = "privacy" // U6 FT-9: hub (applock + blocked + scrsec)
     const val INTERFACE = "interface" // UI-REDESIGN M4: appearance (design-first shell)
+    const val DATA = "data_storage" // TASK-334: file limits; TASK-338 adds storage
     const val RECOVERY = "recovery" // IDEXPORT #1: set/change pass + logout
     const val BACKUP = "backup" // IDEXPORT #3: encrypted backup export/import
     const val RECOVERY_BACKUP = "recovery_backup" // U6 FT-10: hub (recovery + backup)
@@ -170,6 +172,7 @@ fun MinNavGraph(
                     onOpenNet = { navController.navigate(Routes.NET) },
                     onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
                     onOpenInterface = { navController.navigate(Routes.INTERFACE) },
+                    onOpenData = { navController.navigate(Routes.DATA) },
                     onOpenRecoveryBackup = { navController.navigate(Routes.RECOVERY_BACKUP) },
                     onOpenAbout = { navController.navigate(Routes.ABOUT) },
                 )
@@ -211,6 +214,9 @@ fun MinNavGraph(
         }
         composable(Routes.INTERFACE) {
             InterfaceSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.DATA) {
+            DataStorageSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.RECOVERY) {
             RecoverySettingsScreen(onBack = { navController.popBackStack() })

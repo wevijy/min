@@ -121,6 +121,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         ::publish, ::nameFor,
     ) { myDestHashHex }
 
+    /** Files by reference: download, pause, open, share, save (TASK-334). */
+    val files = FileActions(getApplication(), viewModelScope, _state)
+
     /** Typing, chat policy, receipts, reactions and the secure session (TASK-323). */
     val signals = PeerSignals(getApplication(), viewModelScope, _state, contactStore)
 
@@ -963,7 +966,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
             }
             is NodeEvent.CommandRefused -> onCommandRefused(ev)
-            else -> groups.onEvent(ev) || channels.onEvent(ev) || rosters.onEvent(ev)
+            else -> groups.onEvent(ev) || channels.onEvent(ev) || rosters.onEvent(ev) || files.onEvent(ev)
         }
     }
 

@@ -26,6 +26,7 @@ import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
 import org.min.android.store.ContactPrefs
+import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
 import org.min.android.store.ProfileStore
 import timber.log.Timber
@@ -254,6 +255,11 @@ class MinApp : Application() {
     /** IFACE-BACKING: persistent UI settings of the "Interface" screen. */
     val interfaceStore: InterfaceStore by lazy { InterfaceStore(prefs) }
 
+    /** TASK-334: the device's file limits; defaults are the node's own. */
+    val fileLimitsStore: FileLimitsStore by lazy {
+        FileLimitsStore(prefs, uniffi.min_ffi.fileLimitsDefault())
+    }
+
     /** B2: after logout the node does NOT start until the recovery password is entered. */
     val requiresPassphrase: Boolean
         get() = prefs.getBoolean(RecoverySession.KEY_REQUIRES_PASSPHRASE, false)
@@ -385,6 +391,16 @@ class MinApp : Application() {
     var backgroundResend: Boolean
         get() = prefs.getBoolean(KEY_BACKGROUND_RESEND, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_RESEND, value).apply()
+
+    /** TASK-334: push [fileLimitsStore] into the live node. */
+    fun pushFileLimitsAsync() {
+        val api = _nodeApi ?: return
+        val limits = fileLimitsStore.limits
+        sec9Scope.launch {
+            runCatching { api.setFileLimits(limits) }
+                .onFailure { Timber.w(it, "setFileLimits failed") }
+        }
+    }
 
     /** MSGR-DELIVERY: push [backgroundResend] into the live node. */
     fun setBackgroundResendAsync(enabled: Boolean) {

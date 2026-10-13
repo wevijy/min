@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import org.min.android.MinApp
+import org.min.android.R
+import org.min.android.coroutine.launchFfi
+import org.min.android.media.FileProxyProvider
+import timber.log.Timber
+import uniffi.min_ffi.FfiException
+import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.NodeEvent
+
+/**
+ * TASK-334: files sent by reference, the bubble's side. Download, pause
+ * and continue go to the node; open and share hand another app a virtual
+ * file ([FileProxyProvider]); save writes a copy into `Download/Min/`.
+ * Every one of them is an explicit tap. Live progress lands in
+ * [NodeUiState.fileTransfers] and [NodeUiState.filePeerProgress].
+ */
+class FileActions internal constructor(
+    private val app: MinApp,
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<NodeUiState>,
+) {
+    /** Name, type, size and where the download stands; `null` when unknown. */
+    suspend fun info(fileIdHex: String): FileMeta? {
+        val identity = app.activeIdentity ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.fileInfo(identity, fileIdHex) }
+                .onFailure { Timber.w(it, "fileInfo failed") }
+                .getOrNull()
+        }
+    }
+
+    /** The tap on "download", or "continue" on a slow one with [acceptSlow]. */
+    fun download(fileIdHex: String, acceptSlow: Boolean = false) {
+        scope.launchFfi("fileDownload") {
+            try {
+                app.nodeRepository.fileDownload(fileIdHex, acceptSlow)
+            } catch (_: FfiException.NotRunning) {
+                withContext(Dispatchers.Main) { app.toast(R.string.file_needs_network) }
+            }
+        }
+    }
+
+    /** The cross on a running download: it waits for the tap again. */
+    fun pause(fileIdHex: String) {
+        scope.launchFfi("filePause") { app.nodeRepository.filePause(fileIdHex) }
+    }
+
+    /** `ACTION_VIEW` of the file as a virtual file; `null` when unknown. */
+    suspend fun openIntent(fileIdHex: String): Intent? {
+        val (uri, meta) = proxyUri(fileIdHex) ?: return null
+        return Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, meta.mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
+    suspend fun shareIntent(fileIdHex: String): Intent? {
+        val (uri, meta) = proxyUri(fileIdHex) ?: return null
+        return Intent(Intent.ACTION_SEND)
+            .setType(meta.mime)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    /**
+     * Save a copy into `Download/Min/` through MediaStore (no permission on
+     * API 29+). Streamed a block at a time, never whole in memory; a
+     * failed copy is removed. `true` when saved.
+     */
+    suspend fun saveToDownloads(fileIdHex: String): Boolean {
+        val identity = app.activeIdentity ?: return false
+        val meta = info(fileIdHex) ?: return false
+        val saved = withContext(Dispatchers.IO) {
+            runCatching { copyToDownloads(identity, fileIdHex, meta) }
+                .onFailure { Timber.w(it, "save to downloads failed") }
+                .isSuccess
+        }
+        app.toast(if (saved) R.string.file_saved else R.string.file_not_saved)
+        return saved
+    }
+
+    private suspend fun copyToDownloads(identity: String, fileIdHex: String, meta: FileMeta) {
+        val cr = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, meta.name)
+            put(MediaStore.Downloads.MIME_TYPE, meta.mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_SUBDIR")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val target = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore refused the row")
+        try {
+            val out = cr.openOutputStream(target) ?: error("no output stream")
+            out.use {
+                val size = meta.size
+                var at = 0uL
+                while (at < size) {
+                    val len = minOf(SAVE_BLOCK, size - at)
+                    it.write(app.nodeRepository.fileRead(identity, fileIdHex, at, len))
+                    at += len
+                }
+            }
+            cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            cr.delete(target, null, null)
+            throw e
+        }
+    }
+
+    private suspend fun proxyUri(fileIdHex: String): Pair<Uri, FileMeta>? {
+        val identity = app.activeIdentity ?: return null
+        val meta = info(fileIdHex) ?: return null
+        val entry = FileProxyProvider.Entry(identity, fileIdHex, meta.name, meta.mime, meta.size.toLong())
+        return FileProxyProvider.uriFor(app, entry) to meta
+    }
+
+    /** Live file events; `true` when the event was one. */
+    fun onEvent(ev: NodeEvent): Boolean {
+        when (ev) {
+            is NodeEvent.FileTransfer -> state.update { s ->
+                val next = FileTransferReducer.onStatus(s.fileTransfers[ev.fileIdHex], ev.status)
+                s.copy(fileTransfers = s.fileTransfers + (ev.fileIdHex to next))
+            }
+            is NodeEvent.FilePeerProgress -> state.update { s ->
+                val held = maxOf(s.filePeerProgress[ev.fileIdHex] ?: 0L, ev.received.toLong())
+                s.copy(filePeerProgress = s.filePeerProgress + (ev.fileIdHex to held))
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private companion object {
+        const val DOWNLOADS_SUBDIR = "Min"
+
+        /** One core read per block while saving: 1 MiB. */
+        val SAVE_BLOCK: ULong = 1uL shl 20
+    }
+}
+
+/** A short notice; chat screens show no `NodeUiState.error`. Main thread. */
+internal fun MinApp.toast(@androidx.annotation.StringRes text: Int) {
+    android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+}

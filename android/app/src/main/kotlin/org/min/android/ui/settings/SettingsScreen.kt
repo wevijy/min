@@ -45,6 +45,7 @@ fun SettingsScreen(
     onOpenNet: () -> Unit,
     onOpenPrivacy: () -> Unit,
     onOpenInterface: () -> Unit,
+    onOpenData: () -> Unit,
     onOpenRecoveryBackup: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
@@ -92,6 +93,7 @@ fun SettingsScreen(
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
                 SettingsRow(MinIcons.Shield, MaterialTheme.colorScheme.error, R.string.s_privacy, R.string.s_privacy_sub, onOpenPrivacy)
                 SettingsRow(MinIcons.Eye, MaterialTheme.minColors.accent, R.string.s_interface, R.string.s_interface_sub, onOpenInterface)
+                SettingsRow(MinIcons.File, MaterialTheme.minColors.ok, R.string.s_data, R.string.s_data_sub, onOpenData)
                 SettingsRow(
                     MinIcons.Copy,
                     MaterialTheme.colorScheme.primary,

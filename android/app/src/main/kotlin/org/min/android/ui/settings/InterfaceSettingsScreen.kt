@@ -184,7 +184,7 @@ private fun LanguageRow() {
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     title: String,
     on: Boolean,
     onChange: (Boolean) -> Unit,

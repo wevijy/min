@@ -277,6 +277,101 @@ class MessageActions internal constructor(
     }
 
     /**
+     * TASK-334: send the file behind [uri] by reference. The file is never
+     * read into the heap: its descriptor goes to the core
+     * (`fileImportFd`, which seals it chunk by chunk off the main thread and
+     * closes the descriptor), and the message carries the file's id. The
+     * recipient pulls the content. Over this device's send limit the file
+     * is refused before it is sealed.
+     */
+    fun sendFile(peerHashHex: String, uri: android.net.Uri, content: String, reply: String? = null) {
+        val identity = app.activeIdentity ?: return
+        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
+        scope.launch {
+            val imported = runCatching { withContext(Dispatchers.IO) { importPicked(identity, uri) } }
+                .onFailure { Timber.w(it, "file import failed") }
+                .getOrNull()
+            when (imported) {
+                null -> app.toast(R.string.err_file_unreadable)
+                PickedFile.OverLimit -> app.toast(R.string.err_file_over_send_limit)
+                is PickedFile.Sealed -> sendSealed(peerHashHex, identity, imported, content, quote, ttlSecs)
+            }
+        }
+    }
+
+    /** A picked file: sealed into the files directory, or over the send limit. */
+    private sealed interface PickedFile {
+        data object OverLimit : PickedFile
+        data class Sealed(val fileIdHex: String, val name: String) : PickedFile
+    }
+
+    /** Open [uri] read-only and hand its descriptor to the core. */
+    private suspend fun importPicked(identity: String, uri: android.net.Uri): PickedFile? {
+        val cr = app.contentResolver
+        val name = cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            ?: "file"
+        val mime = cr.getType(uri) ?: "application/octet-stream"
+        val pfd = cr.openFileDescriptor(uri, "r") ?: return null
+        val fd = pfd.use { p ->
+            if (app.fileLimitsStore.refusesSend(p.statSize)) return PickedFile.OverLimit
+            p.detachFd()
+        }
+        val imported = app.nodeRepository.fileImportFd(identity, fd, name, mime)
+        return PickedFile.Sealed(imported.fileIdHex, name)
+    }
+
+    /** The bubble, then the send; queued when no node runs, as [send] does. */
+    private suspend fun sendSealed(
+        peerHashHex: String,
+        identity: String,
+        file: PickedFile.Sealed,
+        content: String,
+        quote: String?,
+        ttlSecs: UInt?,
+    ) {
+        val now = System.currentTimeMillis()
+        val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        msgMap.getOrPut(peerHashHex) { mutableListOf() }.add(
+            ChatMsg(
+                id = sendId,
+                mine = true,
+                text = content,
+                timeMs = now,
+                sendId = sendId,
+                status = MsgStatus.SENDING,
+                replyQuote = quote,
+                fileName = file.name,
+                fileIdHex = file.fileIdHex,
+            ),
+        )
+        chatMap[peerHashHex] = ChatPreview(
+            peerHashHex, nameFor(peerHashHex), content.ifBlank { "📎 ${file.name}" }, now,
+            chatMap[peerHashHex]?.unread ?: 0,
+        )
+        publish()
+        runCatching {
+            withContext(Dispatchers.IO) {
+                try {
+                    app.nodeRepository.sendFile(sendId, peerHashHex, content, ttlSecs, quote, file.fileIdHex)
+                } catch (_: FfiException.NotRunning) {
+                    app.nodeRepository.queueFileOffline(
+                        identity, sendId, peerHashHex, content, ttlSecs, quote, file.fileIdHex,
+                    )
+                    null
+                }
+            }
+        }
+            .onSuccess { live -> if (live == null) markAwaitingTransport(peerHashHex, sendId) }
+            .onFailure { e ->
+                Timber.w(e, "sendFile failed")
+                markFailed(peerHashHex, sendId)
+                app.toast(R.string.err_send_failed)
+            }
+    }
+
+    /**
      * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: put the message into the
      * "waiting for transport" queue.
      *

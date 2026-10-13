@@ -169,6 +169,17 @@ data class NodeUiState(
      */
     val receiveProgress: Map<String, Float> = emptyMap(),
     /**
+     * TASK-334: file id hex → the live state of its download, from
+     * `NodeEvent.FileTransfer`. A bubble without an entry shows what
+     * `fileInfo` says of the store's row.
+     */
+    val fileTransfers: Map<String, FileLive> = emptyMap(),
+    /**
+     * TASK-334: file id hex → bytes the recipient of a file this device sent
+     * holds, from `NodeEvent.FilePeerProgress`. Live only.
+     */
+    val filePeerProgress: Map<String, Long> = emptyMap(),
+    /**
      * MSGR-BLOCK: dest_hex values of blocked contacts. The UI ChatList
      * filters previews, and the LxmfReceived reducer drops incoming messages
      * (decryption still happens — the protocol level is not bypassed).

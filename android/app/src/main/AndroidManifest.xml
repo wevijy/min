@@ -136,6 +136,15 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- TASK-334: "Open" / "Share" of a received file — a virtual file
+             served from the sealed one, never a decrypted copy. Not exported:
+             only the app a URI is granted to reads it. -->
+        <provider
+            android:name=".media.FileProxyProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- PROD-ANDROID-FGS: androidx.profileinstaller auto-adds an
              exported receiver (App Startup baseline profile). We do not need it
              and it widens the attack surface in release ⇒ removed at manifest merge. -->

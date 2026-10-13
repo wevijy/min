@@ -111,6 +111,9 @@ fun Bubble(
     channelJoins: Map<String, ChannelJoinState> = emptyMap(),
     onJoinChannel: ((link: String) -> Unit)? = null,
     onOpenChannel: ((channelHex: String) -> Unit)? = null,
+    // TASK-334: a file sent by reference draws itself ([FileRefChip]);
+    // ChatScreen passes the chip when `msg.fileIdHex` is set.
+    fileRef: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
@@ -239,7 +242,8 @@ fun Bubble(
                 // usual file chip (a single ▶/⏸ button). TASK-332: by the
                 // sender's mark, not the extension — an .m4a sent as a file
                 // stays a file.
-                msg.fileName?.let { fname ->
+                fileRef?.invoke(Modifier.padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp))
+                msg.fileName?.takeIf { fileRef == null }?.let { fname ->
                     val isVoice = msg.voice
                     // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
                     // (history — without reading the blob). Voice loads bytes lazily
