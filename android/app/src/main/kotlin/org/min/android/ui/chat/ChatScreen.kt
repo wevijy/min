@@ -58,7 +58,7 @@ import org.min.android.media.MAX_FILE_ATTACH_BYTES
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.connStatusOf
+import org.min.android.node.connStatusOf
 import org.min.android.peerTypingVisible
 import org.min.android.media.readAtMost
 import org.min.android.saveOutOfChatAllowed

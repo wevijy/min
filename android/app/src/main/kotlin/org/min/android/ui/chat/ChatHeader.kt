@@ -27,7 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import org.min.android.ConnStatus
+import org.min.android.node.ConnStatus
 import org.min.android.R
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MenuCheck

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.node
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import org.min.android.addrHex
 
 /**
  * Step 4.5 Phase 5 → META-1: `config.toml` writer for the Rust FFI (relay only).

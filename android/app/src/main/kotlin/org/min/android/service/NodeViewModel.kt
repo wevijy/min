@@ -34,7 +34,7 @@ import org.min.android.uri.nodeMovedTo
 import org.min.android.uri.nodePinOf
 import org.min.android.uri.nodeSniOf
 import org.min.android.uri.nodeWrapperOf
-import org.min.android.pickWifiInterface
+import org.min.android.node.pickWifiInterface
 import org.min.android.store.PendingCreateName
 import org.min.android.security.PrefSealer
 import org.min.android.store.PropagationNodeInfo

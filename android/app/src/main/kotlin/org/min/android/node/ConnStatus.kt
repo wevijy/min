@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.node
 
 /**
  * The single source of truth for connection status in the UI (ChatScreen sub-header and others).

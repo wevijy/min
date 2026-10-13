@@ -21,9 +21,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.min.android.ConfigFallbackReason
+import org.min.android.node.ConfigFallbackReason
 import org.min.android.R
-import org.min.android.configFallbackReason
+import org.min.android.node.configFallbackReason
 import uniffi.min_ffi.ConfigFallback
 
 /**

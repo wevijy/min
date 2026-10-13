@@ -43,7 +43,7 @@ import org.min.android.uri.nodeExpectIdOf
 import org.min.android.uri.nodePinOf
 import org.min.android.uri.nodeSniOf
 import org.min.android.uri.nodeWrapperOf
-import org.min.android.pickWifiInterface
+import org.min.android.node.pickWifiInterface
 import org.min.android.security.PrefSealer
 import org.min.android.R
 import org.min.android.security.sealedContactPrefs

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.node
 
 /**
  * `FFI-CONFIG-ERRORS-SWALLOWED`: how to show "the node works, but not on your
