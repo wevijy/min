@@ -2777,6 +2777,14 @@ mod store_open_boundary_tests {
             .expect("read min-ffi/src")
             .map(|entry| entry.expect("min-ffi/src entry").path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            // Out-of-line test modules (`#[cfg(test)] mod <name>_tests;`,
+            // TASK-322) are not production: this module, once in its own
+            // file, names the sought substrings to parse them.
+            .filter(|path| {
+                !path
+                    .file_stem()
+                    .is_some_and(|s| s.to_string_lossy().ends_with("_tests"))
+            })
             .map(|path| {
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 let text = std::fs::read_to_string(&path).expect("read a min-ffi source");
