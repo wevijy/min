@@ -316,8 +316,8 @@ data class NodeUiState(
     /**
      * A-S1-S4b: the active prompt about an MLS session desync (from
      * `NodeEvent.SessionDesyncDetected`). The UI shows a global dialog
-     * "Session is out of sync — reset?"; on Reset [NodeViewModel.resetRatchet] is called,
-     * on cancel — [NodeViewModel.dismissDesync].
+     * "Session is out of sync — reset?"; on Reset [PeerSignals.resetRatchet] is called,
+     * on cancel — [PeerSignals.dismissDesync].
      * `null` = no open prompt. Live-only (not persisted).
      */
     val desyncPrompt: DesyncInfo? = null,
@@ -429,7 +429,7 @@ data class RosterInviteNotice(
 
 /**
  * A-S1-S4b: data of the desync prompt. `peerCredentialPkHex` = the same
- * key that [NodeViewModel.resetRatchet] needs (= the peer's MLS credential,
+ * key that [PeerSignals.resetRatchet] needs (= the peer's MLS credential,
  * arrived in `NodeEvent.SessionDesyncDetected`). Epochs are for diagnostics
  * ("N vs M" in the dialog).
  */

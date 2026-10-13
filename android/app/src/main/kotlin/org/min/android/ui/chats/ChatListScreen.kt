@@ -149,7 +149,7 @@ fun ChatListScreen(
                 // message to a QR contact is not parked in MISS and the recipient can
                 // verify our incoming messages. A manual hash is resolved too —
                 // the same MISS risk as with the QR.
-                nodeVm.resolveContact(hash)
+                nodeVm.signals.resolveContact(hash)
                 onOpenChat(hash, name.ifBlank { nodeVm.contacts.contactName(hash) ?: hash.take(8) })
             },
             onAcceptInvite = { invite ->

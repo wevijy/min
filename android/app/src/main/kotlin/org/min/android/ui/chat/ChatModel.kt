@@ -81,7 +81,7 @@ data class ChatMsg(
     // receipt on the recipient's side).
     val readAtMs: Long? = null,
     // MSGR-REACT (v9): the sender-set LXMF wire timestamp — an identifier for
-    // wire reactions. NodeViewModel.react passes it to send_reaction as
+    // wire reactions. PeerSignals.react passes it to send_reaction as
     // target_ts. `null` = legacy / pre-v8 row (long press → React is
     // disabled, there is nothing to target).
     val lxmfTimestampF64: Double? = null,

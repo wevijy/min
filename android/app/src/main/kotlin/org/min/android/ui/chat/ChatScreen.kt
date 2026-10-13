@@ -252,19 +252,19 @@ fun ChatScreen(
         nodeVm.messaging.markRead(peerHashHex)
         // MSGR-READ: notify the peer that we have read its messages.
         // FFI silently drops if NotRunning / no-path / empty inbox.
-        nodeVm.markChatRead(peerHashHex)
+        nodeVm.signals.markChatRead(peerHashHex)
     }
     // SCRSEC-2 A: chat opened/closed — the VM sends the peer our toggle A (min:noss) and
     // remembers the active peer for announce-resend (robustness).
     DisposableEffect(peerHashHex) {
-        nodeVm.onChatOpened(peerHashHex)
+        nodeVm.signals.onChatOpened(peerHashHex)
         // SCRSEC-2 M3: we listen for screenshots while the chat is open (API34+; fires
         // only if the screen is NOT FLAG_SECURE) → notify the peer (min:ss_taken).
         (ctx as? MainActivity)?.startScreenshotDetection {
-            nodeVm.sendScreenshotTaken(peerHashHex)
+            nodeVm.signals.sendScreenshotTaken(peerHashHex)
         }
         onDispose {
-            nodeVm.onChatClosed(peerHashHex)
+            nodeVm.signals.onChatClosed(peerHashHex)
             (ctx as? MainActivity)?.stopScreenshotDetection()
         }
     }
@@ -342,7 +342,7 @@ fun ChatScreen(
             onVerify = onVerify,
             onEstablishSecure = {
                 if (!secureEstablished && !securePending) {
-                    nodeVm.establishSecure(peerHashHex)
+                    nodeVm.signals.establishSecure(peerHashHex)
                 }
             },
         )
@@ -445,7 +445,7 @@ fun ChatScreen(
                         // row has a wire-ts (legacy/pre-v8 ⇒ null ⇒
                         // Bubble hides the item itself).
                         onReact = msg.lxmfTimestampF64?.let { ts ->
-                            { emoji -> nodeVm.react(peerHashHex, ts, emoji) }
+                            { emoji -> nodeVm.signals.react(peerHashHex, ts, emoji) }
                         },
                         // MSGR-EDITDEL B5: Edit/Delete are available only
                         // for my own messages with a wire-ts (mirror REACT).
@@ -548,7 +548,7 @@ fun ChatScreen(
                     // MSGR-TYPING: poke the marker (debounced in the ViewModel).
                     // Only with a non-empty draft — empty means "erased", not typing.
                     // Unit 12: in the Saved chat there is no one to show "typing" to.
-                    if (it.isNotEmpty() && !isSaved) nodeVm.sendTyping(peerHashHex)
+                    if (it.isNotEmpty() && !isSaved) nodeVm.signals.sendTyping(peerHashHex)
                 },
                 attachMenu = attachMenu,
                 onAttachMenu = { attachMenu = it },

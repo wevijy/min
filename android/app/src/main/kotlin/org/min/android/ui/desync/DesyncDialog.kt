@@ -15,9 +15,9 @@ import org.min.android.ui.components.MinDialog
 /**
  * A-S1-S4b: the global prompt about a desync of the MLS session. Visible over
  * any screen (hosted in `MinNavGraph` above the `NavHost`), because
- * `SessionDesyncDetected` can arrive at any moment. On Reset [NodeViewModel.resetRatchet]
+ * `SessionDesyncDetected` can arrive at any moment. On Reset [PeerSignals.resetRatchet]
  * is called (it resets the persisted `mls_state`; a new handshake
- * starts at the next send); on "Later" — [NodeViewModel.dismissDesync].
+ * starts at the next send); on "Later" — [PeerSignals.dismissDesync].
  * While `desyncPrompt == null` it draws nothing.
  */
 @Composable
@@ -25,18 +25,18 @@ fun DesyncDialog(nodeVm: NodeViewModel) {
     val ui by nodeVm.state.collectAsState()
     val prompt = ui.desyncPrompt ?: return
     MinDialog(
-        onDismissRequest = { nodeVm.dismissDesync() },
+        onDismissRequest = { nodeVm.signals.dismissDesync() },
         title = { Text(stringResource(R.string.desync_title)) },
         text = {
             Text(stringResource(R.string.desync_body))
         },
         confirmButton = {
-            DialogPrimaryButton(onClick = { nodeVm.resetRatchet(prompt.peerCredentialPkHex) }) {
+            DialogPrimaryButton(onClick = { nodeVm.signals.resetRatchet(prompt.peerCredentialPkHex) }) {
                 Text(stringResource(R.string.desync_reset))
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = { nodeVm.dismissDesync() }) {
+            DialogGhostButton(onClick = { nodeVm.signals.dismissDesync() }) {
                 Text(stringResource(R.string.desync_dismiss))
             }
         },
