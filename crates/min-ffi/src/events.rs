@@ -557,6 +557,19 @@ pub enum NodeEvent {
         /// Where its download stands.
         status: FileTransferStatus,
     },
+    /// TASK-334: the recipient of a file this device sent holds `received`
+    /// of `size` bytes, read off its request for the next segment; keyed by
+    /// the `file_id_hex` the sent message named.
+    FilePeerProgress {
+        /// The file, hex.
+        file_id_hex: String,
+        /// Who pulls it, LXMF address hex.
+        peer_hash_hex: String,
+        /// Plaintext bytes the recipient holds.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
     /// outbox messages for `peer_hash_hex` with `lxmf_timestamp <=
     /// read_to_f64` as read (✓✓ blue in the Bubble). `count` =

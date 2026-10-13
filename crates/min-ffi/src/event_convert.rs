@@ -61,6 +61,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ResourceSendProgress { .. }
         | CoreEvent::ResourceReceiveProgress { .. }
         | CoreEvent::FileTransfer { .. }
+        | CoreEvent::FilePeerProgress { .. }
         | CoreEvent::ReadReceiptApplied { .. }
         | CoreEvent::ReactionApplied { .. }
         | CoreEvent::OutboxLxmfTimestampSet { .. }
@@ -357,6 +358,17 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::FileTransfer { file_id, status } => NodeEvent::FileTransfer {
             file_id_hex: hex::encode(file_id),
             status: status.into(),
+        },
+        CoreEvent::FilePeerProgress {
+            file_id,
+            peer,
+            received,
+            size,
+        } => NodeEvent::FilePeerProgress {
+            file_id_hex: hex::encode(file_id),
+            peer_hash_hex: hex::encode(peer),
+            received,
+            size,
         },
         CoreEvent::ReadReceiptApplied {
             peer_hash,

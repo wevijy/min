@@ -74,6 +74,15 @@ pub fn segment_count(size: u64, chunk_len: u32) -> u64 {
     chunk_count(size, chunk_len).div_ceil(SEGMENT_CHUNKS)
 }
 
+/// Plaintext bytes covered by the segments before `next_segment`: what a
+/// receiver holds when it asks for `next_segment`.
+pub fn bytes_before(size: u64, chunk_len: u32, next_segment: u64) -> u64 {
+    let chunks = next_segment
+        .saturating_mul(SEGMENT_CHUNKS)
+        .min(chunk_count(size, chunk_len));
+    (chunks * u64::from(chunk_len)).min(size)
+}
+
 /// The chunk indices of `segment`; `None` past the last.
 pub fn segment_chunks(size: u64, chunk_len: u32, segment: u64) -> Option<Range<u64>> {
     let chunks = chunk_count(size, chunk_len);

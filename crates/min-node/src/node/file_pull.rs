@@ -20,7 +20,7 @@ use super::*;
 use crate::events::{FileRefusal, FileTransferStatus};
 use crate::file_policy::{file_policy, FileDecision, FileQuery};
 use crate::file_pull::{self as fp, Answer, Refusal};
-use min_crypto::file_seal::{chunk_count, sealed_chunk_offset, FileOpener, FILE_ID_LEN};
+use min_crypto::file_seal::{sealed_chunk_offset, FileOpener, FILE_ID_LEN};
 use min_store::files::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
 
 type FileId = [u8; FILE_ID_LEN];
@@ -31,6 +31,10 @@ struct ServeJob {
     range: std::ops::Range<u64>,
     file_id: FileId,
     segment: u32,
+    asker: [u8; min_identity::ADDRESS_LEN],
+    /// Plaintext the asker holds: the segments before this one.
+    asker_holds: u64,
+    size: u64,
 }
 
 /// The sender's answer to a `min:file` request on `link_id`.
@@ -39,11 +43,20 @@ pub(super) async fn serve<T: Transport>(
     request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
     data: Option<&[u8]>,
     transport: &T,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let answer = match serve_job(link_id, data, state) {
-        Ok(job) => read_segment(job).await,
-        Err(refusal) => Err(refusal),
+    let (answer, peer_progress) = match serve_job(link_id, data, state) {
+        Ok(job) => {
+            let progress = NodeEvent::FilePeerProgress {
+                file_id: job.file_id,
+                peer: job.asker,
+                received: job.asker_holds,
+                size: job.size,
+            };
+            (read_segment(job).await, Some(progress))
+        }
+        Err(refusal) => (Err(refusal), None),
     };
     let refusal = match answer {
         Ok(answer) if start_segment(link_id, &answer, transport, state).await => {
@@ -52,6 +65,11 @@ pub(super) async fn serve<T: Transport>(
                 bytes = answer.len(),
                 "TASK-333: file segment served"
             );
+            // TASK-334: the request is the receiver's progress; told once
+            // per segment served, nothing sent for it.
+            if let Some(progress) = peer_progress {
+                emit(events_tx, progress);
+            }
             return;
         }
         Ok(_) => Refusal::Busy,
@@ -121,6 +139,9 @@ fn serve_job(
         range,
         file_id,
         segment,
+        asker,
+        asker_holds: fp::bytes_before(info.size, info.chunk_len, segment.into()),
+        size: info.size,
     })
 }
 
@@ -179,8 +200,7 @@ async fn start_segment<T: Transport>(
 
 /// Plaintext bytes covered by the segments before `next_segment`.
 fn received_of(t: &FileTransfer, next_segment: u64) -> u64 {
-    let chunks = (next_segment * fp::SEGMENT_CHUNKS).min(chunk_count(t.size, t.chunk_len));
-    (chunks * u64::from(t.chunk_len)).min(t.size)
+    fp::bytes_before(t.size, t.chunk_len, next_segment)
 }
 
 fn note(events_tx: &Option<EventSink>, file_id: FileId, status: FileTransferStatus) {
@@ -625,5 +645,27 @@ pub(super) fn accept(
             warn!(error = %e, "TASK-333: download not accepted");
             false
         }
+    }
+}
+
+/// TASK-334: the user paused `file_id`. The pull waits for the tap again,
+/// its progress kept; the Link and a segment in flight are left to end on
+/// their own ([`ask_next`] and [`on_answer`] stop on the row's state).
+pub(super) fn pause(
+    file_id: FileId,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    match state
+        .store
+        .file_transfer_pause(&file_id, clock.unix_ms_i64())
+    {
+        Ok(true) => {
+            info!(file_id = %hex::encode(file_id), "TASK-334: download paused");
+            note(events_tx, file_id, FileTransferStatus::AskToDownload);
+        }
+        Ok(false) => {}
+        Err(e) => warn!(error = %e, "TASK-334: download not paused"),
     }
 }

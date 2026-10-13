@@ -39,6 +39,23 @@ fn segments_tile_the_sealed_file() {
     assert_eq!(segment_count(1 << 30, chunk), 1093, "1 GiB in 1093 pulls");
 }
 
+/// What a receiver holds when it asks for a segment: the plaintext of the
+/// segments before it, never past the file, and the whole file past the last.
+#[test]
+fn bytes_before_a_segment_is_what_the_earlier_segments_hold() {
+    let chunk = FILE_CHUNK_LEN;
+    let segment_plain = SEGMENT_CHUNKS * u64::from(chunk);
+    for size in [0, 1, segment_plain, segment_plain + 1, 100 * MIB + 12_345] {
+        let count = segment_count(size, chunk);
+        assert_eq!(bytes_before(size, chunk, 0), 0, "size {size}");
+        for seg in 1..count {
+            assert_eq!(bytes_before(size, chunk, seg), seg * segment_plain);
+        }
+        assert_eq!(bytes_before(size, chunk, count), size, "size {size}");
+        assert_eq!(bytes_before(size, chunk, u64::MAX), size, "size {size}");
+    }
+}
+
 #[test]
 fn request_and_answer_round_trip_and_refuse_other_shapes() {
     let req = encode_request(&ID, 7);

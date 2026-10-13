@@ -150,7 +150,22 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         commands: Some(cmda_rx),
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
-    let drain_a = tokio::spawn(async move { while eva_rx.recv().await.is_some() {} });
+    // TASK-334: what Alice is told of Bob's progress, from his requests.
+    let peer_progress_a = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(ev) = eva_rx.recv().await {
+            if let NodeEvent::FilePeerProgress {
+                file_id,
+                peer,
+                received,
+                size,
+            } = ev
+            {
+                seen.push((file_id, peer, received, size));
+            }
+        }
+        seen
+    });
 
     // Bob learns Alice's path before anything is asked of her.
     let saw_alice = async {
@@ -236,6 +251,59 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         .await
         .unwrap();
     let mut progress = Vec::new();
+    // TASK-334: after the first segment Bob taps the cross. The pull waits
+    // for the tap again, with nothing more written, and the next tap goes on
+    // from where it stopped.
+    let paused = async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent.file_id => {
+                    match status {
+                        FileTransferStatus::Progress { received, .. } => {
+                            if progress.is_empty() {
+                                cmdb_tx
+                                    .send(NodeCommand::FilePause {
+                                        file_id: sent.file_id,
+                                    })
+                                    .await
+                                    .unwrap();
+                            }
+                            progress.push(received);
+                        }
+                        FileTransferStatus::AskToDownload => break,
+                        other => panic!("the paused pull must wait, got {other:?}"),
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("node-B events closed before the pause"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), paused)
+        .await
+        .expect("the pause is answered");
+    let at_pause = progress.len();
+    let quiet = async {
+        loop {
+            match evb_rx.recv().await {
+                Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent.file_id => {
+                    break status
+                }
+                Some(_) => continue,
+                None => std::future::pending().await,
+            }
+        }
+    };
+    if let Ok(status) = tokio::time::timeout(Duration::from_secs(5), quiet).await {
+        panic!("a paused pull went on: {status:?}");
+    }
+    cmdb_tx
+        .send(NodeCommand::FileDownload {
+            file_id: sent.file_id,
+            accept_slow: false,
+        })
+        .await
+        .unwrap();
     let done = async {
         loop {
             match evb_rx.recv().await {
@@ -243,7 +311,7 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
                     match status {
                         FileTransferStatus::Progress { received, .. } => progress.push(received),
                         FileTransferStatus::Done => break,
-                        other => panic!("the tapped pull must finish, got {other:?}"),
+                        other => panic!("the resumed pull must finish, got {other:?}"),
                     }
                 }
                 Some(_) => continue,
@@ -254,6 +322,10 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     tokio::time::timeout(Duration::from_secs(120), done)
         .await
         .expect("the file arrives whole");
+    assert!(
+        at_pause >= 1 && at_pause < progress.len(),
+        "progress on both sides of the pause: {at_pause} of {progress:?}"
+    );
     // 3 MiB in 15-chunk segments: four segments, three progress reports.
     assert_eq!(progress.len(), 3, "{progress:?}");
     assert!(progress.windows(2).all(|w| w[0] < w[1]), "{progress:?}");
@@ -262,7 +334,10 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     cancel_b.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), join_a).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), join_b).await;
-    drain_a.abort();
+    let told_a = tokio::time::timeout(Duration::from_secs(10), peer_progress_a)
+        .await
+        .expect("alice's events close with her node")
+        .expect("alice's events");
 
     // 3. What Bob holds: the plaintext Alice sealed, read through his key.
     let bob_store = Store::open(&db_b, None).unwrap();
@@ -276,6 +351,21 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         );
     }
     assert!(read == plain, "the pulled file reads back as sent");
+    // Alice heard of Bob's progress once per segment asked, from Bob, never
+    // past what he held and never for a file she did not send him.
+    assert!(!told_a.is_empty(), "alice told of bob's progress");
+    for &(file_id, peer, received, size) in &told_a {
+        assert_eq!((file_id, peer), (sent.file_id, bob_dest_hash));
+        assert_eq!(size, plain.len() as u64);
+        assert!(received < size, "{told_a:?}");
+    }
+    let told: Vec<u64> = told_a.iter().map(|t| t.2).collect();
+    assert_eq!(told.first(), Some(&0), "the first request holds nothing");
+    assert_eq!(
+        told.last(),
+        progress.last(),
+        "the last request holds what bob had before the last segment"
+    );
     let pull = bob_store.file_transfer(&sent.file_id).unwrap().unwrap();
     assert_eq!((pull.state, pull.next_segment), (TransferState::Done, 4));
     let dir = bob_store.files_dir().unwrap();

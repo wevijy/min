@@ -29,6 +29,59 @@ pub struct FileMeta {
     pub mime: String,
     /// Plaintext size in bytes.
     pub size: u64,
+    /// Where this device's download of it stands (TASK-334); `None` for a
+    /// file this device sealed itself, which is whole.
+    pub pull: Option<FilePull>,
+}
+
+/// TASK-334: a download as the store keeps it, for a bubble drawn after a
+/// restart; live changes arrive as `NodeEvent::FileTransfer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FilePull {
+    /// Where it stands.
+    pub state: FilePullState,
+    /// Plaintext bytes on disk, verified.
+    pub received: u64,
+}
+
+/// TASK-334: FFI mirror of `min_store::files::TransferState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FilePullState {
+    /// Recorded with its message; the download policy has not decided.
+    Offered,
+    /// Waits for the user's tap: over the auto-download threshold, or paused.
+    AskToDownload,
+    /// Being pulled.
+    Downloading,
+    /// Slow at the measured rate: waits for "continue".
+    AskSlow,
+    /// Whole; reads.
+    Done,
+    /// Over this device's limit, not served by the sender, or corrupt.
+    Refused,
+}
+
+impl From<min_store::files::TransferState> for FilePullState {
+    fn from(s: min_store::files::TransferState) -> Self {
+        use min_store::files::TransferState as S;
+        match s {
+            S::Offered => Self::Offered,
+            S::AskToDownload => Self::AskToDownload,
+            S::Downloading => Self::Downloading,
+            S::AskSlow => Self::AskSlow,
+            S::Done => Self::Done,
+            S::Refused => Self::Refused,
+        }
+    }
+}
+
+impl From<&min_store::files::FileTransfer> for FilePull {
+    fn from(t: &min_store::files::FileTransfer) -> Self {
+        Self {
+            state: t.state.into(),
+            received: min_node::file_pull::bytes_before(t.size, t.chunk_len, t.next_segment),
+        }
+    }
 }
 
 /// The device's file limits (TASK-332, `min_node::file_policy`). Android
@@ -182,6 +235,25 @@ impl NodeApi {
             })
     }
 
+    /// TASK-334: pause the download of a file (the cross on its bubble); the
+    /// tap that resumes it is [`Self::file_download`]. The pull answers
+    /// with `NodeEvent::FileTransfer` `AskToDownload`. `NotRunning` without
+    /// a node: then nothing is downloading.
+    pub async fn file_pause(&self, file_id_hex: String) -> Result<(), FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::FilePause { file_id })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })
+    }
+
     /// Plaintext bytes `[offset, offset + len)` of a file, decrypting only the
     /// chunks they touch; at most `min_store::files::FILE_READ_MAX` per call.
     /// `NotFound` for an unknown id.
@@ -205,8 +277,9 @@ impl NodeApi {
     }
 
     /// The name, type and size of a file this device imported or a message
-    /// referred to (TASK-332); `None` for an unknown id. A bubble whose
-    /// history row carries `file_id_hex` reads its caption from here.
+    /// referred to (TASK-332), and where its download stands (TASK-334);
+    /// `None` for an unknown id. A bubble whose history row carries
+    /// `file_id_hex` reads its caption and state from here.
     pub async fn file_info(
         &self,
         identity: String,
@@ -216,13 +289,16 @@ impl NodeApi {
         let store_path = self.store_path(&identity)?;
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
-            let info = min_store::Store::open(&store_path, dek)
-                .and_then(|store| store.file_info(&file_id))
-                .map_err(file_error)?;
-            Ok(info.map(|i| FileMeta {
-                name: i.name,
-                mime: i.mime,
-                size: i.size,
+            let store = min_store::Store::open(&store_path, dek).map_err(file_error)?;
+            let Some(info) = store.file_info(&file_id).map_err(file_error)? else {
+                return Ok(None);
+            };
+            let pull = store.file_transfer(&file_id).map_err(file_error)?;
+            Ok(Some(FileMeta {
+                name: info.name,
+                mime: info.mime,
+                size: info.size,
+                pull: pull.as_ref().map(FilePull::from),
             }))
         })
         .await

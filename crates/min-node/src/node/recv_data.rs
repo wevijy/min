@@ -372,8 +372,15 @@ pub(super) async fn on_link_data<T: Transport>(
             // TASK-333: a file this node sent, pulled by its recipient. The
             // rights are checked inside: the Link, the proved asker, the
             // message.
-            super::file_pull::serve(*link_id, *request_id, req.data.as_deref(), transport, state)
-                .await;
+            super::file_pull::serve(
+                *link_id,
+                *request_id,
+                req.data.as_deref(),
+                transport,
+                events_tx,
+                state,
+            )
+            .await;
         } else {
             tracing::debug!(
                 link_id = %hex::encode(link_id),

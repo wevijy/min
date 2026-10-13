@@ -356,6 +356,19 @@ pub enum NodeEvent {
         /// Where its pull stands.
         status: FileTransferStatus,
     },
+    /// TASK-334: the recipient of a file this node sent asked for its next
+    /// segment, so it holds `received` of `size` bytes. Derived from the
+    /// request, nothing extra on the wire; at most once per segment served.
+    FilePeerProgress {
+        /// The file this node sent.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// Who pulls it: the address the Link proved.
+        peer: [u8; ADDRESS_LEN],
+        /// Plaintext bytes the recipient holds, verified on its side.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI should mark the
     /// outbox messages to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64`
     /// as read (✓✓ blue). `count` = the number of marked rows

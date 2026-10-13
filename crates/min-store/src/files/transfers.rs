@@ -231,6 +231,26 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// TASK-334: the user paused the pull of `file_id`. A pull that runs or
+    /// waits for the policy goes back to waiting for the tap, its progress
+    /// kept; [`Self::file_transfer_accept`] resumes it. `Ok(false)` when
+    /// there is no such pull, or it already waits for the tap, or it ended.
+    pub fn file_transfer_pause(&self, file_id: &[u8; FILE_ID_LEN], now_ms: i64) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3 \
+             WHERE file_id = ?1 AND state IN (?4, ?5, ?6)",
+            params![
+                &file_id[..],
+                TransferState::AskToDownload.code(),
+                now_ms,
+                TransferState::Offered.code(),
+                TransferState::Downloading.code(),
+                TransferState::AskSlow.code()
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Segments before `next_segment` are written and verified. Never moves
     /// back: a late duplicate answer cannot undo progress.
     pub fn file_transfer_advance(

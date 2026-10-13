@@ -676,6 +676,52 @@ fn a_pull_moves_forward_only_and_stays_done() {
     assert!(pending(store).is_empty());
 }
 
+/// TASK-334: the user's pause puts a running or waiting pull back to the
+/// tap, keeps its progress, and leaves a finished or refused one alone.
+#[test]
+fn a_pull_pauses_back_to_the_tap_and_keeps_its_progress() {
+    let scene = Scene::new("pull-pause");
+    let store = &scene.store;
+    let held = reference(0xB4, 0x01);
+    store
+        .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+        .unwrap();
+    let id = &held.file_id;
+    assert!(!store.file_transfer_pause(id, NOW).unwrap(), "no pull yet");
+    store.file_transfer_offer(id, &PEER, NOW).unwrap();
+    for running in [
+        TransferState::Offered,
+        TransferState::Downloading,
+        TransferState::AskSlow,
+    ] {
+        assert!(store.file_transfer_set(id, running, NOW).unwrap());
+        assert!(store.file_transfer_advance(id, 2, NOW).is_ok());
+        assert!(store.file_transfer_pause(id, NOW).unwrap(), "{running:?}");
+        let pull = store.file_transfer(id).unwrap().unwrap();
+        assert_eq!(
+            (pull.state, pull.next_segment),
+            (TransferState::AskToDownload, 2),
+            "paused from {running:?}"
+        );
+        assert!(store.file_transfers_pending().unwrap().is_empty());
+    }
+    assert!(
+        !store.file_transfer_pause(id, NOW).unwrap(),
+        "already waits for the tap"
+    );
+    assert!(store.file_transfer_accept(id, false, NOW).unwrap());
+    assert_eq!(
+        store.file_transfer(id).unwrap().unwrap().next_segment,
+        2,
+        "the tap resumes where the pause stopped"
+    );
+    for finished in [TransferState::Refused, TransferState::Done] {
+        assert!(store.file_transfer_set(id, finished, NOW).unwrap());
+        assert!(!store.file_transfer_pause(id, NOW).unwrap(), "{finished:?}");
+        assert_eq!(store.file_transfer(id).unwrap().unwrap().state, finished);
+    }
+}
+
 /// The pull and its partial file go with the file's row; until then the
 /// sweep keeps an old `.pull` its row names and takes a rowless one.
 #[test]

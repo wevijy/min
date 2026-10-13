@@ -223,6 +223,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
             name: "report.pdf".into(),
             mime: "application/pdf".into(),
             size: 70_000,
+            pull: None,
         })
     );
     assert_eq!(no_meta.expect("info"), None);
@@ -258,5 +259,60 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
                 Some("voice_1.ogg".to_string())
             ),
         ]
+    );
+}
+
+/// TASK-334: a bubble drawn from history, after a restart, reads where the
+/// download of its file stands from `file_info`: the state and the bytes
+/// held. A file this device sealed has no pull.
+#[test]
+fn file_info_tells_where_a_pull_stands() {
+    let (dir, api) = scene("pull-state");
+    let rt = runtime();
+    let size = 32 * min_crypto::file_seal::FILE_CHUNK_LEN as usize + 777;
+    let elsewhere = dir.join("sender-files");
+    let sealed =
+        min_store::files::seal_into_dir(&elsewhere, plaintext(size).as_slice()).expect("seal");
+    let peer = [0x7Au8; min_identity::ADDRESS_LEN];
+    let store = api.open_store("alice").expect("store");
+    let now = min_store::now_ms();
+    assert!(store
+        .file_record_reference(&sealed, "film.mkv", "video/x-matroska", now)
+        .expect("reference"));
+    assert!(store
+        .file_transfer_offer(&sealed.file_id, &peer, now)
+        .expect("offer"));
+    assert!(store
+        .file_transfer_accept(&sealed.file_id, false, now)
+        .expect("accept"));
+    assert!(store
+        .file_transfer_advance(&sealed.file_id, 1, now)
+        .expect("advance"));
+    drop(store);
+    let id_hex = hex::encode(sealed.file_id);
+    let meta = rt.block_on(api.file_info("alice".into(), id_hex.clone()));
+    let paused = rt.block_on(api.file_pause(id_hex));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let held = min_node::file_pull::bytes_before(size as u64, sealed.chunk_len, 1);
+    assert!(
+        held > 0 && held < size as u64,
+        "scene: one segment of several"
+    );
+    assert_eq!(
+        meta.expect("info"),
+        Some(FileMeta {
+            name: "film.mkv".into(),
+            mime: "video/x-matroska".into(),
+            size: size as u64,
+            pull: Some(FilePull {
+                state: FilePullState::Downloading,
+                received: held,
+            }),
+        })
+    );
+    assert!(
+        matches!(paused, Err(FfiError::NotRunning)),
+        "a pause goes through the node: {paused:?}"
     );
 }

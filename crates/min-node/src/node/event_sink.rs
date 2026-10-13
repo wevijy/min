@@ -1138,6 +1138,8 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
             ..
         } => (Band::Droppable, "FileTransfer"),
         NodeEvent::FileTransfer { .. } => (Band::Reliable, "FileTransfer"),
+        // TASK-334: redrawn by the next segment's request, like progress.
+        NodeEvent::FilePeerProgress { .. } => (Band::Droppable, "FilePeerProgress"),
         NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
         NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Droppable, "OutboxLxmfTimestampSet"),
         NodeEvent::ReactionApplied { .. } => (Band::Droppable, "ReactionApplied"),

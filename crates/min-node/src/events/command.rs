@@ -150,6 +150,14 @@ pub enum NodeCommand {
         /// The user accepts that it is slow.
         accept_slow: bool,
     },
+    /// TASK-334: the user paused the download of a referenced file (the
+    /// cross on its bubble). The pull goes back to waiting for the tap with
+    /// its progress kept; a segment already in flight still lands.
+    /// Intercepted in `node_loop`.
+    FilePause {
+        /// The file, as `LxmfReceived.file_id` named it.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    },
     /// MSGR-DELIVERY (SIM-FIND-8): a manual retry from the UI ('Retry' on a
     /// 'not delivered' bubble). It revives the EXISTING queue row by `send_id`
     /// instead of a new send — previously the button called the ordinary `send`, so the

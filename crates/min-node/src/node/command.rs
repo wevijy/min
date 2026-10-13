@@ -185,6 +185,9 @@ pub(super) async fn on_command<T: Transport>(
                     .await;
             }
         }
+        NodeCommand::FilePause { file_id } => {
+            super::file_pull::pause(file_id, clock, events_tx, state);
+        }
         // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
         // (mutated only here, read only by the relay gate at the receive path
         // and in `recv_announce::on_held_announce_release`).
@@ -813,6 +816,7 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::SetBackgroundResend { .. }
         | NodeCommand::SetFileLimits { .. }
         | NodeCommand::FileDownload { .. }
+        | NodeCommand::FilePause { .. }
         | NodeCommand::SetPowerState { .. }
         | NodeCommand::ResendOutbox { .. }
         | NodeCommand::SetProfileStatus { .. }
