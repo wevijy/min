@@ -616,6 +616,8 @@ struct ScheduleRepr {
     payload_bytes: Option<usize>,
     /// TASK-170 (p): the role `group_role` gives (`Role::to_u8`).
     role: Option<u8>,
+    /// TASK-333: plaintext size of the file `send_file` sends.
+    file_bytes: Option<u64>,
     /// TASK-170: `node_restart` also deletes the pair sidecar.
     forget_pairs: Option<bool>,
     /// TASK-170 (m): `node_restart` also deletes the own prekey sidecar.
@@ -1005,6 +1007,17 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
                     who: NodeId(need(s.node, "node")?),
                     to: NodeId(need(s.peer, "peer")?),
                     payload_bytes: s.payload_bytes.unwrap_or(64),
+                },
+                // TASK-333: `node` sends `peer` a file of `file_bytes`.
+                "send_file" => ScheduledAction::SendFile {
+                    who: NodeId(need(s.node, "node")?),
+                    to: NodeId(need(s.peer, "peer")?),
+                    bytes: s.file_bytes.ok_or_else(|| {
+                        ScenarioFileError::Invalid(format!(
+                            "schedule.{}: requires file_bytes",
+                            s.action
+                        ))
+                    })?,
                 },
                 "node_lock" => ScheduledAction::NodeLock {
                     id: NodeId(need(s.node, "node")?),

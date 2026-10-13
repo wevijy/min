@@ -98,8 +98,9 @@ pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
 use event_convert::*;
 pub use events::{
     Attachment, BleOutboundChunk, ChannelPostInfo, DiscoveredChannelInfo, FfiProofKind,
-    FfiRosterPolicy, FfiRosterRole, GroupMemberRole, LinkRole, NodeEvent, ReactionSide,
-    RosterCreatedInfo, RosterInfo, RosterMemberInfo, RosterPostOutcome, SendStatus,
+    FfiRosterPolicy, FfiRosterRole, FileRefusal, FileTransferStatus, GroupMemberRole, LinkRole,
+    NodeEvent, ReactionSide, RosterCreatedInfo, RosterInfo, RosterMemberInfo, RosterPostOutcome,
+    SendStatus,
 };
 use history::*;
 pub use history::{

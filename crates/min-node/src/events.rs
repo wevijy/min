@@ -348,6 +348,14 @@ pub enum NodeEvent {
         /// Fraction received, from 0.0 to 1.0.
         progress: f32,
     },
+    /// TASK-333: where a file this node pulls stands. Keyed by the file id
+    /// the message's `LxmfReceived.file_id` named.
+    FileTransfer {
+        /// The file pulled.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// Where its pull stands.
+        status: FileTransferStatus,
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI should mark the
     /// outbox messages to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64`
     /// as read (✓✓ blue). `count` = the number of marked rows
@@ -1080,6 +1088,48 @@ pub enum PropagationSyncStatus {
         /// Why the sync failed.
         reason: String,
     },
+}
+
+/// TASK-333: the states of a pull the UI shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileTransferStatus {
+    /// A segment was written: `received` of `size` plaintext bytes are on
+    /// disk, verified; `eta_secs` from the rate measured on this Link.
+    Progress {
+        /// Plaintext bytes covered by the verified segments.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
+        /// Seconds to the end at the measured rate; `None` before a rate.
+        eta_secs: Option<u64>,
+    },
+    /// Over the auto-download threshold: waits for a tap
+    /// (`NodeCommand::FileDownload`).
+    AskToDownload,
+    /// The measured rate makes it slow: waits for "continue"
+    /// (`NodeCommand::FileDownload { accept_slow: true }`).
+    AskSlow {
+        /// Seconds to the end at the measured rate.
+        eta_secs: u64,
+    },
+    /// The pull will not go on.
+    Refused {
+        /// Why.
+        reason: FileRefusal,
+    },
+    /// Every segment verified: the file reads.
+    Done,
+}
+
+/// TASK-333: why a pull will not go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRefusal {
+    /// Over this device's download limit.
+    OverLimit,
+    /// The sender does not serve it to this node.
+    NotServed,
+    /// What the sender served did not open under the message's key.
+    Corrupt,
 }
 
 /// Send statuses. Transitively: `Queued → Sending → Delivered{Packet} →

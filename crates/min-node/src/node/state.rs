@@ -33,6 +33,8 @@ pub(super) struct NodeLoopState {
     /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
     /// post-quantum — what each one will do, and nothing it may do before.
     pub(super) client_legs: crate::client_channel::ClientLegs,
+    /// TASK-333: the files this node pulls, by the Link that carries each.
+    pub(super) file_pulls: crate::file_pull::FilePulls,
     /// `CHANNEL-S1`: hosted channels and card fetches.
     pub(super) channels: channel::Channels,
     /// TASK-170: pair secrets both ways and their deferred sidecar write.

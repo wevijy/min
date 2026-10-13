@@ -232,6 +232,7 @@ mod queue1_blocked_send_drops {
             },
             link_pq: Default::default(),
             client_legs: Default::default(),
+            file_pulls: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
         }
@@ -970,6 +971,7 @@ mod node_helper_tests {
             },
             link_pq: Default::default(),
             client_legs: Default::default(),
+            file_pulls: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
         }
@@ -4590,6 +4592,7 @@ mod delivery_tick_establish_tests {
             },
             link_pq: Default::default(),
             client_legs: Default::default(),
+            file_pulls: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
         }
@@ -4973,6 +4976,7 @@ mod prekey_rotation_tick_tests {
             },
             link_pq: Default::default(),
             client_legs: Default::default(),
+            file_pulls: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
         }
@@ -5327,6 +5331,7 @@ mod queue_rebuild_refuses_multi_file {
             },
             link_pq: Default::default(),
             client_legs: Default::default(),
+            file_pulls: Default::default(),
             channels: Default::default(),
             pairs: Default::default(),
         }

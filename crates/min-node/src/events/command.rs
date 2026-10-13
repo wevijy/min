@@ -140,6 +140,16 @@ pub enum NodeCommand {
         /// The limits to apply.
         limits: crate::file_policy::FileLimits,
     },
+    /// TASK-333: the user asked for a referenced file — a tap on the
+    /// download button, or "continue" on a slow one (`accept_slow`). The
+    /// pull starts at the next tick, from where it stopped. Intercepted in
+    /// `node_loop`.
+    FileDownload {
+        /// The file, as `LxmfReceived.file_id` named it.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// The user accepts that it is slow.
+        accept_slow: bool,
+    },
     /// MSGR-DELIVERY (SIM-FIND-8): a manual retry from the UI ('Retry' on a
     /// 'not delivered' bubble). It revives the EXISTING queue row by `send_id`
     /// instead of a new send — previously the button called the ordinary `send`, so the

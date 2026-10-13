@@ -90,6 +90,8 @@ pub struct SimNodeHandle {
     /// TASK-170 (m″): how far the node's wall clock is off the scene's
     /// (`clock_shift`); `None` for a node no such action names.
     wall_shift: Option<&'static AtomicI64>,
+    /// The store file of a durable node ([`Scenario::durable_nodes`]).
+    db: Option<std::path::PathBuf>,
 }
 
 /// Running scenario: N nodes over one [`SimNet`] + an aggregated stream
@@ -188,7 +190,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             None => clock,
         };
 
-        let (join, restart_tx) = match db {
+        let (join, restart_tx) = match db.clone() {
             Some(db) => {
                 // The loop opens the file itself, on every start.
                 drop(store);
@@ -281,6 +283,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             metrics,
             restart_tx,
             wall_shift,
+            db,
         });
     }
 
@@ -313,6 +316,53 @@ fn durable_store_dir() -> anyhow::Result<std::path::PathBuf> {
     let dir = std::env::temp_dir().join(format!("min-sim-{}-{run}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// TASK-333 `send_file`: seal `bytes` bytes generated from `seed` into the
+/// files directory of the store at `db` and record them, through a second
+/// connection beside the node's own. The content is streamed, never held
+/// whole: a scene's file may be hundreds of megabytes.
+fn import_file(db: &std::path::Path, seed: u64, bytes: u64) -> anyhow::Result<[u8; 32]> {
+    let store = Store::open(db, Some(SIM_DEK)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let dir = store.files_dir().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let content = FileContent {
+        state: seed,
+        left: bytes,
+    };
+    let sealed =
+        min_store::files::seal_into_dir(&dir, content).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    store
+        .file_insert(
+            &sealed,
+            "sim.bin",
+            "application/octet-stream",
+            min_store::now_ms(),
+        )
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(sealed.file_id)
+}
+
+/// Pseudo-random content of a `send_file`, generated as it is read.
+struct FileContent {
+    state: u64,
+    left: u64,
+}
+
+impl std::io::Read for FileContent {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        for byte in &mut buf[..n] {
+            self.state = self
+                .state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *byte = (self.state >> 56) as u8;
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// A `node_restart` request: which sidecars go before the start.
@@ -643,6 +693,7 @@ fn spawn_schedule_executor(
         nodes.iter().map(|n| n.restart_tx.clone()).collect();
     let wall_shift: Vec<Option<&'static AtomicI64>> = nodes.iter().map(|n| n.wall_shift).collect();
     let dest: Vec<[u8; ADDRESS_LEN]> = nodes.iter().map(|n| n.dest_hash).collect();
+    let db: Vec<Option<std::path::PathBuf>> = nodes.iter().map(|n| n.db.clone()).collect();
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
         let mut offline: HashSet<NodeId> = HashSet::new();
@@ -733,6 +784,36 @@ fn spawn_schedule_executor(
                     let _ = cmd[who.0 as usize]
                         .send(NodeCommand::RequestPqBundle {
                             dest_hash: dest[peer.0 as usize],
+                        })
+                        .await;
+                }
+                ScheduledAction::SendFile { who, to, bytes } => {
+                    // Every node this action names is durable.
+                    let Some(db) = db[who.0 as usize].clone() else {
+                        continue;
+                    };
+                    let seed = ev.at_ms ^ (seq as u64) << 32;
+                    let import =
+                        tokio::task::spawn_blocking(move || import_file(&db, seed, bytes)).await;
+                    let file_id = match import {
+                        Ok(Ok(file_id)) => file_id,
+                        Ok(Err(e)) => {
+                            tracing::warn!(node = who.0, "send_file import: {e:#}");
+                            continue;
+                        }
+                        Err(e) => {
+                            tracing::warn!(node = who.0, "send_file import: {e}");
+                            continue;
+                        }
+                    };
+                    let _ = cmd[who.0 as usize]
+                        .send(NodeCommand::SendFile {
+                            send_id: format!("f-{}-{}-{}-{seq}", who.0, to.0, ev.at_ms),
+                            recipient_hash: dest[to.0 as usize],
+                            content: Vec::new(),
+                            ttl_secs: None,
+                            reply_quote: None,
+                            file_id,
                         })
                         .await;
                 }
@@ -1153,6 +1234,15 @@ impl SimRun {
             }
             _ => {}
         }
+    }
+
+    /// A second connection to a durable node's store file
+    /// ([`Scenario::durable_nodes`]), beside the node's own; `None` for a
+    /// node with an in-memory store. Valid until [`Self::shutdown`], which
+    /// removes the files.
+    pub fn open_store(&self, id: NodeId) -> Option<anyhow::Result<Store>> {
+        let db = self.nodes.get(id.0 as usize)?.db.as_ref()?;
+        Some(Store::open(db, Some(SIM_DEK)).map_err(|e| anyhow::anyhow!("{e:?}")))
     }
 
     /// Stop all nodes and collect the final report.

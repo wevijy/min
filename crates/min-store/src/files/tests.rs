@@ -553,3 +553,193 @@ fn a_stored_file_id_of_another_width_is_refused() {
         .unwrap();
     assert!(scene.store.inbox_list_lite(10).is_err());
 }
+
+const PEER: [u8; ADDRESS_LEN] = [0x5E; ADDRESS_LEN];
+
+/// TASK-333: a pull is recorded once per file, whoever offers it again, and
+/// carries the size and chunk length of its file.
+#[test]
+fn a_pull_is_offered_once_and_reads_back_with_its_file() {
+    let scene = Scene::new("pull-offer");
+    let store = &scene.store;
+    let held = reference(0xB1, 0x01);
+    store
+        .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+        .unwrap();
+    assert!(store
+        .file_transfer_offer(&held.file_id, &PEER, NOW)
+        .unwrap());
+    assert!(!store
+        .file_transfer_offer(&held.file_id, &[0x11; ADDRESS_LEN], NOW + 1)
+        .unwrap());
+    let pull = store.file_transfer(&held.file_id).unwrap().unwrap();
+    assert_eq!(
+        pull,
+        FileTransfer {
+            file_id: held.file_id,
+            peer: PEER,
+            state: TransferState::Offered,
+            next_segment: 0,
+            slow_accepted: false,
+            size: held.size,
+            chunk_len: held.chunk_len,
+        }
+    );
+    assert!(store.file_transfer(&[0xEE; FILE_ID_LEN]).unwrap().is_none());
+    let own = scene.import(&plaintext(10), "own");
+    assert!(
+        !store.file_transfer_offer(&own.file_id, &PEER, NOW).unwrap(),
+        "a file held whole is not pulled"
+    );
+    assert!(store.file_transfer(&own.file_id).unwrap().is_none());
+    assert!(
+        store
+            .file_transfer_offer(&[0xEE; FILE_ID_LEN], &PEER, NOW)
+            .is_err(),
+        "a pull needs the file's row"
+    );
+}
+
+/// Every transition the node makes, and the two it must not: progress
+/// never moves back, and a finished pull stays finished.
+#[test]
+fn a_pull_moves_forward_only_and_stays_done() {
+    let scene = Scene::new("pull-state");
+    let store = &scene.store;
+    let held = reference(0xB2, 0x01);
+    store
+        .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&held.file_id, &PEER, NOW)
+        .unwrap();
+    let id = &held.file_id;
+    let pending = |store: &Store| -> Vec<TransferState> {
+        store
+            .file_transfers_pending()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.state)
+            .collect()
+    };
+    assert_eq!(pending(store), [TransferState::Offered]);
+
+    assert!(store
+        .file_transfer_set(id, TransferState::AskToDownload, NOW)
+        .unwrap());
+    assert!(pending(store).is_empty(), "waits for the tap");
+    assert!(store.file_transfer_accept(id, false, NOW).unwrap());
+    assert_eq!(pending(store), [TransferState::Downloading]);
+
+    assert!(store.file_transfer_advance(id, 3, NOW).unwrap());
+    assert!(
+        !store.file_transfer_advance(id, 2, NOW).unwrap(),
+        "no step back"
+    );
+    assert!(
+        !store.file_transfer_advance(id, 3, NOW).unwrap(),
+        "nor in place"
+    );
+    assert_eq!(store.file_transfer(id).unwrap().unwrap().next_segment, 3);
+    assert!(store.file_transfer_restart(id, NOW).unwrap());
+    assert_eq!(
+        store.file_transfer(id).unwrap().unwrap().next_segment,
+        0,
+        "a lost partial file starts over"
+    );
+    assert!(store.file_transfer_advance(id, 3, NOW).unwrap());
+
+    assert!(store
+        .file_transfer_set(id, TransferState::AskSlow, NOW)
+        .unwrap());
+    assert!(pending(store).is_empty(), "waits for continue");
+    assert!(store.file_transfer_accept(id, true, NOW).unwrap());
+    assert!(store.file_transfer_accept(id, false, NOW).unwrap());
+    let pull = store.file_transfer(id).unwrap().unwrap();
+    assert_eq!(
+        (pull.state, pull.slow_accepted),
+        (TransferState::Downloading, true),
+        "a later tap does not take the continue back"
+    );
+
+    assert!(store
+        .file_transfer_set(id, TransferState::Done, NOW)
+        .unwrap());
+    assert!(!store
+        .file_transfer_set(id, TransferState::Downloading, NOW)
+        .unwrap());
+    assert!(!store.file_transfer_accept(id, false, NOW).unwrap());
+    assert_eq!(
+        store.file_transfer(id).unwrap().unwrap().state,
+        TransferState::Done
+    );
+    assert!(pending(store).is_empty());
+}
+
+/// The pull and its partial file go with the file's row; until then the
+/// sweep keeps an old `.pull` its row names and takes a rowless one.
+#[test]
+fn a_pull_and_its_partial_file_go_with_the_file() {
+    let scene = Scene::new("pull-gc");
+    let store = &scene.store;
+    let held = reference(0xB3, 0x01);
+    store
+        .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&held.file_id, &PEER, NOW)
+        .unwrap();
+    let dir = scene.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let partial = pulling_file_path(&dir, &held.file_id);
+    let rowless = pulling_file_path(&dir, &[0xCD; FILE_ID_LEN]);
+    let old = Duration::from_millis(UNREFERENCED_GRACE_MS as u64 + 60_000);
+    for path in [&partial, &rowless] {
+        std::fs::write(path, b"segment").unwrap();
+        age(path, old);
+    }
+    assert_eq!(partial.extension().and_then(|e| e.to_str()), Some("pull"));
+    assert_eq!(
+        sealed_file_path(&dir, &held.file_id),
+        sealed_path(&dir, &held.file_id)
+    );
+
+    assert_eq!(store.files_gc(NOW).unwrap(), 0, "within the grace");
+    assert!(partial.exists(), "its row names it");
+    assert!(!rowless.exists(), "no row names it");
+
+    assert_eq!(store.files_gc(NOW + UNREFERENCED_GRACE_MS).unwrap(), 1);
+    assert!(!partial.exists(), "gone with its row");
+    assert!(
+        store.file_transfer(&held.file_id).unwrap().is_none(),
+        "the pull row cascades"
+    );
+}
+
+/// The right to pull: this device sent the file to that address in a
+/// message not deleted.
+#[test]
+fn a_file_is_served_only_to_whom_it_was_sent() {
+    let scene = Scene::new("pull-right");
+    let store = &scene.store;
+    let sent = scene.import(&plaintext(10), "a");
+    let unsent = scene.import(&plaintext(11), "b");
+    store
+        .outbox_insert_full(outbox_row(&sent.file_id, "sid-s", 1.0))
+        .unwrap();
+    let to = [8; ADDRESS_LEN];
+    let cases = [
+        ("sent to them", &sent.file_id, to, true),
+        ("another address", &sent.file_id, [9; ADDRESS_LEN], false),
+        ("a file never sent", &unsent.file_id, to, false),
+        ("an unknown id", &[0xEE; FILE_ID_LEN], to, false),
+    ];
+    for (what, id, dest, want) in cases {
+        assert_eq!(store.file_sent_to(id, &dest).unwrap(), want, "{what}");
+    }
+    store.outbox_set_deleted(to, 1.0, NOW).unwrap();
+    assert!(
+        !store.file_sent_to(&sent.file_id, &to).unwrap(),
+        "a deleted message gives no right"
+    );
+}

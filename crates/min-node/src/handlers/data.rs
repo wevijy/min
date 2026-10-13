@@ -589,6 +589,7 @@ const _: () = assert!(min_lxmf::FILE_REF_CHUNK_LEN == min_crypto::file_seal::FIL
 pub(crate) fn record_file_reference(
     store: &min_store::Store,
     file: Option<&min_lxmf::FileRef>,
+    peer: &[u8; ADDRESS_LEN],
     now_ms: i64,
 ) -> Option<[u8; min_lxmf::FILE_REF_ID_LEN]> {
     let file = file?;
@@ -600,7 +601,14 @@ pub(crate) fn record_file_reference(
         content_hash: *file.content_hash(),
     };
     match store.file_record_reference(&sealed, file.name(), file.mime(), now_ms) {
-        Ok(true) => Some(sealed.file_id),
+        Ok(true) => {
+            // TASK-333: the pull starts as offered by the message's sender;
+            // the download policy decides at the next tick.
+            if let Err(e) = store.file_transfer_offer(&sealed.file_id, peer, now_ms) {
+                warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
+            }
+            Some(sealed.file_id)
+        }
         Ok(false) => {
             warn!(
                 file_id = %hex::encode(sealed.file_id),
@@ -669,7 +677,8 @@ fn store_verified_single(
             // left a partial row).
             let img = lxmf.image.as_ref();
             let f0 = lxmf.files.first();
-            file_id = record_file_reference(s, lxmf.file_ref.as_ref(), received_at);
+            file_id =
+                record_file_reference(s, lxmf.file_ref.as_ref(), &lxmf.source_hash, received_at);
             match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
                 from_hash: lxmf.source_hash,
                 title,

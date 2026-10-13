@@ -174,6 +174,17 @@ pub(super) async fn on_command<T: Transport>(
             state.device.file_limits = limits;
             info!(?limits, "TASK-332: file limits applied");
         }
+        // TASK-333: the row moves now; the Link is raised right away rather
+        // than at the next outbox tick, the user is looking at the bubble.
+        NodeCommand::FileDownload {
+            file_id,
+            accept_slow,
+        } => {
+            if super::file_pull::accept(file_id, accept_slow, clock, state) {
+                super::file_pull::start_pulls(clock, my_lxmf_dest, transport, events_tx, state)
+                    .await;
+            }
+        }
         // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
         // (mutated only here, read only by the relay gate at the receive path
         // and in `recv_announce::on_held_announce_release`).
@@ -801,6 +812,7 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::SetBackgroundDelivery { .. }
         | NodeCommand::SetBackgroundResend { .. }
         | NodeCommand::SetFileLimits { .. }
+        | NodeCommand::FileDownload { .. }
         | NodeCommand::SetPowerState { .. }
         | NodeCommand::ResendOutbox { .. }
         | NodeCommand::SetProfileStatus { .. }

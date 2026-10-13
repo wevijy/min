@@ -106,6 +106,7 @@ pub(super) async fn on_resource_data<T: Transport>(
     // a flickering progress bar
     // instead of none.
     let is_bundle_link = state.bundles.bundle_pulls.contains_key(&link_id);
+    let is_file_pull = state.file_pulls.carries(&link_id);
     let Some(rctx) = state.resources.resource_links.get_mut(&link_id) else {
         return;
     };
@@ -244,8 +245,18 @@ pub(super) async fn on_resource_data<T: Transport>(
             "Receiver gave up on the transfer",
         );
     }
-    // `CHANNEL-S1`: a channel Link carries its card and nothing else.
+    // TASK-333: a Link of this node's file pull carries its segments and
+    // nothing else; one that answers no request is refused there.
     let completed = match r.completed_lxmf.take() {
+        Some(raw) if state.file_pulls.carries(&link_id) => {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
+            super::file_pull::on_answer(link_id, raw, clock, transport, events_tx, state).await;
+            None
+        }
+        other => other,
+    };
+    // `CHANNEL-S1`: a channel Link carries its card and nothing else.
+    let completed = match completed {
         Some(raw) => {
             super::channel::on_resource(
                 link_id,
@@ -1475,7 +1486,14 @@ pub(super) async fn on_resource_data<T: Transport>(
     // for each
     // new correspondent.
     if let Some((rh, p)) = r.incoming_progress {
-        if !is_bundle_link {
+        // TASK-333: a pulled segment is alive while its parts arrive, and
+        // its progress is the pull's own (`FileTransfer`), not a file
+        // placeholder per segment.
+        if is_file_pull {
+            state
+                .file_pulls
+                .note_alive(&link_id, tokio::time::Instant::now());
+        } else if !is_bundle_link {
             emit(
                 events_tx,
                 NodeEvent::ResourceReceiveProgress {

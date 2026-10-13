@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-333 (`plans/large-files.md` §3.3, §5): the receiver pulls a file's
+//! sealed content from its sender, segment by segment, over a Link it
+//! raised itself, and resumes where it stopped.
+//!
+//! - **Request.** A link request on path `min:file`, data
+//!   `file_id ‖ segment: u32 BE` ([`encode_request`]).
+//! - **Answer.** A Resource of [`SEGMENT_HEADER_LEN`] header bytes (the same
+//!   `file_id ‖ segment`) and then the segment's sealed chunks as they sit
+//!   on the sender's disk ([`encode_segment`]); or a link response with a
+//!   refusal ([`Refusal`]). The header binds the answer to the question: a
+//!   Resource that answers no outstanding request is refused.
+//! - **Segment.** [`SEGMENT_CHUNKS`] sealed chunks, the most that fit one
+//!   Resource segment with the header, so the Resource format does not change.
+//!   The receiver writes a segment only after every chunk in it opened.
+//!
+//! The sender keeps nothing per transfer: it serves whatever segment is asked
+//! by whoever its message went to. The receiver keeps the pull in the store
+//! (`file_transfers`) and the in-flight question here ([`FilePulls`]).
+//!
+//! Sans-io: no transport, no clock, no store; time comes in as an argument.
+//! The node half is `crate::node::file_pull`.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::time::Duration;
+
+use min_crypto::file_seal::{
+    chunk_count, sealed_chunk_offset, sealed_len, CHUNK_OVERHEAD, FILE_CHUNK_LEN, FILE_ID_LEN,
+};
+use min_identity::ADDRESS_LEN;
+use min_packet::request::TRUNCATED_HASH_LEN;
+use min_packet::LINK_ID_LEN;
+use tokio::time::Instant;
+
+/// The link request path of a pull.
+pub const FILE_PATH: &[u8] = b"min:file";
+
+/// The path hash requests carry.
+pub fn file_path_hash() -> [u8; TRUNCATED_HASH_LEN] {
+    min_packet::request::truncated_hash(FILE_PATH)
+}
+
+/// `file_id ‖ segment: u32 BE`: the request's data and the answer's header.
+pub const SEGMENT_HEADER_LEN: usize = FILE_ID_LEN + 4;
+
+/// Sealed chunks per segment: the most whole 64 KiB chunks that fit one
+/// Resource segment beside the header (plan §3.3, `K`).
+pub const SEGMENT_CHUNKS: u64 = 15;
+
+const SEALED_CHUNK_LEN: u64 = FILE_CHUNK_LEN as u64 + CHUNK_OVERHEAD;
+const MAX_SEGMENT: u64 = min_resource::consts::MAX_EFFICIENT_SIZE as u64;
+const _: () = assert!(SEGMENT_HEADER_LEN as u64 + SEGMENT_CHUNKS * SEALED_CHUNK_LEN <= MAX_SEGMENT);
+const _: () =
+    assert!(SEGMENT_HEADER_LEN as u64 + (SEGMENT_CHUNKS + 1) * SEALED_CHUNK_LEN > MAX_SEGMENT);
+
+/// How many pulls run at once. More would split the same links' airtime and
+/// hold a segment of memory each.
+pub const MAX_PULLS: usize = 2;
+
+/// A pull whose answer has not come for this long is dropped and resumed
+/// later on a new Link: the Link broke, or the sender went away.
+pub const PULL_STALL: Duration = Duration::from_secs(120);
+
+/// The pause before a dropped or failed pull of the same file is tried
+/// again.
+pub const PULL_RETRY: Duration = Duration::from_secs(30);
+
+/// The pause before a request the sender called busy is asked again.
+pub const BUSY_RETRY: Duration = Duration::from_secs(1);
+
+/// Segments of a file of `size` plaintext bytes in `chunk_len` chunks.
+pub fn segment_count(size: u64, chunk_len: u32) -> u64 {
+    chunk_count(size, chunk_len).div_ceil(SEGMENT_CHUNKS)
+}
+
+/// The chunk indices of `segment`; `None` past the last.
+pub fn segment_chunks(size: u64, chunk_len: u32, segment: u64) -> Option<Range<u64>> {
+    let chunks = chunk_count(size, chunk_len);
+    let start = segment.checked_mul(SEGMENT_CHUNKS)?;
+    (start < chunks).then(|| start..(start + SEGMENT_CHUNKS).min(chunks))
+}
+
+/// The bytes of `segment` in the sealed file; `None` past the last.
+pub fn segment_bytes(size: u64, chunk_len: u32, segment: u64) -> Option<Range<u64>> {
+    let chunks = segment_chunks(size, chunk_len, segment)?;
+    let end = if chunks.end == chunk_count(size, chunk_len) {
+        sealed_len(size, chunk_len)
+    } else {
+        sealed_chunk_offset(chunks.end, chunk_len)
+    };
+    Some(sealed_chunk_offset(chunks.start, chunk_len)..end)
+}
+
+fn header(file_id: &[u8; FILE_ID_LEN], segment: u32) -> [u8; SEGMENT_HEADER_LEN] {
+    let mut out = [0u8; SEGMENT_HEADER_LEN];
+    out[..FILE_ID_LEN].copy_from_slice(file_id);
+    out[FILE_ID_LEN..].copy_from_slice(&segment.to_be_bytes());
+    out
+}
+
+fn split_header(buf: &[u8]) -> Option<([u8; FILE_ID_LEN], u32, &[u8])> {
+    let head = buf.get(..SEGMENT_HEADER_LEN)?;
+    let file_id = head[..FILE_ID_LEN].try_into().ok()?;
+    let segment = u32::from_be_bytes(head[FILE_ID_LEN..].try_into().ok()?);
+    Some((file_id, segment, &buf[SEGMENT_HEADER_LEN..]))
+}
+
+/// The data of a request for `segment` of `file_id`.
+pub fn encode_request(file_id: &[u8; FILE_ID_LEN], segment: u32) -> Vec<u8> {
+    header(file_id, segment).to_vec()
+}
+
+/// A request's `(file_id, segment)`; `None` unless it is exactly that.
+pub fn decode_request(data: &[u8]) -> Option<([u8; FILE_ID_LEN], u32)> {
+    match split_header(data)? {
+        (file_id, segment, []) => Some((file_id, segment)),
+        _ => None,
+    }
+}
+
+/// The answer to a request: the header, then the sealed bytes.
+pub fn encode_segment(file_id: &[u8; FILE_ID_LEN], segment: u32, sealed: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SEGMENT_HEADER_LEN + sealed.len());
+    out.extend_from_slice(&header(file_id, segment));
+    out.extend_from_slice(sealed);
+    out
+}
+
+/// An answer's `(file_id, segment, sealed bytes)`.
+pub fn decode_segment(buf: &[u8]) -> Option<([u8; FILE_ID_LEN], u32, &[u8])> {
+    split_header(buf)
+}
+
+/// Why a sender did not serve a request, as its link response says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// No such file for this asker. An unknown id and a file sent to someone
+    /// else get the same answer: the refusal is no oracle of what exists.
+    NotServed,
+    /// A segment is already in flight on this Link; ask again.
+    Busy,
+}
+
+impl Refusal {
+    /// The response body.
+    pub fn encode(self) -> Vec<u8> {
+        vec![match self {
+            Self::NotServed => 1,
+            Self::Busy => 2,
+        }]
+    }
+
+    /// A response body's refusal; `None` for anything else.
+    pub fn decode(body: &[u8]) -> Option<Self> {
+        match body {
+            [1] => Some(Self::NotServed),
+            [2] => Some(Self::Busy),
+            _ => None,
+        }
+    }
+}
+
+/// One pull in flight: the Link raised to the sender, and the segment asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pull {
+    /// The file pulled.
+    pub file_id: [u8; FILE_ID_LEN],
+    /// The sender, by its `lxmf.delivery` address.
+    pub peer: [u8; ADDRESS_LEN],
+    /// The segment asked and not yet answered; `None` while the Link comes up
+    /// or a busy answer waits for [`BUSY_RETRY`].
+    pub asked: Option<u32>,
+    /// Since when the pull waits for something: the open, the answer.
+    pub waiting_since: Instant,
+    /// When the first segment was asked on this Link, and the sealed bytes
+    /// written since: the measured rate.
+    pub rate_from: Option<(Instant, u64)>,
+}
+
+impl Pull {
+    /// Bytes per second over this Link since the first segment was asked;
+    /// `None` before a segment arrived.
+    pub fn rate(&self, now: Instant) -> Option<u64> {
+        let (from, bytes) = self.rate_from?;
+        if bytes == 0 {
+            return None;
+        }
+        let secs = now.saturating_duration_since(from).as_secs_f64().max(0.001);
+        Some((bytes as f64 / secs) as u64)
+    }
+}
+
+/// What the receiver does with an answer that came as a Resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer<'a> {
+    /// It answers the outstanding request: write `sealed` as `segment`.
+    Segment {
+        /// The file.
+        file_id: [u8; FILE_ID_LEN],
+        /// The segment answered.
+        segment: u32,
+        /// Its sealed bytes.
+        sealed: &'a [u8],
+    },
+    /// Nothing was asked on this Link, or something else was: refused.
+    Unasked,
+}
+
+/// The pulls in flight, by the Link that carries each.
+#[derive(Default)]
+pub struct FilePulls {
+    by_link: HashMap<[u8; LINK_ID_LEN], Pull>,
+    retry_at: HashMap<[u8; FILE_ID_LEN], Instant>,
+}
+
+impl FilePulls {
+    /// Whether a pull may start for `file_id` now: none runs for it, the
+    /// cap has room and its retry pause is over.
+    pub fn may_start(&self, file_id: &[u8; FILE_ID_LEN], now: Instant) -> bool {
+        self.by_link.len() < MAX_PULLS
+            && !self.by_link.values().any(|p| &p.file_id == file_id)
+            && self.retry_at.get(file_id).is_none_or(|at| now >= *at)
+    }
+
+    /// A Link `link_id` to `peer` is coming up for `file_id`.
+    pub fn note_opened(
+        &mut self,
+        link_id: [u8; LINK_ID_LEN],
+        file_id: [u8; FILE_ID_LEN],
+        peer: [u8; ADDRESS_LEN],
+        now: Instant,
+    ) {
+        self.retry_at.remove(&file_id);
+        self.by_link.insert(
+            link_id,
+            Pull {
+                file_id,
+                peer,
+                asked: None,
+                waiting_since: now,
+                rate_from: None,
+            },
+        );
+    }
+
+    /// `segment` was asked on `link_id`.
+    pub fn note_asked(&mut self, link_id: &[u8; LINK_ID_LEN], segment: u32, now: Instant) {
+        if let Some(pull) = self.by_link.get_mut(link_id) {
+            pull.asked = Some(segment);
+            pull.waiting_since = now;
+            pull.rate_from.get_or_insert((now, 0));
+        }
+    }
+
+    /// The pull on `link_id`.
+    pub fn get(&self, link_id: &[u8; LINK_ID_LEN]) -> Option<&Pull> {
+        self.by_link.get(link_id)
+    }
+
+    /// Whether `link_id` carries a pull.
+    pub fn carries(&self, link_id: &[u8; LINK_ID_LEN]) -> bool {
+        self.by_link.contains_key(link_id)
+    }
+
+    /// Bind a Resource that completed on `link_id` to its request. A match
+    /// clears the question: a second copy of the same answer is unasked.
+    pub fn take_answer<'a>(&mut self, link_id: &[u8; LINK_ID_LEN], raw: &'a [u8]) -> Answer<'a> {
+        let Some(pull) = self.by_link.get_mut(link_id) else {
+            return Answer::Unasked;
+        };
+        match decode_segment(raw) {
+            Some((file_id, segment, sealed))
+                if file_id == pull.file_id && Some(segment) == pull.asked =>
+            {
+                pull.asked = None;
+                Answer::Segment {
+                    file_id,
+                    segment,
+                    sealed,
+                }
+            }
+            _ => Answer::Unasked,
+        }
+    }
+
+    /// `bytes` of a segment were written on `link_id`.
+    pub fn note_written(&mut self, link_id: &[u8; LINK_ID_LEN], bytes: u64, now: Instant) {
+        if let Some(pull) = self.by_link.get_mut(link_id) {
+            pull.waiting_since = now;
+            if let Some((_, written)) = pull.rate_from.as_mut() {
+                *written += bytes;
+            }
+        }
+    }
+
+    /// A part of the answer arrived on `link_id`: the pull is alive. A
+    /// segment on a slow link takes longer than [`PULL_STALL`] to cross,
+    /// and only the silence between parts is a stall.
+    pub fn note_alive(&mut self, link_id: &[u8; LINK_ID_LEN], now: Instant) {
+        if let Some(pull) = self.by_link.get_mut(link_id) {
+            pull.waiting_since = now;
+        }
+    }
+
+    /// The sender said busy on `link_id`: the question is asked again after
+    /// [`BUSY_RETRY`].
+    pub fn note_busy(&mut self, link_id: &[u8; LINK_ID_LEN], now: Instant) {
+        if let Some(pull) = self.by_link.get_mut(link_id) {
+            pull.asked = None;
+            pull.waiting_since = now;
+        }
+    }
+
+    /// The pulls whose busy pause is over: `(link_id, file_id)`.
+    pub fn due_again(&self, now: Instant) -> Vec<([u8; LINK_ID_LEN], [u8; FILE_ID_LEN])> {
+        self.by_link
+            .iter()
+            .filter(|(_, p)| {
+                p.asked.is_none()
+                    && p.rate_from.is_some()
+                    && now.saturating_duration_since(p.waiting_since) >= BUSY_RETRY
+            })
+            .map(|(link, p)| (*link, p.file_id))
+            .collect()
+    }
+
+    /// The pulls stalled past [`PULL_STALL`]: removed, each paused for
+    /// [`PULL_RETRY`].
+    pub fn take_stalled(&mut self, now: Instant) -> Vec<Pull> {
+        let stalled: Vec<_> = self
+            .by_link
+            .iter()
+            .filter(|(_, p)| now.saturating_duration_since(p.waiting_since) >= PULL_STALL)
+            .map(|(link, _)| *link)
+            .collect();
+        stalled
+            .into_iter()
+            .filter_map(|link| self.end(&link, Some(now)))
+            .collect()
+    }
+
+    /// The pull on `link_id` ends. `Some(now)` pauses its file for
+    /// [`PULL_RETRY`] (a failure); `None` does not (it finished or waits for
+    /// the user).
+    pub fn end(
+        &mut self,
+        link_id: &[u8; LINK_ID_LEN],
+        retry_from: Option<Instant>,
+    ) -> Option<Pull> {
+        let pull = self.by_link.remove(link_id)?;
+        if let Some(now) = retry_from {
+            self.retry_at.insert(pull.file_id, now + PULL_RETRY);
+        }
+        Some(pull)
+    }
+
+    /// A pull of `file_id` could not start: its next try waits
+    /// [`PULL_RETRY`].
+    pub fn note_failed(&mut self, file_id: [u8; FILE_ID_LEN], now: Instant) {
+        self.retry_at.insert(file_id, now + PULL_RETRY);
+    }
+
+    /// The Links that carry a pull.
+    pub fn link_ids(&self) -> Vec<[u8; LINK_ID_LEN]> {
+        self.by_link.keys().copied().collect()
+    }
+
+    /// How many pulls are in flight.
+    pub fn len(&self) -> usize {
+        self.by_link.len()
+    }
+
+    /// `true` when none is.
+    pub fn is_empty(&self) -> bool {
+        self.by_link.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;

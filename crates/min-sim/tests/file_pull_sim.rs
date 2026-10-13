@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-333 (`plans/large-files.md` §3.3, §4): a file sent by reference is
+//! pulled segment by segment over the recipient's own Link and resumes after
+//! a break, on the simulated network.
+//!
+//! - Two nodes, one wire: the content arrives whole.
+//! - A line of three, the middle one a relay: the pull crosses it.
+//! - The relay's edge to the recipient goes down in the middle of a large
+//!   file and comes back: the pull resumes where it stopped instead of
+//!   starting over, and the bytes match.
+//!
+//! Each scene compares the recipient's plaintext with the sender's, read
+//! back piece by piece from both stores, and the progress the recipient
+//! reported never goes back.
+
+use std::time::Duration;
+
+use min_node::config::{Config, TransportMode};
+use min_node::events::FileTransferStatus;
+use min_node::{NodeCommand, NodeEvent};
+use min_sim::{
+    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction,
+    ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
+};
+use min_store::files::{TransferState, FILE_READ_MAX};
+use min_store::Store;
+
+const MIB: u64 = 1 << 20;
+
+/// The moment the file goes: announces have converged by then.
+const SEND_AT_MS: u64 = 15_000;
+
+fn config(relay: bool) -> Config {
+    let mut c = Config::default();
+    c.announce.self_interval_secs = 1;
+    c.outbox.tick_interval_secs = 1;
+    if relay {
+        c.transport.mode = TransportMode::On;
+    }
+    c
+}
+
+fn wired_link(bandwidth_bps: u64) -> LinkModel {
+    LinkModel {
+        latency_ms: 10,
+        bandwidth_bps,
+        loss: LossModel::Uniform { p: 0.0 },
+        dup_p: 0.0,
+        reorder_p: 0.0,
+        mtu: 65_536,
+        mtu_policy: MtuPolicy::Drop,
+    }
+}
+
+fn scenario(nodes: u32, link: LinkModel, from: NodeId, to: NodeId, bytes: u64) -> Scenario {
+    Scenario {
+        seed: 333,
+        nodes,
+        topology: Topology::Line,
+        default_link: link,
+        link_overrides: Vec::new(),
+        schedule: vec![ScheduledEvent {
+            at_ms: SEND_AT_MS,
+            action: ScheduledAction::SendFile {
+                who: from,
+                to,
+                bytes,
+            },
+        }],
+        medium: None,
+        propagation: None,
+        known_peers: Vec::new(),
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 0,
+        workload: Workload::None,
+    }
+}
+
+fn spawn(scenario: &Scenario, relay: Option<NodeId>) -> SimRun {
+    let config_fn = move |id: NodeId| config(Some(id) == relay);
+    spawn_scenario(SpawnArgs {
+        scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn")
+}
+
+/// What the recipient reported while it pulled.
+#[derive(Debug, Default)]
+struct Pulled {
+    file_id: [u8; 32],
+    /// `received` of every progress event, in order.
+    progress: Vec<u64>,
+    /// The scene's ms of each progress event, beside `progress`.
+    progress_ms: Vec<u64>,
+}
+
+/// Drive the run until `to` reports the file done, answering its questions
+/// the way a user who taps "download" does. `on_progress` sees each
+/// progress event with the run, so a scene can break the network mid-file.
+async fn pull_until_done(
+    run: &mut SimRun,
+    to: NodeId,
+    deadline: Duration,
+    mut on_progress: impl FnMut(&mut SimRun, u64),
+) -> Pulled {
+    let mut pulled = Pulled::default();
+    let drive = async {
+        loop {
+            let Some((node, at_ms, ev)) = run.next_event().await else {
+                panic!("the run's events closed before the file was done");
+            };
+            let NodeEvent::FileTransfer { file_id, status } = ev else {
+                continue;
+            };
+            assert_eq!(node, to, "only the recipient pulls: {status:?}");
+            pulled.file_id = file_id;
+            match status {
+                FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
+                    run.nodes[to.0 as usize]
+                        .cmd_tx
+                        .send(NodeCommand::FileDownload {
+                            file_id,
+                            accept_slow: true,
+                        })
+                        .await
+                        .expect("recipient alive");
+                }
+                FileTransferStatus::Progress { received, .. } => {
+                    pulled.progress.push(received);
+                    pulled.progress_ms.push(at_ms);
+                    on_progress(run, received);
+                }
+                FileTransferStatus::Done => break,
+                FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
+            }
+        }
+    };
+    tokio::time::timeout(deadline, drive)
+        .await
+        .expect("the file is done before the deadline");
+    pulled
+}
+
+/// The recipient holds what the sender sealed, byte for byte, and nothing
+/// half-pulled is left.
+fn assert_same_content(run: &SimRun, from: NodeId, to: NodeId, file_id: &[u8; 32], bytes: u64) {
+    let sender = run.open_store(from).expect("durable").expect("open");
+    let recipient = run.open_store(to).expect("durable").expect("open");
+    let info = recipient.file_info(file_id).unwrap().expect("reference");
+    assert_eq!(info.size, bytes);
+    let mut offset = 0;
+    while offset < bytes {
+        let len = FILE_READ_MAX.min(bytes - offset);
+        let want = sender.file_read(file_id, offset, len).unwrap();
+        let got = recipient.file_read(file_id, offset, len).unwrap();
+        assert!(
+            got == want,
+            "content differs in [{offset}, {})",
+            offset + len
+        );
+        offset += len;
+    }
+    let row = recipient.file_transfer(file_id).unwrap().expect("pull row");
+    assert_eq!(row.state, TransferState::Done);
+    let dir = recipient.files_dir().unwrap();
+    assert!(!min_store::files::pulling_file_path(&dir, file_id).exists());
+    assert_transfer_untouched(&sender, file_id);
+}
+
+/// The sender pulls nothing of its own file.
+fn assert_transfer_untouched(sender: &Store, file_id: &[u8; 32]) {
+    assert!(sender.file_transfer(file_id).unwrap().is_none());
+}
+
+fn assert_never_back(progress: &[u64]) {
+    assert!(
+        progress.windows(2).all(|w| w[0] <= w[1]),
+        "progress went back: {progress:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_is_pulled_whole_over_one_wire() {
+    let bytes = 3 * MIB + 12_345;
+    let (from, to) = (NodeId(0), NodeId(1));
+    let scenario = scenario(2, wired_link(10_000_000), from, to, bytes);
+    let mut run = spawn(&scenario, None);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(300), |_, _| {}).await;
+    assert_never_back(&pulled.progress);
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_is_pulled_across_a_relay() {
+    let bytes = 3 * MIB + 12_345;
+    let (from, to) = (NodeId(0), NodeId(2));
+    let scenario = scenario(3, wired_link(10_000_000), from, to, bytes);
+    let mut run = spawn(&scenario, Some(NodeId(1)));
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(300), |_, _| {}).await;
+    assert_never_back(&pulled.progress);
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}
+
+/// The relay's edge to the recipient goes down in the middle of a file of
+/// more than 100 MiB and comes back a minute later. The pull resumes at the
+/// segment it stopped on: progress never goes back, some arrives on each
+/// side of the break, and the bytes match.
+#[tokio::test(start_paused = true)]
+async fn a_large_pull_resumes_after_the_relay_edge_breaks() {
+    let bytes = 100 * MIB + 54_321;
+    let (from, to) = (NodeId(0), NodeId(2));
+    let link = wired_link(10_000_000);
+    let scenario = scenario(3, link, from, to, bytes);
+    let mut run = spawn(&scenario, Some(NodeId(1)));
+    let net = run.net.clone();
+    let down_for = Duration::from_secs(60);
+    let mut cut_at = None;
+    let mut back_at_ms = None;
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(3_600), |run, received| {
+        if cut_at.is_none() && received >= 40 * MIB {
+            cut_at = Some(received);
+            back_at_ms = Some(run.net.now_ms() + down_for.as_millis() as u64);
+            run.net.disconnect(NodeId(1), to);
+            let net = net.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(down_for).await;
+                net.connect(NodeId(1), to, link);
+            });
+        }
+    })
+    .await;
+    let cut_at = cut_at.expect("the edge broke mid-file");
+    assert!(cut_at < bytes, "the break came before the end");
+    assert_never_back(&pulled.progress);
+    let after = pulled.progress.iter().filter(|&&r| r > cut_at).count();
+    assert!(after > 0, "progress after the break: {:?}", pulled.progress);
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}
+
+/// A link so slow that one segment takes longer than `PULL_STALL` to cross:
+/// the pull is alive while parts arrive, so it is not taken for stalled
+/// and restarted on every segment.
+#[tokio::test(start_paused = true)]
+async fn a_slow_segment_is_not_taken_for_a_stall() {
+    let bytes = 3 * MIB / 2;
+    let (from, to) = (NodeId(0), NodeId(1));
+    let link = wired_link(40_000);
+    let segment_secs = (15 * 64 * 1024 * 8) / link.bandwidth_bps;
+    assert!(
+        Duration::from_secs(segment_secs) > min_node::file_pull::PULL_STALL,
+        "the scene is about a segment slower than the stall bound"
+    );
+    let mut scenario = scenario(2, link, from, to, bytes);
+    // A shared medium, so the band is a queue: per-edge bandwidth alone
+    // delays each packet but carries any number of them at once.
+    scenario.medium = Some(min_sim::MediumModel {
+        bitrate_bps: link.bandwidth_bps,
+        ..min_sim::MediumModel::preset_ble()
+    });
+    let mut run = spawn(&scenario, None);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(3_600), |_, _| {}).await;
+    let first_segment_ms = pulled.progress_ms[0] - SEND_AT_MS;
+    assert!(
+        Duration::from_millis(first_segment_ms) > min_node::file_pull::PULL_STALL,
+        "the first segment took {first_segment_ms} ms"
+    );
+    assert_never_back(&pulled.progress);
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}
+
+/// The recipient's node restarts in the middle of a file: what it held in
+/// memory is gone, and the pull resumes from the segment its store kept.
+#[tokio::test(start_paused = true)]
+async fn a_pull_resumes_from_the_store_after_the_recipient_restarts() {
+    let bytes = 24 * MIB + 777;
+    let (from, to) = (NodeId(0), NodeId(1));
+    let restart_at_ms = SEND_AT_MS + 15_000;
+    let mut scenario = scenario(2, wired_link(10_000_000), from, to, bytes);
+    scenario.schedule.push(ScheduledEvent {
+        at_ms: restart_at_ms,
+        action: ScheduledAction::NodeRestart {
+            id: to,
+            forget_pairs: false,
+            forget_prekeys: false,
+            backup_prekeys: false,
+            restore_prekeys: false,
+        },
+    });
+    let mut run = spawn(&scenario, None);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(3_600), |_, _| {}).await;
+    let before = pulled
+        .progress_ms
+        .iter()
+        .filter(|&&ms| ms < restart_at_ms)
+        .count();
+    let after = pulled.progress.len() - before;
+    assert!(
+        before > 0 && after > 0,
+        "progress on both sides of the restart: {:?}",
+        pulled.progress_ms
+    );
+    assert_never_back(&pulled.progress);
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}

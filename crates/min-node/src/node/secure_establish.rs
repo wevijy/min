@@ -371,8 +371,12 @@ pub(super) fn drain_inbound_spool_sync(
         };
         let title: Option<&[u8]> = rec.title.as_deref();
         // TASK-332: the reference is recorded now, as on a live receive.
-        let file_id =
-            crate::handlers::record_file_reference(store, rec.file_ref.as_deref(), rec.received_at);
+        let file_id = crate::handlers::record_file_reference(
+            store,
+            rec.file_ref.as_deref(),
+            &rec.source_hash,
+            rec.received_at,
+        );
         // PROD-STORE-TX: atomic insert. FT-net4 follow-up: inline attachments
         // (SpoolRecord v2) are restored by the same insert as the live receive.
         match store.inbox_insert_full(min_store::inbox::InboxInsertFull {

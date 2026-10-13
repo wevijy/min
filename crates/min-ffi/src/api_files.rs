@@ -156,6 +156,32 @@ impl NodeApi {
         Ok(())
     }
 
+    /// TASK-333: download a referenced file — the tap on its bubble, or
+    /// "continue" on a slow one with `accept_slow`. Progress and the end
+    /// arrive as `NodeEvent::FileTransfer`. `NotRunning` without a node:
+    /// the download needs the network.
+    pub async fn file_download(
+        &self,
+        file_id_hex: String,
+        accept_slow: bool,
+    ) -> Result<(), FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::FileDownload {
+                file_id,
+                accept_slow,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })
+    }
+
     /// Plaintext bytes `[offset, offset + len)` of a file, decrypting only the
     /// chunks they touch; at most `min_store::files::FILE_READ_MAX` per call.
     /// `NotFound` for an unknown id.

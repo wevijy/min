@@ -464,6 +464,8 @@ enum PendingOutgoing {
         stage: bool,
         /// Sent by [`ResourceLinkContext::start_send_watched`].
         watch: Option<[u8; WATCH_TOKEN_LEN]>,
+        /// Sent by [`ResourceLinkContext::start_send_raw`].
+        raw: bool,
     },
 }
 
@@ -535,18 +537,23 @@ impl ResourceLinkContext {
                 resource_random,
                 stage,
                 watch,
-            } => self
-                .state
-                .start_send(&data, &prefix_random, &resource_random)
-                .map(|(rhash, adv)| {
-                    if let Some(token) = watch {
-                        self.outgoing_watched.insert(rhash.clone(), token);
-                    }
-                    if stage {
-                        self.outgoing_stages.insert(rhash);
-                    }
-                    adv
-                }),
+                raw,
+            } => if raw {
+                self.state
+                    .start_send_uncompressed(&data, &prefix_random, &resource_random)
+            } else {
+                self.state
+                    .start_send(&data, &prefix_random, &resource_random)
+            }
+            .map(|(rhash, adv)| {
+                if let Some(token) = watch {
+                    self.outgoing_watched.insert(rhash.clone(), token);
+                }
+                if stage {
+                    self.outgoing_stages.insert(rhash);
+                }
+                adv
+            }),
         }
     }
 
@@ -855,7 +862,19 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, false, None)
+        self.start_untracked(data, prefix_random, resource_random, false, None, false)
+    }
+
+    /// TASK-333: an untracked send with the compression bit clear — a file
+    /// segment, sealed bytes that do not compress (plan §3.3). The receiver
+    /// asks for the next segment itself, so nothing waits for the proof.
+    pub fn start_send_raw(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+    ) -> Result<Option<OutPacket>, String> {
+        self.start_untracked(data, prefix_random, resource_random, false, None, true)
     }
 
     /// `GROUP-META-RESOURCE-UNTRACKED`: an untracked send whose proof the
@@ -869,7 +888,14 @@ impl ResourceLinkContext {
         resource_random: &[u8],
         token: [u8; WATCH_TOKEN_LEN],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, false, Some(token))
+        self.start_untracked(
+            data,
+            prefix_random,
+            resource_random,
+            false,
+            Some(token),
+            false,
+        )
     }
 
     /// `STAGE-OVERTAKEN-BY-BODY`: an untracked handshake stage (BUNDLE_REQUEST
@@ -883,7 +909,7 @@ impl ResourceLinkContext {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<Option<OutPacket>, String> {
-        self.start_untracked(data, prefix_random, resource_random, true, None)
+        self.start_untracked(data, prefix_random, resource_random, true, None, false)
     }
 
     fn start_untracked(
@@ -893,6 +919,7 @@ impl ResourceLinkContext {
         resource_random: &[u8],
         stage: bool,
         watch: Option<[u8; WATCH_TOKEN_LEN]>,
+        raw: bool,
     ) -> Result<Option<OutPacket>, String> {
         let behind_stage = !stage && self.stage_in_flight();
         if behind_stage || (serialize_outgoing_measurement() && !self.state.outgoing.is_empty()) {
@@ -908,12 +935,17 @@ impl ResourceLinkContext {
                 resource_random: resource_random.to_vec(),
                 stage,
                 watch,
+                raw,
             });
             return Ok(None);
         }
-        let (rhash, (ctx, adv_plain)) =
+        let (rhash, (ctx, adv_plain)) = if raw {
             self.state
-                .start_send(data, prefix_random, resource_random)?;
+                .start_send_uncompressed(data, prefix_random, resource_random)?
+        } else {
+            self.state
+                .start_send(data, prefix_random, resource_random)?
+        };
         if let Some(token) = watch {
             self.outgoing_watched.insert(rhash.clone(), token);
         }

@@ -60,6 +60,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::SecureSessionFailed { .. }
         | CoreEvent::ResourceSendProgress { .. }
         | CoreEvent::ResourceReceiveProgress { .. }
+        | CoreEvent::FileTransfer { .. }
         | CoreEvent::ReadReceiptApplied { .. }
         | CoreEvent::ReactionApplied { .. }
         | CoreEvent::OutboxLxmfTimestampSet { .. }
@@ -352,6 +353,10 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         } => NodeEvent::ResourceReceiveProgress {
             rhash_hex,
             progress,
+        },
+        CoreEvent::FileTransfer { file_id, status } => NodeEvent::FileTransfer {
+            file_id_hex: hex::encode(file_id),
+            status: status.into(),
         },
         CoreEvent::ReadReceiptApplied {
             peer_hash,

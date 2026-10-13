@@ -157,6 +157,9 @@ pub(super) async fn on_upgraded<T: Transport>(
             super::bundle_relay::ask_member(link_id, member, peers, transport, events_tx, state)
                 .await
         }
+        ClientLeg::FilePull { .. } => {
+            super::file_pull::ask_next(link_id, clock, transport, state).await
+        }
     }
 }
 
@@ -260,6 +263,19 @@ pub(super) fn note_failure(
             for peer in &peers {
                 state.bundles.bundle_relay.members.note_failed(peer);
             }
+        }
+        ClientLeg::FilePull { peer, file_id } => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                ?reason,
+                peer = %hex::encode(peer),
+                file_id = %hex::encode(file_id),
+                "TASK-333: file-pull leg closed without a post-quantum session"
+            );
+            // The row stays downloading; the tick tries again after a pause.
+            state
+                .file_pulls
+                .end(&link_id, Some(tokio::time::Instant::now()));
         }
         ClientLeg::Ratchet { peer_dest, restore } => {
             warn!(

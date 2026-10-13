@@ -176,6 +176,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
         },
         link_pq: Default::default(),
         client_legs: Default::default(),
+        file_pulls: Default::default(),
         channels: Default::default(),
         pairs: Default::default(),
     };

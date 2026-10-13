@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+
+const MIB: u64 = 1 << 20;
+const ID: [u8; FILE_ID_LEN] = [0xF1; FILE_ID_LEN];
+const LINK: [u8; LINK_ID_LEN] = [0x11; LINK_ID_LEN];
+
+/// The segments tile the sealed file exactly: contiguous, whole chunks,
+/// the last one short, none past it.
+#[test]
+fn segments_tile_the_sealed_file() {
+    let chunk = FILE_CHUNK_LEN;
+    let sizes = [
+        0,
+        1,
+        u64::from(chunk),
+        SEGMENT_CHUNKS * u64::from(chunk),
+        SEGMENT_CHUNKS * u64::from(chunk) + 1,
+        100 * MIB + 12_345,
+        1 << 30,
+    ];
+    for size in sizes {
+        let count = segment_count(size, chunk);
+        let mut at = 0;
+        for seg in 0..count {
+            let bytes = segment_bytes(size, chunk, seg).unwrap();
+            assert_eq!(bytes.start, at, "size {size} seg {seg}");
+            assert!(bytes.end - bytes.start <= SEGMENT_CHUNKS * SEALED_CHUNK_LEN);
+            assert!(
+                SEGMENT_HEADER_LEN as u64 + bytes.end - bytes.start <= MAX_SEGMENT,
+                "fits one Resource segment"
+            );
+            at = bytes.end;
+        }
+        assert_eq!(at, sealed_len(size, chunk), "size {size}");
+        assert_eq!(segment_bytes(size, chunk, count), None);
+        assert_eq!(segment_chunks(size, chunk, u64::MAX), None);
+    }
+    assert_eq!(segment_count(1 << 30, chunk), 1093, "1 GiB in 1093 pulls");
+}
+
+#[test]
+fn request_and_answer_round_trip_and_refuse_other_shapes() {
+    let req = encode_request(&ID, 7);
+    assert_eq!(req.len(), SEGMENT_HEADER_LEN);
+    assert_eq!(decode_request(&req), Some((ID, 7)));
+    assert_eq!(decode_request(&req[..SEGMENT_HEADER_LEN - 1]), None);
+    let mut long = req.clone();
+    long.push(0);
+    assert_eq!(decode_request(&long), None);
+
+    let answer = encode_segment(&ID, 7, b"sealed");
+    assert_eq!(decode_segment(&answer), Some((ID, 7, &b"sealed"[..])));
+    assert_eq!(decode_segment(&answer[..10]), None);
+
+    for refusal in [Refusal::NotServed, Refusal::Busy] {
+        assert_eq!(Refusal::decode(&refusal.encode()), Some(refusal));
+    }
+    assert_eq!(Refusal::decode(&[]), None);
+    assert_eq!(Refusal::decode(&[1, 0]), None);
+    assert_eq!(Refusal::decode(&[3]), None);
+}
+
+/// An answer binds to the question asked on its Link: another file, another
+/// segment, another Link, a second copy and a question not yet asked are all
+/// refused.
+#[test]
+fn an_answer_binds_to_the_outstanding_request_only() {
+    let now = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], now);
+    let seg3 = encode_segment(&ID, 3, b"x");
+    assert_eq!(
+        pulls.take_answer(&LINK, &seg3),
+        Answer::Unasked,
+        "not asked yet"
+    );
+    pulls.note_asked(&LINK, 3, now);
+
+    let unasked = [
+        (
+            "another file",
+            LINK,
+            encode_segment(&[0xF2; FILE_ID_LEN], 3, b"x"),
+        ),
+        ("another segment", LINK, encode_segment(&ID, 4, b"x")),
+        ("another Link", [0x99; LINK_ID_LEN], seg3.clone()),
+        ("no header", LINK, vec![0; 5]),
+    ];
+    for (what, link, raw) in &unasked {
+        assert_eq!(pulls.take_answer(link, raw), Answer::Unasked, "{what}");
+    }
+    assert_eq!(unasked.len(), 4, "execution note: every case ran");
+    assert_eq!(
+        pulls.take_answer(&LINK, &seg3),
+        Answer::Segment {
+            file_id: ID,
+            segment: 3,
+            sealed: b"x"
+        }
+    );
+    assert_eq!(
+        pulls.take_answer(&LINK, &seg3),
+        Answer::Unasked,
+        "a second copy"
+    );
+}
+
+#[test]
+fn the_cap_the_retry_pause_and_the_stall() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    let other = [0xF2; FILE_ID_LEN];
+    assert!(pulls.may_start(&ID, t0));
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], t0);
+    assert!(!pulls.may_start(&ID, t0), "one pull per file");
+    pulls.note_opened([0x12; LINK_ID_LEN], other, [0x22; ADDRESS_LEN], t0);
+    assert!(!pulls.may_start(&[0xF3; FILE_ID_LEN], t0), "the cap");
+
+    pulls.note_asked(&LINK, 0, t0);
+    let t1 = t0 + PULL_STALL / 2;
+    pulls.note_written(&LINK, MIB, t1);
+    let t2 = t0 + PULL_STALL;
+    let stalled: Vec<_> = pulls
+        .take_stalled(t2)
+        .into_iter()
+        .map(|p| p.file_id)
+        .collect();
+    assert_eq!(stalled, [other], "progress keeps a pull alive");
+    assert!(!pulls.may_start(&other, t2 + PULL_RETRY / 2), "paused");
+    assert!(pulls.may_start(&other, t2 + PULL_RETRY));
+
+    assert!(pulls.end(&LINK, None).is_some());
+    assert!(pulls.may_start(&ID, t2), "a finished pull does not pause");
+    assert!(pulls.is_empty());
+}
+
+/// A segment slower than the stall bound: its parts keep the pull alive,
+/// and only the silence after the last one is a stall. They count no bytes:
+/// the rate is what was written.
+#[test]
+fn parts_keep_a_slow_segment_alive() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], t0);
+    pulls.note_asked(&LINK, 0, t0);
+    let mut t = t0;
+    for _ in 0..4 {
+        t += PULL_STALL / 2;
+        pulls.note_alive(&LINK, t);
+        assert!(pulls.take_stalled(t).is_empty(), "alive at {:?}", t - t0);
+    }
+    assert!(t - t0 > PULL_STALL, "the segment outlasted the bound");
+    assert_eq!(
+        pulls.get(&LINK).unwrap().rate(t),
+        None,
+        "nothing written yet"
+    );
+    assert_eq!(pulls.take_stalled(t + PULL_STALL).len(), 1, "then silence");
+}
+
+#[test]
+fn busy_asks_again_after_its_pause_and_rate_is_measured() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], t0);
+    assert!(pulls.due_again(t0 + BUSY_RETRY).is_empty(), "not yet asked");
+    pulls.note_asked(&LINK, 0, t0);
+    assert_eq!(pulls.get(&LINK).unwrap().rate(t0), None);
+    pulls.note_busy(&LINK, t0);
+    assert!(pulls.due_again(t0).is_empty());
+    assert_eq!(pulls.due_again(t0 + BUSY_RETRY), [(LINK, ID)]);
+
+    pulls.note_asked(&LINK, 0, t0 + BUSY_RETRY);
+    pulls.note_written(&LINK, 4 * MIB, t0 + Duration::from_secs(2));
+    assert_eq!(
+        pulls.get(&LINK).unwrap().rate(t0 + Duration::from_secs(2)),
+        Some(2 * MIB),
+        "from the first ask, the busy pause included"
+    );
+}

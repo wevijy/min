@@ -39,6 +39,10 @@ pub const FILES_DIR_SUFFIX: &str = "-files";
 const SEALED_EXT: &str = "mnf";
 /// Extension of a file being sealed; renamed to [`SEALED_EXT`] when complete.
 const PARTIAL_EXT: &str = "part";
+/// Extension of a file being pulled (TASK-333); renamed to [`SEALED_EXT`]
+/// when its last segment is verified. Kept while its row lives, however
+/// long the pull waits: unlike a seal, a pull pauses.
+const PULLING_EXT: &str = "pull";
 /// How long a file nothing refers to is kept: a compose in progress has
 /// sealed its attachment and not yet written the message.
 pub const UNREFERENCED_GRACE_MS: i64 = 60 * 60 * 1000;
@@ -345,7 +349,9 @@ impl Store {
         if deleted == 0 {
             return Ok(false);
         }
-        remove_if_present(&sealed_path(&self.files_dir()?, file_id))?;
+        let dir = self.files_dir()?;
+        remove_if_present(&sealed_path(&dir, file_id))?;
+        remove_if_present(&pulling_file_path(&dir, file_id))?;
         Ok(true)
     }
 
@@ -373,13 +379,15 @@ impl Store {
                 .try_into()
                 .map_err(|_| corrupt("file_id width"))?;
             remove_if_present(&sealed_path(&dir, id))?;
+            remove_if_present(&pulling_file_path(&dir, id))?;
         }
         self.sweep_rowless(&dir)?;
         Ok(gone.len())
     }
 
     /// Remove directory entries no row names, once their mtime is older than
-    /// the grace (a seal still running owns a young `.part`).
+    /// the grace (a seal still running owns a young `.part`). A `.pull`
+    /// is named by its row as a sealed file is.
     fn sweep_rowless(&self, dir: &Path) -> Result<()> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -391,7 +399,7 @@ impl Store {
             let entry = entry?;
             let path = entry.path();
             let ext = path.extension().and_then(|e| e.to_str());
-            if ext != Some(SEALED_EXT) && ext != Some(PARTIAL_EXT) {
+            if ext != Some(SEALED_EXT) && ext != Some(PARTIAL_EXT) && ext != Some(PULLING_EXT) {
                 continue;
             }
             let old = entry
@@ -399,7 +407,8 @@ impl Store {
                 .modified()?
                 .elapsed()
                 .is_ok_and(|age| age >= grace);
-            if !old || (ext == Some(SEALED_EXT) && self.row_names(&path)?) {
+            let named = ext == Some(SEALED_EXT) || ext == Some(PULLING_EXT);
+            if !old || (named && self.row_names(&path)?) {
                 continue;
             }
             remove_if_present(&path)?;
@@ -458,6 +467,9 @@ fn corrupt(detail: &str) -> StoreError {
         detail: detail.into(),
     }
 }
+
+mod transfers;
+pub use transfers::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
 
 #[cfg(test)]
 mod tests;

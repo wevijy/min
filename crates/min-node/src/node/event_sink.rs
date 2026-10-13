@@ -1131,6 +1131,13 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::PqBundleFailed { .. } => (Band::Droppable, "PqBundleFailed"),
         NodeEvent::ResourceSendProgress { .. } => (Band::Droppable, "ResourceSendProgress"),
         NodeEvent::ResourceReceiveProgress { .. } => (Band::Droppable, "ResourceReceiveProgress"),
+        // TASK-333: progress is redrawn by the next one; a wait, a refusal or
+        // the end is the only word the bubble gets until the app restarts.
+        NodeEvent::FileTransfer {
+            status: crate::events::FileTransferStatus::Progress { .. },
+            ..
+        } => (Band::Droppable, "FileTransfer"),
+        NodeEvent::FileTransfer { .. } => (Band::Reliable, "FileTransfer"),
         NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
         NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Droppable, "OutboxLxmfTimestampSet"),
         NodeEvent::ReactionApplied { .. } => (Band::Droppable, "ReactionApplied"),

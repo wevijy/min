@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-333: the node's side of a file pull. The rules and the codec live
+//! in [`crate::file_pull`]; here the store, the disk and the Link.
+//!
+//! - **Sender** ([`serve`]): a request on `min:file` is served only on a
+//!   post-quantum Link to this node's `lxmf.delivery`, to the address the
+//!   upgrade proved, and only for a file this node sent that address in a
+//!   message not deleted. Anything else gets the one answer `NotServed`.
+//! - **Receiver**: the tick ([`start_pulls`]) runs the download policy over
+//!   the offered pulls and raises a Link for each one downloading
+//!   (`ClientLeg::FilePull`); [`ask_next`] asks for the next segment;
+//!   [`on_answer`] writes a segment only after every chunk in it opened, then
+//!   asks the policy again with the measured rate; [`drive`] ends pulls
+//!   whose Link died or stalled, and the next tick resumes them.
+
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+
+use super::*;
+use crate::events::{FileRefusal, FileTransferStatus};
+use crate::file_policy::{file_policy, FileDecision, FileQuery};
+use crate::file_pull::{self as fp, Answer, Refusal};
+use min_crypto::file_seal::{chunk_count, sealed_chunk_offset, FileOpener, FILE_ID_LEN};
+use min_store::files::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
+
+type FileId = [u8; FILE_ID_LEN];
+
+/// What the sender reads off its disk to answer a request.
+struct ServeJob {
+    path: PathBuf,
+    range: std::ops::Range<u64>,
+    file_id: FileId,
+    segment: u32,
+}
+
+/// The sender's answer to a `min:file` request on `link_id`.
+pub(super) async fn serve<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
+    data: Option<&[u8]>,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let answer = match serve_job(link_id, data, state) {
+        Ok(job) => read_segment(job).await,
+        Err(refusal) => Err(refusal),
+    };
+    let refusal = match answer {
+        Ok(answer) if start_segment(link_id, &answer, transport, state).await => {
+            info!(
+                link_id = %hex::encode(link_id),
+                bytes = answer.len(),
+                "TASK-333: file segment served"
+            );
+            return;
+        }
+        Ok(_) => Refusal::Busy,
+        Err(refusal) => refusal,
+    };
+    info!(
+        link_id = %hex::encode(link_id),
+        ?refusal,
+        "TASK-333: file request not served"
+    );
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        return;
+    };
+    let pkt = crate::link::state::build_response_packet(
+        link_id,
+        &key,
+        role.tx_dir(),
+        request_id,
+        Some(refusal.encode()),
+    );
+    transport.broadcast(pkt.to_bytes()).await;
+}
+
+/// The rights to the request, in the order that tells an asker nothing
+/// before it is proved: the Link, the asker, the file sent to it.
+fn serve_job(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    data: Option<&[u8]>,
+    state: &NodeLoopState,
+) -> Result<ServeJob, Refusal> {
+    let on_delivery = state.link_registry.get(&link_id).map(|s| s.target_kind)
+        == Some(crate::link::state::LinkTargetKind::Delivery);
+    let asker = state
+        .link_registry
+        .verified_peer(&link_id)
+        .map(|peer| peer.address)
+        .filter(|_| on_delivery)
+        .ok_or(Refusal::NotServed)?;
+    let (file_id, segment) = data
+        .and_then(fp::decode_request)
+        .ok_or(Refusal::NotServed)?;
+    if !state.store.file_sent_to(&file_id, &asker).unwrap_or(false) {
+        return Err(Refusal::NotServed);
+    }
+    let info = state
+        .store
+        .file_info(&file_id)
+        .ok()
+        .flatten()
+        .ok_or(Refusal::NotServed)?;
+    let range =
+        fp::segment_bytes(info.size, info.chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
+    let busy = state
+        .resources
+        .resource_links
+        .get(&link_id)
+        .is_some_and(|r| r.has_outgoing());
+    if busy {
+        return Err(Refusal::Busy);
+    }
+    let dir = state.store.files_dir().map_err(|_| Refusal::NotServed)?;
+    Ok(ServeJob {
+        path: sealed_file_path(&dir, &file_id),
+        range,
+        file_id,
+        segment,
+    })
+}
+
+/// The answer to `job`, read off the loop.
+async fn read_segment(job: ServeJob) -> Result<Vec<u8>, Refusal> {
+    crate::blocking::join(tokio::task::spawn_blocking(move || {
+        let len = (job.range.end - job.range.start) as usize;
+        let mut answer = fp::encode_segment(&job.file_id, job.segment, &[]);
+        answer.resize(fp::SEGMENT_HEADER_LEN + len, 0);
+        let mut file = std::fs::File::open(&job.path)?;
+        file.seek(SeekFrom::Start(job.range.start))?;
+        file.read_exact(&mut answer[fp::SEGMENT_HEADER_LEN..])?;
+        Ok::<_, std::io::Error>(answer)
+    }))
+    .await
+    .map_err(|e| {
+        warn!(error = %e, "TASK-333: sealed file unreadable — not served");
+        Refusal::NotServed
+    })
+}
+
+/// Start `answer` as a Resource on `link_id`; `false` when it did not start.
+async fn start_segment<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    answer: &[u8],
+    transport: &T,
+    state: &mut NodeLoopState,
+) -> bool {
+    let (Some(role), Some(key)) = (
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        return false;
+    };
+    let rctx = state
+        .resources
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key, link_id, role));
+    rctx.set_rtt(state.link_registry.rtt(&link_id));
+    // A start fails only on a resource-hash collision, which fresh
+    // randomness resolves.
+    for _ in 0..3 {
+        match rctx.start_send_raw(answer, &random4(), &random4()) {
+            Ok(Some((ctx, payload))) => {
+                let pkt = DataPacket::new_for_link(link_id, payload, ctx);
+                transport.broadcast(pkt.to_bytes()).await;
+                return true;
+            }
+            Ok(None) => return true,
+            Err(e) => warn!(error = %e, "TASK-333: segment start_send failed"),
+        }
+    }
+    false
+}
+
+/// Plaintext bytes covered by the segments before `next_segment`.
+fn received_of(t: &FileTransfer, next_segment: u64) -> u64 {
+    let chunks = (next_segment * fp::SEGMENT_CHUNKS).min(chunk_count(t.size, t.chunk_len));
+    (chunks * u64::from(t.chunk_len)).min(t.size)
+}
+
+fn note(events_tx: &Option<EventSink>, file_id: FileId, status: FileTransferStatus) {
+    emit(events_tx, NodeEvent::FileTransfer { file_id, status });
+}
+
+/// The download policy over a pull that is about to run. `true` when it
+/// may download now; otherwise the row and the UI are told why not.
+fn may_download(
+    t: &FileTransfer,
+    rate: Option<u64>,
+    now_ms: i64,
+    events_tx: &Option<EventSink>,
+    state: &NodeLoopState,
+) -> bool {
+    let received = received_of(t, t.next_segment);
+    let query = FileQuery::Download {
+        size: t.size,
+        remaining: t.size - received,
+        rate_bytes_per_sec: rate,
+        tapped: t.state != TransferState::Offered,
+        slow_accepted: t.slow_accepted,
+    };
+    let (next, status) = match file_policy(query, &state.device.file_limits) {
+        FileDecision::Allow => {
+            if t.state == TransferState::Offered {
+                let _ =
+                    state
+                        .store
+                        .file_transfer_set(&t.file_id, TransferState::Downloading, now_ms);
+            }
+            return true;
+        }
+        FileDecision::AskToDownload => (
+            TransferState::AskToDownload,
+            FileTransferStatus::AskToDownload,
+        ),
+        FileDecision::AskSlow { eta_secs } => (
+            TransferState::AskSlow,
+            FileTransferStatus::AskSlow { eta_secs },
+        ),
+        FileDecision::Refuse => (
+            TransferState::Refused,
+            FileTransferStatus::Refused {
+                reason: FileRefusal::OverLimit,
+            },
+        ),
+    };
+    if let Err(e) = state.store.file_transfer_set(&t.file_id, next, now_ms) {
+        warn!(error = %e, "TASK-333: pull state not recorded");
+    }
+    info!(
+        file_id = %hex::encode(t.file_id),
+        ?status,
+        "TASK-333: download waits or stops"
+    );
+    note(events_tx, t.file_id, status);
+    false
+}
+
+/// The tick: the policy decides the offered pulls, and each pull that
+/// downloads without a Link in flight gets one.
+pub(super) async fn start_pulls<T: Transport>(
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    let now_ms = clock.unix_ms_i64();
+    let pending = match state.store.file_transfers_pending() {
+        Ok(pending) => pending,
+        Err(e) => {
+            tracing::debug!(error = %e, "TASK-333: pulls not listed");
+            return;
+        }
+    };
+    for t in pending {
+        if !state.file_pulls.may_start(&t.file_id, now)
+            || !may_download(&t, None, now_ms, events_tx, state)
+        {
+            continue;
+        }
+        let facts = super::pq_upgrade::responder_facts(
+            &t.peer,
+            crate::link::pq::PqLeg::Delivery,
+            &state.paths.path_table,
+            &state.store,
+        );
+        let leg = crate::client_channel::ClientLeg::FilePull {
+            peer: t.peer,
+            file_id: t.file_id,
+        };
+        match super::client_channel::open(
+            t.peer,
+            leg,
+            facts,
+            clock,
+            my_lxmf_dest,
+            transport,
+            events_tx,
+            state,
+        )
+        .await
+        {
+            Ok(link_id) => {
+                state
+                    .file_pulls
+                    .note_opened(link_id, t.file_id, t.peer, now);
+                info!(
+                    file_id = %hex::encode(t.file_id),
+                    peer = %hex::encode(t.peer),
+                    from_segment = t.next_segment,
+                    "TASK-333: pull starts"
+                );
+            }
+            Err(_) => state.file_pulls.note_failed(t.file_id, now),
+        }
+    }
+}
+
+/// The pull on `link_id` asks for its next segment.
+pub(super) async fn ask_next<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    let Some(file_id) = state.file_pulls.get(&link_id).map(|p| p.file_id) else {
+        return;
+    };
+    let row = match state.store.file_transfer(&file_id) {
+        Ok(Some(row)) if row.state == TransferState::Downloading => row,
+        _ => {
+            state.file_pulls.end(&link_id, None);
+            return;
+        }
+    };
+    let (Ok(segment), Some(role), Some(key)) = (
+        u32::try_from(row.next_segment),
+        state.link_registry.get(&link_id).map(|s| s.role),
+        state.link_registry.derived_key(&link_id),
+    ) else {
+        state.file_pulls.end(&link_id, Some(now));
+        return;
+    };
+    // The answer comes as a Resource: the context exists before the request.
+    state
+        .resources
+        .resource_links
+        .entry(link_id)
+        .or_insert_with(|| ResourceLinkContext::new(key.clone(), link_id, role));
+    let (pkt, _) = crate::link::state::build_request_packet(
+        link_id,
+        &key,
+        role.tx_dir(),
+        clock.unix_secs_f64(),
+        fp::file_path_hash(),
+        Some(fp::encode_request(&file_id, segment)),
+    );
+    transport.broadcast(pkt.to_bytes()).await;
+    state.file_pulls.note_asked(&link_id, segment, now);
+}
+
+/// How writing a segment ended.
+enum Written {
+    /// Written and synced; `last` when the file is now whole.
+    Segment { last: bool, bytes: u64 },
+    /// The partial file is shorter than the verified progress.
+    Gap,
+    /// A chunk did not open, or the segment has the wrong length.
+    Corrupt,
+}
+
+/// Verify every chunk of `segment`, then write it into the partial file at
+/// its place, cutting off anything past it. The last one renames the
+/// partial file to the sealed one.
+fn write_segment(
+    dir: &std::path::Path,
+    t: &FileTransfer,
+    key: &[u8; min_crypto::file_seal::FILE_KEY_LEN],
+    segment: u64,
+    raw: &[u8],
+) -> std::io::Result<Written> {
+    let done = sealed_file_path(dir, &t.file_id);
+    let last_segment = fp::segment_count(t.size, t.chunk_len) - 1;
+    if segment == last_segment && done.exists() {
+        // Renamed before the row said done: a crash in between.
+        return Ok(Written::Segment {
+            last: true,
+            bytes: 0,
+        });
+    }
+    let (Some(range), Some(chunks), Some((_, _, sealed))) = (
+        fp::segment_bytes(t.size, t.chunk_len, segment),
+        fp::segment_chunks(t.size, t.chunk_len, segment),
+        fp::decode_segment(raw),
+    ) else {
+        return Ok(Written::Corrupt);
+    };
+    if sealed.len() as u64 != range.end - range.start {
+        return Ok(Written::Corrupt);
+    }
+    let Ok(opener) = FileOpener::new(key, &t.file_id, t.chunk_len, t.size) else {
+        return Ok(Written::Corrupt);
+    };
+    for index in chunks.clone() {
+        let start = sealed_chunk_offset(index, t.chunk_len) - range.start;
+        let end = if index + 1 == chunks.end {
+            sealed.len() as u64
+        } else {
+            sealed_chunk_offset(index + 1, t.chunk_len) - range.start
+        };
+        if opener
+            .open_chunk(index, &sealed[start as usize..end as usize])
+            .is_err()
+        {
+            return Ok(Written::Corrupt);
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    let partial = pulling_file_path(dir, &t.file_id);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&partial)?;
+    if file.metadata()?.len() < range.start {
+        return Ok(Written::Gap);
+    }
+    file.set_len(range.start)?;
+    file.seek(SeekFrom::Start(range.start))?;
+    file.write_all(sealed)?;
+    file.sync_data()?;
+    let last = segment == last_segment;
+    if last {
+        std::fs::rename(&partial, &done)?;
+    }
+    Ok(Written::Segment {
+        last,
+        bytes: sealed.len() as u64,
+    })
+}
+
+/// A Resource completed on `link_id`, which carries a pull: the segment
+/// asked, or refused.
+pub(super) async fn on_answer<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    raw: Vec<u8>,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    let now_ms = clock.unix_ms_i64();
+    let (file_id, segment) = match state.file_pulls.take_answer(&link_id, &raw) {
+        Answer::Segment {
+            file_id, segment, ..
+        } => (file_id, u64::from(segment)),
+        Answer::Unasked => {
+            warn!(
+                link_id = %hex::encode(link_id),
+                bytes = raw.len(),
+                "TASK-333: a Resource that answers no request — refused"
+            );
+            return;
+        }
+    };
+    let (Ok(Some(row)), Ok(Some(key)), Ok(dir)) = (
+        state.store.file_transfer(&file_id),
+        state.store.file_key(&file_id),
+        state.store.files_dir(),
+    ) else {
+        state.file_pulls.end(&link_id, None);
+        return;
+    };
+    if row.state != TransferState::Downloading || row.next_segment != segment {
+        state.file_pulls.end(&link_id, None);
+        return;
+    }
+    let t = row.clone();
+    let written = crate::blocking::join(tokio::task::spawn_blocking(move || {
+        write_segment(&dir, &t, &key, segment, &raw)
+    }))
+    .await;
+    match written {
+        Ok(Written::Segment { last, bytes }) => {
+            let _ = state
+                .store
+                .file_transfer_advance(&file_id, segment + 1, now_ms);
+            state.file_pulls.note_written(&link_id, bytes, now);
+            if last {
+                let _ = state
+                    .store
+                    .file_transfer_set(&file_id, TransferState::Done, now_ms);
+                state.file_pulls.end(&link_id, None);
+                info!(file_id = %hex::encode(file_id), "TASK-333: file pulled whole");
+                note(events_tx, file_id, FileTransferStatus::Done);
+                return;
+            }
+            let rate = state.file_pulls.get(&link_id).and_then(|p| p.rate(now));
+            let mut next = row;
+            next.next_segment = segment + 1;
+            if !may_download(&next, rate, now_ms, events_tx, state) {
+                state.file_pulls.end(&link_id, None);
+                return;
+            }
+            let received = received_of(&next, next.next_segment);
+            let remaining = next.size - received;
+            note(
+                events_tx,
+                file_id,
+                FileTransferStatus::Progress {
+                    received,
+                    size: next.size,
+                    eta_secs: rate.map(|r| remaining.div_ceil(r.max(1))),
+                },
+            );
+            ask_next(link_id, clock, transport, state).await;
+        }
+        Ok(Written::Gap) => {
+            warn!(
+                file_id = %hex::encode(file_id),
+                "TASK-333: partial file shorter than its progress — the pull starts over"
+            );
+            let _ = state.store.file_transfer_restart(&file_id, now_ms);
+            state.file_pulls.end(&link_id, Some(now));
+        }
+        Ok(Written::Corrupt) => {
+            warn!(
+                file_id = %hex::encode(file_id),
+                segment,
+                "TASK-333: a served segment did not open — the pull stops"
+            );
+            let _ = state
+                .store
+                .file_transfer_set(&file_id, TransferState::Refused, now_ms);
+            state.file_pulls.end(&link_id, None);
+            note(
+                events_tx,
+                file_id,
+                FileTransferStatus::Refused {
+                    reason: FileRefusal::Corrupt,
+                },
+            );
+        }
+        Err(e) => {
+            warn!(error = %e, "TASK-333: segment not written — resumes later");
+            state.file_pulls.end(&link_id, Some(now));
+        }
+    }
+}
+
+/// A link response on `link_id`, which carries a pull: the sender's
+/// refusal.
+pub(super) fn on_response(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    body: Option<&[u8]>,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = tokio::time::Instant::now();
+    match body.and_then(Refusal::decode) {
+        Some(Refusal::Busy) => state.file_pulls.note_busy(&link_id, now),
+        Some(Refusal::NotServed) => {
+            let Some(pull) = state.file_pulls.end(&link_id, None) else {
+                return;
+            };
+            warn!(
+                file_id = %hex::encode(pull.file_id),
+                peer = %hex::encode(pull.peer),
+                "TASK-333: the sender does not serve this file"
+            );
+            let _ = state.store.file_transfer_set(
+                &pull.file_id,
+                TransferState::Refused,
+                clock.unix_ms_i64(),
+            );
+            note(
+                events_tx,
+                pull.file_id,
+                FileTransferStatus::Refused {
+                    reason: FileRefusal::NotServed,
+                },
+            );
+        }
+        None => tracing::debug!(
+            link_id = %hex::encode(link_id),
+            "TASK-333: a response that is no refusal — dropped"
+        ),
+    }
+}
+
+/// The 1 s tick: pulls whose Link died or stalled end and resume at a later
+/// [`start_pulls`]; a busy answer is asked again.
+pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut NodeLoopState) {
+    let now = tokio::time::Instant::now();
+    for pull in state.file_pulls.take_stalled(now) {
+        info!(
+            file_id = %hex::encode(pull.file_id),
+            "TASK-333: pull stalled — resumes later"
+        );
+    }
+    let dead: Vec<_> = state
+        .file_pulls
+        .link_ids()
+        .into_iter()
+        .filter(|link| {
+            !state.client_legs.is_waiting(link) && state.link_registry.derived_key(link).is_none()
+        })
+        .collect();
+    for link in dead {
+        if let Some(pull) = state.file_pulls.end(&link, Some(now)) {
+            info!(
+                file_id = %hex::encode(pull.file_id),
+                "TASK-333: pull's Link gone — resumes later"
+            );
+        }
+    }
+    for (link, _) in state.file_pulls.due_again(now) {
+        ask_next(link, clock, transport, state).await;
+    }
+}
+
+/// The user asked for `file_id`: a tap, or "continue" when `accept_slow`.
+pub(super) fn accept(
+    file_id: FileId,
+    accept_slow: bool,
+    clock: Clock,
+    state: &mut NodeLoopState,
+) -> bool {
+    match state
+        .store
+        .file_transfer_accept(&file_id, accept_slow, clock.unix_ms_i64())
+    {
+        Ok(accepted) => accepted,
+        Err(e) => {
+            warn!(error = %e, "TASK-333: download not accepted");
+            false
+        }
+    }
+}

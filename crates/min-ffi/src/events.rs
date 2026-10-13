@@ -94,6 +94,81 @@ impl From<CoreSendStatus> for SendStatus {
     }
 }
 
+/// TASK-333: FFI mirror of `min_node::events::FileTransferStatus`, where a
+/// referenced file's download stands.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FileTransferStatus {
+    /// `received` of `size` plaintext bytes are on disk, verified.
+    Progress {
+        /// Plaintext bytes verified so far.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
+        /// Seconds to the end at the measured rate; `None` before a rate.
+        eta_secs: Option<u64>,
+    },
+    /// Over the auto-download threshold: waits for a tap (`file_download`).
+    AskToDownload,
+    /// Slow at the measured rate: waits for "continue"
+    /// (`file_download(accept_slow = true)`).
+    AskSlow {
+        /// Seconds to the end at the measured rate.
+        eta_secs: u64,
+    },
+    /// The download will not go on.
+    Refused {
+        /// Why.
+        reason: FileRefusal,
+    },
+    /// The file is whole and reads (`file_read`).
+    Done,
+}
+
+/// TASK-333: why a download will not go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileRefusal {
+    /// Over this device's download limit.
+    OverLimit,
+    /// The sender does not serve it to this device.
+    NotServed,
+    /// What the sender served did not open under the message's key.
+    Corrupt,
+}
+
+impl From<min_node::events::FileTransferStatus> for FileTransferStatus {
+    fn from(s: min_node::events::FileTransferStatus) -> Self {
+        use min_node::events::FileTransferStatus as S;
+        match s {
+            S::Progress {
+                received,
+                size,
+                eta_secs,
+            } => Self::Progress {
+                received,
+                size,
+                eta_secs,
+            },
+            S::AskToDownload => Self::AskToDownload,
+            S::AskSlow { eta_secs } => Self::AskSlow { eta_secs },
+            S::Refused { reason } => Self::Refused {
+                reason: reason.into(),
+            },
+            S::Done => Self::Done,
+        }
+    }
+}
+
+impl From<min_node::events::FileRefusal> for FileRefusal {
+    fn from(r: min_node::events::FileRefusal) -> Self {
+        use min_node::events::FileRefusal as R;
+        match r {
+            R::OverLimit => Self::OverLimit,
+            R::NotServed => Self::NotServed,
+            R::Corrupt => Self::Corrupt,
+        }
+    }
+}
+
 /// MSGR-ATTACH/FILE R4b: one attachment for FFI/Kotlin. For an image,
 /// `name` = type ("png"/"jpg"/"webp"); for a file, `name` = file name.
 /// `bytes` — raw content (Kotlin `ByteArray`).
@@ -473,6 +548,14 @@ pub enum NodeEvent {
         rhash_hex: String,
         /// Fraction done, 0.0 to 1.0.
         progress: f32,
+    },
+    /// TASK-333: where the download of a referenced file stands; keyed by
+    /// the `file_id_hex` its `LxmfReceived` named.
+    FileTransfer {
+        /// The file, hex.
+        file_id_hex: String,
+        /// Where its download stands.
+        status: FileTransferStatus,
     },
     /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
     /// outbox messages for `peer_hash_hex` with `lxmf_timestamp <=

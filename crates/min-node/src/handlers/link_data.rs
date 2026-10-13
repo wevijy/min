@@ -178,7 +178,12 @@ fn store_verified_carried(
                 // in this branch.
                 let img = lxmf.image.as_ref();
                 let f0 = lxmf.files.first();
-                file_id = record_file_reference(s, lxmf.file_ref.as_ref(), received_at);
+                file_id = record_file_reference(
+                    s,
+                    lxmf.file_ref.as_ref(),
+                    &lxmf.source_hash,
+                    received_at,
+                );
                 match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
                     from_hash: lxmf.source_hash,
                     title,

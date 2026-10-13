@@ -106,6 +106,16 @@ pub enum ClientLeg {
         /// The members whose bundles are asked for.
         peers: Vec<[u8; ADDRESS_LEN]>,
     },
+    /// TASK-333: `file_id` is pulled from `peer`, whose message referred to
+    /// it, once the Link to its `lxmf.delivery` is post-quantum. The sender
+    /// serves the file only to an address it sent the file to, and the
+    /// upgrade is what proves this node's address to it.
+    FilePull {
+        /// The sender, by its `lxmf.delivery` address.
+        peer: [u8; ADDRESS_LEN],
+        /// The file pulled.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    },
 }
 
 /// A-S1 S3c: the persisted MLS session a restore request resumes, taken with
@@ -128,6 +138,7 @@ impl ClientLeg {
             Self::Carry { .. } => "carry",
             Self::Ratchet { .. } => "ratchet",
             Self::BundlePull { .. } => "bundle-pull",
+            Self::FilePull { .. } => "file-pull",
         }
     }
 
@@ -137,9 +148,10 @@ impl ClientLeg {
     pub fn pq_leg(&self) -> PqLeg {
         match self {
             Self::Sync { .. } | Self::Upload { .. } | Self::Carry { .. } => PqLeg::Client,
-            Self::Deliver { .. } | Self::Ratchet { .. } | Self::BundlePull { .. } => {
-                PqLeg::Delivery
-            }
+            Self::Deliver { .. }
+            | Self::Ratchet { .. }
+            | Self::BundlePull { .. }
+            | Self::FilePull { .. } => PqLeg::Delivery,
         }
     }
 }
@@ -215,6 +227,11 @@ impl ClientLegs {
         self.legs
             .values()
             .any(|l| matches!(l, ClientLeg::BundlePull { member: m, .. } if m == member))
+    }
+
+    /// Whether `link_id` is an attempt whose leg still waits for its upgrade.
+    pub fn is_waiting(&self, link_id: &[u8; LINK_ID_LEN]) -> bool {
+        self.legs.contains_key(link_id)
     }
 
     /// The attempts that have a leg waiting. Read by the sweep that reaps

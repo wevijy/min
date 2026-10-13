@@ -368,6 +368,12 @@ pub(super) async fn on_link_data<T: Transport>(
                 events_tx,
             )
             .await;
+        } else if req.path_hash == crate::file_pull::file_path_hash() {
+            // TASK-333: a file this node sent, pulled by its recipient. The
+            // rights are checked inside: the Link, the proved asker, the
+            // message.
+            super::file_pull::serve(*link_id, *request_id, req.data.as_deref(), transport, state)
+                .await;
         } else {
             tracing::debug!(
                 link_id = %hex::encode(link_id),
@@ -383,7 +389,19 @@ pub(super) async fn on_link_data<T: Transport>(
     // `PROP-OFFER-WIRE`: on a peer session this is the mask on our page, and
     // the client sync bookkeeping has nothing to do with it — a peer round has neither
     // `SyncLinkState`, nor the address of whose mail we take.
-    if let Some((link_id, resp)) = ld_outcome.response.as_ref() {
+    // TASK-333: on a Link of this node's file pull, the sender's refusal.
+    if let Some((link_id, resp)) = ld_outcome
+        .response
+        .as_ref()
+        .filter(|(link_id, _)| state.file_pulls.carries(link_id))
+    {
+        super::file_pull::on_response(*link_id, resp.response.as_deref(), clock, events_tx, state);
+    }
+    if let Some((link_id, resp)) = ld_outcome
+        .response
+        .as_ref()
+        .filter(|(link_id, _)| !state.file_pulls.carries(link_id))
+    {
         let peer = state
             .propagation
             .peer_channels
