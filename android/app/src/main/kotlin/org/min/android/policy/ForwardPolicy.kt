@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.policy
 
 /**
  * FWD-POLICY, unit 15 ("no forwarding out of a chat"): whether a message may be moved

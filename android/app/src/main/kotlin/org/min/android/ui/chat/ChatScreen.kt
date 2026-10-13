@@ -59,9 +59,9 @@ import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.node.connStatusOf
-import org.min.android.peerTypingVisible
+import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
-import org.min.android.saveOutOfChatAllowed
+import org.min.android.policy.saveOutOfChatAllowed
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest

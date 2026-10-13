@@ -43,7 +43,7 @@ import org.min.android.security.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.R
-import org.min.android.typingMarkerLeaves
+import org.min.android.policy.typingMarkerLeaves
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
