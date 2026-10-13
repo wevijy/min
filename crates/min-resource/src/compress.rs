@@ -25,11 +25,16 @@ const ZSTD_LEVEL: i32 = 19;
 /// what to pass to `ResourceSender::new` as `payload_stream` + the `c` flag.
 /// The compressed output is returned ONLY if it is strictly shorter than the raw one and the
 /// size of the source data is `≤ AUTO_COMPRESS_MAX_SIZE`; otherwise — raw + `false`.
+///
+/// The frame is single-segment, its window the size of `data`, which the
+/// receiver's window cap relies on (`RESOURCE_WINDOW_LOG_MAX`, TASK-325); a
+/// streamed encoder would declare a window by level, 2^23 at level 19, and
+/// cost about 84 MiB per call.
 pub fn auto_compress(data: &[u8]) -> (Vec<u8>, bool) {
     if data.len() > AUTO_COMPRESS_MAX_SIZE {
         return (data.to_vec(), false);
     }
-    match zstd::encode_all(data, ZSTD_LEVEL) {
+    match zstd::bulk::compress(data, ZSTD_LEVEL) {
         Ok(compressed) if compressed.len() < data.len() => (compressed, true),
         _ => (data.to_vec(), false),
     }

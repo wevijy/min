@@ -21,8 +21,8 @@ use crate::consts::retry_extra_wait;
 use crate::consts::{
     clamp_part_rtx_timeout, decompress_ceiling, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES,
     MAX_TRANSFER_SIZE, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW,
-    VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW,
-    WINDOW_MIN,
+    RESOURCE_WINDOW_LOG_MAX, VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MAX_FAST,
+    WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -923,13 +923,18 @@ impl ResourceReceiver {
 
 /// zstd decompression with a decompression-bomb guard (WIRE-CRYPTO-2 S7;
 /// bz2→zstd switched symmetrically with [`crate::compress::auto_compress`]).
-/// A streaming decoder plus a limit of `AUTO_COMPRESS_MAX_SIZE` (64 MiB) on the
-/// output size — the bomb guard does NOT rely on trusting the header.
+/// A streaming decoder plus a `limit` on the output size, the caller's
+/// [`decompress_ceiling`] — the bomb guard does NOT rely on trusting the
+/// header. The header's window is capped at [`RESOURCE_WINDOW_LOG_MAX`]: zstd
+/// reserves it before decoding a byte (TASK-325).
 fn decompress_bombguarded(data: &[u8], limit: usize) -> Result<Vec<u8>, ReceiverError> {
     let mut dec = match zstd::stream::read::Decoder::new(data) {
         Ok(d) => d,
         Err(e) => return Err(ReceiverError::Decompress(e.to_string())),
     };
+    if let Err(e) = dec.window_log_max(RESOURCE_WINDOW_LOG_MAX) {
+        return Err(ReceiverError::Decompress(e.to_string()));
+    }
     let mut out: Vec<u8> = Vec::new();
     let mut buf = [0u8; 64 * 1024];
     loop {

@@ -188,6 +188,22 @@ pub fn decompress_ceiling(declared_data_size: usize) -> usize {
         .min(MAX_EFFICIENT_SIZE)
         .saturating_add(DECOMPRESS_CEILING_SLACK)
 }
+
+/// Largest zstd window (log2) the receiver accepts from a frame header
+/// (TASK-325 F2). zstd reserves the window from the header before it decodes
+/// a byte, and its default ceiling is 2^27 = 128 MiB. The sender writes a
+/// single-segment frame whose window is the content size
+/// ([`crate::compress::auto_compress`]), and an accepted segment is at most
+/// [`decompress_ceiling`] bytes, so the smallest power of two above that
+/// admits every honest frame.
+pub const RESOURCE_WINDOW_LOG_MAX: u32 = 21;
+
+const _: () =
+    assert!(1usize << RESOURCE_WINDOW_LOG_MAX >= MAX_EFFICIENT_SIZE + DECOMPRESS_CEILING_SLACK);
+const _: () = assert!(
+    1usize << (RESOURCE_WINDOW_LOG_MAX - 1) < MAX_EFFICIENT_SIZE + DECOMPRESS_CEILING_SLACK
+);
+
 /// `RESPONSE_MAX_GRACE_TIME`, s.
 /// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.

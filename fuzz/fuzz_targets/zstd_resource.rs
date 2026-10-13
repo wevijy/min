@@ -17,9 +17,9 @@
 //! the hash of its output, so Min must assemble the same bytes, and a stream
 //! the reference rejects must not assemble. Four divergence classes are tolerated,
 //! all with Min on the stricter side:
-//! - a frame whose window exceeds the streaming limit (`windowLogMax`), which
-//!   the one-shot decoder does not apply; named by a byte copy of the decode
-//!   loop;
+//! - a frame whose window exceeds the streaming limit (`windowLogMax`, Min's
+//!   `RESOURCE_WINDOW_LOG_MAX`), which the one-shot decoder does not apply;
+//!   named by a byte copy of the decode loop;
 //! - an empty body: one-shot returns zero bytes, the stream reader reports an
 //!   incomplete frame;
 //! - `corruption_detected` or `dstSize_tooSmall` from the stream: one-shot
@@ -30,12 +30,13 @@
 //!   the seeds `rle_oversize_block*`;
 //! - any body holding a legacy (v0.1-v0.7) magic: the legacy one-shot and
 //!   streaming decoders are separate code and disagree (`Error (generic)`, seed
-//!   `legacy_v07_diverges`). Legacy support is on at 545ce4cc only because
-//!   zstd's default features include it; with it off both sides refuse.
+//!   `legacy_v07_diverges`). Legacy support was on at 545ce4cc only because
+//!   zstd's default features include it; it is off since TASK-324, and both
+//!   sides now refuse.
 //!
-//! No sender round trip here: `auto_compress` runs level 19 on an
-//! unknown-size stream, about 7.5 ms and 84 MiB of touched memory per call on
-//! the host (TASK-325), and it took most of the run time. The unit test
+//! No sender round trip here: `auto_compress` at level 19 took most of the
+//! run time (as a streamed encoder, about 7.5 ms and 84 MiB per call on the
+//! host; it writes a single-segment frame since TASK-325). The unit test
 //! `sender_compress_then_receiver_decompress_symmetric` holds that pair.
 //!
 //! Seeds: `fuzz/seeds/zstd/`. The C side needs its own instrumentation, or
@@ -52,7 +53,7 @@ use std::io::Read;
 
 use libfuzzer_sys::fuzz_target;
 use min_packet::resource::{compose_adv_flags, ResourceAdvertisement};
-use min_resource::consts::{decompress_ceiling, MAX_TRANSFER_SIZE, SDU};
+use min_resource::consts::{decompress_ceiling, MAX_TRANSFER_SIZE, RESOURCE_WINDOW_LOG_MAX, SDU};
 use min_resource::hash::{map_hash, resource_hash};
 use min_resource::receiver::{AssembleOutcome, PartOutcome, ReceiverError, ResourceReceiver};
 
@@ -129,6 +130,9 @@ fn replica_error(data: &[u8], limit: usize) -> Option<String> {
         Ok(d) => d,
         Err(e) => return Some(e.to_string()),
     };
+    if let Err(e) = dec.window_log_max(RESOURCE_WINDOW_LOG_MAX) {
+        return Some(e.to_string());
+    }
     let mut out_len = 0usize;
     let mut buf = [0u8; 64 * 1024];
     loop {

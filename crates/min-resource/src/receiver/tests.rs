@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::consts::AUTO_COMPRESS_MAX_SIZE;
+use crate::consts::{AUTO_COMPRESS_MAX_SIZE, MAX_EFFICIENT_SIZE};
 use min_packet::resource::compose_adv_flags;
 
 /// Build adv + parts for plaintext (identity "encryption"),
@@ -88,7 +88,8 @@ fn receiver_compressed_path_roundtrip() {
     let payload: Vec<u8> = (0..3000u32).map(|x| (x % 17) as u8).collect();
     let random_hash = vec![0x09, 0x08, 0x07, 0x06];
     // sender: stream = random_hash[:4] + zstd(payload) (S7 cutover)
-    let compressed = zstd::encode_all(&payload[..], 19).unwrap();
+    let (compressed, was_compressed) = crate::compress::auto_compress(&payload);
+    assert!(was_compressed, "a periodic payload compresses");
     let mut stream = random_hash.clone();
     stream.extend_from_slice(&compressed);
     let rhash = resource_hash(&payload, &random_hash);
@@ -136,6 +137,18 @@ fn sender_compress_then_receiver_decompress_symmetric() {
     assert_eq!(restored, payload, "round-trip auto_compress→decompress");
 }
 
+/// A streamed frame (no content size in the header) with the widest window
+/// the receiver admits: the attacker's best frame that passes the window cap,
+/// so a bomb built from it reaches the output limit.
+fn frame_within_window_cap(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 19).unwrap();
+    enc.window_log(crate::consts::RESOURCE_WINDOW_LOG_MAX)
+        .unwrap();
+    enc.write_all(plain).unwrap();
+    enc.finish().unwrap()
+}
+
 /// Build a scene "compressed resource with a LYING `adv.d`": the stream honestly
 /// decompresses into `plain`, but `declared_d` is declared.
 fn make_compressed_with_declared_d(
@@ -144,7 +157,7 @@ fn make_compressed_with_declared_d(
     sdu: usize,
 ) -> (ResourceAdvertisement, Vec<Vec<u8>>) {
     let random_hash = vec![0x11, 0x22, 0x33, 0x44];
-    let compressed = zstd::encode_all(plain, 19).unwrap();
+    let compressed = frame_within_window_cap(plain);
     let mut stream = random_hash.clone();
     stream.extend_from_slice(&compressed);
     let rhash = resource_hash(plain, &random_hash);
@@ -183,7 +196,7 @@ fn the_declared_size_bounds_the_decompression_ceiling() {
     // A value from the backlog measurement: declared 8 213 B.
     const DECLARED: usize = 8_213;
     const BOMB_PLAIN: usize = 4 * 1024 * 1024;
-    let bomb = zstd::encode_all(&vec![0u8; BOMB_PLAIN][..], 19).unwrap();
+    let bomb = frame_within_window_cap(&vec![0u8; BOMB_PLAIN]);
     assert!(
         bomb.len() <= DECLARED,
         "the bomb must fit into the declared {DECLARED} B, otherwise the scene is different"
@@ -989,4 +1002,61 @@ fn the_cap_names_the_price_of_one_receiver_before_the_first_byte() {
         honest < 128 * 1024,
         "the receiver holds {honest} B before the first byte — the ceiling on `t` no longer holds the price"
     );
+}
+
+/// TASK-325 F2: a 10-byte frame whose header asks for a 2^27 window made the
+/// decoder reserve 128 MiB before producing a byte. Anything above
+/// [`crate::consts::RESOURCE_WINDOW_LOG_MAX`] is refused as invalid.
+#[test]
+fn a_frame_asking_for_a_window_above_the_cap_is_refused() {
+    use std::io::Write;
+    let log = crate::consts::RESOURCE_WINDOW_LOG_MAX + 1;
+    let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    enc.window_log(log).unwrap();
+    enc.write_all(&[0x42u8; 1000]).unwrap();
+    let frame = enc.finish().unwrap();
+    assert!(
+        matches!(
+            decompress_bombguarded(&frame, decompress_ceiling(MAX_EFFICIENT_SIZE)),
+            Err(ReceiverError::Decompress(_))
+        ),
+        "a 2^{log} window was accepted"
+    );
+}
+
+/// The window cap must admit every honest frame: the largest segment the
+/// receiver accepts, compressed by the real sender, decodes under it.
+#[test]
+fn the_largest_honest_segment_decodes_under_the_window_cap() {
+    let largest = MAX_EFFICIENT_SIZE + crate::consts::DECOMPRESS_CEILING_SLACK;
+    let payload: Vec<u8> = (0..largest as u32).map(|x| (x % 251) as u8).collect();
+    let (stream, compressed) = crate::compress::auto_compress(&payload);
+    assert!(compressed, "a periodic payload compresses");
+    let restored = decompress_bombguarded(&stream, decompress_ceiling(MAX_EFFICIENT_SIZE));
+    assert!(
+        restored.as_deref() == Ok(&payload[..]),
+        "honest frame refused: {:?}",
+        restored.err()
+    );
+}
+
+/// TASK-324/325 F1: a legacy (v0.7) frame of 32 bytes made the legacy decoder
+/// allocate 92 MB past any window cap. zstd builds without `legacy`, so the
+/// magic is unknown.
+#[test]
+fn a_legacy_format_frame_is_refused_before_any_allocation() {
+    const LEGACY_V07: [u8; 32] = [
+        0x27, 0xb5, 0x2f, 0xfd, 0x00, 0x83, 0x4f, 0x00, 0x99, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x27,
+        0xd8, 0x51,
+    ];
+    match decompress_bombguarded(&LEGACY_V07, decompress_ceiling(MAX_EFFICIENT_SIZE)) {
+        Err(ReceiverError::Decompress(reason)) => {
+            assert!(
+                reason.contains("Unknown frame descriptor"),
+                "legacy decoder ran: {reason}"
+            )
+        }
+        other => panic!("legacy frame accepted: {other:?}"),
+    }
 }
