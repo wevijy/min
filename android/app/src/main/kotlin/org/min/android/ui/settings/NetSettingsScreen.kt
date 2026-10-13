@@ -128,13 +128,13 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     MinIcons.Wifi,
                     "Wi-Fi",
                     on = ui.wifiOn,
-                    onToggle = { nodeVm.setTransport(wifi = it, ble = ui.bleOn) },
+                    onToggle = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
                 )
                 TransportRow(
                     MinIcons.Bluetooth,
                     "Bluetooth",
                     on = ui.bleOn,
-                    onToggle = { nodeVm.setTransport(wifi = ui.wifiOn, ble = it) },
+                    onToggle = { nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = it) },
                 )
             }
 
@@ -152,7 +152,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     scope.launch {
                         withContext(Dispatchers.IO) { app.relayForwarding = want }
                         if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
-                            nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                            nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
                         }
                     }
                 }
@@ -173,12 +173,12 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                         linked = addr in linked,
                         onConnect = {
                             if (active) {
-                                nodeVm.disconnect(addr)
+                                nodeVm.transport.disconnect(addr)
                             } else if (nodeEndpointOf(addr) != null) {
                                 // The service expands the link into `host:port`
                                 // and takes `id` from it (NET-RENDEZVOUS item 3):
                                 // a fail-closed check of the node on the TCP leg.
-                                nodeVm.connect(addr)
+                                nodeVm.transport.connect(addr)
                             }
                         },
                         onDelete = { nodeToDelete = addr },
@@ -215,7 +215,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                                         app.propagationNodeHex = node.destinationHashHex
                                     }
                                     if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
-                                        nodeVm.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
+                                        nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
                                     }
                                 }
                             },
@@ -250,7 +250,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
             text = { Text(stringResource(R.string.net_node_delete_body)) },
             confirmButton = {
                 DialogPrimaryButton(stop = true, onClick = {
-                    if (addr in ui.activeNodes) nodeVm.disconnect(addr)
+                    if (addr in ui.activeNodes) nodeVm.transport.disconnect(addr)
                     nodes = nodes.filterNot { it == addr }
                     app.nodeAddresses = nodes
                     nodeToDelete = null

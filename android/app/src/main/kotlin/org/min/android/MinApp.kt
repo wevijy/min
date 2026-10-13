@@ -307,7 +307,7 @@ class MinApp : Application() {
      *
      * Lives in `config.toml`, not in an FFI command, because `node_loop` reads the
      * mode from `Config` at start: the setter writes the file, and applying it is a node
-     * restart ([org.min.android.service.NodeViewModel.setTransport] does a
+     * restart ([org.min.android.service.TransportActions.setTransport] does a
      * bare stop + `start_combined`, which rereads the config). A side
      * benefit over a runtime command: the setting survives a service restart on its own,
      * without a re-push (cf. [backgroundDelivery]).

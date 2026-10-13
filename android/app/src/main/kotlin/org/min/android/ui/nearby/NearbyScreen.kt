@@ -84,8 +84,8 @@ fun NearbyScreen(
                     TransportToggles(
                         wifiOn = ui.wifiOn,
                         bleOn = ui.bleOn,
-                        onWifi = { nodeVm.setTransport(wifi = it, ble = ui.bleOn) },
-                        onBle = { nodeVm.setTransport(wifi = ui.wifiOn, ble = it) },
+                        onWifi = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
+                        onBle = { nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = it) },
                     )
                 }
                 item {
