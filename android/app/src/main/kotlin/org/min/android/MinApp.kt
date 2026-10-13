@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
+import org.min.android.diag.CrashLog
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
 import org.min.android.recovery.RecoverySession

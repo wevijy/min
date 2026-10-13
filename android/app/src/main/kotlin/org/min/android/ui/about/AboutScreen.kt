@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import org.min.android.BuildConfig
-import org.min.android.CrashLog
+import org.min.android.diag.CrashLog
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
