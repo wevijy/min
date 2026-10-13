@@ -1143,7 +1143,7 @@ pub(super) async fn serve_sync_request<T: Transport>(
             // was
             // missing here. The stored row is removed only by the proof, so the envelope stays
             // available indefinitely, and every repeated `want` for the same `transient_id` opened
-            // ONE MORE transfer under a new `rhash`: a copy of the envelope and its bz2 stream in
+            // ONE MORE transfer under a new `rhash`: a copy of the envelope and its zstd stream in
             // `self.outgoing` (there is no cap there) live until `TxTick::Failed`, that is, a whole
             // retry cycle. A request for 16 ids weighs ~92 B and raised up to 16 transfers of
             // ~1 MiB each.

@@ -53,7 +53,7 @@ const DK: [u8; 64] = [0x91u8; 64];
 const LINK_ID: [u8; 16] = [0x2Du8; 16];
 
 /// An incompressible body — as in `resource_budget_is_cumulative.rs`, so that
-/// the declared size is not collapsed by bz2 and the transfer really is multi-part.
+/// the declared size is not collapsed by zstd and the transfer really is multi-part.
 fn incompressible(len: usize, seed: u32) -> Vec<u8> {
     let mut v = vec![0u8; len];
     let mut s = seed;

@@ -84,11 +84,6 @@ allow = [
   "Unicode-3.0",
   "MPL-2.0",
   "Unlicense",
-  # libbz2-rs-sys — bz2 compression in min-channel (RNS Buffer). The licence is
-  # a BSD-like permissive one, but the bzip2 project's own, so SPDX
-  # maps it to nothing familiar. Found by this config: it is not in NOTICE,
-  # i.e. the manual inventory over 345 packages missed it.
-  "bzip2-1.0.6",
 ]
 confidence-threshold = 0.9
 

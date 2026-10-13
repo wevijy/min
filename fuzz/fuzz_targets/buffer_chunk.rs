@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! TASK-78: Min's own bz2 entry points, `decompress_chunk` and a compressed
+//! Min's Buffer chunk entry points, `decompress_chunk` and a compressed
 //! `StreamDataMessage` through `RawChannelReader::on_message`. Both run the
-//! pure-Rust `libbz2-rs-sys` decoder on peer bytes.
+//! zstd decoder on peer bytes (TASK-324; the bz2 targets of TASK-78 are gone
+//! with bz2).
 //!
 //! Verdicts beyond "no panic":
 //! - the bomb guard: an accepted chunk is never longer than `MAX_CHUNK_LEN`;
 //! - the reader agrees with `decompress_chunk` on accept versus reject;
 //! - an accepted chunk survives Min's own encoder and decodes back unchanged.
 //!
-//! Run with `-rss_limit_mb=512 -malloc_limit_mb=64`: one decoder holds about
-//! 3.7 MB, so a larger single allocation means the guard did not bound it.
-//! Seeds: `fuzz/seeds/bz2/`.
+//! Run with `-rss_limit_mb=512 -malloc_limit_mb=64`: the window is capped at
+//! `CHUNK_WINDOW_LOG`, so a larger single allocation means a frame header
+//! got past the cap. Seeds: `fuzz/seeds/buffer_chunk/`.
 
 #![no_main]
 

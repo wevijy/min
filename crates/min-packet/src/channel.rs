@@ -14,7 +14,7 @@
 //! a REAL python-rns 1.2.5, `gen_channel_vectors.py`). Project wire red line:
 //! self-consistent Rust tests are not enough (SEC-2 lesson).
 //!
-//! **S1 boundary (deliberate deviation, NOT a wire feature):** bz2 (de)compression of
+//! **S1 boundary (deliberate deviation, NOT a wire feature):** (de)compression of
 //! `StreamDataMessage` is the Buffer layer (slice S4). Python's `StreamDataMessage.pack`
 //! does NOT compress by itself (compression happens in `RawChannelWriter.write`), so
 //! the framing codec is already correct: the `compressed` flag is passed up
@@ -109,14 +109,14 @@ impl Envelope {
 /// `StreamDataMessage` — a byte chunk of a stream over Channel (Buffer layer).
 ///
 /// Wire: `(stream_id&0x3FFF | eof?0x8000 | compressed?0x4000):u16-BE ‖ data`.
-/// S1: bz2 is NOT handled — `compressed` is passed through for Buffer (S4).
+/// S1: compression is NOT handled — `compressed` is passed through for Buffer (S4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamDataMessage {
     /// Stream id, at most [`STREAM_ID_MAX`] (14 bits).
     pub stream_id: u16,
     /// Set on the chunk that ends the stream.
     pub eof: bool,
-    /// Set when `data` is bz2-compressed; carried through, not acted on here.
+    /// Set when `data` is compressed; carried through, not acted on here.
     pub compressed: bool,
     /// The chunk bytes.
     pub data: Vec<u8>,
@@ -144,7 +144,7 @@ impl StreamDataMessage {
     }
 
     /// Parse wire bytes (`Buffer.py::StreamDataMessage.unpack`,
-    /// WITHOUT bz2 — see the S1 boundary in the module doc).
+    /// WITHOUT decompression — see the S1 boundary in the module doc).
     pub fn from_bytes(buf: &[u8]) -> Result<Self, ChannelCodecError> {
         if buf.len() < STREAM_HEADER_LEN {
             return Err(ChannelCodecError::StreamDataTooShort(buf.len()));

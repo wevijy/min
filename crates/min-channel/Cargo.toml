@@ -10,19 +10,9 @@ authors.workspace = true
 [dependencies]
 min-packet = { path = "../min-packet" }
 thiserror = { workspace = true }
-# bzip2 → backend `libbz2-rs-sys` (a PURE-RUST port of libbz2, NOT
-# C `bzip2-sys`; verified with `cargo tree`). It targets bit-parity with C
-# libbz2; byte identity with python-rns `bz2.compress` level 9
-# is EMPIRICALLY proven by a golden red-line (`buffer_compat.rs`).
-# Pure Rust ⇒ zero C toolchain/NDK (important for the Android cross-compile).
-# Decision 2026-05-17: keep pure Rust.
-#
-# THE VERSION IS PINNED EXACTLY (`=`), precedent `uniffi = "=0.32.2"`:
-# byte identity here is a PROPERTY OF A SPECIFIC BUILD of the compressor, not
-# a contract of its semver. With a caret requirement the guarantee would be held only by
-# `Cargo.lock`, and the very first `cargo update` could silently shift the compression
-# output without breaking a single type. [RNS-C2-S4a]
-bzip2 = "=0.6.1"
+# zstd: the same codec and version as min-resource (TASK-324, bz2 removed),
+# without the default `legacy` feature — see min-resource/Cargo.toml.
+zstd = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 hex = { workspace = true }

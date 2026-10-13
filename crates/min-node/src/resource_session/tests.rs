@@ -74,7 +74,7 @@ fn send_one(
     assert_eq!(got, payload, "the body must arrive byte-for-byte");
 }
 
-/// An incompressible body: bz2 would collapse a one-byte pattern into one part,
+/// An incompressible body: zstd would collapse a one-byte pattern into one part,
 /// and no window rounds would remain at all — the test would measure emptiness.
 fn incompressible(len: usize, seed: u32) -> Vec<u8> {
     let mut out = vec![0u8; len];
@@ -847,17 +847,17 @@ fn icl_does_not_touch_our_outgoing_send() {
     );
 }
 
-/// P2 (roadmap §4.3): a highly compressible Resource goes through bz2
+/// P2 (roadmap §4.3): a highly compressible Resource goes through zstd
 /// (`start_send` sets `c=true`) and is assembled byte-for-byte.
 /// A flag mismatch would give a hash-mismatch → `Corrupt` → pump
 /// would not converge; a successful round-trip validates the compress↔
 /// decompress seam across encryption/slicing.
 #[test]
-fn compressible_resource_roundtrips_via_bz2() {
+fn compressible_resource_roundtrips_via_zstd() {
     let dk = [0x77u8; 64];
     let mut a = ResourceLinkState::new(dk);
     let mut b = ResourceLinkState::new(dk);
-    // 20 KB of repetition → bz2 will compress it many times over (see the compress unit test).
+    // 20 KB of repetition → zstd will compress it many times over (see the compress unit test).
     let payload = vec![0xCDu8; 20_000];
     let (_h, adv) = a
         .start_send(&payload, &[2, 2, 2, 2], &[7, 7, 7, 7])

@@ -38,7 +38,7 @@ const DK: [u8; 64] = [0x7Au8; 64];
 const LINK_ID: [u8; 16] = [0x5Cu8; 16];
 
 /// An incompressible body of fixed size ⇒ a multi-part Resource, whose
-/// declared size (`adv.t`) does not collapse under bz2.
+/// declared size (`adv.t`) does not collapse under zstd.
 fn body() -> Vec<u8> {
     let mut v = vec![0u8; 8192];
     let mut s: u32 = 0x1234_5678;

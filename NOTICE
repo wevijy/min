@@ -22,7 +22,7 @@ Third-party dependencies
 
 The Rust dependency tree is permissive throughout. No crate imposes GPL or
 AGPL terms on this project: every package is available under MIT, Apache-2.0,
-BSD, CC0, ISC, Zlib, Unicode-3.0, MPL-2.0, or the bzip2 licence. (One transitive
+BSD, CC0, ISC, Zlib, Unicode-3.0, or MPL-2.0. (One transitive
 UEFI-target crate, r-efi, offers LGPL-2.1 as an alternative among MIT and
 Apache-2.0; the permissive option is taken, and the crate is not built for
 any platform this project targets. The one ISC-licensed crate, libloading,
@@ -86,8 +86,6 @@ Direct dependencies and their licenses:
       SQLCipher build; see the vendored-C note above)
     rmp (MessagePack)                          MIT
     zstd (bundled libzstd)                     BSD-3-Clause (crate and libzstd)
-    bzip2                                      MIT OR Apache-2.0
-      (its libbz2-rs-sys backend is bzip2-1.0.6, BSD-style)
     clap, anyhow, thiserror, hex, dirs, rand   MIT OR Apache-2.0
     openssl, tokio-openssl                     Apache-2.0 / MIT OR Apache-2.0
       (min-cli only: the `t1` TLS link profile; links the system OpenSSL.
@@ -125,7 +123,7 @@ not a workspace dependency and does not appear in any Cargo.toml). Every
 license string below is copied verbatim from the crate's own Cargo.toml
 `license` field as read by `cargo metadata`. No GPL or AGPL term appears
 anywhere in the resolved graph; the narrative summary above (MIT,
-Apache-2.0, BSD, ISC, CC0, Zlib, Unicode-3.0, MPL-2.0, bzip2-1.0.6, and the
+Apache-2.0, BSD, ISC, CC0, Zlib, Unicode-3.0, MPL-2.0, and the
 r-efi/LGPL-as-alternative case) covers the full set -- see the MPL-2.0 note
 above for the file-level-copyleft crates, and the vendored-C note at the top
 of this section for zstd-sys and libsqlite3-sys.
@@ -159,7 +157,6 @@ of this section for zstd-sys and libsqlite3-sys.
   block-buffer 0.10.4, 0.12.1 -- Apache-2.0 OR MIT
   bumpalo 3.20.3 -- Apache-2.0 OR MIT
   bytes 1.12.1 -- MIT
-  bzip2 0.6.1 -- Apache-2.0 OR MIT
   camino 1.2.6 -- Apache-2.0 OR MIT
   cargo-platform 0.3.3 -- Apache-2.0 OR MIT
   cargo_metadata 0.23.1 -- MIT
@@ -250,7 +247,6 @@ of this section for zstd-sys and libsqlite3-sys.
   keccak 0.2.2 -- Apache-2.0 OR MIT
   kem 0.3.0 -- Apache-2.0 OR MIT
   lazy_static 1.5.0 -- Apache-2.0 OR MIT
-  libbz2-rs-sys 0.2.5 -- bzip2-1.0.6
   libc 0.2.189 -- Apache-2.0 OR MIT
   libcrux-aead 0.0.9 -- Apache-2.0
   libcrux-aes 0.0.9 -- Apache-2.0

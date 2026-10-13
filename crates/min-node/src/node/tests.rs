@@ -2716,7 +2716,7 @@ mod node_helper_tests {
     /// `Want` arm, forty lines lower, had no filter at all. A stored
     /// row is removed only by a proof, so the envelope is available without limit, and
     /// each call put a `ResourceSender` into `outgoing` without a cap and held a copy
-    /// of the envelope with its bz2 stream until `TxTick::Failed` — a whole retry cycle.
+    /// of the envelope with its zstd stream until `TxTick::Failed` — a whole retry cycle.
     /// A request for 16 ids weighs about 92 B and raised up to 16 transfers of about 1 MiB each.
     ///
     /// The counter — `delivery_in_flight_ids().count()`: with a working filter 1,

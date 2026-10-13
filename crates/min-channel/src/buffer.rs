@@ -1,33 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-//! RNS `Buffer` — bz2 chunk primitives (RNS step S4a).
+//! RNS `Buffer` — chunk compression primitives (RNS step S4a).
 //!
 //! Reference: `python-rns/RNS/Buffer.py`:
-//! - `RawChannelWriter.write` (:243): `bz2.compress(__b[:n])` — libbz2 with
-//!   `compresslevel=9` (default `bz2.compress`, verified by `inspect.
-//!   signature`). The chunk algorithm (`COMPRESSION_TRIES` loop, `MAX_CHUNK_
-//!   LEN` clamp) = S4b (carry).
-//! - `StreamDataMessage.unpack` (:94-97): `BZ2Decompressor().decompress(
-//!   data, max_length=RawChannelWriter.MAX_CHUNK_LEN)`; then
-//!   `if not decompressor.eof: raise IOError("Decompressed buffer chunk
-//!   exceeds maximum legitimate size")` — decompression-bomb guard.
+//! - `RawChannelWriter.write` (:243) compresses a chunk; the chunk algorithm
+//!   (`COMPRESSION_TRIES` loop, `MAX_CHUNK_LEN` clamp) = S4b.
+//! - `StreamDataMessage.unpack` (:94-97) decompresses at most
+//!   `RawChannelWriter.MAX_CHUNK_LEN` and raises `IOError("Decompressed buffer
+//!   chunk exceeds maximum legitimate size")` past it — the bomb guard.
 //!
-//! **S4a scope: ONLY `compress_chunk`/`decompress_chunk` + bomb guard.**
-//! The reader's reassembly (`RawChannelReader`) and the writer's chunk algorithm =
-//! S4b/S4c. **Wire feature** (bz2 bytes travel over the Channel) → byte-exact
-//! golden against the REAL python-rns: `tests/interop/buffer_vectors.json`
-//! (the project's wire red line).
+//! **Codec: zstd, not bz2 (TASK-324).** Upstream uses bz2; Min's wire is not
+//! RNS-compatible since `WIRE-CRYPTO-2`, and Resource already compresses with
+//! zstd, so the project runs one compressor. The chunk algorithm, its
+//! constants and the bomb guard follow python unchanged; only the codec
+//! differs.
 //!
-//! **Backend (verified `cargo tree`):** `bzip2`=0.6 → `libbz2-rs-sys`
-//! — **pure-Rust port of libbz2, NOT the C `bzip2-sys`**. The port targets
-//! bit-parity with C libbz2; byte-identity with python-rns `bz2.
-//! compress` level 9 is proven EMPIRICALLY by the golden red line (6/6 incl.
-//! empty stream). The guarantee = "port + golden gate" (not "literally the same
-//! C"); risk is low, the hardening lever (version pin + extending the
-//! golden corpus) is the task `RNS-C2-S4a-BZ2-PIN`. Our
-//! decision 2026-05-17: keep pure Rust (zero C/NDK for Android).
+//! **A frame is peer input.** Besides the output limit, the decoder refuses a
+//! frame whose header asks for a window above [`CHUNK_WINDOW_LOG`]: zstd
+//! allocates the window from the header before it produces a byte, and its
+//! default ceiling is 128 MiB.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::Read;
 
 use min_packet::channel::StreamDataMessage;
 use thiserror::Error;
@@ -65,14 +58,27 @@ pub const MAX_BUFFER_LEN: usize = MAX_CHUNK_LEN * 64;
 /// (advisor #1: pin before transcription).
 pub const MAX_DATA_LEN: usize = 423;
 
+/// zstd level for outgoing chunks, the same as Resource's
+/// (`min_resource::compress::ZSTD_LEVEL`). A chunk is at most
+/// [`MAX_CHUNK_LEN`], so the top level costs little time.
+pub const CHUNK_ZSTD_LEVEL: i32 = 19;
+
+/// Largest window (log2) the decoder accepts from a peer's frame header. A
+/// legitimate chunk never needs more than its own size of window, and a chunk
+/// is at most [`MAX_CHUNK_LEN`].
+pub const CHUNK_WINDOW_LOG: u32 = 14;
+
+const _: () = assert!(1usize << CHUNK_WINDOW_LOG >= MAX_CHUNK_LEN);
+
 /// Why a Buffer stream chunk could not be written or read.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BufferError {
-    /// The bz2 encoder failed on an outgoing chunk.
-    #[error("bz2 compress failed: {0}")]
+    /// The zstd encoder failed on an outgoing chunk.
+    #[error("zstd compress failed: {0}")]
     Compress(String),
-    /// An incoming chunk flagged as compressed is not valid bz2.
-    #[error("bz2 decompress failed: {0}")]
+    /// An incoming chunk flagged as compressed is not a valid zstd frame, or
+    /// asks for a window above [`CHUNK_WINDOW_LOG`].
+    #[error("zstd decompress failed: {0}")]
     Decompress(String),
     /// Mirror of `Buffer.py:97` `raise IOError("Decompressed buffer chunk
     /// exceeds maximum legitimate size")`.
@@ -97,29 +103,25 @@ pub enum BufferError {
     },
 }
 
-/// bz2-compress a chunk. Equivalent of `bz2.compress(data)` from `Buffer.py:243`
-/// (`compresslevel=9`). Backend `libbz2-rs-sys` (pure-Rust port);
-/// byte-identity with python-rns C libbz2 level 9 — golden-locked
-/// (project red line, empirically 6/6).
+/// zstd-compress a chunk at [`CHUNK_ZSTD_LEVEL`]. The size is known, so the
+/// frame is single-segment and its window is the chunk size.
 pub fn compress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
-    let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
-    enc.write_all(data)
-        .map_err(|e| BufferError::Compress(e.to_string()))?;
-    enc.finish()
-        .map_err(|e| BufferError::Compress(e.to_string()))
+    zstd::bulk::compress(data, CHUNK_ZSTD_LEVEL).map_err(|e| BufferError::Compress(e.to_string()))
 }
 
-/// bz2-decompress a chunk with the decompression-bomb guard. Mirror of
+/// Decompress a chunk with the decompression-bomb guard. Mirror of
 /// `StreamDataMessage.unpack` (`Buffer.py:94-97`): return ≤
 /// [`MAX_CHUNK_LEN`] bytes; if the stream continues past the limit —
 /// [`BufferError::ChunkTooLarge`] (python `if not decompressor.eof`).
 ///
-/// Honest boundary: python checks exactly `decompressor.eof`; we
-/// reject strictly `> MAX_CHUNK_LEN` (a legitimate writer always compresses
-/// ≤ `MAX_CHUNK_LEN` input → the decompressed chunk ≤ the limit; the security intent of the
-/// bomb guard is kept verbatim).
+/// The limit is counted on the output, not taken from the frame header: a
+/// streamed frame declares no size. Bytes after the frame are read as the
+/// next frame, so trailing garbage is [`BufferError::Decompress`].
 pub fn decompress_chunk(data: &[u8]) -> Result<Vec<u8>, BufferError> {
-    let mut dec = bzip2::read::BzDecoder::new(data);
+    let mut dec = zstd::stream::read::Decoder::with_buffer(data)
+        .map_err(|e| BufferError::Decompress(e.to_string()))?;
+    dec.window_log_max(CHUNK_WINDOW_LOG)
+        .map_err(|e| BufferError::Decompress(e.to_string()))?;
     let mut out = vec![0u8; MAX_CHUNK_LEN];
     let mut filled = 0;
     while filled < MAX_CHUNK_LEN {
@@ -232,7 +234,7 @@ impl RawChannelWriter {
 /// (RNS step S4c). Sans-io: the caller (driver) routes decoded S1-codec
 /// `StreamDataMessage` into [`on_message`](Self::on_message), then pulls
 /// [`read`](Self::read). **NOT a wire feature** (no bytes are emitted outward;
-/// codec bytes are locked by S1, bz2 — S4a, writer — S4b) → verification =
+/// codec bytes are locked by S1, the chunk codec — S4a, writer — S4b) → verification =
 /// transcribed invariants of `Buffer.py:150-170` (behavioural
 /// interop parity, honest boundary as S2a/S2b).
 ///
@@ -266,7 +268,7 @@ impl RawChannelReader {
     /// OURS (`stream_id` matched): decompress when `compressed`,
     /// `_buffer.extend(data)`, `eof |= message.eof`, return
     /// `Ok(Some(available_bytes))`. A foreign stream → `Ok(None)` (python
-    /// `return False`; the caller routes further/ignores). Broken bz2 →
+    /// `return False`; the caller routes further/ignores). A broken frame →
     /// `Err` (python's `unpack` would have raised — we do not silently accept).
     ///
     /// Two rejections that upstream does NOT have:
@@ -385,9 +387,12 @@ mod tests {
 
     #[test]
     fn empty_input_roundtrips() {
-        // python `bz2.compress(b"")` — a valid empty bz2 stream.
+        // An empty chunk is still a whole frame: magic, header, empty block.
         let c = compress_chunk(&[]).expect("compress empty");
-        assert!(!c.is_empty(), "bz2 of empty input still has header/footer");
+        assert!(
+            !c.is_empty(),
+            "a zstd frame of empty input still has a header"
+        );
         assert_eq!(
             decompress_chunk(&c).expect("decompress empty"),
             Vec::<u8>::new()
@@ -404,7 +409,13 @@ mod tests {
             "compressed bomb is compact ({} B), decompressed = 4*limit",
             bomb.len()
         );
-        assert_eq!(decompress_chunk(&bomb), Err(BufferError::ChunkTooLarge));
+        // Our encoder declares the size, so the header's window (64 KiB)
+        // trips first; a streamed bomb that declares none hits the output
+        // limit instead (`tests/buffer_zstd_guard.rs`).
+        assert!(matches!(
+            decompress_chunk(&bomb),
+            Err(BufferError::Decompress(_))
+        ));
     }
 
     #[test]
@@ -441,8 +452,16 @@ mod tests {
     fn s4b_incompressible_over_max_data_len_is_truncated_raw() {
         // Incompressible (pseudo-random) > MAX_DATA_LEN ⇒ raw,
         // truncated to MAX_DATA_LEN, processed = MAX_DATA_LEN.
-        let blob: Vec<u8> = (0..2000u32)
-            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        // xorshift64: a multiplicative hash of the index has structure zstd
+        // finds (it compressed below the segment), a real PRNG has none.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let blob: Vec<u8> = (0..2000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 56) as u8
+            })
             .collect();
         let w = RawChannelWriter::new(1);
         let (msg, processed) = w.write_chunk(&blob).unwrap();

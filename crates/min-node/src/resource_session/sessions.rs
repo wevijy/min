@@ -50,7 +50,7 @@ impl ResourceLinkState {
         prefix_random: &[u8],
         resource_random: &[u8],
     ) -> Result<(Vec<u8>, OutPacket), String> {
-        // P2 (roadmap §4.3): conditional bz2 by RNS semantics (we compress only
+        // P2 (roadmap §4.3): conditional zstd by RNS semantics (we compress only
         // if it pays off). Byte-compatible — the receiver already decompresses by
         // the `c` flag; the hash is computed over the raw `data` on both sides.
         let (stream, compressed) = min_resource::compress::auto_compress(data);
@@ -84,7 +84,7 @@ impl ResourceLinkState {
         let stream_nonce = min_resource::hash::resource_hash(data, resource_random);
         let (mut sender, adv) = ResourceSender::new(
             data,   // original (for resource_hash — over the raw)
-            stream, // payload_stream: bz2 or raw
+            stream, // payload_stream: zstd or raw
             compressed,
             prefix_random,
             resource_random,

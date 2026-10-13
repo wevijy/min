@@ -12,7 +12,10 @@ min-packet = { path = "../min-packet" }
 min-identity = { path = "../min-identity" }
 min-crypto = { path = "../min-crypto" }
 thiserror = { workspace = true }
-zstd = "0.14"
+# No default features: the default `legacy` decodes pre-1.0 frames, whose
+# decoders ignore the window limit (92 MB from a 32-byte frame, TASK-324).
+# Features unify, so every crate that depends on zstd must drop it.
+zstd = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 hex = { workspace = true }

@@ -18,11 +18,10 @@
 //! rules of `Channel.py` verbatim (cited) — behavioural interop parity,
 //! honest boundary like SEC-1 at-rest "logic-locked, not wire".
 //!
-//! Module [`buffer`] (S4) — bz2 chunk primitives on top of the Channel (RNS
-//! `Buffer.py`). S4a: compress/decompress — **wire feature** (bz2 bytes
-//! travel on the wire) → byte-exact golden vs the REAL python-rns
-//! (backend `libbz2-rs-sys` = pure-Rust port of libbz2, NOT C; bit-parity
-//! proven by golden 6/6). Chunk algorithm/reader = S4b/S4c (carry).
+//! Module [`buffer`] (S4) — chunk primitives on top of the Channel (RNS
+//! `Buffer.py`). S4a: compress/decompress with zstd, where upstream uses bz2
+//! (TASK-324); the bomb guard follows python. Chunk algorithm/reader =
+//! S4b/S4c.
 
 #![warn(missing_docs)]
 
