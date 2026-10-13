@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
-import org.min.android.encodeAvatar
+import org.min.android.media.encodeAvatar
 import org.min.android.MinApp
 import org.min.android.store.ProfileStore
 import org.min.android.R

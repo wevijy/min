@@ -215,7 +215,7 @@ fun Bubble(
                                     // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: the bytes
                                     // arrived over the network; without Options the allocation went
                                     // by the sizes from the header.
-                                    org.min.android.ImageAttachment
+                                    org.min.android.media.ImageAttachment
                                         .decodeInbound(bytes)
                                         ?.asImageBitmap()
                                 }.getOrNull()
