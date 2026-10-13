@@ -140,6 +140,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         image_type: image.as_ref().map(|(t, _)| t.as_str()),
         file_name: f0.map(|(n, _)| n.as_bytes()),
         file_bytes: f0.map(|(_, b)| b.as_slice()),
+        file_id: None,
     }) {
         Ok(id) => id,
         Err(e) => {

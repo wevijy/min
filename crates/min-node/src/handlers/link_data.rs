@@ -188,6 +188,7 @@ fn store_verified_carried(
                     file_name: f0.map(|(n, _)| n.as_bytes()),
                     file_bytes: f0.map(|(_, b)| b.as_slice()),
                     msg_hash: Some(&msg_hash),
+                    file_id: None,
                 }) {
                     Ok(Some(_inbox_id)) => {}
                     // A copy is already in the inbox (direct delivery + an offline envelope from

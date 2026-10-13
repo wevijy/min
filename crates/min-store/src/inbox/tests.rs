@@ -52,6 +52,7 @@ fn insert_full_roundtrips_all_fields() {
             file_name: Some(b"doc.pdf"),
             file_bytes: Some(b"%PDF-1.4"),
             msg_hash: None,
+            file_id: None,
         })
         .unwrap()
         .expect("a fresh row is not a duplicate");
@@ -95,6 +96,7 @@ fn dedup_row(content: &'static [u8], hash: Option<&'static [u8; 16]>) -> InboxIn
         file_name: None,
         file_bytes: None,
         msg_hash: hash,
+        file_id: None,
     }
 }
 
@@ -172,6 +174,7 @@ fn insert_full_locked_writes_nothing() {
             file_name: None,
             file_bytes: None,
             msg_hash: None,
+            file_id: None,
         });
         assert!(matches!(r, Err(StoreError::Locked)));
         let n: i64 = store
@@ -473,6 +476,7 @@ fn inbox_list_lite_omits_bytes_keeps_size() {
             file_name: Some(b"doc.pdf"),
             file_bytes: Some(b"%PDF-data!"), // 10 bytes
             msg_hash: None,
+            file_id: None,
         })
         .unwrap();
 
@@ -514,6 +518,7 @@ fn inbox_get_attachment_roundtrip_and_missing() {
             file_name: Some(b"a.bin"),
             file_bytes: Some(b"file-bytes"),
             msg_hash: None,
+            file_id: None,
         })
         .unwrap();
 
@@ -955,4 +960,52 @@ fn plain_reactions_and_image_type_under_a_dek_are_refused() {
     }
     drop(store);
     let _ = std::fs::remove_file(&path);
+}
+
+/// TASK-331 (plan `large-files.md` §8): an attachment over the cap at insert
+/// is an error and no row appears. It used to drop the attachment silently
+/// and keep the text, so the user saw a message whose file had vanished.
+#[test]
+fn insert_full_with_oversized_attachment_is_an_error() {
+    use crate::MAX_ATTACH_BYTES;
+    let store = Store::open_in_memory().unwrap();
+    let big = vec![0u8; MAX_ATTACH_BYTES + 1];
+    let image = InboxInsertFull {
+        image_bytes: Some(&big),
+        image_type: Some("png"),
+        ..dedup_row(b"caption", Some(&[0x51; 16]))
+    };
+    let file = InboxInsertFull {
+        file_name: Some(b"f.bin"),
+        file_bytes: Some(&big),
+        ..dedup_row(b"caption", Some(&[0x52; 16]))
+    };
+    for (what, row) in [("image", image), ("file", file)] {
+        let err = store.inbox_insert_full(row).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StoreError::AttachmentTooLarge { size, max }
+                    if size == MAX_ATTACH_BYTES + 1 && max == MAX_ATTACH_BYTES
+            ),
+            "{what}: {err:?}"
+        );
+    }
+    assert!(store.inbox_list(10).unwrap().is_empty());
+    let at_cap = vec![0u8; MAX_ATTACH_BYTES];
+    store
+        .inbox_insert_full(InboxInsertFull {
+            file_name: Some(b"f.bin"),
+            file_bytes: Some(&at_cap),
+            ..dedup_row(b"caption", Some(&[0x53; 16]))
+        })
+        .unwrap()
+        .expect("the control row at the cap is stored");
+    assert_eq!(
+        store.inbox_list(10).unwrap()[0]
+            .file_bytes
+            .as_deref()
+            .map(<[u8]>::len),
+        Some(MAX_ATTACH_BYTES)
+    );
 }

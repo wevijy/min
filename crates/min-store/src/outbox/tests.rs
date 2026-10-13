@@ -512,6 +512,7 @@ fn insert_full_roundtrips_all_fields() {
             image_type: Some("png"),
             file_name: Some(b"a.bin"),
             file_bytes: Some(b"\x00\x01\x02"),
+            file_id: None,
         })
         .unwrap();
     let e = store.outbox_get(id).unwrap().unwrap();
@@ -564,6 +565,7 @@ fn outbox_list_lite_omits_bytes_keeps_size() {
             image_type: Some("png"),
             file_name: Some(b"x.bin"),
             file_bytes: Some(b"%PDF-data!"), // 10
+            file_id: None,
         })
         .unwrap();
 
@@ -604,6 +606,7 @@ fn outbox_get_attachment_roundtrip_and_missing() {
             image_type: Some("jpg"),
             file_name: Some(b"a.bin"),
             file_bytes: Some(b"file-bytes"),
+            file_id: None,
         })
         .unwrap();
 
@@ -692,6 +695,7 @@ fn payload_kind_is_what_the_writer_said_on_every_read_path() {
         image_type: None,
         file_name: None,
         file_bytes: None,
+        file_id: None,
     };
     let raw = store
         .outbox_insert_full(full("sid-raw", PayloadKind::RawLxmf))
@@ -1699,6 +1703,7 @@ fn awaiting<'a>(send_id: &'a str, dest: [u8; ADDRESS_LEN], body: &'a str) -> Out
         image_type: None,
         file_name: None,
         file_bytes: None,
+        file_id: None,
     }
 }
 
@@ -1796,6 +1801,7 @@ fn control_arm_insert_full_still_lands_in_pending() {
             image_type: None,
             file_name: None,
             file_bytes: None,
+            file_id: None,
         })
         .unwrap();
     let pending = store.outbox_list_pending(2000, 10).unwrap();
@@ -1808,5 +1814,68 @@ fn awaiting_transport_status_roundtrips_through_text() {
     assert_eq!(
         Status::parse(Status::AwaitingTransport.as_str()),
         Some(Status::AwaitingTransport)
+    );
+}
+
+/// TASK-331 (plan `large-files.md` §8): an attachment over the cap at insert
+/// is an error and no row appears; the send path turns it into a failed
+/// receipt. It used to drop the attachment silently and send the text alone.
+#[test]
+fn insert_full_with_oversized_attachment_is_an_error() {
+    use crate::{StoreError, MAX_ATTACH_BYTES};
+    let store = Store::open_in_memory().unwrap();
+    let big = vec![0u8; MAX_ATTACH_BYTES + 1];
+    let at_cap = vec![0u8; MAX_ATTACH_BYTES];
+    let row =
+        |send_id, image: Option<&'static [u8]>, file: Option<&'static [u8]>| OutboxInsertFull {
+            send_id,
+            dest_hash: [0x5D; ADDRESS_LEN],
+            payload: b"bytes",
+            payload_kind: PayloadKind::RawLxmf,
+            title: None,
+            content: b"body",
+            now_ms: 1000,
+            expires_at_ms: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: None,
+            image_bytes: image,
+            image_type: image.map(|_| "png"),
+            file_name: file.map(|_| &b"f.bin"[..]),
+            file_bytes: file,
+            file_id: None,
+        };
+    let big: &'static [u8] = big.leak();
+    let at_cap: &'static [u8] = at_cap.leak();
+    for (what, insert) in [
+        ("image", row("sid-img", Some(big), None)),
+        ("file", row("sid-file", None, Some(big))),
+    ] {
+        let err = store.outbox_insert_full(insert).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StoreError::AttachmentTooLarge { size, max }
+                    if size == MAX_ATTACH_BYTES + 1 && max == MAX_ATTACH_BYTES
+            ),
+            "{what}: {err:?}"
+        );
+    }
+    let err = store
+        .outbox_insert_awaiting_transport(row("sid-wait", None, Some(big)))
+        .unwrap_err();
+    assert!(matches!(err, StoreError::AttachmentTooLarge { .. }));
+    assert!(store.outbox_list(10).unwrap().is_empty());
+    let id = store
+        .outbox_insert_full(row("sid-cap", None, Some(at_cap)))
+        .unwrap();
+    assert_eq!(
+        store
+            .outbox_get(id)
+            .unwrap()
+            .unwrap()
+            .file_bytes
+            .as_deref()
+            .map(<[u8]>::len),
+        Some(MAX_ATTACH_BYTES)
     );
 }

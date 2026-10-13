@@ -36,6 +36,7 @@ mod cipher;
 pub(crate) mod contact;
 pub(crate) mod editdel;
 pub(crate) mod ephemeral;
+pub mod files;
 pub(crate) mod group_inbox;
 pub(crate) mod group_prejoin;
 pub(crate) mod hold_spool;
@@ -95,8 +96,9 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     /// PROD-STORE-RETENTION: an attachment (`image_bytes`/`file_bytes`) exceeds
     /// [`MAX_ATTACH_BYTES`]. The write is rejected before seal/INSERT, so an oversized
-    /// blob never reaches disk (guard against unbounded growth / OOM). The caller (node)
-    /// warns and skips the attachment; the message text/title is kept.
+    /// blob never reaches disk (guard against unbounded growth / OOM). An insert
+    /// with one is refused whole (TASK-331): the send path reports a failed
+    /// receipt, the receive path stores nothing, and no file vanishes silently.
     #[error("attachment too large: {size} bytes (max {max})")]
     AttachmentTooLarge {
         /// Length of the rejected blob, in bytes.
@@ -121,6 +123,25 @@ pub enum StoreError {
         table: &'static str,
         /// What is wrong with it.
         detail: String,
+    },
+    /// TASK-331: a sealed file failed to seal or open: a chunk that does not
+    /// authenticate, a length that does not match the recorded size.
+    #[error("file seal: {0}")]
+    FileSeal(#[from] min_crypto::file_seal::FileSealError),
+    /// TASK-331: no `files` row has this id.
+    #[error("no such file")]
+    FileNotFound,
+    /// TASK-331: an in-memory store has no files directory.
+    #[error("store has no files directory (in-memory)")]
+    NoFilesDir,
+    /// TASK-331: a range read asked for more than [`files::FILE_READ_MAX`]
+    /// bytes at once; reading a gigabyte into the heap is what files avoid.
+    #[error("file read of {len} bytes over the cap {max}")]
+    FileReadTooLarge {
+        /// Bytes asked for.
+        len: u64,
+        /// The cap, [`files::FILE_READ_MAX`].
+        max: u64,
     },
 }
 
@@ -244,7 +265,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 46;
+pub const LATEST_SCHEMA_VERSION: i64 = 47;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -362,6 +383,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         46,
         include_str!("migrations/0046_drop_at_rest_reseal_pending.sql"),
     ),
+    (47, include_str!("migrations/0047_files.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies

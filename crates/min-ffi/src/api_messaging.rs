@@ -129,6 +129,7 @@ impl NodeApi {
                 image_type: image.as_ref().map(|a| a.name.as_str()),
                 file_name: first_file.map(|f| f.name.as_bytes()),
                 file_bytes: first_file.map(|f| f.bytes.as_slice()),
+                file_id: None,
             })
             .map_err(|e| FfiError::Store(e.to_string()))?;
         Ok(send_id)

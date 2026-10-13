@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use min_identity::ADDRESS_LEN;
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::inbox::InboxInsertFull;
+use crate::outbox::{OutboxInsertFull, PayloadKind};
+
+const DEK: [u8; 32] = [0x44; 32];
+const NOW: i64 = 1_800_000_000_000;
+
+fn db_path(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "min-store-files-{tag}-{}-{n}.db",
+        std::process::id()
+    ))
+}
+
+/// Removes the database and its files directory when the test ends.
+struct Scene {
+    db: PathBuf,
+    store: Store,
+}
+
+impl Scene {
+    fn new(tag: &str) -> Self {
+        let db = db_path(tag);
+        let store = Store::open(&db, Some(DEK)).unwrap();
+        Self { db, store }
+    }
+
+    fn dir(&self) -> PathBuf {
+        files_dir_for(&self.db)
+    }
+
+    fn import(&self, plain: &[u8], name: &str) -> SealedFile {
+        let sealed = seal_into_dir(&self.dir(), plain).unwrap();
+        self.store
+            .file_insert(&sealed, name, "application/octet-stream", NOW)
+            .unwrap();
+        sealed
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.dir());
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = self.db.as_os_str().to_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(name));
+        }
+    }
+}
+
+fn plaintext(len: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+fn inbox_row<'a>(id: &'a [u8; 32], ts: f64) -> InboxInsertFull<'a> {
+    InboxInsertFull {
+        from_hash: [7; ADDRESS_LEN],
+        title: None,
+        content: b"see file",
+        received_at_ms: NOW,
+        expires_at_ms: None,
+        reply_quote: None,
+        lxmf_timestamp_f64: Some(ts),
+        image_bytes: None,
+        image_type: None,
+        file_name: None,
+        file_bytes: None,
+        msg_hash: None,
+        file_id: Some(id),
+    }
+}
+
+fn outbox_row<'a>(id: &'a [u8; 32], send_id: &'a str, ts: f64) -> OutboxInsertFull<'a> {
+    OutboxInsertFull {
+        send_id,
+        dest_hash: [8; ADDRESS_LEN],
+        payload: b"wire",
+        payload_kind: PayloadKind::RawLxmf,
+        title: None,
+        content: b"see file",
+        now_ms: NOW,
+        expires_at_ms: None,
+        reply_quote: None,
+        lxmf_timestamp_f64: Some(ts),
+        image_bytes: None,
+        image_type: None,
+        file_name: None,
+        file_bytes: None,
+        file_id: Some(id),
+    }
+}
+
+fn sealed_on_disk(dir: &Path, id: &[u8; 32]) -> bool {
+    sealed_path(dir, id).exists()
+}
+
+#[test]
+fn files_dir_is_named_after_the_database_and_absent_in_memory() {
+    assert_eq!(
+        files_dir_for(Path::new("/x/messages.db")),
+        PathBuf::from("/x/messages.db-files")
+    );
+    let store = Store::open_in_memory().unwrap();
+    assert!(matches!(store.files_dir(), Err(StoreError::NoFilesDir)));
+    assert_eq!(store.files_gc(NOW).unwrap(), 0);
+}
+
+#[test]
+fn import_then_read_every_window_across_chunk_edges() {
+    let scene = Scene::new("read");
+    let chunk = FILE_CHUNK_LEN as usize;
+    let plain = plaintext(3 * chunk + 123);
+    let sealed = scene.import(&plain, "report.pdf");
+    assert_eq!(sealed.size, plain.len() as u64);
+    assert_eq!(
+        sealed.content_hash,
+        <[u8; 32]>::from(Sha256::digest(&plain))
+    );
+
+    let info = scene.store.file_info(&sealed.file_id).unwrap().unwrap();
+    assert_eq!(info.name, "report.pdf");
+    assert_eq!(info.mime, "application/octet-stream");
+    assert_eq!(info.size, plain.len() as u64);
+    assert_eq!(info.chunk_len, FILE_CHUNK_LEN);
+    assert_eq!(info.content_hash, sealed.content_hash);
+
+    for (offset, len) in [
+        (0, plain.len()),
+        (0, 1),
+        (chunk - 1, 2),
+        (chunk, chunk),
+        (2 * chunk - 5, chunk + 10),
+        (plain.len() - 1, 1),
+        (plain.len(), 0),
+    ] {
+        let got = scene
+            .store
+            .file_read(&sealed.file_id, offset as u64, len as u64)
+            .unwrap();
+        assert_eq!(got, &plain[offset..offset + len], "{offset}+{len}");
+    }
+}
+
+/// D5: what sits on disk opens only with the DEK: the sealed file holds no
+/// run of the plaintext, and the row holds neither the key nor the name.
+#[test]
+fn nothing_on_disk_reads_without_the_dek() {
+    let scene = Scene::new("at-rest");
+    let plain = plaintext(100_000);
+    let sealed = scene.import(&plain, "secret-name.txt");
+    let disk = std::fs::read(sealed_path(&scene.dir(), &sealed.file_id)).unwrap();
+    assert_eq!(
+        disk.len() as u64,
+        file_seal::sealed_len(plain.len() as u64, FILE_CHUNK_LEN)
+    );
+    assert!(!disk.windows(32).any(|w| w == &plain[1000..1032]));
+
+    let (key, name): (Vec<u8>, Vec<u8>) = scene
+        .store
+        .conn
+        .query_row(
+            "SELECT file_key, name FROM files WHERE file_id = ?1",
+            params![&sealed.file_id[..]],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(min_crypto::at_rest::is_sealed(&key));
+    assert!(!key.windows(32).any(|w| w == &sealed.file_key[..]));
+    assert!(min_crypto::at_rest::is_sealed(&name));
+    assert!(!name.windows(6).any(|w| w == b"secret"));
+}
+
+#[test]
+fn reads_refuse_unknown_files_and_oversized_windows() {
+    let scene = Scene::new("refuse");
+    let sealed = scene.import(&plaintext(10), "a");
+    assert!(matches!(
+        scene.store.file_read(&[0; 32], 0, 1),
+        Err(StoreError::FileNotFound)
+    ));
+    assert!(matches!(
+        scene.store.file_read(&sealed.file_id, 0, FILE_READ_MAX + 1),
+        Err(StoreError::FileReadTooLarge { .. })
+    ));
+    assert!(matches!(
+        scene.store.file_read(&sealed.file_id, 5, 6),
+        Err(StoreError::FileSeal(_))
+    ));
+    assert!(scene.store.file_info(&[0; 32]).unwrap().is_none());
+}
+
+/// A byte changed on disk is caught by the chunk's tag, not returned.
+#[test]
+fn a_tampered_file_fails_to_read() {
+    let scene = Scene::new("tamper");
+    let sealed = scene.import(&plaintext(1000), "a");
+    let path = sealed_path(&scene.dir(), &sealed.file_id);
+    let mut disk = std::fs::read(&path).unwrap();
+    disk[10] ^= 1;
+    std::fs::write(&path, disk).unwrap();
+    assert!(matches!(
+        scene.store.file_read(&sealed.file_id, 0, 10),
+        Err(StoreError::FileSeal(_))
+    ));
+}
+
+/// The file lives while a message that is not deleted names it: an inbox
+/// copy and an outbox copy each hold it, and it goes with the last one.
+#[test]
+fn the_file_goes_with_its_last_live_message() {
+    let scene = Scene::new("refs");
+    let sealed = scene.import(&plaintext(5000), "a");
+    let id = sealed.file_id;
+    let later = NOW + UNREFERENCED_GRACE_MS + 1;
+    scene
+        .store
+        .inbox_insert_full(inbox_row(&id, 1.0))
+        .unwrap()
+        .unwrap();
+    scene
+        .store
+        .outbox_insert_full(outbox_row(&id, "sid-1", 2.0))
+        .unwrap();
+
+    assert_eq!(scene.store.files_gc(later).unwrap(), 0);
+    scene
+        .store
+        .inbox_set_deleted([7; ADDRESS_LEN], 1.0, NOW)
+        .unwrap();
+    assert_eq!(
+        scene.store.files_gc(later).unwrap(),
+        0,
+        "the outbox copy holds it"
+    );
+    assert!(sealed_on_disk(&scene.dir(), &id));
+
+    scene
+        .store
+        .outbox_set_deleted([8; ADDRESS_LEN], 2.0, NOW)
+        .unwrap();
+    assert_eq!(scene.store.files_gc(later).unwrap(), 1);
+    assert!(scene.store.file_info(&id).unwrap().is_none());
+    assert!(!sealed_on_disk(&scene.dir(), &id));
+}
+
+/// A file sealed for a compose not yet sent is kept for the grace, then swept.
+#[test]
+fn an_unattached_file_is_kept_for_the_grace_then_swept() {
+    let scene = Scene::new("grace");
+    let sealed = scene.import(&plaintext(10), "a");
+    assert_eq!(
+        scene
+            .store
+            .files_gc(NOW + UNREFERENCED_GRACE_MS - 1)
+            .unwrap(),
+        0
+    );
+    assert!(sealed_on_disk(&scene.dir(), &sealed.file_id));
+    assert_eq!(
+        scene.store.files_gc(NOW + UNREFERENCED_GRACE_MS).unwrap(),
+        1
+    );
+    assert!(!sealed_on_disk(&scene.dir(), &sealed.file_id));
+}
+
+#[test]
+fn delete_if_unreferenced_spares_a_referenced_file() {
+    let scene = Scene::new("delete");
+    let held = scene.import(&plaintext(10), "held");
+    let loose = scene.import(&plaintext(10), "loose");
+    scene
+        .store
+        .outbox_insert_full(outbox_row(&held.file_id, "sid-h", 1.0))
+        .unwrap();
+    assert!(!scene
+        .store
+        .file_delete_if_unreferenced(&held.file_id)
+        .unwrap());
+    assert!(sealed_on_disk(&scene.dir(), &held.file_id));
+    assert!(scene
+        .store
+        .file_delete_if_unreferenced(&loose.file_id)
+        .unwrap());
+    assert!(!sealed_on_disk(&scene.dir(), &loose.file_id));
+    assert!(scene.store.file_info(&loose.file_id).unwrap().is_none());
+    assert!(!scene
+        .store
+        .file_delete_if_unreferenced(&loose.file_id)
+        .unwrap());
+}
+
+fn age(path: &Path, by: Duration) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - by)
+        .unwrap();
+}
+
+/// Files with no row (a crash between unlink and row, or mid-seal) are swept
+/// once old; young ones may belong to a seal still running and stay, as do
+/// files of another kind and files a row names.
+#[test]
+fn the_sweep_takes_old_rowless_files_only() {
+    let scene = Scene::new("sweep");
+    let kept = scene.import(&plaintext(10), "kept");
+    scene
+        .store
+        .outbox_insert_full(outbox_row(&kept.file_id, "sid-k", 1.0))
+        .unwrap();
+    let dir = scene.dir();
+    let old = Duration::from_millis(UNREFERENCED_GRACE_MS as u64 + 60_000);
+    let orphan = dir.join(format!("{}.mnf", "ab".repeat(32)));
+    let part = dir.join(format!("{}.part", "cd".repeat(32)));
+    let young = dir.join(format!("{}.part", "ef".repeat(32)));
+    let other = dir.join("notes.txt");
+    for path in [&orphan, &part, &young, &other] {
+        std::fs::write(path, b"x").unwrap();
+    }
+    for path in [&orphan, &part, &other, &sealed_path(&dir, &kept.file_id)] {
+        age(path, old);
+    }
+    scene.store.files_gc(NOW).unwrap();
+    assert!(!orphan.exists() && !part.exists(), "old rowless files go");
+    assert!(young.exists(), "a young .part may be a seal in progress");
+    assert!(other.exists(), "not ours to sweep");
+    assert!(sealed_on_disk(&dir, &kept.file_id), "a row names it");
+}
+
+#[test]
+fn a_locked_store_records_nothing() {
+    let mut scene = Scene::new("locked");
+    let sealed = seal_into_dir(&scene.dir(), &plaintext(10)[..]).unwrap();
+    scene.store.lock();
+    assert!(matches!(
+        scene.store.file_insert(&sealed, "a", "b", NOW),
+        Err(StoreError::Locked)
+    ));
+    let rows: i64 = scene
+        .store
+        .conn
+        .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// A source that fails mid-file leaves no file behind, partial or whole.
+#[test]
+fn a_failed_seal_leaves_nothing() {
+    struct Breaks(usize);
+    impl Read for Breaks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::other("source broke"));
+            }
+            let n = buf.len().min(self.0);
+            buf[..n].fill(1);
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+    let scene = Scene::new("broken");
+    assert!(matches!(
+        seal_into_dir(&scene.dir(), Breaks(200_000)),
+        Err(StoreError::FileSeal(_))
+    ));
+    let left = std::fs::read_dir(scene.dir()).unwrap().count();
+    assert_eq!(left, 0);
+}

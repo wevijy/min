@@ -385,6 +385,7 @@ pub(super) fn drain_inbound_spool_sync(
             file_name: rec.file.as_ref().map(|(n, _)| n.as_bytes()),
             file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
             msg_hash: rec.msg_hash.as_ref(),
+            file_id: None,
         }) {
             // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `Ok(None)` means we have already
             // stored this copy (both arrived while the app was minimised). The spool row

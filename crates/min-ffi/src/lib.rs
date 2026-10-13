@@ -69,6 +69,7 @@ use zeroize::Zeroizing;
 uniffi::setup_scaffolding!();
 
 mod api_device;
+mod api_files;
 mod api_groups;
 mod api_history;
 mod api_identity;
@@ -86,6 +87,7 @@ mod identity_files;
 mod pending_drain;
 mod tcp_peer;
 mod tls;
+pub use api_files::ImportedFile;
 use backup_bundle::*;
 pub use backup_bundle::{backup_export, backup_import_apply, backup_import_parse, BackupContent};
 use ble_auth::*;
@@ -1453,3 +1455,7 @@ mod start_drop_orphan_tests;
 /// the only worker, and gets steps while the call awaits a blocking task.
 #[cfg(test)]
 mod store_off_the_worker_tests;
+
+/// TASK-331: the large-file exports: import by fd, range read, delete.
+#[cfg(test)]
+mod api_files_tests;

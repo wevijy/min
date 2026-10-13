@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Large-file exports of `NodeApi` (TASK-331, plan `large-files.md` §6):
+//! sealing a picked file into the identity's files directory, reading a range
+//! of it back, deleting it. All three open the store off the async worker; the
+//! node loop is not involved, as in the other store-direct calls.
+
+use std::os::fd::{FromRawFd, OwnedFd};
+
+use min_crypto::file_seal::FILE_ID_LEN;
+
+use super::*;
+
+/// A file sealed into an identity's files directory (TASK-331).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ImportedFile {
+    /// The file's id, lowercase hex (64 characters).
+    pub file_id_hex: String,
+    /// Plaintext size in bytes.
+    pub size: u64,
+}
+
+fn parse_file_id(hex_str: &str) -> Result<[u8; FILE_ID_LEN], FfiError> {
+    let bytes = hex::decode(hex_str.trim())
+        .map_err(|e| FfiError::InvalidArgument(format!("file_id not valid hex: {e}")))?;
+    <[u8; FILE_ID_LEN]>::try_from(bytes.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "file_id must be {FILE_ID_LEN} bytes, got {}",
+            bytes.len()
+        ))
+    })
+}
+
+fn file_error(e: min_store::StoreError) -> FfiError {
+    match e {
+        min_store::StoreError::FileNotFound => FfiError::NotFound("file".into()),
+        e => FfiError::Store(e.to_string()),
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl NodeApi {
+    /// Seal the file behind `fd` into `identity`'s files directory and record
+    /// it under `name` and `mime`. **Takes ownership of `fd`** and closes it in
+    /// every outcome (Kotlin: `ParcelFileDescriptor.detachFd()`). The file is
+    /// read and sealed on the blocking pool, two chunks in memory whatever its
+    /// size. Until a message names it, the file is kept for
+    /// `min_store::files::UNREFERENCED_GRACE_MS`.
+    pub async fn file_import_fd(
+        &self,
+        identity: String,
+        fd: i32,
+        name: String,
+        mime: String,
+    ) -> Result<ImportedFile, FfiError> {
+        if fd < 0 {
+            return Err(FfiError::InvalidArgument(format!("fd {fd}")));
+        }
+        // SAFETY: the caller hands over an open descriptor it no longer owns
+        // (`detachFd`), so this is its only owner and closes it on drop. Taken
+        // before anything can fail, so no early return leaks it.
+        #[allow(unsafe_code)]
+        let source = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            let dir = min_store::files::files_dir_for(&store_path);
+            let sealed = min_store::files::seal_into_dir(&dir, source).map_err(file_error)?;
+            // A failed insert leaves a sealed file no row names; the files
+            // GC sweeps it after the grace.
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.file_insert(&sealed, &name, &mime, min_store::now_ms()))
+                .map_err(file_error)?;
+            Ok(ImportedFile {
+                file_id_hex: hex::encode(sealed.file_id),
+                size: sealed.size,
+            })
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("file_import_fd join: {e}")))?
+    }
+
+    /// Plaintext bytes `[offset, offset + len)` of a file, decrypting only the
+    /// chunks they touch; at most `min_store::files::FILE_READ_MAX` per call.
+    /// `NotFound` for an unknown id.
+    pub async fn file_read(
+        &self,
+        identity: String,
+        file_id_hex: String,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.file_read(&file_id, offset, len))
+                .map_err(file_error)
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("file_read join: {e}")))?
+    }
+
+    /// Delete a file no message refers to (a compose cancelled). `false` when
+    /// a message still names it or the id is unknown: the file then goes with
+    /// its last message.
+    pub async fn file_delete(
+        &self,
+        identity: String,
+        file_id_hex: String,
+    ) -> Result<bool, FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.file_delete_if_unreferenced(&file_id))
+                .map_err(file_error)
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("file_delete join: {e}")))?
+    }
+}

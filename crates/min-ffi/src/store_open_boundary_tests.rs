@@ -67,7 +67,15 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// (`node/channel.rs`, `store_state` / `store_post`), so the read sees the
 /// last change the loop finished; `channel_discovered` has no mirror, see
 /// CHANNEL-S4 above.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 38;
+///
+/// 2026-10-13, TASK-331: +3, `api_files.rs`: `file_import_fd` (writes a
+/// `files` row), `file_read` (reads it) and `file_delete` (deletes it when
+/// no message names it). `NodeLoopState` holds no mirror of `files`; the
+/// loop only deletes rows in `files_gc`, and a row the import has just
+/// written is younger than `UNREFERENCED_GRACE_MS`, so the GC leaves it. A
+/// delete racing the GC deletes one row once; the unlink tolerates a file
+/// already gone.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 41;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

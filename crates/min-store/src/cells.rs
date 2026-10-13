@@ -78,6 +78,9 @@ cells! {
     MLS_STATE_BLOB = "mls_state", "blob", MLS_STATE_DOMAIN;
     MLS_GROUPS_BLOB = "mls_groups", "blob", MLS_GROUPS_DOMAIN;
     GROUP_PREJOIN_BLOB = "group_prejoin", "blob", GROUP_PREJOIN_DOMAIN;
+    FILES_KEY = "files", "file_key", STORE_BLOB_DOMAIN;
+    FILES_NAME = "files", "name", STORE_BLOB_DOMAIN;
+    FILES_MIME = "files", "mime", STORE_BLOB_DOMAIN;
 }
 
 /// The own-prekeys file. It lives beside the database, not in a table.

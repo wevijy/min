@@ -63,3 +63,20 @@ fn channel_introduce_writes_the_store_off_the_worker() {
         "the neighbour stood still: the store was written on the worker"
     );
 }
+
+/// TASK-331: sealing a picked file runs on the blocking pool.
+#[test]
+fn file_import_fd_seals_off_the_worker() {
+    use std::os::fd::IntoRawFd;
+    let dir = scene_dir("file-import");
+    let source = dir.join("picked.bin");
+    std::fs::write(&source, vec![7u8; 4 * 1024 * 1024]).expect("source");
+    let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi");
+    let steps = neighbour_steps(|| api.file_import_fd("alice".into(), fd, "a".into(), "b".into()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        steps > 0,
+        "the neighbour stood still: the file was sealed on the worker"
+    );
+}

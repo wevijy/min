@@ -38,9 +38,10 @@ publish = false
 authors = ["Min project"]
 
 [workspace.lints.rust]
-# Production code has exactly ONE `unsafe` — the FFI call `libc::if_nametoindex`
-# (`min-transport/src/auto_iface/discovery.rs`), and it is marked with a targeted `allow`
-# with a justification. That is the point of the lint: not "unsafe is banned", but "each
+# Production code has two `unsafe` sites — the FFI call `libc::if_nametoindex`
+# (`min-transport/src/auto_iface/discovery.rs`) and taking ownership of a picked
+# file's descriptor (`min-ffi/src/api_files.rs`, TASK-331) — each marked with a
+# targeted `allow` with a justification. That is the point of the lint: not "unsafe is banned", but "each
 # of its sites is named out loud", and a new one added without looking fails the gate.
 unsafe_code = "warn"
 

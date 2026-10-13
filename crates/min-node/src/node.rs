@@ -121,8 +121,8 @@ use secure_establish::*;
 use secure_send::*;
 use stamp_work::{on_stamp_done, FollowUp};
 use ticks::{
-    on_announce_tick, on_ephemeral, on_group_pending, on_kp_req_retry, on_nonce_persist,
-    on_outbox_tick, on_pair_prune, on_path_gc, on_prekey_rotation, on_proof_gc,
+    on_announce_tick, on_ephemeral, on_files_gc, on_group_pending, on_kp_req_retry,
+    on_nonce_persist, on_outbox_tick, on_pair_prune, on_path_gc, on_prekey_rotation, on_proof_gc,
     on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
 };
 mod dest_hash;
@@ -1400,6 +1400,7 @@ pub async fn node_loop<T: Transport>(
 
         _ = proof_gc_tick.tick() => {
             on_proof_gc(clock, &config, &mut state);
+            on_files_gc(&mut state).await;
         }
 
         // `PROP-PEER-SYNC-DRIVER`: side A's own driver. The guard keeps a node

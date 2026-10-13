@@ -373,6 +373,26 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
     }
 }
 
+/// `proof_gc_tick`, second half (TASK-331): a sealed file goes once no live
+/// message names it. Runs after [`on_proof_gc`], so the rows its message GCs
+/// removed free their files in the same tick. Unlinking a gigabyte and
+/// sweeping the directory are file I/O, so the store goes to a blocking
+/// thread. Wall-clock axis, as `file_insert` writes it (see `prekey_wanted_gc`).
+pub(super) async fn on_files_gc(state: &mut NodeLoopState) {
+    let store = std::mem::take(&mut state.store);
+    let (store, result) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+        let result = store.files_gc(min_store::now_ms());
+        (store, result)
+    }))
+    .await;
+    state.store = store;
+    match result {
+        Ok(n) if n > 0 => tracing::debug!(removed = n, "files GC"),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "files GC failed"),
+    }
+}
+
 /// `outbox_tick`: replays due outbox rows, runs delivery retries and starts missing secure
 /// sessions.
 #[allow(clippy::too_many_arguments)]

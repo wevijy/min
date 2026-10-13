@@ -348,6 +348,10 @@ pub struct OutboxInsertFull<'a> {
     pub file_name: Option<&'a [u8]>,
     /// Bytes of the attached file; `None` = no file.
     pub file_bytes: Option<&'a [u8]>,
+    /// TASK-331: the large file this message carries by reference (a row in
+    /// `files`). The message is the reference: while it lives and is not
+    /// deleted, `Store::files_gc` keeps the file.
+    pub file_id: Option<&'a [u8; min_crypto::file_seal::FILE_ID_LEN]>,
 }
 
 impl Store {
@@ -425,7 +429,9 @@ impl Store {
     /// transition `pending→in_flight` remains a separate step (`outbox_promote_
     /// to_in_flight`): this is the state machine, not part of the atomic row creation
     /// (a crash before promote ⇒ the row is pending, which retries safely). An oversized
-    /// attachment is silently dropped (both columns NULL); the message stays.
+    /// attachment is `Err(AttachmentTooLarge)` and no row is written (TASK-331);
+    /// the send path reports it as a failed receipt instead of sending the text
+    /// without its file.
     pub fn outbox_insert_full(&self, a: OutboxInsertFull) -> Result<i64> {
         self.outbox_insert_row(a, Status::Pending)
     }
@@ -446,6 +452,8 @@ impl Store {
     }
 
     fn outbox_insert_row(&self, a: OutboxInsertFull, status: Status) -> Result<i64> {
+        crate::check_attach_size(a.image_bytes)?;
+        crate::check_attach_size(a.file_bytes)?;
         let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, a.payload)?;
         let sealed_content = self.seal_col(cells::OUTBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
@@ -456,31 +464,25 @@ impl Store {
             Some(q) => Some(self.seal_col(cells::OUTBOX_REPLY_QUOTE, q)?),
             None => None,
         };
-        let attach_ok = crate::check_attach_size(a.image_bytes).is_ok()
-            && crate::check_attach_size(a.file_bytes).is_ok();
-        let (img_b, img_t, fname, fbytes) = if attach_ok {
-            (a.image_bytes, a.image_type, a.file_name, a.file_bytes)
-        } else {
-            (None, None, None, None)
-        };
-        let sealed_img_t = self.seal_text(cells::OUTBOX_IMAGE_TYPE, img_t)?;
-        let sealed_img: Option<Vec<u8>> = match img_b {
+        let sealed_img_t = self.seal_text(cells::OUTBOX_IMAGE_TYPE, a.image_type)?;
+        let sealed_img: Option<Vec<u8>> = match a.image_bytes {
             Some(b) => Some(self.seal_col(cells::OUTBOX_IMAGE_BYTES, b)?),
             None => None,
         };
-        let sealed_fname: Option<Vec<u8>> = match fname {
+        let sealed_fname: Option<Vec<u8>> = match a.file_name {
             Some(b) => Some(self.seal_col(cells::OUTBOX_FILE_NAME, b)?),
             None => None,
         };
-        let sealed_fbytes: Option<Vec<u8>> = match fbytes {
+        let sealed_fbytes: Option<Vec<u8>> = match a.file_bytes {
             Some(b) => Some(self.seal_col(cells::OUTBOX_FILE_BYTES, b)?),
             None => None,
         };
         self.conn.execute(
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
              next_attempt_at_ms, send_id, content, title, expires_at_ms, reply_quote, \
-             lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes, payload_kind) \
-             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15)",
+             lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes, payload_kind, \
+             file_id) \
+             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16)",
             params![
                 &a.dest_hash[..],
                 sealed_payload,
@@ -497,6 +499,7 @@ impl Store {
                 sealed_fbytes,
                 status.as_str(),
                 a.payload_kind.as_i64(),
+                a.file_id.map(|id| &id[..]),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())

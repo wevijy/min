@@ -638,6 +638,7 @@ fn store_verified_single(
                 file_name: f0.map(|(n, _)| n.as_bytes()),
                 file_bytes: f0.map(|(_, b)| b.as_slice()),
                 msg_hash: Some(&msg_hash),
+                file_id: None,
             }) {
                 Ok(Some(_inbox_id)) => {}
                 // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the

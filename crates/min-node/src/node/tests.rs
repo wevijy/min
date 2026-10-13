@@ -1910,6 +1910,7 @@ mod node_helper_tests {
                 image_type: None,
                 file_name: None,
                 file_bytes: None,
+                file_id: None,
             })
             .unwrap();
         store
@@ -3940,6 +3941,39 @@ mod node_helper_tests {
         );
     }
 
+    /// TASK-331: the files half of the GC tick runs on the node's own store:
+    /// a sealed file nothing names and older than the grace leaves the table
+    /// and the directory; a young one (a compose in progress) stays.
+    #[tokio::test]
+    async fn files_gc_tick_frees_an_old_unreferenced_file_only() {
+        use min_store::files::{seal_into_dir, UNREFERENCED_GRACE_MS};
+        let db = std::env::temp_dir().join(format!("min-node-files-gc-{}.db", std::process::id()));
+        let mut state = sync_scene_state([0x12; ADDRESS_LEN]);
+        state.store = min_store::Store::open(&db, None).unwrap();
+        let dir = state.store.files_dir().unwrap();
+        let now = min_store::now_ms();
+        let old = seal_into_dir(&dir, &b"old"[..]).unwrap();
+        let young = seal_into_dir(&dir, &b"young"[..]).unwrap();
+        let store = &state.store;
+        store
+            .file_insert(&old, "old", "text/plain", now - UNREFERENCED_GRACE_MS - 1)
+            .unwrap();
+        store
+            .file_insert(&young, "young", "text/plain", now)
+            .unwrap();
+
+        super::on_files_gc(&mut state).await;
+
+        let store = &state.store;
+        assert!(store.file_info(&old.file_id).unwrap().is_none());
+        assert!(store.file_info(&young.file_id).unwrap().is_some());
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(left, 1, "only the young file is on disk");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&db);
+    }
+
     /// `PROP-SEEN-TABLE`: the GC tick wires both ends of the seen table's
     /// life — the queue TTL-GC records the expired id, and the seen table's
     /// own GC forgets ids older than `SEEN_TTL_MS`. The tick reads time from
@@ -4654,6 +4688,7 @@ mod delivery_tick_establish_tests {
                 image_type: None,
                 file_name: None,
                 file_bytes: None,
+                file_id: None,
             })
             .unwrap();
         store.outbox_set_msg_hash(outbox_id, &[0xA7; 16]).unwrap();
@@ -10213,6 +10248,7 @@ mod pair_carry_direct_tests {
                 image_type: None,
                 file_name: None,
                 file_bytes: None,
+                file_id: None,
             })
             .expect("insert");
         let mut steps = super::prepare_replay(&mut scene.state.store, now_ms);

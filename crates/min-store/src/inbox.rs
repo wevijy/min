@@ -196,6 +196,10 @@ pub struct InboxInsertFull<'a> {
     /// one row. `None` ⇒ the row is outside dedup (a partial index does not group
     /// NULLs together).
     pub msg_hash: Option<&'a [u8; min_identity::TRUNCATED_HASH_LEN]>,
+    /// TASK-331: the large file this message carries by reference (a row in
+    /// `files`). The message is the reference: while it lives and is not
+    /// deleted, `Store::files_gc` keeps the file.
+    pub file_id: Option<&'a [u8; min_crypto::file_seal::FILE_ID_LEN]>,
 }
 
 impl Store {
@@ -234,9 +238,10 @@ impl Store {
     /// One `INSERT` is atomic by the SQLite guarantee — no wrapping transaction is needed.
     /// SEC-9: `seal_col(content)` runs first ⇒ `Err(Locked)` BEFORE any write
     /// (the caller spools/drops — exactly as for `inbox_insert`). An oversized attachment
-    /// (> `MAX_ATTACH_BYTES`) is silently dropped (both blob columns → NULL) while
-    /// the message is kept — mirrors the earlier `inbox_set_attachment` warn+keep
-    /// (the observability of the loss = PROD-OBS-CRASH).
+    /// (> `MAX_ATTACH_BYTES`) is `Err(AttachmentTooLarge)` and no row is written
+    /// (TASK-331): keeping the text without its file showed the user a message
+    /// whose attachment had silently vanished. The check runs before any seal,
+    /// so an oversized message is never spooled either.
     ///
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `ON CONFLICT DO NOTHING` on the partial
     /// UNIQUE index on `msg_hash` ⇒ `Ok(None)` = this message is already in the
@@ -246,6 +251,8 @@ impl Store {
     /// "loss"** — the caller must still acknowledge receipt (otherwise
     /// the sender keeps resending until the queue TTL expires).
     pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<Option<i64>> {
+        crate::check_attach_size(a.image_bytes)?;
+        crate::check_attach_size(a.file_bytes)?;
         let sealed_content = self.seal_col(cells::INBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
             Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
@@ -255,25 +262,16 @@ impl Store {
             Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
             None => None,
         };
-        // Oversized ⇒ drop BOTH attachments (mirrors `inbox_set_attachment`,
-        // which rejected the pair); the message is kept.
-        let attach_ok = crate::check_attach_size(a.image_bytes).is_ok()
-            && crate::check_attach_size(a.file_bytes).is_ok();
-        let (img_b, img_t, fname, fbytes) = if attach_ok {
-            (a.image_bytes, a.image_type, a.file_name, a.file_bytes)
-        } else {
-            (None, None, None, None)
-        };
-        let sealed_img_t = self.seal_text(cells::INBOX_IMAGE_TYPE, img_t)?;
-        let sealed_img: Option<Vec<u8>> = match img_b {
+        let sealed_img_t = self.seal_text(cells::INBOX_IMAGE_TYPE, a.image_type)?;
+        let sealed_img: Option<Vec<u8>> = match a.image_bytes {
             Some(b) => Some(self.seal_col(cells::INBOX_IMAGE_BYTES, b)?),
             None => None,
         };
-        let sealed_fname: Option<Vec<u8>> = match fname {
+        let sealed_fname: Option<Vec<u8>> = match a.file_name {
             Some(b) => Some(self.seal_col(cells::INBOX_FILE_NAME, b)?),
             None => None,
         };
-        let sealed_fbytes: Option<Vec<u8>> = match fbytes {
+        let sealed_fbytes: Option<Vec<u8>> = match a.file_bytes {
             Some(b) => Some(self.seal_col(cells::INBOX_FILE_BYTES, b)?),
             None => None,
         };
@@ -282,8 +280,8 @@ impl Store {
             // here". `OR IGNORE` read every constraint violation as a dupe.
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
-             image_bytes, image_type, file_name, file_bytes, msg_hash) \
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             image_bytes, image_type, file_name, file_bytes, msg_hash, file_id) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
@@ -298,6 +296,7 @@ impl Store {
                 sealed_fname,
                 sealed_fbytes,
                 a.msg_hash.map(|h| &h[..]),
+                a.file_id.map(|id| &id[..]),
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
