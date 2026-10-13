@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.recovery
 
 /**
  * IDEXPORT #1 — recovery-password policy. Pure functions, plain JVM,

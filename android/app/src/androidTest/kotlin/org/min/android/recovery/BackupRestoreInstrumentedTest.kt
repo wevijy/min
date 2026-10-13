@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.recovery
 
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -12,6 +12,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.MinApp
 import org.min.android.security.IdentityDek
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi

@@ -40,7 +40,7 @@ import org.min.android.security.AppLockCrypto
 import org.min.android.security.IdentityDek
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.RecoverySession
+import org.min.android.recovery.RecoverySession
 import org.min.android.di.AppContainer
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.SecretOnScreen

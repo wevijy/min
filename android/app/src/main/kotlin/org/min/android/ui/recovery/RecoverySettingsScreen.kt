@@ -31,8 +31,8 @@ import org.min.android.security.IdentityDek
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.RecoveryPasswordPolicy
-import org.min.android.RecoverySession
+import org.min.android.recovery.RecoveryPasswordPolicy
+import org.min.android.recovery.RecoverySession
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.recovery
 
 import java.io.File
+import org.min.android.MinApp
 import org.min.android.security.LockStore
 
 /**

@@ -8,8 +8,8 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import java.security.SecureRandom
 import org.min.android.MinApp
-import org.min.android.RecoveryGuard
-import org.min.android.RecoverySession
+import org.min.android.recovery.RecoveryGuard
+import org.min.android.recovery.RecoverySession
 
 /**
  * SEC-1 device-DEK provider (Slice 3). Returns the 32-byte encryption key

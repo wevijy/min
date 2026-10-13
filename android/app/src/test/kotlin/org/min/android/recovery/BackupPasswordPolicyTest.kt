@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.recovery
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
