@@ -25,7 +25,7 @@ import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactPrefs
 import org.min.android.store.ContactStore
-import org.min.android.GroupReducer
+import org.min.android.group.GroupReducer
 import org.min.android.store.GroupRole
 import org.min.android.store.GroupStore
 import org.min.android.MinApp

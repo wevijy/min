@@ -99,7 +99,7 @@ fun GroupChatScreen(
     // The roles snapshot also says whether only the inviter has
     // confirmed this group; ask for it when the chat opens.
     LaunchedEffect(gid) { nodeVm.groups.loadGroupRoles(gid) }
-    val canInvite = org.min.android.GroupPerms.canInvite(role, groupIsOpen)
+    val canInvite = org.min.android.group.GroupPerms.canInvite(role, groupIsOpen)
     // F8 S4: after the GroupLeft event NodeViewModel removes the gid from
     // state.groups — this is the navigate-back signal. A guard against a false positive
     // on the initial composition (state.groups is still empty / the gid has not yet
@@ -545,7 +545,7 @@ private fun RemoveGroupMemberDialog(
  * GROUP-ROLES S7: the list of group members with roles (authoritative snapshot) and
  * affordances. `members` = (dest_hash-hex, name, role); `selfDestHex`/`selfRole`
  * — our row (no actions over oneself). Actions are visible only where
- * [org.min.android.GroupPerms] allows them; Rust enforces again
+ * [org.min.android.group.GroupPerms] allows them; Rust enforces again
  * (fail-closed), so the UI side is only a hint.
  */
 @Composable
@@ -587,9 +587,9 @@ internal fun MembersRolesDialog(
                     items(members, key = { it.first }) { (hash, displayName, role) ->
                         val isSelf = hash.equals(selfDestHex, ignoreCase = true)
                         val roleTargets = if (isSelf) emptyList() else
-                            org.min.android.GroupPerms.allowedRoleTargets(selfRole, role)
+                            org.min.android.group.GroupPerms.allowedRoleTargets(selfRole, role)
                         val kickable = !isSelf &&
-                            org.min.android.GroupPerms.canKick(selfRole, role)
+                            org.min.android.group.GroupPerms.canKick(selfRole, role)
                         var menuOpen by remember(hash) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),

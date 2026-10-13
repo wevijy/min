@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.GroupReducer
+import org.min.android.group.GroupReducer
 import org.min.android.store.GroupRole
 import org.min.android.store.GroupStore
 import org.min.android.uri.InviteUri

@@ -874,7 +874,7 @@ class MinService : Service() {
  *
  * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND` (the Kotlin half): the group's members
  * in the UI are built only from events (`GroupMemberAdded`/`GroupMemberRemoved` →
- * [org.min.android.GroupReducer] → `GroupStore`), and `MainActivity.onStop`
+ * [org.min.android.group.GroupReducer] → `GroupStore`), and `MainActivity.onStop`
  * drops the binder, and the flow is left with no subscriber at all. With `replay = 0`
  * the `SharedFlow` drops emits silently at that moment (a measurement:
  * `EventFanoutTest.rawSharedFlowWithoutSubscriberLosesEverything` — 3 emits,
