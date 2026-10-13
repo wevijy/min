@@ -77,8 +77,8 @@ class MainThreadFfiPolicyTest {
 
     @Test
     fun pq_binding_is_read_off_the_main_thread() {
-        val body = functionBody("service/NodeViewModel.kt", Regex("""fun\s+pqBinding\s*\("""))
-        val mask = MainSourceTree.masked(MainSourceTree.file("service/NodeViewModel.kt").readText())
+        val body = functionBody("service/ContactActions.kt", Regex("""fun\s+pqBinding\s*\("""))
+        val mask = MainSourceTree.masked(MainSourceTree.file("service/ContactActions.kt").readText())
         assertTrue(
             "pqBinding is not a suspend function — callers run it on their own (main) thread",
             Regex("""suspend\s+fun\s+pqBinding\s*\(""").containsMatchIn(mask),

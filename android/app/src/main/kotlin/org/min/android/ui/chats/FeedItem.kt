@@ -72,7 +72,7 @@ sealed class FeedItem {
     /**
      * Unit 11: building `stableKey` was moved out of the `get()`s, because
      * this same key now is built not only by the feed — `ChatPinStore`
-     * remembers the pin by it, and `NodeViewModel.forgetContact` removes it.
+     * remembers the pin by it, and `ContactActions.forgetContact` removes it.
      * Duplicating the literal `"d:"` across three files = a silent divergence at
      * the first rename.
      */

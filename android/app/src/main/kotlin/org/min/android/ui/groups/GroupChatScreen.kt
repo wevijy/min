@@ -88,7 +88,7 @@ fun GroupChatScreen(
     // F10 S4b: show the fresh invite QR.
     var showInviteQr by remember { mutableStateOf(false) }
     // TASK-182 item 13: "Without notifications" for this group.
-    var muted by remember(gid) { mutableStateOf(nodeVm.isChatMuted(FeedItem.groupKey(gid))) }
+    var muted by remember(gid) { mutableStateOf(nodeVm.contacts.isChatMuted(FeedItem.groupKey(gid))) }
     // F11-S6: only the owner/admin may invite. On the welcomed-us path the role is
     // Member (see GroupReducer) — the corresponding items are hidden.
     // GROUP-ROLES S7: one's own role is authoritative (GroupRolesSnapshot syncs it into
@@ -166,7 +166,7 @@ fun GroupChatScreen(
                     onUnblockMember = { showUnblockMember = true },
                     onToggleMute = {
                         muted = !muted
-                        nodeVm.setChatMuted(FeedItem.groupKey(gid), muted)
+                        nodeVm.contacts.setChatMuted(FeedItem.groupKey(gid), muted)
                     },
                     onLeave = { showLeaveConfirm = true },
                 )
@@ -201,7 +201,7 @@ fun GroupChatScreen(
                     items(messages, key = { it.id }) { msg ->
                         GroupBubble(
                             msg = msg,
-                            nameFor = nodeVm::contactName,
+                            nameFor = nodeVm.contacts::contactName,
                             onRetry = { nodeVm.groups.retryGroupMessage(gid, msg) },
                         )
                     }
@@ -237,14 +237,14 @@ fun GroupChatScreen(
         val me = nodeVm.selfDestHashHex()?.lowercase()
         val roleMap = state.groupMemberRoles[gid] ?: emptyMap()
         val rows = buildList {
-            if (me != null) add(Triple(me, nodeVm.contactName(me) ?: me.take(8), role))
+            if (me != null) add(Triple(me, nodeVm.contacts.contactName(me) ?: me.take(8), role))
             nodeVm.groupKnownMembers(gid).forEach { h ->
                 val hl = h.lowercase()
                 if (hl != me) {
                     add(
                         Triple(
                             hl,
-                            nodeVm.contactName(h) ?: h.take(8),
+                            nodeVm.contacts.contactName(h) ?: h.take(8),
                             roleMap[hl] ?: org.min.android.store.GroupRole.Member,
                         ),
                     )
@@ -265,7 +265,7 @@ fun GroupChatScreen(
         // F8 S4: the list of KNOWN members as candidates for removal.
         // Names via contactName with a hex-prefix fallback (as in Bubble).
         val members = nodeVm.groupKnownMembers(gid)
-            .map { it to (nodeVm.contactName(it) ?: it.take(8)) }
+            .map { it to (nodeVm.contacts.contactName(it) ?: it.take(8)) }
         RemoveGroupMemberDialog(
             members = members,
             onDismiss = { showRemoveMember = false },
@@ -313,7 +313,7 @@ fun GroupChatScreen(
     if (showUnblockMember) {
         val blockedSet = state.groupBlocked[gid] ?: emptySet()
         val items = blockedSet
-            .map { hash -> hash to (nodeVm.contactName(hash) ?: hash.take(8)) }
+            .map { hash -> hash to (nodeVm.contacts.contactName(hash) ?: hash.take(8)) }
         RemoveGroupMemberDialog(
             members = items,
             onDismiss = { showUnblockMember = false },

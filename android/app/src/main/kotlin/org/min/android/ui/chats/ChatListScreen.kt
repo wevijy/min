@@ -140,17 +140,17 @@ fun ChatListScreen(
                 showNewChat = false
                 // A non-empty name — keep the alias (an empty one does NOT overwrite an already
                 // saved one). Open with resolution: name > alias > hex.
-                if (name.isNotBlank()) nodeVm.setContactName(hash, name)
+                if (name.isNotBlank()) nodeVm.contacts.setContactName(hash, name)
                 // MSGR-VERIFY: a QR scan at a personal meeting = trusted →
                 // automatic identity confirmation (advisor).
-                if (verified) nodeVm.setContactVerified(hash, true)
+                if (verified) nodeVm.contacts.setContactVerified(hash, true)
                 // FT-1: the QR carries only dest_hash (no public key). Bootstrap of the
                 // identity exchange (self-announce + PathRequest), so that the first
                 // message to a QR contact is not parked in MISS and the recipient can
                 // verify our incoming messages. A manual hash is resolved too —
                 // the same MISS risk as with the QR.
                 nodeVm.resolveContact(hash)
-                onOpenChat(hash, name.ifBlank { nodeVm.contactName(hash) ?: hash.take(8) })
+                onOpenChat(hash, name.ifBlank { nodeVm.contacts.contactName(hash) ?: hash.take(8) })
             },
             onAcceptInvite = { invite ->
                 showNewChat = false
@@ -176,7 +176,7 @@ fun ChatListScreen(
         )
     }
     pendingInvite?.let { invite ->
-        val inviterDisplay = nodeVm.contactName(invite.inviterHashHex)
+        val inviterDisplay = nodeVm.contacts.contactName(invite.inviterHashHex)
             ?: invite.inviterHashHex.take(8)
         MinDialog(
             onDismissRequest = { pendingInvite = null },
@@ -365,16 +365,16 @@ fun ChatListScreen(
                                 photo = ui.peerAvatars[item.peerHashHex],
                                 onOpen = { onOpenChat(item.peerHashHex, item.title) },
                                 onTogglePin = {
-                                    nodeVm.setChatPinned(item.stableKey, !item.pinned)
+                                    nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
                                 },
                                 onRename = { newName ->
-                                    nodeVm.setContactName(item.peerHashHex, newName)
+                                    nodeVm.contacts.setContactName(item.peerHashHex, newName)
                                 },
                                 onBlock = {
-                                    nodeVm.setContactBlocked(item.peerHashHex, true)
+                                    nodeVm.contacts.setContactBlocked(item.peerHashHex, true)
                                 },
                                 onDelete = {
-                                    nodeVm.forgetContact(item.peerHashHex)
+                                    nodeVm.contacts.forgetContact(item.peerHashHex)
                                 },
                             )
                             is FeedItem.Group -> FeedRow(
@@ -382,7 +382,7 @@ fun ChatListScreen(
                                 icon = MinIcons.Nearby,
                                 onClick = { onOpenGroup(item.groupIdHex, item.title) },
                                 onTogglePin = {
-                                    nodeVm.setChatPinned(item.stableKey, !item.pinned)
+                                    nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
                                 },
                             )
                             is FeedItem.Channel -> FeedRow(
@@ -390,7 +390,7 @@ fun ChatListScreen(
                                 icon = MinIcons.Chat,
                                 onClick = { onOpenChannel(item.rosterIdHex, item.title) },
                                 onTogglePin = {
-                                    nodeVm.setChatPinned(item.stableKey, !item.pinned)
+                                    nodeVm.contacts.setChatPinned(item.stableKey, !item.pinned)
                                 },
                             )
                         }

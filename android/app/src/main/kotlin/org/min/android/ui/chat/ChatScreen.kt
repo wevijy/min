@@ -85,11 +85,11 @@ fun ChatScreen(
     onOpenChannel: (channelHex: String) -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
-    val verifyRev by nodeVm.verifyRev.collectAsStateWithLifecycle()
-    val verified = remember(peerHashHex, verifyRev) { nodeVm.isContactVerified(peerHashHex) }
+    val verifyRev by nodeVm.contacts.verifyRev.collectAsStateWithLifecycle()
+    val verified = remember(peerHashHex, verifyRev) { nodeVm.contacts.isContactVerified(peerHashHex) }
     // MSGR-PROFILE: the peer's status from the announce; re-read on each new announce
     // (ui.nearby is rebuilt on receipt).
-    val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.peerStatus(peerHashHex) }
+    val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.contacts.peerStatus(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
     // Unit 12: the Saved chat is the same screen, but with its own address.
     // There is no send here: the note is written to the DB directly (store-direct),
@@ -103,7 +103,7 @@ fun ChatScreen(
     // the previous value stays on screen until the new one arrives.
     var pqBinding by remember(peerHashHex) { mutableStateOf<uniffi.min_ffi.PqBinding?>(null) }
     LaunchedEffect(peerHashHex, ui.nearby, isSaved) {
-        pqBinding = if (isSaved) null else nodeVm.pqBinding(peerHashHex)
+        pqBinding = if (isSaved) null else nodeVm.contacts.pqBinding(peerHashHex)
     }
     // UI-REDESIGN M2: labels of the date-pill separators.
     val todayStr = stringResource(R.string.chat_date_today)
@@ -125,12 +125,12 @@ fun ChatScreen(
     // the only mutator, so a global rev (like verifyRev) is not needed.
     var ttlMenuOpen by remember { mutableStateOf(false) }
     var ttlSel by remember(peerHashHex) {
-        mutableStateOf(nodeVm.contactTtlSeconds(peerHashHex))
+        mutableStateOf(nodeVm.contacts.contactTtlSeconds(peerHashHex))
     }
     // MSGR-BLOCK (mute-only): local mute state, like ttlSel
     // (sealed-prefs, the only mutator is this screen; reset by peerHashHex).
     var muted by remember(peerHashHex) {
-        mutableStateOf(nodeVm.isContactMuted(peerHashHex))
+        mutableStateOf(nodeVm.contacts.isContactMuted(peerHashHex))
     }
     // MSGR-REPLY R3: the quoted message (transient, per-chat —
     // like ttlSel; reset when the chat changes, keyed by peerHashHex).
@@ -152,7 +152,7 @@ fun ChatScreen(
     // run the action; verified/ack make the flag stale (the dialog disappears).
     var pendingSend by remember(peerHashHex) { mutableStateOf<(() -> Unit)?>(null) }
     val guardedSend: (() -> Unit) -> Unit = { action ->
-        if (nodeVm.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
+        if (nodeVm.contacts.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
     }
     // MEDIA-IMAGE-RECOMPRESS: a photo no longer goes out byte-for-byte as the
     // camera wrote it. We shrink it before sending (two orders of magnitude in packet count),
@@ -322,13 +322,13 @@ fun ChatScreen(
             onTtlMenuOpen = { ttlMenuOpen = it },
             onTtlSelect = { secs ->
                 ttlSel = secs
-                nodeVm.setContactTtlSeconds(peerHashHex, secs)
+                nodeVm.contacts.setContactTtlSeconds(peerHashHex, secs)
                 ttlMenuOpen = false
             },
             muted = muted,
             onMutedToggle = {
                 muted = !muted
-                nodeVm.setContactMuted(peerHashHex, muted)
+                nodeVm.contacts.setContactMuted(peerHashHex, muted)
                 ttlMenuOpen = false
             },
             secureEstablished = secureEstablished,
@@ -360,7 +360,7 @@ fun ChatScreen(
         // a substitution warning. Tapping the banner leads to the QR check.
         if (!verified && !isSaved) {
             val collision = remember(peerHashHex, verifyRev, ui.nearby, ui.chats) {
-                nodeVm.nameCollision(peerHashHex)
+                nodeVm.contacts.nameCollision(peerHashHex)
             }
             ChatTrustBanner(collision = collision, onVerify = onVerify)
         }
@@ -665,7 +665,7 @@ fun ChatScreen(
             UnverifiedSendDialog(
                 peerName = peerName,
                 onSendAnyway = {
-                    nodeVm.ackUnverified(peerHashHex)
+                    nodeVm.contacts.ackUnverified(peerHashHex)
                     action()
                     pendingSend = null
                 },
@@ -682,7 +682,7 @@ fun ChatScreen(
 /**
  * SEC-15 TOFU: trust banner under the chat header for an unverified
  * contact. Base view — neutral "verify by QR"; on [collision]
- * (another contact has the same name, [NodeViewModel.nameCollision]) —
+ * (another contact has the same name, [ContactActions.nameCollision]) —
  * escalation to a red warning about possible substitution. S8c: a key change
  * yields a new dest-hash (= a new contact), so the only real
  * TOFU vector here is a name substitution. Tap leads to the QR check ([onVerify]).

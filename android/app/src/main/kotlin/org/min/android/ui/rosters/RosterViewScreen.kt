@@ -110,7 +110,7 @@ fun RosterViewScreen(
     var edToDest by remember(rosterIdHex) { mutableStateOf<Map<String, String>>(emptyMap()) }
     // TASK-182 item 13: "No notifications" for this channel.
     var muted by remember(rosterIdHex) {
-        mutableStateOf(nodeVm.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
+        mutableStateOf(nodeVm.contacts.isChatMuted(FeedItem.channelKey(rosterIdHex.lowercase())))
     }
 
     LaunchedEffect(rosterIdHex, activeIdentity, state.rostersChangedTick) {
@@ -179,7 +179,7 @@ fun RosterViewScreen(
                         onClick = {
                             showMenu = false
                             muted = !muted
-                            nodeVm.setChatMuted(FeedItem.channelKey(rosterIdHex.lowercase()), muted)
+                            nodeVm.contacts.setChatMuted(FeedItem.channelKey(rosterIdHex.lowercase()), muted)
                         },
                     )
                     if (myRole == FfiRosterRole.OWNER) {
@@ -239,7 +239,7 @@ fun RosterViewScreen(
                             p,
                             mine = p.sourceHashHex.isEmpty(),
                             authorLabel = p.relayedFromHex?.let {
-                                relayAuthorLabel(it, edToDest, nodeVm::contactName)
+                                relayAuthorLabel(it, edToDest, nodeVm.contacts::contactName)
                             },
                         )
                     }
@@ -260,7 +260,7 @@ fun RosterViewScreen(
         MembersDialog(
             rosterIdHex = rosterIdHex,
             membersProvider = { nodeVm.rosters.rosterMembers(activeIdentity, rosterIdHex) },
-            nameFor = nodeVm::contactName,
+            nameFor = nodeVm.contacts::contactName,
             // `ROSTER-REMOVE-UI-COMMENT-STALE`: the previous revision said
             // "Rust does not enforce, a wire signal to the removed peer is needed — carry".
             // Both claims are outdated. The wire signal exists

@@ -64,11 +64,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(NodeUiState())
     val state: StateFlow<NodeUiState> = _state.asStateFlow()
 
-    // MSGR-VERIFY: reactive tick — the verified flag lives in sealed prefs
-    // (not in NodeUiState); screens re-read `isContactVerified` on change.
-    private val _verifyRev = MutableStateFlow(0)
-    val verifyRev: StateFlow<Int> = _verifyRev.asStateFlow()
-
     private val nearbyMap = linkedMapOf<String, NearbyPeer>()
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
@@ -124,6 +119,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Transports: the Wi-Fi, BLE and TCP node set, endpoint hints (TASK-323). */
     val transport = TransportActions(getApplication(), viewModelScope, _state, nearbyMap)
+
+    /** Contact labels, pins, mutes, blocks and forgetting (TASK-323). */
+    val contacts = ContactActions(
+        getApplication(), viewModelScope, _state, contactStore, chatPinStore, chatMuteStore,
+        nearbyMap, msgMap, chatMap, ::publish, ::nameFor, { loadHistory(only = it) },
+    )
 
     /**
      * `PROP-ACK-MVP`: device-local index of propagation nodes heard via
@@ -394,9 +395,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         propagationNodeStore.known().forEach { propagationNodes[it.destinationHashHex] = it }
         _state.update { it.copy(propagationNodes = propagationNodes.values.toList()) }
     }
-
-    /** `CHANNEL-S4`: a channel owner the user has as a contact. */
-    fun isContact(lxmfHex: String): Boolean = contactStore.nameFor(lxmfHex) != null
 
 
     // F11-S3 getters/setters for GroupsScreen / CreateGroupDialog (S4).
@@ -710,164 +708,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 ?: chatMap[hash]?.name
                 ?: hash.take(8)
         }
-
-    /** UX-B: the saved alias of the contact (for the NewChatDialog confirm). */
-    fun contactName(hash: String): String? = contactStore.nameFor(hash)
-
-    /**
-     * UX-B: set/clear the alias (blank/null — remove). Updates the name in the
-     * already visible chat immediately + republish, so the UI does not wait for a restart.
-     */
-    fun setContactName(hash: String, name: String?) {
-        contactStore.setName(hash, name)
-        chatMap[hash]?.let { chatMap[hash] = it.copy(name = nameFor(hash)) }
-        publish()
-    }
-
-    /** MSGR-VERIFY: out-of-band verified flag of the contact (per dest-hash). */
-    fun isContactVerified(hash: String): Boolean = contactStore.isVerified(hash)
-
-    /** MSGR-PROFILE: the peer's status from the last announce (`null` if none). */
-    fun peerStatus(hash: String): String? = contactStore.cachedStatus(hash)
-
-    /**
-     * ONBOARD-PQ-BOUND-NOT-IN-UI: whether the peer's post-quantum key has been fetched.
-     *
-     * Reads the store directly (`NodeApi.pqBinding`, synchronous read-only) —
-     * a live node is not needed, same as for `history()`. Returns `null` if the
-     * identity does not exist yet (onboarding not finished) or the read failed: the header
-     * then shows the link as before. Silence is more honest here than a guess —
-     * "could not read" and "key not fetched" are different things, and the second
-     * would make a person wait for something that will not come.
-     */
-    suspend fun pqBinding(hash: String): uniffi.min_ffi.PqBinding? {
-        val identity = getApplication<MinApp>().activeIdentity ?: return null
-        // TASK-213: a store read through FFI — not on the caller's thread.
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                getApplication<MinApp>().nodeRepository.pqBinding(identity, hash)
-            }.getOrNull()
-        }
-    }
-
-    /**
-     * SEC-15 TOFU: whether confirmation is needed before sending to this contact.
-     * `true` = the contact is NOT QR-verified AND the user has not yet confirmed
-     * sending to them (one-time ack). A verified contact → `false` (no dialog).
-     */
-    fun needsUnverifiedConfirm(hash: String): Boolean =
-        !contactStore.isVerified(hash) && !contactStore.unverifiedAck(hash)
-
-    /** SEC-15: the user confirmed sending to an unverified contact. */
-    fun ackUnverified(hash: String) = contactStore.setUnverifiedAck(hash, true)
-
-    /**
-     * SEC-15 TOFU: possible impersonation by name — another KNOWN contact
-     * (different dest-hash) carries the same display name as [hash]. Since dest-hash
-     * commits to the key (S8c), a key change = a new address ⇒ impersonation
-     * looks like a twin contact with the same name. Detection is in-memory over the
-     * session maps (without enumerating prefs). A hex placeholder (a contact without a
-     * name) is not counted as a collision.
-     */
-    fun nameCollision(hash: String): Boolean {
-        val target = nameFor(hash)
-        if (target == hash.take(8)) return false // unnamed contact
-        val others = (chatMap.keys + nearbyMap.keys + msgMap.keys).toSet() - hash
-        return others.any { nameFor(it).equals(target, ignoreCase = true) }
-    }
-
-    /** MSGR-VERIFY: mark/unmark verified (sealed at rest, SEC-1c). */
-    fun setContactVerified(hash: String, verified: Boolean) {
-        contactStore.setVerified(hash, verified)
-        _verifyRev.value++ // wake the observers (chat-header badge)
-    }
-
-    /** MSGR-EPHEMERAL E1b: per-chat TTL of "disappearing" messages in seconds (null=off). */
-    fun contactTtlSeconds(hash: String): Int? = contactStore.ttlSeconds(hash)
-
-    /** Set/clear the per-chat TTL (sealed at rest, SEC-1c; null/≤0 — off). */
-    fun setContactTtlSeconds(hash: String, secs: Int?) {
-        contactStore.setTtlSeconds(hash, secs)
-    }
-
-    /**
-     * Unit 11: pin/unpin a feed chat by its `stableKey`
-     * (1:1, group or channel — one mechanism). Writes to sealed prefs and
-     * moves `state.pinnedChats`, from which the feed is recomputed.
-     * Nothing goes to the network: the counterpart does not learn they were pinned.
-     */
-    fun setChatPinned(stableKey: String, pinned: Boolean) {
-        chatPinStore.setPinned(stableKey, pinned)
-        _state.update {
-            it.copy(
-                pinnedChats = if (pinned) it.pinnedChats + stableKey
-                else it.pinnedChats - stableKey,
-            )
-        }
-    }
-
-    /**
-     * TASK-182 item 13: the "Mute notifications" setting for a group or channel, by its feed
-     * key (`FeedItem.groupKey` / `FeedItem.channelKey`). Messages still
-     * arrive; `MinService` skips only the missed-message notification.
-     */
-    fun isChatMuted(stableKey: String): Boolean = chatMuteStore.isMuted(stableKey)
-
-    fun setChatMuted(stableKey: String, muted: Boolean) {
-        chatMuteStore.setMuted(stableKey, muted)
-    }
-
-    /** MSGR-BLOCK (mute-only): whether the contact's missed-message notifications are muted. */
-    fun isContactMuted(hash: String): Boolean = contactStore.isMuted(hash)
-
-    /** Set/clear mute (sealed at rest, SEC-1c). Mute ≠ block: */
-    fun setContactMuted(hash: String, muted: Boolean) {
-        contactStore.setMuted(hash, muted)
-    }
-
-    /** MSGR-BLOCK: full block — ChatList hides the preview, new
-     *  incoming messages are skipped in the UI (decryption still happens). */
-    fun isContactBlocked(hash: String): Boolean = contactStore.isBlocked(hash)
-
-    /** Set/clear block (sealed at rest, SEC-1c). On block — drop the
-     *  existing chat from view (msgMap+chatMap) + republish.
-     *  On unblock — re-load history from the store (FFI history). */
-    fun setContactBlocked(hash: String, blocked: Boolean) {
-        contactStore.setBlocked(hash, blocked)
-        if (blocked) {
-            msgMap.remove(hash)
-            chatMap.remove(hash)
-            _state.update { it.copy(blocked = it.blocked + hash) }
-            publish()
-        } else {
-            _state.update { it.copy(blocked = it.blocked - hash) }
-            loadHistory(only = hash) // back from the store (async, on IO)
-        }
-    }
-
-    /**
-     * UX-D-slice3: fully forget a contact. The Rust side
-     * ([NodeApi.forgetContact]) wipes inbox/outbox/known_destinations/
-     * path_table/ratchet by dest-hash; the Android side ([ContactStore.forget])
-     * — all device-local labels (alias/verified/ttl/mute/block/noss).
-     * The chat disappears from the feed immediately (msgMap/chatMap/nearbyMap + blocked set).
-     * Idempotent; FFI fire-and-forget (log-only) — the UI is not blocked.
-     */
-    fun forgetContact(hash: String) {
-        viewModelScope.launchFfi("forgetContact") {
-            getApplication<MinApp>().nodeRepository.forgetContact(hash)
-        }
-        contactStore.forget(hash)
-        // Unit 11: pinning lives in its own store (the feed key, not the
-        // dest-hash) — `ContactStore.forget` does not see it. Without this line a
-        // re-added contact would come back already pinned.
-        setChatPinned(FeedItem.directKey(hash), false)
-        msgMap.remove(hash)
-        chatMap.remove(hash)
-        nearbyMap.remove(hash)
-        _state.update { it.copy(blocked = it.blocked - hash) }
-        publish()
-    }
 
     /**
      * A-S1-S4b: reset a desynchronized MLS session with the peer (by Reset

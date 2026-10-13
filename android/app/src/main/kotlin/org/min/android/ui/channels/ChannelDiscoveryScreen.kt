@@ -70,7 +70,7 @@ fun ChannelDiscoveryScreen(
     }
 
     val channels =
-        visibleChannels(ui.foundChannels, nodeVm::isContact, showStrangers, ui.hiddenChannels)
+        visibleChannels(ui.foundChannels, nodeVm.contacts::isContact, showStrangers, ui.hiddenChannels)
 
     Column(
         modifier = Modifier

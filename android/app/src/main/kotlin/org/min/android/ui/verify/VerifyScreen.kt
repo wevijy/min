@@ -64,7 +64,7 @@ fun VerifyScreen(
     val vm: VerifyViewModel = viewModel()
     val state by vm.state.collectAsState()
     var verified by rememberSaveable {
-        mutableStateOf(nodeVm.isContactVerified(peerHashHex))
+        mutableStateOf(nodeVm.contacts.isContactVerified(peerHashHex))
     }
 
     Column(
@@ -130,7 +130,7 @@ fun VerifyScreen(
                             .fillMaxWidth()
                             .switchRow(on = verified) {
                                 verified = it
-                                nodeVm.setContactVerified(peerHashHex, it)
+                                nodeVm.contacts.setContactVerified(peerHashHex, it)
                             },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
