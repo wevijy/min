@@ -370,7 +370,7 @@ const SITES: &[Site] = &[
         "not a format: `at_rest::seal` of the restored identity file",
     ),
     site(
-        "min-ffi/src/lib.rs",
+        "min-ffi/src/identity_files.rs",
         PrivateBytes,
         "write_identity",
         None,
