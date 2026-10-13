@@ -10,16 +10,19 @@
 //! **S7 cutover:** the algorithm was switched bz2→zstd. This is NOT byte-compatible with
 //! python-rns (which expects bz2), but WIRE-CRYPTO-2 has already performed a hard cutover
 //! to our own suite (RNS compatibility is not kept; zero users).
-//! zstd gives the best ratio/speed on mesh load; the level
-//! [`ZSTD_LEVEL`] = max-practical (ratio is prioritized over CPU — the bottleneck
-//! on BLE/LoRa is the link, not the CPU; compression is one-off on send).
+//! zstd gives the best ratio/speed on mesh load. The level [`ZSTD_LEVEL`] is
+//! bounded by the node loop, which runs the compression inline (TASK-327).
 
 use crate::consts::AUTO_COMPRESS_MAX_SIZE;
 
-/// zstd level for Resource auto-compression. 19 = max-practical ratio
-/// (22 is the extreme, with a disproportionate CPU cost). Slow-link rationale:
-/// the link is more expensive than CPU; compression is one-off.
-const ZSTD_LEVEL: i32 = 19;
+/// zstd level for Resource auto-compression (TASK-327). `start_send` runs on
+/// the node loop, so the level is what the loop stalls for. Measured on a
+/// 1 MiB-1 segment (host, release, median of 5): level 19 took 147 ms on
+/// Rust source and 209 ms on 4-letter noise, level 3 took 2.9 and 2.5 ms;
+/// level 19's output was 18-22 % smaller. On incompressible data, the usual
+/// large payload (JPEG, Opus), level 19 burned 32 ms to send it raw anyway,
+/// level 3 0.1 ms. Under 4 KiB the two levels differ by 4 % of output.
+const ZSTD_LEVEL: i32 = 3;
 
 /// Try zstd-compressing `data`. Returns `(stream, compressed)`:
 /// what to pass to `ResourceSender::new` as `payload_stream` + the `c` flag.
@@ -53,6 +56,41 @@ mod tests {
         assert!(
             stream.len() < data.len(),
             "compressed is strictly smaller than raw"
+        );
+    }
+
+    /// TASK-327: the largest segment must not stall the node loop for a
+    /// level-19 compression. Timed against level 19 on the same bytes in the
+    /// same process, so machine speed and load cancel out; best of three
+    /// runs. Measured ratio: ~80x in release, ~40x in the test build; the
+    /// bound asks for 10x.
+    #[test]
+    fn the_largest_segment_compresses_far_below_level_19_cost() {
+        let mut data = vec![0u8; crate::consts::MAX_EFFICIENT_SIZE];
+        let mut s: u64 = 7;
+        for b in data.iter_mut() {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            *b = b"ACGT"[(s % 4) as usize];
+        }
+        let best = |f: &dyn Fn()| {
+            (0..3)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .expect("three runs")
+        };
+        let ours = best(&|| assert!(auto_compress(&data).1, "the sample compresses"));
+        let level_19 = best(&|| {
+            zstd::bulk::compress(&data, 19).expect("level 19");
+        });
+        assert!(
+            ours * 10 <= level_19,
+            "auto_compress {ours:?} vs level 19 {level_19:?}"
         );
     }
 

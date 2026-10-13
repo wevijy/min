@@ -58,9 +58,10 @@ pub const MAX_BUFFER_LEN: usize = MAX_CHUNK_LEN * 64;
 /// (advisor #1: pin before transcription).
 pub const MAX_DATA_LEN: usize = 423;
 
-/// zstd level for outgoing chunks, the same as Resource's
-/// (`min_resource::compress::ZSTD_LEVEL`). A chunk is at most
-/// [`MAX_CHUNK_LEN`], so the top level costs little time.
+/// zstd level for outgoing chunks. A chunk is at most [`MAX_CHUNK_LEN`], so
+/// the top level costs little time; Resource compresses 1 MiB segments on
+/// the node loop and stays at level 3 (`min_resource::compress::ZSTD_LEVEL`,
+/// TASK-327).
 pub const CHUNK_ZSTD_LEVEL: i32 = 19;
 
 /// Largest window (log2) the decoder accepts from a peer's frame header. A
