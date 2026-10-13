@@ -263,6 +263,15 @@ fn bound(addrs: &[SocketAddr]) -> bool {
 /// here (TASK-228), so the remote address and the socket inode must both
 /// be ours.
 fn syn_sent_to(port: u16) -> usize {
+    syn_sent_sockets(port).len()
+}
+
+/// [`syn_sent_to`]'s sockets, inode to local address. Counted by inode, not
+/// by line (TASK-326): the kernel prints `/proc/net/tcp` one page per
+/// `read()` and resumes by an offset into a hash bucket, so a socket added
+/// to that bucket between two reads prints the last line again. Measured
+/// with loopback churn: one socket on two lines in 693 of 1839 reads.
+fn syn_sent_sockets(port: u16) -> std::collections::BTreeMap<String, String> {
     let own = own_socket_inodes();
     let table = std::fs::read_to_string("/proc/net/tcp").expect("/proc/net/tcp");
     // `/proc/net/tcp` prints the IPv4 address as a little-endian word.
@@ -270,11 +279,13 @@ fn syn_sent_to(port: u16) -> usize {
     table
         .lines()
         .skip(1)
-        .filter(|line| {
+        .filter_map(|line| {
             let cols: Vec<&str> = line.split_whitespace().collect();
-            cols.len() > 9 && cols[2] == remote && cols[3] == "02" && own.contains(cols[9])
+            let ours =
+                cols.len() > 9 && cols[2] == remote && cols[3] == "02" && own.contains(cols[9]);
+            ours.then(|| (cols[9].to_owned(), cols[1].to_owned()))
         })
-        .count()
+        .collect()
 }
 
 /// Inodes of the sockets this process holds open.
@@ -541,7 +552,8 @@ fn a_start_dropped_at_connect_leaves_no_client_task() {
             .expect("peer bind");
         let peer = socket.listen(0).expect("peer listen");
         let peer_addr = peer.local_addr().expect("peer addr");
-        let _filler = std::net::TcpStream::connect(peer_addr).expect("filler connect");
+        let filler = std::net::TcpStream::connect(peer_addr).expect("filler connect");
+        let filler_local = filler.local_addr().expect("filler addr");
         plant_sentinel(api);
         let mut pending =
             Box::pin(api.start_client("alice".into(), peer_addr.to_string(), "delivery".into()));
@@ -551,7 +563,8 @@ fn a_start_dropped_at_connect_leaves_no_client_task() {
         .await;
         let stalled = tokio::time::timeout(STALL, &mut pending).await.is_err();
         let at = reading(api, &[]);
-        let syn_at = syn_sent_to(peer_addr.port());
+        let sockets = syn_sent_sockets(peer_addr.port());
+        let syn_at = sockets.len();
         assert!(
             stalled
                 && at.state_held
@@ -560,7 +573,7 @@ fn a_start_dropped_at_connect_leaves_no_client_task() {
                 && at.loop_tasks == 0
                 && syn_at == 1,
             "the start is not held at connect_persistent: stalled={stalled} \
-                 syn_sent={syn_at} {at:?}"
+                 syn_sent={syn_at} (inode -> local {sockets:?}, filler {filler_local}) {at:?}"
         );
 
         drop(pending);
