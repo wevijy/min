@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+
+fn dek() -> [u8; 32] {
+    [0x77; 32]
+}
+
+fn tmp_db_path(suffix: &str) -> std::path::PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!(
+        "min-store-sec9-{}-{}-{suffix}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    p
+}
+
+/// Open a Store with a DEK, insert a row, lock it, and check that a new
+/// write is rejected (rather than written as plaintext).
+#[test]
+fn locked_store_refuses_seal_col_writes() {
+    let path = tmp_db_path("locked.db");
+    let mut store = Store::open(&path, Some(dek())).unwrap();
+    // Pre-lock: the write succeeds.
+    store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"before lock", 1_000)
+        .unwrap();
+    // Lock.
+    store.lock();
+    assert!(store.is_locked());
+    // Post-lock: the write is rejected with Locked, NOTHING goes to disk.
+    let err = store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"during lock", 2_000)
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Locked),
+        "expected Locked, got {err:?}"
+    );
+    // Outbox too:
+    let err2 = store
+        .outbox_insert_with_send_id("sid", [0xBB; ADDRESS_LEN], b"p", None, b"c", 3_000)
+        .unwrap_err();
+    assert!(matches!(err2, StoreError::Locked));
+}
+
+/// Reads of sealed columns are refused too — otherwise ciphertext-as-plaintext.
+#[test]
+fn locked_store_refuses_open_col_reads() {
+    let path = tmp_db_path("locked_read.db");
+    let mut store = Store::open(&path, Some(dek())).unwrap();
+    store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"sealed payload", 1_000)
+        .unwrap();
+    store.lock();
+    // inbox_list → open_col under the hood ⇒ Err(Locked).
+    let err = store.inbox_list(10).unwrap_err();
+    assert!(matches!(err, StoreError::Locked));
+}
+
+/// Unlock returns a functional state. Sealed at-rest data written BEFORE lock
+/// is read correctly.
+#[test]
+fn unlock_restores_full_functionality() {
+    let path = tmp_db_path("unlock.db");
+    let mut store = Store::open(&path, Some(dek())).unwrap();
+    store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"pre lock", 1_000)
+        .unwrap();
+    store.lock();
+    store.unlock(dek());
+    assert!(!store.is_locked());
+    let entries = store.inbox_list(10).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].content, b"pre lock");
+    // A new write after unlock works.
+    store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"post unlock", 2_000)
+        .unwrap();
+    let entries2 = store.inbox_list(10).unwrap();
+    assert_eq!(entries2.len(), 2);
+}
+
+/// Lock/unlock is idempotent: a repeated lock without unlock is a no-op.
+#[test]
+fn lock_idempotent() {
+    let path = tmp_db_path("idem.db");
+    let mut store = Store::open(&path, Some(dek())).unwrap();
+    store.lock();
+    store.lock(); // no panic
+    assert!(store.is_locked());
+}
+
+/// Legacy mode (opened without a DEK): lock() does not make it stronger: dek=None
+/// was already so, and locked=true just cuts off at-rest operations, which in legacy
+/// is equivalent to cutting off plaintext writes. For honest boundary
+/// behavior: in legacy mode lock() = an explicit "no writes until
+/// unlock", even without a DEK.
+#[test]
+fn locked_in_legacy_mode_still_refuses() {
+    let mut store = Store::open_in_memory().unwrap();
+    // Pre-lock: legacy passthrough works.
+    store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"legacy", 1_000)
+        .unwrap();
+    store.lock();
+    let err = store
+        .inbox_insert([0xAA; ADDRESS_LEN], None, b"after", 2_000)
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Locked));
+}
+
+/// FT-net4 bug-2/7 keystone: the spool is written/read/deleted WHILE the Store is
+/// locked (DEK zeroed) — exactly the case where `inbox_insert` returns Locked.
+#[test]
+fn spool_works_while_locked() {
+    let path = tmp_db_path("spool_locked.db");
+    let mut store = Store::open(&path, Some(dek())).unwrap();
+    store.lock();
+    assert!(store.is_locked());
+    // inbox_insert would fail with Locked here, while spool_append works.
+    let id1 = store.spool_append(b"sealed-blob-1", 1_000).unwrap();
+    let id2 = store.spool_append(b"sealed-blob-2", 2_000).unwrap();
+    assert_eq!(store.spool_count().unwrap(), 2);
+    // FIFO: list in ascending id order.
+    let rows = store.spool_list().unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (id1, b"sealed-blob-1".to_vec()),
+            (id2, b"sealed-blob-2".to_vec())
+        ]
+    );
+    // Drain: delete by id.
+    store.spool_delete(id1).unwrap();
+    assert_eq!(store.spool_count().unwrap(), 1);
+    assert_eq!(
+        store.spool_list().unwrap(),
+        vec![(id2, b"sealed-blob-2".to_vec())]
+    );
+}
+
+/// The spool survives a restart (written while locked, read after reopen+unlock).
+#[test]
+fn spool_persists_across_reopen() {
+    let path = tmp_db_path("spool_persist.db");
+    {
+        let mut store = Store::open(&path, Some(dek())).unwrap();
+        store.lock();
+        store.spool_append(b"survives-restart", 1_000).unwrap();
+    }
+    // Reopen (migration 0016 is idempotent, data is on disk).
+    let store = Store::open(&path, Some(dek())).unwrap();
+    let rows = store.spool_list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, b"survives-restart");
+}

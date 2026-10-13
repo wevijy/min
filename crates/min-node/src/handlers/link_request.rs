@@ -58,12 +58,12 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     // `CHANNEL-S1`: a hosted channel answers with its own key; the caller
     // passes it only for a channel address of this node.
     let (target_kind, me) = if lr.destination_hash == my_lxmf_dest.hash {
-        (link_state::LinkTargetKind::Delivery, me)
+        (crate::link::state::LinkTargetKind::Delivery, me)
     } else if my_propagation_dest.is_some_and(|d| d.hash == lr.destination_hash) {
-        (link_state::LinkTargetKind::Propagation, me)
+        (crate::link::state::LinkTargetKind::Propagation, me)
     } else if let Some(channel_key) = channel_key {
         (
-            link_state::LinkTargetKind::Channel {
+            crate::link::state::LinkTargetKind::Channel {
                 dest: lr.destination_hash,
             },
             channel_key,
@@ -142,12 +142,12 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
 
     let now = clock.now();
     let lp_wire = lp.to_bytes();
-    let evicted = link_registry.insert(link_state::LinkSession {
+    let evicted = link_registry.insert(crate::link::state::LinkSession {
         link_id,
         derived_key,
-        role: link_state::LinkRole::Responder,
+        role: crate::link::state::LinkRole::Responder,
         target_kind,
-        state: link_state::LinkState::Active,
+        state: crate::link::state::LinkState::Active,
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
@@ -157,7 +157,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         responder_lp_wire: Some(lp_wire.clone()),
         source: Some(from),
         // `LINK-PQ-UPGRADE` §3.3: what an upgrade of this Link binds.
-        pq: link_state::LinkPq {
+        pq: crate::link::state::LinkPq {
             tb: Some(min_ratchet::link_upgrade::Tb::new(
                 &link_id,
                 &lr.destination_hash,
@@ -185,7 +185,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
             evicted_link_id = %hex::encode(v.link_id),
             new_link_id = %hex::encode(link_id),
             responder_links = link_registry.responder_len(),
-            cap = link_state::MAX_RESPONDER_LINKS,
+            cap = crate::link::state::MAX_RESPONDER_LINKS,
             "LINK-COUNT-UNCAPPED: unsolicited Link session ceiling — unconfirmed session evicted"
         );
     }

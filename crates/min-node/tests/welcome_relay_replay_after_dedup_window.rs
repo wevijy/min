@@ -6,7 +6,7 @@
 //! by the recipient at join (now — via the owner binding). Left uncovered there was
 //! exactly one thing, named directly in its header: **a replay of a VALID
 //! old Welcome by a relay after the dedup window has expired**
-//! (`WELCOME_DEDUP_TTL_MS` = 5 min, `group_session.rs:213`). Inside the window the
+//! (`WELCOME_DEDUP_TTL_MS` = 5 min, `group/session.rs:213`). Inside the window the
 //! replay is dropped (`welcome_dedup_bounded.rs`) — beyond the window it was
 //! `UNCONFIRMED`, because it depended on whether the newcomer's KeyPackage had been consumed,
 //! and nobody had measured that.
@@ -23,7 +23,7 @@
 //!
 //! The measured result: **does not join**, and the refusal is not the dedup (that one
 //! stays silent by construction) nor 'already a member' (`join_welcome`'s rollback-protection,
-//! `group_session.rs:2778`), but one step earlier — openmls refuses
+//! `group/session.rs:2778`), but one step earlier — openmls refuses
 //! to parse the Welcome AT ALL (`WelcomeError::NoMatchingKeyPackage`, text
 //! "No matching key package was found in the key store."), because the newcomer's
 //! KeyPackage was already spent by the first join
@@ -35,7 +35,7 @@
 //! the dedup window merely saves this work within its 5 minutes.
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
-use min_node::group_session::{GroupRegistry, WELCOME_DEDUP_TTL_MS};
+use min_node::group::session::{GroupRegistry, WELCOME_DEDUP_TTL_MS};
 use min_node::handle_incoming_group_meta;
 use min_node::Clock;
 use min_transport::{Transport, TransportAddr};

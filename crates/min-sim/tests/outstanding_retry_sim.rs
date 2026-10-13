@@ -47,7 +47,7 @@
 //! The table stays as it was measured.
 
 use min_node::config::Config;
-use min_node::group_session::OUTSTANDING_RETRY_MIN_MS;
+use min_node::group::session::OUTSTANDING_RETRY_MIN_MS;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::{load_scenario_str, spawn_scenario, LinkModel, NodeId, PktCtx, SimRun, SpawnArgs};
 use std::time::Duration;

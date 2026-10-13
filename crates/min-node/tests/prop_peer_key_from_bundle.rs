@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
-use min_node::prop_peer::{PeerAdmission, PeerTable};
+use min_node::propagation::peer::{PeerAdmission, PeerTable};
 use min_node::{node_loop, Metrics, NodeCommand, NodeContext, NodeEvent};
 use min_store::known_dest::KnownDest;
 use min_store::Store;

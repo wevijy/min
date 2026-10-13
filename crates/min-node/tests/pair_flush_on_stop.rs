@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 mod common;
 use common::tmp_db;
 
-/// The node's write debounce (`pair_store::PAIR_FLUSH_DEBOUNCE`, crate
+/// The node's write debounce (`pair::store::PAIR_FLUSH_DEBOUNCE`, crate
 /// private). The stop must come inside it, or the timer writes and the
 /// scene proves nothing.
 const WRITE_DEBOUNCE: Duration = Duration::from_secs(2);

@@ -70,7 +70,7 @@ pub(super) async fn on_link_data<T: Transport>(
     }
     if ld_outcome.peer_core_classic_withheld {
         if let Some(sink) = events_tx.as_ref() {
-            sink.note_link_pq(crate::link_pq::LinkPqCounter::IdentifyPeerCoreClassic);
+            sink.note_link_pq(crate::link::pq::LinkPqCounter::IdentifyPeerCoreClassic);
         }
     }
     // A-S4c2-link-reuse lifetime-sync:
@@ -301,7 +301,7 @@ pub(super) async fn on_link_data<T: Transport>(
     // after 720 s). Mirror Link.py:1149-53.
     if let Some(link_id) = ld_outcome.keepalive_reply {
         if let Some(key) = state.link_registry.derived_key(&link_id) {
-            let pkt = link_state::build_keepalive_reply_packet(link_id, &key);
+            let pkt = crate::link::state::build_keepalive_reply_packet(link_id, &key);
             if let Err(e) = transport.send_to(from, pkt.to_bytes()).await {
                 tracing::debug!(error = %e, ?from, "keepalive reply send_to failed");
             }
@@ -315,7 +315,7 @@ pub(super) async fn on_link_data<T: Transport>(
     // store it does not have.
     if let Some((link_id, request_id, req)) = ld_outcome.request.as_ref() {
         let is_prop_link = state.link_registry.get(link_id).map(|s| s.target_kind)
-            == Some(link_state::LinkTargetKind::Propagation);
+            == Some(crate::link::state::LinkTargetKind::Propagation);
         // `CHANNEL-S1`: the card of a hosted channel.
         if super::channel::on_request(
             *link_id,
@@ -330,7 +330,7 @@ pub(super) async fn on_link_data<T: Transport>(
             // Answered by the channel module.
         } else if config.propagation.enabled
             && is_prop_link
-            && req.path_hash == crate::propagation_sync::sync_path_hash()
+            && req.path_hash == crate::propagation::sync::sync_path_hash()
         {
             serve_sync_request(
                 *link_id,
@@ -344,7 +344,7 @@ pub(super) async fn on_link_data<T: Transport>(
             .await;
         } else if config.propagation.enabled
             && is_prop_link
-            && req.path_hash == crate::prop_offer::offer_path_hash()
+            && req.path_hash == crate::propagation::offer::offer_path_hash()
         {
             // `PROP-OFFER-WIRE` (side B): the same three gates `/get` passes
             // — this node is a propagation node, the Link came to its
@@ -459,7 +459,7 @@ pub(super) async fn on_link_data<T: Transport>(
 /// context carries B's receipt that the SPK of a transfer lives; it takes
 /// that SPK's transfers off its misses and confirms nothing.
 fn take_pair_ack(ack: &[u8], events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
-    use crate::pair_intake::PairCounter;
+    use crate::pair::intake::PairCounter;
     let pairs = &mut state.pairs;
     let counter = if let Some(peer) = pairs.registry.confirm_ack(ack) {
         // §7.3: the resend backoff starts over on an ack.
@@ -694,7 +694,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         && state.link_registry.verified_peer(&link_id).is_none()
     {
         if let Some(sink) = events_tx.as_ref() {
-            sink.note_link_pq(crate::link_pq::LinkPqCounter::ClassicRatchetDrop);
+            sink.note_link_pq(crate::link::pq::LinkPqCounter::ClassicRatchetDrop);
         }
         tracing::debug!(
             link = %hex::encode(link_id),

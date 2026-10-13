@@ -105,7 +105,7 @@ const SITES: &[Site] = &[
         "LP",
     ),
     site(
-        "min-node/src/link_state.rs",
+        "min-node/src/link/state.rs",
         Sign,
         "build_identify_packet",
         Some(2),
@@ -231,14 +231,14 @@ const SITES: &[Site] = &[
         "σ_claim",
     ),
     site(
-        "min-node/src/channel_card.rs",
+        "min-node/src/channel/card.rs",
         Sign,
         "sign_as_owner",
         Some(17),
         "channel owner binding",
     ),
     site(
-        "min-node/src/channel_card.rs",
+        "min-node/src/channel/card.rs",
         MldsaSign,
         "sign_as_owner",
         Some(17),
@@ -247,14 +247,14 @@ const SITES: &[Site] = &[
     // A publisher signs with the personal identity; the channel key signs
     // through the same call when it publishes itself.
     site(
-        "min-node/src/channel_post.rs",
+        "min-node/src/channel/post.rs",
         Sign,
         "sign_as_publisher",
         Some(18),
         "channel post",
     ),
     site(
-        "min-node/src/channel_post.rs",
+        "min-node/src/channel/post.rs",
         MldsaSign,
         "sign_as_publisher",
         Some(18),
@@ -263,28 +263,28 @@ const SITES: &[Site] = &[
     // An invite of a private channel: a publisher signs with the personal
     // identity; the channel key signs through the same call as its owner.
     site(
-        "min-node/src/channel_member.rs",
+        "min-node/src/channel/member.rs",
         Sign,
         "sign_as_inviter",
         Some(19),
         "channel invite",
     ),
     site(
-        "min-node/src/channel_member.rs",
+        "min-node/src/channel/member.rs",
         MldsaSign,
         "sign_as_inviter",
         Some(19),
         "channel invite",
     ),
     site(
-        "min-node/src/channel_member.rs",
+        "min-node/src/channel/member.rs",
         Sign,
         "sign_as_member",
         Some(20),
         "channel join",
     ),
     site(
-        "min-node/src/channel_member.rs",
+        "min-node/src/channel/member.rs",
         MldsaSign,
         "sign_as_member",
         Some(20),
@@ -299,14 +299,14 @@ const SITES: &[Site] = &[
     ),
     // Not formats of the identity key.
     site(
-        "min-node/src/channel_card.rs",
+        "min-node/src/channel/card.rs",
         Sign,
         "sign_as_channel",
         None,
         "the channel key signs its card, not the personal identity",
     ),
     site(
-        "min-node/src/channel_card.rs",
+        "min-node/src/channel/card.rs",
         MldsaSign,
         "sign_as_channel",
         None,
@@ -370,14 +370,14 @@ const SITES: &[Site] = &[
         "not a format: `at_rest::seal` of the restored identity file",
     ),
     site(
-        "min-ffi/src/lib.rs",
+        "min-ffi/src/identity_files.rs",
         PrivateBytes,
         "write_identity",
         None,
         "not a format: `at_rest::seal` of the identity file",
     ),
     site(
-        "min-node/src/channel_readers.rs",
+        "min-node/src/channel/readers.rs",
         PrivateBytes,
         "reader_secret",
         None,

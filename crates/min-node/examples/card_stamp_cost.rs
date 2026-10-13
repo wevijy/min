@@ -23,7 +23,7 @@
 use std::time::{Duration, Instant};
 
 use min_identity::ADDRESS_LEN;
-use min_node::channel_card::{card_stamp_valid, generate_card_stamp};
+use min_node::channel::card::{card_stamp_valid, generate_card_stamp};
 
 /// The costs the expected time is printed for: the ceiling of the node
 /// (`MAX_ACCEPTED_STAMP_COST`) and below.

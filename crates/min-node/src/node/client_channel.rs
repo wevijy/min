@@ -29,7 +29,7 @@
 
 use super::*;
 use crate::client_channel::{ClientLeg, DeliveryRetry, RatchetResume};
-use crate::link_pq::LinkPqFailure;
+use crate::link::pq::LinkPqFailure;
 
 /// Starts of a deferred body's Resource, mirroring the upgrade's own retry: a
 /// start fails only on a resource-hash collision, which fresh randomness
@@ -314,9 +314,9 @@ async fn send_carry<T: Transport>(
         )
         .await
         {
-            crate::pair_intake::PairCounter::CarrySentNode
+            crate::pair::intake::PairCounter::CarrySentNode
         } else {
-            crate::pair_intake::PairCounter::CarryLost
+            crate::pair::intake::PairCounter::CarryLost
         };
         if let Some(sink) = events_tx {
             sink.note_pair(counter);
@@ -328,7 +328,7 @@ async fn send_carry<T: Transport>(
 pub(super) fn note_carry_lost(events_tx: &Option<EventSink>, lost: usize) {
     if let Some(sink) = events_tx {
         for _ in 0..lost {
-            sink.note_pair(crate::pair_intake::PairCounter::CarryLost);
+            sink.note_pair(crate::pair::intake::PairCounter::CarryLost);
         }
     }
 }
@@ -475,7 +475,7 @@ async fn start_sync<T: Transport>(
             identify_retried: true,
         },
     );
-    let req = crate::propagation_sync::SyncRequest::list(my_dest);
+    let req = crate::propagation::sync::SyncRequest::list(my_dest);
     if send_sync_request(link_id, &req, transport, clock, state).await {
         info!(
             link_id = %hex::encode(link_id),

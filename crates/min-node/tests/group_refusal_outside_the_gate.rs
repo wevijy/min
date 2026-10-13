@@ -31,7 +31,7 @@
 //! Run: `cargo test -p min-node --test group_refusal_outside_the_gate`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
-use min_node::group_session::{GroupRegistry, GroupRegistryError, HandleCommitOut};
+use min_node::group::session::{GroupRegistry, GroupRegistryError, HandleCommitOut};
 
 const T0: i64 = 1_000;
 

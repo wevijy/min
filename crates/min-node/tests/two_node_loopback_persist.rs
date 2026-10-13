@@ -12,7 +12,7 @@
 //! here is a fresh TCP client that proved NOTHING: it is not a participant in the
 //! session, it has no Alice keys, it merely sent 24 bytes. A `LinkRequest`
 //! in principle carries no long-term identity of the initiator
-//! (`link_initiator.rs` puts a fresh `PrivateIdentity::generate()` into both key fields),
+//! (`link/initiator.rs` puts a fresh `PrivateIdentity::generate()` into both key fields),
 //! and `epoch` is a small integer, guessable by brute force. The former behaviour meant that
 //! any neighbour on the interface raises a dialog for the user, 'the session with Alice
 //! diverged', and `ResetRatchet` from this dialog tears down a session that is fine.
@@ -43,7 +43,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::events::LinkRole;
-use min_node::link_initiator::build_restore_link_request;
+use min_node::link::initiator::build_restore_link_request;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_ratchet::{Session as RatchetSession, StateFingerprint};
 use min_store::Store;

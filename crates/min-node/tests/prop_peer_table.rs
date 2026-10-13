@@ -9,7 +9,7 @@
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::PropagationConfig;
-use min_node::prop_peer::PeerTable;
+use min_node::propagation::peer::PeerTable;
 
 /// The destination of a propagation node from its identity — the same pair `("lxmf",
 /// ["propagation"])` with which the node creates its own `my_propagation_dest`,

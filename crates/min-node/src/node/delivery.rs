@@ -613,7 +613,7 @@ pub(super) fn fail_upload_attempt(
 /// carries exactly one upload, and it has already ended, so there is nothing to tear down,
 /// and an extra teardown would cost the client a repeated handshake for nothing.
 pub(super) async fn send_upload_verdict<T: Transport>(
-    link_registry: &link_state::LinkRegistry,
+    link_registry: &crate::link::state::LinkRegistry,
     transport: &T,
     link_id: [u8; min_packet::LINK_ID_LEN],
     verdict: crate::propagation::UploadVerdict,

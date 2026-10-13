@@ -14,7 +14,7 @@
 //! `serialize_state`, which existed before the fix too, and fails on the parent).
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_ratchet::MAX_PENDING_KEY_PACKAGES;
 
 /// Different source addresses for the stream: the `i`-th request comes from the `i`-th peer.

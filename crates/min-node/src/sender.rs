@@ -2,7 +2,7 @@
 //! Wire of the secure path (MLS over Link) and its size gates.
 //!
 //! The classic single-packet builders lived here until TASK-170 step 6d: a
-//! single packet now goes only under a pair (`pair_send::seal_for_peer`,
+//! single packet now goes only under a pair (`pair::send::seal_for_peer`,
 //! `plans/pq-pair-envelope.md` §8).
 
 use min_packet::{mtu, DataPacket};

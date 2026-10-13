@@ -119,7 +119,7 @@ pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
 /// splitting?
 ///
 /// The gate is not "this is a meta message" but "the receiver will assemble AND parse it": the
-/// assembled wire goes into [`dispatch_group_meta_fields`], and that takes a message only with
+/// assembled wire goes into `dispatch_group_meta_fields` (`node/group_meta_recv/dispatch.rs`), and that takes a message only with
 /// empty
 /// `content`/`title` and at least one of the fields listed below.
 /// Splitting anything else would mean replacing the oversize with a loss:
@@ -188,9 +188,9 @@ pub(super) fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
 /// sender. Strangers all together can take half of `MAX_FRAG_PARTS_DECLARED` = 64 × 255 declared
 /// parts ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, that is, up to ~4 MB against `MAX_HELD_BYTES`
 /// = 1 MB of the hold queue, and 4 splits per sender
-/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, constants in `group_session.rs`).
+/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, constants in `group/session.rs`).
 pub(super) fn absorb_frag_before_hold(
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     tx: &Option<EventSink>,
     src: [u8; ADDRESS_LEN],
     wire: Vec<u8>,
@@ -211,7 +211,7 @@ pub(super) fn absorb_frag_before_hold(
 /// TASK-256: count the cuts `record_fragment` refused since `before`.
 pub(super) fn note_frag_refused(
     tx: &Option<EventSink>,
-    group_registry: &crate::group_session::GroupRegistry,
+    group_registry: &crate::group::session::GroupRegistry,
     before: u64,
 ) {
     let refused = group_registry.frag_refused_full() - before;
@@ -244,7 +244,7 @@ pub(crate) struct MetaResourcePush<'a> {
     pub resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     /// TASK-170 §6: the pairs a send is sealed under, where a new outbound
     /// pair is recorded, and the direct legs that carry it (§3.1).
-    pub pairs: &'a mut crate::pair_store::NodePairs,
+    pub pairs: &'a mut crate::pair::store::NodePairs,
 }
 
 impl<'a> MetaResourcePush<'a> {
@@ -254,7 +254,7 @@ impl<'a> MetaResourcePush<'a> {
             .established_link_id(dest)
             .and_then(|link_id| self.links.security(&link_id))
             .is_some_and(|security| {
-                matches!(security, crate::link_state::LinkSecurity::Upgraded(_))
+                matches!(security, crate::link::state::LinkSecurity::Upgraded(_))
             })
     }
 
@@ -262,7 +262,7 @@ impl<'a> MetaResourcePush<'a> {
         ratchet: &'a RatchetRegistry,
         links: &'a LinkRegistry,
         resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-        pairs: &'a mut crate::pair_store::NodePairs,
+        pairs: &'a mut crate::pair::store::NodePairs,
     ) -> Self {
         Self {
             ratchet,

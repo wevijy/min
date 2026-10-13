@@ -159,9 +159,9 @@ mod queue1_blocked_send_drops {
                 pending_path: HashMap::new(),
                 pending_path_answers: HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store,
-            link_registry: crate::link_state::LinkRegistry::new(),
+            link_registry: crate::link::state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
             resources: crate::node::ResourceState {
                 resource_links: HashMap::new(),
@@ -570,7 +570,7 @@ mod queue1_blocked_send_drops {
         let mut store = mem_store();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         let t = NullTransport;
         let ratchet = Default::default();
         let links = Default::default();
@@ -897,9 +897,9 @@ mod node_helper_tests {
                 pending_path: std::collections::HashMap::new(),
                 pending_path_answers: std::collections::HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
-            link_registry: crate::link_state::LinkRegistry::new(),
+            link_registry: crate::link::state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
             resources: crate::node::ResourceState {
                 resource_links: std::collections::HashMap::new(),
@@ -2519,8 +2519,8 @@ mod node_helper_tests {
     fn sync_authorization_needs_both_a_name_and_a_binding() {
         use super::authorize_sync_dest;
         use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::propagation::sync::SyncStatus;
         use crate::propagation::PropagationGate;
-        use crate::propagation_sync::SyncStatus;
         use min_identity::{Destination, PrivateIdentity, PublicIdentity};
         use min_path::PathTable;
         use min_store::known_dest::KnownDest;
@@ -2642,8 +2642,8 @@ mod node_helper_tests {
     fn upgraded_link_takes_only_the_proved_mailbox() {
         use super::authorize_sync_dest;
         use crate::config::{PropagationAdmission, PropagationConfig};
+        use crate::propagation::sync::SyncStatus;
         use crate::propagation::PropagationGate;
-        use crate::propagation_sync::SyncStatus;
         use min_identity::{Destination, PrivateIdentity, PublicIdentity};
         use min_path::PathTable;
         use min_store::known_dest::KnownDest;
@@ -2726,9 +2726,9 @@ mod node_helper_tests {
     async fn repeated_want_for_the_same_envelope_starts_one_transfer() {
         use super::serve_sync_request;
         use crate::config::PropagationConfig;
-        use crate::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use crate::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use crate::propagation::sync::{SyncRequest, TRANSIENT_ID_LEN};
         use crate::propagation::{PropagationGate, PropagationThrottle};
-        use crate::propagation_sync::{SyncRequest, TRANSIENT_ID_LEN};
         use min_identity::{Destination, PrivateIdentity};
         use min_store::known_dest::KnownDest;
         use min_transport::{Transport, TransportAddr, TransportEvent};
@@ -2863,7 +2863,7 @@ mod node_helper_tests {
     #[tokio::test]
     async fn a_node_that_never_answers_with_a_list_cannot_loop_the_client() {
         use super::{advance_sync_response, SyncLinkState};
-        use crate::propagation_sync::{SyncResponse, MAX_SYNC_ROUNDS};
+        use crate::propagation::sync::{SyncResponse, MAX_SYNC_ROUNDS};
         use min_identity::{Destination, PrivateIdentity};
         use min_transport::{Transport, TransportAddr};
         use std::collections::{HashMap, HashSet};
@@ -2894,17 +2894,17 @@ mod node_helper_tests {
         let link_id = [0x5Cu8; min_packet::LINK_ID_LEN];
         let now = tokio::time::Instant::now();
 
-        let mut link_registry = crate::link_state::LinkRegistry::new();
+        let mut link_registry = crate::link::state::LinkRegistry::new();
         // `LINK-COUNT-UNCAPPED`: `insert` is marked `#[must_use]` precisely so that
         // an eviction cannot be swallowed silently. Here there must be none for two independent
         // reasons — the registry is empty and the role is Initiator
         // outside the ceiling — so we assert this rather than silence it with `let _`.
-        let evicted = link_registry.insert(crate::link_state::LinkSession {
+        let evicted = link_registry.insert(crate::link::state::LinkSession {
             link_id,
             derived_key: Zeroizing::new([0x33u8; 64]),
-            role: crate::link_state::LinkRole::Initiator,
-            target_kind: crate::link_state::LinkTargetKind::Propagation,
-            state: crate::link_state::LinkState::Active,
+            role: crate::link::state::LinkRole::Initiator,
+            target_kind: crate::link::state::LinkTargetKind::Propagation,
+            state: crate::link::state::LinkState::Active,
             activated_at: std::time::Instant::now(),
             last_inbound: std::time::Instant::now(),
             last_keepalive_sent: None,
@@ -4127,12 +4127,12 @@ mod lr_retransmit_tests {
     ///
     /// `PKT-F16`: we guard not the base but the **maximum** of the window — with scaling
     /// by hops it is no longer a single number. This is also the second reason why
-    /// the ceiling [`crate::link_budget::LINK_PROOF_WAIT_MAX`] exists:
+    /// the ceiling [`crate::link::budget::LINK_PROOF_WAIT_MAX`] exists:
     /// to wait for LP longer than the relay keeps the return-path record alive means waiting
     /// for a packet that has nowhere left to be returned to.
     #[test]
     fn reverse_path_ttl_outlives_answer_windows() {
-        assert!(crate::relay::REVERSE_PATH_TTL >= crate::link_budget::LINK_PROOF_WAIT_MAX);
+        assert!(crate::relay::REVERSE_PATH_TTL >= crate::link::budget::LINK_PROOF_WAIT_MAX);
         assert!(crate::relay::REVERSE_PATH_TTL >= RATCHET_LINK_TTL_BASE);
         assert!(
             crate::relay::REVERSE_PATH_TTL
@@ -4389,7 +4389,6 @@ mod resource_refusal_metric_tests {
 #[cfg(test)]
 mod resource_watchdog_period_tests {
     use super::RESOURCE_WATCHDOG_PERIOD;
-    use crate::link_state;
 
     /// PKT-F7: the Resource watchdog must poll `tick` no more coarsely than the
     /// SHORTEST part timeout it has to resolve. Otherwise the window is rounded up to a multiple
@@ -4413,10 +4412,10 @@ mod resource_watchdog_period_tests {
     #[test]
     fn resource_watchdog_is_finer_than_the_link_watchdog() {
         assert!(
-            RESOURCE_WATCHDOG_PERIOD < link_state::WATCHDOG_MAX_SLEEP,
+            RESOURCE_WATCHDOG_PERIOD < crate::link::state::WATCHDOG_MAX_SLEEP,
             "Resource.WATCHDOG_MAX_SLEEP ({RESOURCE_WATCHDOG_PERIOD:?}) must be strictly less \
                 than Link.WATCHDOG_MAX_SLEEP ({:?})",
-            link_state::WATCHDOG_MAX_SLEEP
+            crate::link::state::WATCHDOG_MAX_SLEEP
         );
     }
 }
@@ -4431,7 +4430,7 @@ mod delivery_tick_establish_tests {
     use super::{delivery_tick, DeliveryPolicy, EventSink};
     use crate::clock::Clock;
     use crate::events::NodeEvent;
-    use crate::link_state::LinkRegistry;
+    use crate::link::state::LinkRegistry;
     use crate::ratchet_session::RatchetRegistry;
     use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
     use min_transport::{Transport, TransportAddr, TransportEvent};
@@ -4470,7 +4469,7 @@ mod delivery_tick_establish_tests {
                 pending_path: std::collections::HashMap::new(),
                 pending_path_answers: std::collections::HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
@@ -4835,7 +4834,7 @@ mod delivery_tick_establish_tests {
 mod prekey_rotation_tick_tests {
     use super::ticks::on_prekey_rotation;
     use crate::clock::Clock;
-    use crate::link_state::LinkRegistry;
+    use crate::link::state::LinkRegistry;
     use crate::ratchet_session::RatchetRegistry;
     use min_identity::ADDRESS_LEN;
     use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
@@ -4850,7 +4849,7 @@ mod prekey_rotation_tick_tests {
                 pending_path: std::collections::HashMap::new(),
                 pending_path_answers: std::collections::HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
@@ -5170,7 +5169,7 @@ mod prop_verdict_accepted_needs_upload_proof {
 mod queue_rebuild_refuses_multi_file {
     use super::*;
     use crate::clock::Clock;
-    use crate::link_state::LinkRegistry;
+    use crate::link::state::LinkRegistry;
     use crate::ratchet_session::RatchetRegistry;
     use min_identity::{Destination, PrivateIdentity};
     use min_path::PathTable;
@@ -5203,7 +5202,7 @@ mod queue_rebuild_refuses_multi_file {
                 pending_path: HashMap::new(),
                 pending_path_answers: HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
@@ -5612,8 +5611,8 @@ mod group_meta_resource_push {
         peer: &PrivateIdentity,
         address: [u8; ADDRESS_LEN],
     ) -> LinkRegistry {
-        let pq = crate::link_state::LinkPq {
-            security: crate::link_state::LinkSecurity::Upgraded(Box::new(
+        let pq = crate::link::state::LinkPq {
+            security: crate::link::state::LinkSecurity::Upgraded(Box::new(
                 min_ratchet::link_upgrade::VerifiedPeer {
                     address,
                     identity: peer.public(),
@@ -5627,16 +5626,16 @@ mod group_meta_resource_push {
     pub(super) fn link_session_with(
         link_id: [u8; 16],
         link_key: [u8; 64],
-        pq: crate::link_state::LinkPq,
+        pq: crate::link::state::LinkPq,
     ) -> LinkRegistry {
         let mut reg = LinkRegistry::new();
         let now = std::time::Instant::now();
-        let evicted = reg.insert(crate::link_state::LinkSession {
+        let evicted = reg.insert(crate::link::state::LinkSession {
             link_id,
             derived_key: Zeroizing::new(link_key),
-            role: crate::link_state::LinkRole::Initiator,
-            target_kind: crate::link_state::LinkTargetKind::Delivery,
-            state: crate::link_state::LinkState::Active,
+            role: crate::link::state::LinkRole::Initiator,
+            target_kind: crate::link::state::LinkTargetKind::Delivery,
+            state: crate::link::state::LinkState::Active,
             activated_at: now,
             last_inbound: now,
             last_keepalive_sent: None,
@@ -5697,9 +5696,9 @@ mod group_meta_resource_push {
             let ratchet = established_sender(
                 &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
             );
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if upgraded {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address: bob_dest,
                         identity: bob_pid.public(),
@@ -5726,7 +5725,7 @@ mod group_meta_resource_push {
                 sent: Arc::clone(&sent),
             };
             let mut store = min_store::Store::open_in_memory().expect("store");
-            let mut pairs = crate::pair_store::NodePairs::default();
+            let mut pairs = crate::pair::store::NodePairs::default();
             hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
             let outcome = send_opportunistic(
                 &transport,
@@ -5771,9 +5770,9 @@ mod group_meta_resource_push {
             let ratchet = established_sender(
                 &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
             );
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if upgraded {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address: bob_dest,
                         identity: bob_pid.public(),
@@ -5788,7 +5787,7 @@ mod group_meta_resource_push {
                 sent: Arc::clone(&sent),
             };
             let mut store = min_store::Store::open_in_memory().expect("store");
-            let mut pairs = crate::pair_store::NodePairs::default();
+            let mut pairs = crate::pair::store::NodePairs::default();
             hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
             let outcome = send_opportunistic(
                 &transport,
@@ -5884,7 +5883,7 @@ mod group_meta_resource_push {
             sent: Arc::clone(&sent),
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
 
@@ -6023,7 +6022,7 @@ mod group_meta_resource_push {
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
 
         let outcome = send_opportunistic(
@@ -6088,7 +6087,7 @@ mod group_meta_resource_push {
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
 
         let outcome = send_opportunistic(
@@ -6138,7 +6137,7 @@ mod group_meta_resource_push {
     /// the node's context goes through the funnel.
     mod pair_seal {
         use super::*;
-        use crate::pair_intake::split_opened;
+        use crate::pair::intake::split_opened;
         use min_crypto::pair_envelope::{pair_ack, pair_id, PAIR_SEED_LEN};
         use min_ratchet::pair_registry::OutboundPair;
         use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};
@@ -6155,7 +6154,7 @@ mod group_meta_resource_push {
             ratchet: RatchetRegistry,
             links: LinkRegistry,
             resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-            pairs: crate::pair_store::NodePairs,
+            pairs: crate::pair::store::NodePairs,
             store: min_store::Store,
             sent: Arc<Mutex<Vec<Vec<u8>>>>,
             now: u64,
@@ -6352,7 +6351,7 @@ mod group_meta_resource_push {
             assert_eq!(outcome, OpportunisticSend::Held);
             assert!(frames.is_empty(), "nothing on the wire");
             let waiting = scene.pairs.wait.take(&scene.bob_dest);
-            let [crate::pair_wait::WaitPayload::Wire(waiting)] = &waiting[..] else {
+            let [crate::pair::wait::WaitPayload::Wire(waiting)] = &waiting[..] else {
                 panic!("one signed LXMF")
             };
             assert_eq!(&waiting[..], &wire[..]);
@@ -6607,7 +6606,7 @@ mod role_change_delivery {
     use super::queue_rebuild_refuses_multi_file::minimal_state;
     use super::*;
     use crate::clock::Clock;
-    use crate::group_session::{GroupRegistry, HandleKpRespOut};
+    use crate::group::session::{GroupRegistry, HandleKpRespOut};
     use crate::roles::Role;
     use min_identity::{Destination, PrivateIdentity};
     use min_packet::DataPacket;
@@ -6652,7 +6651,7 @@ mod role_change_delivery {
         reg: GroupRegistry,
         store: min_store::Store,
         path: PathTable,
-        pairs: crate::pair_store::NodePairs,
+        pairs: crate::pair::store::NodePairs,
     }
 
     /// The two addresses a received packet names its sender by.
@@ -7325,7 +7324,7 @@ fn a_group_message_from_the_future_is_stored_at_our_clock() {
 /// TASK-170 §5: pushing out a young dedup entry is counted.
 mod group_dedup_eviction_tests {
     use super::{deliver_group_message, EventSink, GroupSpool};
-    use crate::group_session::GroupRegistry;
+    use crate::group::session::GroupRegistry;
     use crate::Metrics;
     use min_identity::ADDRESS_LEN;
     use std::sync::Arc;
@@ -7504,7 +7503,7 @@ mod group_dedup_eviction_tests {
 mod pair_transfer_node_tests {
     use super::delivery_tick_establish_tests::minimal_state;
     use super::*;
-    use crate::pair_intake::{split_opened, CarriedPair};
+    use crate::pair::intake::{split_opened, CarriedPair};
     use crate::propagation::PropagationGate;
     use min_ratchet::pair_registry::OutboundPair;
     use min_ratchet::pair_secret::encode_pair_body;
@@ -7850,7 +7849,7 @@ mod pair_transfer_node_tests {
             a.state
                 .pairs
                 .proofs
-                .stale_spks(at + crate::pair_proof::PAIR_PROOF_WAIT)
+                .stale_spks(at + crate::pair::proof::PAIR_PROOF_WAIT)
                 .is_empty(),
             "two transfers past the wait with life, and no stale SPK"
         );
@@ -7984,12 +7983,12 @@ mod pair_transfer_node_tests {
         let _ = b
             .state
             .link_registry
-            .insert(crate::link_state::LinkSession {
+            .insert(crate::link::state::LinkSession {
                 link_id,
                 derived_key: zeroize::Zeroizing::new([0x2B; 64]),
-                role: crate::link_state::LinkRole::Responder,
-                target_kind: crate::link_state::LinkTargetKind::Delivery,
-                state: crate::link_state::LinkState::Active,
+                role: crate::link::state::LinkRole::Responder,
+                target_kind: crate::link::state::LinkTargetKind::Delivery,
+                state: crate::link::state::LinkState::Active,
                 activated_at: now,
                 last_inbound: now,
                 last_keepalive_sent: None,
@@ -8001,7 +8000,7 @@ mod pair_transfer_node_tests {
                 pq: Default::default(),
             });
         let registry = &mut b.state.link_registry;
-        assert!(registry.set_upgrading(&link_id, crate::link_state::UpgradeStage::AwaitFin));
+        assert!(registry.set_upgrading(&link_id, crate::link::state::UpgradeStage::AwaitFin));
         assert!(registry.upgrade(
             &link_id,
             &key,
@@ -8046,7 +8045,7 @@ mod pair_transfer_node_tests {
         );
 
         tokio::time::advance(std::time::Duration::from_millis(
-            crate::pair_intake::PAIR_REACK_MIN_MS + 1,
+            crate::pair::intake::PAIR_REACK_MIN_MS + 1,
         ))
         .await;
         reack_at_b(&mut b, LINK, peer, clock, &out).await;
@@ -8061,7 +8060,7 @@ mod pair_transfer_node_tests {
         let (_, plain) = min_crypto::open_link(
             &KEY,
             &LINK,
-            crate::link_state::LinkRole::Responder.tx_dir(),
+            crate::link::state::LinkRole::Responder.tx_dir(),
             &pkt.encrypted_token,
         )
         .unwrap();
@@ -8096,13 +8095,13 @@ mod pair_transfer_node_tests {
     ) {
         b.state.link_pq.flights.insert(
             link_id,
-            crate::link_pq::Flight {
+            crate::link::pq::Flight {
                 started: last_sent,
                 m1_len: 0,
                 dest: None,
                 needs_bundle: false,
                 neighbour: None,
-                stage: crate::link_pq::Stage::Done {
+                stage: crate::link::pq::Stage::Done {
                     version: 1,
                     resends_left,
                     last_sent,
@@ -8195,7 +8194,7 @@ mod pair_transfer_node_tests {
 mod pair_carry_direct_tests {
     use super::delivery_tick_establish_tests::minimal_state;
     use super::*;
-    use crate::pair_intake::split_opened;
+    use crate::pair::intake::split_opened;
     use min_ratchet::prekey_rotation::{
         LegacyEpochZero, OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS,
     };
@@ -8403,7 +8402,7 @@ mod pair_carry_direct_tests {
         fn group_with_bob(&mut self) -> Vec<u8> {
             let now = Clock::real().unix_ms_i64();
             let gid = self.invite_bob();
-            let kp = crate::group_session::GroupRegistry::new()
+            let kp = crate::group::session::GroupRegistry::new()
                 .handle_kp_request(&self.bob, self.alice_dest.hash, now)
                 .expect("kp_req");
             self.state
@@ -8457,7 +8456,7 @@ mod pair_carry_direct_tests {
         }
 
         fn wait_group_app(&mut self, gid: &[u8], body: &[u8]) {
-            let payload = crate::pair_wait::WaitPayload::GroupApp {
+            let payload = crate::pair::wait::WaitPayload::GroupApp {
                 group_id: Arc::from(gid),
                 msg_ts_ms: Clock::real().unix_ms_i64(),
                 body: Arc::from(body),
@@ -8631,9 +8630,9 @@ mod pair_carry_direct_tests {
         async fn bob_frame_on_link(&mut self, upgraded: bool) {
             let link_id = [0x4C; 16];
             let key = [0x7E; 64];
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if upgraded {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address: self.bob_dest.hash,
                         identity: self.bob.public(),
@@ -8644,12 +8643,12 @@ mod pair_carry_direct_tests {
             let evicted = self
                 .state
                 .link_registry
-                .insert(crate::link_state::LinkSession {
+                .insert(crate::link::state::LinkSession {
                     link_id,
                     derived_key: Zeroizing::new(key),
-                    role: crate::link_state::LinkRole::Initiator,
-                    target_kind: crate::link_state::LinkTargetKind::Delivery,
-                    state: crate::link_state::LinkState::Active,
+                    role: crate::link::state::LinkRole::Initiator,
+                    target_kind: crate::link::state::LinkTargetKind::Delivery,
+                    state: crate::link::state::LinkState::Active,
                     activated_at: now,
                     last_inbound: now,
                     last_keepalive_sent: None,
@@ -8661,7 +8660,7 @@ mod pair_carry_direct_tests {
                     pq,
                 });
             assert!(evicted.is_none(), "scene: the only Link");
-            let dir = crate::link_state::LinkRole::Responder.tx_dir();
+            let dir = crate::link::state::LinkRole::Responder.tx_dir();
             let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, b"frame");
             let data = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_NONE);
             let config = crate::config::Config::default();
@@ -8902,7 +8901,7 @@ mod pair_carry_direct_tests {
     #[tokio::test]
     async fn a_carrying_envelope_past_the_link_queue_is_dropped() {
         let mut scene = Scene::new();
-        for n in 0..crate::pair_carry::CARRY_ENVELOPES_PER_PEER {
+        for n in 0..crate::pair::carry::CARRY_ENVELOPES_PER_PEER {
             let wire = scene.message(format!("{n}").as_bytes());
             scene.send(&wire).await;
         }
@@ -8919,11 +8918,11 @@ mod pair_carry_direct_tests {
     #[tokio::test(start_paused = true)]
     async fn past_the_link_cap_a_carrying_envelope_waits_for_a_slot() {
         let mut scene = Scene::new();
-        for n in 0..crate::pair_carry::CARRY_LINKS_MAX {
+        for n in 0..crate::pair::carry::CARRY_LINKS_MAX {
             let peer = PrivateIdentity::generate();
             let dest = [n as u8; ADDRESS_LEN];
             let built =
-                crate::link_initiator::build_direct_link_request(dest, peer.public().to_bytes());
+                crate::link::initiator::build_direct_link_request(dest, peer.public().to_bytes());
             assert!(scene.state.pairs.carry.raise(
                 dest,
                 built.pending,
@@ -8936,7 +8935,7 @@ mod pair_carry_direct_tests {
         assert!(scene.out.take().is_empty(), "no slot, no Link request yet");
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 0);
 
-        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
         path_retry(&mut scene).await;
         let to_b: Vec<Vec<u8>> = scene
             .out
@@ -8958,7 +8957,7 @@ mod pair_carry_direct_tests {
                 m.pair_carry_sent_direct,
                 m.pair_carry_lost
             ),
-            (1, 1, crate::pair_carry::CARRY_LINKS_MAX as u64),
+            (1, 1, crate::pair::carry::CARRY_LINKS_MAX as u64),
             "only the placeholders, expired with no node, are lost"
         );
     }
@@ -8968,7 +8967,7 @@ mod pair_carry_direct_tests {
     }
 
     async fn path_retry_with(scene: &mut Scene, config: &Config) {
-        super::ticks::on_path_retry(
+        super::path_retry::on_path_retry(
             Clock::real(),
             config,
             [0xA7; ADDRESS_LEN],
@@ -9001,7 +9000,7 @@ mod pair_carry_direct_tests {
         let second = scene.message(b"second");
         scene.send(&second).await;
         let lr = scene.out.take();
-        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
         path_retry(&mut scene).await;
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 2);
         let (link_id, _) = scene.prove_at_a(&lr).await;
@@ -9078,7 +9077,7 @@ mod pair_carry_direct_tests {
         let second = scene.message(b"second");
         scene.send(&second).await;
         scene.out.take();
-        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
         path_retry_with(&mut scene, &config).await;
 
         let [lr] = &scene.out.take()[..] else {
@@ -9128,19 +9127,19 @@ mod pair_carry_direct_tests {
                 .store
                 .known_dest_prekey(scene.bob_dest.hash)
                 .unwrap();
-            let target = crate::pair_send::SealTarget {
+            let target = crate::pair::send::SealTarget {
                 dest: scene.bob_dest.hash,
                 identity: &scene.bob.public(),
                 prekey: prekey.as_ref(),
             };
-            match crate::pair_send::seal_for_peer(
+            match crate::pair::send::seal_for_peer(
                 &scene.alice,
                 &target,
                 &mut scene.state.pairs.registry,
                 &second,
                 now,
             ) {
-                crate::pair_send::PeerSeal::Envelope(envelope) => envelope,
+                crate::pair::send::PeerSeal::Envelope(envelope) => envelope,
                 _ => panic!("a carrying envelope"),
             }
         };
@@ -9254,7 +9253,7 @@ mod pair_carry_direct_tests {
         );
         super::client_channel::note_failure(
             link_id,
-            crate::link_pq::LinkPqFailure::Timeout,
+            crate::link::pq::LinkPqFailure::Timeout,
             &scene.sink,
             &mut scene.state,
         );
@@ -9350,7 +9349,7 @@ mod pair_carry_direct_tests {
         scene.hold_prekey(HeldPrekey::None);
         let wire = scene.message(b"waits");
         assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
-        let later = tokio::time::Instant::now() + crate::pair_wait::NEEDS_BUNDLE_TTL;
+        let later = tokio::time::Instant::now() + crate::pair::wait::NEEDS_BUNDLE_TTL;
         scene.drive_wait(later).await;
         assert!(scene.state.pairs.wait.is_empty());
         let m = scene.metrics.snapshot();
@@ -9364,7 +9363,7 @@ mod pair_carry_direct_tests {
     /// (re)started is no progress.
     #[tokio::test(start_paused = true)]
     async fn only_a_pull_that_moves_extends_the_term() {
-        use crate::pair_wait::NEEDS_BUNDLE_TTL;
+        use crate::pair::wait::NEEDS_BUNDLE_TTL;
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::None);
         let start = tokio::time::Instant::now();
@@ -9487,7 +9486,7 @@ mod pair_carry_direct_tests {
         let gid = scene.group_with_bob();
         let session = scene.state.group_registry.session_mut(&gid).expect("group");
         let mut encrypt = |len: usize| {
-            let framed = crate::group_app::frame_live(1, &vec![0x5A; len]);
+            let framed = crate::group::app::frame_live(1, &vec![0x5A; len]);
             session.encrypt(&framed).expect("encrypt").len()
         };
         let cap = min_lxmf::MAX_GROUP_MSG_BYTES as usize;
@@ -9514,7 +9513,7 @@ mod pair_carry_direct_tests {
             }],
         };
         assert_eq!(
-            crate::group_app::catchup_batches(gid.len(), &[longest]).len(),
+            crate::group::app::catchup_batches(gid.len(), &[longest]).len(),
             1
         );
         min_lxmf::build_group_catchup(&scene.alice, scene.bob_dest.hash, 1.0, &catchup)
@@ -9670,7 +9669,7 @@ mod pair_carry_direct_tests {
     /// as a catch-up under a new seed. B's ack starts the backoff over.
     #[tokio::test]
     async fn a_dead_pair_resends_a_group_message_as_a_catch_up() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         let gid = scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
@@ -9722,7 +9721,7 @@ mod pair_carry_direct_tests {
     /// a second miss on the same SPK makes it stale.
     #[tokio::test]
     async fn a_resend_lost_on_a_forgotten_link_goes_again_on_a_new_one() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
@@ -9775,7 +9774,7 @@ mod pair_carry_direct_tests {
     #[tokio::test]
     async fn a_resend_after_a_dead_pair_does_not_ride_a_held_link() {
         use super::group_meta_resource_push::{established_sender, link_session_with};
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let held = [0x4Du8; 16];
@@ -9791,7 +9790,7 @@ mod pair_carry_direct_tests {
             key,
         );
         scene.state.link_registry =
-            link_session_with(held, key, crate::link_state::LinkPq::default());
+            link_session_with(held, key, crate::link::state::LinkPq::default());
         scene.bob_says(b"still here").await;
         // The wait runs from B's first sign of life.
         let life = tokio::time::Instant::now();
@@ -9814,7 +9813,7 @@ mod pair_carry_direct_tests {
     /// pair stays and so does the message.
     #[tokio::test]
     async fn an_offline_peer_keeps_its_pair() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
@@ -9838,7 +9837,7 @@ mod pair_carry_direct_tests {
     /// before the send; the one A saw already is not.
     #[tokio::test]
     async fn a_fresh_announce_is_life_and_a_seen_one_is_not() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         // One clock read: a stamp taken twice can cross a second.
         let now = Clock::real().unix_secs();
@@ -9860,7 +9859,7 @@ mod pair_carry_direct_tests {
     /// classic Link nothing names B.
     #[tokio::test]
     async fn a_frame_on_b_s_upgraded_link_is_life() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         for upgraded in [false, true] {
             let mut scene = Scene::new();
             scene.group_message_under_the_pair().await;
@@ -9880,12 +9879,12 @@ mod pair_carry_direct_tests {
     /// counts apart from the bundle wait's drops.
     #[tokio::test]
     async fn a_resend_for_a_group_gone_is_dropped() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         scene.bob_says(b"still here").await;
         let life = tokio::time::Instant::now();
-        scene.state.group_registry = crate::group_session::GroupRegistry::new();
+        scene.state.group_registry = crate::group::session::GroupRegistry::new();
         scene.judge(life + PAIR_PROOF_WAIT).await;
         let m = scene.metrics.snapshot();
         assert_eq!(
@@ -9906,7 +9905,7 @@ mod pair_carry_direct_tests {
     /// all three as one catch-up.
     #[tokio::test]
     async fn a_dead_spk_makes_sends_wait_for_part_b_from_b() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         let gid = scene.group_with_bob();
         let bob = scene.bob_dest.hash;
@@ -9955,7 +9954,7 @@ mod pair_carry_direct_tests {
     /// stays fit and the next message goes on it.
     #[tokio::test]
     async fn an_offline_peer_keeps_its_spk() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         let gid = scene.group_with_bob();
         let bob = scene.bob_dest.hash;
@@ -10171,7 +10170,7 @@ mod pair_carry_direct_tests {
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::None);
         scene.seed_bob_path();
-        for n in 0..crate::pair_wait::NEEDS_BUNDLE_PER_PEER_MSGS {
+        for n in 0..crate::pair::wait::NEEDS_BUNDLE_PER_PEER_MSGS {
             let wire = scene.message(format!("{n}").as_bytes());
             assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
         }
@@ -10335,7 +10334,7 @@ mod pair_carry_direct_tests {
     async fn a_send_past_the_peer_cap_is_dropped() {
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::None);
-        for n in 0..crate::pair_wait::NEEDS_BUNDLE_PER_PEER_MSGS {
+        for n in 0..crate::pair::wait::NEEDS_BUNDLE_PER_PEER_MSGS {
             let wire = scene.message(format!("{n}").as_bytes());
             assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
         }
@@ -10429,14 +10428,14 @@ mod bundle_relay_node_tests {
         fn link(
             &mut self,
             link_id: [u8; 16],
-            target: crate::link_state::LinkTargetKind,
+            target: crate::link::state::LinkTargetKind,
             peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
         ) {
             self.link_as(
                 link_id,
                 target,
                 peer,
-                crate::link_state::LinkRole::Responder,
+                crate::link::state::LinkRole::Responder,
             );
         }
 
@@ -10444,13 +10443,13 @@ mod bundle_relay_node_tests {
         fn link_as(
             &mut self,
             link_id: [u8; 16],
-            target: crate::link_state::LinkTargetKind,
+            target: crate::link::state::LinkTargetKind,
             peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
-            role: crate::link_state::LinkRole,
+            role: crate::link::state::LinkRole,
         ) {
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if let Some((identity, address)) = peer {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address,
                         identity: identity.public(),
@@ -10461,12 +10460,12 @@ mod bundle_relay_node_tests {
             let evicted = self
                 .state
                 .link_registry
-                .insert(crate::link_state::LinkSession {
+                .insert(crate::link::state::LinkSession {
                     link_id,
                     derived_key: Zeroizing::new(KEY),
                     role,
                     target_kind: target,
-                    state: crate::link_state::LinkState::Active,
+                    state: crate::link::state::LinkState::Active,
                     activated_at: now,
                     last_inbound: now,
                     last_keepalive_sent: None,
@@ -10560,7 +10559,7 @@ mod bundle_relay_node_tests {
                 PqBundleWant::Cached,
                 &crate::pq_bundle_session::new_pull_challenge(),
                 &link_id,
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
                 &KEY,
             );
             let data =
@@ -10682,7 +10681,7 @@ mod bundle_relay_node_tests {
 
         /// The path-retry tick, as the node loop runs it.
         async fn path_retry(&mut self) {
-            super::ticks::on_path_retry(
+            super::path_retry::on_path_retry(
                 Clock::real(),
                 &self.config,
                 [0xA7; ADDRESS_LEN],
@@ -10732,10 +10731,10 @@ mod bundle_relay_node_tests {
         let (client, client_dest) = identity();
         node.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&client, client_dest.hash)),
         );
-        node.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        node.link(ASK_LINK, crate::link::state::LinkTargetKind::Delivery, None);
         let pushed = own_bundle(&client, &client_dest);
         node.take_push(&pushed).await;
         assert!(
@@ -10768,12 +10767,12 @@ mod bundle_relay_node_tests {
         let (other, other_dest) = identity();
         for (target, bundle_of, case) in [
             (
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 (&other, &other_dest),
                 "another address's bundle",
             ),
             (
-                crate::link_state::LinkTargetKind::Delivery,
+                crate::link::state::LinkTargetKind::Delivery,
                 (&client, &client_dest),
                 "a delivery Link",
             ),
@@ -10802,10 +10801,10 @@ mod bundle_relay_node_tests {
         let (client, client_dest) = identity();
         node.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&client, client_dest.hash)),
         );
-        node.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        node.link(ASK_LINK, crate::link::state::LinkTargetKind::Delivery, None);
         let pushed = own_bundle(&client, &client_dest);
         node.take_push(&pushed).await;
         assert!(node
@@ -10825,9 +10824,9 @@ mod bundle_relay_node_tests {
         assert!(node.ask(&client_dest.hash).await.is_empty());
     }
 
-    fn message(from: &PrivateIdentity, to: &Destination) -> crate::pair_wait::WaitPayload {
+    fn message(from: &PrivateIdentity, to: &Destination) -> crate::pair::wait::WaitPayload {
         let wire = min_lxmf::build(from, to.hash, Clock::real().unix_secs_f64(), b"hello");
-        crate::pair_wait::WaitPayload::Wire(Arc::from(wire))
+        crate::pair::wait::WaitPayload::Wire(Arc::from(wire))
     }
 
     /// §3.0 order item 2: a peer that waits for its bundle with no path is
@@ -10850,14 +10849,14 @@ mod bundle_relay_node_tests {
         let alice_me = Arc::clone(&alice.me);
         pn.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&alice_me, alice.dest.hash)),
         );
         alice.link_as(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         alice.state.paths.path_table.seed(
@@ -10925,7 +10924,7 @@ mod bundle_relay_node_tests {
         let (bob, bob_dest) = identity();
         alice.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
         );
         let alice_me = Arc::clone(&alice.me);
@@ -10989,11 +10988,15 @@ mod bundle_relay_node_tests {
         let bob_dest = bob.dest.hash;
         alice.link_as(
             PULL_LINK,
-            crate::link_state::LinkTargetKind::Delivery,
+            crate::link::state::LinkTargetKind::Delivery,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
-        bob.link(PULL_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        bob.link(
+            PULL_LINK,
+            crate::link::state::LinkTargetKind::Delivery,
+            None,
+        );
         alice.state.paths.path_table.seed(
             bob_dest,
             min_path::PathEntry {
@@ -11030,7 +11033,7 @@ mod bundle_relay_node_tests {
             PqBundleWant::Verify,
             &challenge,
             &PULL_LINK,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
             &KEY,
         );
         let request =
@@ -11072,7 +11075,7 @@ mod bundle_relay_node_tests {
             .create_group(&node.me, &dests, &mut node.state.store, now)
             .expect("create_group");
         for (member, dest) in members {
-            let kp = crate::group_session::GroupRegistry::new()
+            let kp = crate::group::session::GroupRegistry::new()
                 .handle_kp_request(member, node.dest.hash, now)
                 .expect("kp_req");
             node.state
@@ -11132,7 +11135,7 @@ mod bundle_relay_node_tests {
         const STRANGER: [u8; 16] = [0x62; 16];
         const ANON: [u8; 16] = [0x63; 16];
         const CAROL_AGAIN: [u8; 16] = [0x64; 16];
-        let delivery = crate::link_state::LinkTargetKind::Delivery;
+        let delivery = crate::link::state::LinkTargetKind::Delivery;
         phone.link(CAROL, delivery, Some((&carol, carol_dest.hash)));
         phone.link(STRANGER, delivery, Some((&stranger, stranger_dest.hash)));
         phone.link(ANON, delivery, None);
@@ -11270,12 +11273,12 @@ mod bundle_relay_node_tests {
         async fn upgrade_to_carol(&mut self, leg: crate::client_channel::ClientLeg) {
             let carol_me = Arc::clone(&self.carol.me);
             let alice_me = Arc::clone(&self.alice.me);
-            let delivery = crate::link_state::LinkTargetKind::Delivery;
+            let delivery = crate::link::state::LinkTargetKind::Delivery;
             self.alice.link_as(
                 MEMBER_LINK,
                 delivery,
                 Some((&carol_me, self.carol.dest.hash)),
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
             );
             self.carol.link(
                 MEMBER_LINK,
@@ -11420,7 +11423,7 @@ mod bundle_relay_node_tests {
         scene.alice.state.client_legs.hold(link_id, leg);
         super::client_channel::note_failure(
             link_id,
-            crate::link_pq::LinkPqFailure::Timeout,
+            crate::link::pq::LinkPqFailure::Timeout,
             &scene.alice.sink,
             &mut scene.alice.state,
         );
@@ -11530,9 +11533,9 @@ mod bundle_relay_node_tests {
         let (_, bob_dest) = identity();
         alice.link_as(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         let alice_me = Arc::clone(&alice.me);
@@ -11580,14 +11583,14 @@ mod bundle_relay_node_tests {
             .collect();
         pn.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&alice_me, alice.dest.hash)),
         );
         alice.link_as(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         for to in &peers {
@@ -11644,10 +11647,10 @@ mod bundle_relay_node_tests {
         let mut bob = Node::new(false);
         bob.config.bundle_serve.self_per_hop = 1;
         let other_link = [0x53; 16];
-        bob.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        bob.link(ASK_LINK, crate::link::state::LinkTargetKind::Delivery, None);
         bob.link(
             other_link,
-            crate::link_state::LinkTargetKind::Delivery,
+            crate::link::state::LinkTargetKind::Delivery,
             None,
         );
         let bob_hash = bob.dest.hash;
@@ -11743,9 +11746,9 @@ mod bundle_relay_node_tests {
         for link in [SYNC_LINK, PULL_LINK, STRAY_LINK] {
             alice.link_as(
                 link,
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 None,
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
             );
         }
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
@@ -11796,7 +11799,7 @@ mod bundle_relay_node_tests {
             let wire = min_crypto::seal_link(
                 &KEY,
                 &link_id,
-                crate::link_state::LinkRole::Responder.tx_dir(),
+                crate::link::state::LinkRole::Responder.tx_dir(),
                 0,
                 &min_ratchet::pq_bundle::encode_bundle_busy(30),
             );
@@ -11841,14 +11844,14 @@ mod bundle_relay_node_tests {
             let alice_me = Arc::clone(&alice.me);
             pn.link(
                 SYNC_LINK,
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 Some((&alice_me, alice.dest.hash)),
             );
             alice.link_as(
                 SYNC_LINK,
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 None,
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
             );
             alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
             alice.state.paths.path_table.seed(
@@ -12062,7 +12065,7 @@ mod bundle_relay_node_tests {
             PqBundleWant::Verify,
             &challenge,
             &ASK_LINK,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
             &KEY,
         );
         alice.state.bundles.bundle_pulls.insert(
@@ -12140,7 +12143,7 @@ mod bundle_relay_node_tests {
             // Link, the one an honest sender pushes it on.
             bob.link(
                 ASK_LINK,
-                crate::link_state::LinkTargetKind::Delivery,
+                crate::link::state::LinkTargetKind::Delivery,
                 Some((&alice, alice_dest.hash)),
             );
             if busy {
@@ -12305,7 +12308,7 @@ mod offline_envelope_replay_tests {
     use super::recv_resource::{open_offline_envelope_once, EnvelopeOpen};
     use crate::clock::Clock;
     use crate::handlers::{build_self_announce, ingest_link_lxmf};
-    use crate::pair_intake::split_opened;
+    use crate::pair::intake::split_opened;
     use min_identity::{Destination, PrivateIdentity};
     use min_path::PathTable;
     use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};

@@ -9,7 +9,7 @@
 //! **last** group, not to the one whose `kp_req` was actually served.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 const T0: i64 = 1_000;
 

@@ -19,7 +19,7 @@
 //! Run: `cargo test -p min-node --test group_newcomer_liveness`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
-use min_node::group_session::{GroupRegistry, HandleCommitOut, HandleKpRespOut};
+use min_node::group::session::{GroupRegistry, HandleCommitOut, HandleKpRespOut};
 use min_node::roles::Role;
 use min_ratchet::role_registry::{Entry, EntryRole, Registry};
 

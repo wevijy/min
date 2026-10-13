@@ -11,7 +11,7 @@
 use min_identity::ADDRESS_LEN;
 use min_identity::{Destination, PrivateIdentity};
 use min_lxmf::{build, build_mls_welcome, parse, verify, MAX_WELCOME_BYTES};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 fn lxmf_dest(identity: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     Destination::single_input(&identity.public(), "lxmf", &["delivery"])

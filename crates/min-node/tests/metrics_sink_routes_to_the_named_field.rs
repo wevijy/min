@@ -28,7 +28,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use min_node::link_pq::{LinkPqCounter as C, LinkPqFailure as F};
+use min_node::link::pq::{LinkPqCounter as C, LinkPqFailure as F};
 use min_node::{EventSink, Metrics, MetricsSnapshot, NodeEvent};
 use tokio::sync::mpsc;
 

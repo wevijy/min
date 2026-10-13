@@ -13,7 +13,7 @@
 //! `node.rs` and `node/ticks.rs` (the compiler does not require the call, so
 //! removing it would otherwise go unnoticed again).
 
-use min_node::group_session::{GroupRegistry, MAX_WELCOME_DEDUP_ENTRIES, WELCOME_DEDUP_TTL_MS};
+use min_node::group::session::{GroupRegistry, MAX_WELCOME_DEDUP_ENTRIES, WELCOME_DEDUP_TTL_MS};
 
 /// We feed deliberately more distinct Welcomes than the ceiling, so that the trimming
 /// fires more than once. All within TTL: trimming by expiry is unreachable

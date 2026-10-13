@@ -166,7 +166,7 @@ fn take_push(
     state: &mut NodeLoopState,
 ) -> Option<Vec<u8>> {
     let on_sync_link = state.link_registry.get(&link_id).map(|s| s.target_kind)
-        == Some(link_state::LinkTargetKind::Propagation);
+        == Some(crate::link::state::LinkTargetKind::Propagation);
     if !propagation || !on_sync_link {
         return Some(raw);
     }
@@ -396,7 +396,7 @@ pub(super) async fn ask_members<T: Transport>(
         }
         let facts = super::pq_upgrade::responder_facts(
             &member,
-            crate::link_pq::PqLeg::Delivery,
+            crate::link::pq::PqLeg::Delivery,
             &state.paths.path_table,
             &state.store,
         );

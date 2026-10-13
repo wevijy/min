@@ -9,7 +9,7 @@
 //! owner holds at most [`ROSTER_INVITE_PROMPTS_PER_OWNER`] questions, and all
 //! owners together at most [`ROSTER_INVITE_PROMPTS_MAX`]. Past a bound the
 //! new question is refused, not a waiting one evicted, as the group invite
-//! queue does (`group_session::UNPINNED_INVITE_PROMPTS_PER_SENDER`). A
+//! queue does (`group::session::UNPINNED_INVITE_PROMPTS_PER_SENDER`). A
 //! question closes when its roster is held — the app's accept writes the
 //! store directly — or [`PENDING_INVITE_TTL_MS`] after it was raised. Kept in
 //! memory only: a restart forgets the questions, and a pushed invite asks
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use min_identity::ADDRESS_LEN;
 
-use crate::group_session::PENDING_INVITE_TTL_MS;
+use crate::group::session::PENDING_INVITE_TTL_MS;
 
 /// Questions one owner may hold open. A chosen value: an owner may invite to
 /// a few channels at once, and four questions per hour is what a flood from

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
+use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::resource_session::ResourceLinkContext;
 use min_node::{node_loop, NodeContext};
 use min_packet::DataPacket;

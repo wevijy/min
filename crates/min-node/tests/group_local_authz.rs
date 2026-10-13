@@ -19,7 +19,7 @@
 //! is indistinguishable from "everything is broken".
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::{GroupRegistry, GroupRegistryError};
+use min_node::group::session::{GroupRegistry, GroupRegistryError};
 use min_node::roles::{Action, Role};
 
 /// Scene: Alice creates a group, Bob joins by the owner's Welcome.

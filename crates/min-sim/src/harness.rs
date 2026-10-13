@@ -36,7 +36,7 @@ use crate::trace::{TraceEvent, TraceRecord, TraceSink};
 
 // The node's own destination names, so a propagation node's address in a
 // scene cannot drift from the one the node announces.
-use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
+use min_node::propagation::peer::{DELIVERY_ASPECT, LXMF_APP_NAME as LXMF_APP, PROPAGATION_ASPECT};
 
 /// Capacity of each node's bounded event channel. The default 256 (as in manual
 /// tests) with N nodes under load causes try_send drops inside

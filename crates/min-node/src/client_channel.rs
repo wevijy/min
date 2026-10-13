@@ -36,7 +36,7 @@ use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
 use tokio::time::Instant;
 
-use crate::link_pq::PqLeg;
+use crate::link::pq::PqLeg;
 
 /// A client leg's deferred action: everything the leg needs and nothing the
 /// mechanism needs.

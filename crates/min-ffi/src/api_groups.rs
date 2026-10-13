@@ -263,7 +263,7 @@ impl NodeApi {
     /// ordinary [`NodeEvent::LxmfReceived`].
     ///
     /// The node's reply travels in one packet, so one page holds no more than
-    /// `min_node::propagation_sync::MAX_SYNC_IDS` envelopes — but the call
+    /// `min_node::propagation::sync::MAX_SYNC_IDS` envelopes — but the call
     /// takes the queue IN FULL: on receiving a full page, the client itself requests
     /// the next one (`PKT-F10d-G1-SYNC-CAP`), until the queue runs out or does not
     /// hit `MAX_SYNC_ROUNDS` pages per session. A repeated call is needed

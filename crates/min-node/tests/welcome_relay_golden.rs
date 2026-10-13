@@ -13,7 +13,7 @@
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
 use min_lxmf::{build_mls_welcome_relay, parse, verify, MAX_WELCOME_BYTES};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 fn make_alice_with_bob_group() -> (PrivateIdentity, Vec<u8>, [u8; ADDRESS_LEN], Vec<u8>) {
     // Alice creates a group with Bob → Welcome for Bob (via

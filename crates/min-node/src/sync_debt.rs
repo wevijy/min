@@ -8,7 +8,7 @@
 //! and no later event starts another one (the next announce does not "open"
 //! a path that is already there). So a sync is owed from its start until the
 //! node says there is nothing more; a failed one is retried after a doubling
-//! pause, and one cut by [`crate::propagation_sync::MAX_SYNC_ROUNDS`]
+//! pause, and one cut by [`crate::propagation::sync::MAX_SYNC_ROUNDS`]
 //! continues after a short one. After success nothing is owed and nothing is
 //! sent.
 //!

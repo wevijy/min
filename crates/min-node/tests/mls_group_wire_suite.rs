@@ -5,7 +5,7 @@
 //! fail-closed.
 //!
 //! Since TASK-170 step 6d an `min:mls_*` message on the single-packet path
-//! goes only under a pair (`pair_send::seal_for_peer`,
+//! goes only under a pair (`pair::send::seal_for_peer`,
 //! `plans/pq-pair-envelope.md` §8). These tests pin that the group path
 //! inherits the same suite and hard cutover. Golden here is structural
 //! (suite-tag + layout) plus a send→wire→receive round-trip; a byte-exact
@@ -59,7 +59,7 @@ fn assert_group_wire_on_new_suite(
 ) -> Vec<u8> {
     let recipient_dest = lxmf_dest(recipient);
 
-    // send-path seal (mirror of `pair_send::seal_for_peer`).
+    // send-path seal (mirror of `pair::send::seal_for_peer`).
     let envelope = pair_envelope::seal(&recipient.public(), &PAIR_SEED, signed_lxmf);
 
     // (a) golden wire format: suite-tag = XChaCha (NOT legacy AES-CBC).

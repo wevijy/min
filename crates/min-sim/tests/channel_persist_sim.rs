@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::channel_card::{
+use min_node::channel::card::{
     channel_destination, generate_card_stamp, sign_card, verify_card, CardDraft, ChannelKind,
     CONTENT_KEY_LEN,
 };
-use min_node::channel_member::sign_invite;
+use min_node::channel::member::sign_invite;
 use min_node::config::Config;
 use min_node::events::PulledPost;
 use min_node::{node_loop, Clock, NodeCommand, NodeContext, NodeEvent};

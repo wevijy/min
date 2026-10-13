@@ -744,7 +744,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         // cannot decrypt it), without parsing it as LXMF.
         else if raw.first() == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
             && state.link_registry.get(&link_id).map(|s| s.target_kind)
-                == Some(link_state::LinkTargetKind::Propagation)
+                == Some(crate::link::state::LinkTargetKind::Propagation)
         {
             send_completion_proof(link_id, completion_proof.take(), transport).await;
             let vi = state.link_registry.verified_identity(&link_id);
@@ -773,7 +773,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     .for_link_uploader(vi, state.link_registry.classic_peer_core(&link_id));
                 if withheld {
                     if let Some(sink) = events_tx.as_ref() {
-                        sink.note_link_pq(crate::link_pq::LinkPqCounter::IdentifyPeerCoreClassic);
+                        sink.note_link_pq(crate::link::pq::LinkPqCounter::IdentifyPeerCoreClassic);
                     }
                 }
                 let ingest = crate::propagation::ingest_propagation_envelope(
@@ -1078,7 +1078,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                         );
                         // TASK-170 §3.2 step 2: a pair body carries the
                         // message after its header.
-                        match crate::pair_intake::split_opened(opened) {
+                        match crate::pair::intake::split_opened(opened) {
                             Ok((wire, pair)) => (Some(wire), pair),
                             Err(e) => {
                                 warn!(error = %e, "P3-D: opened body unrecognised, drop");
@@ -1111,7 +1111,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     "TASK-281: plain LXMF Resource on a Link that is not upgraded, drop"
                 );
                 if let Some(sink) = events_tx.as_ref() {
-                    sink.note_link_pq(crate::link_pq::LinkPqCounter::ClassicLxmfDrop);
+                    sink.note_link_pq(crate::link::pq::LinkPqCounter::ClassicLxmfDrop);
                 }
                 (None, None)
             };
@@ -1430,7 +1430,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         // exists to keep the row from being offered back; with no row there
         // is nothing to offer, and keeping the pair would be a trace with no
         // purpose.
-        if let Ok(tid) = <[u8; crate::propagation_sync::TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
+        if let Ok(tid) = <[u8; crate::propagation::sync::TRANSIENT_ID_LEN]>::try_from(&tid[..]) {
             state.propagation.peer_origins.forget(&tid);
         }
         // `PKT-F10d` G1: the context is cleared only

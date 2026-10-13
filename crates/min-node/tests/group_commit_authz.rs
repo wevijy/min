@@ -12,7 +12,7 @@
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_node::roles::Role;
 
 /// The LXMF delivery-dest of the owner — the very key that `create_group`

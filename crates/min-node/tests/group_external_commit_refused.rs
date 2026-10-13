@@ -17,7 +17,7 @@
 //! helpers exist only behind the `test-utils` feature.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::{GroupRegistry, HandleCommitOut, HandleKpRespOut};
+use min_node::group::session::{GroupRegistry, HandleCommitOut, HandleKpRespOut};
 
 const T0: i64 = 1_000;
 

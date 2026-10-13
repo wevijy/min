@@ -21,7 +21,7 @@
 //! Run: `cargo test -p min-node --test group_unpinned_invite_consent`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::{
+use min_node::group::session::{
     GroupRegistry, InviteAnswer, ReceivedWelcome, UNPINNED_INVITE_PROMPTS_FROM_STRANGERS_MAX,
     UNPINNED_INVITE_PROMPTS_MAX, UNPINNED_INVITE_PROMPTS_PER_SENDER,
 };
@@ -80,7 +80,7 @@ fn keypackage_for(victim: &mut Node, sender: [u8; ADDRESS_LEN]) -> Vec<u8> {
         .expect("kp_req")
 }
 
-fn offered(received: ReceivedWelcome) -> min_node::group_session::InviteOffer {
+fn offered(received: ReceivedWelcome) -> min_node::group::session::InviteOffer {
     match received {
         ReceivedWelcome::Offered(offer) | ReceivedWelcome::Superseded(offer) => offer,
         other => panic!("expected a question, got {other:?}"),
@@ -686,7 +686,7 @@ fn a_question_survives_a_restart_and_expires_like_a_refusal() {
     let state_before = lapsing.reg.identity_state_len(&lapsing.id);
     let _ = lapsing
         .reg
-        .gc_expired_pending(T0 + min_node::group_session::PENDING_INVITE_TTL_MS);
+        .gc_expired_pending(T0 + min_node::group::session::PENDING_INVITE_TTL_MS);
     assert_eq!(
         lapsing.reg.pending_invite_offer_count(),
         0,
@@ -735,7 +735,7 @@ fn a_yes_the_store_refused_can_be_given_again() {
     assert!(
         matches!(
             refused,
-            Err(min_node::group_session::GroupRegistryError::Store(_))
+            Err(min_node::group::session::GroupRegistryError::Store(_))
         ),
         "the scene: the join fails on the store, got {refused:?}"
     );

@@ -7,7 +7,7 @@
 //! openmls 0.8.1 leaf ordering; the paragraph that follows describes the check
 //! as it was.
 //!
-//! `min-node/src/group_session.rs` checked "the owner who signed the Welcome anchor
+//! `min-node/src/group/session.rs` checked "the owner who signed the Welcome anchor
 //! = the group creator", taking
 //! `Session::other_members_credentials().into_iter().next()` and relying on
 //! the creator occupying leaf 0 and therefore coming first in the list. The check

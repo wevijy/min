@@ -23,7 +23,7 @@
 use min_node::config::PropagationConfig;
 use min_node::events::LinkRole;
 use min_node::handlers::handle_incoming_link_data;
-use min_node::link_state::{LinkRegistry, LinkSession, LinkState, LinkTargetKind};
+use min_node::link::state::{LinkRegistry, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
 use min_packet::channel::CHANNEL_CONTEXT;

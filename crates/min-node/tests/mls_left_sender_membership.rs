@@ -20,7 +20,7 @@
 //! - forge for an unknown group_id: am_member_of fails early → drop.
 
 use min_identity::ADDRESS_LEN;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 fn make_store(tag: &str) -> min_store::Store {
     let dir = std::env::temp_dir().join(format!(
@@ -36,7 +36,7 @@ fn make_store(tag: &str) -> min_store::Store {
 }
 
 /// LXMF dest_hash for `me` — a mirror of the private helper in `node.rs` /
-/// `group_session.rs` for producing the dest_hash outside the registry.
+/// `group/session.rs` for producing the dest_hash outside the registry.
 fn lxmf_dest_for(me: &min_identity::PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
         .map(|d| d.hash)

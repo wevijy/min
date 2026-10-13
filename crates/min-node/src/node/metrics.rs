@@ -559,7 +559,7 @@ pub struct Metrics {
     /// under a spent generation (its state was rolled back).
     pub ratchet_stale_sender: AtomicU64,
     /// `LINK-COUNT-UNCAPPED`: unsolicited (responder) Link sessions evicted
-    /// by the [`crate::link_state::MAX_RESPONDER_LINKS`] cap.
+    /// by the [`crate::link::state::MAX_RESPONDER_LINKS`] cap.
     ///
     /// A non-zero value is either a `LinkRequest` flood, or an honestly
     /// exhausted ceiling on a large scene, and only the magnitude tells them apart.
@@ -781,7 +781,7 @@ pub struct Metrics {
     pub relay_duplicate_link_request: AtomicU64,
     /// `LINK-PQ-UPGRADE`: one reason per
     /// counter, each named after its reason. The mapping from outcomes lives
-    /// in one place, `crate::link_pq::LinkPqCounter`.
+    /// in one place, `crate::link::pq::LinkPqCounter`.
     pub link_pq_upgrade_started: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_upgrade_ok: AtomicU64,

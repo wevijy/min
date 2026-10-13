@@ -9,8 +9,8 @@
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::handlers::handle_incoming_link_request;
-use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
-use min_node::link_state::LinkRegistry;
+use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
+use min_node::link::state::LinkRegistry;
 use min_node::Clock;
 use min_packet::link::LinkProof;
 use min_transport::{Transport, TransportAddr};

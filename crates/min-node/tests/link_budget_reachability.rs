@@ -32,8 +32,8 @@
 use min_identity::{Destination, PrivateIdentity};
 use min_node::events::LinkRole;
 use min_node::handlers::handle_incoming_link_request;
-use min_node::link_initiator::build_direct_link_request;
-use min_node::link_state::{LinkRegistry, MAX_RESPONDER_LINKS};
+use min_node::link::initiator::build_direct_link_request;
+use min_node::link::state::{LinkRegistry, MAX_RESPONDER_LINKS};
 use min_node::resource_budget::GlobalRxBudget;
 use min_node::resource_session::{
     markup_bytes_for, ResourceLinkContext, MAX_INCOMING_BYTES, MAX_INCOMING_RESOURCES,

@@ -202,6 +202,14 @@ def fields() -> list[str]:
     return found
 
 
+def is_test_file(path: Path) -> bool:
+    """A file that is test code as a whole: anything under `tests/`, and an
+    out-of-line test module — `tests.rs` or a named `<name>_tests.rs`, both
+    included as `#[cfg(test)] mod <name>;` (TASK-322 moved named blocks such
+    as `handlers.rs::channel_post_tests` out of line)."""
+    return "tests" in path.parts or path.name == "tests.rs" or path.stem.endswith("_tests")
+
+
 def read_by_tests() -> tuple[set[str], int, int]:
     """Names mentioned anywhere in the crates' TEST code.
 
@@ -225,9 +233,9 @@ def read_by_tests() -> tuple[set[str], int, int]:
     for path in CRATES.rglob("*.rs"):
         total += 1
         text = path.read_text(encoding="utf-8", errors="replace")
-        # Test code: files in tests/ and `tests.rs` (included as
-        # `#[cfg(test)] mod tests;`) entirely, or items under cfg(test).
-        if "tests" in path.parts or path.name == "tests.rs":
+        # Test code: whole test files (see `is_test_file`), or items under
+        # cfg(test).
+        if is_test_file(path):
             body = text
         elif TEST_ATTR in text:
             body = "\n".join(text[a:b] for a, b in test_spans(text))

@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+const LIB_RS: &str = include_str!("lib.rs");
+
+/// Every file of the crate's library is counted, not `lib.rs` alone:
+/// splitting `lib.rs` into modules (TASK-311) moves sites, and a count of
+/// one file reads a move as a removal. Read at run time, so a new module
+/// is counted without being listed here.
+fn crate_sources() -> Vec<(String, String)> {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&src)
+        .expect("read min-ffi/src")
+        .map(|entry| entry.expect("min-ffi/src entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        // Out-of-line test modules (`#[cfg(test)] mod <name>_tests;`,
+        // TASK-322) are not production: this module, once in its own
+        // file, names the sought substrings to parse them.
+        .filter(|path| {
+            !path
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().ends_with("_tests"))
+        })
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).expect("read a min-ffi source");
+            (name, text)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The name of this module, literally — the boundary by which ITS OWN
+/// text is cut off before the count. Without the slice the count would include itself:
+/// the prose above and the test literals `the_parser_itself_finds_…` inevitably
+/// name the sought substrings, in order to describe and check the parse.
+const SELF_MARKER: &str = "mod store_open_boundary_tests";
+
+/// The known number of direct openings on 2026-09-14 (PREKEY-ROTATION S2: +1,
+/// `intro_card_export`; 30 on 2026-09-10) (`self.open_store(` +
+/// `min_store::Store::open(`, outside comments, outside this module) —
+/// includes the `open_store` implementation itself (one `min_store::Store::open(`
+/// in its body). Taken by the instrument (`direct_store_open_site_count_is_pinned`
+/// is itself the instrument) — 31 from an oral estimate did not match it, even from
+/// the first try (two different grep patterns were confused), corrected by measurement.
+///
+/// 2026-09-26, CHANNEL-S4: +2, `channels_discovered` (read) and
+/// `channel_introduce` (write). `NodeLoopState` holds no mirror of
+/// `channel_discovered`: the loop writes the table straight through
+/// (`recv_announce`, `node/channel.rs::record_found`), and neither of its
+/// upserts touches `introduced`, the only column the FFI write sets on a
+/// known row — no field to go stale, no lost update.
+///
+/// 2026-10-08, TASK-177: +3. `rollback_anchor` (read) and
+/// `set_rollback_anchor` (write) touch only the `rollback_anchor` table,
+/// which `min-node` never names — no field to cross.
+/// `forget_rolled_back_states` deletes `mls_state`, which the loop does
+/// mirror (live sessions with their persisted version), so it crosses by
+/// construction; it is refused unless the node is stopped, checked under
+/// the same `state` lock a start takes.
+///
+/// 2026-10-12, TASK-311: +2 without a new site. The count used to read
+/// `lib.rs` only, and `channels.rs` (TASK-164, `48d6079e`) had carried two
+/// sites past it since 2026-09-27: `hosted_row` and `card_of`. Both read
+/// (`channel_hosted_list`, `channel_discovered_list`) and write nothing,
+/// so no update can be lost. The loop mirrors hosted channels
+/// (`state.channels.hosted`) but writes every change through
+/// (`node/channel.rs`, `store_state` / `store_post`), so the read sees the
+/// last change the loop finished; `channel_discovered` has no mirror, see
+/// CHANNEL-S4 above.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 38;
+
+/// The production text of the file WITHOUT this module — see `SELF_MARKER`.
+fn production_source() -> &'static str {
+    match LIB_RS.find(SELF_MARKER) {
+        Some(idx) => &LIB_RS[..idx],
+        None => LIB_RS,
+    }
+}
+
+/// Counts occurrences outside comment lines (`//...`/`///...`). Does not strip
+/// a comment that follows code on the same line — in the production part
+/// of the file no site has such an occurrence (otherwise the count would diverge from
+/// the pin and the test below would catch it).
+fn count_direct_open_calls(src: &str) -> usize {
+    src.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| {
+            line.matches("self.open_store(").count()
+                + line.matches("min_store::Store::open(").count()
+        })
+        .sum()
+}
+
+/// First the instrument, then the measurement: a parser that finds NOTHING (or
+/// counts comments) would make the pin below forever-green regardless of
+/// the real number of sites.
+#[test]
+fn the_parser_itself_finds_what_is_there_and_nothing_where_there_is_none() {
+    let call_a = ["self.open_store", "(&id)?;"].concat();
+    let call_b = ["min_store::Store::open", "(&p, dek)?;"].concat();
+    assert_eq!(count_direct_open_calls(&format!("let s = {call_a}")), 1);
+    assert_eq!(count_direct_open_calls(&format!("let s = {call_b}")), 1);
+    assert_eq!(
+        count_direct_open_calls(&format!(
+            "        let s = {call_a} // two calls\n        let t = {call_b}"
+        )),
+        2
+    );
+    assert_eq!(
+        count_direct_open_calls(&format!("/// mentions {call_a} in a doc comment")),
+        0
+    );
+    assert_eq!(count_direct_open_calls(&format!("    // {call_b}")), 0);
+    assert_eq!(count_direct_open_calls("let x = 1;"), 0);
+}
+
+#[test]
+fn self_marker_is_present_verbatim() {
+    assert!(
+        LIB_RS.contains(SELF_MARKER),
+        "SELF_MARKER not found in the file — module renamed, production_source() no longer excludes itself from the count"
+    );
+}
+
+/// Execution proof for the crate-wide count: the sources read include
+/// `lib.rs` and `channels.rs`, both of which carry sites.
+#[test]
+fn crate_sources_reach_the_modules() {
+    let names: Vec<String> = crate_sources().into_iter().map(|(name, _)| name).collect();
+    for expected in ["lib.rs", "channels.rs"] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "{expected} not read: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_store_open_site_count_is_pinned() {
+    let found: usize = crate_sources()
+        .iter()
+        .map(|(name, text)| {
+            if name == "lib.rs" {
+                count_direct_open_calls(production_source())
+            } else {
+                count_direct_open_calls(text)
+            }
+        })
+        .sum();
+    assert_eq!(
+        found, KNOWN_DIRECT_STORE_OPEN_SITES,
+        "number of direct Store opens in min-ffi/src changed (now {found}, was {KNOWN_DIRECT_STORE_OPEN_SITES}) — new or removed site: apply the same question that closed FFI-OPENS-STORE-BEHIND-NODE (whether it intersects the NodeLoopState field in the node.rs handler, not by the 'this is a write' criterion), and update this constant with justification, not silently"
+    );
+}

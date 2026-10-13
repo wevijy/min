@@ -7,7 +7,7 @@
 //! - **pair** — two `node_loop`s joined by a router that can drop, hold,
 //!   corrupt or reorder frames by class and ordinal;
 //! - **scripted I** — the test is the initiator against a real node: it builds
-//!   the classical Link with the public `link_initiator` and drives the upgrade
+//!   the classical Link with the public `link::initiator` and drives the upgrade
 //!   with `min_ratchet::link_upgrade`, so it holds `base_classic` and can
 //!   inject what an attacker with that key could;
 //! - **scripted R** — the same for the responder side.
@@ -24,8 +24,8 @@ use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::client_channel::DELIVERY_RETRY_FIRST;
 use min_node::config::Config;
 use min_node::events::PropagationSyncStatus;
-use min_node::link_pq::{LinkPqFailure, PqLeg};
-use min_node::link_state::LinkRole;
+use min_node::link::pq::{LinkPqFailure, PqLeg};
+use min_node::link::state::LinkRole;
 use min_node::resource_session::ResourceLinkContext;
 use min_node::{
     node_loop, EventSink, Metrics, MetricsSnapshot, NodeCommand, NodeContext, NodeEvent,
@@ -454,7 +454,7 @@ impl ScriptedLink {
         dest: [u8; ADDRESS_LEN],
         me_at: TransportAddr,
     ) -> Self {
-        let built = min_node::link_initiator::build_direct_link_request(dest, node.ids.pub64);
+        let built = min_node::link::initiator::build_direct_link_request(dest, node.ids.pub64);
         Self::complete(node, frames, dest, built, me_at).await
     }
 
@@ -463,7 +463,7 @@ impl ScriptedLink {
         node: &Node,
         frames: &mut Frames,
         dest: [u8; ADDRESS_LEN],
-        built: min_node::link_initiator::BuiltLinkRequest,
+        built: min_node::link::initiator::BuiltLinkRequest,
         me_at: TransportAddr,
     ) -> Self {
         node.feed(me_at, &built.lr.to_bytes()).await;
@@ -471,7 +471,7 @@ impl ScriptedLink {
         let (base, responder_x25519) = frames
             .take(WAIT, |frame| match try_parse_packet(frame) {
                 Some(IncomingPacket::LinkProof(lp)) if lp.link_id == link_id => {
-                    min_node::link_initiator::complete_initiated_link(&built.pending, &lp)
+                    min_node::link::initiator::complete_initiated_link(&built.pending, &lp)
                         .map(|dk| (dk, lp.responder_x25519_pub))
                 }
                 _ => None,
@@ -512,7 +512,7 @@ impl ScriptedLink {
         let (out, mut proofs) = mpsc::unbounded_channel::<Vec<u8>>();
         let (_inject, rx) = mpsc::channel::<TransportEvent>(1);
         let capture = Wire { rx, out };
-        let mut registry = min_node::link_state::LinkRegistry::new();
+        let mut registry = min_node::link::state::LinkRegistry::new();
         let outcome = min_node::handlers::handle_incoming_link_request(
             min_node::Clock::real(),
             &lr,
@@ -914,7 +914,7 @@ async fn classic_upload(
     let dest = pn.ids.propagation.as_ref().unwrap().hash;
     let mut frames = Frames::of(pn);
     let link = ScriptedLink::initiate(pn, &mut frames, dest, addr(0x21)).await;
-    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, uploader);
+    let identify = min_node::link::state::build_identify_packet(link.link_id, &link.base, uploader);
     pn.feed(link.me_at, &identify.to_bytes()).await;
     let bound = pn
         .event("LinkIdentified", |ev| match ev {
@@ -1952,7 +1952,7 @@ async fn n5_classic_identify_is_not_an_upgrade() {
     let mut frames = Frames::of(&mut r);
     let dest = r.propagation_dest();
     let link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
-    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, &p.me);
+    let identify = min_node::link::state::build_identify_packet(link.link_id, &link.base, &p.me);
     r.feed(link.me_at, &identify.to_bytes()).await;
     let bound = r
         .event("LinkIdentified", |ev| match ev {
@@ -2030,13 +2030,13 @@ async fn n6_payload_before_announce_is_not_admitted() {
     link.send(
         &r,
         min_packet::CONTEXT_KEEPALIVE,
-        &[min_node::link_state::KEEPALIVE_PROBE],
+        &[min_node::link::state::KEEPALIVE_PROBE],
     )
     .await;
     let reply = link
         .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
         .await;
-    assert_eq!(reply, vec![min_node::link_state::KEEPALIVE_REPLY]);
+    assert_eq!(reply, vec![min_node::link::state::KEEPALIVE_REPLY]);
     r.barrier().await;
     let m = r.snapshot();
     assert_eq!(m.link_pq_announce_not_admitted, 1);
@@ -2098,7 +2098,7 @@ async fn inject_before(
     scratch: &mut ResourceLinkContext,
 ) {
     let base = *link.base.clone();
-    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, who);
+    let identify = min_node::link::state::build_identify_packet(link.link_id, &link.base, who);
     node.feed(link.me_at, &identify.to_bytes()).await;
     for (context, plain) in [
         (min_packet::CONTEXT_NONE, vec![0x01, 0x02]),
@@ -2218,13 +2218,13 @@ async fn n7_quarantine_drops_every_class_and_counts_it() {
     link.send(
         &r,
         min_packet::CONTEXT_KEEPALIVE,
-        &[min_node::link_state::KEEPALIVE_PROBE],
+        &[min_node::link::state::KEEPALIVE_PROBE],
     )
     .await;
     let reply = link
         .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
         .await;
-    assert_eq!(reply, vec![min_node::link_state::KEEPALIVE_REPLY]);
+    assert_eq!(reply, vec![min_node::link::state::KEEPALIVE_REPLY]);
     let mut stale = ResourceLinkContext::new(base, link.link_id, link.role);
     inject_before(&link, &r, &p.me, &mut stale).await;
     inject_adv(&link, &r, &mut stale, 512).await;
@@ -2257,13 +2257,13 @@ async fn n8_announce_after_the_switch_is_silent() {
     link.send(
         &r,
         min_packet::CONTEXT_KEEPALIVE,
-        &[min_node::link_state::KEEPALIVE_PROBE],
+        &[min_node::link::state::KEEPALIVE_PROBE],
     )
     .await;
     let reply = link
         .expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)
         .await;
-    assert_eq!(reply, vec![min_node::link_state::KEEPALIVE_REPLY]);
+    assert_eq!(reply, vec![min_node::link::state::KEEPALIVE_REPLY]);
     r.barrier().await;
     let after = r.snapshot();
     assert_eq!(
@@ -2724,7 +2724,7 @@ async fn n10_switch_replaces_key_and_resource_context() {
         &r,
         &base,
         min_packet::CONTEXT_KEEPALIVE,
-        &[min_node::link_state::KEEPALIVE_PROBE],
+        &[min_node::link::state::KEEPALIVE_PROBE],
     )
     .await;
     r.barrier().await;
@@ -2765,7 +2765,7 @@ async fn n11_identify_before_announce_is_not_admitted() {
     let mut frames = Frames::of(&mut r);
     let dest = r.propagation_dest();
     let mut link = ScriptedLink::initiate(&r, &mut frames, dest, addr(0x21)).await;
-    let identify = min_node::link_state::build_identify_packet(link.link_id, &link.base, &c);
+    let identify = min_node::link::state::build_identify_packet(link.link_id, &link.base, &c);
     r.feed(link.me_at, &identify.to_bytes()).await;
     let bound = r
         .event("LinkIdentified", |ev| match ev {
@@ -4618,7 +4618,7 @@ async fn restore_link(
     b: &ChatEnd,
     fingerprint: min_ratchet::StateFingerprint,
 ) -> ScriptedLink {
-    let built = min_node::link_initiator::build_restore_link_request(
+    let built = min_node::link::initiator::build_restore_link_request(
         b.dest,
         b.identity().public().to_bytes(),
         fingerprint,
@@ -4947,7 +4947,7 @@ async fn r_acks_the_pairs_of_i_after_its_first_packet_under_the_new_key() {
     r.barrier().await;
     assert!(pair_acks(&mut frames, &link).is_empty(), "no ack with M4");
 
-    let probe = [min_node::link_state::KEEPALIVE_PROBE];
+    let probe = [min_node::link::state::KEEPALIVE_PROBE];
     for _ in 0..2 {
         link.send(&r, min_packet::CONTEXT_KEEPALIVE, &probe).await;
         link.expect(&mut frames, min_packet::CONTEXT_KEEPALIVE)

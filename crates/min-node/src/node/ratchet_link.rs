@@ -104,7 +104,7 @@ pub(super) fn forget_link_satellites(
     sync_links: &mut HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
     tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     ratchet_registry: &mut RatchetRegistry,
-    link_pq: &mut crate::link_pq::LinkPqEngine,
+    link_pq: &mut crate::link::pq::LinkPqEngine,
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
     reason: &str,
@@ -119,7 +119,7 @@ pub(super) fn forget_link_satellites(
                 events_tx,
                 flight.dest,
                 Some(*link_id),
-                crate::link_pq::LinkPqFailure::LinkClosed,
+                crate::link::pq::LinkPqFailure::LinkClosed,
             );
         }
     }
@@ -415,7 +415,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
     store: &mut min_store::Store,
     allow_restore: bool,
     // `PKT-F16`: a fresh RAM table of paths, for the distance to the addressee
-    // (`link_budget::hops_to`) and for its key (§16.5 D5).
+    // (`link::budget::hops_to`) and for its key (§16.5 D5).
     path_table: &PathTable,
     client_legs: &crate::client_channel::ClientLegs,
 ) {
@@ -436,7 +436,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
     // attempt sends nothing.
     let key = match pq_upgrade::responder_facts(
         &dest_hash,
-        crate::link_pq::PqLeg::Delivery,
+        crate::link::pq::PqLeg::Delivery,
         path_table,
         store,
     ) {
@@ -453,8 +453,8 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
             return;
         }
     };
-    let hops = crate::link_budget::hops_to(&dest_hash, Some(path_table), Some(&*store));
-    let lp_wait = crate::link_budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
+    let hops = crate::link::budget::hops_to(&dest_hash, Some(path_table), Some(&*store));
+    let lp_wait = crate::link::budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
     // A-S1 S3c: if a persisted MLS session with the peer exists, try a resume without
     // a BUNDLE, via restore-LR (epoch + fingerprint marker). The responder looks for
     // a match through `resolve_restore_marker`; no match ⇒ silent drop ⇒ no LP ⇒
@@ -472,7 +472,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
                 .ok()
                 .map(|s| s.state_fingerprint());
             if let Some(fp) = fp_opt {
-                let built = crate::link_initiator::build_restore_link_request(
+                let built = crate::link::initiator::build_restore_link_request(
                     dest_hash,
                     recipient_pub.to_bytes(),
                     fp,
@@ -547,7 +547,7 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
         }
     }
     let built_lr =
-        crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+        crate::link::initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
     let expected_link_id = built_lr.pending.expected_link_id;
     let lr_wire = built_lr.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;

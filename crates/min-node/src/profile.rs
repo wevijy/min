@@ -205,7 +205,7 @@ pub fn decode(app_data: &[u8]) -> Profile {
         return Profile::default();
     }
     // A channel pointer (tag `0x04`) is not a profile either.
-    if crate::channel_card::is_channel_app_data(app_data) {
+    if crate::channel::card::is_channel_app_data(app_data) {
         return Profile::default();
     }
     if app_data[0] == PROFILE_V2 {

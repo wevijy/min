@@ -19,8 +19,8 @@ use min_packet::{DataPacket, DataTarget};
 use min_ratchet::pq_bundle::{PqBundleError, PqBundlePartA, PqBundleWant};
 use min_transport::{ClientError, IncomingPacket, TcpAnnounceClient};
 
-use crate::link_initiator::{build_direct_link_request, complete_initiated_link};
-use crate::link_state::{build_linkclose_packet, LinkRole};
+use crate::link::initiator::{build_direct_link_request, complete_initiated_link};
+use crate::link::state::{build_linkclose_packet, LinkRole};
 use crate::pq_bundle_session::{is_pq_bundle_part_a_payload, seal_split_request};
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use rand::{Rng, RngExt};

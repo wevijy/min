@@ -72,5 +72,28 @@ class TestSpans(unittest.TestCase):
         self.assertEqual(check.test_spans(text), [])
 
 
+
+class TestFiles(unittest.TestCase):
+    """Which whole files count as test code. A named test module moved out of
+    line (`#[cfg(test)] mod channel_post_tests;` -> `channel_post_tests.rs`,
+    TASK-322) is as much test code as `tests.rs`."""
+
+    def test_out_of_line_test_modules_are_test_code(self):
+        for path in [
+            "crates/min-node/src/node/tests.rs",
+            "crates/min-node/src/handlers/channel_post_tests.rs",
+            "crates/min-node/tests/relay_e2e.rs",
+        ]:
+            self.assertTrue(check.is_test_file(Path(path)), path)
+
+    def test_production_files_are_not(self):
+        for path in [
+            "crates/min-node/src/relay.rs",
+            "crates/min-node/src/contests.rs",
+            "crates/min-node/src/tests_helper.rs",
+        ]:
+            self.assertFalse(check.is_test_file(Path(path)), path)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What an anonymous budget counts by — the previous hop, narrowed for TCP
-//! (TASK-145). Shared by the PQ upgrade's budget (`link_pq`) and the bundle
+//! (TASK-145). Shared by the PQ upgrade's budget (`link::pq`) and the bundle
 //! serve budget (`bundle_serve`, TASK-170 §3.0).
 
 use std::net::IpAddr;

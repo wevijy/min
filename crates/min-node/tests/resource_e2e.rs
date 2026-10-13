@@ -2,7 +2,7 @@
 //! RES-R4a load-bearing gate: **2-node Resource transfer over
 //! REAL loopback-TCP sockets** (a mirror of the `ifac_e2e` shape,
 //! as the advisor prescribed for the gate). It runs the full stack:
-//! TCP+HDLC+DataPacket-framing + Link-handshake (`link_initiator`
+//! TCP+HDLC+DataPacket-framing + Link-handshake (`link::initiator`
 //! ↔ inline-responder) + the Resource protocol (`resource_session`).
 //!
 //! It proves 'file transfer works end-to-end at the protocol level':
@@ -17,7 +17,7 @@ use min_identity::ADDRESS_LEN;
 use std::time::Duration;
 
 use min_identity::PrivateIdentity;
-use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
+use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::resource_session::ResourceLinkState;
 use min_packet::link::{
     compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof, RNS_MTU, SIGNALLING_MODE,

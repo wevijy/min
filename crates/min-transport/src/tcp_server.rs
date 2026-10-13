@@ -89,7 +89,7 @@ pub const MAX_TCP_PEERS_PER_IP: usize = 16;
 ///
 /// The number is chosen so that a live connection cannot reach it by
 /// construction, not by luck: the link layer sends a keepalive every
-/// `min_node::link_state::KEEPALIVE` = 360 s, and a Min node announces itself
+/// `min_node::link::state::KEEPALIVE` = 360 s, and a Min node announces itself
 /// every `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS` = 240 s, so a live peer sends
 /// bytes at least three times per cap. Only inbound bytes move the deadline
 /// (`TCP-SERVER-HARDENING`): when our writes moved it too, a peer that only

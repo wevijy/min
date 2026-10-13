@@ -8,7 +8,7 @@
 //! 1. a peer that said `enabled = false` in its card is stepped over (step 9);
 //! 2. a peer whose round is already running is left to that round — the round
 //!    drives the bodies, not the tick;
-//! 3. a peer that is not due yet is left alone (backoff, [`crate::prop_peer`]);
+//! 3. a peer that is not due yet is left alone (backoff, [`crate::propagation::peer`]);
 //! 4. a peer with nothing after its cursor costs **no Link at all** — an empty
 //!    round would pay a post-quantum handshake to say nothing;
 //! 5. otherwise a round begins and asks [`crate::node::peer_channel`] for a
@@ -21,13 +21,13 @@
 //! is the boundary's own `PeerUnknown`, and it costs no packet.
 
 use super::*;
-use crate::link_pq::LinkPqFailure;
+use crate::link::pq::LinkPqFailure;
 use crate::peer_channel::Acquire;
 use crate::peer_sync::{
     NextBody, PeerSyncCounter, VerdictStep, PEER_SYNC_PAGE_ROWS, PEER_SYNC_THROTTLE_PAUSE_MS,
 };
+use crate::propagation::sync::TRANSIENT_ID_LEN;
 use crate::propagation::{UploadReject, UploadVerdict};
-use crate::propagation_sync::TRANSIENT_ID_LEN;
 
 fn count(events_tx: &Option<EventSink>, counter: PeerSyncCounter) {
     if let Some(sink) = events_tx.as_ref() {

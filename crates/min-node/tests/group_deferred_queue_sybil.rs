@@ -49,7 +49,7 @@
 //!   epoch get in, link 1 does not, and the chain unwinds when link 1 lands by
 //!   another route.
 //!
-//! Readings (`git checkout` of `group_session.rs` against the treated tree,
+//! Readings (`git checkout` of `group/session.rs` against the treated tree,
 //! same four arms, `--no-fail-fast`): base 1 passed / 3 failed, treated
 //! 4 passed / 0 failed. The three arms of the earlier fix in
 //! `group_deferred_queue_eviction` are green on both.
@@ -61,7 +61,7 @@
 //! Run: `cargo test -p min-node --test group_deferred_queue_sybil`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
-use min_node::group_session::{
+use min_node::group::session::{
     GroupRegistry, HandleCommitOut, DEFERRED_COMMITS_PER_EPOCH_MAX, DEFERRED_COMMITS_PER_GROUP_MAX,
     DEFERRED_COMMIT_HOLD_MS,
 };

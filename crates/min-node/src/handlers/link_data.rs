@@ -114,7 +114,7 @@ pub fn ingest_link_lxmf(
     //
     // If the path is unknown (`None`), leave `false`: the icon must mean
     // 'certainly via relay', not 'possibly'.
-    outcome.via_relay = crate::link_budget::hops_to(&outcome.source_hash, Some(table), store)
+    outcome.via_relay = crate::link::budget::hops_to(&outcome.source_hash, Some(table), store)
         .is_some_and(|h| h > 0);
     // FT-net4 bug-2/7: went into the spool (locked, background) ⇒ signal node.rs NOT to emit
     // LxmfReceived now (drain emits on unlock), but to send a content-less
@@ -550,7 +550,7 @@ fn on_keepalive(
     //   in Link.py::receive: a foreign probe is not a sign of the peer being alive).
     let role = registry.get(&link_id).map(|s| s.role);
     match (role, plain) {
-        (Some(link_state::LinkRole::Responder), [link_state::KEEPALIVE_PROBE]) => {
+        (Some(crate::link::state::LinkRole::Responder), [crate::link::state::KEEPALIVE_PROBE]) => {
             registry.note_inbound(&link_id, now);
             outcome.keepalive_reply = Some(link_id);
             tracing::debug!(
@@ -558,14 +558,14 @@ fn on_keepalive(
                 "KEEPALIVE probe received — echo reply"
             );
         }
-        (Some(_), [link_state::KEEPALIVE_REPLY]) => {
+        (Some(_), [crate::link::state::KEEPALIVE_REPLY]) => {
             registry.note_inbound(&link_id, now);
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 "KEEPALIVE reply received"
             );
         }
-        (Some(link_state::LinkRole::Initiator), [link_state::KEEPALIVE_PROBE]) => {
+        (Some(crate::link::state::LinkRole::Initiator), [crate::link::state::KEEPALIVE_PROBE]) => {
             tracing::debug!(
                 link_id = %hex::encode(link_id),
                 "KEEPALIVE probe on the initiator side — ignored"
@@ -687,7 +687,7 @@ fn on_link_payload(
     registry.note_inbound(&link_id, now);
     let kind = registry.get(&link_id).map(|s| s.target_kind);
     match kind {
-        Some(link_state::LinkTargetKind::Propagation) => {
+        Some(crate::link::state::LinkTargetKind::Propagation) => {
             // Who is uploading is known only to the session registry: `LINKIDENTIFY`
             // on this same Link could name the uploader's key.
             let (policy, withheld) = gate.for_link_uploader(

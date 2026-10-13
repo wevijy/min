@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The state `node_loop` owns: `NodeLoopState` and its per-concern parts,
+//! the loop environment it passes to the arms, and the loop timers.
+//! Moved out of `node.rs` verbatim (TASK-322).
+
+use super::*;
+
+/// NODE-LOOP-IS-THE-ONLY-HUB, phase 1: mutable state that lives across every
+/// `node_loop` iteration and is threaded into the helper functions below it.
+/// Pure field-access consolidation (Stage 1) — no behavior change, no helper
+/// signature changed yet (that is Stage 2). Excludes the ~13 `tokio::time::
+/// Interval` timers and `commands` (each touched by exactly one `select!`
+/// arm, no benefit to moving them).
+pub(super) struct NodeLoopState {
+    pub(super) paths: PathState,
+    pub(super) group_registry: crate::group::session::GroupRegistry,
+    pub(super) store: min_store::Store,
+    pub(super) link_registry: LinkRegistry,
+    pub(super) ratchet_registry: RatchetRegistry,
+    pub(super) resources: ResourceState,
+    pub(super) propagation: PropagationState,
+    pub(super) pending_ratchet_links: HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
+    pub(super) pq_link_state: crate::pq_link::PqLinkState,
+    pub(super) relay: RelayState<TransportAddr>,
+    pub(super) announce: AnnounceState,
+    pub(super) nonce_tracker: crate::nonce_cache::NonceTracker,
+    pub(super) bundles: BundleState,
+    pub(super) holds: HoldState,
+    pub(super) delivery: DeliveryState,
+    pub(super) device: DeviceState,
+    /// `LINK-PQ-UPGRADE`: pending requests, stage crypto and R's budgets.
+    pub(super) link_pq: crate::link::pq::LinkPqEngine,
+    /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
+    /// post-quantum — what each one will do, and nothing it may do before.
+    pub(super) client_legs: crate::client_channel::ClientLegs,
+    /// `CHANNEL-S1`: hosted channels and card fetches.
+    pub(super) channels: channel::Channels,
+    /// TASK-170: pair secrets both ways and their deferred sidecar write.
+    pub(super) pairs: crate::pair::store::NodePairs,
+}
+
+/// Paths: the table, the resolves in flight, the answers we owe.
+pub(super) struct PathState {
+    pub(super) path_table: PathTable,
+    pub(super) pending_path: HashMap<[u8; ADDRESS_LEN], PendingResolve>,
+    pub(super) pending_path_answers: HashMap<[u8; ADDRESS_LEN], std::time::Instant>,
+}
+
+/// Resource transfers: per-Link contexts, the receive budget, tracked uploads.
+pub(super) struct ResourceState {
+    pub(super) resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
+    pub(super) resource_budget: crate::resource_budget::GlobalRxBudget,
+    pub(super) tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
+}
+
+/// Propagation: mailbox sync with our node, and peer sync between nodes.
+pub(super) struct PropagationState {
+    pub(super) sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
+    /// `BOOT-SYNC-FAILURE-NEVER-RETRIED`: whether a mailbox sync is still owed.
+    pub(super) sync_debt: crate::sync_debt::SyncDebt,
+    pub(super) propagation_throttle: crate::propagation::PropagationThrottle,
+    /// The start-of-session path request to our propagation node was sent
+    /// (`recv_announce::request_node_path_at_start`).
+    pub(super) node_path_requested: bool,
+    /// `PROP-PEER-PQ-CHANNEL`: the boundary to the peers — which peer has a
+    /// session, and what is held for one that has not.
+    pub(super) peer_channels: crate::peer_channel::PeerChannels,
+    /// `PROP-PEER-SYNC-ABSENT` layer 2: the neighbours the operator allowed
+    /// this node to sync with. Built once at start from the config, and from
+    /// `PROP-PEER-SYNC-DRIVER` on it lives here rather than in a local — the
+    /// tick, the card arm and side B's admission all read it.
+    pub(super) peer_table: crate::propagation::peer::PeerTable,
+    /// `PROP-PEER-SYNC-DRIVER`: side A's rounds — a page per peer and where
+    /// it stands.
+    pub(super) peer_rounds: crate::peer_sync::PeerRounds,
+    /// `PROP-PEER-SYNC-DRIVER` (decision F4(b)): which peer an envelope came
+    /// from, in memory only, so it is not offered back to it.
+    pub(super) peer_origins: crate::peer_sync::PeerOrigins,
+    /// TASK-279: the proof-of-work stamps being worked off the loop.
+    pub(super) stamps: stamp_work::StampWork,
+}
+
+/// Announces: rate limits, verify budget, held announces, our app data.
+pub(super) struct AnnounceState {
+    pub(super) announce_limiter: AnnounceRateLimiter,
+    pub(super) announce_per_source_rl: IncomingPerSourceLimiter,
+    pub(super) announce_verify_budget: AnnounceVerifyBudget,
+    pub(super) held_announces: crate::announce_hold::HeldAnnounces,
+    pub(super) path_answer_rl: IncomingPerSourceLimiter,
+    pub(super) announce_app_data: Vec<u8>,
+}
+
+/// PQ bundles: pulls in flight, what was served, the relay and serve budgets.
+pub(super) struct BundleState {
+    pub(super) bundle_pulls: HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
+    /// `ANNOUNCE-A3b`: "this bundle on this Link has already been handed out".
+    ///
+    /// The key is the triple `(Link, REQUESTED ADDRESS, part)`, and the address in
+    /// it appeared as the tail of `PROP-PEER-KEY-FROM-BUNDLE`: one identity has two
+    /// addresses (delivery and storage), one and the same node answers for both,
+    /// and the pair `(Link, part)` silently swallowed the second request for part
+    /// A under the other address. The asker got nothing and waited for a timeout.
+    pub(super) bundle_served:
+        std::collections::HashSet<([u8; min_packet::LINK_ID_LEN], [u8; ADDRESS_LEN], u8)>,
+    /// TASK-170 §3.0 step 4c: this node's own bundle for the push onto its
+    /// storage node, and what each node was pushed.
+    pub(super) bundle_relay: crate::bundle_relay::RelayState,
+    /// TASK-170 §3.0 step 4c-3: what this node answered about bundles in
+    /// the current serve window.
+    pub(super) bundle_serve: crate::bundle_serve::ServeBudget,
+}
+
+/// `ANNOUNCE-A5` holds: sends and inbound waiting for a sender's bundle.
+pub(super) struct HoldState {
+    pub(super) awaiting_sender_bundle: crate::held_inbound::HeldInbound,
+    pub(super) held_driven_at: tokio::time::Instant,
+    pub(super) blocked_sends: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
+    pub(super) blocked_since: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+}
+
+/// Delivery: the backlog, retries, the kick, secure sessions being set up.
+pub(super) struct DeliveryState {
+    pub(super) delivery_backlog: std::collections::HashSet<[u8; ADDRESS_LEN]>,
+    /// §16.4 D4: recipients whose delivery upgrade failed, and the pause the
+    /// backlog tick keeps before trying them again. The recipient's announce
+    /// and its next successful upgrade clear the entry.
+    pub(super) delivery_retry: HashMap<[u8; ADDRESS_LEN], crate::client_channel::DeliveryRetry>,
+    pub(super) pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    pub(super) pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
+    pub(super) delivery_kick: bool,
+}
+
+/// Device settings set by commands: background modes, power, profile status.
+pub(super) struct DeviceState {
+    pub(super) background_delivery: bool,
+    pub(super) background_resend: bool,
+    /// `TRANSPORT-BATTERY-AWARE`: gentle-relay power state. Mutated only by
+    /// `NodeCommand::SetPowerState` (mirror `background_delivery`), read
+    /// only by the relay gate (`power::should_relay`).
+    pub(super) power_state: crate::power::PowerState,
+    pub(super) profile_status: String,
+}
+
+/// What `node_loop` hands its arm handlers besides `NodeLoopState`: fixed
+/// for the life of the loop. The transport is not here — its `recv` holds
+/// `&mut` in the loop's `select!`, so handlers take it as `&T` beside this.
+#[derive(Clone, Copy)]
+pub(super) struct LoopEnv<'a> {
+    pub(super) clock: Clock,
+    pub(super) config: &'a Config,
+    pub(super) delivery_policy: DeliveryPolicy,
+    pub(super) identity_name: &'a str,
+    pub(super) our_transport_id: [u8; ADDRESS_LEN],
+    pub(super) me: &'a Arc<PrivateIdentity>,
+    pub(super) my_lxmf_dest: &'a Destination,
+    pub(super) my_propagation_dest: &'a Option<Destination>,
+    pub(super) pathfinder_cfg: &'a PathfinderConfig,
+    pub(super) legacy_offline_dk: &'a min_ratchet::pqxdh::OfflineDecapKey,
+    pub(super) propagation_gate: &'a crate::propagation::PropagationGate,
+    pub(super) events_tx: &'a Option<EventSink>,
+}
+
+/// How often the nonce tracker is flushed to `nonce_journal` and GC-ed.
+const NONCE_PERSIST_TICK: Duration = Duration::from_millis(500);
+/// How often the store is swept: proofs, propagation queue, prekey intents, retention.
+const PROOF_GC_TICK: Duration = Duration::from_secs(60);
+/// How often pending invites and group fan-outs are retried or expired.
+const GROUP_PENDING_TICK: Duration = Duration::from_secs(60);
+
+/// The timers of `node_loop`'s `select!`. Where an arm must not fire at
+/// once, its first tick is consumed here.
+pub(super) struct LoopTimers {
+    pub(super) announce_tick: tokio::time::Interval,
+    pub(super) watchdog_tick: tokio::time::Interval,
+    pub(super) resource_watchdog_tick: tokio::time::Interval,
+    pub(super) path_gc_tick: tokio::time::Interval,
+    pub(super) outbox_tick: tokio::time::Interval,
+    pub(super) proof_gc_tick: tokio::time::Interval,
+    pub(super) held_announce_tick: tokio::time::Interval,
+    pub(super) peer_sync_at: tokio::time::Instant,
+    pub(super) ephemeral_tick: tokio::time::Interval,
+    pub(super) prekey_rotation_tick: tokio::time::Interval,
+    pub(super) nonce_persist_tick: tokio::time::Interval,
+    pub(super) group_pending_tick: tokio::time::Interval,
+    pub(super) kp_req_retry_tick: tokio::time::Interval,
+    pub(super) blocked_pull_tick: tokio::time::Interval,
+    pub(super) path_retry_tick: tokio::time::Interval,
+    pub(super) secure_flush_tick: tokio::time::Interval,
+}
+
+impl LoopTimers {
+    pub(super) async fn start(config: &Config) -> Self {
+        let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
+        let mut nonce_persist_tick = tokio::time::interval(NONCE_PERSIST_TICK);
+        nonce_persist_tick.tick().await; // skip immediate
+
+        // ANNOUNCE-A6: the announce interval stays a CONSTANT from the config. The
+        // adaptive variant (a rest ceiling of 240 s plus acceleration to 60 s while there
+        // is unfinished work with peers) was implemented and ROLLED BACK by measurement:
+        // at a fixed N=15 the `ble_crowd` delivery was 0.503 [0.437..0.530] against
+        // 0.467 [0.387..0.510] for a flat 240 s and 0.477 [0.383..0.607] for a flat 60 s:
+        // the three arms overlap completely, while the air used by announces doubled
+        // (0.3% → 0.6%). On churn scenes at the same interval p95 moved from 89 s to 85 s
+        // (churn_cold) and did not move at all on churn_direct/ring5: a returning peer is
+        // repaired by the durable MSGR-DELIVERY queue, not by the announce.
+        let announce_tick = tokio::time::interval(self_announce_interval);
+        let watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
+
+        // PKT-F7: the Resource watchdog is a SEPARATE timer (see the docs at
+        // [`RESOURCE_WATCHDOG_PERIOD`]). Both RNS constants were transcribed, but only one
+        // loop was set up, at the Link's 5 s.
+        let resource_watchdog_tick = tokio::time::interval(RESOURCE_WATCHDOG_PERIOD);
+        let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
+        path_gc_tick.tick().await; // skip immediate tick
+        let mut outbox_tick =
+            tokio::time::interval(Duration::from_secs(config.outbox.tick_interval_secs.max(1)));
+        outbox_tick.tick().await;
+        let mut proof_gc_tick = tokio::time::interval(PROOF_GC_TICK);
+        proof_gc_tick.tick().await;
+        let mut held_announce_tick =
+            tokio::time::interval(crate::announce_hold::HELD_ANNOUNCE_POLL_INTERVAL);
+        held_announce_tick.tick().await;
+
+        // `PROP-PEER-SYNC-DRIVER` (decision F3(c)): the peer tick carries a random
+        // shift, so it is a moving deadline rather than an `Interval`. The draw is
+        // the node's own generator and is not seeded — bit-identical runs are
+        // impossible anyway (the crypto layer takes `OsRng`), and a predictable
+        // tick is what an observer correlates against the uploads it sees.
+        let peer_sync_at = tokio::time::Instant::now()
+            + Duration::from_millis(crate::peer_sync::tick_interval_ms(peer_sync_roll()));
+        let mut ephemeral_tick = tokio::time::interval(Duration::from_secs(EPHEMERAL_SWEEP_SECS));
+        ephemeral_tick.tick().await; // skip immediate (startup sweep below)
+
+        // `PREKEY-ROTATION` S3: skip the immediate tick — `boot_own_prekeys`
+        // above already rotated/pruned once at `now`, and firing again 0s later
+        // adds nothing.
+        let mut prekey_rotation_tick =
+            tokio::time::interval(Duration::from_secs(PREKEY_ROTATION_TICK_SECS));
+        prekey_rotation_tick.tick().await;
+        let mut group_pending_tick = tokio::time::interval(GROUP_PENDING_TICK);
+        group_pending_tick.tick().await; // skip immediate
+        let mut kp_req_retry_tick = tokio::time::interval(KP_REQ_RETRY_INTERVAL);
+        kp_req_retry_tick.tick().await; // skip immediate
+        let mut blocked_pull_tick = tokio::time::interval(BLOCKED_SEND_PULL_KICK);
+
+        // `A5-PULL-STARTS-ON-A-TIMER`: the first tick is NOT consumed: it IS the early
+        // start (the arm is closed by a condition anyway while the queue is empty).
+        // `Delay`, not the default `Burst`: while the arm is off the timer is not polled,
+        // the deadline slides into the past, and `Burst` would deliver a batch of missed
+        // ticks in a row, the same number of extra passes over the queue.
+        blocked_pull_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut path_retry_tick = tokio::time::interval(Duration::from_millis(PATH_RETRY_TICK_MS));
+        path_retry_tick.tick().await; // skip immediate fire
+
+        // PQ-BODY-1 P1b: flush tick of the queue of deferred secure 1-1 messages.
+        let mut secure_flush_tick =
+            tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
+        secure_flush_tick.tick().await; // skip immediate fire
+        Self {
+            announce_tick,
+            watchdog_tick,
+            resource_watchdog_tick,
+            path_gc_tick,
+            outbox_tick,
+            proof_gc_tick,
+            held_announce_tick,
+            peer_sync_at,
+            ephemeral_tick,
+            prekey_rotation_tick,
+            nonce_persist_tick,
+            group_pending_tick,
+            kp_req_retry_tick,
+            blocked_pull_tick,
+            path_retry_tick,
+            secure_flush_tick,
+        }
+    }
+}

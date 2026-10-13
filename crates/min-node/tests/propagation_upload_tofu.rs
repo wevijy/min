@@ -37,7 +37,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::{Config, UploadAuth};
 use min_node::events::PropagationSyncStatus;
-use min_node::link_pq::LinkPqFailure;
+use min_node::link::pq::LinkPqFailure;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent, SendStatus};
 use min_store::known_dest::KnownDest;
 use min_store::outbox::{PayloadKind, Status};

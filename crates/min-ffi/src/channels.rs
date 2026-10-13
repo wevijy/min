@@ -12,9 +12,8 @@
 use std::sync::Arc;
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_node::channel_card::{self, CardDraft, ChannelKind, CONTENT_KEY_LEN};
+use min_node::channel::card::{CardDraft, ChannelKind, CONTENT_KEY_LEN};
 use min_node::events::NodeCommand as CoreCommand;
-use min_node::{channel_post, channel_state};
 use min_store::channel_hosted::HostedRow;
 use rand::Rng;
 
@@ -67,8 +66,8 @@ impl From<min_node::events::PulledPost> for PulledChannelPost {
     }
 }
 
-impl From<min_node::channel_post::ChannelPost> for PulledChannelPost {
-    fn from(post: min_node::channel_post::ChannelPost) -> Self {
+impl From<min_node::channel::post::ChannelPost> for PulledChannelPost {
+    fn from(post: min_node::channel::post::ChannelPost) -> Self {
         Self {
             publisher_hex: hex::encode(post.publisher),
             seq: post.seq,
@@ -104,7 +103,7 @@ impl NodeApi {
                 None
             };
             let key = PrivateIdentity::generate();
-            let channel = channel_card::channel_destination(&key.public()).hash;
+            let channel = min_node::channel::card::channel_destination(&key.public()).hash;
             let (kind, content_key) = if is_private {
                 (ChannelKind::Private, None)
             } else {
@@ -112,7 +111,7 @@ impl NodeApi {
                 rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut content_key);
                 (ChannelKind::Public, Some(content_key))
             };
-            let card = channel_card::sign_card(
+            let card = min_node::channel::card::sign_card(
                 &key,
                 &CardDraft {
                     kind,
@@ -123,7 +122,7 @@ impl NodeApi {
                     publishers_version: 1,
                     publishers: &[],
                     owner: owner.as_ref(),
-                    stamp: channel_card::generate_card_stamp(&channel, stamp_cost),
+                    stamp: min_node::channel::card::generate_card_stamp(&channel, stamp_cost),
                 },
             )
             .map_err(|e| FfiError::InvalidArgument(e.to_string()))?;
@@ -131,7 +130,8 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("channel_create join: {e}")))??;
-        let channel_hex = hex::encode(channel_card::channel_destination(&key.public()).hash);
+        let channel_hex =
+            hex::encode(min_node::channel::card::channel_destination(&key.public()).hash);
         self.dispatch_command(CoreCommand::HostChannel {
             key: Arc::new(key),
             card,
@@ -149,13 +149,13 @@ impl NodeApi {
         Ok(rows
             .into_iter()
             .filter_map(|row| {
-                let card = channel_card::verify_card(&row.card).ok()?;
+                let card = min_node::channel::card::verify_card(&row.card).ok()?;
                 Some(HostedChannelInfo {
                     channel_hex: hex::encode(row.channel),
                     name: card.name.clone(),
                     description: card.description.clone(),
                     is_private: card.kind == ChannelKind::Private,
-                    card_hash_hex: hex::encode(channel_card::card_hash(&row.card)),
+                    card_hash_hex: hex::encode(min_node::channel::card::card_hash(&row.card)),
                     posts: row.posts.len() as u32,
                 })
             })
@@ -172,9 +172,9 @@ impl NodeApi {
     ) -> Result<Vec<PulledChannelPost>, FfiError> {
         let channel = parse_dest_hash(&channel_hex)?;
         let row = self.hosted_row(&identity, channel).await?;
-        let card = channel_card::verify_card(&row.card)
+        let card = min_node::channel::card::verify_card(&row.card)
             .map_err(|e| FfiError::Store(format!("stored card: {e}")))?;
-        let keys = match channel_state::decode(&row.state) {
+        let keys = match min_node::channel::state::decode(&row.state) {
             Some((_, Some(membership))) => membership.keys(),
             Some((_, None)) => card.content_key.into_iter().collect(),
             None => return Err(FfiError::Store("stored channel state".into())),
@@ -182,7 +182,9 @@ impl NodeApi {
         Ok(row
             .posts
             .iter()
-            .filter_map(|post| channel_post::open_post_with_keys(post, &card, &keys).ok())
+            .filter_map(|post| {
+                min_node::channel::post::open_post_with_keys(post, &card, &keys).ok()
+            })
             .map(Into::into)
             .collect())
     }
@@ -271,10 +273,10 @@ impl NodeApi {
         let channel = parse_dest_hash(&channel_hex)?;
         let invitee = parse_dest_hash(&invitee_hex)?;
         let row = self.hosted_row(&identity, channel).await?;
-        let card = channel_card::verify_card(&row.card)
+        let card = min_node::channel::card::verify_card(&row.card)
             .map_err(|e| FfiError::Store(format!("stored card: {e}")))?;
         let key = PrivateIdentity::from_private_bytes(&row.key);
-        let invite = min_node::channel_member::sign_invite(
+        let invite = min_node::channel::member::sign_invite(
             &key,
             &card,
             &invitee,

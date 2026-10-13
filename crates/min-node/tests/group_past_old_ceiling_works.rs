@@ -19,7 +19,7 @@
 //! the right mechanism.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 /// Group size to assemble, owner included. Past the 34-member ceiling the
 /// single-packet cap used to impose, and past it by enough that the last few
