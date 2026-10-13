@@ -38,7 +38,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
 import org.min.android.MinApp
-import org.min.android.PortraitCaptureActivity
+import org.min.android.qr.PortraitCaptureActivity
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.ErrorNote

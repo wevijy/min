@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.qr
 
 import android.view.WindowManager
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.MinApp
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment

@@ -87,14 +87,14 @@
              mixes in its own CaptureActivity (sensorLandscape) — the screen
              flipped with auto-rotate off. -->
         <activity
-            android:name=".PortraitCaptureActivity"
+            android:name=".qr.PortraitCaptureActivity"
             android:exported="false"
             android:screenOrientation="portrait"
             android:stateNotNeeded="true"
             android:theme="@style/Theme.Min" />
 
         <activity
-            android:name=".IntroQrScanActivity"
+            android:name=".qr.IntroQrScanActivity"
             android:exported="false"
             android:screenOrientation="portrait"
             android:stateNotNeeded="true"

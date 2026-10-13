@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.qr
 
 import android.app.Activity
 import android.content.Intent
@@ -9,6 +9,7 @@ import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.CaptureManager
 import com.journeyapps.barcodescanner.DecoratedBarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import org.min.android.R
 
 /**
  * Reads a contact card shown as a loop of QR frames ([IntroQr]). Unlike

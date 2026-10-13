@@ -42,7 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import org.min.android.IntroQrScanActivity
+import org.min.android.qr.IntroQrScanActivity
 import org.min.android.R
 import org.min.android.nfc.NfcState
 import org.min.android.ui.components.AnimatedQr

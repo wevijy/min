@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.store.ContactStore
-import org.min.android.IntroQr
+import org.min.android.qr.IntroQr
 import org.min.android.uri.IntroUri
 import org.min.android.MinApp
 import org.min.android.sealedContactPrefs

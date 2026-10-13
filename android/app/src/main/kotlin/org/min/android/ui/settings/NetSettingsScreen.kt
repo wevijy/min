@@ -52,7 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.uri.NodeUri
-import org.min.android.PortraitCaptureActivity
+import org.min.android.qr.PortraitCaptureActivity
 import org.min.android.store.PropagationNodeInfo
 import org.min.android.R
 import org.min.android.uri.nodeDisplayName
