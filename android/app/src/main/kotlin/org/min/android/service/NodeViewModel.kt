@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.store.ChannelHideStore
-import org.min.android.ChannelUri
+import org.min.android.uri.ChannelUri
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactPrefs
@@ -29,11 +29,11 @@ import org.min.android.GroupReducer
 import org.min.android.store.GroupRole
 import org.min.android.store.GroupStore
 import org.min.android.MinApp
-import org.min.android.nodeKeyOf
-import org.min.android.nodeMovedTo
-import org.min.android.nodePinOf
-import org.min.android.nodeSniOf
-import org.min.android.nodeWrapperOf
+import org.min.android.uri.nodeKeyOf
+import org.min.android.uri.nodeMovedTo
+import org.min.android.uri.nodePinOf
+import org.min.android.uri.nodeSniOf
+import org.min.android.uri.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.store.PendingCreateName
 import org.min.android.PrefSealer

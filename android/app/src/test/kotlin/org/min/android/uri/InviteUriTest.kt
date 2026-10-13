@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.addrHex
 
 private const val GID = "a2d4c853122c0d90ec4c6212a1b660d3"
 // WIDTH-DRIFT S2: the inviter is an ADDRESS; its width comes from AddressWidth (not a literal).

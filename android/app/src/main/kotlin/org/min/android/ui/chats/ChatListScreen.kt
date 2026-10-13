@@ -54,7 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import org.min.android.InviteUri
+import org.min.android.uri.InviteUri
 import org.min.android.R
 import org.min.android.service.MsgSearchResult
 import org.min.android.service.NodeViewModel

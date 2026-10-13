@@ -12,7 +12,7 @@ import org.min.android.ChannelFeed
 import org.min.android.store.ChannelHideStore
 import org.min.android.ChannelJoinState
 import org.min.android.ChannelPostView
-import org.min.android.ChannelUri
+import org.min.android.uri.ChannelUri
 import org.min.android.FoundChannel
 import org.min.android.HostedChannel
 import org.min.android.MinApp

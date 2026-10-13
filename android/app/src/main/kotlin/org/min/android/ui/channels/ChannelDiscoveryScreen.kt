@@ -28,7 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import org.min.android.ChannelUri
+import org.min.android.uri.ChannelUri
 import org.min.android.FoundChannel
 import org.min.android.R
 import org.min.android.service.NodeViewModel

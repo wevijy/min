@@ -32,8 +32,8 @@ import com.journeyapps.barcodescanner.ScanOptions
 import org.min.android.AddressWidth
 import org.min.android.ContactHash
 import org.min.android.PortraitCaptureActivity
-import org.min.android.ContactUri
-import org.min.android.InviteUri
+import org.min.android.uri.ContactUri
+import org.min.android.uri.InviteUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.PillButton

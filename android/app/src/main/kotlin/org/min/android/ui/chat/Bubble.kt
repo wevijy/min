@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.min.android.ChannelJoinState
-import org.min.android.ChannelUri
+import org.min.android.uri.ChannelUri
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.MinShapes

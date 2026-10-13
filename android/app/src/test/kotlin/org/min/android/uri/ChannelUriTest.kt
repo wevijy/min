@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.min.android.addrHex
 
 /** CHANNEL-S4: `min://channel?a=<address>&c=<card hash>`. */
 class ChannelUriTest {

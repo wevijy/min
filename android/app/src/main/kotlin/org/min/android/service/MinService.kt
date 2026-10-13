@@ -38,11 +38,11 @@ import org.min.android.store.ContactStore
 import org.min.android.store.GroupStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
-import org.min.android.nodeEndpointOf
-import org.min.android.nodeExpectIdOf
-import org.min.android.nodePinOf
-import org.min.android.nodeSniOf
-import org.min.android.nodeWrapperOf
+import org.min.android.uri.nodeEndpointOf
+import org.min.android.uri.nodeExpectIdOf
+import org.min.android.uri.nodePinOf
+import org.min.android.uri.nodeSniOf
+import org.min.android.uri.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.PrefSealer
 import org.min.android.R

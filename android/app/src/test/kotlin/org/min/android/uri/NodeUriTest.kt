@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +7,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.AddressWidth
+import org.min.android.addrHex
 
 /**
  * NET-RENDEZVOUS: parser for the node link `min://node?…` ([NodeUri]).

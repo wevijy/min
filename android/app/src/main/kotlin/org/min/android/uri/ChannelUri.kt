@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import java.net.URI
+import org.min.android.ContactHash
 
 /**
  * CHANNEL-S4: a channel link, `min://channel?a=<address>&c=<card hash>`.

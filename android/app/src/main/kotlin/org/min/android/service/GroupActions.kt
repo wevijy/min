@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.GroupReducer
 import org.min.android.store.GroupRole
 import org.min.android.store.GroupStore
-import org.min.android.InviteUri
+import org.min.android.uri.InviteUri
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi

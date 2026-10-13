@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.min.android.addrHex
 
 /**
  * UX-C: the contact-QR parser `min://contact?hash=<hex>&name=<Uri.encode>`,

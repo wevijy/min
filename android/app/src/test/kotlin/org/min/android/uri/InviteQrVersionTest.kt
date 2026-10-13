@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -8,6 +8,7 @@ import com.google.zxing.qrcode.encoder.Encoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.addrHex
 
 /**
  * `GROUP-FABRICATED-IN-OWNERS-NAME`, arm Q8b.

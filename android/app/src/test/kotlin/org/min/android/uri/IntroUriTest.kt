@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.uri
 
 import java.util.Base64
 import org.junit.Assert.assertArrayEquals
