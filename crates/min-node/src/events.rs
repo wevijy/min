@@ -858,14 +858,14 @@ pub enum NodeEvent {
         /// The channel's address.
         destination_hash: [u8; ADDRESS_LEN],
         /// Public or private, as the announce claims.
-        kind: crate::channel_card::ChannelKind,
+        kind: crate::channel::card::ChannelKind,
         /// SHA-256 of the card the announce points to.
         card_hash: [u8; 32],
         /// Channel name from the announce; unchecked until the card is verified.
         name: String,
     },
     /// `CHANNEL-S1`: the card of `destination_hash` fetched and verified
-    /// ([`crate::channel_card::accept_fetched`]); `card` is its bytes.
+    /// ([`crate::channel::card::accept_fetched`]); `card` is its bytes.
     ChannelCardFetched {
         /// The channel's address.
         destination_hash: [u8; ADDRESS_LEN],
@@ -1020,7 +1020,7 @@ pub enum NodeEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PulledPost {
     /// The opened and verified post.
-    pub post: crate::channel_post::ChannelPost,
+    pub post: crate::channel::post::ChannelPost,
     /// The envelope bytes as the host served them.
     pub envelope: Vec<u8>,
 }
@@ -1768,7 +1768,7 @@ pub enum NodeCommand {
     /// [`NodeEvent::LxmfReceived`].
     SyncPropagation,
     /// `CHANNEL-S1`: host a channel — announce its `min.channel`
-    /// address under `key` and serve `card` (a [`crate::channel_card::sign_card`]
+    /// address under `key` and serve `card` (a [`crate::channel::card::sign_card`]
     /// result of the same key) over Links to it. Answered by
     /// [`NodeEvent::ChannelHosted`] or [`NodeEvent::ChannelHostRefused`];
     /// hosting lasts until the node stops.
@@ -1810,7 +1810,7 @@ pub enum NodeCommand {
         /// Bytes of the channel's verified card.
         card: Vec<u8>,
         /// Where to resume; posts past it are pulled.
-        cursor: crate::channel_post::Cursor,
+        cursor: crate::channel::post::Cursor,
         /// Archive node to pull from; `None` pulls from the host.
         from: Option<[u8; ADDRESS_LEN]>,
     },

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use min_identity::ADDRESS_LEN;
 use zeroize::Zeroizing;
 
-use crate::channel_member::Membership;
+use crate::channel::member::Membership;
 
 const MAGIC: &[u8; 4] = b"MCH1";
 

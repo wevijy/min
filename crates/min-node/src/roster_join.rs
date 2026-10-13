@@ -21,7 +21,7 @@ use tracing::warn;
 
 /// TASK-268: members of one open channel at most, the owner included. The
 /// same bound as a private channel's: a post goes out one copy per member.
-pub const MAX_ROSTER_MEMBERS: usize = crate::channel_member::MAX_MEMBERS;
+pub const MAX_ROSTER_MEMBERS: usize = crate::channel::member::MAX_MEMBERS;
 
 /// Apply an incoming join request at the roster owner.
 ///

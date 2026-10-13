@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::channel_card::CARD_STAMP_LEN;
-use crate::channel_card::{sign_card, verify_card, CardDraft, ChannelKind, CONTENT_KEY_LEN};
+use crate::channel::card::CARD_STAMP_LEN;
+use crate::channel::card::{sign_card, verify_card, CardDraft, ChannelKind, CONTENT_KEY_LEN};
 use crate::config::PropagationConfig;
 use min_identity::PrivateIdentity;
 
@@ -13,7 +13,10 @@ fn signed_card(key: &PrivateIdentity) -> Vec<u8> {
         .unwrap()
         .destination()
         .hash;
-    card_with_stamp(key, channel_card::generate_card_stamp(&channel, COST))
+    card_with_stamp(
+        key,
+        crate::channel::card::generate_card_stamp(&channel, COST),
+    )
 }
 
 fn card_with_stamp(key: &PrivateIdentity, stamp: [u8; CARD_STAMP_LEN]) -> Vec<u8> {
@@ -35,7 +38,7 @@ fn card_with_stamp(key: &PrivateIdentity, stamp: [u8; CARD_STAMP_LEN]) -> Vec<u8
 }
 
 fn post(key: &PrivateIdentity, card: &[u8], seq: u64) -> Vec<u8> {
-    channel_post::seal_post(&verify_card(card).unwrap(), key, seq, 0, b"hello").unwrap()
+    crate::channel::post::seal_post(&verify_card(card).unwrap(), key, seq, 0, b"hello").unwrap()
 }
 
 fn stamped(card: &[u8], post: &[u8]) -> Vec<u8> {
@@ -182,7 +185,7 @@ fn an_unpaid_card_is_refused_and_taken_at_cost_zero() {
     let channel = verify_card(&probe).unwrap().destination().hash;
     let unpaid = (0..=u8::MAX)
         .map(|fill| [fill; CARD_STAMP_LEN])
-        .find(|s| !channel_card::card_stamp_valid(&channel, s, COST))
+        .find(|s| !crate::channel::card::card_stamp_valid(&channel, s, COST))
         .expect("256 fills cannot all pay at cost 8");
     let card = card_with_stamp(&key, unpaid);
     let raw = stamped(&card, &post(&key, &card, 1));

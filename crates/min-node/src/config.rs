@@ -183,7 +183,7 @@ pub const DEFAULT_CARD_STAMP_COST: u32 = 13;
 #[serde(deny_unknown_fields, default)]
 pub struct ChannelsConfig {
     /// Work a found channel's card stamp must carry before it enters the
-    /// found list ([`crate::channel_card::card_stamp_valid`]). `0` checks
+    /// found list ([`crate::channel::card::card_stamp_valid`]). `0` checks
     /// nothing.
     pub card_stamp_cost: u32,
 }

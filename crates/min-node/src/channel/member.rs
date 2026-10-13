@@ -58,7 +58,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::channel_card::{verify_hybrid, ChannelCard, ChannelKind, CONTENT_KEY_LEN};
+use crate::channel::card::{verify_hybrid, ChannelCard, ChannelKind, CONTENT_KEY_LEN};
 
 const INVITE_MAGIC: &[u8; 4] = b"MCI1";
 const JOIN_MAGIC: &[u8; 4] = b"MCJ1";

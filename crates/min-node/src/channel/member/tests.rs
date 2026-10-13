@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::channel_card::CARD_STAMP_LEN;
-use crate::channel_card::{sign_card, verify_card, CardDraft};
-use crate::channel_post::{open_post_with_keys, seal_post_with_key, PostError};
+use crate::channel::card::CARD_STAMP_LEN;
+use crate::channel::card::{sign_card, verify_card, CardDraft};
+use crate::channel::post::{open_post_with_keys, seal_post_with_key, PostError};
 
 const NOW: u64 = 1_790_000_000;
 

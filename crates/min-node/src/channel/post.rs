@@ -38,8 +38,8 @@ use min_ratchet::link_upgrade::{SIGNED_LABEL_LEN as LABEL_LEN, SIGNED_MESSAGE_LE
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::channel_card::{verify_hybrid, ChannelCard, CONTENT_KEY_LEN, MAX_PUBLISHERS};
-use crate::channel_readers::{Token, TOKEN_LEN};
+use crate::channel::card::{verify_hybrid, ChannelCard, CONTENT_KEY_LEN, MAX_PUBLISHERS};
+use crate::channel::readers::{Token, TOKEN_LEN};
 
 /// Magic of post format v1.
 const POST_MAGIC: &[u8; 4] = b"MCP1";

@@ -13,18 +13,18 @@
 //! nothing archived, finds none and records nothing.
 //!
 //! The third arm (an unpaid upload is refused) is a unit test of the node
-//! side, `channel_archive::tests`: a command cannot produce a zero stamp.
+//! side, `channel::archive::tests`: a command cannot produce a zero stamp.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::channel_card::{
+use min_node::channel::card::{
     channel_destination, generate_card_stamp, sign_card, verify_card, CardDraft, ChannelKind,
     CONTENT_KEY_LEN,
 };
-use min_node::channel_post::{seal_post, Cursor};
+use min_node::channel::post::{seal_post, Cursor};
 use min_node::config::Config;
 use min_node::events::PulledPost;
 use min_node::{node_loop, Clock, NodeCommand, NodeContext, NodeEvent};

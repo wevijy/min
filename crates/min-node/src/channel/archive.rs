@@ -13,8 +13,8 @@
 //!
 //! ```text
 //! "MCA1"   magic, 4
-//! card     u32 length + signed card (`channel_card`)
-//! post     u32 length + post (`channel_post`)
+//! card     u32 length + signed card (`channel::card`)
+//! post     u32 length + post (`channel::post`)
 //! stamp    32, PoW over SHA-256 of every byte above
 //! ```
 //!
@@ -27,8 +27,6 @@ use min_store::channel_archive::{ArchiveLimits, ArchivedPost};
 use min_store::Store;
 use thiserror::Error;
 
-use crate::channel_card;
-use crate::channel_post;
 use crate::propagation::{IngestPolicy, StampWorkBudget};
 use crate::stamp::{self, STAMP_SIZE};
 
@@ -213,14 +211,14 @@ pub fn ingest_upload(
             return refused(ArchiveRefusal::InvalidStamp);
         }
     }
-    let Ok(card) = channel_card::verify_card(upload.card) else {
+    let Ok(card) = crate::channel::card::verify_card(upload.card) else {
         return refused(ArchiveRefusal::BadCard);
     };
-    let Ok((publisher, seq)) = channel_post::verify_post(upload.post, &card) else {
+    let Ok((publisher, seq)) = crate::channel::post::verify_post(upload.post, &card) else {
         return refused(ArchiveRefusal::BadPost);
     };
     let channel: [u8; ADDRESS_LEN] = card.destination().hash;
-    if !channel_card::card_stamp_valid(&channel, &card.stamp, card_stamp_cost) {
+    if !crate::channel::card::card_stamp_valid(&channel, &card.stamp, card_stamp_cost) {
         return refused(ArchiveRefusal::CardStamp);
     }
     let put = store.channel_archive_put(

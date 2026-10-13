@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::channel_card::CARD_STAMP_LEN;
-use crate::channel_card::{sign_card, verify_card, CardDraft, ChannelKind, CONTENT_KEY_LEN};
+use crate::channel::card::CARD_STAMP_LEN;
+use crate::channel::card::{sign_card, verify_card, CardDraft, ChannelKind, CONTENT_KEY_LEN};
 use min_identity::PublicIdentity;
 
 fn card(key: &PrivateIdentity, publishers: &[PublicIdentity]) -> ChannelCard {
@@ -149,8 +149,8 @@ fn bundle_round_trips_and_sets_more_at_the_ceiling() {
 fn labels_are_distinct_and_outside_the_upgrade_prefix() {
     assert!(LABEL_POST.starts_with(b"min-channel-post-v1/"));
     assert!(!LABEL_POST.starts_with(b"min-link-pq-upgrade-v1/"));
-    assert_ne!(LABEL_POST, crate::channel_card::LABEL_CARD);
-    assert_ne!(LABEL_POST, crate::channel_card::LABEL_OWNER);
+    assert_ne!(LABEL_POST, crate::channel::card::LABEL_CARD);
+    assert_ne!(LABEL_POST, crate::channel::card::LABEL_OWNER);
 }
 
 #[test]

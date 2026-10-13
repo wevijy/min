@@ -316,8 +316,8 @@ impl NodeApi {
             .into_iter()
             .map(|r| DiscoveredChannelInfo {
                 channel_hex: hex::encode(r.channel),
-                is_private: min_node::channel_card::ChannelKind::from_byte(r.kind)
-                    == Some(min_node::channel_card::ChannelKind::Private),
+                is_private: min_node::channel::card::ChannelKind::from_byte(r.kind)
+                    == Some(min_node::channel::card::ChannelKind::Private),
                 card_hash_hex: hex::encode(r.card_hash),
                 name: r.name,
                 introduced: r.introduced,
@@ -350,7 +350,7 @@ impl NodeApi {
                 .and_then(|store| {
                     store.channel_discovered_introduce(
                         &channel,
-                        min_node::channel_card::ChannelKind::Public.to_byte(),
+                        min_node::channel::card::ChannelKind::Public.to_byte(),
                         &card_hash,
                         now_ms,
                     )

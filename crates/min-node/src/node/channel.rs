@@ -9,7 +9,7 @@
 //! catalog is recorded as found; a propagation node answers [`CATALOG_PATH`]
 //! with the cards of the channels it archives.
 //! `CHANNEL-S5`: a private channel's host keeps its membership
-//! ([`channel_member::Membership`]) and answers a join, uploaded on the
+//! ([`crate::channel::member::Membership`]) and answers a join, uploaded on the
 //! channel Link, with its content keys or a refusal; a member keeps the keys
 //! and opens pulled posts with them.
 //! Hosted channels, their posts and the keys of joined channels are
@@ -19,19 +19,18 @@
 //! key with a `0x04` pointer, answers a Link to it with the same key and
 //! serves the card as a Resource on the request [`CARD_PATH`]. A reader opens
 //! a Link to the address with the core key the announce carried, asks for the
-//! card and accepts it only through [`crate::channel_card::accept_fetched`]:
+//! card and accepts it only through [`crate::channel::card::accept_fetched`]:
 //! the announce proves neither the address nor the card, the card does.
 //!
 //! The Link stays classical: it carries only public, hybrid-signed bytes, and
 //! the address it goes to is plain in the LR already.
 
 use super::*;
-use crate::channel_archive::{self, Verdict};
-use crate::channel_card::{self, ChannelCard, ChannelKind, FetchExpectation};
-use crate::channel_member::{self, ContentKey, Membership};
-use crate::channel_post::{self, Cursor, POSTS_PATH};
-use crate::channel_readers::{self, Sketch};
-use crate::channel_state;
+use crate::channel::archive::Verdict;
+use crate::channel::card::{ChannelCard, ChannelKind, FetchExpectation};
+use crate::channel::member::{ContentKey, Membership};
+use crate::channel::post::{Cursor, POSTS_PATH};
+use crate::channel::readers::Sketch;
 use std::collections::VecDeque;
 
 /// How long a fetch may take, from the LR to the last byte of the card.
@@ -276,7 +275,7 @@ pub(super) async fn host<T: Transport>(
         warn!(%reason, "CHANNEL-S1: channel not hosted");
         emit(events_tx, NodeEvent::ChannelHostRefused { reason });
     };
-    let parsed = match channel_card::verify_card(&card) {
+    let parsed = match crate::channel::card::verify_card(&card) {
         Ok(parsed) => parsed,
         Err(e) => return refuse(e.to_string()),
     };
@@ -287,7 +286,7 @@ pub(super) async fn host<T: Transport>(
     if !state.channels.hosts(&dest.hash) && state.channels.hosted.len() >= MAX_HOSTED_CHANNELS {
         return refuse(format!("{MAX_HOSTED_CHANNELS} channels are hosted already"));
     }
-    let pointer = channel_card::encode_pointer(&parsed, &card);
+    let pointer = crate::channel::card::encode_pointer(&parsed, &card);
     info!(
         channel = %hex::encode(dest.hash),
         card_bytes = card.len(),
@@ -428,7 +427,7 @@ pub(super) fn publish(
     let seq = hosted.last_seq.get(&publisher_hash).copied().unwrap_or(0) + 1;
     let created_at = clock.unix_secs();
     let sealed = match &hosted.membership {
-        Some(membership) => channel_post::seal_post_with_key(
+        Some(membership) => crate::channel::post::seal_post_with_key(
             &hosted.parsed,
             membership.current_key(),
             publisher,
@@ -436,7 +435,7 @@ pub(super) fn publish(
             created_at,
             body,
         ),
-        None => channel_post::seal_post(&hosted.parsed, publisher, seq, created_at, body),
+        None => crate::channel::post::seal_post(&hosted.parsed, publisher, seq, created_at, body),
     };
     let post = match sealed {
         Ok(post) => post,
@@ -531,7 +530,7 @@ pub(super) async fn pull<T: Transport>(
             },
         );
     };
-    let card = match channel_card::verify_card(card) {
+    let card = match crate::channel::card::verify_card(card) {
         Ok(card) => card,
         Err(e) => return fail(e.to_string()),
     };
@@ -539,12 +538,13 @@ pub(super) async fn pull<T: Transport>(
         return fail("the card is of another channel".into());
     }
     // CHANNEL-S8: the week token is counted wherever the posts come from.
-    let token = channel_readers::week_token(
-        &channel_readers::reader_secret(me),
+    let token = crate::channel::readers::week_token(
+        &crate::channel::readers::reader_secret(me),
         &channel,
-        channel_readers::week_of(clock.unix_secs()),
+        crate::channel::readers::week_of(clock.unix_secs()),
     );
-    let Some(request) = channel_post::encode_posts_request(&channel, cursor, Some(&token)) else {
+    let Some(request) = crate::channel::post::encode_posts_request(&channel, cursor, Some(&token))
+    else {
         return fail("the cursor is too long".into());
     };
     let (target, link_key) = match from {
@@ -595,10 +595,10 @@ pub(super) fn archive(
     let Some(hosted) = state.channels.hosted.get(&channel) else {
         return fail("the channel is not hosted here".into());
     };
-    if let Err(e) = channel_post::verify_post(&post, &hosted.parsed) {
+    if let Err(e) = crate::channel::post::verify_post(&post, &hosted.parsed) {
         return fail(e.to_string());
     }
-    let body = channel_archive::upload_body(&hosted.card, &post);
+    let body = crate::channel::archive::upload_body(&hosted.card, &post);
     let Some(entry) = state.paths.path_table.get(&node) else {
         return fail("no announce of the archive node".into());
     };
@@ -728,7 +728,7 @@ pub(super) async fn join<T: Transport>(
             },
         );
     };
-    let card = match channel_card::verify_card(card) {
+    let card = match crate::channel::card::verify_card(card) {
         Ok(card) => card,
         Err(e) => return fail(e.to_string()),
     };
@@ -740,7 +740,7 @@ pub(super) async fn join<T: Transport>(
     }
     let purpose = Purpose::Join {
         me: me.clone(),
-        upload: channel_member::build_join(me, &channel, invite),
+        upload: crate::channel::member::build_join(me, &channel, invite),
         then_pull: None,
     };
     let link_key = card.channel.to_bytes();
@@ -978,7 +978,7 @@ pub(super) async fn on_request<T: Transport>(
     if !paths.contains(&req.path_hash) {
         return false;
     }
-    let week = channel_readers::week_of(clock.unix_secs());
+    let week = crate::channel::readers::week_of(clock.unix_secs());
     let answer = match state.link_registry.get(&link_id).map(|s| s.target_kind) {
         Some(link_state::LinkTargetKind::Channel { dest }) => {
             let Some(hosted) = state.channels.hosted.get(&dest) else {
@@ -995,7 +995,7 @@ pub(super) async fn on_request<T: Transport>(
                 .data
                 .as_deref()
                 .filter(|_| req.path_hash == posts_path_hash())
-                .and_then(channel_post::decode_posts_request)
+                .and_then(crate::channel::post::decode_posts_request)
                 .map(|r| r.channel)
                 // TASK-192: only a channel the archive holds is counted; a
                 // Link to it is unauthenticated, and any other channel id
@@ -1036,7 +1036,7 @@ fn count_reader(
     let Some(request) = req
         .data
         .as_deref()
-        .and_then(channel_post::decode_posts_request)
+        .and_then(crate::channel::post::decode_posts_request)
     else {
         return;
     };
@@ -1071,7 +1071,7 @@ fn host_answer(hosted: &HostedChannel, req: &min_packet::request::Request) -> Op
     let request = req
         .data
         .as_deref()
-        .and_then(channel_post::decode_posts_request)?;
+        .and_then(crate::channel::post::decode_posts_request)?;
     (request.channel == hosted.dest.hash)
         .then(|| bundle_after(hosted.posts.iter(), &request.cursor))
 }
@@ -1089,7 +1089,9 @@ fn archive_answer(
             .channel_archive_cards(MAX_CATALOG_CARDS)
             .inspect_err(|e| warn!(error = %e, "channel archive unreadable — request unanswered"))
             .ok()?;
-        return Some(channel_post::encode_bundle(cards.iter().map(Vec::as_slice)));
+        return Some(crate::channel::post::encode_bundle(
+            cards.iter().map(Vec::as_slice),
+        ));
     }
     let data = req.data.as_deref()?;
     if req.path_hash == card_path_hash() {
@@ -1110,7 +1112,7 @@ fn archive_answer(
             .unwrap_or_else(|| Sketch::new(week));
         return Some(sketch.encode());
     }
-    let request = channel_post::decode_posts_request(data)?;
+    let request = crate::channel::post::decode_posts_request(data)?;
     let posts = store
         .channel_archive_posts(&request.channel)
         .inspect_err(|e| warn!(error = %e, "channel archive unreadable — request unanswered"))
@@ -1119,11 +1121,11 @@ fn archive_answer(
 }
 
 fn bundle_after<'a>(posts: impl Iterator<Item = &'a Vec<u8>>, cursor: &Cursor) -> Vec<u8> {
-    channel_post::encode_bundle(
+    crate::channel::post::encode_bundle(
         posts
             .filter(|post| {
-                channel_post::post_position(post)
-                    .is_some_and(|(p, seq)| !channel_post::cursor_covers(cursor, &p, seq))
+                crate::channel::post::post_position(post)
+                    .is_some_and(|(p, seq)| !crate::channel::post::cursor_covers(cursor, &p, seq))
             })
             .map(Vec::as_slice),
     )
@@ -1177,7 +1179,9 @@ pub(super) async fn on_resource<T: Transport>(
 ) -> Option<Vec<u8>> {
     let Some(fetch) = state.channels.fetches.remove(&link_id) else {
         match state.link_registry.get(&link_id).map(|s| s.target_kind) {
-            Some(link_state::LinkTargetKind::Channel { dest }) if channel_member::is_join(&raw) => {
+            Some(link_state::LinkTargetKind::Channel { dest })
+                if crate::channel::member::is_join(&raw) =>
+            {
                 join_upload(link_id, dest, &raw, clock, transport, state).await;
                 return None;
             }
@@ -1186,7 +1190,7 @@ pub(super) async fn on_resource<T: Transport>(
                 return None;
             }
             Some(link_state::LinkTargetKind::Propagation)
-                if config.propagation.enabled && channel_archive::is_upload(&raw) =>
+                if config.propagation.enabled && crate::channel::archive::is_upload(&raw) =>
             {
                 archive_upload(
                     link_id,
@@ -1224,7 +1228,7 @@ pub(super) async fn on_resource<T: Transport>(
                     info!(channel = %hex::encode(channel), "TASK-246: a post past our keys — asking for them again");
                     let join_key = card.channel.to_bytes();
                     let purpose = Purpose::Join {
-                        upload: channel_member::build_join(&refresh.me, &channel, None),
+                        upload: crate::channel::member::build_join(&refresh.me, &channel, None),
                         me: refresh.me,
                         then_pull: Some(Box::new(Repull {
                             card,
@@ -1301,7 +1305,7 @@ pub(super) async fn count_readers<T: Transport>(
         return fail("the channel is not hosted here".into());
     }
     let Some(node) = from else {
-        let week = channel_readers::week_of(clock.unix_secs());
+        let week = crate::channel::readers::week_of(clock.unix_secs());
         return emit(events_tx, readers_counted(channel, week, &state.channels));
     };
     let Some(link_key) = state
@@ -1365,7 +1369,7 @@ fn readers_arrived(
         .entry(channel)
         .or_default()
         .insert(node, sketch);
-    let week = channel_readers::week_of(now_s);
+    let week = crate::channel::readers::week_of(now_s);
     let event = readers_counted(channel, week, &state.channels);
     info!(channel = %hex::encode(channel), ?event, "CHANNEL-S8: readers counted");
     emit(events_tx, event);
@@ -1409,7 +1413,7 @@ fn grant_arrived(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> bool {
-    let event = match channel_member::open_grant(me, &channel, raw) {
+    let event = match crate::channel::member::open_grant(me, &channel, raw) {
         Ok(keys) => {
             let count = keys.len();
             state
@@ -1449,7 +1453,7 @@ async fn archive_upload<T: Transport>(
         state.link_registry.verified_identity(&link_id),
         state.link_registry.classic_peer_core(&link_id),
     );
-    let verdict = channel_archive::ingest_upload(
+    let verdict = crate::channel::archive::ingest_upload(
         &state.store,
         raw,
         clock.unix_ms_i64(),
@@ -1461,7 +1465,7 @@ async fn archive_upload<T: Transport>(
     info!(link_id = %hex::encode(link_id), ?verdict, "CHANNEL-S3: archive upload");
     send_resource(
         link_id,
-        &channel_archive::encode_verdict(verdict),
+        &crate::channel::archive::encode_verdict(verdict),
         transport,
         state,
     )
@@ -1474,7 +1478,7 @@ fn verdict_arrived(
     raw: &[u8],
     events_tx: &Option<EventSink>,
 ) {
-    let event = match channel_archive::decode_verdict(raw) {
+    let event = match crate::channel::archive::decode_verdict(raw) {
         Some(Verdict::Accepted | Verdict::Duplicate) => NodeEvent::ChannelPostArchived {
             destination_hash: channel,
             node,
@@ -1504,11 +1508,11 @@ fn record_found(
     state: &NodeLoopState,
 ) -> bool {
     let channel = card.destination().hash;
-    if !channel_card::card_stamp_valid(&channel, &card.stamp, stamp_cost) {
+    if !crate::channel::card::card_stamp_valid(&channel, &card.stamp, stamp_cost) {
         info!(channel = %hex::encode(channel), "CHANNEL-S7: card stamp short of the cost — not found");
         return false;
     }
-    let card_hash = channel_card::card_hash(raw);
+    let card_hash = crate::channel::card::card_hash(raw);
     let owner_lxmf = card.owner.as_ref().and_then(|owner| {
         Destination::single_input(owner, "lxmf", &["delivery"])
             .ok()
@@ -1539,7 +1543,7 @@ fn catalog_arrived(
     events_tx: &Option<EventSink>,
     state: &NodeLoopState,
 ) {
-    let Some((cards, _more)) = channel_post::decode_bundle(raw) else {
+    let Some((cards, _more)) = crate::channel::post::decode_bundle(raw) else {
         emit(
             events_tx,
             NodeEvent::ChannelCatalogFailed {
@@ -1552,7 +1556,7 @@ fn catalog_arrived(
     let mut channels = Vec::new();
     let mut rejected = 0;
     for raw_card in &cards {
-        match channel_card::verify_card(raw_card) {
+        match crate::channel::card::verify_card(raw_card) {
             Ok(card) if record_found(&card, raw_card, stamp_cost, now_ms, state) => {
                 channels.push(card.destination().hash);
             }
@@ -1584,7 +1588,7 @@ fn card_arrived(
     events_tx: &Option<EventSink>,
     state: &NodeLoopState,
 ) {
-    match channel_card::accept_fetched(&raw, expect) {
+    match crate::channel::card::accept_fetched(&raw, expect) {
         Ok(card) => {
             info!(
                 channel = %hex::encode(channel),
@@ -1629,7 +1633,7 @@ struct Bundle {
 /// keys a join granted (`keys`); without them every post is rejected.
 /// `None`: not a post bundle.
 fn open_bundle(raw: &[u8], card: &ChannelCard, keys: Option<&[ContentKey]>) -> Option<Bundle> {
-    let (envelopes, more) = channel_post::decode_bundle(raw)?;
+    let (envelopes, more) = crate::channel::post::decode_bundle(raw)?;
     let mut bundle = Bundle {
         posts: Vec::new(),
         rejected: Vec::new(),
@@ -1639,16 +1643,16 @@ fn open_bundle(raw: &[u8], card: &ChannelCard, keys: Option<&[ContentKey]>) -> O
     for envelope in envelopes {
         let opened = match card.kind {
             ChannelKind::Private => {
-                channel_post::open_post_with_keys(&envelope, card, keys.unwrap_or_default())
+                crate::channel::post::open_post_with_keys(&envelope, card, keys.unwrap_or_default())
             }
-            ChannelKind::Public => channel_post::open_post(&envelope, card),
+            ChannelKind::Public => crate::channel::post::open_post(&envelope, card),
         };
         match opened {
             Ok(post) => bundle
                 .posts
                 .push(crate::events::PulledPost { post, envelope }),
             Err(e) => {
-                bundle.lacks_key |= matches!(e, channel_post::PostError::Decrypt);
+                bundle.lacks_key |= matches!(e, crate::channel::post::PostError::Decrypt);
                 bundle.rejected.push(e.to_string());
             }
         }
@@ -1807,7 +1811,7 @@ fn store_hosted(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     let Some(hosted) = state.channels.hosted.get(channel) else {
         return;
     };
-    let snapshot = channel_state::encode(&hosted.last_seq, hosted.membership.as_ref());
+    let snapshot = crate::channel::state::encode(&hosted.last_seq, hosted.membership.as_ref());
     if let Err(e) = state.store.channel_hosted_save(
         channel,
         &hosted.key.private_bytes(),
@@ -1824,7 +1828,7 @@ fn store_state(channel: &[u8; ADDRESS_LEN], state: &NodeLoopState) {
     let Some(hosted) = state.channels.hosted.get(channel) else {
         return;
     };
-    let snapshot = channel_state::encode(&hosted.last_seq, hosted.membership.as_ref());
+    let snapshot = crate::channel::state::encode(&hosted.last_seq, hosted.membership.as_ref());
     if let Err(e) = state.store.channel_hosted_set_state(channel, &snapshot) {
         warn!(channel = %hex::encode(channel), error = %e, "TASK-164: channel state not stored");
     }
@@ -1835,7 +1839,7 @@ fn store_post(channel: &[u8; ADDRESS_LEN], post: &[u8], state: &NodeLoopState) {
     let Some(hosted) = state.channels.hosted.get(channel) else {
         return;
     };
-    let snapshot = channel_state::encode(&hosted.last_seq, hosted.membership.as_ref());
+    let snapshot = crate::channel::state::encode(&hosted.last_seq, hosted.membership.as_ref());
     if let Err(e) =
         state
             .store
@@ -1898,7 +1902,7 @@ pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) 
         }
     };
     for row in joined {
-        let chunks = row.keys.chunks_exact(channel_card::CONTENT_KEY_LEN);
+        let chunks = row.keys.chunks_exact(crate::channel::card::CONTENT_KEY_LEN);
         if row.keys.is_empty() || !chunks.remainder().is_empty() {
             warn!(channel = %hex::encode(row.channel), "TASK-164: stored channel keys do not check out — skipped");
             continue;
@@ -1929,16 +1933,16 @@ pub(super) fn restore(events_tx: &Option<EventSink>, state: &mut NodeLoopState) 
 
 fn restore_hosted(row: min_store::channel_hosted::HostedRow) -> Option<HostedChannel> {
     let key = PrivateIdentity::from_private_bytes(&row.key);
-    let parsed = channel_card::verify_card(&row.card).ok()?;
+    let parsed = crate::channel::card::verify_card(&row.card).ok()?;
     let dest = parsed.destination();
     if parsed.channel.hash() != key.hash() || dest.hash != row.channel {
         return None;
     }
-    let (last_seq, membership) = channel_state::decode(&row.state)?;
+    let (last_seq, membership) = crate::channel::state::decode(&row.state)?;
     if membership.is_some() != (parsed.kind == ChannelKind::Private) {
         return None;
     }
-    let pointer = channel_card::encode_pointer(&parsed, &row.card);
+    let pointer = crate::channel::card::encode_pointer(&parsed, &row.card);
     let skip = row.posts.len().saturating_sub(MAX_POSTS_PER_CHANNEL);
     Some(HostedChannel {
         key: Arc::new(key),
