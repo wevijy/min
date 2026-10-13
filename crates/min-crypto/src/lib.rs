@@ -20,6 +20,7 @@ pub mod aead;
 pub mod at_rest;
 pub mod backup;
 pub mod cookie;
+pub mod file_seal;
 pub(crate) mod group;
 pub mod hkdf_kdf;
 pub mod link;
