@@ -149,6 +149,41 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var myDestHashHex: String? = null
 
+    /**
+     * One-shot flag for the catch-up load after a binder appears
+     * (RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART). `collectLatest`
+     * restarts on every new binder — without the flag, the reload would repeat
+     * on every reconnection to the service and would cost
+     * extra requests for no reason.
+     */
+    private var postBindReloadDone = false
+
+    /**
+     * UX-unified: Telegram-style single feed — 1:1 chats + MLS groups +
+     * channels / roster groups. A field derived from `_state` (no
+     * sources of its own) — recomputed O(N) on every emit of `_state`.
+     * Sorted by `lastActivityMs` desc. Direct items are filtered by
+     * `state.blocked` (mirrors the old ChatListScreen). Channel/group
+     * unread = 0 (read-state is not tracked for them — an honest scope cut).
+     */
+    val unifiedFeed: StateFlow<List<FeedItem>> = _state
+        .map { st -> computeUnifiedFeed(st) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            emptyList(),
+        )
+
+    private var configFallbackJob: Job? = null
+
+    /**
+     * F11-S4: FIFO queue of names PENDING for the matching GroupCreated event.
+     * The owner pushes here after `createGroup(name)`; the reducer on GroupCreated with
+     * `members=[me]` takes the first one. Race-safe for several createGroup calls in a row
+     * (submission order = event order; gids differ).
+     */
+    private val pendingCreateNames = ArrayDeque<String>()
+
     init {
         // FT-net4 bug-3: transport toggles are hydrated from prefs — otherwise a reopen
         // after process restart would show OFF, and the first flip of one toggle
@@ -248,15 +283,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * One-shot flag for the catch-up load after a binder appears
-     * (RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART). `collectLatest`
-     * restarts on every new binder — without the flag, the reload would repeat
-     * on every reconnection to the service and would cost
-     * extra requests for no reason.
-     */
-    private var postBindReloadDone = false
-
-    /**
      * UX-bug-2: rehydrate [pendingCreateNames] from sealed prefs so that a
      * `GroupCreated` event arriving after process restart still finds the
      * UI-side name and writes it to [GroupStore]. Entries older than
@@ -274,22 +300,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         survivors.forEach { pendingCreateNames.addLast(it.name) }
         Timber.d("restored %d pending group name(s) from sealed-prefs", survivors.size)
     }
-
-    /**
-     * UX-unified: Telegram-style single feed — 1:1 chats + MLS groups +
-     * channels / roster groups. A field derived from `_state` (no
-     * sources of its own) — recomputed O(N) on every emit of `_state`.
-     * Sorted by `lastActivityMs` desc. Direct items are filtered by
-     * `state.blocked` (mirrors the old ChatListScreen). Channel/group
-     * unread = 0 (read-state is not tracked for them — an honest scope cut).
-     */
-    val unifiedFeed: StateFlow<List<FeedItem>> = _state
-        .map { st -> computeUnifiedFeed(st) }
-        .stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5_000),
-            emptyList(),
-        )
 
     private fun computeUnifiedFeed(st: NodeUiState): List<FeedItem> {
         val direct = st.chats
@@ -382,8 +392,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private var configFallbackJob: Job? = null
-
     /**
      * `PROP-ACK-MVP`: hydrate the in-memory propagation-node map from the
      * persisted [propagationNodeStore] at VM init, so the list is not empty
@@ -406,14 +414,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** GROUP-ROLES S7: our LXMF dest_hash-hex (for the self row in the members UI). */
     fun selfDestHashHex(): String? = myDestHashHex
-
-    /**
-     * F11-S4: FIFO queue of names PENDING for the matching GroupCreated event.
-     * The owner pushes here after `createGroup(name)`; the reducer on GroupCreated with
-     * `members=[me]` takes the first one. Race-safe for several createGroup calls in a row
-     * (submission order = event order; gids differ).
-     */
-    private val pendingCreateNames = ArrayDeque<String>()
 
     /**
      * F11-S4: create an MLS group. `name` is stored in the FIFO, then the
