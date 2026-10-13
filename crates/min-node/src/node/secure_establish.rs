@@ -370,6 +370,9 @@ pub(super) fn drain_inbound_spool_sync(
             }
         };
         let title: Option<&[u8]> = rec.title.as_deref();
+        // TASK-332: the reference is recorded now, as on a live receive.
+        let file_id =
+            crate::handlers::record_file_reference(store, rec.file_ref.as_deref(), rec.received_at);
         // PROD-STORE-TX: atomic insert. FT-net4 follow-up: inline attachments
         // (SpoolRecord v2) are restored by the same insert as the live receive.
         match store.inbox_insert_full(min_store::inbox::InboxInsertFull {
@@ -385,7 +388,8 @@ pub(super) fn drain_inbound_spool_sync(
             file_name: rec.file.as_ref().map(|(n, _)| n.as_bytes()),
             file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
             msg_hash: rec.msg_hash.as_ref(),
-            file_id: None,
+            file_id: file_id.as_ref(),
+            voice: rec.voice,
         }) {
             // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `Ok(None)` means we have already
             // stored this copy (both arrived while the app was minimised). The spool row
@@ -429,6 +433,8 @@ pub(super) fn drain_inbound_spool_sync(
                     // (the drain yields the same content as the live receive).
                     image: rec.image,
                     files: rec.file.map(|f| vec![f]).unwrap_or_default(),
+                    file_id,
+                    voice: rec.voice,
                     resource_rhash_hex: None,
                     // via_relay was not saved in the spool (cosmetic UX-D-3).
                     via_relay: false,

@@ -253,23 +253,64 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
             let ttl_secs = entry
                 .expires_at_ms
                 .and_then(|deadline| u32::try_from((deadline - now_ms).max(0) / 1000).ok());
+            let attach = match queued_attach(&state.store, &entry) {
+                Ok(attach) => attach,
+                Err(reason) => {
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Failed {
+                                reason: reason.into(),
+                            },
+                        },
+                    );
+                    total += 1;
+                    continue;
+                }
+            };
+            let title = entry.title.unwrap_or_default();
+            let content = entry.content.unwrap_or_default();
+            let reply_quote = entry
+                .reply_quote
+                .map(|q| String::from_utf8_lossy(&q).into_owned());
+            // TASK-332: a reference or a voice note has no `SendLxmf` shape;
+            // it is a 1-1 body, so it takes the secure route directly.
+            let OutAttach::Inline { image, files } = attach else {
+                let (st, reg) = handle_send_lxmf_secure_routed(
+                    clock,
+                    SendRequest {
+                        send_id,
+                        recipient_hash: entry.dest_hash,
+                        title,
+                        content,
+                        ttl_secs,
+                        reply_quote,
+                        attach,
+                    },
+                    me,
+                    std::mem::take(&mut state.store),
+                    std::mem::take(&mut state.ratchet_registry),
+                    transport,
+                    events_tx,
+                    delivery_policy,
+                    state,
+                )
+                .await;
+                state.store = st;
+                state.ratchet_registry = reg;
+                total += 1;
+                continue;
+            };
             let cmd = NodeCommand::SendLxmf {
                 send_id,
                 recipient_hash: entry.dest_hash,
-                title: entry.title.unwrap_or_default(),
-                content: entry.content.unwrap_or_default(),
+                title,
+                content,
                 ttl_secs,
-                reply_quote: entry
-                    .reply_quote
-                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
-                image: match (entry.image_type, entry.image_bytes) {
-                    (Some(t), Some(b)) => Some((t, b)),
-                    _ => None,
-                },
-                files: match (entry.file_name, entry.file_bytes) {
-                    (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
-                    _ => Vec::new(),
-                },
+                reply_quote,
+                image,
+                files,
                 channel_id_hex: None,
                 rel_from_hex: None,
             };
@@ -300,8 +341,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
                         content,
                         ttl_secs,
                         reply_quote,
-                        image,
-                        files,
+                        attach: OutAttach::Inline { image, files },
                     },
                     me,
                     std::mem::take(&mut state.store),

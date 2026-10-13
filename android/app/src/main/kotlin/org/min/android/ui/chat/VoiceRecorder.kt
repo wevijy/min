@@ -36,9 +36,9 @@ import java.io.File
 class VoiceRecorder(private val ctx: Context) {
 
     /**
-     * The recording profile. `ext` must match what `Bubble.kt`
-     * recognises as voice (`.m4a` / `.opus` / `.ogg`) — otherwise the clip
-     * arrives as an ordinary file without a player.
+     * The recording profile. `ext` names the file only: the clip is shown
+     * as voice by the `min:voice` mark `sendVoice` puts on it (TASK-332),
+     * not by the extension.
      */
     private data class Profile(
         val outputFormat: Int,

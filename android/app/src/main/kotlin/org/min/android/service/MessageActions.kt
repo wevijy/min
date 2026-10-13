@@ -179,6 +179,9 @@ class MessageActions internal constructor(
         image: Pair<String, ByteArray>? = null,
         // MSGR-FILE R4d (P2): file `(name, bytes)` → FIELD_0x05.
         file: Pair<String, ByteArray>? = null,
+        // TASK-332: `file` is a recorded voice note; it goes marked
+        // `min:voice` (sendVoice), so the recipient plays it whatever its name.
+        voice: Boolean = false,
     ) {
         if (content.isBlank() && image == null && file == null) return
         // The single truncation point for the quote (R3): the local bubble == wire
@@ -207,6 +210,7 @@ class MessageActions internal constructor(
                 imageType = image?.first,
                 fileName = file?.first,
                 fileBytes = file?.second,
+                voice = voice && file != null,
             ),
         )
         val previewText = content.ifBlank {
@@ -244,9 +248,14 @@ class MessageActions internal constructor(
             // (markFailed mutates msgMap) stays on Main (launch without a dispatcher).
             runCatching {
                 withContext(Dispatchers.IO) {
-                    binder.nodeRepository.sendLxmf(
-                        sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
-                    )
+                    val note = fls.singleOrNull()
+                    if (voice && note != null) {
+                        binder.nodeRepository.sendVoice(sendId, peerHashHex, ttlSecs, quote, note)
+                    } else {
+                        binder.nodeRepository.sendLxmf(
+                            sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
+                        )
+                    }
                 }
             }
                 .onFailure { e ->
@@ -257,7 +266,7 @@ class MessageActions internal constructor(
                     // We put it into the wait queue for store-direct with the same `sendId`
                     // and say so honestly — the bubble is not "in transit".
                     if (e is FfiException.NotRunning) {
-                        queueOffline(peerHashHex, sendId, content, ttlSecs, quote, img, fls)
+                        queueOffline(peerHashHex, sendId, content, ttlSecs, quote, img, fls, voice)
                     } else {
                         Timber.w(e, "sendLxmf failed")
                         markFailed(peerHashHex, sendId)
@@ -284,6 +293,7 @@ class MessageActions internal constructor(
         quote: String?,
         image: Attachment?,
         files: List<Attachment>,
+        voice: Boolean,
     ) {
         val identity = app.activeIdentity
         if (identity == null) {
@@ -292,9 +302,14 @@ class MessageActions internal constructor(
         }
         runCatching {
             withContext(Dispatchers.IO) {
-                app.nodeRepository.queueLxmfOffline(
-                    identity, sendId, peerHashHex, "", content, ttlSecs, quote, image, files,
-                )
+                val note = files.singleOrNull()
+                if (voice && note != null) {
+                    app.nodeRepository.queueVoiceOffline(identity, sendId, peerHashHex, ttlSecs, quote, note)
+                } else {
+                    app.nodeRepository.queueLxmfOffline(
+                        identity, sendId, peerHashHex, "", content, ttlSecs, quote, image, files,
+                    )
+                }
             }
         }
             .onSuccess { markAwaitingTransport(peerHashHex, sendId) }

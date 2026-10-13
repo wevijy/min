@@ -389,6 +389,12 @@ pub enum NodeEvent {
         image: Option<Attachment>,
         /// MSGR-FILE R4b: file attachments (`name`=file name).
         files: Vec<Attachment>,
+        /// TASK-332: the file this message refers to, hex; its name, type
+        /// and size come from `file_info`. `None` means none.
+        file_id_hex: Option<String>,
+        /// TASK-332: the one entry of `files` is a voice note, as the
+        /// sender marked it — never guessed from the file name.
+        voice: bool,
         /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ the message
         /// arrived via Resource-over-Link (a large attachment). Android
         /// saves it into `ChatMsg.rhashHex` and matches it against

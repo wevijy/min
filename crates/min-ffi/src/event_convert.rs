@@ -294,6 +294,8 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             reply_quote,
             image,
             files,
+            file_id,
+            voice,
             resource_rhash_hex,
             via_relay,
         } => NodeEvent::LxmfReceived {
@@ -308,6 +310,8 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
                 .into_iter()
                 .map(|(name, bytes)| Attachment { name, bytes })
                 .collect(),
+            file_id_hex: file_id.map(hex::encode),
+            voice,
             resource_rhash_hex,
             via_relay,
         },

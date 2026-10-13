@@ -513,6 +513,7 @@ fn insert_full_roundtrips_all_fields() {
             file_name: Some(b"a.bin"),
             file_bytes: Some(b"\x00\x01\x02"),
             file_id: None,
+            voice: false,
         })
         .unwrap();
     let e = store.outbox_get(id).unwrap().unwrap();
@@ -566,6 +567,7 @@ fn outbox_list_lite_omits_bytes_keeps_size() {
             file_name: Some(b"x.bin"),
             file_bytes: Some(b"%PDF-data!"), // 10
             file_id: None,
+            voice: false,
         })
         .unwrap();
 
@@ -607,6 +609,7 @@ fn outbox_get_attachment_roundtrip_and_missing() {
             file_name: Some(b"a.bin"),
             file_bytes: Some(b"file-bytes"),
             file_id: None,
+            voice: false,
         })
         .unwrap();
 
@@ -696,6 +699,7 @@ fn payload_kind_is_what_the_writer_said_on_every_read_path() {
         file_name: None,
         file_bytes: None,
         file_id: None,
+        voice: false,
     };
     let raw = store
         .outbox_insert_full(full("sid-raw", PayloadKind::RawLxmf))
@@ -1704,6 +1708,7 @@ fn awaiting<'a>(send_id: &'a str, dest: [u8; ADDRESS_LEN], body: &'a str) -> Out
         file_name: None,
         file_bytes: None,
         file_id: None,
+        voice: false,
     }
 }
 
@@ -1802,6 +1807,7 @@ fn control_arm_insert_full_still_lands_in_pending() {
             file_name: None,
             file_bytes: None,
             file_id: None,
+            voice: false,
         })
         .unwrap();
     let pending = store.outbox_list_pending(2000, 10).unwrap();
@@ -1843,6 +1849,7 @@ fn insert_full_with_oversized_attachment_is_an_error() {
             file_name: file.map(|_| &b"f.bin"[..]),
             file_bytes: file,
             file_id: None,
+            voice: false,
         };
     let big: &'static [u8] = big.leak();
     let at_cap: &'static [u8] = at_cap.leak();

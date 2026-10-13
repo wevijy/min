@@ -694,6 +694,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // the wire list is supported, UX — one file).
                         fileName = ev.files.firstOrNull()?.name,
                         fileBytes = ev.files.firstOrNull()?.bytes,
+                        voice = ev.voice,
+                        fileIdHex = ev.fileIdHex,
                         // MSGR-REACT (v9): sender-set wire-timestamp — UI
                         // is needed as target_ts for react(). Identical to the
                         // store.inbox.lxmf_timestamp_f64 (handlers write the

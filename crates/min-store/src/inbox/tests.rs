@@ -53,6 +53,7 @@ fn insert_full_roundtrips_all_fields() {
             file_bytes: Some(b"%PDF-1.4"),
             msg_hash: None,
             file_id: None,
+            voice: false,
         })
         .unwrap()
         .expect("a fresh row is not a duplicate");
@@ -97,6 +98,7 @@ fn dedup_row(content: &'static [u8], hash: Option<&'static [u8; 16]>) -> InboxIn
         file_bytes: None,
         msg_hash: hash,
         file_id: None,
+        voice: false,
     }
 }
 
@@ -175,6 +177,7 @@ fn insert_full_locked_writes_nothing() {
             file_bytes: None,
             msg_hash: None,
             file_id: None,
+            voice: false,
         });
         assert!(matches!(r, Err(StoreError::Locked)));
         let n: i64 = store
@@ -477,6 +480,7 @@ fn inbox_list_lite_omits_bytes_keeps_size() {
             file_bytes: Some(b"%PDF-data!"), // 10 bytes
             msg_hash: None,
             file_id: None,
+            voice: false,
         })
         .unwrap();
 
@@ -519,6 +523,7 @@ fn inbox_get_attachment_roundtrip_and_missing() {
             file_bytes: Some(b"file-bytes"),
             msg_hash: None,
             file_id: None,
+            voice: false,
         })
         .unwrap();
 

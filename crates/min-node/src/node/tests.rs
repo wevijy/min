@@ -792,8 +792,7 @@ mod queue1_blocked_send_drops {
             content: Vec::new(),
             ttl_secs: None,
             reply_quote: None,
-            image: None,
-            files: Vec::new(),
+            attach: super::pending::OutAttach::none(),
             enqueued_at: at,
             wire_ts: 0.0,
         }
@@ -1019,6 +1018,8 @@ mod node_helper_tests {
             files: Vec::new(),
             resource_rhash_hex: None,
             via_relay: false,
+            file_id: None,
+            voice: false,
         };
 
         // tx + spooled go into the reliable lane (unbounded) — they are not dropped.
@@ -1074,6 +1075,8 @@ mod node_helper_tests {
             image: Some(("image/png".to_string(), vec![1, 2, 3])),
             file: None,
             msg_hash: Some([0xD1; 16]),
+            file_ref: None,
+            voice: false,
         };
         let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -1110,6 +1113,8 @@ mod node_helper_tests {
             image: None,
             file: None,
             msg_hash: Some([0xD2; 16]),
+            file_ref: None,
+            voice: false,
         };
         let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
         store.spool_append(&sealed, rec.received_at).unwrap();
@@ -1150,6 +1155,8 @@ mod node_helper_tests {
                 file: None,
                 // A different hash per row — otherwise dedup would collapse them into one.
                 msg_hash: Some([i as u8; 16]),
+                file_ref: None,
+                voice: false,
             };
             let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
             store.spool_append(&sealed, rec.received_at).unwrap();
@@ -1261,6 +1268,8 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            file_id: None,
+            voice: false,
         }
     }
 
@@ -1533,6 +1542,8 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            file_id: None,
+            voice: false,
         }
     }
 
@@ -1591,6 +1602,8 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            file_id: None,
+            voice: false,
         }
     }
 
@@ -1913,6 +1926,7 @@ mod node_helper_tests {
                 file_name: None,
                 file_bytes: None,
                 file_id: None,
+                voice: false,
             })
             .unwrap();
         store
@@ -3562,8 +3576,7 @@ mod node_helper_tests {
             content: b"offline PQ body".to_vec(),
             ttl_secs: None,
             reply_quote: None,
-            image: None,
-            files: Vec::new(),
+            attach: super::pending::OutAttach::none(),
             enqueued_at: tokio::time::Instant::now(),
             wire_ts: 1.0,
         };
@@ -3845,8 +3858,7 @@ mod node_helper_tests {
                 content: content.clone(),
                 ttl_secs: None,
                 reply_quote: None,
-                image: None,
-                files: Vec::new(),
+                attach: super::pending::OutAttach::none(),
             },
             &me,
             store,
@@ -4692,6 +4704,7 @@ mod delivery_tick_establish_tests {
                 file_name: None,
                 file_bytes: None,
                 file_id: None,
+                voice: false,
             })
             .unwrap();
         store.outbox_set_msg_hash(outbox_id, &[0xA7; 16]).unwrap();
@@ -5342,8 +5355,7 @@ mod queue_rebuild_refuses_multi_file {
                 content: b"body".to_vec(),
                 ttl_secs: None,
                 reply_quote: None,
-                image: None,
-                files,
+                attach: super::pending::OutAttach::Inline { image: None, files },
             },
             &me,
             store,
@@ -10254,6 +10266,7 @@ mod pair_carry_direct_tests {
                 file_name: None,
                 file_bytes: None,
                 file_id: None,
+                voice: false,
             })
             .expect("insert");
         let mut steps = super::prepare_replay(&mut scene.state.store, now_ms);

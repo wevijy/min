@@ -28,7 +28,7 @@ use crate::{cells, ReactionSide, Result, Store};
 mod retry;
 
 /// Full list of outbox columns, in the order expected by [`row_to_raw`]
-/// (indices 0..=27). Single source for all five full-read SELECTs
+/// (indices 0..=29). Single source for all five full-read SELECTs
 /// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`). Previously
 /// the string was copied verbatim; adding a column meant editing 5 places
 /// in sync with `row_to_raw`. The lite path (`row_to_raw_lite`) selects
@@ -37,7 +37,8 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, \
     read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, \
-    deleted_at_ms, image_bytes, CAST(image_type AS BLOB), file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind";
+    deleted_at_ms, image_bytes, CAST(image_type AS BLOB), file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind, \
+    file_id, voice";
 
 /// Delivery state of an outbox row; the module header lists the transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,6 +313,10 @@ pub struct OutboxEntry {
     /// The only transition that must clear it in place is 'hand-off is now being built',
     /// and there is exactly one such transition.
     pub waiting_peer_since_ms: Option<i64>,
+    /// TASK-331: the file this message sends by reference (`files`).
+    pub file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    /// TASK-332: the one file attachment is a voice note.
+    pub voice: bool,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::outbox_insert_full`] (RORO; one call
@@ -352,6 +357,9 @@ pub struct OutboxInsertFull<'a> {
     /// `files`). The message is the reference: while it lives and is not
     /// deleted, `Store::files_gc` keeps the file.
     pub file_id: Option<&'a [u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    /// TASK-332: the one file attachment is a voice note; a resend must
+    /// mark it again to build the same wire.
+    pub voice: bool,
 }
 
 impl Store {
@@ -481,8 +489,9 @@ impl Store {
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
              next_attempt_at_ms, send_id, content, title, expires_at_ms, reply_quote, \
              lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes, payload_kind, \
-             file_id) \
-             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16)",
+             file_id, voice) \
+             VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16, \
+             ?17)",
             params![
                 &a.dest_hash[..],
                 sealed_payload,
@@ -500,6 +509,7 @@ impl Store {
                 status.as_str(),
                 a.payload_kind.as_i64(),
                 a.file_id.map(|id| &id[..]),
+                a.voice,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -967,7 +977,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice \
                  FROM outbox \
                  WHERE content IS NOT NULL AND (created_at_ms, id) < (?2, ?3) \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1125,6 +1135,8 @@ impl Store {
             file_size,
             expires_at_ms: raw.expires_at_ms,
             waiting_peer_since_ms: raw.waiting_peer_since_ms,
+            file_id: raw.file_id,
+            voice: raw.voice,
         })
     }
 
@@ -1178,6 +1190,8 @@ struct RawOutbox {
     expires_at_ms: Option<i64>,
     /// `OFFLINE-WAIT-NOT-DURABLE`: see [`OutboxEntry::waiting_peer_since_ms`].
     waiting_peer_since_ms: Option<i64>,
+    file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    voice: bool,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -1228,6 +1242,8 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         expires_at_ms: row.get(25)?,
         waiting_peer_since_ms: row.get(26)?,
         payload_kind: payload_kind_at(row, 27)?,
+        file_id: crate::files::file_id_at(row, 28)?,
+        voice: row.get(29)?,
     })
 }
 
@@ -1251,7 +1267,7 @@ fn payload_kind_at(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<PayloadK
 /// `payload`/`content` remain (small, or required for decrypt/migrate).
 /// Columns 0..20 are identical to `row_to_raw`; 21=image_type, 22=file_name,
 /// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms,
-/// 26=payload_kind.
+/// 26=payload_kind, 27=file_id, 28=voice.
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
     let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
@@ -1304,6 +1320,8 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         // for whose bubble the column was added.
         waiting_peer_since_ms: row.get(25)?,
         payload_kind: payload_kind_at(row, 26)?,
+        file_id: crate::files::file_id_at(row, 27)?,
+        voice: row.get(28)?,
     })
 }
 

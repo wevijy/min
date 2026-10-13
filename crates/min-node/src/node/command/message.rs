@@ -87,6 +87,7 @@ pub(super) async fn send_channel_post<T: Transport>(
             file_name: None,
             file_bytes: None,
             file_id: None,
+            voice: false,
         };
         let outbox_id = match state.store.outbox_insert_full(row) {
             Ok(id) => id,
@@ -168,6 +169,7 @@ pub(super) async fn send_channel_post<T: Transport>(
             file_name: None,
             file_bytes: None,
             file_id: None,
+            voice: false,
         }) {
         Ok(id) => id,
         Err(e) => {

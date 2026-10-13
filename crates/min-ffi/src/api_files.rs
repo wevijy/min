@@ -19,6 +19,18 @@ pub struct ImportedFile {
     pub size: u64,
 }
 
+/// What a message shows of a file it names (TASK-332): the name and type
+/// the sender gave, and the plaintext size.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileMeta {
+    /// Display name.
+    pub name: String,
+    /// MIME type.
+    pub mime: String,
+    /// Plaintext size in bytes.
+    pub size: u64,
+}
+
 /// The device's file limits (TASK-332, `min_node::file_policy`). Android
 /// holds them in its prefs and pushes them with [`NodeApi::set_file_limits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -63,7 +75,7 @@ pub fn file_limits_default() -> FileLimits {
     min_node::file_policy::FileLimits::default().into()
 }
 
-fn parse_file_id(hex_str: &str) -> Result<[u8; FILE_ID_LEN], FfiError> {
+pub(super) fn parse_file_id(hex_str: &str) -> Result<[u8; FILE_ID_LEN], FfiError> {
     let bytes = hex::decode(hex_str.trim())
         .map_err(|e| FfiError::InvalidArgument(format!("file_id not valid hex: {e}")))?;
     <[u8; FILE_ID_LEN]>::try_from(bytes.as_slice()).map_err(|_| {
@@ -164,6 +176,31 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("file_read join: {e}")))?
+    }
+
+    /// The name, type and size of a file this device imported or a message
+    /// referred to (TASK-332); `None` for an unknown id. A bubble whose
+    /// history row carries `file_id_hex` reads its caption from here.
+    pub async fn file_info(
+        &self,
+        identity: String,
+        file_id_hex: String,
+    ) -> Result<Option<FileMeta>, FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            let info = min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.file_info(&file_id))
+                .map_err(file_error)?;
+            Ok(info.map(|i| FileMeta {
+                name: i.name,
+                mime: i.mime,
+                size: i.size,
+            }))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("file_info join: {e}")))?
     }
 
     /// Delete a file no message refers to (a compose cancelled). `false` when

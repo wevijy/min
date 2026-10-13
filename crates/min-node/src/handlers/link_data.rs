@@ -76,6 +76,7 @@ pub fn ingest_link_lxmf(
         spooled,
         duplicate,
         not_stored,
+        file_id,
     } = store_verified_carried(
         clock,
         me,
@@ -94,6 +95,7 @@ pub fn ingest_link_lxmf(
     outcome.resource_rhash_hex = resource_rhash_hex;
     outcome.duplicate = duplicate;
     outcome.not_stored = not_stored;
+    outcome.file_id = file_id;
     // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
     // `data.hops`, the number of hops THIS packet went through. A payload
     // assembled by a Resource has no such number at all: the hops sit on the
@@ -148,6 +150,7 @@ fn store_verified_carried(
     let mut duplicate = false;
     // TASK-282: see `LxmfOutcome::not_stored`.
     let mut not_stored = false;
+    let mut file_id = None;
     if verified {
         // MSGR-READ/REACT: meta messages do NOT go into the inbox (see
         // handle_incoming_data, the same skip criterion).
@@ -175,6 +178,7 @@ fn store_verified_carried(
                 // in this branch.
                 let img = lxmf.image.as_ref();
                 let f0 = lxmf.files.first();
+                file_id = record_file_reference(s, lxmf.file_ref.as_ref(), received_at);
                 match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
                     from_hash: lxmf.source_hash,
                     title,
@@ -188,7 +192,8 @@ fn store_verified_carried(
                     file_name: f0.map(|(n, _)| n.as_bytes()),
                     file_bytes: f0.map(|(_, b)| b.as_slice()),
                     msg_hash: Some(&msg_hash),
-                    file_id: None,
+                    file_id: file_id.as_ref(),
+                    voice: lxmf.voice,
                 }) {
                     Ok(Some(_inbox_id)) => {}
                     // A copy is already in the inbox (direct delivery + an offline envelope from
@@ -235,6 +240,7 @@ fn store_verified_carried(
         spooled,
         duplicate,
         not_stored,
+        file_id,
     }
 }
 

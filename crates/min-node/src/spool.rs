@@ -24,19 +24,23 @@
 //!   | image: opt_attach   (type:String + bytes)
 //!   | file:  opt_attach   (name:String + bytes)
 //!   | msg_hash: opt_blob   (16 bytes)
+//!   | voice: flag(1)
+//!   | file_ref: opt_blob   (the `min:file` value)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
 //! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
 //! [+ u32 BE name_len + name + u32 BE bytes_len + bytes].
 //!
-//! **Version:** v3 is the only one written and read. The inline attachment
+//! **Version:** v4 is the only one written and read; it adds the voice mark
+//! and the file reference (TASK-332), so a note or a referenced file that
+//! arrives while the DEK is locked keeps its kind and its link on drain. The inline attachment
 //! keeps a photo/file arriving while the DEK is locked from being lost on
 //! drain; `msg_hash` closes the dedup of incoming messages
 //! (`PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`) in exactly the most frequent case
 //! on the phone: both copies of a message arrive while the app is
 //! backgrounded, both get spooled, and on unlock two rows would land in the
-//! chat. v1 (no attachments) and v2 (no `msg_hash`) are refused as an
-//! unsupported version (TASK-174).
+//! chat. v1 (no attachments), v2 (no `msg_hash`) and v3 (no voice mark or
+//! reference) are refused as an unsupported version (TASK-174, TASK-332).
 //!
 //! TASK-219: a group message a locked store refused rides the same spool as
 //! a [`GroupSpoolRecord`]. Its first byte, [`SPOOL_GROUP_VER`], is none of
@@ -72,7 +76,7 @@ use min_ratchet::RatchetError;
 use thiserror::Error;
 
 /// The record version, the only one written and read.
-const SPOOL_VER: u8 = 3;
+const SPOOL_VER: u8 = 4;
 /// TASK-219: the tag of a group message row ('G'), apart from the LXMF
 /// versions.
 const SPOOL_GROUP_VER: u8 = 0x47;
@@ -115,10 +119,15 @@ pub struct SpoolRecord {
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: the incoming dedup key is
     /// `truncated_hash` of the signed LXMF wire.
     pub msg_hash: Option<[u8; min_identity::TRUNCATED_HASH_LEN]>,
+    /// TASK-332: `file` is a voice note (`lxmf.voice`).
+    pub voice: bool,
+    /// TASK-332: the file the message refers to (`lxmf.file_ref`). Boxed:
+    /// inline it would make every `SpoolEntry` the size of this variant.
+    pub file_ref: Option<Box<min_lxmf::FileRef>>,
 }
 
 impl SpoolRecord {
-    /// Serialize to length-prefixed bytes v3 (see the module format).
+    /// Serialize to length-prefixed bytes v4 (see the module format).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34 + self.content.len());
         out.push(SPOOL_VER);
@@ -137,6 +146,11 @@ impl SpoolRecord {
         put_opt_attach(&mut out, self.image.as_ref());
         put_opt_attach(&mut out, self.file.as_ref());
         put_opt_blob(&mut out, self.msg_hash.as_ref().map(|h| &h[..]));
+        out.push(u8::from(self.voice));
+        put_opt_blob(
+            &mut out,
+            self.file_ref.as_ref().map(|r| r.encode()).as_deref(),
+        );
         // content — always, last.
         out.extend_from_slice(&(self.content.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.content);
@@ -168,6 +182,17 @@ impl SpoolRecord {
             ),
             None => None,
         };
+        let voice = match c.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(SpoolError::BadRecord("voice flag")),
+        };
+        let file_ref = match c.opt_blob()? {
+            Some(b) => Some(Box::new(
+                min_lxmf::FileRef::decode(&b).ok_or(SpoolError::BadRecord("file reference"))?,
+            )),
+            None => None,
+        };
         let clen = u32::from_be_bytes(c.take(4)?.try_into().unwrap()) as usize;
         let content = c.take(clen)?.to_vec();
         Ok(SpoolRecord {
@@ -181,6 +206,8 @@ impl SpoolRecord {
             image,
             file,
             msg_hash,
+            voice,
+            file_ref,
         })
     }
 }
@@ -529,6 +556,8 @@ mod tests {
             image: None,
             file: None,
             msg_hash: None,
+            file_ref: None,
+            voice: false,
         }
     }
 
@@ -741,6 +770,54 @@ mod tests {
                 "cut={cut} should fail"
             );
         }
+    }
+
+    /// TASK-332: the voice mark and the reference come back from the spool;
+    /// a v3 row, which has neither, is refused rather than read as text.
+    #[test]
+    fn v4_carries_the_voice_mark_and_the_reference() {
+        let mut voice = sample(b"", None, None, None);
+        voice.file = Some(("voice_1.m4a".to_string(), vec![5; 40]));
+        voice.voice = true;
+        let mut by_ref = sample(b"see file", None, None, None);
+        by_ref.file_ref = Some(Box::new(
+            min_lxmf::FileRef::new([1; 32], [2; 32], [3; 32], 9_000_000, "r.pdf", "a/b").unwrap(),
+        ));
+        for rec in [voice, by_ref] {
+            assert_eq!(SpoolRecord::decode(&rec.encode()).unwrap(), rec);
+        }
+
+        let mut v3 = sample(b"p", None, None, None).encode();
+        v3[0] = 3;
+        assert!(matches!(
+            SpoolRecord::decode(&v3),
+            Err(SpoolError::BadVersion(3))
+        ));
+    }
+
+    /// TASK-332: a voice flag other than 0/1 and a reference that does not
+    /// decode are loud, not read as "no".
+    #[test]
+    fn a_bad_voice_flag_or_reference_is_loud() {
+        let rec = sample(b"x", None, None, None);
+        let bytes = rec.encode();
+        // ver | source | received_at | lxmf_ts | ttl flag | title | quote
+        // | image | file | msg_hash: the voice flag follows.
+        let flag_at = 1 + ADDRESS_LEN + 8 + 8 + 1 + 1 + 1 + 1 + 1 + 1;
+        assert_eq!(bytes[flag_at], 0, "the flag sits where the doc says");
+        let mut flag = bytes.clone();
+        flag[flag_at] = 2;
+        assert!(matches!(
+            SpoolRecord::decode(&flag),
+            Err(SpoolError::BadRecord("voice flag"))
+        ));
+        let mut bad_ref = bytes[..=flag_at].to_vec();
+        put_opt_blob(&mut bad_ref, Some(&[0xEE; 8]));
+        bad_ref.extend_from_slice(&bytes[flag_at + 2..]);
+        assert!(matches!(
+            SpoolRecord::decode(&bad_ref),
+            Err(SpoolError::BadRecord("file reference"))
+        ));
     }
 
     #[test]

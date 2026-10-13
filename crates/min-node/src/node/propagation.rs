@@ -195,8 +195,7 @@ pub(super) struct OfflineBody<'a> {
     pub(super) content: &'a [u8],
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<&'a str>,
-    pub(super) image: Option<&'a (String, Vec<u8>)>,
-    pub(super) files: &'a [(String, Vec<u8>)],
+    pub(super) attach: &'a OutAttach,
 }
 
 impl PendingSecureSend {
@@ -208,8 +207,7 @@ impl PendingSecureSend {
             content: &self.content,
             ttl_secs: self.ttl_secs,
             reply_quote: self.reply_quote.as_deref(),
-            image: self.image.as_ref(),
-            files: &self.files,
+            attach: &self.attach,
         }
     }
 }
@@ -223,8 +221,7 @@ impl QueuedMessage {
             content: &self.content,
             ttl_secs: self.ttl_secs,
             reply_quote: self.reply_quote.as_deref(),
-            image: self.image.as_ref(),
-            files: &self.files,
+            attach: &self.attach,
         }
     }
 }
@@ -270,15 +267,14 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
     // rather than the time of sending. While the offline leg served only unknown peers, there
     // was nothing to diverge with; now both copies of one message may arrive, and the
     // byte-identity IS what "show it once" rests on.
-    let lxmf_wire = min_lxmf::build_with_attachments(
+    let lxmf_wire = min_lxmf::build_with_attach(
         me,
         recipient,
         item.wire_ts,
         item.content,
         item.ttl_secs,
         item.reply_quote,
-        item.image.map(|(t, b)| (t.as_str(), b.as_slice())),
-        item.files,
+        item.attach.wire(),
     );
 
     // PQ offline envelope: hybrid X25519∧ML-KEM to the recipient's static prekey.

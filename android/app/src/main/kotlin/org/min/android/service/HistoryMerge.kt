@@ -63,6 +63,8 @@ internal fun mergeHistory(
                 fileName = h.fileName,
                 imageSize = h.imageSize?.toInt(),
                 fileSize = h.fileSize?.toInt(),
+                voice = h.voice,
+                fileIdHex = h.fileIdHex,
             ),
         )
         val prev = chatMap[h.peerHashHex]

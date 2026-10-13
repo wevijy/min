@@ -154,6 +154,8 @@ impl NodeApi {
                     .map(|n| String::from_utf8_lossy(&n).into_owned()),
                 image_size: e.image_size,
                 file_size: e.file_size,
+                file_id_hex: e.file_id.map(hex::encode),
+                voice: e.voice,
             });
         }
         for e in store
@@ -192,6 +194,8 @@ impl NodeApi {
                     .map(|n| String::from_utf8_lossy(&n).into_owned()),
                 image_size: e.image_size,
                 file_size: e.file_size,
+                file_id_hex: e.file_id.map(hex::encode),
+                voice: e.voice,
             });
         }
         items.sort_by_key(|i| i.timestamp_ms);

@@ -86,6 +86,26 @@ pub struct FileInfo {
     pub created_at_ms: i64,
 }
 
+/// A message row's `file_id` column at `idx`: absent, or exactly
+/// [`FILE_ID_LEN`] bytes; any other width is a conversion error.
+pub(crate) fn file_id_at(
+    row: &rusqlite::Row,
+    idx: usize,
+) -> rusqlite::Result<Option<[u8; FILE_ID_LEN]>> {
+    let stored: Option<Vec<u8>> = row.get(idx)?;
+    stored
+        .map(|id| {
+            <[u8; FILE_ID_LEN]>::try_from(id.as_slice()).map_err(|_| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    idx,
+                    rusqlite::types::Type::Blob,
+                    format!("file_id: expected {FILE_ID_LEN} bytes, got {}", id.len()).into(),
+                )
+            })
+        })
+        .transpose()
+}
+
 fn hex_id(file_id: &[u8; FILE_ID_LEN]) -> String {
     file_id.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -179,6 +199,70 @@ impl Store {
         Ok(())
     }
 
+    /// Record a file a peer's message refers to (TASK-332, `min:file`): the
+    /// row that will open the content once it is pulled; no content yet.
+    /// `Ok(true)` when recorded, or when the same file is already recorded
+    /// (a message delivered twice). `Ok(false)` when a different file holds
+    /// the id: a peer that names an id it does not own gets no link to it.
+    pub fn file_record_reference(
+        &self,
+        reference: &SealedFile,
+        name: &str,
+        mime: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let held = self
+            .conn
+            .query_row(
+                "SELECT file_key, size, chunk_len, content_hash FROM files WHERE file_id = ?1",
+                params![&reference.file_id[..]],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, u32>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((stored_key, size, chunk_len, content_hash)) = held else {
+            self.file_insert(reference, name, mime, now_ms)?;
+            return Ok(true);
+        };
+        let same = *self.open_file_key(&stored_key)? == *reference.file_key
+            && size as u64 == reference.size
+            && chunk_len == reference.chunk_len
+            && content_hash == reference.content_hash;
+        Ok(same)
+    }
+
+    /// The key a file is sealed under, to put in the reference a message
+    /// carries; `Ok(None)` when there is no such file.
+    pub fn file_key(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+    ) -> Result<Option<Zeroizing<[u8; FILE_KEY_LEN]>>> {
+        let stored: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT file_key FROM files WHERE file_id = ?1",
+                params![&file_id[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        stored.map(|k| self.open_file_key(&k)).transpose()
+    }
+
+    fn open_file_key(&self, stored: &[u8]) -> Result<Zeroizing<[u8; FILE_KEY_LEN]>> {
+        let key = Zeroizing::new(self.open_col(cells::FILES_KEY, stored)?);
+        let key: [u8; FILE_KEY_LEN] = key
+            .as_slice()
+            .try_into()
+            .map_err(|_| corrupt("file_key width"))?;
+        Ok(Zeroizing::new(key))
+    }
+
     /// The file's row without its key; `Ok(None)` when there is none.
     pub fn file_info(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<Option<FileInfo>> {
         let row = self
@@ -244,12 +328,8 @@ impl Store {
         let Some((stored_key, size, chunk_len)) = row else {
             return Err(StoreError::FileNotFound);
         };
-        let key = Zeroizing::new(self.open_col(cells::FILES_KEY, &stored_key)?);
-        let key: &[u8; FILE_KEY_LEN] = key
-            .as_slice()
-            .try_into()
-            .map_err(|_| corrupt("file_key width"))?;
-        let opener = FileOpener::new(key, file_id, chunk_len, size as u64)?;
+        let key = self.open_file_key(&stored_key)?;
+        let opener = FileOpener::new(&key, file_id, chunk_len, size as u64)?;
         let file = File::open(sealed_path(&self.files_dir()?, file_id))?;
         Ok(opener.open_range(file, offset, len)?)
     }

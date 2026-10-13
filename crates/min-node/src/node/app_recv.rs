@@ -288,6 +288,8 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             reply_quote: lxmf.reply_quote,
             image: lxmf.image,
             files: lxmf.files,
+            file_id: lxmf.file_id,
+            voice: lxmf.voice,
             resource_rhash_hex: lxmf.resource_rhash_hex,
             via_relay: lxmf.via_relay,
         },

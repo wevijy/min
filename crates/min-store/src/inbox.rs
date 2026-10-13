@@ -77,6 +77,11 @@ pub struct InboxEntry {
     pub image_size: Option<u32>,
     /// PROD-ANDROID-ATTACH-RAM: file size in bytes. See `image_size`.
     pub file_size: Option<u32>,
+    /// TASK-331: the file this message carries by reference (`files`).
+    pub file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    /// TASK-332: the one file attachment is a voice note, as the sender
+    /// marked it (`min:voice`).
+    pub voice: bool,
 }
 
 /// PROD-ANDROID-ATTACH-RAM: decrypted attachment bytes of one row,
@@ -157,6 +162,8 @@ struct RawInbox {
     file_bytes: Option<Vec<u8>>,
     image_size: Option<i64>,
     file_size: Option<i64>,
+    file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    voice: bool,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
@@ -200,6 +207,8 @@ pub struct InboxInsertFull<'a> {
     /// `files`). The message is the reference: while it lives and is not
     /// deleted, `Store::files_gc` keeps the file.
     pub file_id: Option<&'a [u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    /// TASK-332: the one file attachment is a voice note (`min:voice`).
+    pub voice: bool,
 }
 
 impl Store {
@@ -280,8 +289,8 @@ impl Store {
             // here". `OR IGNORE` read every constraint violation as a dupe.
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
-             image_bytes, image_type, file_name, file_bytes, msg_hash, file_id) \
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+             image_bytes, image_type, file_name, file_bytes, msg_hash, file_id, voice) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
              ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
@@ -297,6 +306,7 @@ impl Store {
                 sealed_fbytes,
                 a.msg_hash.map(|h| &h[..]),
                 a.file_id.map(|id| &id[..]),
+                a.voice,
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
@@ -350,7 +360,7 @@ impl Store {
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    image_bytes, file_bytes \
+                    file_id, voice, image_bytes, file_bytes \
              FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         } else {
@@ -358,7 +368,8 @@ impl Store {
                     CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
-                    CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes) \
+                    CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
+                    file_id, voice \
              FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         };
@@ -396,8 +407,10 @@ impl Store {
                         file_name: row.get(16)?,
                         image_size: row.get(17)?,
                         file_size: row.get(18)?,
-                        image_bytes: if load_bytes { row.get(19)? } else { None },
-                        file_bytes: if load_bytes { row.get(20)? } else { None },
+                        file_id: crate::files::file_id_at(row, 19)?,
+                        voice: row.get(20)?,
+                        image_bytes: if load_bytes { row.get(21)? } else { None },
+                        file_bytes: if load_bytes { row.get(22)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -457,6 +470,8 @@ impl Store {
                 file_bytes,
                 image_size: r.image_size.map(|n| n as u32),
                 file_size: r.file_size.map(|n| n as u32),
+                file_id: r.file_id,
+                voice: r.voice,
             })
         })
     }

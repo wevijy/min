@@ -257,48 +257,68 @@ async fn large_1to1_attachment_rides_secure_resource() {
     // 6. The boundary did not vanish, it moved: a body larger than `MAX_EFFICIENT_SIZE`
     //    cannot be assembled as a Resource ⇒ an honest `Failed` BEFORE the handshake and BEFORE
     //    encrypt (otherwise `ResourceSender::new` would fail internally, and the ratchet
-    //    would have advanced over an unsent message).
-    let huge = make_image(0x0BADF00D, min_resource::consts::MAX_EFFICIENT_SIZE + 4096);
-    let huge_id = "attach-huge".to_string();
-    cmd_tx
-        .send(NodeCommand::SendLxmf {
-            send_id: huge_id.clone(),
-            recipient_hash: bob_dest_hash,
-            title: Vec::new(),
-            content: b"too big even for Resource".to_vec(),
-            ttl_secs: None,
-            reply_quote: None,
-            image: Some(("png".to_string(), huge)),
-            files: Vec::new(),
-            channel_id_hex: None,
-            rel_from_hex: None,
-        })
-        .await
-        .unwrap();
-    let huge_reason = async {
-        loop {
-            match eva_rx.recv().await {
-                Some(NodeEvent::SendReceipt {
-                    send_id: ref s,
-                    status: SendStatus::Failed { ref reason },
-                }) if s == &huge_id => break reason.clone(),
-                Some(NodeEvent::SendReceipt {
-                    send_id: ref s,
-                    status: SendStatus::Delivered { .. },
-                }) if s == &huge_id => {
-                    panic!("a body above MAX_EFFICIENT_SIZE cannot be Delivered")
+    //    would have advanced over an unsent message). TASK-332: one inline
+    //    attachment is held to the inline cap first, so the ceiling is reached
+    //    by an image and a file, each at the cap.
+    let cap = min_node::file_policy::INLINE_MAX_BYTES as usize;
+    let mut refusals = Vec::new();
+    for (huge_id, image_len, file_len) in [
+        (
+            "attach-over-cap",
+            min_resource::consts::MAX_EFFICIENT_SIZE + 4096,
+            None,
+        ),
+        ("attach-huge", cap, Some(cap)),
+    ] {
+        cmd_tx
+            .send(NodeCommand::SendLxmf {
+                send_id: huge_id.to_string(),
+                recipient_hash: bob_dest_hash,
+                title: Vec::new(),
+                content: b"too big even for Resource".to_vec(),
+                ttl_secs: None,
+                reply_quote: None,
+                image: Some(("png".to_string(), make_image(0x0BADF00D, image_len))),
+                files: file_len
+                    .map(|len| vec![("big.bin".to_string(), make_image(0x0F11E, len))])
+                    .unwrap_or_default(),
+                channel_id_hex: None,
+                rel_from_hex: None,
+            })
+            .await
+            .unwrap();
+        let huge_reason = async {
+            loop {
+                match eva_rx.recv().await {
+                    Some(NodeEvent::SendReceipt {
+                        send_id: ref s,
+                        status: SendStatus::Failed { ref reason },
+                    }) if s == huge_id => break reason.clone(),
+                    Some(NodeEvent::SendReceipt {
+                        send_id: ref s,
+                        status: SendStatus::Delivered { .. },
+                    }) if s == huge_id => {
+                        panic!("{huge_id}: a body above the cap cannot be Delivered")
+                    }
+                    Some(_) => continue,
+                    None => panic!("node-A events closed before Failed ({huge_id})"),
                 }
-                Some(_) => continue,
-                None => panic!("node-A events closed before Failed (huge)"),
             }
-        }
-    };
-    let reason = tokio::time::timeout(Duration::from_secs(20), huge_reason)
-        .await
-        .expect("node-A must see an honest Failed for a body above the Resource ceiling");
+        };
+        let reason = tokio::time::timeout(Duration::from_secs(20), huge_reason)
+            .await
+            .expect("node-A must see an honest Failed for a body above the cap");
+        refusals.push(reason);
+    }
     assert!(
-        reason.contains("MAX_EFFICIENT_SIZE"),
-        "expected a refusal at the Resource ceiling, got: {reason}"
+        refusals[0].contains("inline cap"),
+        "expected a refusal at the inline cap, got: {}",
+        refusals[0]
+    );
+    assert!(
+        refusals[1].contains("MAX_EFFICIENT_SIZE"),
+        "expected a refusal at the Resource ceiling, got: {}",
+        refusals[1]
     );
 
     cancel_a.cancel();

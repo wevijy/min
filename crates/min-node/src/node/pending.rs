@@ -40,8 +40,107 @@ pub(super) struct SendRequest {
     pub(super) content: Vec<u8>,
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<String>,
-    pub(super) image: Option<(String, Vec<u8>)>,
-    pub(super) files: Vec<(String, Vec<u8>)>,
+    pub(super) attach: OutAttach,
+}
+
+/// TASK-332 (`plans/large-files.md` §8): what an outgoing 1-1 message
+/// carries, owned. The mixes `min_lxmf::Attach` refuses to build — a
+/// reference beside inline content, a voice note beside an image — cannot be
+/// held here either, so every layer between the command and the wire passes
+/// one of three shapes.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum OutAttach {
+    /// An image and files inside the message; both empty is text.
+    Inline {
+        image: Option<(String, Vec<u8>)>,
+        files: Vec<(String, Vec<u8>)>,
+    },
+    /// One voice note `(file name, bytes)` inside the message.
+    Voice((String, Vec<u8>)),
+    /// A sealed file the receiver pulls.
+    Reference(min_lxmf::FileRef),
+}
+
+impl OutAttach {
+    /// A text message.
+    pub(super) fn none() -> Self {
+        Self::Inline {
+            image: None,
+            files: Vec::new(),
+        }
+    }
+
+    /// The borrowed form the wire builder takes.
+    pub(super) fn wire(&self) -> min_lxmf::Attach<'_> {
+        match self {
+            Self::Inline { image, files } => min_lxmf::Attach::Inline {
+                image: image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
+                files,
+            },
+            Self::Voice(note) => min_lxmf::Attach::Voice(note),
+            Self::Reference(file) => min_lxmf::Attach::Reference(file),
+        }
+    }
+
+    /// Anything besides text.
+    pub(super) fn is_some(&self) -> bool {
+        *self != Self::none()
+    }
+
+    /// Files riding inline; the queue keeps one (`SECURE_MULTI_FILE_UNSUPPORTED`).
+    pub(super) fn inline_file_count(&self) -> usize {
+        match self {
+            Self::Inline { files, .. } => files.len(),
+            Self::Voice(_) => 1,
+            Self::Reference(_) => 0,
+        }
+    }
+
+    /// The largest attachment riding inside the message, in bytes: the one
+    /// the receiver's parse cap judges (`file_policy::INLINE_MAX_BYTES`).
+    pub(super) fn largest_inline(&self) -> u64 {
+        let len = |bytes: &Vec<u8>| bytes.len() as u64;
+        match self {
+            Self::Inline { image, files } => image
+                .iter()
+                .chain(files)
+                .map(|(_, b)| len(b))
+                .max()
+                .unwrap_or(0),
+            Self::Voice((_, b)) => len(b),
+            Self::Reference(_) => 0,
+        }
+    }
+
+    /// The image the queue row stores.
+    pub(super) fn image(&self) -> Option<&(String, Vec<u8>)> {
+        match self {
+            Self::Inline { image, .. } => image.as_ref(),
+            Self::Voice(_) | Self::Reference(_) => None,
+        }
+    }
+
+    /// The one inline file the queue row stores.
+    pub(super) fn file(&self) -> Option<&(String, Vec<u8>)> {
+        match self {
+            Self::Inline { files, .. } => files.first(),
+            Self::Voice(note) => Some(note),
+            Self::Reference(_) => None,
+        }
+    }
+
+    /// The referenced file the queue row names.
+    pub(super) fn file_id(&self) -> Option<&[u8; min_lxmf::FILE_REF_ID_LEN]> {
+        match self {
+            Self::Reference(file) => Some(file.file_id()),
+            Self::Inline { .. } | Self::Voice(_) => None,
+        }
+    }
+
+    /// The queue row's voice mark.
+    pub(super) fn is_voice(&self) -> bool {
+        matches!(self, Self::Voice(_))
+    }
 }
 
 pub(super) struct PendingSecureSend {
@@ -51,8 +150,7 @@ pub(super) struct PendingSecureSend {
     pub(super) content: Vec<u8>,
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<String>,
-    pub(super) image: Option<(String, Vec<u8>)>,
-    pub(super) files: Vec<(String, Vec<u8>)>,
+    pub(super) attach: OutAttach,
     pub(super) enqueued_at: tokio::time::Instant,
     /// MSGR-DELIVERY: the LXMF wire timestamp fixed when enqueued. The same one is used
     /// on EVERY send attempt — otherwise a retry would build a different wire, with another hash,

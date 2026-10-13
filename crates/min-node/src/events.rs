@@ -126,6 +126,12 @@ pub enum NodeEvent {
         /// MSGR-FILE R4b: attachments `fields[0x05]`
         /// `[(filename, bytes), …]` (LXMF FIELD_FILE_ATTACHMENTS).
         files: Vec<(String, Vec<u8>)>,
+        /// TASK-332: the file this message refers to, recorded in `files`;
+        /// its content is pulled separately. `None` when there is none.
+        file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+        /// TASK-332: the one entry of `files` is a voice note, as the
+        /// sender marked it.
+        voice: bool,
         /// MSGR-ATTACH-progress receiver-bar: `Some(rhash_hex)` ⇒ this message
         /// arrived via Resource-over-Link (a large attachment); the UI matches
         /// rhash against `NodeEvent::ResourceReceiveProgress.rhash_hex` to draw the

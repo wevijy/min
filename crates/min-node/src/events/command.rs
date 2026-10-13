@@ -333,6 +333,42 @@ pub enum NodeCommand {
         /// MSGR-FILE: files `[(filename, bytes), …]`.
         files: Vec<(String, Vec<u8>)>,
     },
+    /// TASK-332 (`plans/large-files.md` §3.2): send a file this device
+    /// imported (`files` row) by reference. The message carries `min:file`;
+    /// the recipient pulls the sealed content. Routed like a 1-1 `SendLxmf`
+    /// (secure, queued, fail-closed). Refused with `Failed` when the file
+    /// is not imported or is over this device's send limit.
+    SendFile {
+        /// Id that correlates `SendReceipt` events with this send.
+        send_id: String,
+        /// The recipient's LXMF delivery address.
+        recipient_hash: [u8; ADDRESS_LEN],
+        /// Caption; empty for none.
+        content: Vec<u8>,
+        /// MSGR-EPHEMERAL: TTL in seconds (own-copy expiry).
+        ttl_secs: Option<u32>,
+        /// MSGR-REPLY: quote snippet.
+        reply_quote: Option<String>,
+        /// The imported file.
+        file_id: [u8; min_lxmf::FILE_REF_ID_LEN],
+    },
+    /// TASK-332: send a recorded voice note inline, marked `min:voice`. The
+    /// kind is stated by the recorder, never guessed from the name. Refused
+    /// with `Failed` over the inline cap.
+    SendVoice {
+        /// Id that correlates `SendReceipt` events with this send.
+        send_id: String,
+        /// The recipient's LXMF delivery address.
+        recipient_hash: [u8; ADDRESS_LEN],
+        /// MSGR-EPHEMERAL: TTL in seconds (own-copy expiry).
+        ttl_secs: Option<u32>,
+        /// MSGR-REPLY: quote snippet.
+        reply_quote: Option<String>,
+        /// File name of the note.
+        name: String,
+        /// The encoded note.
+        bytes: Vec<u8>,
+    },
     /// MSGR-READ: send an empty-content LXMF read receipt to the peer.
     /// `read_to_f64` = MAX(lxmf_timestamp_f64) of the incoming from `peer_hash`
     /// (UI-driven via `inbox_max_lxmf_timestamp`). HIT-only — if there is

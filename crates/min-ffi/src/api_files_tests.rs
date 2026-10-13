@@ -150,3 +150,113 @@ fn set_file_limits_without_a_node_is_ok() {
         .expect("not running is fine");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// TASK-332, with no node running: a file by reference and a voice note go
+/// into the "waiting for transport" queue, and the history says which is
+/// which from the row, not from a name. An id never imported is refused
+/// before any row, and the live send paths answer `NotRunning`.
+#[test]
+fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
+    let (dir, api) = scene("queued");
+    let rt = runtime();
+    let source = dir.join("report.pdf");
+    std::fs::write(&source, plaintext(70_000)).expect("source");
+    let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
+    let imported = rt
+        .block_on(api.file_import_fd(
+            "alice".into(),
+            fd,
+            "report.pdf".into(),
+            "application/pdf".into(),
+        ))
+        .expect("import");
+    let peer = hex::encode([0x7Au8; min_identity::ADDRESS_LEN]);
+    let unknown = "77".repeat(32);
+
+    let meta = rt.block_on(api.file_info("alice".into(), imported.file_id_hex.clone()));
+    let no_meta = rt.block_on(api.file_info("alice".into(), unknown.clone()));
+    let file_send = api.queue_file_offline(
+        "alice".into(),
+        Some("file-1".into()),
+        peer.clone(),
+        "the report".into(),
+        None,
+        None,
+        imported.file_id_hex.clone(),
+    );
+    let refused = api.queue_file_offline(
+        "alice".into(),
+        Some("file-unknown".into()),
+        peer.clone(),
+        String::new(),
+        None,
+        None,
+        unknown.clone(),
+    );
+    let note = Attachment {
+        name: "voice_1.ogg".into(),
+        bytes: vec![9; 500],
+    };
+    let voice_send = api.queue_voice_offline(
+        "alice".into(),
+        Some("voice-1".into()),
+        peer.clone(),
+        None,
+        None,
+        note.clone(),
+    );
+    let live_file = rt.block_on(api.send_file(
+        None,
+        peer.clone(),
+        String::new(),
+        None,
+        None,
+        imported.file_id_hex.clone(),
+    ));
+    let live_voice = rt.block_on(api.send_voice(None, peer, None, None, note));
+    let history = api.history("alice".into(), 10);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        meta.expect("info"),
+        Some(FileMeta {
+            name: "report.pdf".into(),
+            mime: "application/pdf".into(),
+            size: 70_000,
+        })
+    );
+    assert_eq!(no_meta.expect("info"), None);
+    assert_eq!(file_send.expect("file queued"), "file-1");
+    assert!(matches!(refused, Err(FfiError::NotFound(_))), "{refused:?}");
+    assert_eq!(voice_send.expect("note queued"), "voice-1");
+    assert!(
+        matches!(live_file, Err(FfiError::NotRunning)),
+        "{live_file:?}"
+    );
+    assert!(
+        matches!(live_voice, Err(FfiError::NotRunning)),
+        "{live_voice:?}"
+    );
+    let rows: Vec<_> = history
+        .expect("history")
+        .into_iter()
+        .map(|i| (i.send_id, i.file_id_hex, i.voice, i.file_name))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Some("file-1".to_string()),
+                Some(imported.file_id_hex),
+                false,
+                None
+            ),
+            (
+                Some("voice-1".to_string()),
+                None,
+                true,
+                Some("voice_1.ogg".to_string())
+            ),
+        ]
+    );
+}

@@ -86,6 +86,7 @@ fn inbox_row<'a>(id: &'a [u8; 32], ts: f64) -> InboxInsertFull<'a> {
         file_bytes: None,
         msg_hash: None,
         file_id: Some(id),
+        voice: false,
     }
 }
 
@@ -106,6 +107,7 @@ fn outbox_row<'a>(id: &'a [u8; 32], send_id: &'a str, ts: f64) -> OutboxInsertFu
         file_name: None,
         file_bytes: None,
         file_id: Some(id),
+        voice: false,
     }
 }
 
@@ -386,4 +388,168 @@ fn a_failed_seal_leaves_nothing() {
     ));
     let left = std::fs::read_dir(scene.dir()).unwrap().count();
     assert_eq!(left, 0);
+}
+
+fn reference(id: u8, key: u8) -> SealedFile {
+    SealedFile {
+        file_id: [id; FILE_ID_LEN],
+        file_key: Zeroizing::new([key; FILE_KEY_LEN]),
+        size: 5_000_000,
+        chunk_len: FILE_CHUNK_LEN,
+        content_hash: [0xC0; 32],
+    }
+}
+
+/// A peer's reference becomes a row with no content; the same reference
+/// again (a message delivered twice) is accepted, a different file under the
+/// same id is not, and the held row is left as it was.
+#[test]
+fn a_received_reference_is_recorded_once_and_never_replaced() {
+    let scene = Scene::new("ref");
+    let store = &scene.store;
+    let first = reference(0xA1, 0x01);
+    assert!(store
+        .file_record_reference(&first, "doc.pdf", "application/pdf", NOW)
+        .unwrap());
+    let info = store.file_info(&first.file_id).unwrap().unwrap();
+    assert_eq!(
+        (info.name.as_str(), info.mime.as_str(), info.size),
+        ("doc.pdf", "application/pdf", 5_000_000)
+    );
+    assert!(
+        !sealed_path(&scene.dir(), &first.file_id).exists(),
+        "no content yet"
+    );
+
+    assert!(
+        store
+            .file_record_reference(&first, "doc.pdf", "application/pdf", NOW + 1)
+            .unwrap(),
+        "the same file again is a duplicate delivery"
+    );
+
+    let mut refused = 0;
+    let mut other_key = reference(0xA1, 0x02);
+    let mut other_size = reference(0xA1, 0x01);
+    other_size.size += 1;
+    let mut other_hash = reference(0xA1, 0x01);
+    other_hash.content_hash[0] ^= 1;
+    for (what, other) in [
+        ("key", &mut other_key),
+        ("size", &mut other_size),
+        ("hash", &mut other_hash),
+    ] {
+        assert!(
+            !store
+                .file_record_reference(other, "evil.pdf", "application/pdf", NOW)
+                .unwrap(),
+            "another {what} under a held id"
+        );
+        refused += 1;
+    }
+    assert_eq!(refused, 3, "execution note: every conflict ran");
+    assert_eq!(
+        *store.file_key(&first.file_id).unwrap().unwrap(),
+        [0x01; FILE_KEY_LEN],
+        "the held key stays"
+    );
+    assert_eq!(
+        store.file_info(&first.file_id).unwrap().unwrap().name,
+        "doc.pdf"
+    );
+}
+
+#[test]
+fn file_key_is_the_one_sealed_and_none_for_an_unknown_id() {
+    let scene = Scene::new("key");
+    let sealed = scene.import(b"hello", "h.txt");
+    assert_eq!(
+        *scene.store.file_key(&sealed.file_id).unwrap().unwrap(),
+        *sealed.file_key
+    );
+    assert!(scene
+        .store
+        .file_key(&[0xEE; FILE_ID_LEN])
+        .unwrap()
+        .is_none());
+}
+
+/// TASK-332: every read path returns the reference and the voice mark the
+/// row was written with, and a row without them reads none.
+#[test]
+fn message_rows_read_back_their_file_id_and_voice_mark() {
+    let mut scene = Scene::new("rowmark");
+    let id = [0x5A; 32];
+    let mut voice_in = inbox_row(&id, 1.0);
+    voice_in.voice = true;
+    scene.store.inbox_insert_full(voice_in).unwrap();
+    let mut plain_in = inbox_row(&id, 2.0);
+    plain_in.file_id = None;
+    scene.store.inbox_insert_full(plain_in).unwrap();
+    let mut voice_out = outbox_row(&id, "s-voice", 1.0);
+    voice_out.voice = true;
+    scene.store.outbox_insert_full(voice_out).unwrap();
+    let mut plain_out = outbox_row(&id, "s-plain", 2.0);
+    plain_out.file_id = None;
+    scene.store.outbox_insert_full(plain_out).unwrap();
+
+    let mark = |ts: Option<f64>, file_id, voice| (ts, file_id, voice);
+    let want_in = vec![
+        mark(Some(2.0), None, false),
+        mark(Some(1.0), Some(id), true),
+    ];
+    let inbox: Vec<_> = scene.store.inbox_list(10).unwrap();
+    let inbox_lite: Vec<_> = scene.store.inbox_list_lite(10).unwrap();
+    for (path, rows) in [("inbox_list", inbox), ("inbox_list_lite", inbox_lite)] {
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| mark(r.lxmf_timestamp_f64, r.file_id, r.voice))
+            .collect();
+        assert_eq!(got, want_in, "{path}");
+    }
+
+    let by_send = |rows: Vec<crate::outbox::OutboxEntry>| {
+        let mut got: Vec<_> = rows
+            .into_iter()
+            .map(|r| (r.send_id, r.file_id, r.voice))
+            .collect();
+        got.sort();
+        got
+    };
+    let want_out = vec![
+        (Some("s-plain".to_string()), None, false),
+        (Some("s-voice".to_string()), Some(id), true),
+    ];
+    let one = |send_id| scene.store.outbox_get_by_send_id(send_id).unwrap().unwrap();
+    let gets = vec![one("s-plain"), one("s-voice")];
+    let paths = [
+        ("outbox_get_by_send_id", by_send(gets)),
+        ("outbox_list", by_send(scene.store.outbox_list(10).unwrap())),
+        (
+            "outbox_list_lite",
+            by_send(scene.store.outbox_list_lite(10).unwrap()),
+        ),
+        (
+            "outbox_claim_due",
+            by_send(scene.store.outbox_claim_due(NOW + 1, 10).unwrap()),
+        ),
+    ];
+    for (path, got) in &paths {
+        assert_eq!(got, &want_out, "{path}");
+    }
+    assert_eq!(paths.len(), 4, "execution note: every outbox path ran");
+}
+
+/// A `file_id` of another width is an error, never a different id.
+#[test]
+fn a_stored_file_id_of_another_width_is_refused() {
+    let scene = Scene::new("rowwidth");
+    let id = [0x5A; 32];
+    scene.store.inbox_insert_full(inbox_row(&id, 1.0)).unwrap();
+    scene
+        .store
+        .conn
+        .execute("UPDATE inbox SET file_id = x'5A5A'", [])
+        .unwrap();
+    assert!(scene.store.inbox_list_lite(10).is_err());
 }

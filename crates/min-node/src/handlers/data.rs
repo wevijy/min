@@ -246,11 +246,12 @@ pub fn handle_incoming_data_paired(
         return out;
     };
 
-    let (spooled, duplicate) = if verified {
+    let (spooled, duplicate, file_id) = if verified {
         let StoreFate {
             spooled,
             duplicate,
             not_stored,
+            file_id,
         } = store_verified_single(clock, me, store, background_delivery, &lxmf, &plaintext);
         // TASK-282: a DM nothing kept is neither proven nor shown. The proof
         // used to go out before the write, and a refused row reached the
@@ -266,9 +267,9 @@ pub fn handle_incoming_data_paired(
         // `out.proofs` is unchanged.
         push_delivery_proofs(&mut out, packet_hash, me);
         nonce_tracker.mark_proven(&single_nonce);
-        (spooled, duplicate)
+        (spooled, duplicate, file_id)
     } else {
-        (false, false)
+        (false, false, None)
     };
 
     // SEC-5: with verified=false the plaintext content does NOT go up
@@ -279,6 +280,7 @@ pub fn handle_incoming_data_paired(
     // is NOT violated).
     outcome.via_relay = data.hops > 0;
     outcome.duplicate = duplicate;
+    outcome.file_id = file_id;
     // FT-net4 bug-2/7: if it went into the spool (locked) — do NOT hand out
     // the live outcome, so node.rs does not emit LxmfReceived now (drain emits on unlock).
     // PROOFs (out.proofs) are already sent — the sender sees delivery, retransmit
@@ -570,6 +572,47 @@ pub(super) struct StoreFate {
     pub(super) spooled: bool,
     pub(super) duplicate: bool,
     pub(super) not_stored: bool,
+    /// TASK-332: the referenced file the inbox row names.
+    pub(super) file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+}
+
+const _: () = assert!(min_lxmf::FILE_REF_ID_LEN == min_crypto::file_seal::FILE_ID_LEN);
+const _: () = assert!(min_lxmf::FILE_REF_KEY_LEN == min_crypto::file_seal::FILE_KEY_LEN);
+const _: () = assert!(min_lxmf::FILE_REF_CHUNK_LEN == min_crypto::file_seal::FILE_CHUNK_LEN);
+
+/// TASK-332: record the file a verified message refers to, before its
+/// inbox row names it. `None` when the message refers to none, or when the
+/// store refuses: a different file already holds the id (the reference is
+/// dropped and the message kept: a peer naming an id it does not own gets
+/// no link to it), or the store is locked (the spool carries the reference,
+/// and the drain records it).
+pub(crate) fn record_file_reference(
+    store: &min_store::Store,
+    file: Option<&min_lxmf::FileRef>,
+    now_ms: i64,
+) -> Option<[u8; min_lxmf::FILE_REF_ID_LEN]> {
+    let file = file?;
+    let sealed = min_store::files::SealedFile {
+        file_id: *file.file_id(),
+        file_key: zeroize::Zeroizing::new(*file.file_key()),
+        size: file.size(),
+        chunk_len: file.chunk_len(),
+        content_hash: *file.content_hash(),
+    };
+    match store.file_record_reference(&sealed, file.name(), file.mime(), now_ms) {
+        Ok(true) => Some(sealed.file_id),
+        Ok(false) => {
+            warn!(
+                file_id = %hex::encode(sealed.file_id),
+                "TASK-332: a different file holds this id — reference refused"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "TASK-332: file reference not recorded");
+            None
+        }
+    }
 }
 
 /// Write a verified single DM: the inbox row, or the sealed spool while
@@ -594,6 +637,7 @@ fn store_verified_single(
     let mut duplicate = false;
     // TASK-282: the store refused the row and the spool did not take it.
     let mut not_stored = false;
+    let mut file_id = None;
     // MSGR-READ/REACT: meta messages (empty content+title + either
     // min:read_to, or min:react_*) do NOT get into the inbox — node.rs
     // applies them to the outbox/inbox through its own dispatcher. The PROOF below
@@ -625,6 +669,7 @@ fn store_verified_single(
             // left a partial row).
             let img = lxmf.image.as_ref();
             let f0 = lxmf.files.first();
+            file_id = record_file_reference(s, lxmf.file_ref.as_ref(), received_at);
             match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
                 from_hash: lxmf.source_hash,
                 title,
@@ -638,7 +683,8 @@ fn store_verified_single(
                 file_name: f0.map(|(n, _)| n.as_bytes()),
                 file_bytes: f0.map(|(_, b)| b.as_slice()),
                 msg_hash: Some(&msg_hash),
-                file_id: None,
+                file_id: file_id.as_ref(),
+                voice: lxmf.voice,
             }) {
                 Ok(Some(_inbox_id)) => {}
                 // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
@@ -687,5 +733,6 @@ fn store_verified_single(
         spooled,
         duplicate,
         not_stored,
+        file_id,
     }
 }

@@ -527,5 +527,7 @@ fn claimed_entry(dek: Option<&[u8; 32]>, raw: RawOutbox) -> Result<OutboxEntry> 
         // lie that the slice fixes. It is cleared by exactly one transition:
         // hand-off assembled (`outbox_clear_waiting_peer`).
         waiting_peer_since_ms: raw.waiting_peer_since_ms,
+        file_id: raw.file_id,
+        voice: raw.voice,
     })
 }

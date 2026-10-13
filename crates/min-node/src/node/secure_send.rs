@@ -51,24 +51,18 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         content,
         ttl_secs,
         reply_quote,
-        image,
-        files,
+        attach,
     } = req;
-    // `QUEUE-REBUILD-DROPS-FILES-BEYOND-THE-FIRST`: the refusal comes BEFORE the queue
-    // row, otherwise the row would be laid down with a silently truncated list, and
-    // nobody would learn of the truncation (`SECURE_MULTI_FILE_UNSUPPORTED`).
-    if files.len() > 1 {
-        warn!(
-            files = files.len(),
-            send_id = %send_id,
-            "QUEUE-REBUILD: attachment list longer than one — the queue will not survive it"
-        );
+    // Every refusal comes BEFORE the queue row: a row laid down for a message
+    // that cannot go would wait out its TTL, and nobody would learn why.
+    if let Some(reason) = attach_refusal(&attach, &state.device.file_limits) {
+        warn!(send_id = %send_id, reason, "attachment refused before the queue");
         emit(
             events_tx,
             NodeEvent::SendReceipt {
                 send_id,
                 status: SendStatus::Failed {
-                    reason: SECURE_MULTI_FILE_UNSUPPORTED.into(),
+                    reason: reason.into(),
                 },
             },
         );
@@ -87,17 +81,16 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     //    common text path). `handle_send_secure` keeps the same gate as a backstop on the
     //    flush path, and the refusal wording there is THE SAME: a divergence of text
     //    would read as two different causes.
-    if image.is_some() || !files.is_empty() {
+    if attach.is_some() {
         let ts = clock.unix_secs_f64();
-        let probe = min_lxmf::build_with_attachments(
+        let probe = min_lxmf::build_with_attach(
             me,
             recipient_hash,
             ts,
             &content,
             ttl_secs,
             reply_quote.as_deref(),
-            image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
-            &files,
+            attach.wire(),
         );
         if probe.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
             warn!(
@@ -117,7 +110,8 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         }
     }
     // 1. Persist + promote in_flight with an ACK deadline (MSGR-DELIVERY).
-    let f0 = files.first();
+    let f0 = attach.file();
+    let image = attach.image();
     let outbox_id = match store.outbox_insert_full(min_store::outbox::OutboxInsertFull {
         send_id: &send_id,
         dest_hash: recipient_hash,
@@ -136,11 +130,12 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         // matched by the read-marks cursor (`outbox_mark_read_to` skips rows without a
         // timestamp). Now it is the same ts that goes out on the wire.
         lxmf_timestamp_f64: Some(wire_ts),
-        image_bytes: image.as_ref().map(|(_, b)| b.as_slice()),
-        image_type: image.as_ref().map(|(t, _)| t.as_str()),
+        image_bytes: image.map(|(_, b)| b.as_slice()),
+        image_type: image.map(|(t, _)| t.as_str()),
         file_name: f0.map(|(n, _)| n.as_bytes()),
         file_bytes: f0.map(|(_, b)| b.as_slice()),
-        file_id: None,
+        file_id: attach.file_id(),
+        voice: attach.is_voice(),
     }) {
         Ok(id) => id,
         Err(e) => {
@@ -211,8 +206,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
                 content,
                 ttl_secs,
                 reply_quote,
-                image,
-                files,
+                attach,
             },
             me,
             store,
@@ -241,15 +235,14 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     // computed at send time, because the wire there is built by the same builder with
     // the same `wire_ts`.
     {
-        let queued_wire = min_lxmf::build_with_attachments(
+        let queued_wire = min_lxmf::build_with_attach(
             me,
             recipient_hash,
             wire_ts,
             &content,
             ttl_secs,
             reply_quote.as_deref(),
-            image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
-            &files,
+            attach.wire(),
         );
         let msg_hash = min_identity::truncated_hash(&queued_wire);
         if let Err(e) = store.outbox_set_msg_hash(outbox_id, &msg_hash) {
@@ -271,8 +264,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         content,
         ttl_secs,
         reply_quote,
-        image,
-        files,
+        attach,
         enqueued_at: tokio::time::Instant::now(),
         wire_ts,
     });
@@ -321,6 +313,33 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     (store, registry)
 }
 
+/// TASK-332: why `attach` cannot go, checked before anything is queued;
+/// `None` lets it through. In order: the queue keeps one inline file
+/// (`SECURE_MULTI_FILE_UNSUPPORTED`); an inline attachment over the
+/// receiver's parse cap would arrive dropped (`file_policy::transport_for`);
+/// a referenced file over this device's own send limit (`file_policy`).
+pub(super) fn attach_refusal(
+    attach: &OutAttach,
+    limits: &crate::file_policy::FileLimits,
+) -> Option<&'static str> {
+    use crate::file_policy::{file_policy, FileDecision, FileQuery, INLINE_MAX_BYTES};
+    if attach.inline_file_count() > 1 {
+        return Some(SECURE_MULTI_FILE_UNSUPPORTED);
+    }
+    if attach.largest_inline() > INLINE_MAX_BYTES {
+        return Some(INLINE_ATTACHMENT_OVER_CAP);
+    }
+    match attach {
+        OutAttach::Reference(file)
+            if file_policy(FileQuery::Send { size: file.size() }, limits)
+                == FileDecision::Refuse =>
+        {
+            Some(FILE_OVER_SEND_LIMIT)
+        }
+        _ => None,
+    }
+}
+
 /// A-S4c2 secure send (`NodeCommand::SendLxmfSecure`), moved out of `handle_command`:
 /// MLS encrypt + CAS-save are synchronous and heavy ⇒ they go into `spawn_blocking`, which
 /// needs owned `Store`/`RatchetRegistry` (OPT-2-followup). It is called from the cmd arm of
@@ -367,8 +386,7 @@ pub(super) async fn handle_send_secure<T: Transport>(
         content,
         ttl_secs,
         reply_quote,
-        image,
-        files,
+        attach,
     } = req;
     if !registry.is_established(&recipient_hash) {
         emit(
@@ -388,22 +406,21 @@ pub(super) async fn handle_send_secure<T: Transport>(
     // (`build_with_attachments`) ⇒ a byte-identical symmetric wire (the receive-side
     // `ingest_link_lxmf` already parses ttl/reply/attach).
     let timestamp = wire_ts.unwrap_or_else(|| clock.unix_secs_f64());
-    let lxmf_wire = min_lxmf::build_with_attachments(
+    let lxmf_wire = min_lxmf::build_with_attach(
         me,
         recipient_hash,
         timestamp,
         &content,
         ttl_secs,
         reply_quote.as_deref(),
-        image.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())),
-        &files,
+        attach.wire(),
     );
     transmit_secure_lxmf(
         clock,
         send_id,
         recipient_hash,
         lxmf_wire,
-        image.is_some() || !files.is_empty(),
+        attach.is_some(),
         store,
         registry,
         transport,

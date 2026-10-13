@@ -75,6 +75,12 @@ data class ChatMsg(
     // live rx/send still carry imageBytes/fileBytes (recent, bounded).
     val imageSize: Int? = null,
     val fileSize: Int? = null,
+    // TASK-332: the one file is a voice note, stated by the sender's
+    // `min:voice` mark — never guessed from the name.
+    val voice: Boolean = false,
+    // TASK-332: a file sent by reference (hex id); its name and size come
+    // from `fileInfo`. The content is pulled on demand (stage S4).
+    val fileIdHex: String? = null,
     // MSGR-READ (v8): the wall-clock moment the read receipt was applied
     // (outbox.read_at_ms). `null` ⇒ grey ✓✓ "delivered". Non-`null` ⇒
     // blue ✓✓ "read". Inbox messages are always null (they do not show a

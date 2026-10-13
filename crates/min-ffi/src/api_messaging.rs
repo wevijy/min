@@ -3,6 +3,7 @@
 //!
 //! Moved out of `lib.rs` verbatim (TASK-167 row J).
 
+use super::api_files::parse_file_id;
 use super::*;
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -54,6 +55,59 @@ impl NodeApi {
         Ok(send_id)
     }
 
+    /// TASK-332: send a file imported with [`Self::file_import_fd`] by
+    /// reference (`min:file`); the recipient pulls the sealed content. An id
+    /// this device never imported ends `Failed`, before any queue row.
+    /// Returns the `send_id`, as [`Self::send_lxmf`] does.
+    pub async fn send_file(
+        &self,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        content: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        file_id_hex: String,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
+        let file_id = parse_file_id(&file_id_hex)?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        self.dispatch_command(CoreCommand::SendFile {
+            send_id: send_id.clone(),
+            recipient_hash,
+            content: content.into_bytes(),
+            ttl_secs,
+            reply_quote,
+            file_id,
+        })
+        .await?;
+        Ok(send_id)
+    }
+
+    /// TASK-332: send a recorded voice note inline, marked `min:voice`, so
+    /// the recipient shows a player whatever the name ends with. Over the
+    /// inline cap it ends `Failed`. Returns the `send_id`.
+    pub async fn send_voice(
+        &self,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        note: Attachment,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        self.dispatch_command(CoreCommand::SendVoice {
+            send_id: send_id.clone(),
+            recipient_hash,
+            ttl_secs,
+            reply_quote,
+            name: note.name,
+            bytes: note.bytes,
+        })
+        .await?;
+        Ok(send_id)
+    }
+
     /// `SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`: put the message into the
     /// "waiting for transport" queue — when [`Self::send_lxmf`] refused with `NotRunning`.
     ///
@@ -88,51 +142,87 @@ impl NodeApi {
         image: Option<Attachment>,
         files: Vec<Attachment>,
     ) -> Result<String, FfiError> {
-        let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
         if content.is_empty() && image.is_none() && files.is_empty() {
             return Err(FfiError::InvalidArgument("empty message".into()));
         }
-        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
-        let store = self.open_store(&identity)?;
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let title_bytes = title.into_bytes();
-        let content_bytes = content.into_bytes();
-        let quote_bytes = reply_quote.map(|q| q.into_bytes());
         // As on the node's send path: the FIRST file is persisted (UX — one attachment
         // at a time), the picture in a separate pair of columns.
-        let first_file = files.first();
-        store
-            .outbox_insert_awaiting_transport(min_store::outbox::OutboxInsertFull {
-                send_id: &send_id,
-                dest_hash: recipient_hash,
-                payload: &[],
-                payload_kind: min_store::outbox::PayloadKind::Empty,
-                title: if title_bytes.is_empty() {
-                    None
-                } else {
-                    Some(&title_bytes[..])
-                },
-                content: &content_bytes,
-                now_ms,
-                // The same calculation as `min_node::ttl_deadline`: the TTL is counted
-                // from the moment of writing, not from the moment of sending — otherwise a
-                // message that lay in the queue for a week would get a fresh lifetime at
-                // the recipient.
-                expires_at_ms: ttl_secs.map(|s| now_ms + (s as i64) * 1000),
-                reply_quote: quote_bytes.as_deref(),
-                // The wire timestamp will appear once the frame is really assembled.
-                lxmf_timestamp_f64: None,
-                image_bytes: image.as_ref().map(|a| a.bytes.as_slice()),
-                image_type: image.as_ref().map(|a| a.name.as_str()),
-                file_name: first_file.map(|f| f.name.as_bytes()),
-                file_bytes: first_file.map(|f| f.bytes.as_slice()),
+        self.queue_offline(
+            &identity,
+            send_id_hint,
+            &recipient_hash_hex,
+            title,
+            content,
+            ttl_secs,
+            reply_quote,
+            OfflineAttach {
+                image: image.as_ref(),
+                file: files.first(),
                 file_id: None,
-            })
-            .map_err(|e| FfiError::Store(e.to_string()))?;
-        Ok(send_id)
+                voice: false,
+            },
+        )
+    }
+
+    /// TASK-332: [`Self::send_file`] for when it refused with `NotRunning`,
+    /// as [`Self::queue_lxmf_offline`] is for [`Self::send_lxmf`]. The row
+    /// names the file; the node rebuilds the reference when it drains the
+    /// queue. An id this device never imported is refused here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_file_offline(
+        &self,
+        identity: String,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        content: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        file_id_hex: String,
+    ) -> Result<String, FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        self.queue_offline(
+            &identity,
+            send_id_hint,
+            &recipient_hash_hex,
+            String::new(),
+            content,
+            ttl_secs,
+            reply_quote,
+            OfflineAttach {
+                image: None,
+                file: None,
+                file_id: Some(file_id),
+                voice: false,
+            },
+        )
+    }
+
+    /// TASK-332: [`Self::send_voice`] for when it refused with `NotRunning`.
+    /// The row keeps the voice mark, so the drain sends it marked.
+    pub fn queue_voice_offline(
+        &self,
+        identity: String,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        note: Attachment,
+    ) -> Result<String, FfiError> {
+        self.queue_offline(
+            &identity,
+            send_id_hint,
+            &recipient_hash_hex,
+            String::new(),
+            String::new(),
+            ttl_secs,
+            reply_quote,
+            OfflineAttach {
+                image: None,
+                file: Some(&note),
+                file_id: None,
+                voice: true,
+            },
+        )
     }
 
     /// `GROUP-CHANNEL-SEND-WITHOUT-TRANSPORT-LOST`: put the message of an
@@ -508,6 +598,79 @@ impl NodeApi {
             files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
         })
         .await?;
+        Ok(send_id)
+    }
+}
+
+/// What a row of the "waiting for transport" queue carries besides its text
+/// (TASK-332): an inline image and file, a file by reference, or a voice note.
+struct OfflineAttach<'a> {
+    image: Option<&'a Attachment>,
+    file: Option<&'a Attachment>,
+    file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    voice: bool,
+}
+
+impl NodeApi {
+    /// The one write of the "waiting for transport" queue behind the three
+    /// `queue_*_offline` exports, so they share one direct store opening.
+    #[allow(clippy::too_many_arguments)]
+    fn queue_offline(
+        &self,
+        identity: &str,
+        send_id_hint: Option<String>,
+        recipient_hash_hex: &str,
+        title: String,
+        content: String,
+        ttl_secs: Option<u32>,
+        reply_quote: Option<String>,
+        attach: OfflineAttach<'_>,
+    ) -> Result<String, FfiError> {
+        let recipient_hash = parse_dest_hash(recipient_hash_hex)?;
+        let send_id = send_id_hint.unwrap_or_else(generate_send_id);
+        let store = self.open_store(identity)?;
+        if let Some(file_id) = attach.file_id {
+            store
+                .file_info(&file_id)
+                .map_err(|e| FfiError::Store(e.to_string()))?
+                .ok_or_else(|| FfiError::NotFound("file".into()))?;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let title_bytes = title.into_bytes();
+        let content_bytes = content.into_bytes();
+        let quote_bytes = reply_quote.map(|q| q.into_bytes());
+        store
+            .outbox_insert_awaiting_transport(min_store::outbox::OutboxInsertFull {
+                send_id: &send_id,
+                dest_hash: recipient_hash,
+                payload: &[],
+                payload_kind: min_store::outbox::PayloadKind::Empty,
+                title: if title_bytes.is_empty() {
+                    None
+                } else {
+                    Some(&title_bytes[..])
+                },
+                content: &content_bytes,
+                now_ms,
+                // The same calculation as `min_node::ttl_deadline`: the TTL is counted
+                // from the moment of writing, not from the moment of sending — otherwise a
+                // message that lay in the queue for a week would get a fresh lifetime at
+                // the recipient.
+                expires_at_ms: ttl_secs.map(|s| now_ms + (s as i64) * 1000),
+                reply_quote: quote_bytes.as_deref(),
+                // The wire timestamp will appear once the frame is really assembled.
+                lxmf_timestamp_f64: None,
+                image_bytes: attach.image.map(|a| a.bytes.as_slice()),
+                image_type: attach.image.map(|a| a.name.as_str()),
+                file_name: attach.file.map(|f| f.name.as_bytes()),
+                file_bytes: attach.file.map(|f| f.bytes.as_slice()),
+                file_id: attach.file_id.as_ref(),
+                voice: attach.voice,
+            })
+            .map_err(|e| FfiError::Store(e.to_string()))?;
         Ok(send_id)
     }
 }

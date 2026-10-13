@@ -119,6 +119,12 @@ pub struct LxmfOutcome {
     pub image: Option<(String, Vec<u8>)>,
     /// MSGR-FILE R4b: `lxmf.files` (`fields[0x05]`).
     pub files: Vec<(String, Vec<u8>)>,
+    /// TASK-332: the file this message refers to (`min:file`), as the
+    /// receive path recorded it in `files`; set by the caller after the
+    /// write. `None` when there is none, or the store refused it.
+    pub file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+    /// TASK-332: the one entry of `files` is a voice note (`min:voice`).
+    pub voice: bool,
     /// MSGR-READ: the read-receipt cursor (`lxmf.read_to`). `Some(ts)` +
     /// empty content+title ⇒ a meta message: node.rs applies
     /// `outbox_mark_read_to`, does NOT emit `LxmfReceived`. Unverified
@@ -348,6 +354,8 @@ impl LxmfOutcome {
                 reply_quote: lxmf.reply_quote,
                 image: lxmf.image,
                 files: lxmf.files,
+                file_id: None,
+                voice: lxmf.voice,
                 read_to: lxmf.read_to,
                 delivery_ack: lxmf.delivery_ack,
                 reaction: lxmf.reaction,
@@ -396,6 +404,8 @@ impl LxmfOutcome {
                 reply_quote: None,
                 image: None,
                 files: Vec::new(),
+                file_id: None,
+                voice: false,
                 read_to: None,
                 delivery_ack: None,
                 reaction: None,

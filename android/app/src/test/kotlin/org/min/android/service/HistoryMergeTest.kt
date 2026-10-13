@@ -23,6 +23,8 @@ class HistoryMergeTest {
         mine: Boolean = false,
         read: Boolean = false,
         lxmfTs: Double? = null,
+        voice: Boolean = false,
+        fileIdHex: String? = null,
     ) =
         HistoryItem(
             peerHashHex = peer,
@@ -46,6 +48,8 @@ class HistoryMergeTest {
             fileName = null,
             imageSize = null,
             fileSize = null,
+            fileIdHex = fileIdHex,
+            voice = voice,
         )
 
     // Alice: one unread incoming + one of mine; Bob: two unread incoming.
@@ -111,5 +115,20 @@ class HistoryMergeTest {
         )
         mergeHistory(listOf(row(alice, 1, lxmfTs = 1.5)), msgMap, chatMap, emptySet(), { it.take(4) })
         assertEquals(1, msgMap.getValue(alice).size)
+    }
+
+    /**
+     * TASK-332: the bubble shows a player by the sender's voice mark and a
+     * file by its reference; both reach the chat model from the history row.
+     */
+    @Test
+    fun the_voice_mark_and_the_file_reference_reach_the_bubble() {
+        val id = "c".repeat(64)
+        mergeHistory(
+            listOf(row(alice, 1, voice = true), row(alice, 2, fileIdHex = id)),
+            msgMap, chatMap, emptySet(), { it.take(4) },
+        )
+        val shown = msgMap.getValue(alice).map { it.voice to it.fileIdHex }
+        assertEquals(listOf(true to null, false to id), shown)
     }
 }

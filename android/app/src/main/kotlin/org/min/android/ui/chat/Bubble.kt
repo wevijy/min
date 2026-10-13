@@ -235,12 +235,12 @@ fun Bubble(
                     }
                 }
                 // MSGR-FILE R4d (P2): file chip (icon + name + size).
-                // MSGR-VOICE: for .m4a/.opus/.ogg extensions — a chip player
-                // instead of the usual file chip (a single ▶/⏸ button).
+                // MSGR-VOICE: a voice note gets a chip player instead of the
+                // usual file chip (a single ▶/⏸ button). TASK-332: by the
+                // sender's mark, not the extension — an .m4a sent as a file
+                // stays a file.
                 msg.fileName?.let { fname ->
-                    val isVoice = fname.endsWith(".m4a", true)
-                        || fname.endsWith(".opus", true)
-                        || fname.endsWith(".ogg", true)
+                    val isVoice = msg.voice
                     // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
                     // (history — without reading the blob). Voice loads bytes lazily
                     // (produceState, on-screen only); the usual file chip does NOT load

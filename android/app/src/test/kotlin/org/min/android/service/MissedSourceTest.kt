@@ -89,6 +89,8 @@ class MissedSourceTest {
         files = emptyList(),
         resourceRhashHex = null,
         viaRelay = false,
+        fileIdHex = null,
+        voice = false,
     )
 
     private companion object {

@@ -449,8 +449,7 @@ pub(super) async fn reencrypt_and_send_queued<T: Transport>(
             content: msg.content,
             ttl_secs: msg.ttl_secs,
             reply_quote: msg.reply_quote,
-            image: msg.image,
-            files: msg.files,
+            attach: msg.attach,
         },
         me,
         store,
@@ -487,8 +486,7 @@ pub(super) struct QueuedMessage {
     pub(super) content: Vec<u8>,
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<String>,
-    pub(super) image: Option<(String, Vec<u8>)>,
-    pub(super) files: Vec<(String, Vec<u8>)>,
+    pub(super) attach: OutAttach,
 }
 
 /// Read a row of the queue and restore the message from it. `None`: the row is absent,
@@ -515,13 +513,12 @@ pub(super) fn load_queued_message(
         return None;
     };
     let content = row.content.clone()?;
-    let files = match (row.file_name.clone(), row.file_bytes.clone()) {
-        (Some(n), Some(b)) => vec![(String::from_utf8_lossy(&n).into_owned(), b)],
-        _ => Vec::new(),
-    };
-    let image = match (row.image_type.clone(), row.image_bytes.clone()) {
-        (Some(t), Some(b)) => Some((t, b)),
-        _ => None,
+    let attach = match queued_attach(store, &row) {
+        Ok(attach) => attach,
+        Err(reason) => {
+            warn!(outbox_id, reason, "queued file reference unavailable");
+            return None;
+        }
     };
     // ttl is restored from expires_at (the inverse operation of `ttl_deadline`).
     let ttl_secs = row
@@ -540,9 +537,64 @@ pub(super) fn load_queued_message(
             .reply_quote
             .as_deref()
             .map(|q| String::from_utf8_lossy(q).into_owned()),
-        image,
-        files,
+        attach,
     })
+}
+
+/// The attachment of a queue row, in the shape it was sent: the row's
+/// `file_id` and `voice` say which. `Err` when the referenced file is gone
+/// or unreadable: rebuilt without it, the wire would hash differently.
+pub(super) fn queued_attach(
+    store: &min_store::Store,
+    row: &min_store::outbox::OutboxEntry,
+) -> Result<OutAttach, &'static str> {
+    let file = match (row.file_name.clone(), row.file_bytes.clone()) {
+        (Some(n), Some(b)) => Some((String::from_utf8_lossy(&n).into_owned(), b)),
+        _ => None,
+    };
+    if let Some(file_id) = &row.file_id {
+        return file_ref_of(store, file_id).map(OutAttach::Reference);
+    }
+    match (row.voice, file) {
+        (true, Some(note)) => Ok(OutAttach::Voice(note)),
+        (_, file) => Ok(OutAttach::Inline {
+            image: match (row.image_type.clone(), row.image_bytes.clone()) {
+                (Some(t), Some(b)) => Some((t, b)),
+                _ => None,
+            },
+            files: file.into_iter().collect(),
+        }),
+    }
+}
+
+/// TASK-332: the reference to a file this device imported, as it goes on
+/// the wire. `Err` names why there is none.
+pub(super) fn file_ref_of(
+    store: &min_store::Store,
+    file_id: &[u8; min_lxmf::FILE_REF_ID_LEN],
+) -> Result<min_lxmf::FileRef, &'static str> {
+    let key = match store.file_key(file_id) {
+        Ok(Some(key)) => key,
+        Ok(None) => return Err(FILE_NOT_IMPORTED),
+        Err(_) => return Err(FILE_UNREADABLE),
+    };
+    let info = match store.file_info(file_id) {
+        Ok(Some(info)) => info,
+        Ok(None) => return Err(FILE_NOT_IMPORTED),
+        Err(_) => return Err(FILE_UNREADABLE),
+    };
+    if info.chunk_len != min_lxmf::FILE_REF_CHUNK_LEN {
+        return Err(FILE_UNREADABLE);
+    }
+    min_lxmf::FileRef::new(
+        *file_id,
+        *key,
+        info.content_hash,
+        info.size,
+        &info.name,
+        &info.mime,
+    )
+    .map_err(|_| FILE_NAME_OR_TYPE_REFUSED)
 }
 
 /// MSGR-DELIVERY: the reason goes into `last_error` and into the `Failed` event on TTL expiry.

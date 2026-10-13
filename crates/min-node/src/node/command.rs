@@ -384,8 +384,7 @@ pub(super) async fn on_command<T: Transport>(
                     content,
                     ttl_secs,
                     reply_quote,
-                    image,
-                    files,
+                    attach: OutAttach::Inline { image, files },
                 },
                 me,
                 std::mem::take(&mut state.store),
@@ -397,6 +396,86 @@ pub(super) async fn on_command<T: Transport>(
                 // it sends through SendLxmf).
                 None,
                 None,
+                delivery_policy,
+                state,
+            )
+            .await;
+            state.store = st;
+            state.ratchet_registry = reg;
+        }
+        // TASK-332: a file by reference and a voice note take the 1-1 secure
+        // route of `SendLxmf` below, with the attachment stated by the command.
+        NodeCommand::SendFile {
+            send_id,
+            recipient_hash,
+            content,
+            ttl_secs,
+            reply_quote,
+            file_id,
+        } => {
+            let file = match file_ref_of(&state.store, &file_id) {
+                Ok(file) => file,
+                Err(reason) => {
+                    warn!(send_id = %send_id, reason, "TASK-332: file send refused");
+                    emit(
+                        events_tx,
+                        NodeEvent::SendReceipt {
+                            send_id,
+                            status: SendStatus::Failed {
+                                reason: reason.into(),
+                            },
+                        },
+                    );
+                    return;
+                }
+            };
+            let (st, reg) = handle_send_lxmf_secure_routed(
+                clock,
+                SendRequest {
+                    send_id,
+                    recipient_hash,
+                    title: Vec::new(),
+                    content,
+                    ttl_secs,
+                    reply_quote,
+                    attach: OutAttach::Reference(file),
+                },
+                me,
+                std::mem::take(&mut state.store),
+                std::mem::take(&mut state.ratchet_registry),
+                transport,
+                events_tx,
+                delivery_policy,
+                state,
+            )
+            .await;
+            state.store = st;
+            state.ratchet_registry = reg;
+        }
+        NodeCommand::SendVoice {
+            send_id,
+            recipient_hash,
+            ttl_secs,
+            reply_quote,
+            name,
+            bytes,
+        } => {
+            let (st, reg) = handle_send_lxmf_secure_routed(
+                clock,
+                SendRequest {
+                    send_id,
+                    recipient_hash,
+                    title: Vec::new(),
+                    content: Vec::new(),
+                    ttl_secs,
+                    reply_quote,
+                    attach: OutAttach::Voice((name, bytes)),
+                },
+                me,
+                std::mem::take(&mut state.store),
+                std::mem::take(&mut state.ratchet_registry),
+                transport,
+                events_tx,
                 delivery_policy,
                 state,
             )
@@ -452,8 +531,7 @@ pub(super) async fn on_command<T: Transport>(
                     content,
                     ttl_secs,
                     reply_quote,
-                    image,
-                    files,
+                    attach: OutAttach::Inline { image, files },
                 },
                 me,
                 std::mem::take(&mut state.store),
@@ -727,6 +805,8 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::ResendOutbox { .. }
         | NodeCommand::SetProfileStatus { .. }
         | NodeCommand::SendLxmfSecure { .. }
+        | NodeCommand::SendFile { .. }
+        | NodeCommand::SendVoice { .. }
         | NodeCommand::SyncPropagation
         | NodeCommand::OpenPqLink { .. }
         | NodeCommand::SendToPeer { .. }

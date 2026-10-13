@@ -427,6 +427,28 @@ const SECURE_BODY_OVER_RESOURCE_CAP: &str = "body exceeds Resource MAX_EFFICIENT
 const SECURE_MULTI_FILE_UNSUPPORTED: &str =
     "long-term queue stores one file attachment: send them one per message";
 
+/// TASK-332: refusal text for an image, voice note or inline file larger
+/// than a receiver returns from a parse (`file_policy::INLINE_MAX_BYTES`).
+/// Sent, it would arrive as a dropped attachment; a large file goes by
+/// reference instead (`NodeCommand::SendFile`).
+const INLINE_ATTACHMENT_OVER_CAP: &str = "attachment over the inline cap: send it as a file";
+
+/// TASK-332: refusal text for a `file_id` with no `files` row: never
+/// imported, or deleted since.
+const FILE_NOT_IMPORTED: &str = "file not found: import it again";
+
+/// TASK-332: refusal text for a `files` row that does not open (locked
+/// store, corrupt row).
+const FILE_UNREADABLE: &str = "file record unreadable";
+
+/// TASK-332: refusal text for a file whose name or MIME type `min:file`
+/// cannot carry (`min_lxmf::FileRefError`).
+const FILE_NAME_OR_TYPE_REFUSED: &str = "file name or type cannot be sent: rename it";
+
+/// TASK-332: refusal text for a file over this device's send limit
+/// (`FileLimits::max_send_bytes`).
+const FILE_OVER_SEND_LIMIT: &str = "file over this device's send limit";
+
 /// `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: refusal text of
 /// `SendRosterInvite` when the caller is not the roster owner. The UI only
 /// offers the action to the owner; this is the node-side gate behind it.
@@ -1529,5 +1551,7 @@ fn record_outgoing_lxmf(
     }
 }
 
+#[cfg(test)]
+mod attach_tests;
 #[cfg(test)]
 mod tests;

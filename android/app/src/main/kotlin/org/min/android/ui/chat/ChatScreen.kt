@@ -625,14 +625,14 @@ fun ChatScreen(
             )
         }
 
-        // MSGR-VOICE: modal recorder. On "Send" — sendLxmf with the .m4a
-        // attachment via R4d attach-base (filename voice_<ts>.ogg, fallback .m4a).
+        // MSGR-VOICE: modal recorder (filename voice_<ts>.ogg, fallback .m4a).
+        // TASK-332: on "Send" — sendVoice, marked as a note; the note carries
+        // no caption, so the draft stays in the field.
         if (showVoiceDialog) {
             VoiceRecordDialog(
                 onSend = { filename, bytes ->
                     guardedSend {
-                        nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply, file = filename to bytes)
-                        draft = ""
+                        nodeVm.messaging.send(peerHashHex, "", pendingReply, file = filename to bytes, voice = true)
                         pendingReply = null
                     }
                 },

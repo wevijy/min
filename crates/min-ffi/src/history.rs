@@ -144,6 +144,12 @@ pub struct HistoryItem {
     pub image_size: Option<u32>,
     /// PROD-ANDROID-ATTACH-RAM: file size in bytes. See `image_size`.
     pub file_size: Option<u32>,
+    /// TASK-332: the referenced file, hex; its name and size come from
+    /// [`NodeApi::file_info`]. `None` = no file by reference.
+    pub file_id_hex: Option<String>,
+    /// TASK-332: the one inline file is a voice note, stated by the
+    /// sender's `min:voice` mark, not guessed from its name.
+    pub voice: bool,
 }
 
 /// MSGR-SEARCH: one match of the global search over message bodies. Android
