@@ -63,6 +63,7 @@ mod held_queues;
 mod metrics;
 mod opportunistic;
 mod outgoing_rows;
+mod path_retry;
 mod peer_channel;
 mod peer_sync;
 #[cfg(test)]
@@ -104,6 +105,7 @@ pub use metrics::{Metrics, MetricsSnapshot};
 use opportunistic::*;
 pub(crate) use outgoing_rows::generate_replay_send_id;
 use outgoing_rows::*;
+use path_retry::on_path_retry;
 use proof_wait::*;
 pub(crate) use propagation::OfflineDecline;
 use propagation::*;
@@ -120,7 +122,7 @@ use secure_send::*;
 use stamp_work::{on_stamp_done, FollowUp};
 use ticks::{
     on_announce_tick, on_ephemeral, on_group_pending, on_kp_req_retry, on_nonce_persist,
-    on_outbox_tick, on_pair_prune, on_path_gc, on_path_retry, on_prekey_rotation, on_proof_gc,
+    on_outbox_tick, on_pair_prune, on_path_gc, on_prekey_rotation, on_proof_gc,
     on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
 };
 

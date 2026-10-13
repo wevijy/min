@@ -8967,7 +8967,7 @@ mod pair_carry_direct_tests {
     }
 
     async fn path_retry_with(scene: &mut Scene, config: &Config) {
-        super::ticks::on_path_retry(
+        super::path_retry::on_path_retry(
             Clock::real(),
             config,
             [0xA7; ADDRESS_LEN],
@@ -10681,7 +10681,7 @@ mod bundle_relay_node_tests {
 
         /// The path-retry tick, as the node loop runs it.
         async fn path_retry(&mut self) {
-            super::ticks::on_path_retry(
+            super::path_retry::on_path_retry(
                 Clock::real(),
                 &self.config,
                 [0xA7; ADDRESS_LEN],
