@@ -32,6 +32,13 @@ min-identity = { path = "../crates/min-identity" }
 min-lxmf = { path = "../crates/min-lxmf" }
 min-packet = { path = "../crates/min-packet" }
 min-ratchet = { path = "../crates/min-ratchet" }
+# TASK-325: the Resource receiver and the zstd it decodes with. Pinned to the
+# workspace lock; no default features, so this crate does not switch `legacy`
+# back on through feature unification.
+min-resource = { path = "../crates/min-resource" }
+zstd = { version = "=0.14.0", default-features = false }
+zstd-safe = { version = "=8.0.0", default-features = false }
+zstd-sys = { version = "=2.1.0", default-features = false }
 
 # Keeps this crate out of the parent workspace.
 [workspace]
@@ -61,6 +68,13 @@ bench = false
 [[bin]]
 name = "ratchet"
 path = "fuzz_targets/ratchet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_resource"
+path = "fuzz_targets/zstd_resource.rs"
 test = false
 doc = false
 bench = false
