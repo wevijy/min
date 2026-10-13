@@ -28,7 +28,9 @@ use min_resource::sender::{ResourceSender, SenderError, TxTick};
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use zeroize::Zeroizing;
+mod seen;
 mod sessions;
+use seen::SeenNonces;
 
 /// A packet to send: `(context_byte, plaintext_payload)`. The caller
 /// Token-encrypts the payload and sends `DataPacket::new_for_link`.
@@ -319,6 +321,9 @@ pub struct ResourceRouteOutcome {
     /// gone without a payload (corrupt assembly or the sender's cancel):
     /// `Failed{resource_rx}`.
     pub upgrade_rx_failed: bool,
+    /// `FILES-PULL-DUAL-PATH-STALL`: authentic copies of a packet this Link
+    /// already handled, dropped (see [`SeenNonces`]).
+    pub duplicate_drops: u64,
 }
 
 /// R4b-integ production wrapper over the proven [`ResourceLinkState`]:
@@ -354,6 +359,9 @@ pub struct ResourceLinkContext {
     /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
     /// every other Link, where the context behaves as before.
     upgrade_gate: Option<UpgradeGate>,
+    /// `FILES-PULL-DUAL-PATH-STALL`: nonces of the Resource packets this Link
+    /// already handled; a copy arriving by a second path is dropped.
+    seen: SeenNonces,
 }
 
 /// `LINK-PQ-UPGRADE` §3.2 item 3 and §3.6 I2: the Resource half of the
@@ -491,6 +499,7 @@ impl ResourceLinkContext {
             outgoing_pending: VecDeque::new(),
             outgoing_stages: std::collections::HashSet::new(),
             upgrade_gate: None,
+            seen: SeenNonces::default(),
         }
     }
 
@@ -1002,6 +1011,15 @@ impl ResourceLinkContext {
             return out;
         };
         out.opened = true;
+        // `FILES-PULL-DUAL-PATH-STALL`: after the open, so only an authentic
+        // packet is recorded; before the router, so a copy of a REQ does not
+        // send the window again.
+        if let Some(nonce) = min_crypto::link_nonce_of(encrypted_token) {
+            if !self.seen.insert(nonce) {
+                out.duplicate_drops += 1;
+                return out;
+            }
+        }
         // `LINK-PQ-UPGRADE` §3.6 I2: before the budget and before the router —
         // a refused advertisement must not allocate, a foreign packet must
         // not reach a transfer.

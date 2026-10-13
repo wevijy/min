@@ -19,7 +19,7 @@ use min_node::config::{Config, TransportMode};
 use min_node::events::FileTransferStatus;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::{
-    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction,
+    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PktCtx, Scenario, ScheduledAction,
     ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
 };
 use min_store::files::{TransferState, FILE_READ_MAX};
@@ -308,4 +308,67 @@ async fn a_pull_resumes_from_the_store_after_the_recipient_restarts() {
     assert_never_back(&pulled.progress);
     assert_same_content(&run, from, to, &pulled.file_id, bytes);
     run.shutdown().await;
+}
+
+/// One pull of `bytes` from `from` to `to`; returns the Resource parts the
+/// whole network put on the air, after checking the content arrived whole.
+async fn parts_on_air(
+    nodes: u32,
+    to: NodeId,
+    relay: Option<NodeId>,
+    topology: Topology,
+    dup_p: f64,
+    bytes: u64,
+) -> u64 {
+    let from = NodeId(0);
+    let mut link = wired_link(10_000_000);
+    link.dup_p = dup_p;
+    let mut scenario = scenario(nodes, link, from, to, bytes);
+    scenario.topology = topology;
+    let mut run = spawn(&scenario, relay);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(600), |_, _| {}).await;
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    let parts = run
+        .net
+        .report()
+        .tx_by_ctx
+        .get(&PktCtx::ResourcePart)
+        .copied()
+        .unwrap_or(0);
+    run.shutdown().await;
+    parts
+}
+
+/// TASK-340: a second path between the peers does not multiply the
+/// transfer. With Wi-Fi and a TCP relay both up, every Link packet arrives
+/// twice; a copy of a REQ made the sender send its window again, the copies
+/// of that window cascaded, and on the stand the pull stalled on its first
+/// segment. This arm doubles every packet on one wire and counts the
+/// Resource parts on the air against the same wire without copies.
+#[tokio::test(start_paused = true)]
+async fn every_packet_twice_does_not_multiply_the_transfer() {
+    let bytes = 16 * MIB + 12_345;
+    let one_wire = parts_on_air(2, NodeId(1), None, Topology::Line, 0.0, bytes).await;
+    let doubled = parts_on_air(2, NodeId(1), None, Topology::Line, 1.0, bytes).await;
+    assert!(one_wire > 0, "the transfer went by Resource");
+    assert!(
+        doubled * 10 <= one_wire * 11,
+        "every packet twice: {doubled} parts against {one_wire} over one wire"
+    );
+}
+
+/// TASK-340, the stand's shape: a direct wire plus a relay, so each packet
+/// arrives by two routes with different delays. Counted against the line
+/// through the same relay.
+#[tokio::test(start_paused = true)]
+async fn a_wire_beside_a_relay_does_not_multiply_the_transfer() {
+    let bytes = 16 * MIB + 12_345;
+    let relay = Some(NodeId(1));
+    let line = parts_on_air(3, NodeId(2), relay, Topology::Line, 0.0, bytes).await;
+    let triangle = parts_on_air(3, NodeId(2), relay, Topology::Ring, 0.0, bytes).await;
+    assert!(line > 0, "the transfer went by Resource");
+    assert!(
+        triangle * 10 <= line * 11,
+        "wire plus relay: {triangle} parts against {line} through the relay"
+    );
 }

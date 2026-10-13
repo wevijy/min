@@ -1246,3 +1246,64 @@ fn a_body_waits_for_the_handshake_stage_in_flight() {
         "and it counts as a started tracked send"
     );
 }
+
+/// `FILES-PULL-DUAL-PATH-STALL`: two paths between the same pair (Wi-Fi
+/// AutoInterface plus a TCP relay) deliver every Link packet twice. A
+/// duplicated REQ must not make the sender send its window again: over two
+/// paths the sender emits exactly as many parts as over one, and the copies
+/// are counted where they are dropped.
+#[test]
+fn a_packet_delivered_twice_is_handled_once() {
+    use std::collections::VecDeque;
+
+    // Runs one transfer where every packet arrives `copies` times; returns
+    // the parts the sender emitted and the copies both sides dropped.
+    let transfer = |copies: usize| -> (u64, u64) {
+        let dk = [0x3Du8; 64];
+        let link_id = [0x6Eu8; 16];
+        let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+        let data = incompressible(64 * 1024, 340);
+        let adv = a
+            .start_send_tracked(&data, &[1; 4], &[2; 4], "snd-dup".into(), 1)
+            .expect("start_send_tracked")
+            .expect("not queued");
+        let mut to_b: VecDeque<OutPacket> = std::iter::repeat_n(adv, copies).collect();
+        let mut to_a: VecDeque<OutPacket> = VecDeque::new();
+        let (mut parts, mut dropped) = (0u64, 0u64);
+        let mut completed = None;
+        let mut delivered = false;
+        while !(completed.is_some() && delivered) {
+            if let Some((ctx, p)) = to_b.pop_front() {
+                let r = b.on_link_packet(ctx, &p, 0.0);
+                dropped += r.duplicate_drops;
+                completed = completed.or(r.completed_lxmf);
+                for s in r.sends {
+                    to_a.extend(std::iter::repeat_n(s, copies));
+                }
+            } else if let Some((ctx, p)) = to_a.pop_front() {
+                let r = a.on_link_packet(ctx, &p, 0.0);
+                dropped += r.duplicate_drops;
+                delivered |= r.delivered.is_some();
+                for s in r.sends {
+                    parts += u64::from(s.0 == RESOURCE_CONTEXT);
+                    to_b.extend(std::iter::repeat_n(s, copies));
+                }
+            } else {
+                break;
+            }
+        }
+        assert_eq!(completed.as_deref(), Some(data.as_slice()), "assembled");
+        assert!(delivered, "the sender saw the proof");
+        (parts, dropped)
+    };
+
+    let (one_path, none) = transfer(1);
+    let (two_paths, dropped) = transfer(2);
+    assert_eq!(none, 0, "one path has nothing to drop");
+    assert_eq!(
+        two_paths, one_path,
+        "a duplicated REQ must not resend the window"
+    );
+    assert!(dropped > 0, "the copies are counted where they are dropped");
+}
