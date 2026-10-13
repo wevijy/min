@@ -2,6 +2,7 @@
 package org.min.android
 
 import java.io.File
+import org.min.android.security.LockStore
 
 /**
  * IDEXPORT #3 restore — brick-critical orchestration over [LockStore] +

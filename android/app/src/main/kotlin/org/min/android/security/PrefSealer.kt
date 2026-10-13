@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.security
 
 import android.content.SharedPreferences
 import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
-import org.min.android.security.getOrCreateKeystoreMasterKey
 import org.min.android.store.ContactPrefs
 import timber.log.Timber
 

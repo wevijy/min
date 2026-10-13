@@ -8,6 +8,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.security.AppLockCrypto
+import org.min.android.security.AppLockVault
+import org.min.android.security.ByteSealer
+import org.min.android.security.IdentityDek
+import org.min.android.security.LockStore
+import org.min.android.security.PREF_SEAL_SENTINEL
+import org.min.android.security.SealingLockStore
+import org.min.android.security.ValueSealer
 
 /**
  * IDEXPORT #1 — RecoverySession flow logic (plain JVM through

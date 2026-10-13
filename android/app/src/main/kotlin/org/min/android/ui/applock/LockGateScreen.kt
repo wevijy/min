@@ -52,8 +52,8 @@ import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import timber.log.Timber
-import org.min.android.AppLockCrypto
-import org.min.android.AppLockVault
+import org.min.android.security.AppLockCrypto
+import org.min.android.security.AppLockVault
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors

@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
-import org.min.android.SensitiveClipboard
+import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.SecretOnScreen

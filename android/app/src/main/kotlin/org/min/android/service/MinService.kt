@@ -31,7 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.AddressWidth
-import org.min.android.AppLockVault
+import org.min.android.security.AppLockVault
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ContactPrefs
 import org.min.android.store.ContactStore
@@ -44,9 +44,9 @@ import org.min.android.uri.nodePinOf
 import org.min.android.uri.nodeSniOf
 import org.min.android.uri.nodeWrapperOf
 import org.min.android.pickWifiInterface
-import org.min.android.PrefSealer
+import org.min.android.security.PrefSealer
 import org.min.android.R
-import org.min.android.sealedContactPrefs
+import org.min.android.security.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.security.KeystoreAnchorKeys
 import org.min.android.security.NodeAnchorFile

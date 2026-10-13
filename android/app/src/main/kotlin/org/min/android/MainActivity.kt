@@ -32,6 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
+import org.min.android.security.AppLockVault
+import org.min.android.security.IdentityDek
+import org.min.android.security.ScreenSecurityPolicy
+import org.min.android.security.sealedContactPrefs
 import org.min.android.service.MinBinder
 import org.min.android.service.MinService
 import org.min.android.store.ContactStore

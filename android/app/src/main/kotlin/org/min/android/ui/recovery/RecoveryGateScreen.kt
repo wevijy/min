@@ -36,8 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.min.android.AppLockCrypto
-import org.min.android.IdentityDek
+import org.min.android.security.AppLockCrypto
+import org.min.android.security.IdentityDek
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.RecoverySession

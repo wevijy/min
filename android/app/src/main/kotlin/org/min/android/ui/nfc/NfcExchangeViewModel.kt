@@ -20,7 +20,7 @@ import org.min.android.store.ContactStore
 import org.min.android.qr.IntroQr
 import org.min.android.uri.IntroUri
 import org.min.android.MinApp
-import org.min.android.sealedContactPrefs
+import org.min.android.security.sealedContactPrefs
 import org.min.android.nfc.MinCardHolder
 import org.min.android.nfc.MinCardReader
 import org.min.android.nfc.MinNfc

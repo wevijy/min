@@ -28,8 +28,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import org.min.android.AppLockCrypto
-import org.min.android.AppLockVault
+import org.min.android.security.AppLockCrypto
+import org.min.android.security.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.ui.components.DialogGhostButton

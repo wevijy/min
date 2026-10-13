@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.security
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
@@ -9,7 +9,7 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.min.android.security.getOrCreateKeystoreMasterKey
+import org.min.android.MinApp
 import timber.log.Timber
 
 /**

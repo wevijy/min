@@ -46,11 +46,11 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import org.min.android.ui.applock.GATE_BIOMETRICS
-import org.min.android.AppLockCrypto
-import org.min.android.AppLockVault
+import org.min.android.security.AppLockCrypto
+import org.min.android.security.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.SensitiveClipboard
+import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog

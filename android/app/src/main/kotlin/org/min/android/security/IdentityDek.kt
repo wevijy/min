@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.security
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -7,7 +7,9 @@ import android.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import java.security.SecureRandom
-import org.min.android.security.getOrCreateKeystoreMasterKey
+import org.min.android.MinApp
+import org.min.android.RecoveryGuard
+import org.min.android.RecoverySession
 
 /**
  * SEC-1 device-DEK provider (Slice 3). Returns the 32-byte encryption key

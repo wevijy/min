@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import org.min.android.security.LockStore
 
 /**
  * IDEXPORT #3-S3 — a pin of the brick-critical prefs contract of [BackupRestore]

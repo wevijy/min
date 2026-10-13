@@ -36,10 +36,10 @@ import org.min.android.uri.nodeSniOf
 import org.min.android.uri.nodeWrapperOf
 import org.min.android.pickWifiInterface
 import org.min.android.store.PendingCreateName
-import org.min.android.PrefSealer
+import org.min.android.security.PrefSealer
 import org.min.android.store.PropagationNodeInfo
 import org.min.android.store.PropagationNodeStore
-import org.min.android.sealedContactPrefs
+import org.min.android.security.sealedContactPrefs
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.R

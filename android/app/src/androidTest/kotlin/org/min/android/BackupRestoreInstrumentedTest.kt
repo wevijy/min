@@ -12,6 +12,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.security.IdentityDek
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.backupExport

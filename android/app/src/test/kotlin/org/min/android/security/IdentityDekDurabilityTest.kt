@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.security
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.MainSourceTree
 
 /**
  * TASK-213 (AUDIT-3, LOW): `IdentityDek.store` wrote the wrapped DEK with
@@ -21,7 +22,7 @@ import org.junit.Test
 class IdentityDekDurabilityTest {
 
     private fun storeBody(): String {
-        val mask = MainSourceTree.masked(MainSourceTree.file("IdentityDek.kt").readText())
+        val mask = MainSourceTree.masked(MainSourceTree.file("security/IdentityDek.kt").readText())
         val head = Regex("""fun\s+store\s*\(\s*context\s*:\s*Context\s*,\s*dek\s*:\s*ByteArray\s*\)""").find(mask)
         assertTrue("IdentityDek.store(context, dek) not found — instrument looks at the wrong shape", head != null)
         val open = mask.indexOf('{', head!!.range.last)

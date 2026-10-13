@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
 import org.min.android.nfc.MinCardHolder
+import org.min.android.security.IdentityDek
+import org.min.android.security.sealedContactPrefs
 import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository

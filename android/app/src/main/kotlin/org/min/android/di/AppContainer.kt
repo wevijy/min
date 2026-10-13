@@ -22,7 +22,7 @@ object AppContainer {
     /**
      * MSGR-APPLOCK: whether the UI is unlocked in the current "foreground session".
      * Default `false` = locked at process start (whether to show the
-     * gate is decided by [org.min.android.AppLockVault.isEnabled]). A successful
+     * gate is decided by [org.min.android.security.AppLockVault.isEnabled]). A successful
      * PIN/biometric → `setUnlocked(true)`; the whole process going to the background
      * (A4 ProcessLifecycleOwner ON_STOP) → `lock()`. Session-scoped, NOT
      * persisted — a process restart = locked again.

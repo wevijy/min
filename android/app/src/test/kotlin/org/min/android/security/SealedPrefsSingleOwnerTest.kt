@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.security
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.MainSourceTree
 
 /**
  * TASK-213 (AUDIT-3, quality): the sealed view over `MinApp.PREFS` was
@@ -33,7 +34,7 @@ class SealedPrefsSingleOwnerTest {
         assertTrue("read $files files — the tree was not found", files > 50)
         assertEquals(
             "inline ContactPrefs adapters over prefs (read $files files): $sites",
-            listOf("PrefSealer.kt"),
+            listOf("security/PrefSealer.kt"),
             sites.map { it.substringBefore(':') },
         )
     }

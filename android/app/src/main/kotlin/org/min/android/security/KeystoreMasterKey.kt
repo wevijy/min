@@ -13,8 +13,8 @@ import javax.crypto.SecretKey
  * REFACTOR-3: shared helper for getting / creating the AES-256-GCM
  * master key in `AndroidKeyStore`. Before the refactoring, three identical
  * private pairs `masterKey()` + `specBuilder()` lived in
- * [org.min.android.AppLockSealer], [org.min.android.PrefSealer] and
- * [org.min.android.IdentityDek].
+ * [org.min.android.security.AppLockSealer], [org.min.android.security.PrefSealer] and
+ * [org.min.android.security.IdentityDek].
  *
  * **Key isolation is preserved via `alias`** — this is a deliberate policy
  * (a compromise or wipe of one domain does not affect another; there is no

@@ -17,9 +17,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.min.android.AppLockVault
-import org.min.android.ByteSealer
-import org.min.android.LockStore
+import org.min.android.security.AppLockVault
+import org.min.android.security.ByteSealer
+import org.min.android.security.LockStore
 import org.min.android.R
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner

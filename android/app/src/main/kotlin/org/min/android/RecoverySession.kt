@@ -6,6 +6,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.min.android.security.AppLockCrypto
+import org.min.android.security.AppLockVault
+import org.min.android.security.IdentityDek
+import org.min.android.security.LockStore
 
 /**
  * IDEXPORT #1 — state of the recovery session (in parallel with [di.AppContainer]).

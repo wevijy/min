@@ -53,7 +53,7 @@ import org.min.android.encodeAvatar
 import org.min.android.MinApp
 import org.min.android.store.ProfileStore
 import org.min.android.R
-import org.min.android.sealedContactPrefs
+import org.min.android.security.sealedContactPrefs
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.AvatarColor
 import org.min.android.ui.components.MinIcons

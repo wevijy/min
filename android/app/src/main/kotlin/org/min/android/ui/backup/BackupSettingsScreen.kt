@@ -49,12 +49,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.BackupPasswordPolicy
 import org.min.android.BackupRestore
-import org.min.android.IdentityDek
+import org.min.android.security.IdentityDek
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.RecoverySession
-import org.min.android.AppLockVault
+import org.min.android.security.AppLockVault
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
