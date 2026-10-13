@@ -6,7 +6,7 @@
 use super::*;
 
 /// TASK-170 §7.1: send what waits for `peer` if a message to it seals now
-/// (`pair_send::sealable`). `true` when released.
+/// (`pair::send::sealable`). `true` when released.
 pub(super) async fn release_bundle_wait<T: Transport>(
     peer: [u8; ADDRESS_LEN],
     me: &PrivateIdentity,
@@ -30,13 +30,13 @@ pub(super) async fn release_bundle_wait<T: Transport>(
         &state.pairs.proofs,
         &peer,
     );
-    let target = crate::pair_send::SealTarget {
+    let target = crate::pair::send::SealTarget {
         dest: peer,
         identity: &identity,
         prekey: prekey.as_ref(),
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
-    if !crate::pair_send::sealable(&target, &state.pairs.registry, now_s) {
+    if !crate::pair::send::sealable(&target, &state.pairs.registry, now_s) {
         return false;
     }
     let waiting = state.pairs.wait.take(&peer);
@@ -73,16 +73,17 @@ pub(super) async fn release_bundle_wait<T: Transport>(
         // §7.3: what went under a pair is kept, so a dead pair sends it
         // again — a release is no exception.
         let key = min_identity::full_hash(&wire);
-        let recorded =
-            push.pairs
-                .proofs
-                .attach_resend(&peer, &key, crate::pair_wait::WaitPayload::Wire(wire));
+        let recorded = push.pairs.proofs.attach_resend(
+            &peer,
+            &key,
+            crate::pair::wait::WaitPayload::Wire(wire),
+        );
         if let Some(sink) = events_tx {
             sink.note_unproven(&recorded, push.pairs.proofs.bytes());
         }
     }
     if let Some(sink) = events_tx {
-        sink.note_bundle_wait(crate::pair_wait::WaitCounter::Released, released);
+        sink.note_bundle_wait(crate::pair::wait::WaitCounter::Released, released);
     }
     info!(
         dest = %hex::encode(peer),
@@ -114,14 +115,14 @@ pub(super) fn wires_to_release(
     me: &PrivateIdentity,
     peer: [u8; ADDRESS_LEN],
     identity: &PublicIdentity,
-    waiting: Vec<crate::pair_wait::WaitPayload>,
+    waiting: Vec<crate::pair::wait::WaitPayload>,
     groups: &crate::group_session::GroupRegistry,
     events_tx: &Option<EventSink>,
     now_ms: i64,
     cause: Release,
 ) -> (Vec<Arc<[u8]>>, usize) {
-    use crate::pair_proof::ResendCounter;
-    use crate::pair_wait::{WaitCounter, WaitPayload};
+    use crate::pair::proof::ResendCounter;
+    use crate::pair::wait::{WaitCounter, WaitPayload};
     let note = |counter: WaitCounter, count: usize| {
         let Some(sink) = events_tx.as_ref().filter(|_| count > 0) else {
             return;
@@ -214,12 +215,12 @@ pub(super) fn wires_to_release(
 /// TASK-170 §7.1: a peer that seals no message now holds `payload` until its
 /// part B comes. `Dropped` past the queue's caps, else `Held`.
 pub(super) fn wait_for_bundle(
-    wait: &mut crate::pair_wait::BundleWait,
+    wait: &mut crate::pair::wait::BundleWait,
     events_tx: &Option<EventSink>,
     dest_hash: [u8; ADDRESS_LEN],
-    payload: crate::pair_wait::WaitPayload,
+    payload: crate::pair::wait::WaitPayload,
 ) -> OpportunisticSend {
-    use crate::pair_wait::{WaitCounter, WaitDropped};
+    use crate::pair::wait::{WaitCounter, WaitDropped};
     let counter = match wait.push(dest_hash, payload, tokio::time::Instant::now()) {
         Ok(()) => WaitCounter::Queued,
         Err(WaitDropped::Cap) => WaitCounter::DroppedCap,
@@ -246,7 +247,7 @@ pub(super) fn wait_for_bundle(
 /// sender that queues something other than the wire (§5 step 5).
 pub(super) fn waits_for_bundle(
     store: &min_store::Store,
-    pairs: &crate::pair_store::NodePairs,
+    pairs: &crate::pair::store::NodePairs,
     dest_hash: [u8; ADDRESS_LEN],
     identity: &PublicIdentity,
     now_ms: i64,
@@ -259,20 +260,20 @@ pub(super) fn waits_for_bundle(
         &pairs.proofs,
         &dest_hash,
     );
-    let target = crate::pair_send::SealTarget {
+    let target = crate::pair::send::SealTarget {
         dest: dest_hash,
         identity,
         prekey: prekey.as_ref(),
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
-    !crate::pair_send::sealable(&target, &pairs.registry, now_s)
+    !crate::pair::send::sealable(&target, &pairs.registry, now_s)
 }
 
 /// TASK-170 §7.3: `prekey` of `peer` as the funnel takes it. An SPK found
 /// stale is unfit, so a send waits and part B is pulled from the peer.
 pub(super) fn fit_prekey(
     prekey: Option<min_store::known_dest::PeerPrekey>,
-    proofs: &crate::pair_proof::ProofWait,
+    proofs: &crate::pair::proof::ProofWait,
     peer: &[u8; ADDRESS_LEN],
 ) -> Option<min_store::known_dest::PeerPrekey> {
     prekey.filter(|k| !proofs.spk_stale(peer, &k.x25519_pub))
@@ -317,7 +318,7 @@ pub(super) async fn drive_bundle_wait<T: Transport>(
     let dropped = state.pairs.wait.expire(now);
     if dropped > 0 {
         if let Some(sink) = events_tx {
-            sink.note_bundle_wait(crate::pair_wait::WaitCounter::DroppedTtl, dropped);
+            sink.note_bundle_wait(crate::pair::wait::WaitCounter::DroppedTtl, dropped);
         }
         warn!(
             dropped,

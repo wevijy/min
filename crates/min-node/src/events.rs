@@ -1942,7 +1942,7 @@ pub struct DataOutcome {
     pub pair_ack: Option<Vec<u8>>,
     /// TASK-170 §5: what became of a packet under an inbound pair — opened,
     /// its pair unknown, or its source not the pair's sender.
-    pub(crate) pair_envelope: Option<crate::pair_intake::PairCounter>,
+    pub(crate) pair_envelope: Option<crate::pair::intake::PairCounter>,
 }
 
 /// An incoming LXMF message as the node loop handles it: body plus every Min extension field, built

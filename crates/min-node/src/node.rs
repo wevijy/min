@@ -343,7 +343,7 @@ const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
 /// The queue must not outlive what it carries.
 ///
 /// TASK-240 (decision 2026-10-05): the term runs from the first hold, not
-/// from the last progress of the pull, unlike `NeedsBundle` (`pair_wait`).
+/// from the last progress of the pull, unlike `NeedsBundle` (`pair::wait`).
 /// - What it carries does not outlive the hour. A held Welcome is sealed to
 ///   the newcomer's KeyPackage, whose private half is kept from eviction for
 ///   exactly `PENDING_INVITE_TTL_MS` after minting (the mint budget in
@@ -767,7 +767,7 @@ fn lp_matches_pending_handshake(
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
     pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
     channels: &channel::Channels,
-    carry: &crate::pair_carry::CarryLegs,
+    carry: &crate::pair::carry::CarryLegs,
 ) -> bool {
     let verifies = |pending: &crate::link_initiator::PendingLink| {
         crate::link_initiator::complete_initiated_link(pending, lp).is_some()
@@ -828,7 +828,7 @@ struct NodeLoopState {
     /// `CHANNEL-S1`: hosted channels and card fetches.
     channels: channel::Channels,
     /// TASK-170: pair secrets both ways and their deferred sidecar write.
-    pairs: crate::pair_store::NodePairs,
+    pairs: crate::pair::store::NodePairs,
 }
 
 /// Paths: the table, the resolves in flight, the answers we owe.
@@ -1122,7 +1122,7 @@ pub async fn node_loop<T: Transport>(
             // TASK-170 4g: on a locked store the slots live in memory only
             // until unlock (`own_prekeys_unsaved`).
             let own_prekeys = crate::pq_bundle_session::boot_own_prekeys(&store, clock.unix_secs());
-            let pairs = crate::pair_store::NodePairs::boot(&store, clock.unix_secs());
+            let pairs = crate::pair::store::NodePairs::boot(&store, clock.unix_secs());
             let mut path_table = PathTable::new();
             warm_up_path_table(clock, &store, &mut path_table);
             let nonce_load = store.nonce_journal_load_recent(

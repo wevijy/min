@@ -72,7 +72,7 @@ pub(super) fn prove_unproven(
     }
     // TASK-245: a group copy proved by its member.
     for (member, payload) in state.pairs.proofs.take_proved() {
-        if let crate::pair_wait::WaitPayload::GroupApp {
+        if let crate::pair::wait::WaitPayload::GroupApp {
             group_id,
             msg_ts_ms,
             ..
@@ -104,7 +104,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
     now: tokio::time::Instant,
     state: &mut NodeLoopState,
 ) {
-    use crate::pair_proof::ResendCounter;
+    use crate::pair::proof::ResendCounter;
     if state.pairs.proofs.is_empty() {
         return;
     }
@@ -192,7 +192,7 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             let recorded = push.pairs.proofs.attach_resend(
                 &dead.peer,
                 &key,
-                crate::pair_wait::WaitPayload::Wire(wire),
+                crate::pair::wait::WaitPayload::Wire(wire),
             );
             if let Some(sink) = events_tx {
                 sink.note_unproven(&recorded, push.pairs.proofs.bytes());

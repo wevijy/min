@@ -17,9 +17,9 @@ fn newer_counters_are_wired_to_their_own_fields() {
     use crate::bundle_relay::RelayCounter;
     use crate::catchup_hold::HoldEvictions;
     use crate::held_inbound::HoldOutcome;
-    use crate::pair_intake::{PairCounter as C, PairRefusal as R};
-    use crate::pair_proof::{Recorded, ResendCounter};
-    use crate::pair_wait::WaitCounter;
+    use crate::pair::intake::{PairCounter as C, PairRefusal as R};
+    use crate::pair::proof::{Recorded, ResendCounter};
+    use crate::pair::wait::WaitCounter;
     use min_ratchet::pair_registry::SenderTrust as T;
 
     let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);

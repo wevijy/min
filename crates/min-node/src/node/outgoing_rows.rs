@@ -230,7 +230,7 @@ pub(super) async fn send_kept<T: Transport>(
     )
     .await;
     let key = min_identity::full_hash(&signed_lxmf);
-    let payload = crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf));
+    let payload = crate::pair::wait::WaitPayload::Wire(Arc::from(signed_lxmf));
     let recorded = push.pairs.proofs.attach_resend(&dest, &key, payload);
     if let Some(sink) = events_tx {
         sink.note_unproven(&recorded, push.pairs.proofs.bytes());

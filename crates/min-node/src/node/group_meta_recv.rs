@@ -281,7 +281,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
         background_delivery: true,
         from_storage_node: false,
     };
-    let mut node_pairs = crate::pair_store::NodePairs::default();
+    let mut node_pairs = crate::pair::store::NodePairs::default();
     node_pairs.registry = std::mem::take(pairs);
     let handled = handle_incoming_group_meta_pushing(
         clock,
@@ -1708,7 +1708,7 @@ pub(super) async fn resend_on_group_nack<T: Transport>(
     push: &mut MetaResourcePush<'_>,
 ) {
     use crate::group_nack::NackCounter;
-    use crate::pair_wait::WaitPayload;
+    use crate::pair::wait::WaitPayload;
     let note = |counter: NackCounter, count: usize| {
         if let Some(sink) = tx.as_ref().filter(|_| count > 0) {
             sink.note_group_nack(counter, count);

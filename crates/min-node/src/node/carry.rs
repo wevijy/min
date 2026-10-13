@@ -32,18 +32,18 @@ pub(super) async fn carry_direct<T: Transport>(
         )
         .await
         {
-            note(crate::pair_intake::PairCounter::CarrySentDirect);
+            note(crate::pair::intake::PairCounter::CarrySentDirect);
             return true;
         }
         push.pairs.carry.forget_open(&dest_hash);
     }
     let envelope = match push.pairs.carry.enqueue(dest_hash, envelope) {
-        crate::pair_carry::Enqueued::Joined => return true,
-        crate::pair_carry::Enqueued::Full => {
-            note(crate::pair_intake::PairCounter::CarryLost);
+        crate::pair::carry::Enqueued::Joined => return true,
+        crate::pair::carry::Enqueued::Full => {
+            note(crate::pair::intake::PairCounter::CarryLost);
             return false;
         }
-        crate::pair_carry::Enqueued::NoLink(envelope) => envelope,
+        crate::pair::carry::Enqueued::NoLink(envelope) => envelope,
     };
     // TASK-256: past the Links being raised the envelope waits for a slot
     // (`raise_waiting_carries`); a group of new members fills the cap at once.
@@ -53,9 +53,9 @@ pub(super) async fn carry_direct<T: Transport>(
             .carry
             .wait(dest_hash, recipient_pub.to_bytes(), envelope);
         note(if waits {
-            crate::pair_intake::PairCounter::CarryWaiting
+            crate::pair::intake::PairCounter::CarryWaiting
         } else {
-            crate::pair_intake::PairCounter::CarryLost
+            crate::pair::intake::PairCounter::CarryLost
         });
         return waits;
     }
@@ -68,11 +68,11 @@ pub(super) async fn carry_direct<T: Transport>(
         envelope,
         tokio::time::Instant::now(),
     ) {
-        note(crate::pair_intake::PairCounter::CarryLost);
+        note(crate::pair::intake::PairCounter::CarryLost);
         return false;
     }
     transport.broadcast(lr_wire).await;
-    note(crate::pair_intake::PairCounter::CarryLinkRaised);
+    note(crate::pair::intake::PairCounter::CarryLinkRaised);
     true
 }
 
@@ -80,7 +80,7 @@ pub(super) async fn carry_direct<T: Transport>(
 /// slots are free; called where a slot frees.
 pub(super) async fn raise_waiting_carries<T: Transport>(
     transport: &T,
-    carry: &mut crate::pair_carry::CarryLegs,
+    carry: &mut crate::pair::carry::CarryLegs,
     events_tx: &Option<EventSink>,
 ) {
     while let Some(waiting) = carry.next_waiting() {
@@ -102,7 +102,7 @@ pub(super) async fn raise_waiting_carries<T: Transport>(
         }
         transport.broadcast(lr_wire).await;
         if let Some(sink) = events_tx {
-            sink.note_pair(crate::pair_intake::PairCounter::CarryLinkRaised);
+            sink.note_pair(crate::pair::intake::PairCounter::CarryLinkRaised);
         }
     }
 }
@@ -279,7 +279,7 @@ async fn open_carry<T: Transport>(
 }
 
 /// TASK-245: the group copies to a member who showed no life since they
-/// went ([`crate::pair_proof::ProofWait::park`]) go to a storage node once,
+/// went ([`crate::pair::proof::ProofWait::park`]) go to a storage node once,
 /// as catch-ups in an offline envelope to the member's prekey, after the
 /// membership check of a resend. Each copy reports `OnNode` or `Lost`.
 #[allow(clippy::too_many_arguments)]
@@ -300,12 +300,12 @@ pub(super) async fn park_on_node<T: Transport>(
             .resend
             .iter()
             .filter_map(|payload| match payload {
-                crate::pair_wait::WaitPayload::GroupApp {
+                crate::pair::wait::WaitPayload::GroupApp {
                     group_id,
                     msg_ts_ms,
                     ..
                 } => Some((group_id.to_vec(), *msg_ts_ms)),
-                crate::pair_wait::WaitPayload::Wire(_) => None,
+                crate::pair::wait::WaitPayload::Wire(_) => None,
             })
             .collect();
         let envelopes = park_envelopes(me, peer, parked.resend, events_tx, now_ms, state);
@@ -371,7 +371,7 @@ fn report_parked(
 pub(super) fn park_envelopes(
     me: &PrivateIdentity,
     peer: [u8; ADDRESS_LEN],
-    waiting: Vec<crate::pair_wait::WaitPayload>,
+    waiting: Vec<crate::pair::wait::WaitPayload>,
     events_tx: &Option<EventSink>,
     now_ms: i64,
     state: &NodeLoopState,

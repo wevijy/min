@@ -312,7 +312,7 @@ pub enum ScheduledAction {
     /// production always manages to raise a Link and travels the secure path.
     /// A single send AT A MOMENT when the path does not yet exist lands in `PathWaiter`,
     /// and the delivery is later completed by `resume_pending_send`, which assembles
-    /// an **opportunistic** packet (under the pair, `pair_send::seal_for_peer`; addressed
+    /// an **opportunistic** packet (under the pair, `pair::send::seal_for_peer`; addressed
     /// to the destination, not `link_id`). There is no other way to run this path
     /// in a scene: in all 27 earlier scenes it gave zero.
     Send {

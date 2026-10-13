@@ -270,7 +270,7 @@ pub(super) async fn on_link_proof<T: Transport>(
 /// envelope goes on it as a Resource; it carries the peer's later envelopes
 /// while it lives.
 async fn on_carry_proof<T: Transport>(
-    carry: crate::pair_carry::PendingCarry,
+    carry: crate::pair::carry::PendingCarry,
     lp: &min_packet::LinkProof,
     clock: Clock,
     transport: &T,
@@ -284,7 +284,7 @@ async fn on_carry_proof<T: Transport>(
     };
     let Some(dk) = crate::link_initiator::complete_initiated_link(&carry.link, lp) else {
         for _ in &carry.envelopes {
-            note(crate::pair_intake::PairCounter::CarryLost);
+            note(crate::pair::intake::PairCounter::CarryLost);
         }
         return;
     };
@@ -338,9 +338,9 @@ async fn on_carry_proof<T: Transport>(
         )
         .await;
         note(if sent {
-            crate::pair_intake::PairCounter::CarrySentDirect
+            crate::pair::intake::PairCounter::CarrySentDirect
         } else {
-            crate::pair_intake::PairCounter::CarryLost
+            crate::pair::intake::PairCounter::CarryLost
         });
     }
 }

@@ -244,7 +244,7 @@ pub(crate) struct MetaResourcePush<'a> {
     pub resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
     /// TASK-170 §6: the pairs a send is sealed under, where a new outbound
     /// pair is recorded, and the direct legs that carry it (§3.1).
-    pub pairs: &'a mut crate::pair_store::NodePairs,
+    pub pairs: &'a mut crate::pair::store::NodePairs,
 }
 
 impl<'a> MetaResourcePush<'a> {
@@ -262,7 +262,7 @@ impl<'a> MetaResourcePush<'a> {
         ratchet: &'a RatchetRegistry,
         links: &'a LinkRegistry,
         resource_links: &'a mut HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-        pairs: &'a mut crate::pair_store::NodePairs,
+        pairs: &'a mut crate::pair::store::NodePairs,
     ) -> Self {
         Self {
             ratchet,

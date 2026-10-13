@@ -1078,7 +1078,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                         );
                         // TASK-170 §3.2 step 2: a pair body carries the
                         // message after its header.
-                        match crate::pair_intake::split_opened(opened) {
+                        match crate::pair::intake::split_opened(opened) {
                             Ok((wire, pair)) => (Some(wire), pair),
                             Err(e) => {
                                 warn!(error = %e, "P3-D: opened body unrecognised, drop");

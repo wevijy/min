@@ -314,9 +314,9 @@ async fn send_carry<T: Transport>(
         )
         .await
         {
-            crate::pair_intake::PairCounter::CarrySentNode
+            crate::pair::intake::PairCounter::CarrySentNode
         } else {
-            crate::pair_intake::PairCounter::CarryLost
+            crate::pair::intake::PairCounter::CarryLost
         };
         if let Some(sink) = events_tx {
             sink.note_pair(counter);
@@ -328,7 +328,7 @@ async fn send_carry<T: Transport>(
 pub(super) fn note_carry_lost(events_tx: &Option<EventSink>, lost: usize) {
     if let Some(sink) = events_tx {
         for _ in 0..lost {
-            sink.note_pair(crate::pair_intake::PairCounter::CarryLost);
+            sink.note_pair(crate::pair::intake::PairCounter::CarryLost);
         }
     }
 }

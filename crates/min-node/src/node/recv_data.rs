@@ -459,7 +459,7 @@ pub(super) async fn on_link_data<T: Transport>(
 /// context carries B's receipt that the SPK of a transfer lives; it takes
 /// that SPK's transfers off its misses and confirms nothing.
 fn take_pair_ack(ack: &[u8], events_tx: &Option<EventSink>, state: &mut NodeLoopState) {
-    use crate::pair_intake::PairCounter;
+    use crate::pair::intake::PairCounter;
     let pairs = &mut state.pairs;
     let counter = if let Some(peer) = pairs.registry.confirm_ack(ack) {
         // §7.3: the resend backoff starts over on an ack.

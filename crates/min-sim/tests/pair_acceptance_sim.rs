@@ -5,7 +5,7 @@
 //!
 //! Scene: A(0) — relay R(1) — B(2), `line`, R is a transport relay and not an
 //! addressee. A creates a group with B and sends group messages. Every send
-//! to B goes through `pair_send::seal_for_peer`: the first one — the Welcome
+//! to B goes through `pair::send::seal_for_peer`: the first one — the Welcome
 //! at `group_create`, 30 s — carries a pair, B acks it, and later sends go as
 //! one packet under the pair. Each group message is three LXMF frames; A
 //! also sends eleven at 31 s, which this file does not classify.

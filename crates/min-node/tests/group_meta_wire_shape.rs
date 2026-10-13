@@ -46,7 +46,7 @@ use min_packet::{DataPacket, CONTEXT_NONE};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Exactly what `send_opportunistic` does after the `is_pq_bound` check:
-/// the envelope under the pair with the recipient (`pair_send::seal_for_peer`, TASK-170 §8)
+/// the envelope under the pair with the recipient (`pair::send::seal_for_peer`, TASK-170 §8)
 /// + `DataPacket` + the bytes onto the air.
 fn on_the_wire(
     recipient: &min_identity::PublicIdentity,

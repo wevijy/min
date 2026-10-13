@@ -5,7 +5,7 @@
 //! the group MLS path (S1), and that downgrade/tamper is cut fail-closed.
 //!
 //! Since TASK-170 step 6d a channel post on the single-packet path goes
-//! only under a pair (`pair_send::seal_for_peer`, `plans/pq-pair-envelope.md`
+//! only under a pair (`pair::send::seal_for_peer`, `plans/pq-pair-envelope.md`
 //! §8): the same `pair_envelope::seal` as a 1-1 letter, so the channel
 //! inherits the suite without a fork of its own. This test pins that on the
 //! wire.
@@ -62,7 +62,7 @@ fn assert_channel_wire_on_new_suite(
 ) -> Vec<u8> {
     let recipient_dest = lxmf_dest(recipient);
 
-    // send-path seal (mirror of `pair_send::seal_for_peer`).
+    // send-path seal (mirror of `pair::send::seal_for_peer`).
     let envelope = pair_envelope::seal(&recipient.public(), &PAIR_SEED, signed_lxmf);
 
     // (a) golden wire format: suite-tag = XChaCha (NOT legacy AES-CBC).

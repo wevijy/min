@@ -27,7 +27,7 @@ use crate::events::{
 use crate::link_state::{self, LinkRegistry};
 use crate::node::ttl_deadline;
 use crate::nonce_cache::NonceTracker;
-use crate::pair_intake::PairCounter;
+use crate::pair::intake::PairCounter;
 
 mod announce;
 mod data;

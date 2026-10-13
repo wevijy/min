@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::events::LxmfOutcome;
-use crate::pair_intake::{
+use crate::pair::intake::{
     sender_trust, AliveVerdict, CarriedPair, IntakeVerdict, PairCounter, TransferSender,
 };
 

@@ -275,7 +275,7 @@ pub(super) async fn send_message<T: Transport>(
                 &mut state.pairs.wait,
                 events_tx,
                 dest_hash,
-                crate::pair_wait::WaitPayload::GroupApp {
+                crate::pair::wait::WaitPayload::GroupApp {
                     group_id: Arc::clone(&waiting_group_id),
                     msg_ts_ms,
                     body: Arc::clone(&waiting_body),
@@ -307,7 +307,7 @@ pub(super) async fn send_message<T: Transport>(
             let recorded = state.pairs.proofs.attach_resend(
                 &dest_hash,
                 &min_identity::full_hash(&signed_lxmf),
-                crate::pair_wait::WaitPayload::GroupApp {
+                crate::pair::wait::WaitPayload::GroupApp {
                     group_id: Arc::clone(&waiting_group_id),
                     msg_ts_ms,
                     body: Arc::clone(&waiting_body),

@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use tracing::warn;
 use zeroize::Zeroizing;
 
-use crate::pair_intake::PairIntake;
+use crate::pair::intake::PairIntake;
 
 /// Minimum spacing of two sidecar writes (§6): a burst of transfers costs
 /// one write, not one per transfer.
@@ -38,11 +38,11 @@ pub(crate) struct NodePairs {
     /// Taking transfers at B; memory only, a restart re-acks freely.
     pub(crate) intake: PairIntake,
     /// Classic Links raised to carry envelopes (§3.1); memory only.
-    pub(crate) carry: crate::pair_carry::CarryLegs,
+    pub(crate) carry: crate::pair::carry::CarryLegs,
     /// Sends waiting for the peer's bundle (§7.1); memory only.
-    pub(crate) wait: crate::pair_wait::BundleWait,
+    pub(crate) wait: crate::pair::wait::BundleWait,
     /// Sends under a pair waiting for their proof (§7.3); memory only.
-    pub(crate) proofs: crate::pair_proof::ProofWait,
+    pub(crate) proofs: crate::pair::proof::ProofWait,
     /// The sidecar was read (or found absent or unreadable); until then a
     /// write would replace the pairs on disk with the ones in memory.
     loaded: bool,

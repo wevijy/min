@@ -624,8 +624,8 @@ impl EventSink {
     }
 
     /// TASK-170 §3.2–§3.3, §6: one pair transfer or ack event.
-    pub(crate) fn note_pair(&self, counter: crate::pair_intake::PairCounter) {
-        use crate::pair_intake::{PairCounter as C, PairRefusal as R};
+    pub(crate) fn note_pair(&self, counter: crate::pair::intake::PairCounter) {
+        use crate::pair::intake::{PairCounter as C, PairRefusal as R};
         use min_ratchet::pair_registry::SenderTrust as T;
         let m = &self.metrics;
         let field = match counter {
@@ -665,7 +665,7 @@ impl EventSink {
 
     /// TASK-170 §7.3: what a record in the proof registry gave way, and the
     /// bytes it holds after.
-    pub(crate) fn note_unproven(&self, recorded: &crate::pair_proof::Recorded, bytes: usize) {
+    pub(crate) fn note_unproven(&self, recorded: &crate::pair::proof::Recorded, bytes: usize) {
         let m = &self.metrics;
         m.pair_unproven_evicted
             .fetch_add(recorded.evicted as u64, Ordering::Relaxed);
@@ -678,8 +678,8 @@ impl EventSink {
     }
 
     /// TASK-170 §7.3: `count` of one outcome of the dead-pair verdict.
-    pub(crate) fn note_resend(&self, counter: crate::pair_proof::ResendCounter, count: usize) {
-        use crate::pair_proof::ResendCounter as R;
+    pub(crate) fn note_resend(&self, counter: crate::pair::proof::ResendCounter, count: usize) {
+        use crate::pair::proof::ResendCounter as R;
         let m = &self.metrics;
         let field = match counter {
             R::Dead => &m.pair_dead,
@@ -719,8 +719,8 @@ impl EventSink {
     }
 
     /// TASK-170 §7.1: `count` sends of one kind in the bundle wait.
-    pub(crate) fn note_bundle_wait(&self, counter: crate::pair_wait::WaitCounter, count: usize) {
-        use crate::pair_wait::WaitCounter as W;
+    pub(crate) fn note_bundle_wait(&self, counter: crate::pair::wait::WaitCounter, count: usize) {
+        use crate::pair::wait::WaitCounter as W;
         let m = &self.metrics;
         let field = match counter {
             W::Queued => &m.needs_bundle_queued,

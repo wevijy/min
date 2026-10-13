@@ -653,7 +653,7 @@ fn store_verified_single(
                 // FT-net4 bug-2/7: Err(Locked) (background, DEK collapsed) + toggle ON
                 // ⇒ into the sealed spool instead of drop; otherwise warn+drop (in the helper).
                 // Spool both text DMs AND inline attachments — opportunistic image/files
-                // (single packet under the pair, `pair_send::seal_for_peer`) arrive here,
+                // (single packet under the pair, `pair::send::seal_for_peer`) arrive here,
                 // and `SpoolRecord` v2 carries them ⇒ drain restores the photo/file.
                 // Exclude ONE class — group-meta (kp/welcome/
                 // commit/group_msg/...): empty-content also arrives here, but spool+

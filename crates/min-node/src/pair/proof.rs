@@ -21,7 +21,7 @@ use std::time::Duration;
 use min_identity::ADDRESS_LEN;
 use tokio::time::Instant;
 
-use crate::pair_wait::{SharedBytes, WaitPayload};
+use crate::pair::wait::{SharedBytes, WaitPayload};
 
 type Address = [u8; ADDRESS_LEN];
 type PacketHash = [u8; min_identity::TRUNCATED_HASH_LEN];
@@ -34,7 +34,7 @@ pub(crate) const PAIR_PROOF_WAIT: Duration = crate::relay::REVERSE_PATH_TTL;
 pub(crate) const PAIR_RESEND_BACKOFF_MAX: Duration = Duration::from_secs(3600);
 
 /// How long an entry lives from its first send, verdict or not.
-pub(crate) const PAIR_RESEND_HORIZON: Duration = crate::pair_wait::NEEDS_BUNDLE_TTL;
+pub(crate) const PAIR_RESEND_HORIZON: Duration = crate::pair::wait::NEEDS_BUNDLE_TTL;
 
 /// Unproven messages per peer; the oldest gives way.
 pub(crate) const PAIR_UNPROVEN_PER_PEER: usize = 16;
@@ -43,7 +43,7 @@ pub(crate) const PAIR_UNPROVEN_PER_PEER: usize = 16;
 pub(crate) const PAIR_UNPROVEN_PEERS_MAX: usize = 4096;
 
 /// Unique resend payload bytes, all peers together.
-pub(crate) const PAIR_UNPROVEN_BYTES_MAX: usize = crate::pair_wait::NEEDS_BUNDLE_BYTES_MAX;
+pub(crate) const PAIR_UNPROVEN_BYTES_MAX: usize = crate::pair::wait::NEEDS_BUNDLE_BYTES_MAX;
 
 /// Unacked transfers on one SPK, with life, that make it stale.
 pub(crate) const PAIR_SPK_SUSPECT_AFTER: usize = 2;

@@ -7,7 +7,7 @@ use super::*;
 
 /// REFACTOR-2: best-effort opportunistic LXMF hint send. Seals the already
 /// signed LXMF bytes to `recipient_pub` under a pair
-/// (`pair_send::seal_for_peer`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
+/// (`pair::send::seal_for_peer`), wraps in a `DataPacket{dest, CONTEXT_NONE}` and
 /// hands it to the transport for broadcast. Per-site tracing stays at the
 /// call-site so it can carry site-specific fields (group/peer/role/etc).
 #[allow(clippy::too_many_arguments)]
@@ -76,7 +76,7 @@ pub(super) async fn send_opportunistic<T: Transport>(
                 &mut push.pairs.wait,
                 events_tx,
                 dest_hash,
-                crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
+                crate::pair::wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
             );
         }
         let q = blocked.entry(dest_hash).or_default();
@@ -127,21 +127,21 @@ pub(super) async fn send_opportunistic<T: Transport>(
         None
     });
     let prekey = fit_prekey(prekey, &push.pairs.proofs, &dest_hash);
-    let target = crate::pair_send::SealTarget {
+    let target = crate::pair::send::SealTarget {
         dest: dest_hash,
         identity: recipient_pub,
         prekey: prekey.as_ref(),
     };
     let now_s = u64::try_from(now_ms).unwrap_or(0) / 1000;
-    let (envelope, pair_seed) = match crate::pair_send::seal_for_peer(
+    let (envelope, pair_seed) = match crate::pair::send::seal_for_peer(
         me,
         &target,
         &mut push.pairs.registry,
         signed_lxmf,
         now_s,
     ) {
-        crate::pair_send::PeerSeal::Packet(envelope, seed) => (envelope, seed),
-        crate::pair_send::PeerSeal::Envelope(carrying) => {
+        crate::pair::send::PeerSeal::Packet(envelope, seed) => (envelope, seed),
+        crate::pair::send::PeerSeal::Envelope(carrying) => {
             if (push.pairs.carry.trusts_held(&dest_hash)
                 && push_group_meta_via_resource(
                     transport,
@@ -169,12 +169,12 @@ pub(super) async fn send_opportunistic<T: Transport>(
             }
             return OpportunisticSend::Dropped;
         }
-        crate::pair_send::PeerSeal::NeedsBundle => {
+        crate::pair::send::PeerSeal::NeedsBundle => {
             return wait_for_bundle(
                 &mut push.pairs.wait,
                 events_tx,
                 dest_hash,
-                crate::pair_wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
+                crate::pair::wait::WaitPayload::Wire(Arc::from(signed_lxmf)),
             );
         }
     };

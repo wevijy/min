@@ -570,7 +570,7 @@ mod queue1_blocked_send_drops {
         let mut store = mem_store();
         let (events_tx, metrics) = sink_with_metrics();
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         let t = NullTransport;
         let ratchet = Default::default();
         let links = Default::default();
@@ -5726,7 +5726,7 @@ mod group_meta_resource_push {
                 sent: Arc::clone(&sent),
             };
             let mut store = min_store::Store::open_in_memory().expect("store");
-            let mut pairs = crate::pair_store::NodePairs::default();
+            let mut pairs = crate::pair::store::NodePairs::default();
             hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
             let outcome = send_opportunistic(
                 &transport,
@@ -5788,7 +5788,7 @@ mod group_meta_resource_push {
                 sent: Arc::clone(&sent),
             };
             let mut store = min_store::Store::open_in_memory().expect("store");
-            let mut pairs = crate::pair_store::NodePairs::default();
+            let mut pairs = crate::pair::store::NodePairs::default();
             hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
             let outcome = send_opportunistic(
                 &transport,
@@ -5884,7 +5884,7 @@ mod group_meta_resource_push {
             sent: Arc::clone(&sent),
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
 
@@ -6023,7 +6023,7 @@ mod group_meta_resource_push {
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
 
         let outcome = send_opportunistic(
@@ -6088,7 +6088,7 @@ mod group_meta_resource_push {
         };
         let mut store = min_store::Store::open_in_memory().expect("store");
         let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
-        let mut pairs = crate::pair_store::NodePairs::default();
+        let mut pairs = crate::pair::store::NodePairs::default();
         hold_confirmed_pair(&mut pairs.registry, &alice_dest, &bob_dest, 0);
 
         let outcome = send_opportunistic(
@@ -6138,7 +6138,7 @@ mod group_meta_resource_push {
     /// the node's context goes through the funnel.
     mod pair_seal {
         use super::*;
-        use crate::pair_intake::split_opened;
+        use crate::pair::intake::split_opened;
         use min_crypto::pair_envelope::{pair_ack, pair_id, PAIR_SEED_LEN};
         use min_ratchet::pair_registry::OutboundPair;
         use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};
@@ -6155,7 +6155,7 @@ mod group_meta_resource_push {
             ratchet: RatchetRegistry,
             links: LinkRegistry,
             resource_links: HashMap<[u8; min_packet::LINK_ID_LEN], ResourceLinkContext>,
-            pairs: crate::pair_store::NodePairs,
+            pairs: crate::pair::store::NodePairs,
             store: min_store::Store,
             sent: Arc<Mutex<Vec<Vec<u8>>>>,
             now: u64,
@@ -6352,7 +6352,7 @@ mod group_meta_resource_push {
             assert_eq!(outcome, OpportunisticSend::Held);
             assert!(frames.is_empty(), "nothing on the wire");
             let waiting = scene.pairs.wait.take(&scene.bob_dest);
-            let [crate::pair_wait::WaitPayload::Wire(waiting)] = &waiting[..] else {
+            let [crate::pair::wait::WaitPayload::Wire(waiting)] = &waiting[..] else {
                 panic!("one signed LXMF")
             };
             assert_eq!(&waiting[..], &wire[..]);
@@ -6652,7 +6652,7 @@ mod role_change_delivery {
         reg: GroupRegistry,
         store: min_store::Store,
         path: PathTable,
-        pairs: crate::pair_store::NodePairs,
+        pairs: crate::pair::store::NodePairs,
     }
 
     /// The two addresses a received packet names its sender by.
@@ -7504,7 +7504,7 @@ mod group_dedup_eviction_tests {
 mod pair_transfer_node_tests {
     use super::delivery_tick_establish_tests::minimal_state;
     use super::*;
-    use crate::pair_intake::{split_opened, CarriedPair};
+    use crate::pair::intake::{split_opened, CarriedPair};
     use crate::propagation::PropagationGate;
     use min_ratchet::pair_registry::OutboundPair;
     use min_ratchet::pair_secret::encode_pair_body;
@@ -7850,7 +7850,7 @@ mod pair_transfer_node_tests {
             a.state
                 .pairs
                 .proofs
-                .stale_spks(at + crate::pair_proof::PAIR_PROOF_WAIT)
+                .stale_spks(at + crate::pair::proof::PAIR_PROOF_WAIT)
                 .is_empty(),
             "two transfers past the wait with life, and no stale SPK"
         );
@@ -8046,7 +8046,7 @@ mod pair_transfer_node_tests {
         );
 
         tokio::time::advance(std::time::Duration::from_millis(
-            crate::pair_intake::PAIR_REACK_MIN_MS + 1,
+            crate::pair::intake::PAIR_REACK_MIN_MS + 1,
         ))
         .await;
         reack_at_b(&mut b, LINK, peer, clock, &out).await;
@@ -8195,7 +8195,7 @@ mod pair_transfer_node_tests {
 mod pair_carry_direct_tests {
     use super::delivery_tick_establish_tests::minimal_state;
     use super::*;
-    use crate::pair_intake::split_opened;
+    use crate::pair::intake::split_opened;
     use min_ratchet::prekey_rotation::{
         LegacyEpochZero, OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS,
     };
@@ -8457,7 +8457,7 @@ mod pair_carry_direct_tests {
         }
 
         fn wait_group_app(&mut self, gid: &[u8], body: &[u8]) {
-            let payload = crate::pair_wait::WaitPayload::GroupApp {
+            let payload = crate::pair::wait::WaitPayload::GroupApp {
                 group_id: Arc::from(gid),
                 msg_ts_ms: Clock::real().unix_ms_i64(),
                 body: Arc::from(body),
@@ -8902,7 +8902,7 @@ mod pair_carry_direct_tests {
     #[tokio::test]
     async fn a_carrying_envelope_past_the_link_queue_is_dropped() {
         let mut scene = Scene::new();
-        for n in 0..crate::pair_carry::CARRY_ENVELOPES_PER_PEER {
+        for n in 0..crate::pair::carry::CARRY_ENVELOPES_PER_PEER {
             let wire = scene.message(format!("{n}").as_bytes());
             scene.send(&wire).await;
         }
@@ -8919,7 +8919,7 @@ mod pair_carry_direct_tests {
     #[tokio::test(start_paused = true)]
     async fn past_the_link_cap_a_carrying_envelope_waits_for_a_slot() {
         let mut scene = Scene::new();
-        for n in 0..crate::pair_carry::CARRY_LINKS_MAX {
+        for n in 0..crate::pair::carry::CARRY_LINKS_MAX {
             let peer = PrivateIdentity::generate();
             let dest = [n as u8; ADDRESS_LEN];
             let built =
@@ -8936,7 +8936,7 @@ mod pair_carry_direct_tests {
         assert!(scene.out.take().is_empty(), "no slot, no Link request yet");
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 0);
 
-        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
         path_retry(&mut scene).await;
         let to_b: Vec<Vec<u8>> = scene
             .out
@@ -8958,7 +8958,7 @@ mod pair_carry_direct_tests {
                 m.pair_carry_sent_direct,
                 m.pair_carry_lost
             ),
-            (1, 1, crate::pair_carry::CARRY_LINKS_MAX as u64),
+            (1, 1, crate::pair::carry::CARRY_LINKS_MAX as u64),
             "only the placeholders, expired with no node, are lost"
         );
     }
@@ -9001,7 +9001,7 @@ mod pair_carry_direct_tests {
         let second = scene.message(b"second");
         scene.send(&second).await;
         let lr = scene.out.take();
-        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
         path_retry(&mut scene).await;
         assert_eq!(scene.metrics.snapshot().pair_carry_lost, 2);
         let (link_id, _) = scene.prove_at_a(&lr).await;
@@ -9078,7 +9078,7 @@ mod pair_carry_direct_tests {
         let second = scene.message(b"second");
         scene.send(&second).await;
         scene.out.take();
-        tokio::time::advance(crate::pair_carry::CARRY_LINK_PROOF_WAIT).await;
+        tokio::time::advance(crate::pair::carry::CARRY_LINK_PROOF_WAIT).await;
         path_retry_with(&mut scene, &config).await;
 
         let [lr] = &scene.out.take()[..] else {
@@ -9128,19 +9128,19 @@ mod pair_carry_direct_tests {
                 .store
                 .known_dest_prekey(scene.bob_dest.hash)
                 .unwrap();
-            let target = crate::pair_send::SealTarget {
+            let target = crate::pair::send::SealTarget {
                 dest: scene.bob_dest.hash,
                 identity: &scene.bob.public(),
                 prekey: prekey.as_ref(),
             };
-            match crate::pair_send::seal_for_peer(
+            match crate::pair::send::seal_for_peer(
                 &scene.alice,
                 &target,
                 &mut scene.state.pairs.registry,
                 &second,
                 now,
             ) {
-                crate::pair_send::PeerSeal::Envelope(envelope) => envelope,
+                crate::pair::send::PeerSeal::Envelope(envelope) => envelope,
                 _ => panic!("a carrying envelope"),
             }
         };
@@ -9350,7 +9350,7 @@ mod pair_carry_direct_tests {
         scene.hold_prekey(HeldPrekey::None);
         let wire = scene.message(b"waits");
         assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
-        let later = tokio::time::Instant::now() + crate::pair_wait::NEEDS_BUNDLE_TTL;
+        let later = tokio::time::Instant::now() + crate::pair::wait::NEEDS_BUNDLE_TTL;
         scene.drive_wait(later).await;
         assert!(scene.state.pairs.wait.is_empty());
         let m = scene.metrics.snapshot();
@@ -9364,7 +9364,7 @@ mod pair_carry_direct_tests {
     /// (re)started is no progress.
     #[tokio::test(start_paused = true)]
     async fn only_a_pull_that_moves_extends_the_term() {
-        use crate::pair_wait::NEEDS_BUNDLE_TTL;
+        use crate::pair::wait::NEEDS_BUNDLE_TTL;
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::None);
         let start = tokio::time::Instant::now();
@@ -9670,7 +9670,7 @@ mod pair_carry_direct_tests {
     /// as a catch-up under a new seed. B's ack starts the backoff over.
     #[tokio::test]
     async fn a_dead_pair_resends_a_group_message_as_a_catch_up() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         let gid = scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
@@ -9722,7 +9722,7 @@ mod pair_carry_direct_tests {
     /// a second miss on the same SPK makes it stale.
     #[tokio::test]
     async fn a_resend_lost_on_a_forgotten_link_goes_again_on_a_new_one() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
@@ -9775,7 +9775,7 @@ mod pair_carry_direct_tests {
     #[tokio::test]
     async fn a_resend_after_a_dead_pair_does_not_ride_a_held_link() {
         use super::group_meta_resource_push::{established_sender, link_session_with};
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let held = [0x4Du8; 16];
@@ -9814,7 +9814,7 @@ mod pair_carry_direct_tests {
     /// pair stays and so does the message.
     #[tokio::test]
     async fn an_offline_peer_keeps_its_pair() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         let bob = scene.bob_dest.hash;
@@ -9838,7 +9838,7 @@ mod pair_carry_direct_tests {
     /// before the send; the one A saw already is not.
     #[tokio::test]
     async fn a_fresh_announce_is_life_and_a_seen_one_is_not() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         // One clock read: a stamp taken twice can cross a second.
         let now = Clock::real().unix_secs();
@@ -9860,7 +9860,7 @@ mod pair_carry_direct_tests {
     /// classic Link nothing names B.
     #[tokio::test]
     async fn a_frame_on_b_s_upgraded_link_is_life() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         for upgraded in [false, true] {
             let mut scene = Scene::new();
             scene.group_message_under_the_pair().await;
@@ -9880,7 +9880,7 @@ mod pair_carry_direct_tests {
     /// counts apart from the bundle wait's drops.
     #[tokio::test]
     async fn a_resend_for_a_group_gone_is_dropped() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         scene.group_message_under_the_pair().await;
         scene.bob_says(b"still here").await;
@@ -9906,7 +9906,7 @@ mod pair_carry_direct_tests {
     /// all three as one catch-up.
     #[tokio::test]
     async fn a_dead_spk_makes_sends_wait_for_part_b_from_b() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         let gid = scene.group_with_bob();
         let bob = scene.bob_dest.hash;
@@ -9955,7 +9955,7 @@ mod pair_carry_direct_tests {
     /// stays fit and the next message goes on it.
     #[tokio::test]
     async fn an_offline_peer_keeps_its_spk() {
-        use crate::pair_proof::PAIR_PROOF_WAIT;
+        use crate::pair::proof::PAIR_PROOF_WAIT;
         let mut scene = Scene::new();
         let gid = scene.group_with_bob();
         let bob = scene.bob_dest.hash;
@@ -10171,7 +10171,7 @@ mod pair_carry_direct_tests {
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::None);
         scene.seed_bob_path();
-        for n in 0..crate::pair_wait::NEEDS_BUNDLE_PER_PEER_MSGS {
+        for n in 0..crate::pair::wait::NEEDS_BUNDLE_PER_PEER_MSGS {
             let wire = scene.message(format!("{n}").as_bytes());
             assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
         }
@@ -10335,7 +10335,7 @@ mod pair_carry_direct_tests {
     async fn a_send_past_the_peer_cap_is_dropped() {
         let mut scene = Scene::new();
         scene.hold_prekey(HeldPrekey::None);
-        for n in 0..crate::pair_wait::NEEDS_BUNDLE_PER_PEER_MSGS {
+        for n in 0..crate::pair::wait::NEEDS_BUNDLE_PER_PEER_MSGS {
             let wire = scene.message(format!("{n}").as_bytes());
             assert_eq!(scene.send_outcome(&wire).await, OpportunisticSend::Held);
         }
@@ -10825,9 +10825,9 @@ mod bundle_relay_node_tests {
         assert!(node.ask(&client_dest.hash).await.is_empty());
     }
 
-    fn message(from: &PrivateIdentity, to: &Destination) -> crate::pair_wait::WaitPayload {
+    fn message(from: &PrivateIdentity, to: &Destination) -> crate::pair::wait::WaitPayload {
         let wire = min_lxmf::build(from, to.hash, Clock::real().unix_secs_f64(), b"hello");
-        crate::pair_wait::WaitPayload::Wire(Arc::from(wire))
+        crate::pair::wait::WaitPayload::Wire(Arc::from(wire))
     }
 
     /// §3.0 order item 2: a peer that waits for its bundle with no path is
@@ -12305,7 +12305,7 @@ mod offline_envelope_replay_tests {
     use super::recv_resource::{open_offline_envelope_once, EnvelopeOpen};
     use crate::clock::Clock;
     use crate::handlers::{build_self_announce, ingest_link_lxmf};
-    use crate::pair_intake::split_opened;
+    use crate::pair::intake::split_opened;
     use min_identity::{Destination, PrivateIdentity};
     use min_path::PathTable;
     use min_ratchet::prekey_rotation::{LegacyEpochZero, OfflinePrekeyStore};
