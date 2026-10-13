@@ -78,6 +78,7 @@ mod api_roster;
 mod backup_bundle;
 mod ble_auth;
 mod channels;
+mod event_convert;
 mod events;
 mod history;
 mod identity_files;
@@ -91,7 +92,7 @@ pub use ble_auth::{
     ble_ephemeral_sign, identity_verify_ble_auth, BleEphemeralSignature, BleIdentityBinding,
 };
 pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
-use events::*;
+use event_convert::*;
 pub use events::{
     Attachment, BleOutboundChunk, ChannelPostInfo, DiscoveredChannelInfo, FfiProofKind,
     FfiRosterPolicy, FfiRosterRole, GroupMemberRole, LinkRole, NodeEvent, ReactionSide,
