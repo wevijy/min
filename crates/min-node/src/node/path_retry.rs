@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The body of the `path_retry_tick` arm of `node_loop`: drives pending path
 //! resolution and the queues waiting on it. Moved out of `ticks.rs` verbatim
-//! (TASK-322); the other timer arms stay there.
+//! (TASK-322); the other timer arms stay there. The pending-path state
+//! machine it advances, `drive_pending_path`, joined it from `node.rs`
+//! verbatim (TASK-322).
 
 use super::*;
 
@@ -533,5 +535,92 @@ pub(super) async fn on_path_retry<T: Transport>(
     // not by TTL but by exhaustion of the stage's retransmits.
     if let Some(sink) = events_tx.as_ref() {
         sink.set_ratchet_hs_exhausted(state.ratchet_registry.hs_exhausted());
+    }
+}
+
+/// Advance the pending_path state machine on a tick wake-up.
+/// AwaitingResponse expired → Grace (if retries remain) or removal with Failed.
+/// Grace expired → the next PR attempt, AwaitingResponse.
+async fn drive_pending_path<T: Transport>(
+    pathfinder_cfg: &PathfinderConfig,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let pending_path = &mut state.paths.pending_path;
+    let store = &mut state.store;
+    if pending_path.is_empty() {
+        return;
+    }
+    let now = tokio::time::Instant::now();
+    let mut to_broadcast: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+    let mut to_fail: Vec<[u8; ADDRESS_LEN]> = Vec::new();
+
+    for (dest, wait) in pending_path.iter_mut() {
+        match wait.phase {
+            PathPhase::AwaitingResponse { deadline } if deadline <= now => {
+                if wait.attempt < pathfinder_cfg.retries {
+                    let jitter_ms = if pathfinder_cfg.retry_jitter_ms == 0 {
+                        0
+                    } else {
+                        rand::rng().random_range(0..=pathfinder_cfg.retry_jitter_ms)
+                    };
+                    let grace = Duration::from_secs(pathfinder_cfg.retry_grace_secs)
+                        + Duration::from_millis(jitter_ms);
+                    wait.phase = PathPhase::Grace {
+                        retry_at: now + grace,
+                    };
+                } else {
+                    to_fail.push(*dest);
+                }
+            }
+            PathPhase::Grace { retry_at } if retry_at <= now => {
+                wait.attempt += 1;
+                let new_deadline = now + Duration::from_secs(pathfinder_cfg.request_timeout_secs);
+                wait.phase = PathPhase::AwaitingResponse {
+                    deadline: new_deadline,
+                };
+                to_broadcast.push(*dest);
+            }
+            _ => {}
+        }
+    }
+
+    for dest in to_broadcast {
+        broadcast_path_request(dest, transport).await;
+    }
+
+    for dest in to_fail {
+        if let Some(resolve) = pending_path.remove(&dest) {
+            let attempt = resolve.attempt;
+            // `PKT-F18`: here stood a classic fallback to the propagation node (an envelope
+            // `ver=2`). It was REMOVED, not replaced: a 1-1 message does not reach here at all
+            // (it is intercepted into secure MLS before the pathfinder), and whatever did reach
+            // here was undeliverable by construction: the recipient opens only `ver=3` (the
+            // delivery Resource, P3-D), and that is also the only envelope the live offline
+            // path `try_pq_offline_propagation` can seal. There is no path to offline from
+            // here any more, and there was none before either; only it did not say so.
+            for waiter in resolve.waiters {
+                if let Err(e) = store.outbox_mark_dead(waiter.outbox_id, "NoPath exhausted") {
+                    warn!(error = %e, outbox_id = waiter.outbox_id,
+                        "outbox_mark_dead failed on pathfinder exhaustion");
+                }
+                info!(
+                    send_id = %waiter.send_id,
+                    dest = %hex::encode(dest),
+                    attempts = attempt + 1,
+                    "pathfinder exhausted — emitting Failed{{NoPath}}"
+                );
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id: waiter.send_id,
+                        status: SendStatus::Failed {
+                            reason: "NoPath".to_string(),
+                        },
+                    },
+                );
+            }
+        }
     }
 }
