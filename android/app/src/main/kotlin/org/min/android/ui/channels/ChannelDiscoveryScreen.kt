@@ -29,7 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.uri.ChannelUri
-import org.min.android.FoundChannel
+import org.min.android.channel.FoundChannel
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.service.messageFor
@@ -40,7 +40,7 @@ import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
-import org.min.android.visibleChannels
+import org.min.android.channel.visibleChannels
 
 /**
  * CHANNEL-S4: channels this node found — heard in announces, read

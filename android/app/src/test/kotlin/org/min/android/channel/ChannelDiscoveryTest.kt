@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.channel
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.min.android.addrHex
 
 /**
  * CHANNEL-S4, arm 3: a channel from a stranger stays hidden until

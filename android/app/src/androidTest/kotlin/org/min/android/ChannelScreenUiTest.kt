@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.channel.ChannelPostView
 import org.min.android.ui.channels.ChannelContent
 import org.min.android.ui.channels.ChannelTags
 import org.min.android.ui.channels.CreateChannelDialog

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.channel
 
 /** CHANNEL-S4: one found channel, as the discovery screen shows it. */
 data class FoundChannel(

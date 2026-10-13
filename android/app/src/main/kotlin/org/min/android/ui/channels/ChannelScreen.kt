@@ -36,7 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import org.min.android.ChannelPostView
+import org.min.android.channel.ChannelPostView
 import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.service.messageFor

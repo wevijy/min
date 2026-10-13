@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.channel
 
 /** A post of a `min.channel` channel as the screen shows it. */
 data class ChannelPostView(

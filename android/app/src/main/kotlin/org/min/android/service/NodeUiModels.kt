@@ -3,13 +3,13 @@ package org.min.android.service
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
-import org.min.android.ChannelJoinState
-import org.min.android.ChannelPostView
+import org.min.android.channel.ChannelJoinState
+import org.min.android.channel.ChannelPostView
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactStore
-import org.min.android.FoundChannel
+import org.min.android.channel.FoundChannel
 import org.min.android.store.GroupRole
-import org.min.android.HostedChannel
+import org.min.android.channel.HostedChannel
 import org.min.android.store.PropagationNodeInfo
 import org.min.android.store.PropagationNodeStore
 import org.min.android.ui.chat.ChatMsg
