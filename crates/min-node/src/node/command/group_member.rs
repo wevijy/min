@@ -198,7 +198,7 @@ pub(super) async fn remove<T: Transport>(
         state.group_registry.record_outstanding(
             group_id.clone(),
             cred.clone(),
-            crate::group_session::FanoutKind::Commit(commit.clone()),
+            crate::group::session::FanoutKind::Commit(commit.clone()),
             outcome.new_epoch,
             now_ms,
         );
@@ -612,7 +612,7 @@ async fn fan_out_group_commit<T: Transport>(
         state.group_registry.record_outstanding(
             group_id.to_vec(),
             cred.clone(),
-            crate::group_session::FanoutKind::Commit(commit.clone()),
+            crate::group::session::FanoutKind::Commit(commit.clone()),
             new_epoch,
             now_ms,
         );
@@ -665,7 +665,7 @@ async fn fan_out_group_commit<T: Transport>(
 /// Moved out of the arm for the same reason as [`group_blocklist_events`]:
 /// `handle_command` cannot be set up from a test.
 fn group_roles_snapshot(
-    group_registry: &crate::group_session::GroupRegistry,
+    group_registry: &crate::group::session::GroupRegistry,
     group_id: &[u8],
     dests: &[[u8; ADDRESS_LEN]],
 ) -> (Vec<([u8; ADDRESS_LEN], u8)>, bool, u8) {
@@ -702,7 +702,7 @@ fn group_roles_snapshot(
 /// so without the extraction a green arm could assert only "it compiled",
 /// and not "the path was executed".
 fn group_blocklist_events(
-    group_registry: &crate::group_session::GroupRegistry,
+    group_registry: &crate::group::session::GroupRegistry,
     group_id: &[u8],
 ) -> Vec<NodeEvent> {
     group_registry

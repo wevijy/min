@@ -18,7 +18,7 @@ use std::collections::{HashSet, VecDeque};
 
 use zeroize::Zeroizing;
 
-use crate::group_app::GROUP_CATCHUP_MAX_AGE_MS;
+use crate::group::app::GROUP_CATCHUP_MAX_AGE_MS;
 
 /// Entries kept. A copy is taken at most `GROUP_CATCHUP_MAX_AGE_MS` after
 /// its stamp, so an entry needs to live that long: 65 536 entries hold 49 h

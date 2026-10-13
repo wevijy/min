@@ -11,7 +11,7 @@
 //! remains usable for the next valid message.
 
 use min_identity::{ADDRESS_LEN, ED25519_PUB_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_ratchet::{Identity, Session};
 
 /// Tamper the last byte of the ciphertext — it lands in the AEAD-tag region;

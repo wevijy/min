@@ -116,7 +116,7 @@ pub(super) fn wires_to_release(
     peer: [u8; ADDRESS_LEN],
     identity: &PublicIdentity,
     waiting: Vec<crate::pair::wait::WaitPayload>,
-    groups: &crate::group_session::GroupRegistry,
+    groups: &crate::group::session::GroupRegistry,
     events_tx: &Option<EventSink>,
     now_ms: i64,
     cause: Release,
@@ -129,7 +129,7 @@ pub(super) fn wires_to_release(
         };
         match (cause, counter) {
             (Release::Nack, _) => {
-                sink.note_group_nack(crate::group_nack::NackCounter::Refused, count)
+                sink.note_group_nack(crate::group::nack::NackCounter::Refused, count)
             }
             (Release::Resend, WaitCounter::DroppedGroup) => {
                 sink.note_resend(ResendCounter::DroppedGroup, count)
@@ -186,7 +186,7 @@ pub(super) fn wires_to_release(
         }
         let lens: Vec<usize> = messages.iter().map(|m| m.body.len()).collect();
         let timestamp = now_ms as f64 / 1000.0;
-        for batch in crate::group_app::catchup_batches(group_id.len(), &lens) {
+        for batch in crate::group::app::catchup_batches(group_id.len(), &lens) {
             let count = batch.len();
             let catchup = min_lxmf::GroupCatchup {
                 group_id: group_id.to_vec(),

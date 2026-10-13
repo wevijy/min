@@ -13,7 +13,7 @@
 //! so it is `#[ignore]`d and run by name.
 
 use min_identity::PrivateIdentity;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_ratchet::role_registry::{Entry, Registry, MAX_HEIR_CHAIN_DEPTH};
 
 /// How many additions the run goes through. More than both caps of the wearable form:

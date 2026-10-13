@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::group_session::GroupRegistry;
+use crate::group::session::GroupRegistry;
 use min_identity::PrivateIdentity;
 
 /// `GROUP-BLOCKLIST-NO-SNAPSHOT-FFI`. Before the fix, there was nothing to ask "who is

@@ -20,7 +20,7 @@
 //! in-flight invitations of the node. It is checked by a second test.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 /// Bring the inviter and the invitee together: the inviter creates the group,
 /// the invitee hands over a KeyPackage, the inviter returns the Welcome.

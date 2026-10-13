@@ -28,7 +28,7 @@ pub(crate) const NEEDS_BUNDLE_BYTES_MAX: usize = 4 * 1024 * 1024;
 /// How long a peer's queue lives past the last progress of its pull, as
 /// `PENDING_INVITE_TTL_MS`.
 pub(crate) const NEEDS_BUNDLE_TTL: Duration =
-    Duration::from_millis(crate::group_session::PENDING_INVITE_TTL_MS as u64);
+    Duration::from_millis(crate::group::session::PENDING_INVITE_TTL_MS as u64);
 
 /// How long one message may wait at all, progress or not.
 pub(crate) const NEEDS_BUNDLE_HARD_TTL: Duration = Duration::from_secs(24 * 60 * 60);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::group_session::GroupRegistry;
+use crate::group::session::GroupRegistry;
 use crate::roles::Role;
 use min_identity::PrivateIdentity;
 

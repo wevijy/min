@@ -19,7 +19,7 @@ use min_ratchet::prekey_rotation::{OpenedOfflineEnvelope, PREKEY_EPOCH_LEGACY};
 use min_store::Store;
 use tracing::warn;
 
-use crate::group_session::GroupRegistry;
+use crate::group::session::GroupRegistry;
 use crate::held_inbound::{MAX_HELD_PER_SENDER, MAX_HELD_SENDERS};
 
 /// Minimum spacing of two acks to one peer for a pair already held (§3.3):

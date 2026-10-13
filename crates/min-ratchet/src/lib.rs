@@ -1851,7 +1851,7 @@ impl Session {
         let other_epoch = protocol_message.epoch() != self.group.epoch();
         // SEC-1 P0: see the comment in `apply_commit`: the same panic point
         // in `process_message` for a crafted PrivateMessage with a broken AEAD tag.
-        // catch_unwind converts the panic into Err; the node handler (group_session
+        // catch_unwind converts the panic into Err; the node handler (group::session
         // F5 path) catches the Err and buffers the ct for retry after the next
         // Commit (existing flow), so there is no cascading effect.
         let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -16,7 +16,7 @@
 //!    GroupCreated (welcomed-path).
 //!
 //! Negative-case checks (single use + expired): a separate unit test
-//! in group_session::tests::f10_* (unit level).
+//! in group::session::tests::f10_* (unit level).
 
 use std::time::Duration;
 

@@ -284,7 +284,7 @@ impl GroupRegistry {
         hash: &[u8; min_lxmf::GROUP_MSG_HASH_LEN],
         cred: &[u8],
         now_ms: i64,
-    ) -> Result<crate::group_nack::Resend, crate::group_nack::NotResent> {
+    ) -> Result<crate::group::nack::Resend, crate::group::nack::NotResent> {
         self.sent_keep.take_for(group_id, hash, cred, now_ms)
     }
 

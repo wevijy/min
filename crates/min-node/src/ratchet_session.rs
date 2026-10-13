@@ -37,7 +37,7 @@
 //! - **Link.** Session lifetime is synchronized with the Link
 //!   (`on_link_closed` → [`LinkClosedOutcome`]), not "a new Link per
 //!   handshake".
-//! - **N>2.** The group wire lives in [`crate::group_session`]; here it is exactly
+//! - **N>2.** The group wire lives in [`crate::group::session`]; here it is exactly
 //!   1:1, by design, not deferred.
 //! - **Several sessions per peer = rotate.** Established + a new
 //!   BUNDLE_REQUEST = rekey slot (the peer lost its MLS state — with a live

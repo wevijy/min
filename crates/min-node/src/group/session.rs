@@ -164,7 +164,7 @@ pub fn clamp_lww_ts(ts: f64, now_secs: f64) -> f64 {
 /// Mirror of the private `my_lxmf_dest_hash` in `node.rs:3784` — the derivation
 /// of the `lxmf/delivery` Destination from `PublicIdentity`. Moved here so that
 /// `create_group` could record owner_dest_hash in `GroupEntry` without depending
-/// on node.rs (group_session is the lower layer). The failure path (Destination
+/// on node.rs (group::session is the lower layer). The failure path (Destination
 /// derivation error) yields a zero hash — defensive, mirrors node.rs.
 fn my_lxmf_dest_hash_for_owner(me: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&me.public(), "lxmf", &["delivery"])
@@ -1408,7 +1408,7 @@ pub struct GroupRegistry {
     /// `group_prejoin` survives a restart.
     identity: Option<Identity>,
     /// TASK-170 §5: group messages this process has delivered.
-    dedup: crate::group_dedup::GroupDedup,
+    dedup: crate::group::dedup::GroupDedup,
     /// `group_id` (raw bytes from `Session::group_id_bytes()`) → entry.
     groups: HashMap<Vec<u8>, GroupEntry>,
     /// `source_hash` of a future member → `(group_id, expires_at_ms)`. On an
@@ -1440,12 +1440,12 @@ pub struct GroupRegistry {
     /// waiting for the Commit that makes them one. In memory only.
     catchup_hold: crate::catchup_hold::CatchupHold,
     /// TASK-220: this node's recent group messages, kept for a NACK.
-    sent_keep: crate::group_nack::SentKeep,
+    sent_keep: crate::group::nack::SentKeep,
     /// TASK-220: messages this node gave up on, to name to their carriers.
-    nack_queue: crate::group_nack::NackQueue,
+    nack_queue: crate::group::nack::NackQueue,
     /// TASK-220: ciphertexts this node opened lately; a second copy of one
     /// is not named as lost.
-    opened: crate::group_nack::Opened,
+    opened: crate::group::nack::Opened,
     /// `ROLE-CHANGE-FANOUT-NO-RESYNC`: the per-group queue of commits that did not
     /// land but may still land (see [`DeferredCommit`]). It is re-run on
     /// every incoming commit up to a fixed point. In RAM (a mirror of
@@ -1626,7 +1626,7 @@ impl GroupRegistry {
     pub fn new() -> Self {
         Self {
             identity: None,
-            dedup: crate::group_dedup::GroupDedup::default(),
+            dedup: crate::group::dedup::GroupDedup::default(),
             groups: HashMap::new(),
             pending_invites: HashMap::new(),
             issued_keypackages: HashMap::new(),
@@ -1634,9 +1634,9 @@ impl GroupRegistry {
             outstanding_fanouts: HashMap::new(),
             buffered_app_msgs: HashMap::new(),
             catchup_hold: crate::catchup_hold::CatchupHold::default(),
-            sent_keep: crate::group_nack::SentKeep::default(),
-            nack_queue: crate::group_nack::NackQueue::default(),
-            opened: crate::group_nack::Opened::default(),
+            sent_keep: crate::group::nack::SentKeep::default(),
+            nack_queue: crate::group::nack::NackQueue::default(),
+            opened: crate::group::nack::Opened::default(),
             deferred_commits: HashMap::new(),
             deferred_by_future_epoch: 0,
             recent_welcomes: HashMap::new(),
@@ -1658,7 +1658,7 @@ impl GroupRegistry {
     #[cfg(test)]
     pub(crate) fn with_dedup_capacity(cap: usize) -> Self {
         let mut reg = Self::new();
-        reg.dedup = crate::group_dedup::GroupDedup::with_capacity(cap);
+        reg.dedup = crate::group::dedup::GroupDedup::with_capacity(cap);
         reg
     }
 

@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_node::roles::Role;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
@@ -353,7 +353,7 @@ fn short_group_text_size_on_the_wire() {
         let ct = reg
             .session_mut(&gid)
             .expect("session")
-            .encrypt(&min_node::group_app::frame_live(1_700_000_000_000, text))
+            .encrypt(&min_node::group::app::frame_live(1_700_000_000_000, text))
             .expect("encrypt");
         let signed = min_lxmf::build_mls_app_msg(&alice, dest.hash, 1_700_000_000.0, &gid, &ct);
         // TASK-170 §4: the v3 envelope under a pair is the carrier.

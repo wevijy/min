@@ -21,7 +21,7 @@
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
-use min_node::group_session::{GroupRegistry, MAX_TS_SKEW_SECS};
+use min_node::group::session::{GroupRegistry, MAX_TS_SKEW_SECS};
 use min_node::handle_incoming_group_meta;
 use min_node::roles::Role;
 use min_path::{PathEntry, PathTable};

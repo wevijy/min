@@ -355,7 +355,7 @@ const HELD_INBOUND_DRIVE_INTERVAL: Duration = Duration::from_secs(2);
 ///
 /// A join slower than this is the storage node's budget, not this term.
 const BLOCKED_SEND_TTL: Duration =
-    Duration::from_millis(crate::group_session::PENDING_INVITE_TTL_MS as u64);
+    Duration::from_millis(crate::group::session::PENDING_INVITE_TTL_MS as u64);
 
 /// `QUEUE-3`: how many addressees we hold in the fast RAM queue of 1-1 messages awaiting an
 /// Established session.
@@ -805,7 +805,7 @@ fn lp_matches_pending_handshake(
 /// arm, no benefit to moving them).
 struct NodeLoopState {
     paths: PathState,
-    group_registry: crate::group_session::GroupRegistry,
+    group_registry: crate::group::session::GroupRegistry,
     store: min_store::Store,
     link_registry: LinkRegistry,
     ratchet_registry: RatchetRegistry,
@@ -1130,10 +1130,10 @@ pub async fn node_loop<T: Transport>(
                 crate::nonce_cache::DEFAULT_TTL_MS,
                 crate::nonce_cache::DEFAULT_CAPACITY,
             );
-            let mut group_registry = crate::group_session::GroupRegistry::new();
+            let mut group_registry = crate::group::session::GroupRegistry::new();
             // TASK-252: group state a dead run journaled while locked.
             let mut store = store;
-            crate::group_session::GroupRegistry::apply_journal(&me_boot, &mut store);
+            crate::group::session::GroupRegistry::apply_journal(&me_boot, &mut store);
             let group_restore = group_registry.restore_from_store(&me_boot, &store);
             (
                 store,

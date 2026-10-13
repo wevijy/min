@@ -14,7 +14,7 @@
 use min_identity::ADDRESS_LEN;
 use min_ratchet::pair_registry::SenderTrust;
 
-use crate::group_session::OUTSTANDING_EXPIRE_MS;
+use crate::group::session::OUTSTANDING_EXPIRE_MS;
 
 /// Bytes held per node. An assumption, not a derivation (§11).
 pub const GROUP_CATCHUP_HOLD_BYTES_MAX: usize = 4 * 1024 * 1024;

@@ -753,7 +753,7 @@ pub enum NodeEvent {
         /// `true` if a Member may invite; `false` for a closed or unknown group.
         open: bool,
         /// `GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5: our own invite-
-        /// authorized role right now (wire byte, [`crate::group_session::GroupRegistry::own_invite_role`]).
+        /// authorized role right now (wire byte, [`crate::group::session::GroupRegistry::own_invite_role`]).
         /// An admin by record whose certificate has not landed yet reads as
         /// `Member` — UI greys the invite affordance instead of offering one
         /// the node will refuse.
@@ -762,7 +762,7 @@ pub enum NodeEvent {
         /// ([`GroupRegistry::only_inviter_vouches`]). `false` for an unknown
         /// group.
         ///
-        /// [`GroupRegistry::only_inviter_vouches`]: crate::group_session::GroupRegistry::only_inviter_vouches
+        /// [`GroupRegistry::only_inviter_vouches`]: crate::group::session::GroupRegistry::only_inviter_vouches
         only_inviter_vouches: bool,
     },
     /// GROUP-FS F10 S1: ack emit after a successful `BlockGroupMember`.
@@ -1670,7 +1670,7 @@ pub enum NodeCommand {
         member_dest_hash: [u8; ADDRESS_LEN],
     },
     /// GROUP-FS F10 S4: generate a 32-byte QR invite token for an existing
-    /// group. node_loop calls [`crate::group_session::GroupRegistry::generate_invite_token`]
+    /// group. node_loop calls [`crate::group::session::GroupRegistry::generate_invite_token`]
     /// → emits `InviteTokenGenerated{group_id, token}`. The UI builds the QR-URL
     /// `min://invite?gid=<gid_hex>&inviter=<self_dest_hex>&token=<token_hex>`.
     /// Unknown group ⇒ silent log.
@@ -1713,7 +1713,7 @@ pub enum NodeCommand {
     },
     /// GROUP-ROLES S4: an admin action changing a member's role (promote/demote).
     /// node_loop calls
-    /// [`crate::group_session::GroupRegistry::change_role`] — GroupContextExtensions
+    /// [`crate::group::session::GroupRegistry::change_role`] — GroupContextExtensions
     /// commit with the new role registry — emits `GroupRoleChanged` for each
     /// role that changed (a demoted co-owner takes the admins they granted with them) and
     /// sends the commit to the remaining members with a retry queue, like any

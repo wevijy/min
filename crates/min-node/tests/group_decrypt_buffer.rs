@@ -12,7 +12,7 @@
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 /// LXMF delivery dest: the owner pin a joiner records from the owner binding.
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
@@ -209,7 +209,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
     alice_reg.record_outstanding(
         gid.clone(),
         out_c.new_member_credential.clone(),
-        min_node::group_session::FanoutKind::Welcome(out_c.welcome_bytes.as_slice().into()),
+        min_node::group::session::FanoutKind::Welcome(out_c.welcome_bytes.as_slice().into()),
         out_c.new_epoch,
         1_000,
     );
@@ -217,7 +217,7 @@ fn ack_outstanding_clears_after_app_msg_at_new_epoch() {
         alice_reg.record_outstanding(
             gid.clone(),
             cred.clone(),
-            min_node::group_session::FanoutKind::Commit(out_c.commit_bytes.as_slice().into()),
+            min_node::group::session::FanoutKind::Commit(out_c.commit_bytes.as_slice().into()),
             out_c.new_epoch,
             1_000,
         );

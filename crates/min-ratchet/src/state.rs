@@ -94,7 +94,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Snapshot, RatchetError> {
     // BEFORE the loop reaches truncation and returns an honest `Err`.
     //
     // The same technique and the same class as the already-fixed `d33085b`
-    // (`ENTRY_MAP_REC_MIN_LEN` in `min-node/src/group_session.rs`): the minimal
+    // (`ENTRY_MAP_REC_MIN_LEN` in `min-node/src/group/session.rs`): the minimal
     // entry is two `u32` zero-length prefixes, that is 8 bytes, and more than
     // `bytes.len() / 8` entries physically cannot fit into the buffer.
     let mut map = HashMap::with_capacity(map_count.min(bytes.len() / MAP_REC_MIN_LEN));

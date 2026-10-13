@@ -4,7 +4,7 @@
 //!
 //! A refinement of the premise. 'They accept `target_dest` without a membership check' is
 //! a **deliberate construction**, not a defect: the comment at the very place
-//! (`group_session.rs`, `apply_member_block`) says 'the blocked one is usually a
+//! (`group/session.rs`, `apply_member_block`) says 'the blocked one is usually a
 //! non-member of the group — a kp_req spammer', and `is_blocked_anywhere` exists precisely
 //! for it. A membership check of the target would break the very thing the block is
 //! written for.
@@ -16,7 +16,7 @@
 //! is signed and applied by EVERY member, on each device.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 const T0: i64 = 1_000;
 /// How many foreign addresses the owner blocks.
@@ -89,10 +89,10 @@ fn blocking_strangers_does_not_grow_the_group_blob_without_bound() {
     // 6356 → 14804 B after) are named in the assert message below — printing them
     // separately is not allowed, `print_stdout` is a gate error in this tree.
     assert!(
-        blocked_len <= min_node::group_session::MAX_LWW_TABLE_ENTRIES,
+        blocked_len <= min_node::group::session::MAX_LWW_TABLE_ENTRIES,
         "the blocked table grew to {blocked_len} records at the ceiling {} \
          (blob {blob_before} → {blob_after} bytes)",
-        min_node::group_session::MAX_LWW_TABLE_ENTRIES,
+        min_node::group::session::MAX_LWW_TABLE_ENTRIES,
     );
 
     // A fresh block must be IN the table: the cap evicts the old one, and does not

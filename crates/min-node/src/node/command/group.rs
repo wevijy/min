@@ -147,7 +147,7 @@ pub(super) async fn send_message<T: Transport>(
     // TASK-170 §5: stamped once, here; every copy carries it and the
     // outgoing history row takes the same time.
     let msg_ts_ms = clock.unix_ms_i64();
-    let encrypted = session.encrypt(&crate::group_app::frame_live(msg_ts_ms, &plaintext));
+    let encrypted = session.encrypt(&crate::group::app::frame_live(msg_ts_ms, &plaintext));
     if let Some(sink) = events_tx.as_ref() {
         sink.note_group_mls_encrypted();
     }
@@ -697,7 +697,7 @@ pub(super) async fn answer_invite<T: Transport>(
         .group_registry
         .answer_group_invite(me, &sender, accept, &mut state.store, now_ms)
     {
-        Ok(crate::group_session::InviteAnswer::Joined(out)) => {
+        Ok(crate::group::session::InviteAnswer::Joined(out)) => {
             let joined = crate::node::finish_join(
                 events_tx,
                 &mut state.store,
@@ -748,13 +748,13 @@ pub(super) async fn answer_invite<T: Transport>(
                 );
             }
         }
-        Ok(crate::group_session::InviteAnswer::Refused) => {
+        Ok(crate::group::session::InviteAnswer::Refused) => {
             tracing::info!(
                 sender = %hex::encode(sender),
                 "unpinned invitation declined by the user",
             );
         }
-        Ok(crate::group_session::InviteAnswer::Unknown) => {
+        Ok(crate::group::session::InviteAnswer::Unknown) => {
             tracing::debug!(
                 sender = %hex::encode(sender),
                 "AnswerGroupInvite: no question waiting — expired or already answered",

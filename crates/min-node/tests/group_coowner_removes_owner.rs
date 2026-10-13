@@ -14,7 +14,7 @@
 //! exactly as `node.rs` calls it.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::{
+use min_node::group::session::{
     GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut,
 };
 use min_node::roles::Role;

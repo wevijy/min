@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::{Config, TransportMode};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_node::roles::Role;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;

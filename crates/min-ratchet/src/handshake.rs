@@ -38,7 +38,7 @@
 //!   `RATCHET_PENDING_TTL` (30 s) in `RatchetRegistry::gc_expired`.
 //! - **Link.** The session lifetime is synchronized with the Link there
 //!   (`on_link_closed`), not "a new Link per handshake".
-//! - **N>2.** The group wire — `min-node::group_session` on top of
+//! - **N>2.** The group wire — `min-node::group::session` on top of
 //!   `Session::create_group`/`join_from_welcome`.
 //!
 //! ⚠️ The one-time use of a KeyPackage is ensured NOT by `KeyPackageIn::validate`

@@ -20,7 +20,7 @@
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_node::handle_incoming_group_meta;
 use min_path::PathTable;
 use min_transport::{Transport, TransportAddr};

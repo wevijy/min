@@ -36,7 +36,7 @@
 //! Run: `cargo test -p min-node --test group_deferred_queue_eviction`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
-use min_node::group_session::{GroupRegistry, HandleCommitOut};
+use min_node::group::session::{GroupRegistry, HandleCommitOut};
 use min_node::roles::Role;
 
 const T0: i64 = 1_000;

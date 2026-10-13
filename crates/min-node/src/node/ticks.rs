@@ -1421,12 +1421,12 @@ pub(super) async fn on_group_pending<T: Transport>(
     let retry_burst: std::collections::HashMap<(Vec<u8>, u64), RetryBurstParts> = retries
         .iter()
         .filter_map(|r| {
-            let crate::group_session::FanoutKind::Welcome(w) = &r.kind else {
+            let crate::group::session::FanoutKind::Welcome(w) = &r.kind else {
                 return None;
             };
             let (newcomer_dest, _) = member_delivery(&state.paths.path_table, &r.target_cred)?;
             let commit = retries.iter().find_map(|o| match &o.kind {
-                crate::group_session::FanoutKind::Commit(c)
+                crate::group::session::FanoutKind::Commit(c)
                     if o.group_id == r.group_id && o.target_epoch == r.target_epoch =>
                 {
                     Some(c.clone())
@@ -1446,7 +1446,7 @@ pub(super) async fn on_group_pending<T: Transport>(
             let mut joined: Vec<[u8; ADDRESS_LEN]> = Vec::new();
             let mut queued: Vec<[u8; ADDRESS_LEN]> = Vec::new();
             for o in retries.iter().filter(|o| {
-                matches!(o.kind, crate::group_session::FanoutKind::Commit(_))
+                matches!(o.kind, crate::group::session::FanoutKind::Commit(_))
                     && o.group_id == r.group_id
                     && o.target_epoch == r.target_epoch
             }) {
@@ -1521,13 +1521,13 @@ pub(super) async fn on_group_pending<T: Transport>(
                 // that now belongs to the assembler. Removed: the assembler
                 // answers with the same refusal, only with the length, cap and a
                 // counter, and the retry is still skipped.
-                crate::group_session::FanoutKind::Welcome(w) => min_lxmf::build_mls_welcome(
+                crate::group::session::FanoutKind::Welcome(w) => min_lxmf::build_mls_welcome(
                     me,
                     dest_hash,
                     clock.unix_ms_i64() as f64 / 1000.0,
                     w,
                 ),
-                crate::group_session::FanoutKind::Commit(c) => min_lxmf::build_mls_commit(
+                crate::group::session::FanoutKind::Commit(c) => min_lxmf::build_mls_commit(
                     me,
                     dest_hash,
                     clock.unix_ms_i64() as f64 / 1000.0,
@@ -1564,8 +1564,8 @@ pub(super) async fn on_group_pending<T: Transport>(
             peer = %hex::encode(dest_hash),
             group = %hex::encode(&retry.group_id),
             kind = match retry.kind {
-                crate::group_session::FanoutKind::Welcome(_) => "welcome",
-                crate::group_session::FanoutKind::Commit(_) => "commit",
+                crate::group::session::FanoutKind::Welcome(_) => "welcome",
+                crate::group::session::FanoutKind::Commit(_) => "commit",
             },
             "F6 S3 retry: fan-out repeat",
         );

@@ -159,7 +159,7 @@ mod queue1_blocked_send_drops {
                 pending_path: HashMap::new(),
                 pending_path_answers: HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store,
             link_registry: crate::link::state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
@@ -897,7 +897,7 @@ mod node_helper_tests {
                 pending_path: std::collections::HashMap::new(),
                 pending_path_answers: std::collections::HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: crate::link::state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
@@ -4469,7 +4469,7 @@ mod delivery_tick_establish_tests {
                 pending_path: std::collections::HashMap::new(),
                 pending_path_answers: std::collections::HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
@@ -4849,7 +4849,7 @@ mod prekey_rotation_tick_tests {
                 pending_path: std::collections::HashMap::new(),
                 pending_path_answers: std::collections::HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
@@ -5202,7 +5202,7 @@ mod queue_rebuild_refuses_multi_file {
                 pending_path: HashMap::new(),
                 pending_path_answers: HashMap::new(),
             },
-            group_registry: crate::group_session::GroupRegistry::new(),
+            group_registry: crate::group::session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
             link_registry: LinkRegistry::new(),
             ratchet_registry: RatchetRegistry::new(my_dest),
@@ -6606,7 +6606,7 @@ mod role_change_delivery {
     use super::queue_rebuild_refuses_multi_file::minimal_state;
     use super::*;
     use crate::clock::Clock;
-    use crate::group_session::{GroupRegistry, HandleKpRespOut};
+    use crate::group::session::{GroupRegistry, HandleKpRespOut};
     use crate::roles::Role;
     use min_identity::{Destination, PrivateIdentity};
     use min_packet::DataPacket;
@@ -7324,7 +7324,7 @@ fn a_group_message_from_the_future_is_stored_at_our_clock() {
 /// TASK-170 §5: pushing out a young dedup entry is counted.
 mod group_dedup_eviction_tests {
     use super::{deliver_group_message, EventSink, GroupSpool};
-    use crate::group_session::GroupRegistry;
+    use crate::group::session::GroupRegistry;
     use crate::Metrics;
     use min_identity::ADDRESS_LEN;
     use std::sync::Arc;
@@ -8402,7 +8402,7 @@ mod pair_carry_direct_tests {
         fn group_with_bob(&mut self) -> Vec<u8> {
             let now = Clock::real().unix_ms_i64();
             let gid = self.invite_bob();
-            let kp = crate::group_session::GroupRegistry::new()
+            let kp = crate::group::session::GroupRegistry::new()
                 .handle_kp_request(&self.bob, self.alice_dest.hash, now)
                 .expect("kp_req");
             self.state
@@ -9486,7 +9486,7 @@ mod pair_carry_direct_tests {
         let gid = scene.group_with_bob();
         let session = scene.state.group_registry.session_mut(&gid).expect("group");
         let mut encrypt = |len: usize| {
-            let framed = crate::group_app::frame_live(1, &vec![0x5A; len]);
+            let framed = crate::group::app::frame_live(1, &vec![0x5A; len]);
             session.encrypt(&framed).expect("encrypt").len()
         };
         let cap = min_lxmf::MAX_GROUP_MSG_BYTES as usize;
@@ -9513,7 +9513,7 @@ mod pair_carry_direct_tests {
             }],
         };
         assert_eq!(
-            crate::group_app::catchup_batches(gid.len(), &[longest]).len(),
+            crate::group::app::catchup_batches(gid.len(), &[longest]).len(),
             1
         );
         min_lxmf::build_group_catchup(&scene.alice, scene.bob_dest.hash, 1.0, &catchup)
@@ -9884,7 +9884,7 @@ mod pair_carry_direct_tests {
         scene.group_message_under_the_pair().await;
         scene.bob_says(b"still here").await;
         let life = tokio::time::Instant::now();
-        scene.state.group_registry = crate::group_session::GroupRegistry::new();
+        scene.state.group_registry = crate::group::session::GroupRegistry::new();
         scene.judge(life + PAIR_PROOF_WAIT).await;
         let m = scene.metrics.snapshot();
         assert_eq!(
@@ -11075,7 +11075,7 @@ mod bundle_relay_node_tests {
             .create_group(&node.me, &dests, &mut node.state.store, now)
             .expect("create_group");
         for (member, dest) in members {
-            let kp = crate::group_session::GroupRegistry::new()
+            let kp = crate::group::session::GroupRegistry::new()
                 .handle_kp_request(member, node.dest.hash, now)
                 .expect("kp_req");
             node.state

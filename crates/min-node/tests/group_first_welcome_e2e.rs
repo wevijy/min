@@ -16,7 +16,7 @@
 //!   `group_id`** — proof that the group_id survives the Welcome wire
 //!   round-trip and both sides read the same MLS group state.
 //!
-//! The encrypt/decrypt capability is proven in `group_session::tests::
+//! The encrypt/decrypt capability is proven in `group::session::tests::
 //! full_2node_create_kp_welcome_flow` (direct registry API), not repeated
 //! here (capability ≠ wire integrity; these are different test axes).
 

@@ -11,7 +11,7 @@
 //! `group_live_stamp.rs`.
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
     min_identity::Destination::single_input(&id.public(), "lxmf", &["delivery"])

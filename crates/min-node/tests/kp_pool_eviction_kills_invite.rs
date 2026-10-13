@@ -10,13 +10,13 @@
 //! advanced the epoch and counts the victim as a member, while the victim's invitation dies
 //! silently.
 //!
-//! The comment at `group_session.rs:2113-2126` describes this same refusal in
+//! The comment at `group/session.rs:2113-2126` describes this same refusal in
 //! its **self-inflicted** form (the inviter retrying every 5 s), and the fix
 //! "memo per source" covers only that: each source has its own cap,
 //! while the attacker wins by the number of sources.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 const T0: i64 = 1_000;
 

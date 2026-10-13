@@ -24,7 +24,7 @@
 //!      credentials`, in which Bob is no longer present).
 //!
 //! Forward secrecy + backward are proven in the unit tests `remove_member_*` in
-//! `crates/min-node/src/group_session.rs` (at the crypto level via the direct
+//! `crates/min-node/src/group/session.rs` (at the crypto level via the direct
 //! Session API). Here — the wire level: Commit fan-out + epoch advance.
 
 use std::time::Duration;

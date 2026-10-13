@@ -18,7 +18,7 @@
 //! known to us.
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::{GroupRegistry, GroupRegistryError};
+use min_node::group::session::{GroupRegistry, GroupRegistryError};
 
 /// LXMF delivery dest: the owner dest a joiner reads from the owner binding.
 fn lxmf_dest(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {

@@ -13,7 +13,7 @@
 //!   owner binding, so no join produces an owner=None entry any more.
 
 use min_identity::ADDRESS_LEN;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 fn make_store(tag: &str) -> min_store::Store {
     let dir = std::env::temp_dir().join(format!(

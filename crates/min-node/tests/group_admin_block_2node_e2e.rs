@@ -15,7 +15,7 @@
 //! The block is NOT per-node-local: GROUP-ROLES S6c distributes the action, signed
 //! as a `min:member_block`, and reconciles the per-target copies with an LWW register. This scene
 //! checks the local effect of the block (kp_req / add_member); wire sync is
-//! covered by separate tests in `group_session.rs`.
+//! covered by separate tests in `group/session.rs`.
 
 use std::time::Duration;
 

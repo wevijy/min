@@ -41,7 +41,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_packet::{DataPacket, CONTEXT_NONE};
 use std::collections::{BTreeMap, BTreeSet};
 

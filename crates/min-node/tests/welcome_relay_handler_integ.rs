@@ -9,7 +9,7 @@
 
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::events::LxmfOutcome;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 use min_node::node::handle_incoming_group_meta_paired;
 use min_path::{PathEntry, PathTable};
 use min_transport::{Transport, TransportAddr};
@@ -748,7 +748,7 @@ async fn a_carried_welcome_survives_the_fragment_carrier() {
     let data: Vec<&[u8]> = burst.chunks(chunk_len).collect();
     // Parity — as in `send_group_meta_segmented`: XOR of the parts, padded
     // with zeros to full width. The rule "the last part of three or more is
-    // parity" belongs to the product (`group_session::data_parts`), and
+    // parity" belongs to the product (`group::session::data_parts`), and
     // sending the segmentation without it would hand the receiver a truncated wire.
     let parity = {
         let mut acc = vec![0u8; chunk_len];

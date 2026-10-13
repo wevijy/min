@@ -28,7 +28,7 @@ pub(super) fn accept_welcome(
     store: &mut min_store::Store,
     me: &PrivateIdentity,
     path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     welcome_bytes: &[u8],
     source_hash: [u8; ADDRESS_LEN],
 ) -> Option<(Vec<u8>, u64)> {
@@ -53,8 +53,8 @@ pub(super) fn accept_welcome(
     // outcome. A Welcome whose signer no QR pin names is held and the user is
     // asked; `receive_welcome` decides which of the two this is.
     match group_registry.receive_welcome(me, welcome_bytes, source_hash, store, now_ms) {
-        Ok(crate::group_session::ReceivedWelcome::Offered(offer))
-        | Ok(crate::group_session::ReceivedWelcome::Superseded(offer)) => {
+        Ok(crate::group::session::ReceivedWelcome::Offered(offer))
+        | Ok(crate::group::session::ReceivedWelcome::Superseded(offer)) => {
             emit(
                 tx,
                 NodeEvent::GroupInviteOffered {
@@ -68,7 +68,7 @@ pub(super) fn accept_welcome(
             // No ack: the sender learns nothing until the user answers.
             None
         }
-        Ok(crate::group_session::ReceivedWelcome::Refused { refused_senders }) => {
+        Ok(crate::group::session::ReceivedWelcome::Refused { refused_senders }) => {
             emit(
                 tx,
                 NodeEvent::GroupInvitesRefused {
@@ -77,7 +77,7 @@ pub(super) fn accept_welcome(
             );
             None
         }
-        Ok(crate::group_session::ReceivedWelcome::Joined(out)) => {
+        Ok(crate::group::session::ReceivedWelcome::Joined(out)) => {
             finish_join(tx, store, me, path_table, group_registry, *out, source_hash)
         }
         Err(e) => {
@@ -99,8 +99,8 @@ pub(super) fn finish_join(
     store: &mut min_store::Store,
     me: &PrivateIdentity,
     path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
-    out: crate::group_session::HandleWelcomeOut,
+    group_registry: &mut crate::group::session::GroupRegistry,
+    out: crate::group::session::HandleWelcomeOut,
     source_hash: [u8; ADDRESS_LEN],
 ) -> Option<(Vec<u8>, u64)> {
     // `F4-PREJOIN`: the join spent the init key and removed the TOFU pin. If not
@@ -184,7 +184,7 @@ pub(super) fn finish_join(
 pub(crate) struct GroupMetaCtx<'a> {
     pub(super) store: &'a mut min_store::Store,
     pub(super) path_table: &'a PathTable,
-    pub(super) group_registry: &'a mut crate::group_session::GroupRegistry,
+    pub(super) group_registry: &'a mut crate::group::session::GroupRegistry,
     pub(super) blocked_sends: &'a mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     /// TASK-219: the «background delivery» toggle a group message on a
     /// locked store honors, as a 1-1 one does.
@@ -235,7 +235,7 @@ pub async fn handle_incoming_group_meta<T: Transport>(
     me: &PrivateIdentity,
     transport: &T,
     path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     lxmf: &crate::events::LxmfOutcome,
     // ANNOUNCE-A5: the queue of sends held until the bundle pull.
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
@@ -268,7 +268,7 @@ pub async fn handle_incoming_group_meta_paired<T: Transport>(
     me: &PrivateIdentity,
     transport: &T,
     path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     pairs: &mut min_ratchet::pair_registry::PairRegistry,
     lxmf: &crate::events::LxmfOutcome,
     blocked_sends: &mut std::collections::HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
@@ -638,7 +638,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 group_registry.record_outstanding(
                     out.group_id.clone(),
                     out.new_member_credential.clone(),
-                    crate::group_session::FanoutKind::Welcome(out.welcome_bytes.as_slice().into()),
+                    crate::group::session::FanoutKind::Welcome(out.welcome_bytes.as_slice().into()),
                     out.new_epoch,
                     now_ms,
                 );
@@ -648,7 +648,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                     group_registry.record_outstanding(
                         out.group_id.clone(),
                         cred.clone(),
-                        crate::group_session::FanoutKind::Commit(commit.clone()),
+                        crate::group::session::FanoutKind::Commit(commit.clone()),
                         out.new_epoch,
                         now_ms,
                     );
@@ -678,7 +678,10 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                     "GROUP-FS F4: kp_resp without pending-invite — silent drop",
                 );
             }
-            Err(crate::group_session::GroupRegistryError::InviteTooLarge { group_id, refused }) => {
+            Err(crate::group::session::GroupRegistryError::InviteTooLarge {
+                group_id,
+                refused,
+            }) => {
                 report_invite_too_large(tx, group_id, sender_dest, refused);
             }
             Err(e) => warn!(error = ?e, "handle_kp_response failed"),
@@ -876,7 +879,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                                 &sender_cred,
                             );
                             senders.push(sender_cred.clone());
-                            let Some((msg_ts_ms, body)) = crate::group_app::parse_live(&plaintext)
+                            let Some((msg_ts_ms, body)) = crate::group::app::parse_live(&plaintext)
                             else {
                                 warn_unframed(&out.group_id, carrier);
                                 continue;
@@ -932,7 +935,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                     "GROUP-FS F6: commit for an unknown group / malformed — silent drop",
                 );
             }
-            Err(crate::group_session::GroupRegistryError::PastEpoch { group_id, epoch }) => {
+            Err(crate::group::session::GroupRegistryError::PastEpoch { group_id, epoch }) => {
                 // TASK-259: a retry of a Commit this node is past — its ack
                 // was lost. Ack again to the deliverer, if it is a member,
                 // or it retries the Commit until the entry expires.
@@ -1284,7 +1287,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
             // replayer cannot forge it; convergence + replay drop).
             // ROLE-LWW-TS-ATTACKER-CHOSEN: the same ceiling as for role_change
             // — otherwise one block with `ts = 1e18` would not be cleared by any unblock.
-            crate::group_session::clamp_lww_ts(lxmf.timestamp, now_f64),
+            crate::group::session::clamp_lww_ts(lxmf.timestamp, now_f64),
             store,
         ) {
             Ok(Some(applied_blocked)) => {
@@ -1452,7 +1455,7 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
                 // TASK-208: the author is the MLS sender, not the carrier.
                 let author =
                     resolve_author(group_registry, path_table, &app.group_id, &sender_cred);
-                let Some((msg_ts_ms, body)) = crate::group_app::parse_live(&plaintext) else {
+                let Some((msg_ts_ms, body)) = crate::group::app::parse_live(&plaintext) else {
                     warn_unframed(&app.group_id, lxmf.source_hash);
                     return true;
                 };
@@ -1530,9 +1533,9 @@ pub(super) async fn dispatch_group_meta_fields<T: Transport>(
         // TASK-245 step 4: a catch-up a node kept may be as old as the
         // node keeps it.
         let max_age_ms = if from_storage_node {
-            crate::group_app::GROUP_CATCHUP_STORED_MAX_AGE_MS
+            crate::group::app::GROUP_CATCHUP_STORED_MAX_AGE_MS
         } else {
-            crate::group_app::GROUP_CATCHUP_MAX_AGE_MS
+            crate::group::app::GROUP_CATCHUP_MAX_AGE_MS
         };
         receive_group_catchup(
             clock,
@@ -1628,12 +1631,12 @@ pub(super) async fn send_group_nacks<T: Transport>(
     me: &PrivateIdentity,
     transport: &T,
     path_table: &PathTable,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     store: &mut min_store::Store,
     push: &mut MetaResourcePush<'_>,
 ) {
-    use crate::group_nack::NackCounter;
+    use crate::group::nack::NackCounter;
     let note = |counter: NackCounter, count: usize| {
         if let Some(sink) = tx.as_ref().filter(|_| count > 0) {
             sink.note_group_nack(counter, count);
@@ -1702,12 +1705,12 @@ pub(super) async fn resend_on_group_nack<T: Transport>(
     transport: &T,
     source: Option<&([u8; ADDRESS_LEN], PublicIdentity)>,
     nack: &min_lxmf::GroupNack,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
     store: &mut min_store::Store,
     push: &mut MetaResourcePush<'_>,
 ) {
-    use crate::group_nack::NackCounter;
+    use crate::group::nack::NackCounter;
     use crate::pair::wait::WaitPayload;
     let note = |counter: NackCounter, count: usize| {
         if let Some(sink) = tx.as_ref().filter(|_| count > 0) {
@@ -1807,7 +1810,7 @@ pub(super) fn receive_group_catchup(
     tx: &Option<EventSink>,
     spool: GroupSpool<'_>,
     store: &mut min_store::Store,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     pairs: &min_ratchet::pair_registry::PairRegistry,
     lxmf: &crate::events::LxmfOutcome,
     catchup: &min_lxmf::GroupCatchup,
@@ -1840,7 +1843,7 @@ pub(super) fn receive_group_catchup(
     if fresh.is_empty() {
         return;
     }
-    let dedup_oldest_ms = now_ms.saturating_sub(crate::group_app::GROUP_CATCHUP_MAX_AGE_MS);
+    let dedup_oldest_ms = now_ms.saturating_sub(crate::group::app::GROUP_CATCHUP_MAX_AGE_MS);
     let past_dedup = fresh
         .iter()
         .filter(|m| m.msg_ts_ms < dedup_oldest_ms)
@@ -1911,7 +1914,7 @@ pub(super) fn receive_group_catchup(
 /// carried by `source`, once each.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn deliver_catchup(
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     store: &mut min_store::Store,
     tx: &Option<EventSink>,
     spool: GroupSpool<'_>,
@@ -1951,11 +1954,11 @@ pub(super) fn release_held_catchups(
     tx: &Option<EventSink>,
     spool: GroupSpool<'_>,
     store: &mut min_store::Store,
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     group_id: &[u8],
 ) {
     let now_ms = clock.unix_ms_i64();
-    let oldest_ms = now_ms.saturating_sub(crate::group_app::GROUP_CATCHUP_MAX_AGE_MS);
+    let oldest_ms = now_ms.saturating_sub(crate::group::app::GROUP_CATCHUP_MAX_AGE_MS);
     for held in group_registry.release_held_catchups(group_id) {
         if held.msg_ts_ms < oldest_ms {
             if let Some(sink) = tx.as_ref() {
@@ -1983,7 +1986,7 @@ pub(super) fn release_held_catchups(
 /// proof `learn_member_credentials` takes its pairs from. The LXMF carrier
 /// is never one: any member can forward another member's ciphertext.
 fn resolve_author(
-    group_registry: &crate::group_session::GroupRegistry,
+    group_registry: &crate::group::session::GroupRegistry,
     path_table: &PathTable,
     group_id: &[u8],
     sender_cred: &[u8],
@@ -1994,7 +1997,7 @@ fn resolve_author(
 }
 
 /// TASK-170 §5, hard cutover (§8): a group plaintext without the live frame
-/// (`group_app`) is not read.
+/// (`group::app`) is not read.
 /// TASK-170 §5, step 5: the one delivery of a group message, on every path
 /// that emits `GroupMessageReceived`. A repeat — remembered by this process,
 /// or already a row from before a restart — gets neither a row nor an
@@ -2011,7 +2014,7 @@ fn resolve_author(
 /// known author also names that sender's earlier unknown rows.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn deliver_group_message(
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     store: &min_store::Store,
     tx: &Option<EventSink>,
     spool: GroupSpool<'_>,
@@ -2022,7 +2025,7 @@ pub(super) fn deliver_group_message(
     body: Vec<u8>,
     now_ms: i64,
 ) -> bool {
-    use crate::group_dedup::Sighting;
+    use crate::group::dedup::Sighting;
     // Before the dedup: a repeat that comes with a known author still names
     // the row its first copy left without one.
     if let Some(author) = author {
@@ -2092,7 +2095,7 @@ pub(super) fn warn_unframed(group_id: &[u8], carrier: [u8; ADDRESS_LEN]) {
 /// from a member other than the inviter confirms a group we joined; the
 /// UI hears it once through `GroupLivenessConfirmed`.
 pub(super) fn note_group_sender(
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     group_id: &[u8],
     sender_cred: &[u8],
     store: &mut min_store::Store,

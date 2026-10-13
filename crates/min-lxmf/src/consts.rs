@@ -264,7 +264,7 @@ pub const MAX_WELCOME_BYTES: u64 = 8192;
 /// `min_crypto::pair_envelope::seal`, and the cap is exactly the bound of the allocation that such
 /// a
 /// packet can request. The carrier has its own intake: fragment assembly is limited by the
-/// number of parts and the number of buffers (`MAX_FRAG_BUFS` in `group_session.rs`), and
+/// number of parts and the number of buffers (`MAX_FRAG_BUFS` in `group/session.rs`), and
 /// a Resource requires an established Link and declares its length in advance. Raising
 /// the single-packet cap because of large groups would mean paying for them with the
 /// side that has nothing to do with groups.
@@ -420,7 +420,7 @@ pub const MAX_GROUP_META_FRAG_CHUNK_BYTES: u64 = 512;
 /// constant is that bound named, so widening the type to `u16` does not
 /// silently raise it to 65 535. Decode refuses a larger `total`, encode
 /// mirrors it. The aggregate budget across cuts lives in the reassembler
-/// (`group_session.rs`).
+/// (`group/session.rs`).
 pub const MAX_GROUP_META_FRAG_PARTS: u16 = 1024;
 
 /// Cap of the quote length at ENCODE (characters, char-safe: we do not break UTF-8).

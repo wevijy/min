@@ -21,14 +21,14 @@
 //! synthetic one of known length, and the MLS overheads are already pinned separately
 //! (`ratchet_session::secure_path_overhead_is_measured`: 145..=146 B over the
 //! open body, the upper bound = `MLS_APP_OVERHEAD_MAX`). This keeps the measurement
-//! non-circular and independent of `group_session.rs`.
+//! non-circular and independent of `group/session.rs`.
 
 /// TASK-170 §4: the budget carrier is the v3 envelope under a pair.
 fn identity_encrypt(recipient: &min_identity::PublicIdentity, plain: &[u8]) -> Vec<u8> {
     min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], plain)
 }
 use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
-use min_node::group_app::GROUP_APP_HEADER_LEN;
+use min_node::group::app::GROUP_APP_HEADER_LEN;
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
 
 /// LXMF header: `destination_hash ‖ source_hash ‖ ed25519_signature`.

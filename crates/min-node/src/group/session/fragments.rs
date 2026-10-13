@@ -13,7 +13,7 @@ impl GroupRegistry {
         msg_ts_ms: i64,
         body: &[u8],
         now_ms: i64,
-    ) -> crate::group_dedup::Sighting {
+    ) -> crate::group::dedup::Sighting {
         self.dedup
             .sight(group_id, sender_key, msg_ts_ms, body, now_ms)
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::group_session::{FanoutKind, GroupRegistry, OUTSTANDING_RETRY_MIN_MS};
+use crate::group::session::{FanoutKind, GroupRegistry, OUTSTANDING_RETRY_MIN_MS};
 use crate::roles::Role;
 use min_identity::PrivateIdentity;
 use min_transport::{Transport, TransportAddr, TransportEvent};

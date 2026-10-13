@@ -188,9 +188,9 @@ pub(super) fn is_segmentable_group_meta(m: &min_lxmf::LxmfMessage) -> bool {
 /// sender. Strangers all together can take half of `MAX_FRAG_PARTS_DECLARED` = 64 × 255 declared
 /// parts ≤ `MAX_GROUP_META_FRAG_CHUNK_BYTES`, that is, up to ~4 MB against `MAX_HELD_BYTES`
 /// = 1 MB of the hold queue, and 4 splits per sender
-/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, constants in `group_session.rs`).
+/// (`GROUP-FRAGMENT-BUFFER-EXHAUSTION`, constants in `group/session.rs`).
 pub(super) fn absorb_frag_before_hold(
-    group_registry: &mut crate::group_session::GroupRegistry,
+    group_registry: &mut crate::group::session::GroupRegistry,
     tx: &Option<EventSink>,
     src: [u8; ADDRESS_LEN],
     wire: Vec<u8>,
@@ -211,7 +211,7 @@ pub(super) fn absorb_frag_before_hold(
 /// TASK-256: count the cuts `record_fragment` refused since `before`.
 pub(super) fn note_frag_refused(
     tx: &Option<EventSink>,
-    group_registry: &crate::group_session::GroupRegistry,
+    group_registry: &crate::group::session::GroupRegistry,
     before: u64,
 ) {
     let refused = group_registry.frag_refused_full() - before;

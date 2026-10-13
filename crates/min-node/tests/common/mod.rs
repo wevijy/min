@@ -404,7 +404,7 @@ pub fn group_meta_messages(
         // The rule is taken from the product, not recomputed here: the copies had already
         // diverged. This assembler does NOT repair a lost part by parity —
         // deliberately, otherwise a loss in the test would stop turning red.
-        let n_data = min_node::group_session::data_parts(slot.0);
+        let n_data = min_node::group::session::data_parts(slot.0);
         if (0..n_data).all(|i| slot.1.contains_key(&(i as u16))) {
             let (_, chunks) = bufs.remove(&key).expect("just inserted");
             out.push(

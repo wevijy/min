@@ -10,7 +10,7 @@
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
 use min_lxmf::{GroupMetaFragRef, GROUP_META_FRAG_ID_LEN};
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 /// More senders than any cap of the pool.
 const FLOOD: usize = 200;

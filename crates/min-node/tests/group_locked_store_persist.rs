@@ -10,7 +10,7 @@
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
-use min_node::group_session::GroupRegistry;
+use min_node::group::session::GroupRegistry;
 
 const DEK: [u8; 32] = [0x5Au8; 32];
 

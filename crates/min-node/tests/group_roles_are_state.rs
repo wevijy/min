@@ -7,7 +7,7 @@
 //! epoch waits for the chain link it needs.
 //!
 //! Scenes are built on registries directly: the rule lives in
-//! `group_session`, the registry arithmetic (`V`) in `min-ratchet`, where its
+//! `group::session`, the registry arithmetic (`V`) in `min-ratchet`, where its
 //! arms are (`role_registry.rs`, `role_registry_mls.rs`).
 //!
 //! Arms:
@@ -52,7 +52,7 @@
 //! Run: `cargo test -p min-node --test group_roles_are_state`.
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN, ED25519_PUB_LEN};
-use min_node::group_session::{
+use min_node::group::session::{
     GroupRegistry, GroupRegistryError, HandleCommitOut, HandleKpRespOut, MemberBlockReject,
 };
 use min_node::roles::{Action, Role};
