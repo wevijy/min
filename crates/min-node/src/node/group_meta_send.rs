@@ -119,7 +119,7 @@ pub(crate) fn note_group_meta_refused<E: std::fmt::Display>(
 /// splitting?
 ///
 /// The gate is not "this is a meta message" but "the receiver will assemble AND parse it": the
-/// assembled wire goes into [`dispatch_group_meta_fields`], and that takes a message only with
+/// assembled wire goes into `dispatch_group_meta_fields` (`node/group_meta_recv/dispatch.rs`), and that takes a message only with
 /// empty
 /// `content`/`title` and at least one of the fields listed below.
 /// Splitting anything else would mean replacing the oversize with a loss:
