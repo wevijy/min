@@ -456,7 +456,7 @@ class MinService : Service() {
 
     /**
      * Backoff reconnect for the client scenario: `startClient(lastNodeAddress)`.
-     * Gate = identity + last-addr + canRunNode present (NodeViewModel.connect goes
+     * Gate = identity + last-addr + canRunNode present (TransportActions.connect goes
      * around onStartCommand, so we do not track the "mode" with a flag — an addr heuristic).
      * `AlreadyRunning` = the node is alive → resume without a repeated start (no-op).
      * Known limits: (a) it triggers ONLY on a terminal recvEvent throw
