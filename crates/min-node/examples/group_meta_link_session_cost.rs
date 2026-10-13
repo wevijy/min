@@ -38,14 +38,14 @@
 //!
 //! # Methodology (same as half (a): direct drive of production structures)
 //!
-//! * **Transport Link.** [`min_node::link_initiator::build_direct_link_request`]
+//! * **Transport Link.** [`min_node::link::initiator::build_direct_link_request`]
 //!   is the SAME function all six production initiator call sites use.
 //!   [`min_node::handlers::handle_incoming_link_request`] is the SAME
 //!   function `node/recv_link.rs` dispatches an incoming `LinkRequest` to —
 //!   driven for real here against a capturing `Transport` stub
 //!   (`TapTransport`, mirrors `node/tests.rs`'s private `TapTransport`) to
 //!   get the real `LinkProof` wire bytes it sends.
-//!   [`min_node::link_initiator::complete_initiated_link`] derives the real
+//!   [`min_node::link::initiator::complete_initiated_link`] derives the real
 //!   session key from the real LP, exactly as `node.rs`'s six initiator
 //!   sites do.
 //! * **Ratchet/MLS session, raw path.** [`min_node::ratchet_session::
@@ -71,7 +71,7 @@
 //!   `drive_resource_transfer` helper is a straight copy of half (a)'s
 //!   `drive_to_completion` (same accounting: one `(context, bytes)` tuple per
 //!   wire transmission, lossless FIFO, no RTT jitter).
-//! * **LRRTT.** [`min_node::link_state::build_lrrtt_packet`] is the same
+//! * **LRRTT.** [`min_node::link::state::build_lrrtt_packet`] is the same
 //!   helper `node.rs`'s `note_and_send_link_rtt` calls, UNCONDITIONALLY,
 //!   right after LP, from all six initiator call sites — included as a
 //!   SEPARATE, labelled line because it is automatic in production but NOT a
@@ -113,8 +113,8 @@ use std::sync::{Arc, Mutex};
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::clock::Clock;
 use min_node::handlers::handle_incoming_link_request;
-use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
-use min_node::link_state::{build_lrrtt_packet, LinkRegistry};
+use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
+use min_node::link::state::{build_lrrtt_packet, LinkRegistry};
 use min_node::ratchet_session::{
     wrap_for_ratchet, wrap_handshake_resource, RatchetAction, RatchetRegistry,
 };

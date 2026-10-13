@@ -83,7 +83,7 @@ pub fn build_direct_link_request(
 
 /// A-S1 S3a: a variant of [`build_direct_link_request`] with a persisted state
 /// `restore_marker`. The initiator has an MLS session with the peer and wants to resume
-/// without a `BUNDLE_REQUEST` handshake; the responder, via [`crate::link_restore::
+/// without a `BUNDLE_REQUEST` handshake; the responder, via [`crate::link::restore::
 /// resolve_restore_marker`], looks for the matching session in its `mls_state`.
 ///
 /// Wire semantics: payload size 88/91 bytes (vs 64/67 vanilla). If the

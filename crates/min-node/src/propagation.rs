@@ -222,8 +222,8 @@ pub fn decode_upload_verdict(buf: &[u8]) -> Option<UploadVerdict> {
 }
 
 /// Build a verdict packet over a live Link (mirror of
-/// `crate::link_state::build_response_packet`, but with its own context and
-/// body). It lives next to the codec, not in `link_state`, for the same reason as
+/// `crate::link::state::build_response_packet`, but with its own context and
+/// body). It lives next to the codec, not in `link::state`, for the same reason as
 /// [`PROPAGATION_VERDICT_CONTEXT`].
 ///
 /// `dir` — the SENDER's `tx_dir`: the verdict is issued by the node, that is, in the live scene the

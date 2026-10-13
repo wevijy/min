@@ -16,7 +16,7 @@
 //!   caller.
 
 use super::*;
-use crate::link_pq::{LinkPqFailure, PqLeg};
+use crate::link::pq::{LinkPqFailure, PqLeg};
 use crate::peer_channel::{Acquire, PeerSession};
 
 /// Starts of a held body's Resource, mirroring the upgrade's own retry: a

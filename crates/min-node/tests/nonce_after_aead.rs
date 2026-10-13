@@ -20,7 +20,7 @@ use min_node::events::DataOutcome;
 use min_node::handlers::{
     build_self_announce, handle_incoming_data_paired, handle_incoming_link_data,
 };
-use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+use min_node::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
 use min_packet::{DataPacket, CONTEXT_NONE};

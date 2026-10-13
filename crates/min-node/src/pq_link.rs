@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PQ-Link handshake compute (S6-A4b): pure functions, a mirror of
-//! classical [`crate::link_initiator`] / [`crate::handlers::
+//! classical [`crate::link::initiator`] / [`crate::handlers::
 //! handle_incoming_link_request`], but the session key is hybrid X25519+ML-KEM-1024.
 //!
 //! Pure mapping onto pqxdh (advisor checkpoint S6-A): LR fields
@@ -12,7 +12,7 @@
 //! Session key (advisor R3/R4): `pqxdh` yields a 32B hybrid secret under
 //! transcript-context `link_handshake_context(link_id, suite_tag, lr_wire)`
 //! (cryptographic binding of the KEM exchange to THIS Link); HKDF expands the 32B to 64B
-//! base for the existing [`crate::link_state::LinkSession::derived_key`]. The CT is authenticated
+//! base for the existing [`crate::link::state::LinkSession::derived_key`]. The CT is authenticated
 //! by the Ed25519 signature of LP over `signed_data_for_proof_pq` (integrity of the PQ half
 //! (link_id does NOT cover it).
 //!
@@ -23,7 +23,7 @@
 //!
 //! The only sender of [`crate::events::NodeCommand::InitiatePqLink`] is
 //! a test; the automatic path (secure-establish, bundle fetch) builds
-//! the classical [`crate::link_initiator::build_direct_link_request`]. So
+//! the classical [`crate::link::initiator::build_direct_link_request`]. So
 //! **the live handshake today is authenticated classically** (Ed25519 signature
 //! of LP + Ed25519 in the MLS identity binding), and ML-DSA-65 is checked only on
 //! STATIC data: the card and the PQ bundle. The code here is implemented, covered by tests, and
@@ -158,7 +158,7 @@ pub fn build_pq_restore_link_request(
     let initiator_ed25519_pub = ed_eph.public().sign_pub_bytes();
 
     // RESTORE-MARKER-UNLINKABLE (wave 4 arm N): a fresh salt on every
-    // call, mirroring classical `link_initiator::build_restore_link_request`.
+    // call, mirroring classical `link::initiator::build_restore_link_request`.
     let mut salt = [0u8; 16];
     rand::rng().fill_bytes(&mut salt);
     let blinded = blind_restore_fingerprint(&fingerprint.fingerprint, &salt);

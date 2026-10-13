@@ -24,7 +24,7 @@ use crate::clock::Clock;
 use crate::events::{
     AnnounceOutcome, DataOutcome, LinkOutcome, LinkRole, LxmfOutcome, ProofOutcome,
 };
-use crate::link_state::{self, LinkRegistry};
+use crate::link::state::LinkRegistry;
 use crate::node::ttl_deadline;
 use crate::nonce_cache::NonceTracker;
 use crate::pair::intake::PairCounter;

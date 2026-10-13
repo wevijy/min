@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::link_initiator::build_direct_link_request;
-use min_node::link_state::MAX_RESPONDER_LINKS;
+use min_node::link::initiator::build_direct_link_request;
+use min_node::link::state::MAX_RESPONDER_LINKS;
 use min_node::{node_loop, EventSink, Metrics, NodeContext, NodeEvent};
 use min_store::Store;
 use min_transport::{IncomingPacket, TcpAnnounceClient};

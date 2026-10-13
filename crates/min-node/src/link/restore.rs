@@ -38,7 +38,7 @@
 //! It was issued when ONE `epoch` matched — and an epoch is a small integer
 //! (after the first `add_member` it equals 1), and it is guessed by enumeration. Worse
 //! than that, the `LinkRequest` has no long-term identity of the initiator at all:
-//! `link_initiator.rs` puts a fresh `PrivateIdentity::generate()` there, in both the
+//! `link/initiator.rs` puts a fresh `PrivateIdentity::generate()` there, in both the
 //! x25519 and the ed25519 field. There is in principle nothing to bind the signal to a peer:
 //! the only secret in the marker is the fingerprint, and under real drift it by definition
 //! does NOT match. Therefore an unauthenticated LR cannot distinguish "the peer drifted" from

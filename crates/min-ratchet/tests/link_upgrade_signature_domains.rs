@@ -105,7 +105,7 @@ const SITES: &[Site] = &[
         "LP",
     ),
     site(
-        "min-node/src/link_state.rs",
+        "min-node/src/link/state.rs",
         Sign,
         "build_identify_packet",
         Some(2),

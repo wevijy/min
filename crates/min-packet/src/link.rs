@@ -108,7 +108,7 @@ pub fn parse_signalling(bytes: [u8; SIGNALLING_LEN]) -> (u32, u8) {
 /// each reconnect of the same pair at the same MLS epoch.
 /// The LR goes out as a `broadcast` and is not encrypted (the parser reads the raw pubkeys
 /// from offset zero), and the initiator generates a fresh ephemeral identity each time
-/// (`link_initiator.rs:101`) — that is, EVERYTHING in the LR is not linkable between
+/// (`link/initiator.rs`) — that is, EVERYTHING in the LR is not linkable between
 /// reconnects, EXCEPT these 16 bytes. A passive observer on any hop correlated reconnects
 /// of one pair by the unchanged value (wave-3 measurement: `LR len=118 marker_at=Some(94)
 /// needle_len=24`: of 118 bytes, between reconnects 64 change (both pubkeys); the marker does not.
@@ -163,7 +163,7 @@ impl RestoreMarker {
 /// between reconnects (see the doc block of [`RestoreMarker`]).
 ///
 /// **Invariant:** this is the single definition of the formula for the initiator side
-/// (`min-node/src/link_initiator.rs`, `pq_link.rs`). The responder side
+/// (`min-node/src/link/initiator.rs`, `pq_link.rs`). The responder side
 /// (`min-store/src/mls_state.rs`) cannot depend on `min-packet` (layering: min-store is a
 /// low layer) and keeps a byte-identical copy of the formula under the same justification
 /// as `MLS_FINGERPRINT_LEN` there — a change on one side without the other breaks matching

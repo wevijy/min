@@ -161,7 +161,7 @@ mod queue1_blocked_send_drops {
             },
             group_registry: crate::group_session::GroupRegistry::new(),
             store,
-            link_registry: crate::link_state::LinkRegistry::new(),
+            link_registry: crate::link::state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
             resources: crate::node::ResourceState {
                 resource_links: HashMap::new(),
@@ -899,7 +899,7 @@ mod node_helper_tests {
             },
             group_registry: crate::group_session::GroupRegistry::new(),
             store: min_store::Store::open_in_memory().unwrap(),
-            link_registry: crate::link_state::LinkRegistry::new(),
+            link_registry: crate::link::state::LinkRegistry::new(),
             ratchet_registry: super::RatchetRegistry::new(my_dest),
             resources: crate::node::ResourceState {
                 resource_links: std::collections::HashMap::new(),
@@ -2726,7 +2726,7 @@ mod node_helper_tests {
     async fn repeated_want_for_the_same_envelope_starts_one_transfer() {
         use super::serve_sync_request;
         use crate::config::PropagationConfig;
-        use crate::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+        use crate::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
         use crate::propagation::{PropagationGate, PropagationThrottle};
         use crate::propagation_sync::{SyncRequest, TRANSIENT_ID_LEN};
         use min_identity::{Destination, PrivateIdentity};
@@ -2894,17 +2894,17 @@ mod node_helper_tests {
         let link_id = [0x5Cu8; min_packet::LINK_ID_LEN];
         let now = tokio::time::Instant::now();
 
-        let mut link_registry = crate::link_state::LinkRegistry::new();
+        let mut link_registry = crate::link::state::LinkRegistry::new();
         // `LINK-COUNT-UNCAPPED`: `insert` is marked `#[must_use]` precisely so that
         // an eviction cannot be swallowed silently. Here there must be none for two independent
         // reasons — the registry is empty and the role is Initiator
         // outside the ceiling — so we assert this rather than silence it with `let _`.
-        let evicted = link_registry.insert(crate::link_state::LinkSession {
+        let evicted = link_registry.insert(crate::link::state::LinkSession {
             link_id,
             derived_key: Zeroizing::new([0x33u8; 64]),
-            role: crate::link_state::LinkRole::Initiator,
-            target_kind: crate::link_state::LinkTargetKind::Propagation,
-            state: crate::link_state::LinkState::Active,
+            role: crate::link::state::LinkRole::Initiator,
+            target_kind: crate::link::state::LinkTargetKind::Propagation,
+            state: crate::link::state::LinkState::Active,
             activated_at: std::time::Instant::now(),
             last_inbound: std::time::Instant::now(),
             last_keepalive_sent: None,
@@ -4127,12 +4127,12 @@ mod lr_retransmit_tests {
     ///
     /// `PKT-F16`: we guard not the base but the **maximum** of the window — with scaling
     /// by hops it is no longer a single number. This is also the second reason why
-    /// the ceiling [`crate::link_budget::LINK_PROOF_WAIT_MAX`] exists:
+    /// the ceiling [`crate::link::budget::LINK_PROOF_WAIT_MAX`] exists:
     /// to wait for LP longer than the relay keeps the return-path record alive means waiting
     /// for a packet that has nowhere left to be returned to.
     #[test]
     fn reverse_path_ttl_outlives_answer_windows() {
-        assert!(crate::relay::REVERSE_PATH_TTL >= crate::link_budget::LINK_PROOF_WAIT_MAX);
+        assert!(crate::relay::REVERSE_PATH_TTL >= crate::link::budget::LINK_PROOF_WAIT_MAX);
         assert!(crate::relay::REVERSE_PATH_TTL >= RATCHET_LINK_TTL_BASE);
         assert!(
             crate::relay::REVERSE_PATH_TTL
@@ -4389,7 +4389,6 @@ mod resource_refusal_metric_tests {
 #[cfg(test)]
 mod resource_watchdog_period_tests {
     use super::RESOURCE_WATCHDOG_PERIOD;
-    use crate::link_state;
 
     /// PKT-F7: the Resource watchdog must poll `tick` no more coarsely than the
     /// SHORTEST part timeout it has to resolve. Otherwise the window is rounded up to a multiple
@@ -4413,10 +4412,10 @@ mod resource_watchdog_period_tests {
     #[test]
     fn resource_watchdog_is_finer_than_the_link_watchdog() {
         assert!(
-            RESOURCE_WATCHDOG_PERIOD < link_state::WATCHDOG_MAX_SLEEP,
+            RESOURCE_WATCHDOG_PERIOD < crate::link::state::WATCHDOG_MAX_SLEEP,
             "Resource.WATCHDOG_MAX_SLEEP ({RESOURCE_WATCHDOG_PERIOD:?}) must be strictly less \
                 than Link.WATCHDOG_MAX_SLEEP ({:?})",
-            link_state::WATCHDOG_MAX_SLEEP
+            crate::link::state::WATCHDOG_MAX_SLEEP
         );
     }
 }
@@ -4431,7 +4430,7 @@ mod delivery_tick_establish_tests {
     use super::{delivery_tick, DeliveryPolicy, EventSink};
     use crate::clock::Clock;
     use crate::events::NodeEvent;
-    use crate::link_state::LinkRegistry;
+    use crate::link::state::LinkRegistry;
     use crate::ratchet_session::RatchetRegistry;
     use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
     use min_transport::{Transport, TransportAddr, TransportEvent};
@@ -4835,7 +4834,7 @@ mod delivery_tick_establish_tests {
 mod prekey_rotation_tick_tests {
     use super::ticks::on_prekey_rotation;
     use crate::clock::Clock;
-    use crate::link_state::LinkRegistry;
+    use crate::link::state::LinkRegistry;
     use crate::ratchet_session::RatchetRegistry;
     use min_identity::ADDRESS_LEN;
     use min_ratchet::prekey_rotation::{OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS};
@@ -5170,7 +5169,7 @@ mod prop_verdict_accepted_needs_upload_proof {
 mod queue_rebuild_refuses_multi_file {
     use super::*;
     use crate::clock::Clock;
-    use crate::link_state::LinkRegistry;
+    use crate::link::state::LinkRegistry;
     use crate::ratchet_session::RatchetRegistry;
     use min_identity::{Destination, PrivateIdentity};
     use min_path::PathTable;
@@ -5612,8 +5611,8 @@ mod group_meta_resource_push {
         peer: &PrivateIdentity,
         address: [u8; ADDRESS_LEN],
     ) -> LinkRegistry {
-        let pq = crate::link_state::LinkPq {
-            security: crate::link_state::LinkSecurity::Upgraded(Box::new(
+        let pq = crate::link::state::LinkPq {
+            security: crate::link::state::LinkSecurity::Upgraded(Box::new(
                 min_ratchet::link_upgrade::VerifiedPeer {
                     address,
                     identity: peer.public(),
@@ -5627,16 +5626,16 @@ mod group_meta_resource_push {
     pub(super) fn link_session_with(
         link_id: [u8; 16],
         link_key: [u8; 64],
-        pq: crate::link_state::LinkPq,
+        pq: crate::link::state::LinkPq,
     ) -> LinkRegistry {
         let mut reg = LinkRegistry::new();
         let now = std::time::Instant::now();
-        let evicted = reg.insert(crate::link_state::LinkSession {
+        let evicted = reg.insert(crate::link::state::LinkSession {
             link_id,
             derived_key: Zeroizing::new(link_key),
-            role: crate::link_state::LinkRole::Initiator,
-            target_kind: crate::link_state::LinkTargetKind::Delivery,
-            state: crate::link_state::LinkState::Active,
+            role: crate::link::state::LinkRole::Initiator,
+            target_kind: crate::link::state::LinkTargetKind::Delivery,
+            state: crate::link::state::LinkState::Active,
             activated_at: now,
             last_inbound: now,
             last_keepalive_sent: None,
@@ -5697,9 +5696,9 @@ mod group_meta_resource_push {
             let ratchet = established_sender(
                 &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
             );
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if upgraded {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address: bob_dest,
                         identity: bob_pid.public(),
@@ -5771,9 +5770,9 @@ mod group_meta_resource_push {
             let ratchet = established_sender(
                 &alice_pid, alice_dest, alice_pub, &bob_pid, bob_dest, bob_pub, link_id, link_key,
             );
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if upgraded {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address: bob_dest,
                         identity: bob_pid.public(),
@@ -7984,12 +7983,12 @@ mod pair_transfer_node_tests {
         let _ = b
             .state
             .link_registry
-            .insert(crate::link_state::LinkSession {
+            .insert(crate::link::state::LinkSession {
                 link_id,
                 derived_key: zeroize::Zeroizing::new([0x2B; 64]),
-                role: crate::link_state::LinkRole::Responder,
-                target_kind: crate::link_state::LinkTargetKind::Delivery,
-                state: crate::link_state::LinkState::Active,
+                role: crate::link::state::LinkRole::Responder,
+                target_kind: crate::link::state::LinkTargetKind::Delivery,
+                state: crate::link::state::LinkState::Active,
                 activated_at: now,
                 last_inbound: now,
                 last_keepalive_sent: None,
@@ -8001,7 +8000,7 @@ mod pair_transfer_node_tests {
                 pq: Default::default(),
             });
         let registry = &mut b.state.link_registry;
-        assert!(registry.set_upgrading(&link_id, crate::link_state::UpgradeStage::AwaitFin));
+        assert!(registry.set_upgrading(&link_id, crate::link::state::UpgradeStage::AwaitFin));
         assert!(registry.upgrade(
             &link_id,
             &key,
@@ -8061,7 +8060,7 @@ mod pair_transfer_node_tests {
         let (_, plain) = min_crypto::open_link(
             &KEY,
             &LINK,
-            crate::link_state::LinkRole::Responder.tx_dir(),
+            crate::link::state::LinkRole::Responder.tx_dir(),
             &pkt.encrypted_token,
         )
         .unwrap();
@@ -8096,13 +8095,13 @@ mod pair_transfer_node_tests {
     ) {
         b.state.link_pq.flights.insert(
             link_id,
-            crate::link_pq::Flight {
+            crate::link::pq::Flight {
                 started: last_sent,
                 m1_len: 0,
                 dest: None,
                 needs_bundle: false,
                 neighbour: None,
-                stage: crate::link_pq::Stage::Done {
+                stage: crate::link::pq::Stage::Done {
                     version: 1,
                     resends_left,
                     last_sent,
@@ -8631,9 +8630,9 @@ mod pair_carry_direct_tests {
         async fn bob_frame_on_link(&mut self, upgraded: bool) {
             let link_id = [0x4C; 16];
             let key = [0x7E; 64];
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if upgraded {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address: self.bob_dest.hash,
                         identity: self.bob.public(),
@@ -8644,12 +8643,12 @@ mod pair_carry_direct_tests {
             let evicted = self
                 .state
                 .link_registry
-                .insert(crate::link_state::LinkSession {
+                .insert(crate::link::state::LinkSession {
                     link_id,
                     derived_key: Zeroizing::new(key),
-                    role: crate::link_state::LinkRole::Initiator,
-                    target_kind: crate::link_state::LinkTargetKind::Delivery,
-                    state: crate::link_state::LinkState::Active,
+                    role: crate::link::state::LinkRole::Initiator,
+                    target_kind: crate::link::state::LinkTargetKind::Delivery,
+                    state: crate::link::state::LinkState::Active,
                     activated_at: now,
                     last_inbound: now,
                     last_keepalive_sent: None,
@@ -8661,7 +8660,7 @@ mod pair_carry_direct_tests {
                     pq,
                 });
             assert!(evicted.is_none(), "scene: the only Link");
-            let dir = crate::link_state::LinkRole::Responder.tx_dir();
+            let dir = crate::link::state::LinkRole::Responder.tx_dir();
             let sealed = min_crypto::seal_link(&key, &link_id, dir, 0, b"frame");
             let data = DataPacket::new_for_link(link_id, sealed, min_packet::CONTEXT_NONE);
             let config = crate::config::Config::default();
@@ -8923,7 +8922,7 @@ mod pair_carry_direct_tests {
             let peer = PrivateIdentity::generate();
             let dest = [n as u8; ADDRESS_LEN];
             let built =
-                crate::link_initiator::build_direct_link_request(dest, peer.public().to_bytes());
+                crate::link::initiator::build_direct_link_request(dest, peer.public().to_bytes());
             assert!(scene.state.pairs.carry.raise(
                 dest,
                 built.pending,
@@ -9254,7 +9253,7 @@ mod pair_carry_direct_tests {
         );
         super::client_channel::note_failure(
             link_id,
-            crate::link_pq::LinkPqFailure::Timeout,
+            crate::link::pq::LinkPqFailure::Timeout,
             &scene.sink,
             &mut scene.state,
         );
@@ -9791,7 +9790,7 @@ mod pair_carry_direct_tests {
             key,
         );
         scene.state.link_registry =
-            link_session_with(held, key, crate::link_state::LinkPq::default());
+            link_session_with(held, key, crate::link::state::LinkPq::default());
         scene.bob_says(b"still here").await;
         // The wait runs from B's first sign of life.
         let life = tokio::time::Instant::now();
@@ -10429,14 +10428,14 @@ mod bundle_relay_node_tests {
         fn link(
             &mut self,
             link_id: [u8; 16],
-            target: crate::link_state::LinkTargetKind,
+            target: crate::link::state::LinkTargetKind,
             peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
         ) {
             self.link_as(
                 link_id,
                 target,
                 peer,
-                crate::link_state::LinkRole::Responder,
+                crate::link::state::LinkRole::Responder,
             );
         }
 
@@ -10444,13 +10443,13 @@ mod bundle_relay_node_tests {
         fn link_as(
             &mut self,
             link_id: [u8; 16],
-            target: crate::link_state::LinkTargetKind,
+            target: crate::link::state::LinkTargetKind,
             peer: Option<(&PrivateIdentity, [u8; ADDRESS_LEN])>,
-            role: crate::link_state::LinkRole,
+            role: crate::link::state::LinkRole,
         ) {
-            let mut pq = crate::link_state::LinkPq::default();
+            let mut pq = crate::link::state::LinkPq::default();
             if let Some((identity, address)) = peer {
-                pq.security = crate::link_state::LinkSecurity::Upgraded(Box::new(
+                pq.security = crate::link::state::LinkSecurity::Upgraded(Box::new(
                     min_ratchet::link_upgrade::VerifiedPeer {
                         address,
                         identity: identity.public(),
@@ -10461,12 +10460,12 @@ mod bundle_relay_node_tests {
             let evicted = self
                 .state
                 .link_registry
-                .insert(crate::link_state::LinkSession {
+                .insert(crate::link::state::LinkSession {
                     link_id,
                     derived_key: Zeroizing::new(KEY),
                     role,
                     target_kind: target,
-                    state: crate::link_state::LinkState::Active,
+                    state: crate::link::state::LinkState::Active,
                     activated_at: now,
                     last_inbound: now,
                     last_keepalive_sent: None,
@@ -10560,7 +10559,7 @@ mod bundle_relay_node_tests {
                 PqBundleWant::Cached,
                 &crate::pq_bundle_session::new_pull_challenge(),
                 &link_id,
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
                 &KEY,
             );
             let data =
@@ -10732,10 +10731,10 @@ mod bundle_relay_node_tests {
         let (client, client_dest) = identity();
         node.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&client, client_dest.hash)),
         );
-        node.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        node.link(ASK_LINK, crate::link::state::LinkTargetKind::Delivery, None);
         let pushed = own_bundle(&client, &client_dest);
         node.take_push(&pushed).await;
         assert!(
@@ -10768,12 +10767,12 @@ mod bundle_relay_node_tests {
         let (other, other_dest) = identity();
         for (target, bundle_of, case) in [
             (
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 (&other, &other_dest),
                 "another address's bundle",
             ),
             (
-                crate::link_state::LinkTargetKind::Delivery,
+                crate::link::state::LinkTargetKind::Delivery,
                 (&client, &client_dest),
                 "a delivery Link",
             ),
@@ -10802,10 +10801,10 @@ mod bundle_relay_node_tests {
         let (client, client_dest) = identity();
         node.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&client, client_dest.hash)),
         );
-        node.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        node.link(ASK_LINK, crate::link::state::LinkTargetKind::Delivery, None);
         let pushed = own_bundle(&client, &client_dest);
         node.take_push(&pushed).await;
         assert!(node
@@ -10850,14 +10849,14 @@ mod bundle_relay_node_tests {
         let alice_me = Arc::clone(&alice.me);
         pn.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&alice_me, alice.dest.hash)),
         );
         alice.link_as(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         alice.state.paths.path_table.seed(
@@ -10925,7 +10924,7 @@ mod bundle_relay_node_tests {
         let (bob, bob_dest) = identity();
         alice.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
         );
         let alice_me = Arc::clone(&alice.me);
@@ -10989,11 +10988,15 @@ mod bundle_relay_node_tests {
         let bob_dest = bob.dest.hash;
         alice.link_as(
             PULL_LINK,
-            crate::link_state::LinkTargetKind::Delivery,
+            crate::link::state::LinkTargetKind::Delivery,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
-        bob.link(PULL_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        bob.link(
+            PULL_LINK,
+            crate::link::state::LinkTargetKind::Delivery,
+            None,
+        );
         alice.state.paths.path_table.seed(
             bob_dest,
             min_path::PathEntry {
@@ -11030,7 +11033,7 @@ mod bundle_relay_node_tests {
             PqBundleWant::Verify,
             &challenge,
             &PULL_LINK,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
             &KEY,
         );
         let request =
@@ -11132,7 +11135,7 @@ mod bundle_relay_node_tests {
         const STRANGER: [u8; 16] = [0x62; 16];
         const ANON: [u8; 16] = [0x63; 16];
         const CAROL_AGAIN: [u8; 16] = [0x64; 16];
-        let delivery = crate::link_state::LinkTargetKind::Delivery;
+        let delivery = crate::link::state::LinkTargetKind::Delivery;
         phone.link(CAROL, delivery, Some((&carol, carol_dest.hash)));
         phone.link(STRANGER, delivery, Some((&stranger, stranger_dest.hash)));
         phone.link(ANON, delivery, None);
@@ -11270,12 +11273,12 @@ mod bundle_relay_node_tests {
         async fn upgrade_to_carol(&mut self, leg: crate::client_channel::ClientLeg) {
             let carol_me = Arc::clone(&self.carol.me);
             let alice_me = Arc::clone(&self.alice.me);
-            let delivery = crate::link_state::LinkTargetKind::Delivery;
+            let delivery = crate::link::state::LinkTargetKind::Delivery;
             self.alice.link_as(
                 MEMBER_LINK,
                 delivery,
                 Some((&carol_me, self.carol.dest.hash)),
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
             );
             self.carol.link(
                 MEMBER_LINK,
@@ -11420,7 +11423,7 @@ mod bundle_relay_node_tests {
         scene.alice.state.client_legs.hold(link_id, leg);
         super::client_channel::note_failure(
             link_id,
-            crate::link_pq::LinkPqFailure::Timeout,
+            crate::link::pq::LinkPqFailure::Timeout,
             &scene.alice.sink,
             &mut scene.alice.state,
         );
@@ -11530,9 +11533,9 @@ mod bundle_relay_node_tests {
         let (_, bob_dest) = identity();
         alice.link_as(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         let alice_me = Arc::clone(&alice.me);
@@ -11580,14 +11583,14 @@ mod bundle_relay_node_tests {
             .collect();
         pn.link(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             Some((&alice_me, alice.dest.hash)),
         );
         alice.link_as(
             SYNC_LINK,
-            crate::link_state::LinkTargetKind::Propagation,
+            crate::link::state::LinkTargetKind::Propagation,
             None,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
         );
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
         for to in &peers {
@@ -11644,10 +11647,10 @@ mod bundle_relay_node_tests {
         let mut bob = Node::new(false);
         bob.config.bundle_serve.self_per_hop = 1;
         let other_link = [0x53; 16];
-        bob.link(ASK_LINK, crate::link_state::LinkTargetKind::Delivery, None);
+        bob.link(ASK_LINK, crate::link::state::LinkTargetKind::Delivery, None);
         bob.link(
             other_link,
-            crate::link_state::LinkTargetKind::Delivery,
+            crate::link::state::LinkTargetKind::Delivery,
             None,
         );
         let bob_hash = bob.dest.hash;
@@ -11743,9 +11746,9 @@ mod bundle_relay_node_tests {
         for link in [SYNC_LINK, PULL_LINK, STRAY_LINK] {
             alice.link_as(
                 link,
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 None,
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
             );
         }
         alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
@@ -11796,7 +11799,7 @@ mod bundle_relay_node_tests {
             let wire = min_crypto::seal_link(
                 &KEY,
                 &link_id,
-                crate::link_state::LinkRole::Responder.tx_dir(),
+                crate::link::state::LinkRole::Responder.tx_dir(),
                 0,
                 &min_ratchet::pq_bundle::encode_bundle_busy(30),
             );
@@ -11841,14 +11844,14 @@ mod bundle_relay_node_tests {
             let alice_me = Arc::clone(&alice.me);
             pn.link(
                 SYNC_LINK,
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 Some((&alice_me, alice.dest.hash)),
             );
             alice.link_as(
                 SYNC_LINK,
-                crate::link_state::LinkTargetKind::Propagation,
+                crate::link::state::LinkTargetKind::Propagation,
                 None,
-                crate::link_state::LinkRole::Initiator,
+                crate::link::state::LinkRole::Initiator,
             );
             alice.state.bundles.bundle_relay.sync_link = Some(SYNC_LINK);
             alice.state.paths.path_table.seed(
@@ -12062,7 +12065,7 @@ mod bundle_relay_node_tests {
             PqBundleWant::Verify,
             &challenge,
             &ASK_LINK,
-            crate::link_state::LinkRole::Initiator,
+            crate::link::state::LinkRole::Initiator,
             &KEY,
         );
         alice.state.bundles.bundle_pulls.insert(
@@ -12140,7 +12143,7 @@ mod bundle_relay_node_tests {
             // Link, the one an honest sender pushes it on.
             bob.link(
                 ASK_LINK,
-                crate::link_state::LinkTargetKind::Delivery,
+                crate::link::state::LinkTargetKind::Delivery,
                 Some((&alice, alice_dest.hash)),
             );
             if busy {

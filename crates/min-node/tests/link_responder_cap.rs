@@ -13,8 +13,8 @@
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::handlers::handle_incoming_link_request;
-use min_node::link_initiator::build_direct_link_request;
-use min_node::link_state::{LinkRegistry, MAX_RESPONDER_LINKS};
+use min_node::link::initiator::build_direct_link_request;
+use min_node::link::state::{LinkRegistry, MAX_RESPONDER_LINKS};
 use min_node::Clock;
 use min_transport::{Transport, TransportAddr};
 use std::sync::{Arc, Mutex};

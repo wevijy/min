@@ -201,7 +201,7 @@ fn fetch_failed(channel: [u8; ADDRESS_LEN], purpose: &Purpose, reason: String) -
 }
 
 enum FetchPhase {
-    AwaitingLinkProof(Box<crate::link_initiator::PendingLink>),
+    AwaitingLinkProof(Box<crate::link::initiator::PendingLink>),
     AwaitingAnswer {
         req_wire: Vec<u8>,
         last_req_sent: tokio::time::Instant,
@@ -250,7 +250,7 @@ impl Channels {
     pub(super) fn lp_matches(&self, lp: &min_packet::link::LinkProof) -> Option<bool> {
         self.fetches.get(&lp.link_id).map(|f| match &f.phase {
             FetchPhase::AwaitingLinkProof(pending) => {
-                crate::link_initiator::complete_initiated_link(pending, lp).is_some()
+                crate::link::initiator::complete_initiated_link(pending, lp).is_some()
             }
             // A duplicate LP: the pending half is spent, the arm keeps the fetch.
             FetchPhase::AwaitingAnswer { .. } => true,
@@ -822,7 +822,7 @@ async fn start<T: Transport>(
         );
         return;
     }
-    let built = crate::link_initiator::build_direct_link_request(target, link_key);
+    let built = crate::link::initiator::build_direct_link_request(target, link_key);
     let link_id = built.pending.expected_link_id;
     let lr_wire = built.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;
@@ -863,19 +863,19 @@ pub(super) async fn on_link_proof<T: Transport>(
         state.channels.fetches.insert(lp.link_id, fetch);
         return;
     };
-    let Some(dk) = crate::link_initiator::complete_initiated_link(pending, lp) else {
+    let Some(dk) = crate::link::initiator::complete_initiated_link(pending, lp) else {
         return;
     };
     let link_id = pending.expected_link_id;
     let now = clock.now();
-    let _ = state.link_registry.insert(link_state::LinkSession {
+    let _ = state.link_registry.insert(crate::link::state::LinkSession {
         link_id,
         derived_key: Zeroizing::new(dk),
-        role: link_state::LinkRole::Initiator,
-        target_kind: link_state::LinkTargetKind::Channel {
+        role: crate::link::state::LinkRole::Initiator,
+        target_kind: crate::link::state::LinkTargetKind::Channel {
             dest: fetch.channel,
         },
-        state: link_state::LinkState::Active,
+        state: crate::link::state::LinkState::Active,
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
@@ -910,7 +910,7 @@ pub(super) async fn on_link_proof<T: Transport>(
         });
     let req_wire = match fetch.purpose.ask(&fetch.channel) {
         Ask::Request(path_hash, data) => {
-            let (pkt, _) = link_state::build_request_packet(
+            let (pkt, _) = crate::link::state::build_request_packet(
                 link_id,
                 &dk,
                 crate::events::LinkRole::Initiator.tx_dir(),
@@ -980,7 +980,7 @@ pub(super) async fn on_request<T: Transport>(
     }
     let week = crate::channel::readers::week_of(clock.unix_secs());
     let answer = match state.link_registry.get(&link_id).map(|s| s.target_kind) {
-        Some(link_state::LinkTargetKind::Channel { dest }) => {
+        Some(crate::link::state::LinkTargetKind::Channel { dest }) => {
             let Some(hosted) = state.channels.hosted.get(&dest) else {
                 debug!(channel = %hex::encode(dest), "CHANNEL-S1: request to a channel no longer hosted");
                 return true;
@@ -989,7 +989,7 @@ pub(super) async fn on_request<T: Transport>(
             count_reader(dest, req, week, state);
             answer
         }
-        Some(link_state::LinkTargetKind::Propagation) if archive => {
+        Some(crate::link::state::LinkTargetKind::Propagation) if archive => {
             let answer = archive_answer(&state.store, &state.channels.readers, week, req);
             if let Some(channel) = req
                 .data
@@ -1179,17 +1179,17 @@ pub(super) async fn on_resource<T: Transport>(
 ) -> Option<Vec<u8>> {
     let Some(fetch) = state.channels.fetches.remove(&link_id) else {
         match state.link_registry.get(&link_id).map(|s| s.target_kind) {
-            Some(link_state::LinkTargetKind::Channel { dest })
+            Some(crate::link::state::LinkTargetKind::Channel { dest })
                 if crate::channel::member::is_join(&raw) =>
             {
                 join_upload(link_id, dest, &raw, clock, transport, state).await;
                 return None;
             }
-            Some(link_state::LinkTargetKind::Channel { .. }) => {
+            Some(crate::link::state::LinkTargetKind::Channel { .. }) => {
                 debug!(link_id = %hex::encode(link_id), "CHANNEL-S1: Resource pushed to a channel — drop");
                 return None;
             }
-            Some(link_state::LinkTargetKind::Propagation)
+            Some(crate::link::state::LinkTargetKind::Propagation)
                 if config.propagation.enabled && crate::channel::archive::is_upload(&raw) =>
             {
                 archive_upload(
@@ -1783,7 +1783,7 @@ async fn close<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     if let Some(session) = state.link_registry.close(&link_id) {
-        let pkt = link_state::build_linkclose_packet(
+        let pkt = crate::link::state::build_linkclose_packet(
             link_id,
             &session.derived_key,
             session.role.tx_dir(),

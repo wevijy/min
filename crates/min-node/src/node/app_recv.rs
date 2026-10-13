@@ -656,7 +656,7 @@ pub(super) fn resolve_members_via_path_table(
 /// call it, so that the diagnosis does not diverge between them.
 ///
 /// Before this, `SessionDesyncDetected` was emitted by nobody: the restore LR signal was
-/// deliberately withdrawn (no way to bind it to the peer's identity; see `link_restore`), and
+/// deliberately withdrawn (no way to bind it to the peer's identity; see `link::restore`), and
 /// no replacement appeared. Real drift is visible precisely here — on a session
 /// established through identity binding.
 /// TASK-177: the peer's state was rolled back ([`RatchetAction::StaleSender`]).

@@ -2,7 +2,7 @@
 //! `LINK-PQ-UPGRADE`: the node glue of the
 //! post-quantum upgrade inside an established Link. The checks are
 //! `min_ratchet::link_upgrade`; the engine state (stage crypto, pending
-//! requests, budgets) is [`crate::link_pq`]. This module moves a Link through
+//! requests, budgets) is [`crate::link::pq`]. This module moves a Link through
 //! the stages of §3.5:
 //!
 //! - I: [`open_pq_link`] (the command) → [`on_link_proof`] → `ACK` → M2 → M4;
@@ -12,11 +12,11 @@
 //!   ([`on_tick`]), and failure with `LINKCLOSE` (§6.2).
 
 use super::*;
-use crate::link_pq::{
+use crate::link::pq::{
     admission, budget_of, resend_period, AdmissionFacts, Budget, Flight, LinkPqCounter,
     LinkPqFailure, PendingPqLink, PqLeg, Stage,
 };
-use crate::link_state::{LinkSecurity, UpgradeStage};
+use crate::link::state::{LinkSecurity, UpgradeStage};
 use min_ratchet::link_upgrade as lu;
 use tracing::error;
 
@@ -148,9 +148,9 @@ pub(super) fn responder_facts(
     };
     Ok(ResponderFacts {
         key,
-        lp_wait: crate::link_budget::link_proof_wait(
+        lp_wait: crate::link::budget::link_proof_wait(
             RESOURCE_LINK_TTL_BASE,
-            crate::link_budget::hops_to(dest_hash, Some(path_table), Some(store)),
+            crate::link::budget::hops_to(dest_hash, Some(path_table), Some(store)),
         ),
     })
 }
@@ -206,7 +206,7 @@ pub(super) async fn open_pq_link<T: Transport>(
         lu::ResponderKey::Bound { identity, .. } => identity.to_bytes(),
         lu::ResponderKey::NeedsBundle { core } => core.to_bytes(),
     };
-    let built = crate::link_initiator::build_direct_link_request(dest_hash, core);
+    let built = crate::link::initiator::build_direct_link_request(dest_hash, core);
     let link_id = built.pending.expected_link_id;
     transport.broadcast(built.lr.to_bytes()).await;
     state.link_pq.pending.insert(
@@ -242,7 +242,7 @@ pub(super) async fn on_link_proof<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let link_id = pending.link.expected_link_id;
-    let Some(dk) = crate::link_initiator::complete_initiated_link(&pending.link, lp) else {
+    let Some(dk) = crate::link::initiator::complete_initiated_link(&pending.link, lp) else {
         // The gate before this arm verified the proof; nothing to undo.
         warn!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: LP did not verify");
         state.link_pq.pending.insert(link_id, pending);
@@ -270,7 +270,7 @@ pub(super) async fn on_link_proof<T: Transport>(
 /// the LR its phase sent last.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_on_proved_link<T: Transport>(
-    link: &crate::link_initiator::PendingLink,
+    link: &crate::link::initiator::PendingLink,
     lp: &min_packet::LinkProof,
     dk: [u8; 64],
     key: lu::ResponderKey,
@@ -295,12 +295,12 @@ pub(super) async fn start_on_proved_link<T: Transport>(
         &lp.responder_x25519_pub,
     );
     let now = clock.now();
-    let _ = state.link_registry.insert(link_state::LinkSession {
+    let _ = state.link_registry.insert(crate::link::state::LinkSession {
         link_id,
         derived_key: Zeroizing::new(dk),
-        role: link_state::LinkRole::Initiator,
-        target_kind: link_state::LinkTargetKind::Delivery,
-        state: link_state::LinkState::Active,
+        role: crate::link::state::LinkRole::Initiator,
+        target_kind: crate::link::state::LinkTargetKind::Delivery,
+        state: crate::link::state::LinkState::Active,
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,
@@ -309,14 +309,14 @@ pub(super) async fn start_on_proved_link<T: Transport>(
         rtt: None,
         responder_lp_wire: None,
         source: None,
-        pq: link_state::LinkPq {
+        pq: crate::link::state::LinkPq {
             security: LinkSecurity::Upgrading(UpgradeStage::AwaitAck),
             tb: Some(tb.clone()),
             ..Default::default()
         },
     });
     note_and_send_link_rtt(transport, link_id, rtt, state).await;
-    let mut rctx = ResourceLinkContext::new(dk, link_id, link_state::LinkRole::Initiator);
+    let mut rctx = ResourceLinkContext::new(dk, link_id, crate::link::state::LinkRole::Initiator);
     // `AwaitAck` expects no advertisement.
     rctx.set_upgrade_gate(Vec::new());
     state.resources.resource_links.insert(link_id, rctx);
@@ -499,7 +499,7 @@ fn nonce_id_of(data: &DataPacket) -> Option<[u8; 32]> {
 fn link_keys(
     state: &NodeLoopState,
     link_id: &[u8; 16],
-) -> Option<(Zeroizing<[u8; 64]>, u8, link_state::LinkRole)> {
+) -> Option<(Zeroizing<[u8; 64]>, u8, crate::link::state::LinkRole)> {
     state
         .link_registry
         .get(link_id)
@@ -572,7 +572,7 @@ fn on_upgraded_packet(
         let first = note_peer_packet(&link_id, state);
         // I: R's M4 resend that came after the switch. R: silent — I sends
         // no `0x13` after `Upgraded` (I1).
-        if role == link_state::LinkRole::Initiator && is_m4(&plain) {
+        if role == crate::link::state::LinkRole::Initiator && is_m4(&plain) {
             note(events_tx, LinkPqCounter::StaleDuplicate);
         }
         return (true, first);
@@ -644,7 +644,7 @@ async fn on_announce<T: Transport>(
     };
     record_nonce(data, clock, state);
     state.link_registry.note_inbound(&link_id, clock.now());
-    if role == link_state::LinkRole::Initiator {
+    if role == crate::link::state::LinkRole::Initiator {
         debug!(link_id = %hex::encode(link_id), "LINK-PQ-UPGRADE: 0x13 on a classical Link we opened");
         return;
     }
@@ -656,16 +656,16 @@ async fn on_announce<T: Transport>(
         return;
     };
     let facts = AdmissionFacts {
-        responder: session.role == link_state::LinkRole::Responder,
+        responder: session.role == crate::link::state::LinkRole::Responder,
         // §16.2 D1: every node answers on its `lxmf.delivery`; only a PN
         // has an `lxmf.propagation` to answer on.
         upgrade_destination: match session.target_kind {
-            link_state::LinkTargetKind::Propagation => my_propagation_dest.is_some(),
-            link_state::LinkTargetKind::Delivery => true,
+            crate::link::state::LinkTargetKind::Propagation => my_propagation_dest.is_some(),
+            crate::link::state::LinkTargetKind::Delivery => true,
             // `CHANNEL-S1`: a card fetch carries only public, hybrid-signed
             // bytes, and the address is plain in the LR — an upgrade would
             // hide nothing, so the channel key has no M2 to sign.
-            link_state::LinkTargetKind::Channel { .. } => false,
+            crate::link::state::LinkTargetKind::Channel { .. } => false,
         },
         enabled: state.link_pq.enabled(),
         has_tb: session.pq.tb.is_some(),
@@ -692,7 +692,9 @@ async fn on_announce<T: Transport>(
         .resources
         .resource_links
         .entry(link_id)
-        .or_insert_with(|| ResourceLinkContext::new(*key, link_id, link_state::LinkRole::Responder))
+        .or_insert_with(|| {
+            ResourceLinkContext::new(*key, link_id, crate::link::state::LinkRole::Responder)
+        })
         .set_upgrade_gate(vec![usize::from(m1_len)]);
     state.link_pq.flights.insert(
         link_id,
@@ -855,7 +857,7 @@ async fn on_await_done<T: Transport>(
                     events_tx,
                     NodeEvent::LinkEstablished {
                         link_id,
-                        role: link_state::LinkRole::Initiator,
+                        role: crate::link::state::LinkRole::Initiator,
                     },
                 );
                 emit(events_tx, NodeEvent::LinkPqUpgraded { link_id, peer });
@@ -970,7 +972,7 @@ pub(super) async fn on_resource_outcome<T: Transport>(
     };
     let role = state.link_registry.get(&link_id).map(|s| s.role);
     match (role, stage) {
-        (Some(link_state::LinkRole::Responder), UpgradeStage::AwaitInit) => {
+        (Some(crate::link::state::LinkRole::Responder), UpgradeStage::AwaitInit) => {
             on_m1(
                 link_id,
                 message,
@@ -983,10 +985,10 @@ pub(super) async fn on_resource_outcome<T: Transport>(
             )
             .await;
         }
-        (Some(link_state::LinkRole::Initiator), UpgradeStage::AwaitResp) => {
+        (Some(crate::link::state::LinkRole::Initiator), UpgradeStage::AwaitResp) => {
             on_m2(link_id, message, clock, me, transport, events_tx, state).await;
         }
-        (Some(link_state::LinkRole::Responder), UpgradeStage::AwaitFin) => {
+        (Some(crate::link::state::LinkRole::Responder), UpgradeStage::AwaitFin) => {
             on_m3(
                 link_id,
                 message,
@@ -1074,14 +1076,14 @@ async fn on_m1<T: Transport>(
     // before any work.
     let target = state.link_registry.get(&link_id).map(|s| s.target_kind);
     let my_dest = match target {
-        Some(link_state::LinkTargetKind::Propagation) => my_propagation_dest.clone(),
-        Some(link_state::LinkTargetKind::Delivery) => Destination::single_input(
+        Some(crate::link::state::LinkTargetKind::Propagation) => my_propagation_dest.clone(),
+        Some(crate::link::state::LinkTargetKind::Delivery) => Destination::single_input(
             &me.public(),
             crate::prop_peer::LXMF_APP_NAME,
             &[crate::prop_peer::DELIVERY_ASPECT],
         )
         .ok(),
-        Some(link_state::LinkTargetKind::Channel { .. }) | None => None,
+        Some(crate::link::state::LinkTargetKind::Channel { .. }) | None => None,
     };
     let Some(my_dest) = my_dest else {
         error!("LINK-PQ-UPGRADE: an admitted upgrade without the destination the LR named");
@@ -1418,7 +1420,7 @@ fn switch(
     if !state.link_registry.upgrade(&link_id, base, peer) {
         return false;
     }
-    if role == link_state::LinkRole::Initiator || related(&peer_addr, peer_node, state) {
+    if role == crate::link::state::LinkRole::Initiator || related(&peer_addr, peer_node, state) {
         state.link_pq.note_lane_ticket(role, base, peer_addr, now);
     }
     let mut rctx = ResourceLinkContext::new(*base, link_id, role);
@@ -1525,7 +1527,7 @@ async fn close_link<T: Transport>(
         let dir = session.role.tx_dir();
         let keys = std::iter::once(&*session.derived_key).chain(pending_base.as_deref());
         for key in keys {
-            let pkt = link_state::build_linkclose_packet(link_id, key, dir);
+            let pkt = crate::link::state::build_linkclose_packet(link_id, key, dir);
             transport.broadcast(pkt.to_bytes()).await;
         }
     }

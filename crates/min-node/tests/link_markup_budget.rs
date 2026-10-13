@@ -153,7 +153,7 @@ fn report(name: &str, a: &Arm) {
     );
     println!(
         "× MAX_RESPONDER_LINKS  : {:.1} MiB",
-        a.held_bytes as f64 * min_node::link_state::MAX_RESPONDER_LINKS as f64 / 1048576.0
+        a.held_bytes as f64 * min_node::link::state::MAX_RESPONDER_LINKS as f64 / 1048576.0
     );
 }
 
@@ -203,7 +203,7 @@ fn markup_alone_costs_this_much_per_link() {
     // what the backlog line requires: "check by measurement, not arithmetic". The difference
     // is not cosmetic — multiplication silently assumes the 256-th Link costs
     // the same as the first.
-    let links = min_node::link_state::MAX_RESPONDER_LINKS;
+    let links = min_node::link::state::MAX_RESPONDER_LINKS;
     let each = MAX_INCOMING_BYTES / MAX_INCOMING_RESOURCES;
     let mut advs = Vec::new();
     let mut declared_one = 0usize;

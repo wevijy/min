@@ -449,7 +449,7 @@ pub(super) async fn upload_envelope<T: Transport>(
     // of `delivery_tick` is live, and the row on disk is in the `store` we were handed.
     let facts = pq_upgrade::responder_facts(
         &node_dest,
-        crate::link_pq::PqLeg::Client,
+        crate::link::pq::PqLeg::Client,
         &state.paths.path_table,
         store,
     );
@@ -669,7 +669,7 @@ pub(super) async fn deliver_propagation_queue<T: Transport>(
         // address is not its key gets nothing, and nothing is sent.
         let facts = pq_upgrade::responder_facts(
             &dest_hash,
-            crate::link_pq::PqLeg::Delivery,
+            crate::link::pq::PqLeg::Delivery,
             &state.paths.path_table,
             &state.store,
         );
@@ -827,13 +827,13 @@ pub(super) async fn begin_propagation_sync<T: Transport>(
     // shared borrow ends here.
     let facts = pq_upgrade::responder_facts(
         &node_dest,
-        crate::link_pq::PqLeg::Client,
+        crate::link::pq::PqLeg::Client,
         &state.paths.path_table,
         &state.store,
     );
-    let response_wait = crate::link_budget::link_proof_wait(
+    let response_wait = crate::link::budget::link_proof_wait(
         RESOURCE_LINK_TTL_BASE,
-        crate::link_budget::hops_to(
+        crate::link::budget::hops_to(
             &node_dest,
             Some(&state.paths.path_table),
             Some(&state.store),
@@ -892,7 +892,7 @@ pub(super) async fn send_sync_request<T: Transport>(
     ) else {
         return false;
     };
-    let (pkt, request_id) = crate::link_state::build_request_packet(
+    let (pkt, request_id) = crate::link::state::build_request_packet(
         link_id,
         &dk,
         session.role.tx_dir(),
@@ -1022,7 +1022,13 @@ pub(super) async fn serve_sync_request<T: Transport>(
     let peer_address = link_registry.verified_peer(&link_id).map(|p| p.address);
 
     let respond = |resp: SyncResponse| {
-        crate::link_state::build_response_packet(link_id, &dk, dir, request_id, Some(resp.encode()))
+        crate::link::state::build_response_packet(
+            link_id,
+            &dk,
+            dir,
+            request_id,
+            Some(resp.encode()),
+        )
     };
 
     let parsed = match SyncRequest::decode(&payload) {
@@ -1266,7 +1272,7 @@ pub(super) async fn advance_sync_response<T: Transport>(
         if parsed.status == SyncStatus::NoIdentity && !identify_retried {
             if let (Some(dk), Some(req)) = (state.link_registry.derived_key(&link_id), last_request)
             {
-                let pkt = crate::link_state::build_identify_packet(link_id, &dk, me);
+                let pkt = crate::link::state::build_identify_packet(link_id, &dk, me);
                 transport.broadcast(pkt.to_bytes()).await;
                 if let Some(sync_state) = state.propagation.sync_links.get_mut(&link_id) {
                     sync_state.identify_retried = true;

@@ -486,7 +486,7 @@ impl Flight {
 /// I: a `LinkRequest` sent for an upgrade, waiting for its `LinkProof`.
 pub struct PendingPqLink {
     /// The `LinkRequest` the `LinkProof` is matched against.
-    pub link: crate::link_initiator::PendingLink,
+    pub link: crate::link::initiator::PendingLink,
     /// What I knows of R's key; it decides whether M2 must carry R's part A.
     pub key: ResponderKey,
     /// The destination I acts for (§8).
@@ -592,15 +592,15 @@ impl LinkPqEngine {
     /// issued to it.
     pub fn note_lane_ticket(
         &mut self,
-        role: crate::link_state::LinkRole,
+        role: crate::link::state::LinkRole,
         base: &[u8; 64],
         peer: [u8; ADDRESS_LEN],
         now: Instant,
     ) {
         let ticket = min_ratchet::link_upgrade::lane_ticket(base);
         match role {
-            crate::link_state::LinkRole::Responder => self.issued.insert(ticket, peer, now),
-            crate::link_state::LinkRole::Initiator => self.held.insert(peer, ticket, now),
+            crate::link::state::LinkRole::Responder => self.issued.insert(ticket, peer, now),
+            crate::link::state::LinkRole::Initiator => self.held.insert(peer, ticket, now),
         }
     }
 }
@@ -884,7 +884,7 @@ mod tests {
     /// by — R by the ticket, I by the responder's address.
     #[test]
     fn both_roles_file_the_ticket_of_one_base() {
-        use crate::link_state::LinkRole;
+        use crate::link::state::LinkRole;
         let mut engine = engine();
         let now = Instant::now();
         let base = [7u8; 64];

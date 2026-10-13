@@ -15,11 +15,11 @@ use min_transport::TransportAddr;
 /// Address information of a peer, bound to the transport (TCP socket, UDP fe80::*).
 pub type PeerAddr = TransportAddr;
 
-/// The side of a Link session. One type for the whole crate, living in [`crate::link_state`]:
+/// The side of a Link session. One type for the whole crate, living in [`crate::link::state`]:
 /// the directional AAD (WIRE-CRYPTO-2 S4, anti-reflection) must be computed from the
 /// SAME role on both layers — a second copy drifts from the first silently, and the
 /// cost of the divergence is a packet the peer cannot open.
-pub use crate::link_state::LinkRole;
+pub use crate::link::state::LinkRole;
 
 /// TASK-245: the status of one member's copy of a group message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +234,7 @@ pub enum NodeEvent {
         /// The Link that was closed, if one was raised.
         link_id: Option<[u8; 16]>,
         /// Why the upgrade failed.
-        reason: crate::link_pq::LinkPqFailure,
+        reason: crate::link::pq::LinkPqFailure,
     },
     /// `LINK-PQ-UPGRADE` (§9): an upgrade a peer started on a Link to us
     /// failed, and the Link is closed.
@@ -242,7 +242,7 @@ pub enum NodeEvent {
         /// The Link that was closed.
         link_id: [u8; 16],
         /// Why the upgrade failed.
-        reason: crate::link_pq::LinkPqFailure,
+        reason: crate::link::pq::LinkPqFailure,
     },
     /// A-S4c2: a PQXDH→MLS secure session with the peer is established (1:1). The UI draws a
     /// shield indicator (A-S4d). `dest_hash` = the peer's LXMF dest. `role`
@@ -1343,7 +1343,7 @@ pub enum NodeCommand {
         /// The destination to raise the Link to.
         dest_hash: [u8; ADDRESS_LEN],
         /// Which destination this node acts for, and which of the peer's it reaches.
-        leg: crate::link_pq::PqLeg,
+        leg: crate::link::pq::PqLeg,
     },
     /// `PROP-PEER-PQ-CHANNEL`: hand `body` to the peer at `dest_hash` over a
     /// post-quantum session, establishing one if there is none

@@ -105,7 +105,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
         },
         group_registry,
         store,
-        link_registry: crate::link_state::LinkRegistry::new(),
+        link_registry: crate::link::state::LinkRegistry::new(),
         ratchet_registry: RatchetRegistry::new(s.alice_dest),
         resources: crate::node::ResourceState {
             resource_links: HashMap::new(),

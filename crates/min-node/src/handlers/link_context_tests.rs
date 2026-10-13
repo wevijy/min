@@ -9,23 +9,23 @@ use min_identity::PrivateIdentity;
 use std::time::Instant;
 use zeroize::Zeroizing;
 
-fn fresh_session(link_id: [u8; 16], key: [u8; 64]) -> link_state::LinkSession {
-    session_with_role(link_id, key, link_state::LinkRole::Responder)
+fn fresh_session(link_id: [u8; 16], key: [u8; 64]) -> crate::link::state::LinkSession {
+    session_with_role(link_id, key, crate::link::state::LinkRole::Responder)
 }
 
 fn session_with_role(
     link_id: [u8; 16],
     key: [u8; 64],
-    role: link_state::LinkRole,
-) -> link_state::LinkSession {
+    role: crate::link::state::LinkRole,
+) -> crate::link::state::LinkSession {
     // last_inbound in the past — so the tests can tell a refresh from a no-op.
     let then = Instant::now() - std::time::Duration::from_secs(100);
-    link_state::LinkSession {
+    crate::link::state::LinkSession {
         link_id,
         derived_key: Zeroizing::new(key),
         role,
-        target_kind: link_state::LinkTargetKind::Delivery,
-        state: link_state::LinkState::Active,
+        target_kind: crate::link::state::LinkTargetKind::Delivery,
+        state: crate::link::state::LinkState::Active,
         activated_at: then,
         last_inbound: then,
         last_keepalive_sent: None,
@@ -44,10 +44,10 @@ fn good_identify_sets_verified_identity_and_outcome() {
     let link_id = [0x11u8; 16];
     let key = [0x22u8; 64];
 
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(fresh_session(link_id, key));
 
-    let pkt = link_state::build_identify_packet(link_id, &key, &initiator);
+    let pkt = crate::link::state::build_identify_packet(link_id, &key, &initiator);
     let mut nonce = NonceTracker::new();
     let outcome = handle_incoming_link_data(
         Clock::real(),
@@ -70,7 +70,7 @@ fn tampered_signature_rejected_no_outcome() {
     let link_id = [0x33u8; 16];
     let key = [0x44u8; 64];
 
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(fresh_session(link_id, key));
 
     // Build the proof by hand, spoil the signature, and seal it under the
@@ -91,7 +91,7 @@ fn tampered_signature_rejected_no_outcome() {
         &key,
         &proof.pack(),
         min_packet::identify::LINKIDENTIFY_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
 
     let mut nonce = NonceTracker::new();
@@ -118,7 +118,7 @@ fn malformed_payload_rejected_no_panic() {
     let link_id = [0x55u8; 16];
     let key = [0x66u8; 64];
 
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(fresh_session(link_id, key));
 
     // 100 bytes of junk (PROOF_DATA_LEN=128, the length will not match).
@@ -128,7 +128,7 @@ fn malformed_payload_rejected_no_panic() {
         &key,
         &garbage,
         min_packet::identify::LINKIDENTIFY_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
 
     let mut nonce = NonceTracker::new();
@@ -155,7 +155,7 @@ fn encrypt_link_packet(
     key: &[u8; 64],
     plain: &[u8],
     context: u8,
-    session_role: link_state::LinkRole,
+    session_role: crate::link::state::LinkRole,
 ) -> min_packet::DataPacket {
     let cipher = min_crypto::seal_link(key, &link_id, session_role.rx_dir(), 0, plain);
     min_packet::DataPacket::new_for_link(link_id, cipher, context)
@@ -167,11 +167,11 @@ fn encrypt_link_packet(
 fn pair_ack_arm_surfaces_the_ack() {
     let link_id = [0xB3u8; 16];
     let key = [0xB4u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     ));
     let ack = min_crypto::pair_envelope::pair_ack(&[0x42u8; 32]);
     let pkt = encrypt_link_packet(
@@ -179,7 +179,7 @@ fn pair_ack_arm_surfaces_the_ack() {
         &key,
         &ack,
         min_packet::CONTEXT_PAIR_ACK,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let outcome = handle_incoming_link_data(
         Clock::real(),
@@ -202,11 +202,11 @@ fn pq_bundle_request_arm_surfaces_wanted_address() {
     let key = [0xB2u8; 64];
     let wanted = [0x77u8; ADDRESS_LEN];
     let challenge = [0x5Cu8; min_ratchet::pq_bundle::FRESHNESS_LEN];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     ));
 
     let pkt = encrypt_link_packet(
@@ -218,7 +218,7 @@ fn pq_bundle_request_arm_surfaces_wanted_address() {
             &challenge,
         ),
         min_packet::CONTEXT_PQ_BUNDLE_REQ,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let mut nonce = NonceTracker::new();
     let outcome = handle_incoming_link_data(
@@ -248,7 +248,7 @@ fn pq_bundle_request_arm_surfaces_wanted_address() {
         &key,
         b"not-a-request",
         min_packet::CONTEXT_PQ_BUNDLE_REQ,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let outcome = handle_incoming_link_data(
         Clock::real(),
@@ -269,18 +269,18 @@ fn pq_bundle_request_arm_surfaces_wanted_address() {
 fn pq_bundle_busy_arm_surfaces_retry_after() {
     let link_id = [0xB3u8; 16];
     let key = [0xB4u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Initiator,
+        crate::link::state::LinkRole::Initiator,
     ));
     let pkt = encrypt_link_packet(
         link_id,
         &key,
         &min_ratchet::pq_bundle::encode_bundle_busy(321),
         min_packet::CONTEXT_PQ_BUNDLE_REQ,
-        link_state::LinkRole::Initiator,
+        crate::link::state::LinkRole::Initiator,
     );
     let outcome = handle_incoming_link_data(
         Clock::real(),
@@ -300,20 +300,20 @@ fn keepalive_probe_on_responder_echoes_reply_and_refreshes() {
     // RNS-2: responder on probe 0xFF — note_inbound + keepalive_reply.
     let link_id = [0xD1u8; 16];
     let key = [0xD2u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     ));
     let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
     let pkt = encrypt_link_packet(
         link_id,
         &key,
-        &[link_state::KEEPALIVE_PROBE],
+        &[crate::link::state::KEEPALIVE_PROBE],
         min_packet::CONTEXT_KEEPALIVE,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let mut nonce = NonceTracker::new();
     let outcome = handle_incoming_link_data(
@@ -342,11 +342,11 @@ fn lrrtt_records_link_rtt() {
     // RNS-C2-S3b: a valid LRRTT packet → registry.rtt is filled, the link is alive.
     let link_id = [0xE1u8; 16];
     let key = [0xE2u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     ));
     let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
@@ -355,7 +355,7 @@ fn lrrtt_records_link_rtt() {
         &key,
         &min_packet::encode_rtt(0.0428),
         min_packet::LRRTT_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let mut nonce = NonceTracker::new();
     handle_incoming_link_data(
@@ -385,11 +385,11 @@ fn lrrtt_bad_decode_keeps_link() {
     // None, but the link is ALIVE (ignore + keep-link, not teardown).
     let link_id = [0xE3u8; 16];
     let key = [0xE4u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     ));
 
     let pkt = encrypt_link_packet(
@@ -397,7 +397,7 @@ fn lrrtt_bad_decode_keeps_link() {
         &key,
         &[0xCA, 0x3F, 0x00, 0x00], // msgpack float32 — decode_rtt rejects it
         min_packet::LRRTT_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let mut nonce = NonceTracker::new();
     handle_incoming_link_data(
@@ -423,20 +423,20 @@ fn keepalive_reply_on_initiator_refreshes_no_echo() {
     // (otherwise an endless ping-pong).
     let link_id = [0xD3u8; 16];
     let key = [0xD4u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Initiator,
+        crate::link::state::LinkRole::Initiator,
     ));
     let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
     let pkt = encrypt_link_packet(
         link_id,
         &key,
-        &[link_state::KEEPALIVE_REPLY],
+        &[crate::link::state::KEEPALIVE_REPLY],
         min_packet::CONTEXT_KEEPALIVE,
-        link_state::LinkRole::Initiator,
+        crate::link::state::LinkRole::Initiator,
     );
     let mut nonce = NonceTracker::new();
     let outcome = handle_incoming_link_data(
@@ -470,20 +470,20 @@ fn keepalive_probe_on_initiator_ignored_no_refresh() {
     // of life and does not reply.
     let link_id = [0xD5u8; 16];
     let key = [0xD6u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(session_with_role(
         link_id,
         key,
-        link_state::LinkRole::Initiator,
+        crate::link::state::LinkRole::Initiator,
     ));
     let inserted_inbound = registry.get(&link_id).unwrap().last_inbound;
 
     let pkt = encrypt_link_packet(
         link_id,
         &key,
-        &[link_state::KEEPALIVE_PROBE],
+        &[crate::link::state::KEEPALIVE_PROBE],
         min_packet::CONTEXT_KEEPALIVE,
-        link_state::LinkRole::Initiator,
+        crate::link::state::LinkRole::Initiator,
     );
     let mut nonce = NonceTracker::new();
     let outcome = handle_incoming_link_data(
@@ -510,7 +510,7 @@ fn g8_request_decoded_logged_no_state_mutation() {
     // The test catches regressions 'crash on REQUEST' and 'outcome populated'.
     let link_id = [0x77u8; 16];
     let key = [0x88u8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(fresh_session(link_id, key));
 
     let req = min_packet::request::Request {
@@ -523,7 +523,7 @@ fn g8_request_decoded_logged_no_state_mutation() {
         &key,
         &req.pack(),
         min_packet::request::REQUEST_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
 
     let mut nonce = NonceTracker::new();
@@ -559,7 +559,7 @@ fn g8_request_decoded_logged_no_state_mutation() {
 fn g8_response_decoded_logged_no_state_mutation() {
     let link_id = [0x99u8; 16];
     let key = [0xAAu8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(fresh_session(link_id, key));
 
     let resp = min_packet::request::Response {
@@ -571,7 +571,7 @@ fn g8_response_decoded_logged_no_state_mutation() {
         &key,
         &resp.pack(),
         min_packet::request::RESPONSE_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
 
     let mut nonce = NonceTracker::new();
@@ -595,7 +595,7 @@ fn g8_response_decoded_logged_no_state_mutation() {
 fn g8_malformed_request_dropped_no_panic() {
     let link_id = [0xBBu8; 16];
     let key = [0xCCu8; 64];
-    let mut registry = link_state::LinkRegistry::new();
+    let mut registry = crate::link::state::LinkRegistry::new();
     let _ = registry.insert(fresh_session(link_id, key));
 
     // 5 bytes of junk — not a msgpack array-3.
@@ -604,7 +604,7 @@ fn g8_malformed_request_dropped_no_panic() {
         &key,
         &[0x00, 0x01, 0x02, 0x03, 0x04],
         min_packet::request::REQUEST_CONTEXT,
-        link_state::LinkRole::Responder,
+        crate::link::state::LinkRole::Responder,
     );
     let mut nonce = NonceTracker::new();
     let outcome = handle_incoming_link_data(

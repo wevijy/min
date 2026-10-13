@@ -20,7 +20,7 @@
 //! added to stop.
 
 use super::*;
-use crate::link_state::LinkRegistry;
+use crate::link::state::LinkRegistry;
 use crate::peer_sync::PeerSyncCounter;
 use crate::prop_offer::{
     authorize_offer, offer_path_hash, want_mask, OfferAuth, OfferCounter, OfferRequest,
@@ -72,7 +72,13 @@ pub(super) async fn serve_offer_request<T: Transport>(
     let vi = links.verified_identity(&link_id);
 
     let respond = |resp: OfferResponse| {
-        crate::link_state::build_response_packet(link_id, &dk, dir, request_id, Some(resp.encode()))
+        crate::link::state::build_response_packet(
+            link_id,
+            &dk,
+            dir,
+            request_id,
+            Some(resp.encode()),
+        )
     };
     let deny = |status: SyncStatus| respond(OfferResponse::error(status));
 
@@ -182,7 +188,7 @@ pub(super) async fn send_offer<T: Transport>(
         return false;
     };
     let offered = ids.len().min(MAX_OFFER_IDS);
-    let (pkt, _request_id) = crate::link_state::build_request_packet(
+    let (pkt, _request_id) = crate::link::state::build_request_packet(
         link_id,
         &dk,
         dir,

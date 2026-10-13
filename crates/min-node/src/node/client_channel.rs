@@ -29,7 +29,7 @@
 
 use super::*;
 use crate::client_channel::{ClientLeg, DeliveryRetry, RatchetResume};
-use crate::link_pq::LinkPqFailure;
+use crate::link::pq::LinkPqFailure;
 
 /// Starts of a deferred body's Resource, mirroring the upgrade's own retry: a
 /// start fails only on a resource-hash collision, which fresh randomness

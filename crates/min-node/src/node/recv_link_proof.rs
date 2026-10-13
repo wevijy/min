@@ -45,7 +45,7 @@ pub(super) async fn on_link_proof<T: Transport>(
             .await;
     // A-S4c2: ratchet-Link LP.
     } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {
-        match crate::link_initiator::complete_initiated_link(&prl.pending, &lp) {
+        match crate::link::initiator::complete_initiated_link(&prl.pending, &lp) {
             Some(dk) => {
                 // §16.5 D5: the chat's Link is upgraded before it carries
                 // anything. The BUNDLE (or restore's resume) is the leg's
@@ -142,16 +142,16 @@ pub(super) async fn on_link_proof<T: Transport>(
                 );
             }
             BundlePullPhase::AwaitingLinkProof(pending) => {
-                match crate::link_initiator::complete_initiated_link(&pending, &lp) {
+                match crate::link::initiator::complete_initiated_link(&pending, &lp) {
                     Some(dk) => {
                         let link_id = pending.expected_link_id;
                         let now = clock.now();
-                        let _ = state.link_registry.insert(link_state::LinkSession {
+                        let _ = state.link_registry.insert(crate::link::state::LinkSession {
                             link_id,
                             derived_key: Zeroizing::new(dk),
-                            role: link_state::LinkRole::Initiator,
-                            target_kind: link_state::LinkTargetKind::Delivery,
-                            state: link_state::LinkState::Active,
+                            role: crate::link::state::LinkRole::Initiator,
+                            target_kind: crate::link::state::LinkTargetKind::Delivery,
+                            state: crate::link::state::LinkState::Active,
                             activated_at: now,
                             last_inbound: now,
                             last_keepalive_sent: None,
@@ -282,7 +282,7 @@ async fn on_carry_proof<T: Transport>(
             sink.note_pair(counter);
         }
     };
-    let Some(dk) = crate::link_initiator::complete_initiated_link(&carry.link, lp) else {
+    let Some(dk) = crate::link::initiator::complete_initiated_link(&carry.link, lp) else {
         for _ in &carry.envelopes {
             note(crate::pair::intake::PairCounter::CarryLost);
         }
@@ -290,12 +290,12 @@ async fn on_carry_proof<T: Transport>(
     };
     let link_id = carry.link.expected_link_id;
     let now = clock.now();
-    let _ = state.link_registry.insert(link_state::LinkSession {
+    let _ = state.link_registry.insert(crate::link::state::LinkSession {
         link_id,
         derived_key: Zeroizing::new(dk),
-        role: link_state::LinkRole::Initiator,
-        target_kind: link_state::LinkTargetKind::Delivery,
-        state: link_state::LinkState::Active,
+        role: crate::link::state::LinkRole::Initiator,
+        target_kind: crate::link::state::LinkTargetKind::Delivery,
+        state: crate::link::state::LinkState::Active,
         activated_at: now,
         last_inbound: now,
         last_keepalive_sent: None,

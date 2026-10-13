@@ -744,7 +744,7 @@ pub(super) async fn on_resource_data<T: Transport>(
         // cannot decrypt it), without parsing it as LXMF.
         else if raw.first() == Some(&min_crypto::propagation::PROPAGATION_ENVELOPE_PREFIX)
             && state.link_registry.get(&link_id).map(|s| s.target_kind)
-                == Some(link_state::LinkTargetKind::Propagation)
+                == Some(crate::link::state::LinkTargetKind::Propagation)
         {
             send_completion_proof(link_id, completion_proof.take(), transport).await;
             let vi = state.link_registry.verified_identity(&link_id);
@@ -773,7 +773,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     .for_link_uploader(vi, state.link_registry.classic_peer_core(&link_id));
                 if withheld {
                     if let Some(sink) = events_tx.as_ref() {
-                        sink.note_link_pq(crate::link_pq::LinkPqCounter::IdentifyPeerCoreClassic);
+                        sink.note_link_pq(crate::link::pq::LinkPqCounter::IdentifyPeerCoreClassic);
                     }
                 }
                 let ingest = crate::propagation::ingest_propagation_envelope(
@@ -1111,7 +1111,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                     "TASK-281: plain LXMF Resource on a Link that is not upgraded, drop"
                 );
                 if let Some(sink) = events_tx.as_ref() {
-                    sink.note_link_pq(crate::link_pq::LinkPqCounter::ClassicLxmfDrop);
+                    sink.note_link_pq(crate::link::pq::LinkPqCounter::ClassicLxmfDrop);
                 }
                 (None, None)
             };

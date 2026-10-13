@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::config::PropagationConfig;
-use crate::link_state::{LinkRole, LinkSession, LinkState, LinkTargetKind};
+use crate::link::state::{LinkRole, LinkSession, LinkState, LinkTargetKind};
 use crate::prop_offer::OFFER_MASK_BITS;
 use min_identity::{Destination, PrivateIdentity};
 use min_ratchet::link_upgrade::VerifiedPeer;
@@ -89,7 +89,7 @@ fn upgraded_registry(identity: &PrivateIdentity, address: [u8; ADDRESS_LEN]) -> 
     let mut s = session();
     s.verified_identity = Some(identity.public_bytes());
     let _ = links.insert(s);
-    links.set_upgrading(&LINK, crate::link_state::UpgradeStage::AwaitDone);
+    links.set_upgrading(&LINK, crate::link::state::UpgradeStage::AwaitDone);
     assert!(
         links.upgrade(
             &LINK,
@@ -381,7 +381,7 @@ fn an_offer_with_a_full_page_fits_the_wire() {
 
     let ids: Vec<[u8; TRANSIENT_ID_LEN]> = (0..MAX_OFFER_IDS as u8).map(tid).collect();
     assert_eq!(ids.len(), MAX_OFFER_IDS);
-    let (pkt, _) = crate::link_state::build_request_packet(
+    let (pkt, _) = crate::link::state::build_request_packet(
         LINK,
         &DK,
         LinkRole::Initiator.tx_dir(),

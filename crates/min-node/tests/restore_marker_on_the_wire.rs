@@ -44,11 +44,11 @@
 //!   (premise REFUTED, specifically for this instrument).
 //!
 //! The arm fixes nothing in code: the fix is already applied in `min-packet/src/
-//! link.rs` and `min-node/src/link_initiator.rs`. Here the instrument's assertion is flipped
+//! link.rs` and `min-node/src/link/initiator.rs`. Here the instrument's assertion is flipped
 //! to the new wire format.
 
 use min_identity::PrivateIdentity;
-use min_node::link_initiator::build_restore_link_request;
+use min_node::link::initiator::build_restore_link_request;
 use min_packet::link::{RestoreMarker, RESTORE_MARKER_LEN};
 use min_ratchet::{Identity, Session, StateFingerprint};
 
@@ -330,7 +330,7 @@ fn epoch_needle_uniqueness_is_not_guaranteed() {
 /// coincidence, not a dependency.
 #[test]
 fn a_vanilla_link_request_carries_no_such_repeating_run() {
-    use min_node::link_initiator::build_direct_link_request;
+    use min_node::link::initiator::build_direct_link_request;
     let peer = PrivateIdentity::generate();
     let w1 = build_direct_link_request([0x11; min_identity::ADDRESS_LEN], peer.public().to_bytes())
         .lr

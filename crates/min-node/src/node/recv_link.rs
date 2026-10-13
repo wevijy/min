@@ -46,16 +46,16 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             // 0xC0-batch ingest vs delivery-decrypt),
             // so a hardcoded Delivery would break prop traffic.
             let target_kind = if my_prop == Some(matched_dest) {
-                link_state::LinkTargetKind::Propagation
+                crate::link::state::LinkTargetKind::Propagation
             } else {
-                link_state::LinkTargetKind::Delivery
+                crate::link::state::LinkTargetKind::Delivery
             };
-            let pq_evicted = state.link_registry.insert(link_state::LinkSession {
+            let pq_evicted = state.link_registry.insert(crate::link::state::LinkSession {
                 link_id,
                 derived_key: base,
-                role: link_state::LinkRole::Responder,
+                role: crate::link::state::LinkRole::Responder,
                 target_kind,
-                state: link_state::LinkState::Active,
+                state: crate::link::state::LinkState::Active,
                 activated_at: now,
                 last_inbound: now,
                 last_keepalive_sent: None,
@@ -135,12 +135,12 @@ pub(super) async fn on_preauth_fragment<T: Transport>(
             base,
             rtt,
         } => {
-            let _ = state.link_registry.insert(link_state::LinkSession {
+            let _ = state.link_registry.insert(crate::link::state::LinkSession {
                 link_id,
                 derived_key: base,
-                role: link_state::LinkRole::Initiator,
-                target_kind: link_state::LinkTargetKind::Delivery,
-                state: link_state::LinkState::Active,
+                role: crate::link::state::LinkRole::Initiator,
+                target_kind: crate::link::state::LinkTargetKind::Delivery,
+                state: crate::link::state::LinkState::Active,
                 activated_at: now,
                 last_inbound: now,
                 last_keepalive_sent: None,
@@ -257,7 +257,7 @@ pub(super) async fn on_link_request<T: Transport>(
         return;
     }
     if let Some(marker) = lr.restore_marker {
-        use crate::link_restore::{resolve_restore_marker, RestoreOutcome};
+        use crate::link::restore::{resolve_restore_marker, RestoreOutcome};
         // Reduce the decision to a Send value BEFORE any
         // await: RestoreOutcome::Match holds
         // Box<Session> (min_ratchet::Session !Send) —
@@ -288,7 +288,7 @@ pub(super) async fn on_link_request<T: Transport>(
                 // an arbitrary peer and push the
                 // user toward ResetRatchet over a
                 // healthy session (see the module
-                // docs of link_restore).
+                // docs of link::restore).
                 tracing::debug!(
                     ?from,
                     "restore-LR no-match — silent drop \

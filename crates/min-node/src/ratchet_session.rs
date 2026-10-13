@@ -202,7 +202,7 @@ pub enum RatchetAction {
     /// path: the session was set up via identity binding, the packet arrived on its
     /// link, and the link key matched — that is, the author is exactly that peer, not a neighbour
     /// on the interface who guessed the epoch. This is exactly what the signal lacked for
-    /// restore-LR, which is why it was removed (see `link_restore`).
+    /// restore-LR, which is why it was removed (see `link::restore`).
     ///
     /// The diagnosis here is honestly two-fold and is told apart by epochs: `peer_epoch !=
     /// own_epoch` — the sides drifted apart by epoch; equal — the state diverged
@@ -770,7 +770,7 @@ impl RatchetRegistry {
         store: &mut min_store::Store,
     ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
         // S4: `peer_dir` = the PEER's expected tx_dir (= our rx_dir; the caller derives it from
-        // the session's link_state::LinkRole). Anti-reflection: our packet reflected back
+        // the session's link::state::LinkRole). Anti-reflection: our packet reflected back
         // carries our tx_dir ≠ peer_dir → the AEAD tag will not match.
         let link_key = link_key.into();
         let (flags, plain) = unwrap_ratchet(wrapped, &link_id, peer_dir, &link_key)?;
@@ -1480,7 +1480,7 @@ impl RatchetRegistry {
     /// link key is not subject to restoration — the MLS ratchet (`snapshot_blob`)
     /// is restored, the Link key is not. `SESSION-STRUCTS-HOLD-UNREAD-KEY-
     /// MATERIAL`: the registry no longer receives this key — its only holder is
-    /// the `LinkRegistry` (`link_state::LinkSession::derived_key`,
+    /// the `LinkRegistry` (`link::state::LinkSession::derived_key`,
     /// `Zeroizing`), and it is also derived by a fresh ECDH on each Link. That is,
     /// "reattaching the old link_key" is impossible here not by agreement, but
     /// because the registry would have nothing to reattach.

@@ -525,7 +525,7 @@ fn add_and_remove_of_one_member_keep_their_order() {
 /// success are droppable. Counterfactual 16 swaps the two failure lanes.
 #[test]
 fn link_pq_events_ride_their_lanes() {
-    use crate::link_pq::LinkPqFailure;
+    use crate::link::pq::LinkPqFailure;
     let lanes = [
         (
             NodeEvent::LinkPqUpgradeFailed {

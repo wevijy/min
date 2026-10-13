@@ -254,7 +254,7 @@ impl<'a> MetaResourcePush<'a> {
             .established_link_id(dest)
             .and_then(|link_id| self.links.security(&link_id))
             .is_some_and(|security| {
-                matches!(security, crate::link_state::LinkSecurity::Upgraded(_))
+                matches!(security, crate::link::state::LinkSecurity::Upgraded(_))
             })
     }
 

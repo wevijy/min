@@ -27,7 +27,7 @@ use min_identity::storage::{load_identity, save_identity};
 use min_identity::{Destination, PrivateIdentity, PublicIdentity};
 use min_node::config::Config;
 use min_node::handlers::{build_self_announce, generate_random_hash};
-use min_node::link_initiator::{build_direct_link_request, complete_initiated_link};
+use min_node::link::initiator::{build_direct_link_request, complete_initiated_link};
 use min_node::pathfinder::resolve_via_path_request_with_retries;
 use min_node::prop_peer::{DELIVERY_ASPECT, LXMF_APP_NAME, PROPAGATION_ASPECT};
 use min_node::{
@@ -1162,7 +1162,7 @@ fn link_established_report(link_id: &[u8], derived_key: &[u8], sig_len: usize) -
 }
 
 /// Initiator side: open a Link to the responder with the node's own
-/// handshake (`min_node::link_initiator`): build the request to `--to`, send
+/// handshake (`min_node::link::initiator`): build the request to `--to`, send
 /// it over TCP, wait for the proof, verify it against the long-term key in
 /// `--to-pub` and derive the session key. Prints the link id and the verdict;
 /// the session key is not printed.

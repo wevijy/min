@@ -60,7 +60,7 @@ pub(super) async fn carry_direct<T: Transport>(
         return waits;
     }
     let built =
-        crate::link_initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
+        crate::link::initiator::build_direct_link_request(dest_hash, recipient_pub.to_bytes());
     let lr_wire = built.lr.to_bytes();
     if !push.pairs.carry.raise(
         dest_hash,
@@ -89,7 +89,7 @@ pub(super) async fn raise_waiting_carries<T: Transport>(
             continue;
         };
         let built =
-            crate::link_initiator::build_direct_link_request(waiting.dest, waiting.identity);
+            crate::link::initiator::build_direct_link_request(waiting.dest, waiting.identity);
         let lr_wire = built.lr.to_bytes();
         carry.raise(
             waiting.dest,
@@ -249,7 +249,7 @@ async fn open_carry<T: Transport>(
     let carried = envelopes.len();
     let facts = pq_upgrade::responder_facts(
         &node_hash,
-        crate::link_pq::PqLeg::Client,
+        crate::link::pq::PqLeg::Client,
         &state.paths.path_table,
         &state.store,
     );

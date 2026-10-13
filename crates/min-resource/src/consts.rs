@@ -311,7 +311,7 @@ pub const MIN_PART_RTX_TIMEOUT: f64 = 1.0;
 /// KEEPALIVE_MAX` = `2 * 360` = 720 s of silence.
 ///
 /// Transcribed from the same reference as everything else in this file
-/// (the node layer has its own transcription — `min-node/src/link_state.rs`
+/// (the node layer has its own transcription — `min-node/src/link/state.rs`
 /// `STALE_TIME`; the sans-io core cannot depend on the node crate, and a second
 /// owner for the number is not created: the owner is python-rns).
 pub const LINK_STALE_HORIZON: f64 = 720.0;

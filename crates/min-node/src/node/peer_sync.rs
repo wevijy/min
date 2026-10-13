@@ -21,7 +21,7 @@
 //! is the boundary's own `PeerUnknown`, and it costs no packet.
 
 use super::*;
-use crate::link_pq::LinkPqFailure;
+use crate::link::pq::LinkPqFailure;
 use crate::peer_channel::Acquire;
 use crate::peer_sync::{
     NextBody, PeerSyncCounter, VerdictStep, PEER_SYNC_PAGE_ROWS, PEER_SYNC_THROTTLE_PAUSE_MS,

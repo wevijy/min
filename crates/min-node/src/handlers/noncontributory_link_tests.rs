@@ -26,7 +26,7 @@ async fn respond(low_order: bool) -> (bool, usize) {
     let me = PrivateIdentity::generate();
     let my_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let mut lr =
-        crate::link_initiator::build_direct_link_request(my_dest.hash, me.public().to_bytes()).lr;
+        crate::link::initiator::build_direct_link_request(my_dest.hash, me.public().to_bytes()).lr;
     if low_order {
         lr.initiator_x25519_pub = [0; 32];
     }

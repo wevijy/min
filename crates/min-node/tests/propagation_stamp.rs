@@ -15,7 +15,7 @@ use std::time::Instant;
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::PropagationConfig;
 use min_node::handlers::handle_incoming_link_data;
-use min_node::link_state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
+use min_node::link::state::{LinkRegistry, LinkRole, LinkSession, LinkState, LinkTargetKind};
 use min_node::nonce_cache::NonceTracker;
 use min_node::propagation::PropagationGate;
 use min_packet::{DataPacket, CONTEXT_NONE};

@@ -29,8 +29,8 @@ use std::collections::{HashMap, VecDeque};
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
 
-use crate::link_pq::{LinkPqEngine, LinkPqFailure};
-use crate::link_state::LinkRegistry;
+use crate::link::pq::{LinkPqEngine, LinkPqFailure};
+use crate::link::state::LinkRegistry;
 use crate::prop_peer::{PeerAdmission, PeerTable};
 
 /// A secure session with a peer: the Link an upgrade proved.
@@ -247,7 +247,7 @@ pub fn peer_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link_state::{LinkRole, LinkSession, LinkState, LinkTargetKind};
+    use crate::link::state::{LinkRole, LinkSession, LinkState, LinkTargetKind};
     use min_identity::{Destination, PrivateIdentity};
     use min_ratchet::link_upgrade::VerifiedPeer;
     use std::time::Instant;
@@ -293,7 +293,7 @@ mod tests {
     ) -> LinkRegistry {
         let mut links = LinkRegistry::new();
         let _ = links.insert(session(link_id));
-        links.set_upgrading(&link_id, crate::link_state::UpgradeStage::AwaitDone);
+        links.set_upgrading(&link_id, crate::link::state::UpgradeStage::AwaitDone);
         assert!(links.upgrade(
             &link_id,
             &[9u8; 64],

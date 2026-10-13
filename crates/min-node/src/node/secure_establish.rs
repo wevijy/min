@@ -36,7 +36,7 @@ pub(super) async fn initiate_bundle_pull<T: Transport>(
         );
         return;
     }
-    let built = crate::link_initiator::build_direct_link_request(dest_hash, peer_pub.to_bytes());
+    let built = crate::link::initiator::build_direct_link_request(dest_hash, peer_pub.to_bytes());
     let link_id = built.pending.expected_link_id;
     let lr_wire = built.lr.to_bytes();
     transport.broadcast(lr_wire.clone()).await;

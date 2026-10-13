@@ -13,7 +13,7 @@ use std::time::Duration;
 use min_identity::ADDRESS_LEN;
 use tokio::time::Instant;
 
-use crate::link_initiator::PendingLink;
+use crate::link::initiator::PendingLink;
 
 type Address = [u8; ADDRESS_LEN];
 type LinkId = [u8; 16];
@@ -34,7 +34,7 @@ pub(crate) const CARRY_WAITING_BYTES_MAX: usize = 4 * 1024 * 1024;
 /// TASK-231: how long a dead verdict distrusts the Links A held to the
 /// peer. Past it the watchdog has torn down any Link the peer forgot.
 pub(crate) const CARRY_DISTRUST_TTL: Duration = Duration::from_secs(
-    crate::link_state::STALE_TIME.as_secs() + crate::link_state::STALE_GRACE.as_secs(),
+    crate::link::state::STALE_TIME.as_secs() + crate::link::state::STALE_GRACE.as_secs(),
 );
 
 /// A classic Link raised to carry envelopes to `dest`, before its proof.
@@ -229,7 +229,7 @@ mod tests {
 
     fn pending_link(dest: Address) -> PendingLink {
         let peer = min_identity::PrivateIdentity::generate();
-        crate::link_initiator::build_direct_link_request(dest, peer.public().to_bytes()).pending
+        crate::link::initiator::build_direct_link_request(dest, peer.public().to_bytes()).pending
     }
 
     #[test]

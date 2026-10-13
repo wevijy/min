@@ -29,7 +29,7 @@ use crate::handlers::{
     handle_incoming_data_paired, handle_incoming_link_data, handle_incoming_link_request,
     handle_incoming_proof, warm_up_path_table,
 };
-use crate::link_state::{self, LinkRegistry, WATCHDOG_MAX_SLEEP};
+use crate::link::state::{LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
 use crate::pq_bundle_session::{
     bind_verified_part_a, bind_verified_part_b, build_own_part_a, is_pq_bundle_part_a_payload,
@@ -222,7 +222,7 @@ struct SyncLinkState {
     /// `Failed`.
     ///
     /// The value is the same as the one waited for the Link upgrade to this same node
-    /// (`link_budget::link_proof_wait`): the distance is the same, and the response to a
+    /// (`link::budget::link_proof_wait`): the distance is the same, and the response to a
     /// REQUEST is the same round trip, just over an already-open Link. A new constant
     /// cannot be introduced here — there is nothing to measure it with, and an invented number
     /// would diverge from the LP window at the first change of `PKT-F16`.
@@ -261,13 +261,13 @@ struct SyncLinkState {
 /// against an unreachable peer. A config extraction = YAGNI (advisor).
 ///
 /// `PKT-F16`: this is no longer the whole budget but its lower bound. The actual
-/// window is computed by [`crate::link_budget::link_proof_wait`] from the distance to the
+/// window is computed by [`crate::link::budget::link_proof_wait`] from the distance to the
 /// addressee.
 const RESOURCE_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
 /// A-S4c2: an outgoing direct Link initiated under the PQXDH→MLS handshake.
 struct PendingRatchetLink {
-    pending: crate::link_initiator::PendingLink,
+    pending: crate::link::initiator::PendingLink,
     peer_dest_hash: [u8; ADDRESS_LEN],
     created_at: tokio::time::Instant,
     /// A-S1 S3c: `Some` ⇒ restore mode (the initiator holds a persisted session,
@@ -289,13 +289,13 @@ struct PendingRatchetLink {
     /// [`lr_retransmit_due`]). The announce re-send (SIM-FIND-9) does NOT increment.
     attempts: u32,
     /// `PKT-F16`: how long we wait for the LP from this addressee specifically —
-    /// [`crate::link_budget::link_proof_wait`] from its distance in hops.
+    /// [`crate::link::budget::link_proof_wait`] from its distance in hops.
     lp_wait: Duration,
 }
 
 /// A-S4c2: the **floor** of the LP wait window for a ratchet Link. Symmetric to
 /// [`RESOURCE_LINK_TTL_BASE`], and for the same reason a floor, not the whole budget
-/// (`PKT-F16`): the actual window is [`crate::link_budget::link_proof_wait`].
+/// (`PKT-F16`): the actual window is [`crate::link::budget::link_proof_wait`].
 const RATCHET_LINK_TTL_BASE: Duration = Duration::from_secs(10);
 
 /// SIM-FIND-9: the minimum gap between announce-triggered re-sends of one in-flight
@@ -417,7 +417,7 @@ const BLOCKED_SEND_PULL_KICK: Duration = Duration::from_millis(100);
 /// against "die late and expensive"). A distant peer gets more TIME, not more
 /// transmissions. The invariant "the backoff fits into the window at any
 /// distance" is guarded by
-/// `link_budget::tests::lr_retransmit_budget_fits_any_distance`.
+/// `link::budget::tests::lr_retransmit_budget_fits_any_distance`.
 pub(crate) const RATCHET_LR_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
 /// SIM-FIND-6: the maximum number of LR retransmits per pending Link.
 const RATCHET_LR_MAX_ATTEMPTS: u32 = 3;
@@ -475,7 +475,7 @@ async fn note_and_send_link_rtt<T: Transport>(
     let Some(dk) = state.link_registry.derived_key(&link_id) else {
         return;
     };
-    let pkt = link_state::build_lrrtt_packet(link_id, &dk, rtt_secs);
+    let pkt = crate::link::state::build_lrrtt_packet(link_id, &dk, rtt_secs);
     let _ = transport.broadcast(pkt.to_bytes()).await;
     tracing::debug!(
         link_id = %hex::encode(link_id),
@@ -542,7 +542,7 @@ const SECURE_FLUSH_TICK_MS: u64 = 250;
 ///
 /// ⚠️ `PKT-F16`: **for a distant peer this arithmetic no longer converges, and this is
 /// deliberate.** The LP wait window now grows by hops (up to
-/// [`crate::link_budget::LINK_PROOF_WAIT_MAX`] = 30 s), therefore
+/// [`crate::link::budget::LINK_PROOF_WAIT_MAX`] = 30 s), therefore
 /// 15 s (path) + 30 s (LP) > 30 s (this window) — for a peer beyond four hops,
 /// the path to which had to be resolved, the record will be removed before
 /// its own LP window expires. This is not a loss, for the same reason as
@@ -765,12 +765,12 @@ fn lp_matches_pending_handshake(
     lp: &min_packet::link::LinkProof,
     pending_ratchet_links: &HashMap<[u8; min_packet::LINK_ID_LEN], PendingRatchetLink>,
     bundle_pulls: &HashMap<[u8; min_packet::LINK_ID_LEN], BundlePull>,
-    pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link_pq::PendingPqLink>,
+    pending_pq_links: &HashMap<[u8; min_packet::LINK_ID_LEN], crate::link::pq::PendingPqLink>,
     channels: &channel::Channels,
     carry: &crate::pair::carry::CarryLegs,
 ) -> bool {
-    let verifies = |pending: &crate::link_initiator::PendingLink| {
-        crate::link_initiator::complete_initiated_link(pending, lp).is_some()
+    let verifies = |pending: &crate::link::initiator::PendingLink| {
+        crate::link::initiator::complete_initiated_link(pending, lp).is_some()
     };
     if let Some(verified) = channels.lp_matches(lp) {
         return verified;
@@ -821,7 +821,7 @@ struct NodeLoopState {
     delivery: DeliveryState,
     device: DeviceState,
     /// `LINK-PQ-UPGRADE`: pending requests, stage crypto and R's budgets.
-    link_pq: crate::link_pq::LinkPqEngine,
+    link_pq: crate::link::pq::LinkPqEngine,
     /// `LINK-PQ-ALL-LEGS`: the client legs waiting for their Links to become
     /// post-quantum — what each one will do, and nothing it may do before.
     client_legs: crate::client_channel::ClientLegs,
@@ -1620,7 +1620,7 @@ pub async fn node_loop<T: Transport>(
             power_state,
             profile_status,
         },
-        link_pq: crate::link_pq::LinkPqEngine::new(crate::link_pq::LinkPqSettings::from_config(
+        link_pq: crate::link::pq::LinkPqEngine::new(crate::link::pq::LinkPqSettings::from_config(
             &config,
         )),
         client_legs: Default::default(),

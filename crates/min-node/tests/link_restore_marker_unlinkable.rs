@@ -19,8 +19,8 @@
 #![allow(clippy::print_stdout)]
 
 use min_identity::{PrivateIdentity, ADDRESS_LEN};
-use min_node::link_initiator::build_restore_link_request;
-use min_node::link_restore::{resolve_restore_marker, RestoreOutcome};
+use min_node::link::initiator::build_restore_link_request;
+use min_node::link::restore::{resolve_restore_marker, RestoreOutcome};
 use min_ratchet::{Identity, Session, StateFingerprint};
 use min_store::mls_state::MlsStateIndex;
 use min_store::Store;

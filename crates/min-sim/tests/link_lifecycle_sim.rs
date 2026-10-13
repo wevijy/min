@@ -29,7 +29,7 @@
 
 use std::time::Duration;
 
-use min_node::link_state::{KEEPALIVE, STALE_GRACE, STALE_TIME};
+use min_node::link::state::{KEEPALIVE, STALE_GRACE, STALE_TIME};
 use min_sim::{load_scenario_str, run_once, PktCtx, RunOnceArgs, TraceEvent, TraceLevel};
 
 const SCENARIO: &str = include_str!("../scenarios/link_lifecycle.toml");

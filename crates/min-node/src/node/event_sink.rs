@@ -825,14 +825,14 @@ impl EventSink {
 
     /// `LINK-PQ-UPGRADE` §9: one counter, one reason. The reason arrives as a
     /// parameter, so a new one is a new variant rather than a new method.
-    pub fn note_link_pq(&self, counter: crate::link_pq::LinkPqCounter) {
+    pub fn note_link_pq(&self, counter: crate::link::pq::LinkPqCounter) {
         self.note_link_pq_n(counter, 1);
     }
 
     /// [`Self::note_link_pq`] for `n` occurrences at once (the quarantine of a
     /// Resource context reports its drops per routed packet).
-    pub fn note_link_pq_n(&self, counter: crate::link_pq::LinkPqCounter, n: u64) {
-        use crate::link_pq::{LinkPqCounter as C, LinkPqFailure as F};
+    pub fn note_link_pq_n(&self, counter: crate::link::pq::LinkPqCounter, n: u64) {
+        use crate::link::pq::{LinkPqCounter as C, LinkPqFailure as F};
         if n == 0 {
             return;
         }

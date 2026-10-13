@@ -105,7 +105,7 @@ pub const ANNOUNCE_RELAY_MEMORY_TTL: Duration = Duration::from_secs(60);
 ///
 /// `PKT-F16`: the LP-wait window stopped being a single number — it grows with
 /// the distance to the addressee — and this constant became its CEILING
-/// (`link_budget::LINK_PROOF_WAIT_MAX`), not a value "with margin". It cannot be otherwise:
+/// (`link::budget::LINK_PROOF_WAIT_MAX`), not a value "with margin". It cannot be otherwise:
 /// an LP that returns to the relay with an expired entry is dropped, so
 /// waiting for it longer than the TTL here means waiting for a packet with nowhere to go.
 /// The invariant is guarded by
@@ -119,7 +119,7 @@ pub const REVERSE_PATH_CAP: usize = 4096;
 
 /// SIM-FIND-13 S2: how long we remember a Link's path that passes through us.
 ///
-/// Exactly as long as the Link itself lives: `link_state::STALE_TIME` = 720 s
+/// Exactly as long as the Link itself lives: `link::state::STALE_TIME` = 720 s
 /// (`KEEPALIVE` 360 s × 2). Shorter is impossible — the entry would expire in the middle of a live
 /// session, and the Link's traffic would fall back to broadcast flooding, i.e.
 /// exactly what S2 moves away from. It is refreshed by every packet that passes,
@@ -1052,7 +1052,7 @@ pub fn relay_link_proof<A: Clone>(
 /// PKT-F14: does the LP signature verify against the responder's long-term Ed25519?
 ///
 /// The transcript is built exactly as at the endpoints
-/// (`link_initiator::complete_initiated_link` for classic,
+/// (`link::initiator::complete_initiated_link` for classic,
 /// `pq_link::finish_pq_link` for PQ), but the branch here is DIFFERENT, and this is
 /// deliberate: an endpoint knows which Link it opened and must reject an LP "of another
 /// kind"; transit does not know, and must judge by the packet itself

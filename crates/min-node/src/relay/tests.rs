@@ -1045,7 +1045,7 @@ fn genuine_classic_lp(lr: &LinkRequest, responder: &PrivateIdentity) -> LinkProo
 /// neighbour 7. Returns `(lr, responder-identity, link_table record)`.
 fn transit_scene() -> (LinkRequest, PrivateIdentity, LinkTransit<u8>) {
     let responder = PrivateIdentity::generate();
-    let built = crate::link_initiator::build_direct_link_request(
+    let built = crate::link::initiator::build_direct_link_request(
         RESPONDER_DEST,
         responder.public().to_bytes(),
     );
@@ -1126,7 +1126,7 @@ fn forged_proof_does_not_burn_the_reverse_path() {
 #[test]
 fn genuine_proof_is_accepted_by_both_transit_and_initiator() {
     let responder = PrivateIdentity::generate();
-    let built = crate::link_initiator::build_direct_link_request(
+    let built = crate::link::initiator::build_direct_link_request(
         RESPONDER_DEST,
         responder.public().to_bytes(),
     );
@@ -1140,7 +1140,7 @@ fn genuine_proof_is_accepted_by_both_transit_and_initiator() {
         LinkProofRelay::Send { .. }
     ));
     assert!(
-        crate::link_initiator::complete_initiated_link(&built.pending, &lp).is_some(),
+        crate::link::initiator::complete_initiated_link(&built.pending, &lp).is_some(),
         "the endpoint must accept the same LP"
     );
 }

@@ -165,7 +165,7 @@ pub struct BundlePull {
 /// a variant, not in a pair of mutually exclusive fields.
 pub enum BundlePullPhase {
     /// LR sent, awaiting a `LinkProof` with our `link_id`.
-    AwaitingLinkProof(Box<crate::link_initiator::PendingLink>),
+    AwaitingLinkProof(Box<crate::link::initiator::PendingLink>),
     /// Link established, request sent, awaiting a Resource with the bundle.
     ///
     /// `SIM-FIND-13-S3`: the request is kept in order to repeat it. It weighs 26 B and
