@@ -254,6 +254,15 @@ pub struct LxmfMessage {
     /// Empty content/title. `None` for ordinary, non-Min and malformed
     /// messages.
     pub group_nack: Option<GroupNack>,
+    /// TASK-332: `Some(FileRef)` ⇒ the message carries a reference to a
+    /// sealed file the receiver pulls (`min:file`), and no inline attachment.
+    /// A reference beside an inline attachment or a voice marker is refused
+    /// with them and counted in [`Self::attachments_dropped`].
+    pub file_ref: Option<FileRef>,
+    /// TASK-332: `true` ⇒ the one entry of [`Self::files`] is a voice note
+    /// (`min:voice`). Stated by the sender, never guessed from the name;
+    /// `false` beside any shape other than exactly one file.
+    pub voice: bool,
 }
 
 /// `GROUP-CONTROL-NO-APPLY-ACK`: the pair `(group_id, epoch)` from

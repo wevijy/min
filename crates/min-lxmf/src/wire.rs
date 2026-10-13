@@ -168,6 +168,8 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         group_ack: p.fields.group_ack,
         group_catchup: p.fields.group_catchup,
         group_nack: p.fields.group_nack,
+        file_ref: p.fields.file_ref,
+        voice: p.fields.voice,
     })
 }
 

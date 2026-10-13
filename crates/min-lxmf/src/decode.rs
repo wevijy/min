@@ -83,6 +83,12 @@ pub(crate) struct MinFields {
     pub(crate) group_catchup: Option<GroupCatchup>,
     /// TASK-220: `min:group_nack`.
     pub(crate) group_nack: Option<GroupNack>,
+    /// TASK-332: `min:file`.
+    pub(crate) file_ref: Option<FileRef>,
+    /// TASK-332: `min:file` was on the wire but did not decode.
+    pub(crate) file_ref_refused: bool,
+    /// TASK-332: `min:voice`.
+    pub(crate) voice: bool,
 }
 
 /// Parsed payload (RORO — instead of a "very complex" tuple).
@@ -176,7 +182,32 @@ pub(crate) fn decode_min_fields(cursor: &mut Cursor<&[u8]>, caps: GroupMetaCaps)
             out.attachments_dropped += dropped;
         }
     }
+    settle_attachments(&mut out);
     out
+}
+
+/// TASK-332 (`plans/large-files.md` §8): one receive path per attachment
+/// form. A Min sender builds exactly one of inline, voice and reference
+/// (`crate::Attach`), so a mix is refused rather than read one way or the
+/// other, and the refusal is counted like any lost attachment.
+///
+/// - an undecodable `min:file` is a lost attachment;
+/// - a reference beside an inline attachment or a voice marker refuses all
+///   of them: reading either half would be a guess;
+/// - the voice marker names the one `fields[0x05]` entry; beside any other
+///   shape it is ignored and the files stay files.
+fn settle_attachments(out: &mut MinFields) {
+    if out.file_ref_refused {
+        out.attachments_dropped += 1;
+    }
+    let inline = out.files.len() as u32 + u32::from(out.image.is_some());
+    if out.file_ref.is_some() && (inline > 0 || out.voice) {
+        out.attachments_dropped += inline + 1;
+        out.file_ref = None;
+        out.image = None;
+        out.files.clear();
+    }
+    out.voice = out.voice && out.files.len() == 1 && out.image.is_none();
 }
 
 /// `fields[0x06]` = `[type:str, bytes]` → `(type, bytes)`. Any
@@ -366,6 +397,11 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.group_catchup = parse_group_catchup_slice(val);
         } else if key == MIN_GROUP_NACK_KEY.as_bytes() {
             out.group_nack = parse_group_nack_slice(val);
+        } else if key == MIN_FILE_KEY.as_bytes() {
+            out.file_ref = parse_file_ref_slice(val);
+            out.file_ref_refused = out.file_ref.is_none();
+        } else if key == MIN_VOICE_KEY.as_bytes() {
+            out.voice = parse_bool_slice(val) == Some(true);
         }
     }
     // Atomic assembly: both keys are mandatory (forward-compat —

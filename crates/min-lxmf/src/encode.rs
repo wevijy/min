@@ -87,6 +87,11 @@ pub(crate) struct EncodePayloadArgs<'a> {
     /// TASK-220: the encoded value of `min:group_nack`, checked by
     /// [`crate::GroupNack::encode`].
     pub(crate) group_nack: Option<&'a [u8]>,
+    /// TASK-332: the encoded value of `min:file`, from
+    /// [`crate::FileRef::encode`].
+    pub(crate) file_ref: Option<&'a [u8]>,
+    /// TASK-332: the one `files` entry is a voice note (`min:voice`).
+    pub(crate) voice: bool,
 }
 
 /// The value of a meta key `fields[0xFD]` in staged form.
@@ -164,6 +169,8 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         group_ack,
         group_catchup,
         group_nack,
+        file_ref,
+        voice,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -425,6 +432,12 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(value) = group_nack {
         meta.push((MIN_GROUP_NACK_KEY, MetaVal::Bin(value)));
+    }
+    if let Some(value) = file_ref {
+        meta.push((MIN_FILE_KEY, MetaVal::Bin(value)));
+    }
+    if voice {
+        meta.push((MIN_VOICE_KEY, MetaVal::Bool(true)));
     }
     // `META-PADDING-POLICY`: padding is the LAST key. Then a message without
     // padding is byte-identical to the former one, and no golden shifts.

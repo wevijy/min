@@ -504,3 +504,19 @@ pub(crate) const MIN_GROUP_CATCHUP_KEY: &str = "min:group_catchup";
 /// the member that carried them (`crate::group_nack`). `min:` namespace ⇒
 /// python-LXMF ignores it.
 pub(crate) const MIN_GROUP_NACK_KEY: &str = "min:group_nack";
+
+/// TASK-332: a reference to a sealed file the receiver pulls
+/// (`crate::file_ref`). Value = `bin`, [`crate::FileRef::encode`]. It
+/// carries the file key, so it travels only inside an end-to-end encrypted
+/// message; a message with it carries no inline attachment.
+pub(crate) const MIN_FILE_KEY: &str = "min:file";
+
+/// TASK-332: the one `fields[0x05]` entry is a voice note. Value = `true`.
+/// The kind is stated, never guessed from the file name: a document named
+/// `x.m4a` is a document.
+pub(crate) const MIN_VOICE_KEY: &str = "min:voice";
+
+/// Largest inline attachment a receiver returns: the parse cap of one
+/// `bin` (`MAX_BIN_OR_STR_BYTES`). A sender holds image and voice to it,
+/// since a longer one arrives as a dropped attachment.
+pub const MAX_INLINE_ATTACHMENT_BYTES: usize = MAX_BIN_OR_STR_BYTES as usize;

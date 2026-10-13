@@ -78,15 +78,68 @@ pub fn build_with_attachments(
     image: Option<(&str, &[u8])>,
     files: &[(String, Vec<u8>)],
 ) -> Vec<u8> {
-    let title: &[u8] = b"";
+    build_with_attach(
+        source,
+        destination_hash,
+        timestamp,
+        content,
+        ttl_secs,
+        reply_quote,
+        Attach::Inline { image, files },
+    )
+}
+
+/// TASK-332: what a 1-1 message carries besides its text. One variant per
+/// receive path (`plans/large-files.md` §8), so a message that mixes them
+/// cannot be built: the receiver refuses such a mix.
+#[derive(Clone, Copy, Debug)]
+pub enum Attach<'a> {
+    /// Image (`fields[0x06]`) and files (`fields[0x05]`) inside the message;
+    /// both empty is a text message.
+    Inline {
+        /// `(type, bytes)`, type ∈ "png"/"jpg"/"webp".
+        image: Option<(&'a str, &'a [u8])>,
+        /// `[(file name, bytes), …]`.
+        files: &'a [(String, Vec<u8>)],
+    },
+    /// One voice note `(file name, bytes)` inside the message, marked
+    /// `min:voice`.
+    Voice(&'a (String, Vec<u8>)),
+    /// A reference to a sealed file the receiver pulls (`min:file`).
+    Reference(&'a FileRef),
+}
+
+/// The signed wire of a 1-1 message with `attach`. `Attach::Inline` with
+/// no image and no files is byte-identical to [`build`] with the same
+/// ttl and quote.
+pub fn build_with_attach(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    content: &[u8],
+    ttl_secs: Option<u32>,
+    reply_quote: Option<&str>,
+    attach: Attach<'_>,
+) -> Vec<u8> {
+    let file_ref = match attach {
+        Attach::Reference(r) => Some(r.encode()),
+        Attach::Inline { .. } | Attach::Voice(_) => None,
+    };
+    let (image, files, voice) = match attach {
+        Attach::Inline { image, files } => (image, files, false),
+        Attach::Voice(note) => (None, std::slice::from_ref(note), true),
+        Attach::Reference(_) => (None, &[][..], false),
+    };
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
-        title,
+        title: b"",
         content,
         ttl_secs,
         reply_quote,
         image,
         files,
+        file_ref: file_ref.as_deref(),
+        voice,
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)
