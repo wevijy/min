@@ -5,7 +5,7 @@ import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
-import org.min.android.AddressWidth
+import org.min.android.identity.AddressWidth
 
 /**
  * NET-RENDEZVOUS: parser for a node link (approved format):

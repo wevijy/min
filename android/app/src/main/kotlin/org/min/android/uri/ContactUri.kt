@@ -3,7 +3,7 @@ package org.min.android.uri
 
 import java.net.URI
 import java.net.URLDecoder
-import org.min.android.ContactHash
+import org.min.android.identity.ContactHash
 
 /**
  * Parser of the contact QR shown by `IdentityScreen` (UX-C, scanned by the camera).

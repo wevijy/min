@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.identity
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.BuildConfig
+import org.min.android.addrHex
+import org.min.android.addrHexGrouped
 
 /**
  * WIDTH-DRIFT S2 (FFI-CONST-SYNC) — detector of address-width drift across the

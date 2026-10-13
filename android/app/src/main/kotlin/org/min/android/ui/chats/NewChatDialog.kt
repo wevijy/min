@@ -29,8 +29,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.res.stringResource
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import org.min.android.AddressWidth
-import org.min.android.ContactHash
+import org.min.android.identity.AddressWidth
+import org.min.android.identity.ContactHash
 import org.min.android.qr.PortraitCaptureActivity
 import org.min.android.uri.ContactUri
 import org.min.android.uri.InviteUri

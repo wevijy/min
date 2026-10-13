@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import org.min.android.identity.AddressWidth
+
 /**
  * WIDTH-DRIFT S2: address hex strings for tests are **built** from
  * [AddressWidth.HEX_CHARS], not written as a literal.

@@ -3,7 +3,7 @@ package org.min.android.uri
 
 import java.net.URI
 import java.net.URLDecoder
-import org.min.android.ContactHash
+import org.min.android.identity.ContactHash
 
 /**
  * GROUP-FS F10 S4b: parser for the QR invite URL. Mirror of [ContactUri], the same

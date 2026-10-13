@@ -30,7 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.min.android.AddressWidth
+import org.min.android.identity.AddressWidth
 import org.min.android.security.AppLockVault
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ContactPrefs

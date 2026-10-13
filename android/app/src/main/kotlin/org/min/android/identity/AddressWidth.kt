@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.identity
+
+import org.min.android.BuildConfig
 
 /**
  * WIDTH-DRIFT S2 (FFI-CONST-SYNC): the single point on the Kotlin side where the

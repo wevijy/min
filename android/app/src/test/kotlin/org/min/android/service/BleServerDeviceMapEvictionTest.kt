@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Ignore
 import org.junit.Test
-import org.min.android.AddressWidth
+import org.min.android.identity.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
 
 /**

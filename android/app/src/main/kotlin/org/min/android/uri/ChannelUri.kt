@@ -2,7 +2,7 @@
 package org.min.android.uri
 
 import java.net.URI
-import org.min.android.ContactHash
+import org.min.android.identity.ContactHash
 
 /**
  * CHANNEL-S4: a channel link, `min://channel?a=<address>&c=<card hash>`.

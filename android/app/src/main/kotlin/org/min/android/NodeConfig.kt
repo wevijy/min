@@ -2,6 +2,7 @@
 package org.min.android
 
 import java.io.File
+import org.min.android.identity.AddressWidth
 
 /**
  * The record of `config.toml`, which the Rust FFI (`min-node::Config::

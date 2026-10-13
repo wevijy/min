@@ -3,7 +3,7 @@ package org.min.android.service
 
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
-import org.min.android.AddressWidth
+import org.min.android.identity.AddressWidth
 import uniffi.min_ffi.BleEphemeralSignature
 
 /**

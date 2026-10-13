@@ -5,7 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentMap
-import org.min.android.AddressWidth
+import org.min.android.identity.AddressWidth
 import uniffi.min_ffi.NodeApi
 
 /**

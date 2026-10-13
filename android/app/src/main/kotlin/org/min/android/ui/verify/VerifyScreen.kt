@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
-import org.min.android.SafetyNumber
+import org.min.android.identity.SafetyNumber
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader

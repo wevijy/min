@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.identity
 
 import java.math.BigInteger
 import java.security.MessageDigest

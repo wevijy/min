@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import org.min.android.AddressWidth
+import org.min.android.identity.AddressWidth
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
 

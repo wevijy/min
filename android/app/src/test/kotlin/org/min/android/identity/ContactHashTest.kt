@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.identity
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.min.android.addrHex
+import org.min.android.addrHexGrouped
 
 /**
  * NEW-CHAT-1: a normalizer of the LXMF destination hash entered by the user

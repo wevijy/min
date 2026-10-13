@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.identity
 
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.addrHex
 
 /**
  * MSGR-VERIFY safety number: the crypto core (pure JVM). We check
