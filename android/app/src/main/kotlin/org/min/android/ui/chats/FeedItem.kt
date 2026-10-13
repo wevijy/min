@@ -28,7 +28,7 @@ sealed class FeedItem {
 
     /**
      * Unit 11: the chat is pinned to the top of the feed. It lives in
-     * [org.min.android.ChatPinStore] (device-local, nothing goes out to the
+     * [org.min.android.store.ChatPinStore] (device-local, nothing goes out to the
      * network), and reaches the feed via `NodeUiState.pinnedChats`.
      */
     abstract val pinned: Boolean

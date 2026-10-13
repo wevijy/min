@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.store
 
 /**
  * TASK-182 item 13: "Mute notifications" for groups and channels. Keys are

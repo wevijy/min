@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.store.ContactPrefs
 
 /**
  * SEC-1c on-device proof: the real `AndroidKeyStore` cipher + the ciphertext

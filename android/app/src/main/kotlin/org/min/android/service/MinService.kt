@@ -32,10 +32,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.AddressWidth
 import org.min.android.AppLockVault
-import org.min.android.ChatMuteStore
-import org.min.android.ContactPrefs
-import org.min.android.ContactStore
-import org.min.android.GroupStore
+import org.min.android.store.ChatMuteStore
+import org.min.android.store.ContactPrefs
+import org.min.android.store.ContactStore
+import org.min.android.store.GroupStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.nodeEndpointOf

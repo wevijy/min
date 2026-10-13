@@ -86,7 +86,7 @@ val MaterialTheme.minColors: MinColors
 
 /**
  * IFACE-BACKING: solid-fill wallpaper color by index from
- * [org.min.android.InterfaceStore.wallpaper]. Index 0 (or invalid) →
+ * [org.min.android.store.InterfaceStore.wallpaper]. Index 0 (or invalid) →
  * `fallback` (the theme background). A thin solid fill, not a photo.
  */
 @Composable
@@ -202,7 +202,7 @@ internal fun minPalette(dark: Boolean): MinColors = if (dark) DarkMinColors else
  * Min theme. Dynamic color is deliberately OFF — the brand color is fixed.
  *
  * IFACE-BACKING: `useDarkTheme`/`accentIndex`/`textScale` come from
- * [org.min.android.InterfaceStore] (via MainActivity). The defaults keep
+ * [org.min.android.store.InterfaceStore] (via MainActivity). The defaults keep
  * the former behaviour (system light/dark, brand primary, 1.0 scale), so that
  * existing calls (previews/tests) do not break. The accent replaces
  * `colorScheme.primary`; the text size scales the typography.

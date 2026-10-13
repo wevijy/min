@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.ChannelFeed
-import org.min.android.ChannelHideStore
+import org.min.android.store.ChannelHideStore
 import org.min.android.ChannelJoinState
 import org.min.android.ChannelPostView
 import org.min.android.ChannelUri

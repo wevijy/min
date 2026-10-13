@@ -11,7 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.min.android.GroupRole
+import org.min.android.store.GroupRole
 import org.min.android.R
 import org.min.android.ui.chats.DirectRow
 import org.min.android.ui.chats.FeedItem

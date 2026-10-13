@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.store
 
 /**
  * Unit 11 of the `min-v1-e2e` cycle: pinned chats — a device-local set of

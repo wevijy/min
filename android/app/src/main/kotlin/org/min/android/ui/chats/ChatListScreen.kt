@@ -821,7 +821,7 @@ private fun SearchResultRow(
 
 /**
  * UX-D: rename the saved alias of a contact. An empty name (blank after
- * trim) deletes the entry (see [org.min.android.ContactStore.setName]) —
+ * trim) deletes the entry (see [org.min.android.store.ContactStore.setName]) —
  * the chat falls back to the live nearby name or to the hex placeholder.
  */
 @Composable

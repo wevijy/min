@@ -41,7 +41,7 @@ private fun s(
 
 /**
  * IFACE-BACKING: typography with the user size multiplier (S=0.85, M=1.0,
- * L=1.15 from [org.min.android.InterfaceStore.textScale]). All sizes/
+ * L=1.15 from [org.min.android.store.InterfaceStore.textScale]). All sizes/
  * line-heights scale by one coefficient — centrally, without
  * touching the screens. `scale == 1f` returns an identical [MinTypography].
  */

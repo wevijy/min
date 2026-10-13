@@ -8,8 +8,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.GroupReducer
-import org.min.android.GroupRole
-import org.min.android.GroupStore
+import org.min.android.store.GroupRole
+import org.min.android.store.GroupStore
 import org.min.android.InviteUri
 import org.min.android.MinApp
 import org.min.android.R

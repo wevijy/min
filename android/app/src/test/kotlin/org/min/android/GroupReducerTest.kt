@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.min.android.store.ContactPrefs
+import org.min.android.store.GroupRole
+import org.min.android.store.GroupStore
 
 private class FakeRedPrefs : ContactPrefs {
     val map = HashMap<String, String>()

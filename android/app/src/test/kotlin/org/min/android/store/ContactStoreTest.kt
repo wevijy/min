@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.store
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.chatDeepLink
 import org.min.android.ui.nfc.introAddedName
 
 /**

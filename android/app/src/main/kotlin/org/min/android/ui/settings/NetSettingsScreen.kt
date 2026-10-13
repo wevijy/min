@@ -53,7 +53,7 @@ import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.NodeUri
 import org.min.android.PortraitCaptureActivity
-import org.min.android.PropagationNodeInfo
+import org.min.android.store.PropagationNodeInfo
 import org.min.android.R
 import org.min.android.nodeDisplayName
 import org.min.android.nodeEndpointOf

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import org.min.android.store.GroupRole
+import org.min.android.store.GroupStore
+
 /**
  * GROUP-FS F11-S4a: a pure reducer (side effects limited to [GroupStore] + queue mutation)
  * of MLS events into [GroupStore]. Extracted from `NodeViewModel.reduce` for

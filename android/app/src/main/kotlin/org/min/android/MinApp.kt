@@ -20,6 +20,9 @@ import org.min.android.nfc.MinCardHolder
 import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
+import org.min.android.store.ContactPrefs
+import org.min.android.store.InterfaceStore
+import org.min.android.store.ProfileStore
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi

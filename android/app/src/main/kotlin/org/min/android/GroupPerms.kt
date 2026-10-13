@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android
 
+import org.min.android.store.GroupRole
+
 /**
  * GROUP-ROLES S7: the pure UI side of the permissions matrix.
  * It decides ONLY which affordances to show — the authoritative check

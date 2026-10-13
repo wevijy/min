@@ -245,7 +245,7 @@ fun GroupChatScreen(
                         Triple(
                             hl,
                             nodeVm.contactName(h) ?: h.take(8),
-                            roleMap[hl] ?: org.min.android.GroupRole.Member,
+                            roleMap[hl] ?: org.min.android.store.GroupRole.Member,
                         ),
                     )
                 }
@@ -550,10 +550,10 @@ private fun RemoveGroupMemberDialog(
  */
 @Composable
 internal fun MembersRolesDialog(
-    members: List<Triple<String, String, org.min.android.GroupRole>>,
+    members: List<Triple<String, String, org.min.android.store.GroupRole>>,
     selfDestHex: String,
-    selfRole: org.min.android.GroupRole,
-    onChangeRole: (destHex: String, newRole: org.min.android.GroupRole) -> Unit,
+    selfRole: org.min.android.store.GroupRole,
+    onChangeRole: (destHex: String, newRole: org.min.android.store.GroupRole) -> Unit,
     onKick: (destHex: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -670,10 +670,10 @@ internal fun MembersRolesDialog(
 
 /** GROUP-ROLES S7: localized role label (the same one GroupsScreen reads). */
 @Composable
-internal fun roleLabel(role: org.min.android.GroupRole): String = when (role) {
-    org.min.android.GroupRole.Owner -> stringResource(R.string.groups_role_owner)
-    org.min.android.GroupRole.Admin -> stringResource(R.string.groups_role_admin)
-    org.min.android.GroupRole.Member -> stringResource(R.string.groups_role_member)
+internal fun roleLabel(role: org.min.android.store.GroupRole): String = when (role) {
+    org.min.android.store.GroupRole.Owner -> stringResource(R.string.groups_role_owner)
+    org.min.android.store.GroupRole.Admin -> stringResource(R.string.groups_role_admin)
+    org.min.android.store.GroupRole.Member -> stringResource(R.string.groups_role_member)
 }
 
 @Composable

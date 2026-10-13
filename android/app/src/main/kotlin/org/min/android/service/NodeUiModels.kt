@@ -5,13 +5,13 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import org.min.android.ChannelJoinState
 import org.min.android.ChannelPostView
-import org.min.android.ChatPinStore
-import org.min.android.ContactStore
+import org.min.android.store.ChatPinStore
+import org.min.android.store.ContactStore
 import org.min.android.FoundChannel
-import org.min.android.GroupRole
+import org.min.android.store.GroupRole
 import org.min.android.HostedChannel
-import org.min.android.PropagationNodeInfo
-import org.min.android.PropagationNodeStore
+import org.min.android.store.PropagationNodeInfo
+import org.min.android.store.PropagationNodeStore
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.ConfigFallback
@@ -181,7 +181,7 @@ data class NodeUiState(
      * in the aggregator), because `unifiedFeed` is recomputed ONLY on a change to
      * `_state`: otherwise tapping "Pin" would not move anything until
      * the next incoming event. Persisted in sealed prefs
-     * ([org.min.android.ChatPinStore]).
+     * ([org.min.android.store.ChatPinStore]).
      */
     val pinnedChats: Set<String> = emptySet(),
     /**

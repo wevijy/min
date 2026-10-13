@@ -51,7 +51,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.encodeAvatar
 import org.min.android.MinApp
-import org.min.android.ProfileStore
+import org.min.android.store.ProfileStore
 import org.min.android.R
 import org.min.android.sealedContactPrefs
 import org.min.android.ui.components.Avatar

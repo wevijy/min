@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import org.min.android.security.getOrCreateKeystoreMasterKey
+import org.min.android.store.ContactPrefs
 import timber.log.Timber
 
 /**

@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.store.ContactPrefs
+import org.min.android.store.ContactStore
 
 /**
  * A reversible non-crypto [ValueSealer] for plain JVM (the Keystore is unavailable).

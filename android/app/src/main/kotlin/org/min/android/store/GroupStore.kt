@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.store
 
 /** The current user's role in an MLS group. A UI-soft policy (MLS itself knows no roles). */
 enum class GroupRole(val wire: String) {

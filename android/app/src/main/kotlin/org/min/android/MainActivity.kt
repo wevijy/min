@@ -34,6 +34,8 @@ import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
 import org.min.android.service.MinBinder
 import org.min.android.service.MinService
+import org.min.android.store.ContactStore
+import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.store
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.BuildConfig
 
 /**
  * `KOTLIN-RUST-CONST-DUPLICATES-UNGUARDED` — a detector of a mismatch of the role byte

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.min.android
+package org.min.android.store
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
