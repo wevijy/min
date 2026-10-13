@@ -6,6 +6,11 @@
 # from the repository root; targets are listed by `cargo fuzz list`.
 # The deterministic stable-side counterpart is
 # `crates/min-node/tests/fuzz_smoke_parsers.rs`; both feed the same parsers.
+# The bz2 targets (TASK-78) start from committed seeds, `corpus/` being ignored:
+#   cargo +nightly fuzz run bz2_chunk fuzz/corpus/bz2_chunk fuzz/seeds/bz2 -- \
+#     -rss_limit_mb=512 -malloc_limit_mb=64 -max_len=4096
+#   cargo +nightly fuzz run bz2_stream fuzz/corpus/bz2_stream fuzz/seeds/bz2_stream -- \
+#     -rss_limit_mb=512 -malloc_limit_mb=64 -max_len=8192
 
 [package]
 name = "min-fuzz"
@@ -19,6 +24,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# TASK-78: the raw decoder for `bz2_stream`; the exact pin `min-channel` uses.
+bzip2 = "=0.6.1"
+min-channel = { path = "../crates/min-channel" }
 min-crypto = { path = "../crates/min-crypto" }
 min-identity = { path = "../crates/min-identity" }
 min-lxmf = { path = "../crates/min-lxmf" }
@@ -60,6 +68,20 @@ bench = false
 [[bin]]
 name = "hdlc"
 path = "fuzz_targets/hdlc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bz2_chunk"
+path = "fuzz_targets/bz2_chunk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bz2_stream"
+path = "fuzz_targets/bz2_stream.rs"
 test = false
 doc = false
 bench = false
