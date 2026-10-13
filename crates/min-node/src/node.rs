@@ -1186,6 +1186,7 @@ pub async fn node_loop<T: Transport>(
             background_resend,
             power_state,
             profile_status,
+            file_limits: Default::default(),
         },
         link_pq: crate::link::pq::LinkPqEngine::new(crate::link::pq::LinkPqSettings::from_config(
             &config,

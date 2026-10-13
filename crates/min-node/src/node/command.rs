@@ -169,6 +169,11 @@ pub(super) async fn on_command<T: Transport>(
                 "MSGR-DELIVERY: state.background_resend toggle applied"
             );
         }
+        // TASK-332: loop-local, like the toggles above.
+        NodeCommand::SetFileLimits { limits } => {
+            state.device.file_limits = limits;
+            info!(?limits, "TASK-332: file limits applied");
+        }
         // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
         // (mutated only here, read only by the relay gate at the receive path
         // and in `recv_announce::on_held_announce_release`).
@@ -717,6 +722,7 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::DekUnlock { .. }
         | NodeCommand::SetBackgroundDelivery { .. }
         | NodeCommand::SetBackgroundResend { .. }
+        | NodeCommand::SetFileLimits { .. }
         | NodeCommand::SetPowerState { .. }
         | NodeCommand::ResendOutbox { .. }
         | NodeCommand::SetProfileStatus { .. }

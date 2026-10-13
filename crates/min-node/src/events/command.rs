@@ -133,6 +133,13 @@ pub enum NodeCommand {
         /// `true` lets the delivery tick resend while the app is backgrounded.
         enabled: bool,
     },
+    /// TASK-332: the device's file limits (`crate::file_policy`). Android
+    /// holds them in its prefs and pushes them on start and on change, as
+    /// it does the background toggles. Intercepted in `node_loop`.
+    SetFileLimits {
+        /// The limits to apply.
+        limits: crate::file_policy::FileLimits,
+    },
     /// MSGR-DELIVERY (SIM-FIND-8): a manual retry from the UI ('Retry' on a
     /// 'not delivered' bubble). It revives the EXISTING queue row by `send_id`
     /// instead of a new send — previously the button called the ordinary `send`, so the

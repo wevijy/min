@@ -117,3 +117,36 @@ fn a_refused_import_still_closes_the_fd() {
     assert!(refused.is_err(), "scene: the name is refused");
     assert_ne!(after, before, "the refused call closed the fd");
 }
+
+/// The defaults Kotlin reads are the node's, and a value survives the trip
+/// across the boundary field by field.
+#[test]
+fn file_limits_cross_the_boundary_unchanged() {
+    let node_default = min_node::file_policy::FileLimits::default();
+    let ffi_default = file_limits_default();
+    assert_eq!(
+        min_node::file_policy::FileLimits::from(ffi_default),
+        node_default
+    );
+    let set = FileLimits {
+        max_send_bytes: 1,
+        max_download_bytes: 2,
+        auto_download_bytes: 3,
+        slow_eta_secs: 4,
+    };
+    assert_eq!(
+        FileLimits::from(min_node::file_policy::FileLimits::from(set)),
+        set
+    );
+}
+
+/// Pushing limits before the node starts is not an error: Android pushes
+/// again on start.
+#[test]
+fn set_file_limits_without_a_node_is_ok() {
+    let (dir, api) = scene("limits");
+    runtime()
+        .block_on(api.set_file_limits(file_limits_default()))
+        .expect("not running is fine");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -139,6 +139,9 @@ pub(super) struct DeviceState {
     /// only by the relay gate (`power::should_relay`).
     pub(super) power_state: crate::power::PowerState,
     pub(super) profile_status: String,
+    /// TASK-332: the device's file limits, set by
+    /// `NodeCommand::SetFileLimits`; defaults until Android pushes its own.
+    pub(super) file_limits: crate::file_policy::FileLimits,
 }
 
 /// What `node_loop` hands its arm handlers besides `NodeLoopState`: fixed

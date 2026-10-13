@@ -29,6 +29,7 @@ pub mod client_channel;
 pub mod clock;
 pub mod config;
 pub mod events;
+pub mod file_policy;
 pub mod group;
 pub mod handlers;
 pub mod held_inbound;

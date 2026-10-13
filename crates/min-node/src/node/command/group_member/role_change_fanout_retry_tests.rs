@@ -172,6 +172,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
                 std::time::Instant::now(),
             ),
             profile_status: String::new(),
+            file_limits: Default::default(),
         },
         link_pq: Default::default(),
         client_legs: Default::default(),

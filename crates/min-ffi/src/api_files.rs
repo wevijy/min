@@ -19,6 +19,50 @@ pub struct ImportedFile {
     pub size: u64,
 }
 
+/// The device's file limits (TASK-332, `min_node::file_policy`). Android
+/// holds them in its prefs and pushes them with [`NodeApi::set_file_limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FileLimits {
+    /// Largest file this device sends, in bytes.
+    pub max_send_bytes: u64,
+    /// Largest file this device downloads, in bytes.
+    pub max_download_bytes: u64,
+    /// Files up to this size download without a tap, in bytes.
+    pub auto_download_bytes: u64,
+    /// A download whose remaining time at the measured rate is over this
+    /// many seconds asks to continue.
+    pub slow_eta_secs: u64,
+}
+
+impl From<min_node::file_policy::FileLimits> for FileLimits {
+    fn from(l: min_node::file_policy::FileLimits) -> Self {
+        Self {
+            max_send_bytes: l.max_send_bytes,
+            max_download_bytes: l.max_download_bytes,
+            auto_download_bytes: l.auto_download_bytes,
+            slow_eta_secs: l.slow_eta_secs,
+        }
+    }
+}
+
+impl From<FileLimits> for min_node::file_policy::FileLimits {
+    fn from(l: FileLimits) -> Self {
+        Self {
+            max_send_bytes: l.max_send_bytes,
+            max_download_bytes: l.max_download_bytes,
+            auto_download_bytes: l.auto_download_bytes,
+            slow_eta_secs: l.slow_eta_secs,
+        }
+    }
+}
+
+/// The default file limits: what a device uses until the user changes them.
+/// Kotlin reads its defaults from here, so the numbers live in one place.
+#[uniffi::export]
+pub fn file_limits_default() -> FileLimits {
+    min_node::file_policy::FileLimits::default().into()
+}
+
 fn parse_file_id(hex_str: &str) -> Result<[u8; FILE_ID_LEN], FfiError> {
     let bytes = hex::decode(hex_str.trim())
         .map_err(|e| FfiError::InvalidArgument(format!("file_id not valid hex: {e}")))?;
@@ -77,6 +121,27 @@ impl NodeApi {
         })
         .await
         .map_err(|e| FfiError::Io(format!("file_import_fd join: {e}")))?
+    }
+
+    /// Apply the device's file limits to the running node. Fire-and-forget
+    /// like [`Self::set_background_resend`]: `NotRunning` is not an error,
+    /// Android pushes again at the next node start.
+    pub async fn set_file_limits(&self, limits: FileLimits) -> Result<(), FfiError> {
+        let guard = self.state.lock().await;
+        if let Some(state) = guard.as_ref() {
+            state
+                .commands_tx
+                .try_send(CoreCommand::SetFileLimits {
+                    limits: limits.into(),
+                })
+                .map_err(|e| match e {
+                    mpsc::error::TrySendError::Full(_) => {
+                        FfiError::Transport("command buffer full".to_string())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+                })?;
+        }
+        Ok(())
     }
 
     /// Plaintext bytes `[offset, offset + len)` of a file, decrypting only the
