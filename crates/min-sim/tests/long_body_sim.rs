@@ -155,7 +155,7 @@ fn count(o: &Outcome, ctx: PktCtx) -> u64 {
 /// A gate on the setup itself: the scene's body must be ABOVE the threshold, otherwise it
 /// silently stops checking the Resource path and turns into one more scene
 /// about a short message. It is checked against the real `min-node` constant, not
-/// the number 440: if the threshold is raised, the test will say so, rather than lie.
+/// a number: if the threshold is raised, the test will say so, rather than lie.
 #[test]
 fn scene_body_is_over_the_single_packet_gate() {
     let loaded = load_scenario_str(SCENARIO).expect("scenario parses");

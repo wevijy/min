@@ -158,6 +158,63 @@ async fn line3_relay_delivers_end_to_end() {
     );
 }
 
+/// `SECURE-BODY-GATE-PAST-RELAY-MTU`: a 1-1 body whose secure packet is past
+/// the relay budget crosses the relay all the same.
+///
+/// The secure packet costs 206–207 B over its body
+/// (`secure_path_overhead_is_measured`), so a body of 269 B or more no longer
+/// fits `ORIGINATOR_WIRE_MAX` and the relay drops it (`RELAY-OVERSIZE`). The
+/// sender must carry it as a Resource instead. 300 B of content make a body of
+/// about 430 B: under the old gate of 440 B, so it went as one packet and never
+/// arrived through B, while it arrived when the nodes were neighbours.
+#[tokio::test(start_paused = true)]
+async fn line3_relay_delivers_a_body_past_the_packet_budget() {
+    let scenario = Scenario {
+        seed: 12,
+        nodes: 3,
+        topology: Topology::Line,
+        default_link: wired_link(),
+        link_overrides: Vec::new(),
+        schedule: Vec::new(),
+        medium: None,
+        propagation: None,
+        known_peers: Vec::new(),
+        clock_step_ms: min_sim::DEFAULT_CLOCK_STEP_MS,
+        delivery_is_metric: min_sim::DEFAULT_DELIVERY_IS_METRIC,
+        duration_ms: 30_000,
+        workload: Workload::Uniform {
+            warmup_ms: 15_000,
+            period_ms: 3_000,
+            payload_bytes: 300,
+            pairs: PairSelection::Fixed(vec![(NodeId(0), NodeId(2))]),
+            rate: RateScaling::PerNetwork,
+        },
+    };
+    let config_fn = |id: NodeId| {
+        if id == NodeId(1) {
+            fast_announce_relay()
+        } else {
+            fast_announce()
+        }
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn line-3");
+
+    run.run().await.expect("workload run");
+    let report = run.shutdown().await;
+
+    let e2e = report.e2e.expect("Uniform workload gives an e2e report");
+    assert!(e2e.sent >= 4, "at least 4 sends go out, got {}", e2e.sent);
+    assert_eq!(
+        e2e.delivered, e2e.sent,
+        "every long body crosses relay B (ratio={})",
+        e2e.delivery_ratio
+    );
+}
+
 /// PKT-F15, line-3 `A—B—C`: the path to a SILENT addressee is handed out by the transit node
 /// from its own table.
 ///

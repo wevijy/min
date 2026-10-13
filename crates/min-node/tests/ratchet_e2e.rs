@@ -385,7 +385,7 @@ async fn secure_session_2node_loopback_handshake_then_app_msg() {
     // `resource_rhash_hex = Some` is the only external transport discriminator:
     // on loopback TCP an outgrown single-packet would also arrive, so the bare fact of
     // delivery proves nothing.
-    let long_content = vec![b'L'; 4096]; // >> SECURE_BODY_LXMF_MAX (440)
+    let long_content = vec![b'L'; 4096]; // >> SECURE_BODY_LXMF_MAX (268)
     cmd_tx
         .send(NodeCommand::SendLxmfSecure {
             send_id: "secure-long".to_string(),

@@ -582,8 +582,9 @@ code's.
      queued once the session is Established.
 
 5. **Size decides the carrier.**
-   - A body up to `min_node::sender::SECURE_BODY_LXMF_MAX` (440 bytes of LXMF)
-     goes as one Link packet carrying the MLS ciphertext.
+   - A body up to `min_node::sender::SECURE_BODY_LXMF_MAX` (268 bytes of LXMF,
+     the packet budget minus the MLS overhead, so the packet still crosses a
+     relay) goes as one Link packet carrying the MLS ciphertext.
    - A larger body goes as a Resource over the same Link, with the same MLS
      ciphertext.
    - Beyond `MAX_EFFICIENT_SIZE` the send fails honestly.

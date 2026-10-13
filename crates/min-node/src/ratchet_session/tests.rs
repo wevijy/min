@@ -2221,10 +2221,10 @@ fn open_rekey_slot(a: &mut Side, b: &Side, link2: [u8; LINK_ID_LEN], key2: [u8; 
     );
 }
 
-/// `PKT-F12`, a measurement instead of a derivation. The secure packet overhead is fixed and
-/// does NOT fit in the `min_packet::mtu` budget: even an empty body gives 206 B,
-/// and the gate `sender::SECURE_BODY_LXMF_MAX` (440 B of body) — 647 B of its own wire
-/// and 671 B relayed at MTU 500.
+/// `PKT-F12`, a measurement instead of a derivation. The secure packet overhead is fixed:
+/// even an empty body gives 206 B. `SECURE-BODY-GATE-PAST-RELAY-MTU`: the gate
+/// `sender::SECURE_BODY_LXMF_MAX` is derived from this overhead, and a body at the gate
+/// makes a packet of exactly `ORIGINATOR_WIRE_MAX`; one byte more would not cross a relay.
 ///
 /// The test does not "check a formula", it pins the number: while it is here, the claim
 /// "there is no MTU guard because the stack does not fit in the MTU" is checkable, not
@@ -2271,17 +2271,26 @@ fn secure_path_overhead_is_measured() {
     // of the same measurement, not a separate number.
     assert_eq!(max_ovh - non_mls, MLS_APP_OVERHEAD_MAX);
 
-    // Verdict: the 440 B body gate pushes the relayed packet past the MTU.
-    let relayed_at_gate = crate::sender::SECURE_BODY_LXMF_MAX + max_ovh + mtu::RELAY_GROWTH;
-    assert_eq!(relayed_at_gate, 671);
-    assert!(relayed_at_gate > mtu::MTU);
-
-    // How much body really fits within the MTU — what the gate WOULD BE if the size
-    // were decided by the budget rather than convenience. 268 B of body with a 127-byte
-    // empty LXMF — is ≈141 bytes of user text.
-    let honest_body_max = mtu::LINK_MDU - (max_ovh - non_mls);
-    assert_eq!(honest_body_max, 268);
-    assert!(honest_body_max < crate::sender::SECURE_BODY_LXMF_MAX);
+    // Verdict: the gate is the packet budget. 268 B of body with a 127-byte empty
+    // LXMF — is ≈141 bytes of user text; a longer body goes as a Resource.
+    let gate = crate::sender::SECURE_BODY_LXMF_MAX;
+    assert_eq!(gate, 268);
+    assert_eq!(gate + max_ovh, mtu::ORIGINATOR_WIRE_MAX);
+    let RatchetAction::SendOnLink { plain: ct, .. } = a
+        .reg
+        .encrypt_app(&b.dest, &vec![0x5Au8; gate], &mut a.store)
+        .expect("encrypt")
+    else {
+        panic!()
+    };
+    let at_gate = crate::sender::build_ratchet_datapacket(
+        &ct,
+        &link1,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_APP_MESSAGE,
+        &key1,
+    );
+    assert!(mtu::ensure_relayable(&at_gate).is_ok(), "{}", at_gate.len());
 }
 
 /// Rotate happy path: B loses its state (reinstall, same identity) and

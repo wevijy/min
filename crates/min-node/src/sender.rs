@@ -36,16 +36,20 @@ pub enum SenderError {
 /// "updated", so the compiler would lead to all the sites: the old name survived the
 /// migration of `ADDRESS_LEN` 16 → 24 precisely because it was bumped in place.
 ///
-/// The number was deliberately left unchanged. By MTU, 268 B of body fit here
-/// (`mtu::LINK_MDU` − the measured 146 B of MLS), i.e. ≈141 bytes of text —
-/// lowering the gate to that boundary would mean refusing ordinary messages;
-/// the discrepancy is recorded by the test `secure_path_overhead_is_measured`.
-///
 /// **`PKT-F12-mtu-policy`: this is NO LONGER a refusal threshold, but the branch point
 /// of the transport.** Exceeding it moves the body into a Resource over the same
 /// secure Link (with the same MLS ciphertext; the cryptographic class is not lowered).
 /// The refusal lives on — at the ceiling of `min_resource::consts::MAX_EFFICIENT_SIZE`.
-pub const SECURE_BODY_LXMF_MAX: usize = 440;
+///
+/// `SECURE-BODY-GATE-PAST-RELAY-MTU`: the gate is the packet budget, derived:
+/// `mtu::LINK_MDU` minus the measured MLS overhead, 268 B of LXMF wire. It was
+/// 440 B, kept while exceeding it meant a refusal; once it meant a Resource and
+/// the relay began to drop oversize packets (`RELAY-OVERSIZE`), a body of
+/// 269..440 B went as one packet of 476..647 B, crossed no relay and was
+/// retried forever. The packet a body at the gate makes is exactly
+/// `mtu::ORIGINATOR_WIRE_MAX` (`secure_path_overhead_is_measured`).
+pub const SECURE_BODY_LXMF_MAX: usize =
+    mtu::LINK_MDU - crate::ratchet_session::MLS_APP_OVERHEAD_MAX;
 
 /// Build the wire of a ratchet packet (MLS-over-Link): `seal_link` → `DataPacket`
 /// to `link_id` → bytes.
@@ -143,11 +147,9 @@ mod tests {
     /// `PKT-F21`: the strict assembler rejects exactly what the first send
     /// would have carried as a Resource — and does not touch an ordinary message.
     ///
-    /// The second half of the test matters more than the first. The naive fix compared
-    /// the frame with the `mtu` budget and dropped a NORMAL message at the gate: its
-    /// wire = 501 B against a budget of 475, and the excess is expected and deliberate
-    /// (`build_ratchet_datapacket`). One must reject "was carried by a Resource", not "larger than
-    /// the MTU" — between these two thresholds there are three orders of magnitude.
+    /// `SECURE-BODY-GATE-PAST-RELAY-MTU`: the two thresholds now coincide. A frame
+    /// at the ceiling makes a packet of exactly the relay budget, and one byte
+    /// more belongs to the Resource path.
     #[test]
     fn the_checked_builder_refuses_exactly_what_resource_would_have_carried() {
         let link_id = [0x3Cu8; 16];
@@ -162,11 +164,12 @@ mod tests {
         // what must match is the SHAPE: the same header and the same length.
         assert_eq!(soft.len(), hard.len(), "two policies, one format");
         assert_eq!(soft[..19], hard[..19], "the Link packet header is the same");
-        assert!(
-            mtu::ensure_relayable(&hard).is_err(),
-            "and it is NORMALLY over the MTU budget — otherwise the test is not about what it \
-                seems to be"
+        assert_eq!(
+            hard.len(),
+            mtu::ORIGINATOR_WIRE_MAX,
+            "the ceiling is the budget"
         );
+        assert!(mtu::ensure_relayable(&hard).is_ok());
 
         // Exactly the class of body for which `PKT-F12-mtu-policy` set up
         // a Resource: it must not go as one Link packet on any attempt.

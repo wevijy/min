@@ -64,7 +64,7 @@ use common::tmp_db;
 ///
 /// So the overlap must be **asymmetric**: the short transfer
 /// completes and produces its proof while the long one is still in flight. Both `>
-/// SECURE_BODY_LXMF_MAX (440), i.e. both travel as a Resource.
+/// SECURE_BODY_LXMF_MAX (268), i.e. both travel as a Resource.
 const SHORT_LEN: usize = 2_000;
 const LONG_LEN: usize = 400_000;
 

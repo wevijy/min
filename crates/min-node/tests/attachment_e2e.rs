@@ -32,7 +32,7 @@ mod common;
 use common::tmp_db;
 
 /// A deterministic pseudo-random "image" of ~200 KB —
-/// certainly > `SECURE_BODY_LXMF_MAX` (440) ⇒ it does not fit into a secure single packet
+/// certainly > `SECURE_BODY_LXMF_MAX` (268) ⇒ it does not fit into a secure single packet
 /// ⇒ `PKT-F12-mtu-policy` picks a Resource over the secure Link.
 fn make_image(seed: u32, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];
