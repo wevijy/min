@@ -131,7 +131,7 @@ fun ChatListScreen(
     }
     var folderIdx by rememberSaveable { mutableStateOf(0) }
     // Debounce: do not call the FFI on every character (decode-on-query decrypts).
-    val search = rememberSearch(searchQuery) { q, cursor: SearchCursor? -> nodeVm.searchMessages(q, cursor) }
+    val search = rememberSearch(searchQuery) { q, cursor: SearchCursor? -> nodeVm.messaging.searchMessages(q, cursor) }
     val searchResults = search.hits
     if (showNewChat) {
         NewChatDialog(

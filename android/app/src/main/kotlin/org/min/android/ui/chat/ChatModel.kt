@@ -70,7 +70,7 @@ data class ChatMsg(
     val fileBytes: ByteArray? = null,
     // PROD-ANDROID-ATTACH-RAM: attachment size in bytes (without the bytes themselves).
     // history() gives the size but does NOT load the bytes — the Bubble draws a placeholder / chip
-    // by size and pulls the bytes lazily via NodeViewModel.loadAttachment
+    // by size and pulls the bytes lazily via MessageActions.loadAttachment
     // (OOM fix: bytes of ≤500 rows no longer hang in the messages StateFlow).
     // live rx/send still carry imageBytes/fileBytes (recent, bounded).
     val imageSize: Int? = null,

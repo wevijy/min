@@ -51,7 +51,7 @@ object ImageAttachment {
      * The result of shrinking.
      *
      * @param type extension for the LXMF attachment (`jpg` / `webp`), as expected by
-     *   `NodeViewModel.send(image = type to bytes)`.
+     *   `MessageActions.send(image = type to bytes)`.
      * @param recompressed `false` if the original turned out smaller and was taken instead.
      */
     data class Encoded(

@@ -183,7 +183,7 @@ fun ChatScreen(
                     encoded == null -> Unit
                     // The original is already smaller than the compressed one: nothing to ask.
                     !encoded.recompressed -> guardedSend {
-                        nodeVm.send(
+                        nodeVm.messaging.send(
                             peerHashHex, draft.trim(), pendingReply,
                             image = encoded.type to encoded.bytes,
                         )
@@ -221,7 +221,7 @@ fun ChatScreen(
             if (picked != null) {
                 val (name, bytes) = picked
                 guardedSend {
-                    nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
+                    nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply, file = name to bytes)
                     draft = ""
                     pendingReply = null
                 }
@@ -245,11 +245,11 @@ fun ChatScreen(
     // Debounce as in the chat list: decode-on-query decrypts bodies, and calling
     // FFI on every character is expensive.
     val search = rememberSearch(searchQuery, key = peerHashHex) { q, cursor: SearchCursor? ->
-        nodeVm.searchInChat(peerHashHex, q, cursor)
+        nodeVm.messaging.searchInChat(peerHashHex, q, cursor)
     }
 
     LaunchedEffect(peerHashHex) {
-        nodeVm.markRead(peerHashHex)
+        nodeVm.messaging.markRead(peerHashHex)
         // MSGR-READ: notify the peer that we have read its messages.
         // FFI silently drops if NotRunning / no-path / empty inbox.
         nodeVm.markChatRead(peerHashHex)
@@ -433,7 +433,7 @@ fun ChatScreen(
                         } else {
                             msg.rhashHex?.let { ui.receiveProgress[it] }
                         },
-                        onRetry = { nodeVm.retry(peerHashHex, msg) },
+                        onRetry = { nodeVm.messaging.retry(peerHashHex, msg) },
                         channelJoins = ui.channelJoins,
                         onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                         onOpenChannel = onOpenChannel,
@@ -456,9 +456,9 @@ fun ChatScreen(
                             // Unit 12: a note is deleted locally by sendId —
                             // the wire path `sendDeleteMessage` does not apply here
                             // (a note has no wire-ts and no addressee).
-                            isSaved -> msg.sendId?.let { sid -> { nodeVm.deleteNote(sid) } }
+                            isSaved -> msg.sendId?.let { sid -> { nodeVm.messaging.deleteNote(sid) } }
                             msg.mine && msg.lxmfTimestampF64 != null ->
-                                { { nodeVm.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) } }
+                                { { nodeVm.messaging.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) } }
                             else -> null
                         },
                         // Unit 12: "Save to Saved" — in any chat,
@@ -476,7 +476,7 @@ fun ChatScreen(
                                 peerAskedNoForward = peerHashHex in ui.noForwardPeers,
                             )
                         ) {
-                            { nodeVm.saveNote(msg.text) }
+                            { nodeVm.messaging.saveNote(msg.text) }
                         } else null,
                         // PROD-ANDROID-ATTACH-RAM: lazy loader of bytes
                         // of an attachment (Bubble calls it only when there is an attachment
@@ -484,7 +484,7 @@ fun ChatScreen(
                         // bytes = history). Row key = lxmfTimestampF64;
                         // null ⇒ no lazy path (Bubble falls back to live bytes).
                         loadAttachment = msg.lxmfTimestampF64?.let { ts ->
-                            { nodeVm.loadAttachment(peerHashHex, msg.mine, ts) }
+                            { nodeVm.messaging.loadAttachment(peerHashHex, msg.mine, ts) }
                         },
                     )
                 }
@@ -569,7 +569,7 @@ fun ChatScreen(
                 },
                 onSend = {
                     if (isSaved) {
-                        nodeVm.saveNote(draft.trim())
+                        nodeVm.messaging.saveNote(draft.trim())
                         draft = ""
                         pendingReply = null
                         return@ChatInputBar
@@ -584,7 +584,7 @@ fun ChatScreen(
                     // SEC-15: wrapped in guardedSend (dialog before the 1st send
                     // to an unverified contact).
                     guardedSend {
-                        nodeVm.send(peerHashHex, draft.trim(), pendingReply)
+                        nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply)
                         draft = ""
                         pendingReply = null
                     }
@@ -610,7 +610,7 @@ fun ChatScreen(
                 confirmButton = {
                     DialogPrimaryButton(
                         onClick = {
-                            nodeVm.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
+                            nodeVm.messaging.sendEdit(peerHashHex, m.lxmfTimestampF64, text.trim())
                             editingMsg = null
                         },
                         enabled = text.trim().isNotEmpty()
@@ -631,7 +631,7 @@ fun ChatScreen(
             VoiceRecordDialog(
                 onSend = { filename, bytes ->
                     guardedSend {
-                        nodeVm.send(peerHashHex, draft.trim(), pendingReply, file = filename to bytes)
+                        nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply, file = filename to bytes)
                         draft = ""
                         pendingReply = null
                     }
@@ -649,7 +649,7 @@ fun ChatScreen(
                 onSend = { type, bytes ->
                     pendingImage = null
                     guardedSend {
-                        nodeVm.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
+                        nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
                         draft = ""
                         pendingReply = null
                     }

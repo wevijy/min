@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.min.android.MinApp
+import org.min.android.R
+import org.min.android.coroutine.launchFfi
+import org.min.android.di.AppContainer
+import org.min.android.store.ContactStore
+import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.chat.MsgStatus
+import org.min.android.ui.components.PagedHits
+import timber.log.Timber
+import uniffi.min_ffi.Attachment
+import uniffi.min_ffi.AttachmentBlob
+import uniffi.min_ffi.FfiException
+import uniffi.min_ffi.SearchCursor
+import uniffi.min_ffi.SearchPage
+
+/**
+ * 1:1 message actions of [NodeViewModel] (TASK-323, the row-K pattern):
+ * sends (opportunistic, secure, offline queue, retry), edits and deletes,
+ * "Favorites" notes, read marks, search and lazy attachment reads. The
+ * chat maps are the view model's; [publish] republishes them into its
+ * [NodeUiState].
+ */
+class MessageActions internal constructor(
+    private val app: MinApp,
+    private val scope: CoroutineScope,
+    private val state: MutableStateFlow<NodeUiState>,
+    private val contactStore: ContactStore,
+    private val msgMap: MutableMap<String, MutableList<ChatMsg>>,
+    private val chatMap: MutableMap<String, ChatPreview>,
+    private val publish: () -> Unit,
+    private val nameFor: (String) -> String,
+    private val selfDest: () -> String?,
+) {
+    /**
+     * PROD-ANDROID-ATTACH-RAM: lazily load the attachment bytes of one history row
+     * by `(peerHashHex, mine, lxmfTs)`. The bubble calls this when an image is rendered /
+     * the ▶voice button is pressed. A blocking FFI (decrypt of the sealed blob) +
+     * off-Main (Dispatchers.IO, PROD-ANDROID-CONC). `null` if the row is absent
+     * (pre-v17 / NULL lxmf_ts) or on an FFI error.
+     */
+    suspend fun loadAttachment(
+        peerHashHex: String,
+        mine: Boolean,
+        lxmfTs: Double,
+    ): AttachmentBlob? {
+        val identity = app.activeIdentity ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository.attachmentFor(identity, peerHashHex, mine, lxmfTs)
+            }.onFailure { Timber.w(it, "attachment load failed") }.getOrNull()
+        }
+    }
+
+    /**
+     * MSGR-SEARCH: global substring search over the message bodies of ALL
+     * 1:1 chats (decode-on-query over Tier-2 sealed data in the Rust layer). Returns
+     * matches with the resolved chat name, freshest first; an empty/blank
+     * query → an empty list. Off-Main (Dispatchers.IO): the FFI opens the Store
+     * and decrypts the bodies. Before onboarding (`activeIdentity == null`) → empty.
+     *
+     * One call is one page of the newest messages: [cursor] `null` starts there,
+     * the result's `next` continues into older ones.
+     */
+    suspend fun searchMessages(
+        query: String,
+        cursor: SearchCursor?,
+    ): PagedHits<MsgSearchResult, SearchCursor> {
+        if (query.isBlank()) return PagedHits()
+        val identity = app.activeIdentity ?: return PagedHits()
+        val page = withContext(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository.searchMessages(identity, query, SEARCH_LIMIT, cursor)
+            }.onFailure { Timber.w(it, "search failed") }.getOrNull()
+        } ?: return PagedHits()
+        return toPagedHits(page)
+    }
+
+    /**
+     * Unit 13: search WITHIN one chat. The narrowing is done by the Rust layer, not by a
+     * filter over the results of [searchMessages]: `SEARCH_LIMIT` cuts the global
+     * results by time across all chats, so filtering from outside loses the match of the
+     * target chat when a neighbour fills the limit with fresh hits (measured by
+     * `arm_before_narrowing_outside_loses_the_chat` in min-store). The rest is
+     * the same as global search: off-Main, read-only, freshest first, paged.
+     */
+    suspend fun searchInChat(
+        peerHashHex: String,
+        query: String,
+        cursor: SearchCursor?,
+    ): PagedHits<MsgSearchResult, SearchCursor> {
+        if (query.isBlank()) return PagedHits()
+        val identity = app.activeIdentity ?: return PagedHits()
+        val page = withContext(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository
+                    .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT, cursor)
+            }.onFailure { Timber.w(it, "in-chat search failed") }.getOrNull()
+        } ?: return PagedHits()
+        return toPagedHits(page)
+    }
+
+    private fun toPagedHits(page: SearchPage): PagedHits<MsgSearchResult, SearchCursor> =
+        PagedHits(
+            hits = page.hits.map {
+                MsgSearchResult(
+                    peerHashHex = it.peerHashHex,
+                    peerName = nameFor(it.peerHashHex),
+                    mine = it.mine,
+                    text = it.text,
+                    timeMs = it.timestampMs,
+                )
+            },
+            scanned = page.scanned.toInt(),
+            next = page.next,
+        )
+
+    /**
+     * MSGR-EDITDEL B5: request an edit of our outgoing message.
+     * Local echo applies editContent/editAtMs to msgMap IMMEDIATELY (like Telegram —
+     * an instant visual response); Rust self-applies the outbox in the background
+     * + fans out a meta message to the peer. `lxmfTimestampF64` — the identifier from
+     * ChatMsg; null ⇒ a legacy/pre-v8 row, nothing is done.
+     */
+    fun sendEdit(peerHashHex: String, lxmfTimestampF64: Double?, newContent: String) {
+        if (lxmfTimestampF64 == null || newContent.isBlank()) return
+        val nodeApi = app.nodeRepository
+        val list = msgMap[peerHashHex] ?: return
+        val now = System.currentTimeMillis()
+        val i = list.indexOfFirst { m ->
+            m.lxmfTimestampF64 != null
+                && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
+        }
+        if (i >= 0) {
+            list[i] = list[i].copy(editContent = newContent, editAtMs = now)
+            publish()
+        }
+        scope.launchFfi("sendEdit") {
+            nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
+        }
+    }
+
+    /** MSGR-EDITDEL B5: request deletion of our outgoing message. */
+    fun sendDeleteMessage(peerHashHex: String, lxmfTimestampF64: Double?) {
+        if (lxmfTimestampF64 == null) return
+        val nodeApi = app.nodeRepository
+        val list = msgMap[peerHashHex] ?: return
+        val now = System.currentTimeMillis()
+        val i = list.indexOfFirst { m ->
+            m.lxmfTimestampF64 != null
+                && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
+        }
+        if (i >= 0) {
+            list[i] = list[i].copy(deletedAtMs = now)
+            publish()
+        }
+        scope.launchFfi("sendDelete") {
+            nodeApi.sendDelete(peerHashHex, lxmfTimestampF64)
+        }
+    }
+
+    fun send(
+        peerHashHex: String,
+        content: String,
+        reply: String? = null,
+        // MSGR-ATTACH R4c (P1): image `(type, bytes)`. A small one
+        // goes opportunistically (R4b); a large one → an honest FAILED
+        // (Resource-over-Link = R4b-integ carry). Sending with an empty
+        // text is allowed if there is an attachment.
+        image: Pair<String, ByteArray>? = null,
+        // MSGR-FILE R4d (P2): file `(name, bytes)` → FIELD_0x05.
+        file: Pair<String, ByteArray>? = null,
+    ) {
+        if (content.isBlank() && image == null && file == null) return
+        // The single truncation point for the quote (R3): the local bubble == wire
+        // == the recipient's decode. Truncation by code points (NOT UTF-16
+        // Char) — otherwise a mid-surrogate split → UniFFI replaces the unpaired
+        // surrogate with U+FFFD → a sender↔wire mismatch of 1 character.
+        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        // The local send_id is passed to the FFI as sendIdHint: Rust takes it
+        // canonically (lib.rs: send_id = send_id_hint.unwrap_or_else(...)),
+        // so SendReceipt(Queued/Sending) correlates even if it arrives
+        // before the suspend sendLxmf call returns. id == sendId → a stable Compose
+        // key (no re-mount of the bubble on reconcile).
+        val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
+        list.add(
+            ChatMsg(
+                id = sendId,
+                mine = true,
+                text = content,
+                timeMs = now,
+                sendId = sendId,
+                status = MsgStatus.SENDING,
+                replyQuote = quote,
+                imageBytes = image?.second,
+                imageType = image?.first,
+                fileName = file?.first,
+                fileBytes = file?.second,
+            ),
+        )
+        val previewText = content.ifBlank {
+            when {
+                image != null -> "📷 Image"
+                file != null -> "📎 ${file.first}"
+                else -> ""
+            }
+        }
+        chatMap[peerHashHex] = ChatPreview(
+            peerHashHex, nameFor(peerHashHex), previewText, now,
+            chatMap[peerHashHex]?.unread ?: 0,
+        )
+        publish()
+
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            markFailed(peerHashHex, sendId)
+            state.update { it.copy(error = R.string.err_service_connecting) }
+            return
+        }
+        // E1b-UI: per-chat TTL from sealed prefs (contact.<hash>.ttl_s).
+        // null = off → the message does not expire (as before). >0 → min-node
+        // sets outbox.expires_at_ms = created_at + ttl (E1b-node-2),
+        // the node_loop sweep deletes it (E1b-node-1). Scope E1: our own copy
+        // (from-send); the recipient's copy — E2 (LXMF-wire fields[0xFD]).
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
+        scope.launch {
+            // R3: the quote (if any) goes into the wire fields[0xFD]["min:reply"]
+            // via the R2 wiring; already truncated to MAX_REPLY_CHARS.
+            val img = image?.let { (type, bytes) -> Attachment(type, bytes) }
+            val fls = file?.let { (name, bytes) -> listOf(Attachment(name, bytes)) }
+                ?: emptyList()
+            // PROD-ANDROID-CONC: a blocking UniFFI call — on IO; onFailure
+            // (markFailed mutates msgMap) stays on Main (launch without a dispatcher).
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    binder.nodeRepository.sendLxmf(
+                        sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
+                    )
+                }
+            }
+                .onFailure { e ->
+                    // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: `NotRunning` = no
+                    // transport is enabled, there is no node, and the command path
+                    // refuses BEFORE the write to the DB. Previously what was written
+                    // was lost for good, although the bubble promised "will go later".
+                    // We put it into the wait queue for store-direct with the same `sendId`
+                    // and say so honestly — the bubble is not "in transit".
+                    if (e is FfiException.NotRunning) {
+                        queueOffline(peerHashHex, sendId, content, ttlSecs, quote, img, fls)
+                    } else {
+                        Timber.w(e, "sendLxmf failed")
+                        markFailed(peerHashHex, sendId)
+                        state.update { it.copy(error = R.string.err_send_failed) }
+                    }
+                }
+        }
+    }
+
+    /**
+     * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: put the message into the
+     * "waiting for transport" queue.
+     *
+     * Not via the service: there is no node, and `nodeApi` is app-scoped and writes to
+     * `messages.db` directly (like `savedAdd`). The node drains the queue itself on the
+     * next start, so the `sendId` is the same — the bubble does not split in two, and
+     * future `SendReceipt`s land on it.
+     */
+    private suspend fun queueOffline(
+        peerHashHex: String,
+        sendId: String,
+        content: String,
+        ttlSecs: UInt?,
+        quote: String?,
+        image: Attachment?,
+        files: List<Attachment>,
+    ) {
+        val identity = app.activeIdentity
+        if (identity == null) {
+            markFailed(peerHashHex, sendId)
+            return
+        }
+        runCatching {
+            withContext(Dispatchers.IO) {
+                app.nodeRepository.queueLxmfOffline(
+                    identity, sendId, peerHashHex, "", content, ttlSecs, quote, image, files,
+                )
+            }
+        }
+            .onSuccess { markAwaitingTransport(peerHashHex, sendId) }
+            .onFailure { e ->
+                Timber.w(e, "queueLxmfOffline failed")
+                markFailed(peerHashHex, sendId)
+                state.update { it.copy(error = R.string.err_send_failed) }
+            }
+    }
+
+    /**
+     * Unit 12 ("Favorites"): save a note to yourself.
+     *
+     * Not via [send]: the note is addressed to nobody and does not travel over the wire, and
+     * — crucially — it must be saved with transport disabled, when the node is not running
+     * and a command write never reaches the DB at all
+     * (`SEND-WITHOUT-TRANSPORT-NOT-PERSISTED`). Hence a store-direct
+     * `savedAdd`, and afterwards re-read the history so the note appears in the
+     * feed by the same path as everything else.
+     */
+    fun saveNote(text: String) {
+        if (text.isBlank()) return
+        val identity = app.activeIdentity ?: return
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val api = app.nodeRepository
+                    // We take the address from Rust, not from [myDestHashHex]: it
+                    // arrives asynchronously and can be empty on the first note, and
+                    // a wrong address = diverting the note into a chat that is not
+                    // on the screen.
+                    api.savedAdd(identity, text) to api.savedChatHash(identity)
+                }
+            }
+                .onSuccess { (sendId, me) ->
+                    // We append to the feed by hand — as [send] does. A repeat
+                    // `loadHistory()` is not allowed here: it does not clear `msgMap` but
+                    // appends, which would double the whole conversation.
+                    val now = System.currentTimeMillis()
+                    msgMap.getOrPut(me) { mutableListOf() }.add(
+                        ChatMsg(
+                            id = sendId,
+                            mine = true,
+                            text = text,
+                            timeMs = now,
+                            sendId = sendId,
+                            status = MsgStatus.LOCAL,
+                        ),
+                    )
+                    chatMap[me] = ChatPreview(
+                        me,
+                        app.getString(R.string.saved_title),
+                        text,
+                        now,
+                        0,
+                    )
+                    publish()
+                }
+                .onFailure { e ->
+                    Timber.w(e, "savedAdd failed")
+                    state.update { it.copy(error = R.string.err_saved_failed) }
+                }
+        }
+    }
+
+    /** Unit 12: delete a "Favorites" note by its `sendId`. */
+    fun deleteNote(sendId: String) {
+        val identity = app.activeIdentity ?: return
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    app.nodeRepository.savedDelete(identity, sendId)
+                }
+            }
+                .onSuccess { removed ->
+                    if (!removed) return@onSuccess
+                    val me = selfDest() ?: return@onSuccess
+                    msgMap[me]?.removeAll { it.sendId == sendId }
+                    val left = msgMap[me]
+                    if (left.isNullOrEmpty()) {
+                        msgMap.remove(me)
+                        chatMap.remove(me)
+                    } else {
+                        val last = left.last()
+                        chatMap[me] = chatMap[me]?.copy(
+                            lastText = last.text,
+                            lastMs = last.timeMs,
+                        ) ?: return@onSuccess
+                    }
+                    publish()
+                }
+                .onFailure { e -> Timber.w(e, "savedDelete failed") }
+        }
+    }
+
+    /**
+     * A-S4d: send LXMF over an Established secure session (MLS-encrypt).
+     * If the session is not Established ⇒ core emits SendReceipt.Failed
+     * (the caller sees it as an ordinary failure via reduce). UX invariant: call
+     * only when state.secureSessions contains peerHashHex.
+     */
+    fun sendSecure(peerHashHex: String, content: String, reply: String? = null) {
+        if (content.isBlank()) return
+        // PQ-BODY-1 P1a: parity of the secure path with the opportunistic `send` for
+        // reply/ttl (core builds the same LXMF wire). UI attachments are not routed into the
+        // secure path — they stay on the opportunistic `send`.
+        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
+        list.add(
+            ChatMsg(
+                id = sendId,
+                mine = true,
+                text = content,
+                timeMs = now,
+                sendId = sendId,
+                status = MsgStatus.SENDING,
+                replyQuote = quote,
+            ),
+        )
+        chatMap[peerHashHex] = ChatPreview(
+            peerHashHex, nameFor(peerHashHex), content, now,
+            chatMap[peerHashHex]?.unread ?: 0,
+        )
+        publish()
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            markFailed(peerHashHex, sendId)
+            state.update { it.copy(error = R.string.err_service_connecting) }
+            return
+        }
+        // E1b-UI: per-chat TTL from sealed prefs (mirrors `send`); the secure path
+        // builds an identical own-copy expiry (SendLxmfSecure.ttl_secs).
+        val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
+        scope.launch {
+            // PROD-ANDROID-CONC: blocking UniFFI — on IO; onFailure (markFailed
+            // mutates msgMap) stays on Main (launch without a dispatcher).
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    binder.nodeRepository.sendLxmfSecure(
+                        sendId, peerHashHex, "", content, ttlSecs, quote, null, emptyList(),
+                    )
+                }
+            }
+                .onFailure { e ->
+                    Timber.w(e, "send failed")
+                    markFailed(peerHashHex, sendId)
+                    state.update { it.copy(error = R.string.err_send_failed) }
+                }
+        }
+    }
+
+    private fun markFailed(peerHashHex: String, sendId: String) {
+        val list = msgMap[peerHashHex] ?: return
+        val i = list.indexOfFirst { it.sendId == sendId }
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.FAILED)
+        publish()
+    }
+
+    /** SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: the bubble "waiting for the network". */
+    private fun markAwaitingTransport(peerHashHex: String, sendId: String) {
+        val list = msgMap[peerHashHex] ?: return
+        val i = list.indexOfFirst { it.sendId == sendId }
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.AWAITING_TRANSPORT)
+        publish()
+    }
+
+    /**
+     * MSGR-DELIVERY: retry an undelivered message.
+     *
+     * Revives the existing queue row in core (the same `send_id`) instead of
+     * sending a copy. Previously `send()` was called here — so a retry of a secure-
+     * message silently went out via the opportunistic path, lowering the transport; the bubble
+     * was deleted and recreated, losing its place in the history. Attachments no longer
+     * get lost either: their bytes sit in the row, so the UI need not rebuild them.
+     */
+    fun retry(peerHashHex: String, msg: ChatMsg) {
+        val list = msgMap[peerHashHex] ?: return
+        val sendId = msg.sendId ?: return
+        val i = list.indexOfFirst { it.sendId == sendId }
+        if (i >= 0) list[i] = list[i].copy(status = MsgStatus.SENDING)
+        publish()
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            markFailed(peerHashHex, sendId)
+            state.update { it.copy(error = R.string.err_service_connecting) }
+            return
+        }
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { binder.nodeRepository.outboxResend(sendId) }
+            }
+                .onFailure { e ->
+                    Timber.w(e, "send failed")
+                    markFailed(peerHashHex, sendId)
+                    state.update { it.copy(error = R.string.err_send_failed) }
+                }
+        }
+    }
+
+    fun markRead(peerHashHex: String) {
+        val c = chatMap[peerHashHex] ?: return
+        if (c.unread == 0) return
+        chatMap[peerHashHex] = c.copy(unread = 0)
+        publish()
+    }
+
+    private companion object {
+        // MSGR-SEARCH: cap on the number of global search matches (freshest first).
+        const val SEARCH_LIMIT = 200u
+
+        // MSGR-REPLY R3: mirror of Rust `MAX_REPLY_CHARS` (min-lxmf
+        // encode_payload — `s.chars().take(120)`, char-safe). Truncation
+        // at one point (send) → the local bubble == wire == the recipient's bubble
+        // (an honest symmetry, like E3 honest-boundary).
+        const val MAX_REPLY_CHARS = 120
+    }
+}
+
+/**
+ * Truncation to `n` Unicode code points — mirrors Rust
+ * `s.chars().take(n)` (min-lxmf encode). NOT `String.take` (that cuts the
+ * UTF-16 `Char` units): on a surrogate pair `take` would leave an unpaired
+ * surrogate, and UniFFI Kotlin→Rust would replace it with U+FFFD → the quote
+ * in the local bubble would diverge from the wire/recipient by 1 character.
+ * So the cap symmetry sender==wire==receiver holds by construction.
+ */
+private fun String.takeCodePoints(n: Int): String {
+    if (n <= 0) return ""
+    val sb = StringBuilder()
+    var i = 0
+    var taken = 0
+    while (i < length && taken < n) {
+        val cp = codePointAt(i)
+        sb.appendCodePoint(cp)
+        i += Character.charCount(cp)
+        taken++
+    }
+    return sb.toString()
+}

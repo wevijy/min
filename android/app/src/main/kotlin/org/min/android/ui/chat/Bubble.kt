@@ -100,7 +100,7 @@ fun Bubble(
     // Favourites themselves is meaningless, and there `onDelete` is already local).
     onSave: (() -> Unit)? = null,
     // PROD-ANDROID-ATTACH-RAM: lazy loader of this row's attachment bytes
-    // (ChatScreen binds it to nodeVm.loadAttachment(peer, mine, lxmfTs)).
+    // (ChatScreen binds it to nodeVm.messaging.loadAttachment(peer, mine, lxmfTs)).
     // `null` ⇒ there is no lazy path (legacy / no lxmfTs) — we render only the
     // live bytes msg.imageBytes/fileBytes. Bubble calls it from produceState
     // ONLY when the row has an attachment but no bytes (history) ⇒ off-screen
