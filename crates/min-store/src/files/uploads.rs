@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-336 (plan `large-files.md` §6.1, stage S7): files this device
+//! uploads to a propagation node for a recipient who is away, one row per
+//! file in `file_uploads`. The node keeps where the upload stands
+//! (`pn_files`) and tells it on every question, so this row keeps only
+//! whether the upload still has work.
+
+use min_crypto::file_seal::FILE_ID_LEN;
+use min_identity::ADDRESS_LEN;
+use rusqlite::{params, OptionalExtension};
+
+use super::corrupt;
+use crate::{Result, Store};
+
+/// Where an upload stands (`file_uploads.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadState {
+    /// Uploading, or waiting for the node to be reachable.
+    Pending,
+    /// The node holds the whole file.
+    OnNode,
+    /// The node would not take it: off, too big, full, or the id taken.
+    Refused,
+    /// No longer wanted: the recipient pulled the file directly, or the
+    /// user stopped it.
+    Cancelled,
+}
+
+impl UploadState {
+    fn code(self) -> i64 {
+        match self {
+            Self::Pending => 0,
+            Self::OnNode => 1,
+            Self::Refused => 2,
+            Self::Cancelled => 3,
+        }
+    }
+
+    fn of(code: i64) -> Option<Self> {
+        Some(match code {
+            0 => Self::Pending,
+            1 => Self::OnNode,
+            2 => Self::Refused,
+            3 => Self::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
+/// One upload, with the size and chunk length of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUpload {
+    /// The file uploaded.
+    pub file_id: [u8; FILE_ID_LEN],
+    /// The `lxmf.delivery` address the file went to.
+    pub recipient: [u8; ADDRESS_LEN],
+    /// The propagation node, by its propagation address.
+    pub node: [u8; ADDRESS_LEN],
+    /// Where the upload stands.
+    pub state: UploadState,
+    /// Plaintext size of the file.
+    pub size: u64,
+    /// Plaintext chunk length of the file.
+    pub chunk_len: u32,
+}
+
+const UPLOAD_COLS: &str = "u.file_id, u.recipient, u.node, u.state, f.size, f.chunk_len \
+     FROM file_uploads u JOIN files f ON f.file_id = u.file_id";
+
+type UploadRow = (Vec<u8>, Vec<u8>, Vec<u8>, i64, i64, u32);
+
+fn upload_of(r: &rusqlite::Row) -> rusqlite::Result<UploadRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+    ))
+}
+
+fn decode(row: UploadRow) -> Result<FileUpload> {
+    let (file_id, recipient, node, state, size, chunk_len) = row;
+    Ok(FileUpload {
+        file_id: file_id
+            .as_slice()
+            .try_into()
+            .map_err(|_| corrupt("file_uploads.file_id width"))?,
+        recipient: recipient
+            .as_slice()
+            .try_into()
+            .map_err(|_| corrupt("file_uploads.recipient width"))?,
+        node: node
+            .as_slice()
+            .try_into()
+            .map_err(|_| corrupt("file_uploads.node width"))?,
+        state: UploadState::of(state).ok_or_else(|| corrupt("file_uploads.state"))?,
+        size: size as u64,
+        chunk_len,
+    })
+}
+
+impl Store {
+    /// Record that `file_id`, sent to `recipient`, is to be uploaded to
+    /// `node`. `Ok(false)` when an upload of the file is already recorded:
+    /// one node per file. The file's row must exist.
+    pub fn file_upload_add(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        recipient: &[u8; ADDRESS_LEN],
+        node: &[u8; ADDRESS_LEN],
+        now_ms: i64,
+    ) -> Result<bool> {
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO file_uploads (file_id, recipient, node, state, updated_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                &file_id[..],
+                &recipient[..],
+                &node[..],
+                UploadState::Pending.code(),
+                now_ms
+            ],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    /// The upload of `file_id`; `Ok(None)` when there is none.
+    pub fn file_upload(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<Option<FileUpload>> {
+        self.conn
+            .query_row(
+                &format!("SELECT {UPLOAD_COLS} WHERE u.file_id = ?1"),
+                params![&file_id[..]],
+                upload_of,
+            )
+            .optional()?
+            .map(decode)
+            .transpose()
+    }
+
+    /// The uploads with work left, oldest first.
+    pub fn file_uploads_pending(&self) -> Result<Vec<FileUpload>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {UPLOAD_COLS} WHERE u.state = ?1 ORDER BY u.updated_at_ms, u.file_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![UploadState::Pending.code()], upload_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(decode).collect()
+    }
+
+    /// Move the upload of `file_id` to `state`; only a pending one moves.
+    /// `Ok(false)` when there is no such upload or it has ended.
+    pub fn file_upload_set(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        state: UploadState,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE file_uploads SET state = ?2, updated_at_ms = ?3 \
+             WHERE file_id = ?1 AND state = ?4",
+            params![
+                &file_id[..],
+                state.code(),
+                now_ms,
+                UploadState::Pending.code()
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests;

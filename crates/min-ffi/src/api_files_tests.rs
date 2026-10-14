@@ -337,7 +337,7 @@ fn file_info_tells_where_a_pull_stands() {
         .file_record_reference(&sealed, "film.mkv", "video/x-matroska", now)
         .expect("reference"));
     assert!(store
-        .file_transfer_offer(&sealed.file_id, &peer, now)
+        .file_transfer_offer(&sealed.file_id, &peer, None, now)
         .expect("offer"));
     assert!(store
         .file_transfer_accept(&sealed.file_id, false, now)
@@ -392,7 +392,7 @@ fn storage_counts_a_chats_files_and_clears_them() {
         .file_record_reference(&sealed, "a.bin", "application/octet-stream", now)
         .expect("reference");
     store
-        .file_transfer_offer(&sealed.file_id, &peer, now)
+        .file_transfer_offer(&sealed.file_id, &peer, None, now)
         .expect("offer");
     store
         .file_transfer_set(&sealed.file_id, min_store::files::TransferState::Done, now)

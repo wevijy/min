@@ -368,10 +368,28 @@ pub(super) async fn on_link_data<T: Transport>(
                 events_tx,
             )
             .await;
+        } else if config.propagation.enabled
+            && is_prop_link
+            && req.path_hash == crate::file_put::file_put_path_hash()
+        {
+            // TASK-336: a sender uploads a file for its recipient onto this
+            // node; the same three gates as `/get`, and admission inside.
+            super::pn_files::on_put(
+                *link_id,
+                *request_id,
+                req.data.as_deref(),
+                &config.propagation,
+                propagation_gate,
+                clock,
+                transport,
+                state,
+            )
+            .await;
         } else if req.path_hash == crate::file_pull::file_path_hash() {
             // TASK-333: a file this node sent, pulled by its recipient. The
             // rights are checked inside: the Link, the proved asker, the
-            // message.
+            // message. TASK-336: or a file this node holds for its
+            // recipient, on a Link to its propagation destination.
             super::file_pull::serve(
                 *link_id,
                 *request_id,
@@ -404,11 +422,18 @@ pub(super) async fn on_link_data<T: Transport>(
     {
         super::file_pull::on_response(*link_id, resp.response.as_deref(), clock, events_tx, state);
     }
+    // TASK-336: on a Link of this node's upload, the node's answer.
     if let Some((link_id, resp)) = ld_outcome
         .response
         .as_ref()
-        .filter(|(link_id, _)| !state.file_pulls.carries(link_id))
+        .filter(|(link_id, _)| state.file_uploads.carries(link_id))
     {
+        super::file_put::on_response(*link_id, resp.response.as_deref(), clock, transport, state)
+            .await;
+    }
+    if let Some((link_id, resp)) = ld_outcome.response.as_ref().filter(|(link_id, _)| {
+        !state.file_pulls.carries(link_id) && !state.file_uploads.carries(link_id)
+    }) {
         let peer = state
             .propagation
             .peer_channels

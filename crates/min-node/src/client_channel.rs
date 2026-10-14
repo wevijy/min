@@ -110,10 +110,25 @@ pub enum ClientLeg {
     /// it, once the Link to its `lxmf.delivery` is post-quantum. The sender
     /// serves the file only to an address it sent the file to, and the
     /// upgrade is what proves this node's address to it.
+    ///
+    /// TASK-336: or from the node the sender named to hold it, over that
+    /// node's `lxmf.propagation` (`from_holder`); the node serves it only to
+    /// the recipient the sender named.
     FilePull {
-        /// The sender, by its `lxmf.delivery` address.
+        /// The sender's `lxmf.delivery` address, or the holder's propagation
+        /// address when `from_holder`.
         peer: [u8; ADDRESS_LEN],
         /// The file pulled.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// `peer` is the holder node, not the sender.
+        from_holder: bool,
+    },
+    /// TASK-336: `file_id` is uploaded onto `node`, the propagation node
+    /// named in its reference, once the client Link is post-quantum.
+    FilePut {
+        /// The node, by its propagation address.
+        node: [u8; ADDRESS_LEN],
+        /// The file uploaded.
         file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
     },
 }
@@ -139,6 +154,7 @@ impl ClientLeg {
             Self::Ratchet { .. } => "ratchet",
             Self::BundlePull { .. } => "bundle-pull",
             Self::FilePull { .. } => "file-pull",
+            Self::FilePut { .. } => "file-put",
         }
     }
 
@@ -147,11 +163,19 @@ impl ClientLeg {
     /// for a PN's delivery and a chat.
     pub fn pq_leg(&self) -> PqLeg {
         match self {
-            Self::Sync { .. } | Self::Upload { .. } | Self::Carry { .. } => PqLeg::Client,
+            Self::Sync { .. }
+            | Self::Upload { .. }
+            | Self::Carry { .. }
+            | Self::FilePut { .. }
+            | Self::FilePull {
+                from_holder: true, ..
+            } => PqLeg::Client,
             Self::Deliver { .. }
             | Self::Ratchet { .. }
             | Self::BundlePull { .. }
-            | Self::FilePull { .. } => PqLeg::Delivery,
+            | Self::FilePull {
+                from_holder: false, ..
+            } => PqLeg::Delivery,
         }
     }
 }

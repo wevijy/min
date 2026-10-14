@@ -64,7 +64,9 @@ fn plant_pull(store: &Store, file: &SealedFile, peer: &[u8; min_identity::ADDRES
     assert!(store
         .file_record_reference(file, "planted.bin", "application/octet-stream", now)
         .unwrap());
-    assert!(store.file_transfer_offer(&file.file_id, peer, now).unwrap());
+    assert!(store
+        .file_transfer_offer(&file.file_id, peer, None, now)
+        .unwrap());
     assert!(store
         .file_transfer_set(&file.file_id, TransferState::AskToDownload, now)
         .unwrap());

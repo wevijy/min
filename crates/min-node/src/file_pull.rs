@@ -18,6 +18,11 @@
 //! by whoever its message went to. The receiver keeps the pull in the store
 //! (`file_transfers`) and the in-flight question here ([`FilePulls`]).
 //!
+//! TASK-336: when the sender named a node to hold the file, the pull asks
+//! the node the same questions over its propagation destination. A failed
+//! or refused try goes to the other source next; only a refusal from both
+//! ends the pull.
+//!
 //! Sans-io: no transport, no clock, no store; time comes in as an argument.
 //! The node half is `crate::node::file_pull`.
 
@@ -175,8 +180,11 @@ impl Refusal {
 pub struct Pull {
     /// The file pulled.
     pub file_id: [u8; FILE_ID_LEN],
-    /// The sender, by its `lxmf.delivery` address.
+    /// The sender, by its `lxmf.delivery` address; or the holder node, by
+    /// its propagation address, when `from_holder`.
     pub peer: [u8; ADDRESS_LEN],
+    /// TASK-336: `peer` is the node holding the file, not its sender.
+    pub from_holder: bool,
     /// The segment asked and not yet answered; `None` while the Link comes up
     /// or a busy answer waits for [`BUSY_RETRY`].
     pub asked: Option<u32>,
@@ -220,16 +228,32 @@ pub enum Answer<'a> {
 #[derive(Default)]
 pub struct FilePulls {
     by_link: HashMap<[u8; LINK_ID_LEN], Pull>,
-    retry_at: HashMap<[u8; FILE_ID_LEN], Instant>,
+    /// The pause of each source of a file after a failure: `(file, holder)`.
+    retry_at: HashMap<([u8; FILE_ID_LEN], bool), Instant>,
+    /// TASK-336: the next try of a file goes to its holder.
+    next_from_holder: HashMap<[u8; FILE_ID_LEN], bool>,
+    /// TASK-336: which sources refused a file: `(sender, holder)`.
+    refused: HashMap<[u8; FILE_ID_LEN], (bool, bool)>,
 }
 
 impl FilePulls {
-    /// Whether a pull may start for `file_id` now: none runs for it, the
-    /// cap has room and its retry pause is over.
-    pub fn may_start(&self, file_id: &[u8; FILE_ID_LEN], now: Instant) -> bool {
+    /// Whether a pull may start for `file_id` now from the sender, or from
+    /// its holder: none runs for it, the cap has room and that source's
+    /// retry pause is over. The pause is per source, so a sender that
+    /// cannot be reached does not hold back its holder.
+    pub fn may_start(&self, file_id: &[u8; FILE_ID_LEN], from_holder: bool, now: Instant) -> bool {
         self.by_link.len() < MAX_PULLS
             && !self.by_link.values().any(|p| &p.file_id == file_id)
-            && self.retry_at.get(file_id).is_none_or(|at| now >= *at)
+            && self
+                .retry_at
+                .get(&(*file_id, from_holder))
+                .is_none_or(|at| now >= *at)
+    }
+
+    /// TASK-336: whether the next try of `file_id` goes to its holder. The
+    /// sender comes first; each failure or refusal turns to the other one.
+    pub fn from_holder(&self, file_id: &[u8; FILE_ID_LEN], has_holder: bool) -> bool {
+        has_holder && self.next_from_holder.get(file_id).copied().unwrap_or(false)
     }
 
     /// A Link `link_id` to `peer` is coming up for `file_id`.
@@ -238,14 +262,16 @@ impl FilePulls {
         link_id: [u8; LINK_ID_LEN],
         file_id: [u8; FILE_ID_LEN],
         peer: [u8; ADDRESS_LEN],
+        from_holder: bool,
         now: Instant,
     ) {
-        self.retry_at.remove(&file_id);
+        self.retry_at.remove(&(file_id, from_holder));
         self.by_link.insert(
             link_id,
             Pull {
                 file_id,
                 peer,
+                from_holder,
                 asked: None,
                 waiting_since: now,
                 rate_from: None,
@@ -359,15 +385,38 @@ impl FilePulls {
     ) -> Option<Pull> {
         let pull = self.by_link.remove(link_id)?;
         if let Some(now) = retry_from {
-            self.retry_at.insert(pull.file_id, now + PULL_RETRY);
+            self.retry_at
+                .insert((pull.file_id, pull.from_holder), now + PULL_RETRY);
+            self.next_from_holder
+                .insert(pull.file_id, !pull.from_holder);
         }
         Some(pull)
     }
 
     /// A pull of `file_id` could not start: its next try waits
-    /// [`PULL_RETRY`].
-    pub fn note_failed(&mut self, file_id: [u8; FILE_ID_LEN], now: Instant) {
-        self.retry_at.insert(file_id, now + PULL_RETRY);
+    /// [`PULL_RETRY`], and goes to the other source.
+    pub fn note_failed(&mut self, file_id: [u8; FILE_ID_LEN], from_holder: bool, now: Instant) {
+        self.retry_at
+            .insert((file_id, from_holder), now + PULL_RETRY);
+        self.next_from_holder.insert(file_id, !from_holder);
+    }
+
+    /// TASK-336: one source refused `file_id`; the next try goes to the
+    /// other one at once. `true` when both have refused: the pull ends.
+    pub fn note_refused(&mut self, file_id: [u8; FILE_ID_LEN], from_holder: bool) -> bool {
+        let refused = self.refused.entry(file_id).or_default();
+        if from_holder {
+            refused.1 = true;
+        } else {
+            refused.0 = true;
+        }
+        let both = refused.0 && refused.1;
+        self.next_from_holder.insert(file_id, !from_holder);
+        if both {
+            self.refused.remove(&file_id);
+            self.next_from_holder.remove(&file_id);
+        }
+        both
     }
 
     /// The Links that carry a pull.

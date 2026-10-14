@@ -35,6 +35,12 @@ pub(super) struct NodeLoopState {
     pub(super) client_legs: crate::client_channel::ClientLegs,
     /// TASK-333: the files this node pulls, by the Link that carries each.
     pub(super) file_pulls: crate::file_pull::FilePulls,
+    /// TASK-336: the files this node uploads to a propagation node, by the
+    /// Link that carries each.
+    pub(super) file_uploads: crate::file_put::FileUploads,
+    /// TASK-336: as a propagation node, the segment each upload Link was
+    /// told to send.
+    pub(super) pn_uploads: crate::file_put::PnUploads,
     /// `CHANNEL-S1`: hosted channels and card fetches.
     pub(super) channels: channel::Channels,
     /// TASK-170: pair secrets both ways and their deferred sidecar write.

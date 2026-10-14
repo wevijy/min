@@ -34,6 +34,7 @@ pub mod config;
 pub mod events;
 pub mod file_policy;
 pub mod file_pull;
+pub mod file_put;
 pub mod group;
 pub mod handlers;
 pub mod held_inbound;

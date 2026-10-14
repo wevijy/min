@@ -58,6 +58,7 @@ mod command;
 mod delivery;
 mod event_sink;
 mod file_pull;
+mod file_put;
 mod group_meta_recv;
 mod group_meta_send;
 mod held_queues;
@@ -69,6 +70,7 @@ mod peer_channel;
 mod peer_sync;
 #[cfg(test)]
 mod pn_card_guard;
+mod pn_files;
 mod pq_upgrade;
 mod proof_wait;
 mod prop_offer;
@@ -1216,6 +1218,8 @@ pub async fn node_loop<T: Transport>(
         )),
         client_legs: Default::default(),
         file_pulls: Default::default(),
+        file_uploads: Default::default(),
+        pn_uploads: Default::default(),
         channels: Default::default(),
         pairs,
     };
@@ -1375,6 +1379,7 @@ pub async fn node_loop<T: Transport>(
         _ = resource_watchdog_tick.tick() => {
             on_resource_watchdog(&env, &transport, &mut state).await;
             file_pull::drive(clock, &transport, &mut state).await;
+            file_put::drive(clock, &transport, &mut state).await;
         }
 
         _ = path_gc_tick.tick() => {
@@ -1394,6 +1399,7 @@ pub async fn node_loop<T: Transport>(
             )
             .await;
             file_pull::start_pulls(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
+            file_put::start_uploads(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
         }
 
         _ = secure_flush_tick.tick() => {

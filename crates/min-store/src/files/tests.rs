@@ -567,10 +567,10 @@ fn a_pull_is_offered_once_and_reads_back_with_its_file() {
         .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
         .unwrap();
     assert!(store
-        .file_transfer_offer(&held.file_id, &PEER, NOW)
+        .file_transfer_offer(&held.file_id, &PEER, None, NOW)
         .unwrap());
     assert!(!store
-        .file_transfer_offer(&held.file_id, &[0x11; ADDRESS_LEN], NOW + 1)
+        .file_transfer_offer(&held.file_id, &[0x11; ADDRESS_LEN], None, NOW + 1)
         .unwrap());
     let pull = store.file_transfer(&held.file_id).unwrap().unwrap();
     assert_eq!(
@@ -583,18 +583,34 @@ fn a_pull_is_offered_once_and_reads_back_with_its_file() {
             slow_accepted: false,
             size: held.size,
             chunk_len: held.chunk_len,
+            holder: None,
         }
     );
     assert!(store.file_transfer(&[0xEE; FILE_ID_LEN]).unwrap().is_none());
+    // TASK-336: the holder named in the reference rides with the pull.
+    let kept = reference(0xB2, 0x02);
+    store
+        .file_record_reference(&kept, "kept.bin", "application/octet-stream", NOW)
+        .unwrap();
+    let node = [0x9A; ADDRESS_LEN];
+    assert!(store
+        .file_transfer_offer(&kept.file_id, &PEER, Some(&node), NOW)
+        .unwrap());
+    assert_eq!(
+        store.file_transfer(&kept.file_id).unwrap().unwrap().holder,
+        Some(node)
+    );
     let own = scene.import(&plaintext(10), "own");
     assert!(
-        !store.file_transfer_offer(&own.file_id, &PEER, NOW).unwrap(),
+        !store
+            .file_transfer_offer(&own.file_id, &PEER, None, NOW)
+            .unwrap(),
         "a file held whole is not pulled"
     );
     assert!(store.file_transfer(&own.file_id).unwrap().is_none());
     assert!(
         store
-            .file_transfer_offer(&[0xEE; FILE_ID_LEN], &PEER, NOW)
+            .file_transfer_offer(&[0xEE; FILE_ID_LEN], &PEER, None, NOW)
             .is_err(),
         "a pull needs the file's row"
     );
@@ -611,7 +627,7 @@ fn a_pull_moves_forward_only_and_stays_done() {
         .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
         .unwrap();
     store
-        .file_transfer_offer(&held.file_id, &PEER, NOW)
+        .file_transfer_offer(&held.file_id, &PEER, None, NOW)
         .unwrap();
     let id = &held.file_id;
     let pending = |store: &Store| -> Vec<TransferState> {
@@ -688,7 +704,7 @@ fn a_pull_pauses_back_to_the_tap_and_keeps_its_progress() {
         .unwrap();
     let id = &held.file_id;
     assert!(!store.file_transfer_pause(id, NOW).unwrap(), "no pull yet");
-    store.file_transfer_offer(id, &PEER, NOW).unwrap();
+    store.file_transfer_offer(id, &PEER, None, NOW).unwrap();
     for running in [
         TransferState::Offered,
         TransferState::Downloading,
@@ -733,7 +749,7 @@ fn a_pull_and_its_partial_file_go_with_the_file() {
         .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
         .unwrap();
     store
-        .file_transfer_offer(&held.file_id, &PEER, NOW)
+        .file_transfer_offer(&held.file_id, &PEER, None, NOW)
         .unwrap();
     let dir = scene.dir();
     std::fs::create_dir_all(&dir).unwrap();
@@ -805,7 +821,7 @@ fn pulled(scene: &Scene, id: u8, ts: f64) -> SealedFile {
         .file_record_reference(&held, "got.bin", "application/octet-stream", NOW)
         .unwrap();
     store
-        .file_transfer_offer(&held.file_id, &SENT_BY, NOW)
+        .file_transfer_offer(&held.file_id, &SENT_BY, None, NOW)
         .unwrap();
     store.file_transfer_advance(&held.file_id, 3, NOW).unwrap();
     store
@@ -875,7 +891,7 @@ fn usage_counts_held_files_and_pins_unacknowledged_sends() {
         .file_record_reference(&waiting, "later.bin", "application/octet-stream", NOW)
         .unwrap();
     store
-        .file_transfer_offer(&waiting.file_id, &SENT_BY, NOW)
+        .file_transfer_offer(&waiting.file_id, &SENT_BY, None, NOW)
         .unwrap();
     store
         .inbox_insert_full(inbox_row(&waiting.file_id, 3.0))
@@ -1054,7 +1070,7 @@ fn held_files_list_the_content_here_with_its_sealed_length() {
         .file_record_reference(&pulling, "half.bin", "application/octet-stream", NOW)
         .unwrap();
     store
-        .file_transfer_offer(&pulling.file_id, &SENT_BY, NOW)
+        .file_transfer_offer(&pulling.file_id, &SENT_BY, None, NOW)
         .unwrap();
 
     let mut held = store.files_held().unwrap();

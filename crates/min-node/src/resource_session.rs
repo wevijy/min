@@ -886,6 +886,26 @@ impl ResourceLinkContext {
         self.start_untracked(data, prefix_random, resource_random, false, None, true)
     }
 
+    /// TASK-336: [`Self::start_send_raw`] whose proof the caller waits for
+    /// under `token`, as [`Self::start_send_watched`]: an upload asks the
+    /// node for the next segment as soon as this one is proved.
+    pub fn start_send_raw_watched(
+        &mut self,
+        data: &[u8],
+        prefix_random: &[u8],
+        resource_random: &[u8],
+        token: [u8; WATCH_TOKEN_LEN],
+    ) -> Result<Option<OutPacket>, String> {
+        self.start_untracked(
+            data,
+            prefix_random,
+            resource_random,
+            false,
+            Some(token),
+            true,
+        )
+    }
+
     /// `GROUP-META-RESOURCE-UNTRACKED`: an untracked send whose proof the
     /// caller waits for under `token`: the receiver's proof comes back as
     /// [`ResourceRouteOutcome::delivered_watched`]. A failure says nothing;

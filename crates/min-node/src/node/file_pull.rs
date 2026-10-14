@@ -6,6 +6,11 @@
 //!   post-quantum Link to this node's `lxmf.delivery`, to the address the
 //!   upgrade proved, and only for a file this node sent that address in a
 //!   message not deleted. Anything else gets the one answer `NotServed`.
+//!   TASK-336: a propagation node serves, on a Link to its propagation
+//!   destination, a file it holds whole for the address the upgrade proved.
+//! - **Source** (TASK-336): a pull whose sender named a holder node asks
+//!   the sender first and turns to the other source after each failure or
+//!   refusal; a refusal from both ends it.
 //! - **Receiver**: the tick ([`start_pulls`]) runs the download policy over
 //!   the offered pulls and raises a Link for each one downloading
 //!   (`ClientLeg::FilePull`); [`ask_next`] asks for the next segment;
@@ -35,6 +40,9 @@ struct ServeJob {
     /// Plaintext the asker holds: the segments before this one.
     asker_holds: u64,
     size: u64,
+    /// TASK-336: served from what this node holds for a recipient; the
+    /// last segment marks it served.
+    held_last: Option<bool>,
 }
 
 /// The sender's answer to a `min:file` request on `link_id`.
@@ -46,15 +54,24 @@ pub(super) async fn serve<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    let mut served_whole = None;
     let (answer, peer_progress) = match serve_job(link_id, data, state) {
         Ok(job) => {
-            let progress = NodeEvent::FilePeerProgress {
-                file_id: job.file_id,
-                peer: job.asker,
-                received: job.asker_holds,
-                size: job.size,
+            let progress = match job.held_last {
+                // TASK-336: the recipient's progress is its sender's to see,
+                // not this node's.
+                Some(last) => {
+                    served_whole = last.then_some(job.file_id);
+                    None
+                }
+                None => Some(NodeEvent::FilePeerProgress {
+                    file_id: job.file_id,
+                    peer: job.asker,
+                    received: job.asker_holds,
+                    size: job.size,
+                }),
             };
-            (read_segment(job).await, Some(progress))
+            (read_segment(job).await, progress)
         }
         Err(refusal) => (Err(refusal), None),
     };
@@ -69,6 +86,12 @@ pub(super) async fn serve<T: Transport>(
             // per segment served, nothing sent for it.
             if let Some(progress) = peer_progress {
                 emit(events_tx, progress);
+            }
+            if let Some(file_id) = served_whole {
+                let now_ms = min_store::now_ms();
+                if let Err(e) = state.store.pn_file_mark_served(&file_id, now_ms) {
+                    warn!(error = %e, "TASK-336: held file not marked served");
+                }
             }
             return;
         }
@@ -103,17 +126,25 @@ fn serve_job(
     data: Option<&[u8]>,
     state: &NodeLoopState,
 ) -> Result<ServeJob, Refusal> {
-    let on_delivery = state.link_registry.get(&link_id).map(|s| s.target_kind)
-        == Some(crate::link::state::LinkTargetKind::Delivery);
+    use crate::link::state::LinkTargetKind;
+    let kind = state.link_registry.get(&link_id).map(|s| s.target_kind);
     let asker = state
         .link_registry
         .verified_peer(&link_id)
         .map(|peer| peer.address)
-        .filter(|_| on_delivery)
+        .filter(|_| {
+            matches!(
+                kind,
+                Some(LinkTargetKind::Delivery | LinkTargetKind::Propagation)
+            )
+        })
         .ok_or(Refusal::NotServed)?;
     let (file_id, segment) = data
         .and_then(fp::decode_request)
         .ok_or(Refusal::NotServed)?;
+    if kind == Some(LinkTargetKind::Propagation) {
+        return held_job(file_id, segment, asker, state);
+    }
     if !state.store.file_sent_to(&file_id, &asker).unwrap_or(false) {
         return Err(Refusal::NotServed);
     }
@@ -142,6 +173,37 @@ fn serve_job(
         asker,
         asker_holds: fp::bytes_before(info.size, info.chunk_len, segment.into()),
         size: info.size,
+        held_last: None,
+    })
+}
+
+/// TASK-336: a request on a Link to this node's propagation destination,
+/// for a file it holds whole for `asker`.
+fn held_job(
+    file_id: FileId,
+    segment: u32,
+    asker: [u8; min_identity::ADDRESS_LEN],
+    state: &NodeLoopState,
+) -> Result<ServeJob, Refusal> {
+    let held = state
+        .store
+        .pn_file(&file_id)
+        .ok()
+        .flatten()
+        .filter(|h| h.complete && h.recipient == asker)
+        .ok_or(Refusal::NotServed)?;
+    let range =
+        fp::segment_bytes(held.size, held.chunk_len, segment.into()).ok_or(Refusal::NotServed)?;
+    let dir = state.store.pn_files_dir().map_err(|_| Refusal::NotServed)?;
+    Ok(ServeJob {
+        path: min_store::pn_files::pn_file_path(&dir, &file_id),
+        range,
+        file_id,
+        segment,
+        asker,
+        asker_holds: fp::bytes_before(held.size, held.chunk_len, segment.into()),
+        size: held.size,
+        held_last: Some(u64::from(segment) + 1 == fp::segment_count(held.size, held.chunk_len)),
     })
 }
 
@@ -280,23 +342,26 @@ pub(super) async fn start_pulls<T: Transport>(
         }
     };
     for t in pending {
-        if !state.file_pulls.may_start(&t.file_id, now)
+        let from_holder = state.file_pulls.from_holder(&t.file_id, t.holder.is_some());
+        if !state.file_pulls.may_start(&t.file_id, from_holder, now)
             || !may_download(&t, None, now_ms, events_tx, state)
         {
             continue;
         }
+        let source = t.holder.filter(|_| from_holder).unwrap_or(t.peer);
+        let leg = crate::client_channel::ClientLeg::FilePull {
+            peer: source,
+            file_id: t.file_id,
+            from_holder,
+        };
         let facts = super::pq_upgrade::responder_facts(
-            &t.peer,
-            crate::link::pq::PqLeg::Delivery,
+            &source,
+            leg.pq_leg(),
             &state.paths.path_table,
             &state.store,
         );
-        let leg = crate::client_channel::ClientLeg::FilePull {
-            peer: t.peer,
-            file_id: t.file_id,
-        };
         match super::client_channel::open(
-            t.peer,
+            source,
             leg,
             facts,
             clock,
@@ -310,15 +375,16 @@ pub(super) async fn start_pulls<T: Transport>(
             Ok(link_id) => {
                 state
                     .file_pulls
-                    .note_opened(link_id, t.file_id, t.peer, now);
+                    .note_opened(link_id, t.file_id, source, from_holder, now);
                 info!(
                     file_id = %hex::encode(t.file_id),
-                    peer = %hex::encode(t.peer),
+                    peer = %hex::encode(source),
+                    from_holder,
                     from_segment = t.next_segment,
                     "TASK-333: pull starts"
                 );
             }
-            Err(_) => state.file_pulls.note_failed(t.file_id, now),
+            Err(_) => state.file_pulls.note_failed(t.file_id, from_holder, now),
         }
     }
 }
@@ -618,8 +684,25 @@ pub(super) fn on_response(
             warn!(
                 file_id = %hex::encode(pull.file_id),
                 peer = %hex::encode(pull.peer),
+                from_holder = pull.from_holder,
                 "TASK-333: the sender does not serve this file"
             );
+            // TASK-336: with a holder, one refusal turns to the other
+            // source; the holder may not have the whole file yet, or the
+            // sender may have dropped its copy.
+            let has_holder = state
+                .store
+                .file_transfer(&pull.file_id)
+                .ok()
+                .flatten()
+                .is_some_and(|t| t.holder.is_some());
+            if has_holder
+                && !state
+                    .file_pulls
+                    .note_refused(pull.file_id, pull.from_holder)
+            {
+                return;
+            }
             let _ = state.store.file_transfer_set(
                 &pull.file_id,
                 TransferState::Refused,

@@ -614,7 +614,8 @@ pub(crate) fn record_file_reference(
             }
             // TASK-333: the pull starts as offered by the message's sender;
             // the download policy decides at the next tick.
-            if let Err(e) = store.file_transfer_offer(&sealed.file_id, peer, now_ms) {
+            if let Err(e) = store.file_transfer_offer(&sealed.file_id, peer, file.holder(), now_ms)
+            {
                 warn!(error = %e, "TASK-333: pull of a referenced file not recorded");
             }
             Some(sealed.file_id)

@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::time::Duration;
+
+use super::*;
+use crate::file_pull::encode_segment;
+
+const ID: [u8; FILE_ID_LEN] = [0xF1; FILE_ID_LEN];
+const BOB: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
+const NODE: [u8; ADDRESS_LEN] = [0x9A; ADDRESS_LEN];
+const LINK: [u8; LINK_ID_LEN] = [0x11; LINK_ID_LEN];
+
+/// The question round-trips, and anything but its exact length is no
+/// question.
+#[test]
+fn a_put_request_round_trips_and_only_at_its_length() {
+    let req = PutRequest {
+        file_id: ID,
+        recipient: BOB,
+        size: (1 << 30) + 7,
+        chunk_len: 64 * 1024,
+    };
+    let wire = req.encode();
+    assert_eq!(wire.len(), PUT_REQUEST_LEN);
+    assert_eq!(PutRequest::decode(&wire), Some(req));
+    assert_eq!(PutRequest::decode(&wire[..PUT_REQUEST_LEN - 1]), None);
+    let mut long = wire.clone();
+    long.push(0);
+    assert_eq!(PutRequest::decode(&long), None);
+}
+
+/// Every answer round-trips; a body that is none of them is no answer.
+#[test]
+fn every_put_answer_round_trips() {
+    let answers = [
+        PutAnswer::Upload { next_segment: 0 },
+        PutAnswer::Upload {
+            next_segment: 0x0102_0304,
+        },
+        PutAnswer::Complete,
+        PutAnswer::Refused(PutRefusal::Off),
+        PutAnswer::Refused(PutRefusal::TooBig),
+        PutAnswer::Refused(PutRefusal::Full),
+        PutAnswer::Refused(PutRefusal::Taken),
+    ];
+    for answer in answers {
+        assert_eq!(PutAnswer::decode(&answer.encode()), Some(answer));
+    }
+    for junk in [&[][..], &[0, 1, 2], &[2], &[7], &[1, 0]] {
+        assert_eq!(PutAnswer::decode(junk), None, "{junk:?}");
+    }
+}
+
+/// The node takes only the segment it named, once; another file, another
+/// segment, or a second copy is refused.
+#[test]
+fn the_node_takes_only_the_segment_it_named() {
+    let mut pn = PnUploads::default();
+    let raw = encode_segment(&ID, 3, b"sealed");
+    assert_eq!(pn.take(&LINK, &raw), None, "nothing named");
+    pn.expect(LINK, ID, 3);
+    assert!(pn.carries(&LINK));
+    assert_eq!(pn.take(&LINK, &raw), Some((ID, 3, &b"sealed"[..])));
+    assert_eq!(pn.take(&LINK, &raw), None, "spent");
+    pn.expect(LINK, ID, 4);
+    assert_eq!(pn.take(&LINK, &raw), None, "another segment");
+    assert!(!pn.carries(&LINK), "spent on a mismatch too");
+    pn.expect(LINK, [0xF2; FILE_ID_LEN], 3);
+    assert_eq!(pn.take(&LINK, &raw), None, "another file");
+    pn.expect(LINK, ID, 3);
+    pn.retain_live(|_| false);
+    assert!(!pn.carries(&LINK), "a dead Link takes its expectation");
+}
+
+/// One upload at a time; the question is due again once a sent segment
+/// left the Link, and never while the Link comes up or a question is out.
+#[test]
+fn an_upload_asks_again_only_when_its_segment_left_the_link() {
+    let t0 = Instant::now();
+    let mut ups = FileUploads::default();
+    assert!(ups.may_start(&ID, t0));
+    ups.note_opened(LINK, ID, NODE, t0);
+    assert!(!ups.may_start(&[0xF2; FILE_ID_LEN], t0), "cap of one");
+    assert_eq!(ups.link_of(&ID), Some(LINK));
+
+    assert!(ups.due_again(|_| true).is_empty(), "the Link comes up");
+    ups.note_asked(&LINK, t0);
+    assert!(ups.due_again(|_| true).is_empty(), "asked");
+
+    ups.note_sent(&LINK, 2, t0);
+    assert!(ups.due_again(|_| false).is_empty(), "still sending");
+    assert_eq!(ups.due_again(|_| true), vec![LINK]);
+}
+
+/// A stalled upload ends and its file waits the retry pause; a settled one
+/// does not wait.
+#[test]
+fn a_stalled_upload_waits_before_it_starts_again() {
+    let t0 = Instant::now();
+    let mut ups = FileUploads::default();
+    ups.note_opened(LINK, ID, NODE, t0);
+    ups.note_alive(&LINK, t0 + Duration::from_secs(60));
+    assert!(ups.take_stalled(t0 + PULL_STALL).is_empty(), "alive");
+    let at = t0 + Duration::from_secs(60) + PULL_STALL;
+    assert_eq!(ups.take_stalled(at).len(), 1);
+    assert!(!ups.carries(&LINK));
+    assert!(!ups.may_start(&ID, at));
+    assert!(ups.may_start(&ID, at + PULL_RETRY));
+
+    ups.note_opened(LINK, ID, NODE, at);
+    assert!(ups.end(&LINK, None).is_some());
+    assert!(ups.may_start(&ID, at), "settled: no pause");
+}

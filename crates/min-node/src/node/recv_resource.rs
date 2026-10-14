@@ -107,6 +107,10 @@ pub(super) async fn on_resource_data<T: Transport>(
     // instead of none.
     let is_bundle_link = state.bundles.bundle_pulls.contains_key(&link_id);
     let is_file_pull = state.file_pulls.carries(&link_id);
+    // TASK-336: an upload this node sends, or one this node receives as a
+    // propagation node.
+    let is_file_put = state.file_uploads.carries(&link_id);
+    let is_pn_upload = state.pn_uploads.carries(&link_id);
     let Some(rctx) = state.resources.resource_links.get_mut(&link_id) else {
         return;
     };
@@ -170,6 +174,13 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
     }
     state.link_registry.note_inbound(&link_id, clock.now());
+    // TASK-336: the node asking for parts of a segment keeps the upload
+    // alive, as arriving parts keep a pull alive.
+    if is_file_put {
+        state
+            .file_uploads
+            .note_alive(&link_id, tokio::time::Instant::now());
+    }
     // `LINK-PQ-UPGRADE` §3.2 item 2: a Resource packet the Link key opened is
     // payload of this Link — on a classical Link only: the upgrade's own
     // transfers are not payload.
@@ -248,6 +259,13 @@ pub(super) async fn on_resource_data<T: Transport>(
     // TASK-333: a Link of this node's file pull carries its segments and
     // nothing else; one that answers no request is refused there.
     let completed = match r.completed_lxmf.take() {
+        // TASK-336: on a propagation node, the segment an upload was told
+        // to send.
+        Some(raw) if state.pn_uploads.carries(&link_id) => {
+            send_completion_proof(link_id, completion_proof.take(), transport).await;
+            super::pn_files::on_segment(link_id, raw, clock, state).await;
+            None
+        }
         Some(raw) if state.file_pulls.carries(&link_id) => {
             send_completion_proof(link_id, completion_proof.take(), transport).await;
             super::file_pull::on_answer(link_id, raw, me, clock, transport, events_tx, state).await;
@@ -1413,7 +1431,11 @@ pub(super) async fn on_resource_data<T: Transport>(
     }
     // `GROUP-META-RESOURCE-UNTRACKED`: the receiver proved
     // a group meta sent as a Resource under the pair.
-    if let Some(token) = r.delivered_watched {
+    // TASK-336: an upload's segment is watched under its Link's id; its
+    // proof asks the node for the next one.
+    if let Some(token) = r.delivered_watched.filter(|t| is_file_put && *t == link_id) {
+        super::file_put::on_proved(token, clock, transport, state).await;
+    } else if let Some(token) = r.delivered_watched {
         state.pairs.proofs.on_proof(&token);
         if let Some(sink) = events_tx {
             sink.set_unproven_bytes(state.pairs.proofs.bytes());
@@ -1493,7 +1515,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             state
                 .file_pulls
                 .note_alive(&link_id, tokio::time::Instant::now());
-        } else if !is_bundle_link {
+        } else if !is_bundle_link && !is_pn_upload {
             emit(
                 events_tx,
                 NodeEvent::ResourceReceiveProgress {

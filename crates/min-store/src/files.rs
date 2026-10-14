@@ -531,8 +531,10 @@ fn corrupt(detail: &str) -> StoreError {
 
 mod storage;
 mod transfers;
+mod uploads;
 pub use storage::{ChatFilesUsage, DropScope, FilesTally, FilesUsage, HeldFile};
 pub use transfers::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
+pub use uploads::{FileUpload, UploadState};
 
 #[cfg(test)]
 mod tests;

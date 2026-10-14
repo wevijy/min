@@ -85,7 +85,7 @@ fn request_and_answer_round_trip_and_refuse_other_shapes() {
 fn an_answer_binds_to_the_outstanding_request_only() {
     let now = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], now);
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, now);
     let seg3 = encode_segment(&ID, 3, b"x");
     assert_eq!(
         pulls.take_answer(&LINK, &seg3),
@@ -128,11 +128,11 @@ fn the_cap_the_retry_pause_and_the_stall() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
     let other = [0xF2; FILE_ID_LEN];
-    assert!(pulls.may_start(&ID, t0));
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], t0);
-    assert!(!pulls.may_start(&ID, t0), "one pull per file");
-    pulls.note_opened([0x12; LINK_ID_LEN], other, [0x22; ADDRESS_LEN], t0);
-    assert!(!pulls.may_start(&[0xF3; FILE_ID_LEN], t0), "the cap");
+    assert!(pulls.may_start(&ID, false, t0));
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    assert!(!pulls.may_start(&ID, false, t0), "one pull per file");
+    pulls.note_opened([0x12; LINK_ID_LEN], other, [0x22; ADDRESS_LEN], false, t0);
+    assert!(!pulls.may_start(&[0xF3; FILE_ID_LEN], false, t0), "the cap");
 
     pulls.note_asked(&LINK, 0, t0);
     let t1 = t0 + PULL_STALL / 2;
@@ -144,11 +144,17 @@ fn the_cap_the_retry_pause_and_the_stall() {
         .map(|p| p.file_id)
         .collect();
     assert_eq!(stalled, [other], "progress keeps a pull alive");
-    assert!(!pulls.may_start(&other, t2 + PULL_RETRY / 2), "paused");
-    assert!(pulls.may_start(&other, t2 + PULL_RETRY));
+    assert!(
+        !pulls.may_start(&other, false, t2 + PULL_RETRY / 2),
+        "paused"
+    );
+    assert!(pulls.may_start(&other, false, t2 + PULL_RETRY));
 
     assert!(pulls.end(&LINK, None).is_some());
-    assert!(pulls.may_start(&ID, t2), "a finished pull does not pause");
+    assert!(
+        pulls.may_start(&ID, false, t2),
+        "a finished pull does not pause"
+    );
     assert!(pulls.is_empty());
 }
 
@@ -159,7 +165,7 @@ fn the_cap_the_retry_pause_and_the_stall() {
 fn parts_keep_a_slow_segment_alive() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], t0);
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
     pulls.note_asked(&LINK, 0, t0);
     let mut t = t0;
     for _ in 0..4 {
@@ -180,7 +186,7 @@ fn parts_keep_a_slow_segment_alive() {
 fn busy_asks_again_after_its_pause_and_rate_is_measured() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], t0);
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
     assert!(pulls.due_again(t0 + BUSY_RETRY).is_empty(), "not yet asked");
     pulls.note_asked(&LINK, 0, t0);
     assert_eq!(pulls.get(&LINK).unwrap().rate(t0), None);
@@ -195,4 +201,28 @@ fn busy_asks_again_after_its_pause_and_rate_is_measured() {
         Some(2 * MIB),
         "from the first ask, the busy pause included"
     );
+}
+
+/// TASK-336: with a holder, the sender comes first and each failure turns
+/// to the other source; a refusal turns at once, and only a refusal from
+/// both ends the pull. Without a holder every try goes to the sender.
+#[test]
+fn a_pull_alternates_between_sender_and_holder() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    assert!(!pulls.from_holder(&ID, true), "the sender first");
+    pulls.note_failed(ID, false, t0);
+    assert!(pulls.from_holder(&ID, true), "after the sender failed");
+    assert!(!pulls.from_holder(&ID, false), "no holder, no turn");
+
+    assert!(!pulls.may_start(&ID, false, t0), "the sender pauses");
+    assert!(pulls.may_start(&ID, true, t0), "its holder does not");
+    pulls.note_opened(LINK, ID, [0x9A; ADDRESS_LEN], true, t0 + PULL_RETRY);
+    pulls.end(&LINK, Some(t0 + PULL_RETRY));
+    assert!(!pulls.from_holder(&ID, true), "after the holder failed");
+
+    assert!(!pulls.note_refused(ID, false), "the holder is left");
+    assert!(pulls.from_holder(&ID, true));
+    assert!(pulls.note_refused(ID, true), "both refused");
+    assert!(!pulls.from_holder(&ID, true), "forgotten once it ends");
 }

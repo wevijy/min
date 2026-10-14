@@ -78,6 +78,10 @@ pub struct FileTransfer {
     pub size: u64,
     /// Plaintext chunk length of the file.
     pub chunk_len: u32,
+    /// TASK-336: the propagation node the sender named to hold the file,
+    /// by its propagation address; a pull the sender cannot answer goes
+    /// there.
+    pub holder: Option<[u8; ADDRESS_LEN]>,
 }
 
 /// The sealed file `file_id` in `dir`, once complete.
@@ -91,10 +95,10 @@ pub fn pulling_file_path(dir: &Path, file_id: &[u8; FILE_ID_LEN]) -> PathBuf {
 }
 
 const TRANSFER_COLS: &str = "t.file_id, t.peer, t.state, t.next_segment, t.slow_accepted, \
-     f.size, f.chunk_len FROM file_transfers t JOIN files f ON f.file_id = t.file_id";
+     f.size, f.chunk_len, t.holder FROM file_transfers t JOIN files f ON f.file_id = t.file_id";
 
 /// A `file_transfers` row as SQLite gives it, before [`decode`] checks it.
-type TransferRow = (Vec<u8>, Vec<u8>, i64, i64, bool, i64, u32);
+type TransferRow = (Vec<u8>, Vec<u8>, i64, i64, bool, i64, u32, Option<Vec<u8>>);
 
 fn transfer_of(r: &rusqlite::Row) -> rusqlite::Result<TransferRow> {
     Ok((
@@ -105,11 +109,12 @@ fn transfer_of(r: &rusqlite::Row) -> rusqlite::Result<TransferRow> {
         r.get(4)?,
         r.get(5)?,
         r.get(6)?,
+        r.get(7)?,
     ))
 }
 
 fn decode(row: TransferRow) -> Result<FileTransfer> {
-    let (file_id, peer, state, next_segment, slow_accepted, size, chunk_len) = row;
+    let (file_id, peer, state, next_segment, slow_accepted, size, chunk_len, holder) = row;
     Ok(FileTransfer {
         file_id: file_id
             .as_slice()
@@ -124,11 +129,16 @@ fn decode(row: TransferRow) -> Result<FileTransfer> {
         slow_accepted,
         size: size as u64,
         chunk_len,
+        holder: holder
+            .map(|h| h.as_slice().try_into())
+            .transpose()
+            .map_err(|_| corrupt("file_transfers.holder width"))?,
     })
 }
 
 impl Store {
-    /// Record that `peer` offered `file_id` (its message referred to it).
+    /// Record that `peer` offered `file_id` (its message referred to it),
+    /// naming `holder` as the node that keeps it while `peer` is away.
     /// `Ok(true)` when recorded now; `Ok(false)` when a pull of the file is
     /// already recorded, whoever offered it, or the file is already held
     /// whole (this device sealed it, or pulled it before). The file's row
@@ -137,6 +147,7 @@ impl Store {
         &self,
         file_id: &[u8; FILE_ID_LEN],
         peer: &[u8; ADDRESS_LEN],
+        holder: Option<&[u8; ADDRESS_LEN]>,
         now_ms: i64,
     ) -> Result<bool> {
         if let Ok(dir) = self.files_dir() {
@@ -145,13 +156,14 @@ impl Store {
             }
         }
         let inserted = self.conn.execute(
-            "INSERT OR IGNORE INTO file_transfers (file_id, peer, state, updated_at_ms) \
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR IGNORE INTO file_transfers (file_id, peer, state, updated_at_ms, holder) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 &file_id[..],
                 &peer[..],
                 TransferState::Offered.code(),
-                now_ms
+                now_ms,
+                holder.map(|h| &h[..])
             ],
         )?;
         Ok(inserted == 1)
