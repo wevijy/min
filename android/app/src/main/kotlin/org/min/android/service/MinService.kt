@@ -134,6 +134,13 @@ class MinService : Service() {
     @Volatile
     private var reconnecting = false
 
+    /**
+     * TASK-353: the text the service notification shows now. Every node event
+     * used to post the notification again with the same text, ~78 times an
+     * hour on an idle stand; a post is made only when the text changes.
+     */
+    private var shownText: String? = null
+
     /** FT-net4 bug-3: a guard against duplicate reapply on a series of actionless intents. */
     @Volatile
     private var transportArmed = false
@@ -348,12 +355,14 @@ class MinService : Service() {
         super.onCreate()
         nodeApi = MinApp.from(this).nodeApi
         createChannel()
+        val idle = getString(R.string.svc_notif_idle)
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
-            buildNotification(getString(R.string.svc_notif_idle)),
+            buildNotification(idle),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
+        shownText = idle
         scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
@@ -778,9 +787,13 @@ class MinService : Service() {
         else -> getString(R.string.svc_peers, peers.size)
     }
 
+    @Synchronized
     private fun updateNotification() {
+        val text = notifText()
+        if (text == shownText) return
+        shownText = text
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIF_ID, buildNotification(notifText()))
+            .notify(NOTIF_ID, buildNotification(text))
     }
 
     /**
@@ -794,9 +807,11 @@ class MinService : Service() {
     private fun updateForegroundType(ble: Boolean) {
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
             if (ble) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        val text = notifText()
         runCatching {
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(notifText()), type)
-        }.onFailure { Timber.w(it, "startForeground FGS-type update failed") }
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
+        }.onSuccess { synchronized(this) { shownText = text } }
+            .onFailure { Timber.w(it, "startForeground FGS-type update failed") }
     }
 
     private fun buildNotification(text: String): Notification {
