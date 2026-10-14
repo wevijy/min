@@ -3,22 +3,177 @@
 //! codec and the in-flight bookkeeping live in [`crate::file_put`]; here the
 //! store, the disk and the Link. The node's side is `super::pn_files`.
 //!
+//! A file sent by reference names its holder ([`holder_for`]): the node
+//! mail to the recipient goes through, when it holds files that large and
+//! the user uploads at all. The upload waits until the message is on the
+//! node ([`on_message_stored`]) or the user taps upload ([`start`]); the
+//! user can stop it ([`cancel`]), and a recipient that pulls from this
+//! device directly stops it too ([`on_direct_pull`]).
+//!
 //! The tick ([`start_uploads`]) raises a client Link to the node for each
-//! pending upload (`ClientLeg::FilePut`); [`ask`] asks the node where the
-//! upload stands; [`on_response`] sends the segment the node wants, or
-//! settles the row; the segment's proof asks again ([`on_proved`]); and
-//! [`drive`] ends uploads whose Link died or stalled, which the next tick
-//! resumes from wherever the node says.
+//! pending upload (`ClientLeg::FilePut`) while the upload mode lets it run;
+//! [`ask`] asks the node where the upload stands; [`on_response`] sends the
+//! segment the node wants, or settles the row; the segment's proof asks
+//! again ([`on_proved`]); and [`drive`] ends uploads whose Link died or
+//! stalled, which the next tick resumes from wherever the node says.
 
 use std::io::{Read, Seek, SeekFrom};
 
 use super::*;
+use crate::events::FileUploadStatus;
+use crate::file_policy::UploadMode;
 use crate::file_pull as fp;
 use crate::file_put::{PutAnswer, PutRequest};
 use min_crypto::file_seal::FILE_ID_LEN;
 use min_store::files::{sealed_file_path, UploadState};
 
 type FileId = [u8; FILE_ID_LEN];
+
+/// The propagation node a reference to `file_id`, sent to `recipient`,
+/// names as its holder, recorded so that a queued copy names the same one
+/// and keeps its bytes. One already named for this recipient stays.
+/// Otherwise: the node mail to `recipient` goes through, when its card says
+/// it holds files of `size` bytes and the user uploads at all.
+pub(super) fn holder_for(
+    file_id: &FileId,
+    recipient: &[u8; ADDRESS_LEN],
+    size: u64,
+    propagation_cfg: &crate::config::PropagationConfig,
+    clock: Clock,
+    state: &NodeLoopState,
+) -> Option<[u8; ADDRESS_LEN]> {
+    if let Ok(Some(node)) = state.store.file_upload_holder(file_id, recipient) {
+        return Some(node);
+    }
+    if state.device.file_limits.upload == UploadMode::Never {
+        return None;
+    }
+    let (node, _) =
+        super::propagation::propagation_node(*recipient, &state.paths.path_table, propagation_cfg)
+            .ok()?;
+    let card = state
+        .paths
+        .path_table
+        .get(&node)
+        .and_then(|entry| crate::pn_announce::decode(&entry.app_data))?;
+    if card.max_file_bytes == 0 || size > card.max_file_bytes {
+        return None;
+    }
+    match state
+        .store
+        .file_upload_add(file_id, recipient, &node, clock.unix_ms_i64())
+    {
+        Ok(true) => Some(node),
+        // Named for another recipient: the node holds it only for that one.
+        Ok(false) => None,
+        Err(e) => {
+            warn!(error = %e, "TASK-336: holder not recorded — the reference names none");
+            None
+        }
+    }
+}
+
+/// The queue row `outbox_id` is on the node. Its file, if it names a
+/// holder, goes up now unless the user uploads by hand.
+pub(super) fn on_message_stored(
+    outbox_id: i64,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if !matches!(
+        state.device.file_limits.upload,
+        UploadMode::Auto | UploadMode::NotOverBle
+    ) {
+        return;
+    }
+    let Ok(Some(row)) = state.store.outbox_get(outbox_id) else {
+        return;
+    };
+    let Some(file_id) = row.file_id else {
+        return;
+    };
+    if let Ok(Some(_)) = state.store.file_upload_holder(&file_id, &row.dest_hash) {
+        start(file_id, clock, events_tx, state);
+    }
+}
+
+/// Start the waiting upload of `file_id`; the next outbox tick raises its
+/// Link.
+pub(super) fn start(
+    file_id: FileId,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    match state.store.file_upload_start(&file_id, clock.unix_ms_i64()) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            warn!(error = %e, "TASK-336: upload not started");
+            return;
+        }
+    }
+    info!(file_id = %hex::encode(file_id), "TASK-336: upload waits for the tick");
+    if let Ok(Some(up)) = state.store.file_upload(&file_id) {
+        emit(
+            events_tx,
+            NodeEvent::FileUpload {
+                file_id,
+                status: FileUploadStatus::Uploading {
+                    sent: 0,
+                    size: up.size,
+                },
+            },
+        );
+    }
+}
+
+/// Stop the upload of `file_id` if it has not ended; a segment already in
+/// flight still lands, and the node drops the partial file in time.
+pub(super) fn cancel(
+    file_id: FileId,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    match state
+        .store
+        .file_upload_cancel(&file_id, clock.unix_ms_i64())
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            warn!(error = %e, "TASK-336: upload not cancelled");
+            return;
+        }
+    }
+    if let Some(link) = state.file_uploads.link_of(&file_id) {
+        state.file_uploads.end(&link, None);
+    }
+    info!(file_id = %hex::encode(file_id), "TASK-336: upload cancelled");
+    emit(
+        events_tx,
+        NodeEvent::FileUpload {
+            file_id,
+            status: FileUploadStatus::Cancelled,
+        },
+    );
+}
+
+/// `peer` pulls `file_id` from this device directly: its upload for that
+/// peer is no longer wanted.
+pub(super) fn on_direct_pull(
+    file_id: FileId,
+    peer: [u8; ADDRESS_LEN],
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    if let Ok(Some(_)) = state.store.file_upload_holder(&file_id, &peer) {
+        cancel(file_id, clock, events_tx, state);
+    }
+}
 
 /// The tick: each pending upload without a Link in flight gets one.
 pub(super) async fn start_uploads<T: Transport>(
@@ -28,6 +183,9 @@ pub(super) async fn start_uploads<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    if !state.file_uploads.may_run(state.device.file_limits.upload) {
+        return;
+    }
     let now = tokio::time::Instant::now();
     let pending = match state.store.file_uploads_pending() {
         Ok(pending) => pending,
@@ -126,6 +284,7 @@ pub(super) async fn on_response<T: Transport>(
     body: Option<&[u8]>,
     clock: Clock,
     transport: &T,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
     let Some(file_id) = state.file_uploads.get(&link_id).map(|u| u.file_id) else {
@@ -133,6 +292,18 @@ pub(super) async fn on_response<T: Transport>(
     };
     let settled = match body.and_then(PutAnswer::decode) {
         Some(PutAnswer::Upload { next_segment }) => {
+            if let Ok(Some(info)) = state.store.file_info(&file_id) {
+                emit(
+                    events_tx,
+                    NodeEvent::FileUpload {
+                        file_id,
+                        status: FileUploadStatus::Uploading {
+                            sent: fp::bytes_before(info.size, info.chunk_len, next_segment.into()),
+                            size: info.size,
+                        },
+                    },
+                );
+            }
             send_segment(link_id, file_id, next_segment, transport, state).await;
             return;
         }
@@ -156,11 +327,23 @@ pub(super) async fn on_response<T: Transport>(
             return;
         }
     };
-    if let Err(e) = state
+    match state
         .store
         .file_upload_set(&file_id, settled, clock.unix_ms_i64())
     {
-        warn!(error = %e, "TASK-336: upload state not recorded");
+        Ok(true) => emit(
+            events_tx,
+            NodeEvent::FileUpload {
+                file_id,
+                status: if settled == UploadState::OnNode {
+                    FileUploadStatus::OnNode
+                } else {
+                    FileUploadStatus::Refused
+                },
+            },
+        ),
+        Ok(false) => {}
+        Err(e) => warn!(error = %e, "TASK-336: upload state not recorded"),
     }
     state.file_uploads.end(&link_id, None);
 }
@@ -303,3 +486,6 @@ pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut
         .pn_uploads
         .retain_live(|link| registry.derived_key(link).is_some());
 }
+
+#[cfg(test)]
+mod tests;

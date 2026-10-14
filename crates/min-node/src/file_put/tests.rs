@@ -110,3 +110,43 @@ fn a_stalled_upload_waits_before_it_starts_again() {
     assert!(ups.end(&LINK, None).is_some());
     assert!(ups.may_start(&ID, at), "settled: no pause");
 }
+
+/// "Not over BLE" runs only while a peer that is not BLE is connected; a
+/// UDP peer told gone without its scope is gone. "Never" never runs.
+#[test]
+fn not_over_ble_runs_only_with_a_peer_that_is_not_ble() {
+    use std::net::Ipv6Addr;
+    let mut ups = FileUploads::default();
+    assert!(ups.may_run(UploadMode::Auto));
+    assert!(ups.may_run(UploadMode::ButtonOnly));
+    assert!(!ups.may_run(UploadMode::Never));
+    assert!(!ups.may_run(UploadMode::NotOverBle), "no peer");
+    ups.note_peer(TransportAddr::Ble([7; ADDRESS_LEN]), true);
+    assert!(!ups.may_run(UploadMode::NotOverBle), "BLE only");
+    let udp = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+    ups.note_peer(
+        TransportAddr::Udp {
+            addr: udp,
+            scope_id: 3,
+        },
+        true,
+    );
+    assert!(ups.may_run(UploadMode::NotOverBle));
+    ups.note_peer(
+        TransportAddr::Udp {
+            addr: udp,
+            scope_id: 0,
+        },
+        false,
+    );
+    assert!(
+        !ups.may_run(UploadMode::NotOverBle),
+        "gone without its scope"
+    );
+    let tcp = TransportAddr::Tcp("10.0.0.2:4242".parse().unwrap());
+    ups.note_peer(tcp, true);
+    assert!(ups.may_run(UploadMode::NotOverBle));
+    assert!(!ups.may_run(UploadMode::Never));
+    ups.note_peer(tcp, false);
+    assert!(!ups.may_run(UploadMode::NotOverBle));
+}

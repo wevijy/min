@@ -40,6 +40,38 @@ pub struct FileMeta {
     pub peer_has_it: bool,
     /// TASK-335: what the sender attached for the bubble, if anything.
     pub preview: Option<FilePreview>,
+    /// TASK-336: where the upload of a file this device sent to the
+    /// propagation node stands; `None` when the message names no node.
+    /// Live changes arrive as `NodeEvent::FileUpload`.
+    pub upload: Option<FileUploadState>,
+}
+
+/// TASK-336: FFI mirror of `min_store::files::UploadState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileUploadState {
+    /// Named in the message; not started (by hand: waits for the tap).
+    Waiting,
+    /// Uploading, or waiting for the node to be reachable.
+    Uploading,
+    /// The node holds the whole file.
+    OnNode,
+    /// The node would not take it.
+    Refused,
+    /// Stopped by the user, or the recipient pulled directly.
+    Cancelled,
+}
+
+impl From<min_store::files::UploadState> for FileUploadState {
+    fn from(s: min_store::files::UploadState) -> Self {
+        use min_store::files::UploadState as S;
+        match s {
+            S::Waiting => Self::Waiting,
+            S::Pending => Self::Uploading,
+            S::OnNode => Self::OnNode,
+            S::Refused => Self::Refused,
+            S::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 /// TASK-335: what a file bubble shows before the download: a small image
@@ -172,6 +204,44 @@ pub struct FileLimits {
     /// TASK-338: a sent file waits for a recipient that has not downloaded
     /// it at most this many seconds after the message.
     pub sender_hold_secs: u64,
+    /// TASK-336: when a sent file goes up to the propagation node.
+    pub upload: FileUploadMode,
+}
+
+/// TASK-336: FFI mirror of `min_node::file_policy::UploadMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileUploadMode {
+    /// Right after the message goes through the node.
+    Auto,
+    /// As `Auto`, while this device has a peer that is not BLE.
+    NotOverBle,
+    /// Only when the user taps upload in the bubble.
+    ButtonOnly,
+    /// Never.
+    Never,
+}
+
+impl From<min_node::file_policy::UploadMode> for FileUploadMode {
+    fn from(m: min_node::file_policy::UploadMode) -> Self {
+        use min_node::file_policy::UploadMode as M;
+        match m {
+            M::Auto => Self::Auto,
+            M::NotOverBle => Self::NotOverBle,
+            M::ButtonOnly => Self::ButtonOnly,
+            M::Never => Self::Never,
+        }
+    }
+}
+
+impl From<FileUploadMode> for min_node::file_policy::UploadMode {
+    fn from(m: FileUploadMode) -> Self {
+        match m {
+            FileUploadMode::Auto => Self::Auto,
+            FileUploadMode::NotOverBle => Self::NotOverBle,
+            FileUploadMode::ButtonOnly => Self::ButtonOnly,
+            FileUploadMode::Never => Self::Never,
+        }
+    }
 }
 
 impl From<min_node::file_policy::FileLimits> for FileLimits {
@@ -183,6 +253,7 @@ impl From<min_node::file_policy::FileLimits> for FileLimits {
             slow_eta_secs: l.slow_eta_secs,
             keep_files_secs: l.keep_files_secs,
             sender_hold_secs: l.sender_hold_secs,
+            upload: l.upload.into(),
         }
     }
 }
@@ -196,6 +267,7 @@ impl From<FileLimits> for min_node::file_policy::FileLimits {
             slow_eta_secs: l.slow_eta_secs,
             keep_files_secs: l.keep_files_secs,
             sender_hold_secs: l.sender_hold_secs,
+            upload: l.upload.into(),
         }
     }
 }
@@ -360,6 +432,41 @@ impl NodeApi {
             })
     }
 
+    /// TASK-336: upload a file this device sent to the node its message
+    /// names (the bubble's button when uploads go by hand). The upload
+    /// answers with `NodeEvent::FileUpload`. `NotRunning` without a node.
+    pub async fn file_upload(&self, file_id_hex: String) -> Result<(), FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::FileUpload { file_id })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })
+    }
+
+    /// TASK-336: stop the upload of a file this device sent; its recipient
+    /// pulls it from this device. `NotRunning` without a node.
+    pub async fn file_upload_cancel(&self, file_id_hex: String) -> Result<(), FfiError> {
+        let file_id = parse_file_id(&file_id_hex)?;
+        let guard = self.state.lock().await;
+        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
+        state
+            .commands_tx
+            .try_send(CoreCommand::FileUploadCancel { file_id })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    FfiError::Transport("command buffer full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+            })
+    }
+
     /// Plaintext bytes `[offset, offset + len)` of a file, decrypting only the
     /// chunks they touch; at most `min_store::files::FILE_READ_MAX` per call.
     /// `NotFound` for an unknown id.
@@ -401,6 +508,7 @@ impl NodeApi {
             };
             let pull = store.file_transfer(&file_id).map_err(file_error)?;
             let peer_has_it = store.file_acked(&file_id).map_err(file_error)?;
+            let upload = store.file_upload(&file_id).map_err(file_error)?;
             Ok(Some(FileMeta {
                 name: info.name,
                 mime: info.mime,
@@ -412,6 +520,7 @@ impl NodeApi {
                     duration_ms: p.duration_ms,
                     image: p.image,
                 }),
+                upload: upload.map(|u| u.state.into()),
             }))
         })
         .await

@@ -95,6 +95,8 @@ async fn a_file_held_by_the_node_reaches_its_recipient_after_the_sender_left() {
             assert!(store_a
                 .file_upload_add(&f.file_id, &bob_lxmf.hash, &c_prop.hash, now)
                 .unwrap());
+            // As the message on the node starts it.
+            assert!(store_a.file_upload_start(&f.file_id, now).unwrap());
         }
         (sent, too_big)
     };

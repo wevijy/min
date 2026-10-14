@@ -211,6 +211,43 @@ fn a_queue_row_rebuilds_every_attachment_shape() {
     assert_eq!(ran, 5, "execution note: every shape ran");
 }
 
+/// TASK-336: a reference sent naming its holder comes back from the queue
+/// naming the same node, so the resend keeps its bytes; without the record
+/// it would not, and a row to another recipient names none.
+#[test]
+fn a_queued_reference_names_the_holder_it_was_sent_with() {
+    let disk = DiskStore::new("holder");
+    let me = PrivateIdentity::generate();
+    let file_id = disk.import(&bytes(70_000), "a.bin", "application/x-a");
+    let node = [0x9A; ADDRESS_LEN];
+    assert!(disk
+        .store
+        .file_upload_add(&file_id, &[9; ADDRESS_LEN], &node, NOW_MS)
+        .unwrap());
+    let sent = OutAttach::Reference(
+        file_ref_of(&disk.store, &file_id)
+            .unwrap()
+            .with_holder(Some(node)),
+    );
+    let bare = OutAttach::Reference(file_ref_of(&disk.store, &file_id).unwrap());
+    assert_ne!(
+        wire(&me, &sent),
+        wire(&me, &bare),
+        "the holder is on the wire"
+    );
+    let id = disk.queue("held", &sent);
+    let msg = load_queued_message(&disk.store, id).unwrap();
+    assert_eq!(wire(&me, &msg.attach), wire(&me, &sent));
+
+    let mut row = disk.store.outbox_get(id).unwrap().unwrap();
+    row.dest_hash = [8; ADDRESS_LEN];
+    assert_eq!(
+        queued_attach(&disk.store, &row),
+        Ok(bare),
+        "another recipient"
+    );
+}
+
 /// The reference is the one the import sealed: id, key, hash, size, name
 /// and type all come from the `files` row.
 #[test]

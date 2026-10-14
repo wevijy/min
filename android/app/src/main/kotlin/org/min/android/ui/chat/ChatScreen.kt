@@ -235,6 +235,9 @@ fun ChatScreen(
             },
             share = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
             save = { id -> pickScope.launch { files.saveToDownloads(id) } },
+            upload = files::upload,
+            cancelUpload = files::cancelUpload,
+            uploadByHand = files::uploadByHand,
         )
     }
     var attachMenu by remember { mutableStateOf(false) }
@@ -455,6 +458,7 @@ fun ChatScreen(
                                     live = ui.fileTransfers[id],
                                     peerReceived = ui.filePeerProgress[id],
                                     peerHasIt = id in ui.filesPeerHas,
+                                    liveUpload = ui.fileUploads[id],
                                     epoch = ui.filesEpoch,
                                     actions = fileActions,
                                     modifier = chipModifier,

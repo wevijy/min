@@ -20,6 +20,7 @@ import org.min.android.media.PlayableVideo
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.FileUploadMode
 import uniffi.min_ffi.FilesClearScope
 import uniffi.min_ffi.FilesTally
 import uniffi.min_ffi.FilesUsage
@@ -62,6 +63,25 @@ class FileActions internal constructor(
     fun pause(fileIdHex: String) {
         scope.launchFfi("filePause") { app.nodeRepository.filePause(fileIdHex) }
     }
+
+    /** TASK-336: the bubble's "upload to node" button. */
+    fun upload(fileIdHex: String) {
+        scope.launchFfi("fileUpload") {
+            try {
+                app.nodeRepository.fileUpload(fileIdHex)
+            } catch (_: FfiException.NotRunning) {
+                withContext(Dispatchers.Main) { app.toast(R.string.file_upload_needs_network) }
+            }
+        }
+    }
+
+    /** TASK-336: the cross on a running upload; the recipient pulls from this device. */
+    fun cancelUpload(fileIdHex: String) {
+        scope.launchFfi("fileUploadCancel") { app.nodeRepository.fileUploadCancel(fileIdHex) }
+    }
+
+    /** TASK-336: uploads go only by the bubble's button. */
+    fun uploadByHand(): Boolean = app.fileLimitsStore.limits.upload == FileUploadMode.BUTTON_ONLY
 
     /** TASK-338: the space files take; `null` without an identity or on failure. */
     suspend fun usage(): FilesUsage? {
@@ -191,6 +211,9 @@ class FileActions internal constructor(
             }
             is NodeEvent.FileDownloadedByPeer -> state.update { s ->
                 s.copy(filesPeerHas = s.filesPeerHas + ev.fileIdHex)
+            }
+            is NodeEvent.FileUpload -> state.update { s ->
+                s.copy(fileUploads = s.fileUploads + (ev.fileIdHex to ev.status))
             }
             else -> return false
         }

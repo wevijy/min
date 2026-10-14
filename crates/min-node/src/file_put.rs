@@ -22,14 +22,16 @@
 //! Sans-io: no transport, no clock, no store. The node halves are
 //! `crate::node::file_put` (sender) and `crate::node::pn_files` (node).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use min_crypto::file_seal::FILE_ID_LEN;
 use min_identity::ADDRESS_LEN;
 use min_packet::request::TRUNCATED_HASH_LEN;
 use min_packet::LINK_ID_LEN;
+use min_transport::TransportAddr;
 use tokio::time::Instant;
 
+use crate::file_policy::UploadMode;
 use crate::file_pull::{decode_segment, PULL_RETRY, PULL_STALL};
 
 /// The link request path of an upload.
@@ -170,9 +172,37 @@ pub struct Upload {
 pub struct FileUploads {
     by_link: HashMap<[u8; LINK_ID_LEN], Upload>,
     retry_at: HashMap<[u8; FILE_ID_LEN], Instant>,
+    /// Connected peers that are not BLE, for [`UploadMode::NotOverBle`].
+    ip_peers: HashSet<TransportAddr>,
 }
 
 impl FileUploads {
+    /// A transport peer came or went. The node cannot tell which interface
+    /// a path to its propagation node runs over, so "not over BLE" reads as
+    /// "while some peer is not BLE".
+    pub fn note_peer(&mut self, addr: TransportAddr, connected: bool) {
+        let key = match addr {
+            TransportAddr::Ble(_) => return,
+            // A gone UDP peer is told without its scope.
+            TransportAddr::Udp { addr, .. } => TransportAddr::Udp { addr, scope_id: 0 },
+            tcp => tcp,
+        };
+        if connected {
+            self.ip_peers.insert(key);
+        } else {
+            self.ip_peers.remove(&key);
+        }
+    }
+
+    /// Whether pending uploads may run now under `mode`.
+    pub fn may_run(&self, mode: UploadMode) -> bool {
+        match mode {
+            UploadMode::Never => false,
+            UploadMode::NotOverBle => !self.ip_peers.is_empty(),
+            UploadMode::Auto | UploadMode::ButtonOnly => true,
+        }
+    }
+
     /// Whether an upload may start for `file_id` now: none runs for it, the
     /// cap has room and its retry pause is over.
     pub fn may_start(&self, file_id: &[u8; FILE_ID_LEN], now: Instant) -> bool {

@@ -124,6 +124,38 @@ pub enum FileTransferStatus {
     Done,
 }
 
+/// TASK-336: FFI mirror of `min_node::events::FileUploadStatus`, where the
+/// upload of a sent file to the propagation node stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileUploadStatus {
+    /// Uploading: the node holds `sent` of `size` plaintext bytes.
+    Uploading {
+        /// Plaintext bytes the node holds.
+        sent: u64,
+        /// Plaintext size of the file.
+        size: u64,
+    },
+    /// The node holds the whole file for its recipient.
+    OnNode,
+    /// The node would not take it; the recipient pulls it when both are
+    /// online.
+    Refused,
+    /// Stopped: by the user, or because the recipient pulls directly.
+    Cancelled,
+}
+
+impl From<min_node::events::FileUploadStatus> for FileUploadStatus {
+    fn from(s: min_node::events::FileUploadStatus) -> Self {
+        use min_node::events::FileUploadStatus as S;
+        match s {
+            S::Uploading { sent, size } => Self::Uploading { sent, size },
+            S::OnNode => Self::OnNode,
+            S::Refused => Self::Refused,
+            S::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
 /// TASK-333: why a download will not go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FileRefusal {
@@ -569,6 +601,15 @@ pub enum NodeEvent {
         received: u64,
         /// Plaintext size of the file.
         size: u64,
+    },
+    /// TASK-336: where the upload of a file this device sent to the
+    /// propagation node stands; keyed by the `file_id_hex` the sent message
+    /// named.
+    FileUpload {
+        /// The file, hex.
+        file_id_hex: String,
+        /// Where its upload stands.
+        status: FileUploadStatus,
     },
     /// TASK-338: the recipient of a file this device sent has it whole
     /// ("downloaded", signed by that recipient); keyed by the `file_id_hex`

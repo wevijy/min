@@ -798,6 +798,13 @@
     <string name="file_download_again">Скачать снова · %1$s</string>
     <string name="file_dropped_needs_sender">Удалён с устройства; нужен отправитель в сети</string>
     <string name="file_peer_has_it">Скачано получателем</string>
+    <string name="file_upload_to_node">Выгрузить на узел</string>
+    <string name="file_uploading">Выгрузка на узел · %1$d%%</string>
+    <string name="file_uploading_no_percent">Выгрузка на узел</string>
+    <string name="file_upload_cancel">Остановить выгрузку</string>
+    <string name="file_on_node">На узле: получатель скачает без вас</string>
+    <string name="file_node_refused">Узел не принял: скачает, когда вы оба онлайн</string>
+    <string name="file_upload_needs_network">Для выгрузки включите сеть</string>
     <string name="file_gone">Удалён с устройства</string>
     <string name="data_storage">Память</string>
     <string name="data_nothing">Файлов на устройстве нет</string>
@@ -821,6 +828,13 @@
     <string name="data_keep_forever">Всегда</string>
     <string name="data_hold">Ждать получателя</string>
     <string name="data_hold_sub">Сколько хранить отправленный файл для получателя, который его не скачал</string>
+    <string name="data_upload">Файлы на узле</string>
+    <string name="data_upload_mode">Выгружать файлы на узел</string>
+    <string name="data_upload_mode_sub">Чтобы получатель скачал файл, пока вы офлайн. Большой файл по Bluetooth занимает канал на часы</string>
+    <string name="data_upload_auto">Авто</string>
+    <string name="data_upload_not_ble">Кроме BLE</string>
+    <string name="data_upload_button">По кнопке</string>
+    <string name="data_upload_never">Никогда</string>
     <string name="data_days">%1$d дн.</string>
     <string name="backup_with_files">Включить файлы</string>
     <string name="backup_with_files_sub">Добавит %1$s. Без них после восстановления файлы будут удалены с устройства</string>

@@ -77,7 +77,7 @@ fn an_upload_is_recorded_once_with_its_file() {
             file_id: id,
             recipient: BOB,
             node: NODE,
-            state: UploadState::Pending,
+            state: UploadState::Waiting,
             size: 3_000_000,
             chunk_len: FILE_CHUNK_LEN,
         }
@@ -98,9 +98,12 @@ fn only_a_pending_upload_has_work_and_an_ended_one_stays_ended() {
     let scene = Scene::new("pending");
     let store = &scene.store;
     let (a, b, c) = (scene.file(0x0A), scene.file(0x0B), scene.file(0x0C));
-    store.file_upload_add(&b, &BOB, &NODE, NOW + 2).unwrap();
-    store.file_upload_add(&a, &BOB, &NODE, NOW + 1).unwrap();
-    store.file_upload_add(&c, &BOB, &NODE, NOW + 3).unwrap();
+    let w = scene.file(0x0D);
+    store.file_upload_add(&w, &BOB, &NODE, NOW).unwrap();
+    for (id, at) in [(b, NOW + 2), (a, NOW + 1), (c, NOW + 3)] {
+        store.file_upload_add(&id, &BOB, &NODE, at).unwrap();
+        assert!(store.file_upload_start(&id, at).unwrap());
+    }
     assert!(store
         .file_upload_set(&c, UploadState::OnNode, NOW + 4)
         .unwrap());
@@ -121,4 +124,68 @@ fn only_a_pending_upload_has_work_and_an_ended_one_stays_ended() {
     assert!(!store
         .file_upload_set(&[0xEE; FILE_ID_LEN], UploadState::Refused, NOW)
         .unwrap());
+}
+
+/// A named upload waits until started; it starts once, and the holder it
+/// names belongs to its recipient only.
+#[test]
+fn a_named_upload_waits_until_started_and_names_its_holder() {
+    let scene = Scene::new("waiting");
+    let store = &scene.store;
+    let id = scene.file(0x02);
+    assert_eq!(store.file_upload_holder(&id, &BOB).unwrap(), None);
+    store.file_upload_add(&id, &BOB, &NODE, NOW).unwrap();
+    assert_eq!(store.file_upload_holder(&id, &BOB).unwrap(), Some(NODE));
+    assert_eq!(
+        store.file_upload_holder(&id, &[0x0E; ADDRESS_LEN]).unwrap(),
+        None,
+        "another recipient"
+    );
+    assert!(store.file_uploads_pending().unwrap().is_empty(), "waits");
+    assert!(
+        !store
+            .file_upload_set(&id, UploadState::OnNode, NOW)
+            .unwrap(),
+        "a waiting upload is not settled"
+    );
+    assert!(store.file_upload_start(&id, NOW + 1).unwrap());
+    assert!(!store.file_upload_start(&id, NOW + 2).unwrap(), "once");
+    assert_eq!(store.file_uploads_pending().unwrap().len(), 1);
+    assert!(!store.file_upload_start(&[0xEE; FILE_ID_LEN], NOW).unwrap());
+}
+
+/// Cancelling takes a waiting or a pending upload, never an ended one, and
+/// the holder stays named: the message already carries it.
+#[test]
+fn cancelling_takes_an_upload_that_has_not_ended() {
+    let scene = Scene::new("cancel");
+    let store = &scene.store;
+    let (waiting, pending, held) = (scene.file(0x03), scene.file(0x04), scene.file(0x05));
+    for id in [waiting, pending, held] {
+        store.file_upload_add(&id, &BOB, &NODE, NOW).unwrap();
+    }
+    for id in [pending, held] {
+        store.file_upload_start(&id, NOW).unwrap();
+    }
+    store
+        .file_upload_set(&held, UploadState::OnNode, NOW)
+        .unwrap();
+    assert!(store.file_upload_cancel(&waiting, NOW + 1).unwrap());
+    assert!(store.file_upload_cancel(&pending, NOW + 1).unwrap());
+    assert!(!store.file_upload_cancel(&held, NOW + 1).unwrap(), "ended");
+    assert!(
+        !store.file_upload_cancel(&waiting, NOW + 2).unwrap(),
+        "once"
+    );
+    for (id, state) in [
+        (waiting, UploadState::Cancelled),
+        (pending, UploadState::Cancelled),
+        (held, UploadState::OnNode),
+    ] {
+        assert_eq!(store.file_upload(&id).unwrap().unwrap().state, state);
+    }
+    assert_eq!(
+        store.file_upload_holder(&waiting, &BOB).unwrap(),
+        Some(NODE)
+    );
 }

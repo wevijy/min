@@ -1142,6 +1142,13 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::FilePeerProgress { .. } => (Band::Droppable, "FilePeerProgress"),
         // TASK-338: the bubble's last word on a sent file.
         NodeEvent::FileDownloadedByPeer { .. } => (Band::Reliable, "FileDownloadedByPeer"),
+        // TASK-336: progress is redrawn by the next segment; the rest is the
+        // bubble's last word on the upload.
+        NodeEvent::FileUpload {
+            status: crate::events::FileUploadStatus::Uploading { .. },
+            ..
+        } => (Band::Droppable, "FileUpload"),
+        NodeEvent::FileUpload { .. } => (Band::Reliable, "FileUpload"),
         NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
         NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Droppable, "OutboxLxmfTimestampSet"),
         NodeEvent::ReactionApplied { .. } => (Band::Droppable, "ReactionApplied"),

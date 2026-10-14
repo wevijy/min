@@ -4,6 +4,11 @@
 //! file in `file_uploads`. The node keeps where the upload stands
 //! (`pn_files`) and tells it on every question, so this row keeps only
 //! whether the upload still has work.
+//!
+//! The row is written with the reference that names the node, and it is
+//! what names the node again when a queued message is rebuilt: the wire
+//! keeps its bytes. It waits until the message goes through the node or
+//! the user taps upload.
 
 use min_crypto::file_seal::FILE_ID_LEN;
 use min_identity::ADDRESS_LEN;
@@ -15,6 +20,9 @@ use crate::{Result, Store};
 /// Where an upload stands (`file_uploads.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadState {
+    /// Named in the reference; not started: the message has not gone
+    /// through the node, or the user uploads by hand.
+    Waiting,
     /// Uploading, or waiting for the node to be reachable.
     Pending,
     /// The node holds the whole file.
@@ -27,12 +35,13 @@ pub enum UploadState {
 }
 
 impl UploadState {
-    fn code(self) -> i64 {
+    pub(crate) fn code(self) -> i64 {
         match self {
             Self::Pending => 0,
             Self::OnNode => 1,
             Self::Refused => 2,
             Self::Cancelled => 3,
+            Self::Waiting => 4,
         }
     }
 
@@ -42,6 +51,7 @@ impl UploadState {
             1 => Self::OnNode,
             2 => Self::Refused,
             3 => Self::Cancelled,
+            4 => Self::Waiting,
             _ => return None,
         })
     }
@@ -102,9 +112,10 @@ fn decode(row: UploadRow) -> Result<FileUpload> {
 }
 
 impl Store {
-    /// Record that `file_id`, sent to `recipient`, is to be uploaded to
-    /// `node`. `Ok(false)` when an upload of the file is already recorded:
-    /// one node per file. The file's row must exist.
+    /// Record that `file_id`, sent to `recipient`, names `node` as its
+    /// holder; the upload waits for [`Store::file_upload_start`].
+    /// `Ok(false)` when an upload of the file is already recorded: one node
+    /// per file. The file's row must exist.
     pub fn file_upload_add(
         &self,
         file_id: &[u8; FILE_ID_LEN],
@@ -119,11 +130,64 @@ impl Store {
                 &file_id[..],
                 &recipient[..],
                 &node[..],
-                UploadState::Pending.code(),
+                UploadState::Waiting.code(),
                 now_ms
             ],
         )?;
         Ok(inserted == 1)
+    }
+
+    /// The node named as the holder of `file_id` sent to `recipient`;
+    /// `Ok(None)` when the file names none for that recipient.
+    pub fn file_upload_holder(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        recipient: &[u8; ADDRESS_LEN],
+    ) -> Result<Option<[u8; ADDRESS_LEN]>> {
+        Ok(self
+            .file_upload(file_id)?
+            .filter(|u| u.recipient == *recipient)
+            .map(|u| u.node))
+    }
+
+    /// Start the waiting upload of `file_id`. `Ok(false)` when there is no
+    /// such upload or it is not waiting.
+    pub fn file_upload_start(&self, file_id: &[u8; FILE_ID_LEN], now_ms: i64) -> Result<bool> {
+        self.move_upload(
+            file_id,
+            &[UploadState::Waiting],
+            UploadState::Pending,
+            now_ms,
+        )
+    }
+
+    /// Cancel the upload of `file_id` while it has not ended. `Ok(false)`
+    /// when there is no such upload or it has ended.
+    pub fn file_upload_cancel(&self, file_id: &[u8; FILE_ID_LEN], now_ms: i64) -> Result<bool> {
+        self.move_upload(
+            file_id,
+            &[UploadState::Waiting, UploadState::Pending],
+            UploadState::Cancelled,
+            now_ms,
+        )
+    }
+
+    fn move_upload(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        from: &[UploadState],
+        to: UploadState,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let mut changed = 0;
+        for state in from {
+            changed += self.conn.execute(
+                "UPDATE file_uploads SET state = ?2, updated_at_ms = ?3 \
+                 WHERE file_id = ?1 AND state = ?4",
+                params![&file_id[..], to.code(), now_ms, state.code()],
+            )?;
+        }
+        Ok(changed == 1)
     }
 
     /// The upload of `file_id`; `Ok(None)` when there is none.
@@ -151,24 +215,14 @@ impl Store {
     }
 
     /// Move the upload of `file_id` to `state`; only a pending one moves.
-    /// `Ok(false)` when there is no such upload or it has ended.
+    /// `Ok(false)` when there is no such upload or it is not pending.
     pub fn file_upload_set(
         &self,
         file_id: &[u8; FILE_ID_LEN],
         state: UploadState,
         now_ms: i64,
     ) -> Result<bool> {
-        let changed = self.conn.execute(
-            "UPDATE file_uploads SET state = ?2, updated_at_ms = ?3 \
-             WHERE file_id = ?1 AND state = ?4",
-            params![
-                &file_id[..],
-                state.code(),
-                now_ms,
-                UploadState::Pending.code()
-            ],
-        )?;
-        Ok(changed == 1)
+        self.move_upload(file_id, &[UploadState::Pending], state, now_ms)
     }
 }
 

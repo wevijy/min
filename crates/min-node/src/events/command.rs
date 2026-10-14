@@ -158,6 +158,20 @@ pub enum NodeCommand {
         /// The file, as `LxmfReceived.file_id` named it.
         file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
     },
+    /// TASK-336: the user tapped "upload to node" on a file this node sent
+    /// (the bubble's button when uploads go by hand). The upload starts at
+    /// the next outbox tick. Intercepted in `node_loop`.
+    FileUpload {
+        /// The file, as the sent message named it.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    },
+    /// TASK-336: the user stopped the upload of a file this node sent. The
+    /// recipient still pulls it from this device. Intercepted in
+    /// `node_loop`.
+    FileUploadCancel {
+        /// The file, as the sent message named it.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+    },
     /// MSGR-DELIVERY (SIM-FIND-8): a manual retry from the UI ('Retry' on a
     /// 'not delivered' bubble). It revives the EXISTING queue row by `send_id`
     /// instead of a new send — previously the button called the ordinary `send`, so the

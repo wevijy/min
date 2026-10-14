@@ -63,6 +63,22 @@ pub const DEFAULT_SENDER_HOLD_SECS: u64 = 30 * 24 * 60 * 60;
 /// Default "Keep files": 0, files are kept until the user frees them.
 pub const DEFAULT_KEEP_FILES_SECS: u64 = 0;
 
+/// TASK-336: when a sent file is uploaded to the propagation node, so the
+/// recipient can pull it while this device is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UploadMode {
+    /// Right after the message goes through the node.
+    Auto,
+    /// As [`UploadMode::Auto`], while this device has a peer that is not
+    /// BLE: a large file over BLE holds the channel for hours.
+    #[default]
+    NotOverBle,
+    /// Only when the user taps upload in the bubble.
+    ButtonOnly,
+    /// Never; the reference names no node.
+    Never,
+}
+
 /// The device's file limits. Set by the user; Android holds them and pushes
 /// them to the node (`NodeCommand::SetFileLimits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +98,8 @@ pub struct FileLimits {
     /// TASK-338: a sent file stays pinned for a recipient that has not
     /// downloaded it at most this long after the message.
     pub sender_hold_secs: u64,
+    /// TASK-336: when a sent file goes up to the propagation node.
+    pub upload: UploadMode,
 }
 
 impl FileLimits {
@@ -111,6 +129,7 @@ impl Default for FileLimits {
             slow_eta_secs: DEFAULT_SLOW_ETA_SECS,
             keep_files_secs: DEFAULT_KEEP_FILES_SECS,
             sender_hold_secs: DEFAULT_SENDER_HOLD_SECS,
+            upload: UploadMode::default(),
         }
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import uniffi.min_ffi.FileLimits
+import uniffi.min_ffi.FileUploadMode
 
 /**
  * TASK-334: the device's file limits, the "Data and storage" screen's
@@ -37,6 +38,11 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
     private var _slowEtaSecs by mutableStateOf(load(KEY_SLOW_ETA, defaults.slowEtaSecs))
     private var _keepFilesSecs by mutableStateOf(load(KEY_KEEP_FILES, defaults.keepFilesSecs))
     private var _senderHoldSecs by mutableStateOf(load(KEY_SENDER_HOLD, defaults.senderHoldSecs))
+    private var _upload by mutableStateOf(
+        prefs.getString(KEY_UPLOAD, null)
+            ?.let { name -> FileUploadMode.entries.firstOrNull { it.name == name } }
+            ?: defaults.upload,
+    )
 
     /** What the node is given and the UI checks against. */
     val limits: FileLimits
@@ -47,6 +53,7 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
             slowEtaSecs = _slowEtaSecs,
             keepFilesSecs = _keepFilesSecs,
             senderHoldSecs = _senderHoldSecs,
+            upload = _upload,
         )
 
     /** The node's defaults, for the screen's "default" marks. */
@@ -92,6 +99,12 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
         save(KEY_SENDER_HOLD, secs)
     }
 
+    /** TASK-336: when a sent file goes up to the propagation node. */
+    fun setUpload(mode: FileUploadMode) {
+        _upload = mode
+        prefs.edit().putString(KEY_UPLOAD, mode.name).apply()
+    }
+
     private fun load(key: String, default: ULong): ULong =
         if (prefs.contains(key)) prefs.getLong(key, 0L).toULong() else default
 
@@ -107,6 +120,7 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
         const val KEY_SLOW_ETA = "files_slow_eta_secs"
         const val KEY_KEEP_FILES = "files_keep_secs"
         const val KEY_SENDER_HOLD = "files_sender_hold_secs"
+        const val KEY_UPLOAD = "files_upload_mode"
 
         private val MIB = 1uL shl 20
         private val GIB = 1uL shl 30
@@ -127,5 +141,13 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
 
         /** How long a sent file waits for its recipient, seconds. */
         val SENDER_HOLD_CHOICES = listOf(7uL * DAY, 30uL * DAY, 90uL * DAY)
+
+        /** "Upload files to the node" choices, in the screen's order. */
+        val UPLOAD_CHOICES = listOf(
+            FileUploadMode.AUTO,
+            FileUploadMode.NOT_OVER_BLE,
+            FileUploadMode.BUTTON_ONLY,
+            FileUploadMode.NEVER,
+        )
     }
 }

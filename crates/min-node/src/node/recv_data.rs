@@ -394,6 +394,7 @@ pub(super) async fn on_link_data<T: Transport>(
                 *link_id,
                 *request_id,
                 req.data.as_deref(),
+                clock,
                 transport,
                 events_tx,
                 state,
@@ -428,8 +429,15 @@ pub(super) async fn on_link_data<T: Transport>(
         .as_ref()
         .filter(|(link_id, _)| state.file_uploads.carries(link_id))
     {
-        super::file_put::on_response(*link_id, resp.response.as_deref(), clock, transport, state)
-            .await;
+        super::file_put::on_response(
+            *link_id,
+            resp.response.as_deref(),
+            clock,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
     }
     if let Some((link_id, resp)) = ld_outcome.response.as_ref().filter(|(link_id, _)| {
         !state.file_pulls.carries(link_id) && !state.file_uploads.carries(link_id)
@@ -493,13 +501,19 @@ pub(super) async fn on_link_data<T: Transport>(
                 )
                 .await;
             }
-            None => apply_upload_verdict(
-                &state.store,
-                events_tx,
-                &mut state.resources.tracked_uploads,
-                link_id,
-                verdict,
-            ),
+            None => {
+                let stored = apply_upload_verdict(
+                    &state.store,
+                    events_tx,
+                    &mut state.resources.tracked_uploads,
+                    link_id,
+                    verdict,
+                );
+                // TASK-336: the message is on the node; its file follows.
+                if let Some(outbox_id) = stored {
+                    super::file_put::on_message_stored(outbox_id, clock, events_tx, state);
+                }
+            }
         }
     }
 }

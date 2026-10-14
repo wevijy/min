@@ -12,13 +12,17 @@
 //! younger than the hold period: the recipient pulls from this copy and has
 //! nowhere else to pull from. The hold bounds it, because a recipient may
 //! never come back. Clearing the cache and the keep-files period spare a
-//! pinned file; only "free anyway" ([`DropScope::All`]) takes it.
+//! pinned file; only "free anyway" ([`DropScope::All`]) takes it. A file a
+//! propagation node holds for that peer (TASK-336) has somewhere else to be
+//! pulled from, and is not pinned for it.
 
 use min_crypto::file_seal::{self, FILE_ID_LEN};
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
-use super::{corrupt, pulling_file_path, remove_if_present, sealed_path, TransferState};
+use super::{
+    corrupt, pulling_file_path, remove_if_present, sealed_path, TransferState, UploadState,
+};
 use crate::{Result, Store};
 
 /// Which held files a drop takes.
@@ -85,10 +89,18 @@ fn held() -> String {
 }
 
 /// SQL condition: a live message younger than the hold (`?1` is its cutoff)
-/// carries `files` to a peer that has not acknowledged it.
-const PINNED: &str = "EXISTS (SELECT 1 FROM outbox o WHERE o.file_id = files.file_id \
-     AND o.deleted_at_ms IS NULL AND o.created_at_ms > ?1 AND NOT EXISTS \
-     (SELECT 1 FROM file_acks a WHERE a.file_id = o.file_id AND a.peer = o.dest_hash))";
+/// carries `files` to a peer that has not acknowledged it, and no
+/// propagation node holds the file for that peer (TASK-336).
+fn pinned() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM outbox o WHERE o.file_id = files.file_id \
+         AND o.deleted_at_ms IS NULL AND o.created_at_ms > ?1 AND NOT EXISTS \
+         (SELECT 1 FROM file_acks a WHERE a.file_id = o.file_id AND a.peer = o.dest_hash) \
+         AND NOT EXISTS (SELECT 1 FROM file_uploads u WHERE u.file_id = o.file_id \
+         AND u.recipient = o.dest_hash AND u.state = {}))",
+        UploadState::OnNode.code()
+    )
+}
 
 /// SQL rows `(file_id, peer)`: the chats a file is in, by its live messages.
 const CHATS_OF_FILES: &str = "SELECT file_id, from_hash AS peer FROM inbox \
@@ -101,10 +113,11 @@ const CHATS_OF_FILES: &str = "SELECT file_id, from_hash AS peer FROM inbox \
 fn scope_condition(scope: DropScope) -> String {
     match scope {
         DropScope::HeldSince(_) => format!(
-            "NOT {PINNED} AND COALESCE((SELECT t.updated_at_ms FROM file_transfers t \
-             WHERE t.file_id = files.file_id), files.created_at_ms) <= ?2"
+            "NOT {} AND COALESCE((SELECT t.updated_at_ms FROM file_transfers t \
+             WHERE t.file_id = files.file_id), files.created_at_ms) <= ?2",
+            pinned()
         ),
-        DropScope::Unpinned => format!("NOT {PINNED}"),
+        DropScope::Unpinned => format!("NOT {}", pinned()),
         DropScope::All => "1".into(),
     }
 }
@@ -163,14 +176,15 @@ impl Store {
             })
         };
         let held_total = total("?1 = ?1")?;
-        let pinned = total(PINNED)?;
+        let pinned_total = total(&pinned())?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT c.peer, SUM(files.size), COUNT(*), \
              SUM(CASE WHEN p THEN files.size ELSE 0 END), SUM(p) \
-             FROM (SELECT files.file_id, {PINNED} AS p FROM files WHERE {held}) h \
+             FROM (SELECT files.file_id, {} AS p FROM files WHERE {held}) h \
              JOIN files ON files.file_id = h.file_id \
              JOIN ({CHATS_OF_FILES}) c ON c.file_id = h.file_id \
-             GROUP BY c.peer ORDER BY SUM(files.size) DESC, c.peer"
+             GROUP BY c.peer ORDER BY SUM(files.size) DESC, c.peer",
+            pinned()
         ))?;
         let rows = stmt
             .query_map(params![hold_cutoff_ms], |r| {
@@ -204,7 +218,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         Ok(FilesUsage {
             held: held_total,
-            pinned,
+            pinned: pinned_total,
             chats,
         })
     }

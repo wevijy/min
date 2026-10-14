@@ -553,7 +553,12 @@ pub(super) fn queued_attach(
         _ => None,
     };
     if let Some(file_id) = &row.file_id {
-        return file_ref_of(store, file_id).map(OutAttach::Reference);
+        // TASK-336: the holder the reference named when it was sent.
+        let holder = store
+            .file_upload_holder(file_id, &row.dest_hash)
+            .map_err(|_| FILE_UNREADABLE)?;
+        return file_ref_of(store, file_id)
+            .map(|file| OutAttach::Reference(file.with_holder(holder)));
     }
     match (row.voice, file) {
         (true, Some(note)) => Ok(OutAttach::Voice(note)),
@@ -738,13 +743,14 @@ pub(super) struct TrackedUpload {
 /// other direction and does NOT mean delivery to the addressee: only "the envelope lies on
 /// the node". What the queue's bookkeeping does with that is decided by
 /// `PROP-UPLOAD-DELIVERED-ON-TRANSPORT-PROOF`; here there is only the parsing of the verdict.
+/// The queue row the node accepted, if it did.
 pub(super) fn apply_upload_verdict(
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
     tracked_uploads: &mut HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
     link_id: [u8; min_packet::LINK_ID_LEN],
     verdict: crate::propagation::UploadVerdict,
-) {
+) -> Option<i64> {
     // `PROP-VERDICT-ACCEPTED-ENDS-DIRECT-DELIVERY`: we look at acceptance BEFORE the record
     // is removed. Only the verdict we have accepted removes the record: a premature
     // `Accepted` must remain without consequences and must not consume the right of an
@@ -754,7 +760,7 @@ pub(super) fn apply_upload_verdict(
             link_id = %hex::encode(link_id),
             "PKT-F10b: verdict on a Link without our upload — nothing to attribute it to"
         );
-        return;
+        return None;
     };
     // A node cannot store what it has not received. `bytes_delivered` is set by the node's
     // Resource proof, while the record in the map is created BEFORE the broadcast of the ADV:
@@ -769,7 +775,7 @@ pub(super) fn apply_upload_verdict(
             "PKT-F10b: `Accepted` before the upload's Resource proof — bytes not yet handed to \
                 the node, row stays scheduled"
         );
-        return;
+        return None;
     }
     let TrackedUpload {
         send_id, outbox_id, ..
@@ -799,7 +805,7 @@ pub(super) fn apply_upload_verdict(
                     status: SendStatus::StoredOnNode,
                 },
             );
-            return;
+            return Some(outbox_id);
         }
         crate::propagation::UploadVerdict::Rejected(r) => r,
     };
@@ -820,6 +826,7 @@ pub(super) fn apply_upload_verdict(
             },
         },
     );
+    None
 }
 
 /// MSGR-DELIVERY (SIM-FIND-8): the peer has appeared, so pull its queue rows forward

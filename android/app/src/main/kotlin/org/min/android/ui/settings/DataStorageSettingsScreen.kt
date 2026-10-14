@@ -50,6 +50,7 @@ import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.ChatFilesUsage
+import uniffi.min_ffi.FileUploadMode
 import uniffi.min_ffi.FilesClearScope
 import uniffi.min_ffi.FilesUsage
 
@@ -91,6 +92,16 @@ fun DataStorageSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     labels = FileLimitsStore.SENDER_HOLD_CHOICES.map { daysLabel(it) },
                     selected = FileLimitsStore.SENDER_HOLD_CHOICES.indexOf(store.limits.senderHoldSecs),
                     onSelect = { store.setSenderHoldSecs(FileLimitsStore.SENDER_HOLD_CHOICES[it]); changed() },
+                )
+            }
+            SectionLabel(stringResource(R.string.data_upload))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                ChoiceRow(
+                    title = stringResource(R.string.data_upload_mode),
+                    subtitle = stringResource(R.string.data_upload_mode_sub),
+                    labels = FileLimitsStore.UPLOAD_CHOICES.map { uploadLabel(it) },
+                    selected = FileLimitsStore.UPLOAD_CHOICES.indexOf(store.limits.upload),
+                    onSelect = { store.setUpload(FileLimitsStore.UPLOAD_CHOICES[it]); changed() },
                 )
             }
             SectionLabel(stringResource(R.string.data_auto_download))
@@ -257,6 +268,16 @@ private fun keepLabel(secs: ULong): String = if (secs == 0uL) {
 } else {
     daysLabel(secs)
 }
+
+@Composable
+private fun uploadLabel(mode: FileUploadMode): String = stringResource(
+    when (mode) {
+        FileUploadMode.AUTO -> R.string.data_upload_auto
+        FileUploadMode.NOT_OVER_BLE -> R.string.data_upload_not_ble
+        FileUploadMode.BUTTON_ONLY -> R.string.data_upload_button
+        FileUploadMode.NEVER -> R.string.data_upload_never
+    },
+)
 
 @Composable
 private fun daysLabel(secs: ULong): String = stringResource(R.string.data_days, (secs / 86_400uL).toInt())

@@ -130,18 +130,45 @@ fn file_limits_cross_the_boundary_unchanged() {
         min_node::file_policy::FileLimits::from(ffi_default),
         node_default
     );
-    let set = FileLimits {
-        max_send_bytes: 1,
-        max_download_bytes: 2,
-        auto_download_bytes: 3,
-        slow_eta_secs: 4,
-        keep_files_secs: 5,
-        sender_hold_secs: 6,
-    };
-    assert_eq!(
-        FileLimits::from(min_node::file_policy::FileLimits::from(set)),
-        set
-    );
+    for upload in [
+        FileUploadMode::Auto,
+        FileUploadMode::NotOverBle,
+        FileUploadMode::ButtonOnly,
+        FileUploadMode::Never,
+    ] {
+        let set = FileLimits {
+            max_send_bytes: 1,
+            max_download_bytes: 2,
+            auto_download_bytes: 3,
+            slow_eta_secs: 4,
+            keep_files_secs: 5,
+            sender_hold_secs: 6,
+            upload,
+        };
+        assert_eq!(
+            FileLimits::from(min_node::file_policy::FileLimits::from(set)),
+            set
+        );
+    }
+}
+
+/// TASK-336: the upload commands need a running node, and a malformed id
+/// is refused before that.
+#[test]
+fn upload_commands_without_a_node_say_so() {
+    let (dir, api) = scene("upload-cmd");
+    let id = hex::encode([0xF1; 32]);
+    for call in [
+        runtime().block_on(api.file_upload(id.clone())),
+        runtime().block_on(api.file_upload_cancel(id.clone())),
+    ] {
+        assert!(matches!(call, Err(FfiError::NotRunning)), "{call:?}");
+    }
+    assert!(matches!(
+        runtime().block_on(api.file_upload("zz".into())),
+        Err(FfiError::InvalidArgument(_))
+    ));
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Pushing limits before the node starts is not an error: Android pushes
@@ -281,6 +308,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
             dropped: false,
             peer_has_it: false,
             preview: None,
+            upload: None,
         })
     );
     assert_eq!(no_meta.expect("info"), None);
@@ -322,6 +350,48 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
 /// TASK-334: a bubble drawn from history, after a restart, reads where the
 /// download of its file stands from `file_info`: the state and the bytes
 /// held. A file this device sealed has no pull.
+/// TASK-336: a sent file whose message names a node tells where its
+/// upload stands, from the row; one that names none tells nothing.
+#[test]
+fn file_info_tells_where_an_upload_stands() {
+    let (dir, api) = scene("upload-state");
+    let rt = runtime();
+    let elsewhere = dir.join("files");
+    let sealed =
+        min_store::files::seal_into_dir(&elsewhere, plaintext(5000).as_slice()).expect("seal");
+    let bob = [0xB0u8; min_identity::ADDRESS_LEN];
+    let node = [0x9Au8; min_identity::ADDRESS_LEN];
+    let store = api.open_store("alice").expect("store");
+    let now = min_store::now_ms();
+    assert!(store
+        .file_record_reference(&sealed, "a.bin", "application/octet-stream", now)
+        .expect("reference"));
+    let id_hex = hex::encode(sealed.file_id);
+    let info = |api: &NodeApi| {
+        rt.block_on(api.file_info("alice".into(), id_hex.clone()))
+            .expect("info")
+            .expect("known")
+            .upload
+    };
+    let named_none = info(&api);
+    assert!(store
+        .file_upload_add(&sealed.file_id, &bob, &node, now)
+        .expect("add"));
+    let waiting = info(&api);
+    store
+        .file_upload_start(&sealed.file_id, now)
+        .expect("start");
+    store
+        .file_upload_set(&sealed.file_id, min_store::files::UploadState::OnNode, now)
+        .expect("settle");
+    let on_node = info(&api);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(named_none, None);
+    assert_eq!(waiting, Some(FileUploadState::Waiting));
+    assert_eq!(on_node, Some(FileUploadState::OnNode));
+}
+
 #[test]
 fn file_info_tells_where_a_pull_stands() {
     let (dir, api) = scene("pull-state");
@@ -369,6 +439,7 @@ fn file_info_tells_where_a_pull_stands() {
             dropped: false,
             peer_has_it: false,
             preview: None,
+            upload: None,
         })
     );
     assert!(

@@ -50,6 +50,7 @@ pub(super) async fn serve<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     request_id: [u8; min_packet::request::TRUNCATED_HASH_LEN],
     data: Option<&[u8]>,
+    clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -85,10 +86,14 @@ pub(super) async fn serve<T: Transport>(
             // TASK-334: the request is the receiver's progress; told once
             // per segment served, nothing sent for it.
             if let Some(progress) = peer_progress {
+                // TASK-336: pulled directly, the file need not go up.
+                if let NodeEvent::FilePeerProgress { file_id, peer, .. } = progress {
+                    super::file_put::on_direct_pull(file_id, peer, clock, events_tx, state);
+                }
                 emit(events_tx, progress);
             }
             if let Some(file_id) = served_whole {
-                let now_ms = min_store::now_ms();
+                let now_ms = clock.unix_ms_i64();
                 if let Err(e) = state.store.pn_file_mark_served(&file_id, now_ms) {
                     warn!(error = %e, "TASK-336: held file not marked served");
                 }

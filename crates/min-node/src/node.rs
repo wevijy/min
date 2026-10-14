@@ -1466,11 +1466,13 @@ pub async fn node_loop<T: Transport>(
             match event {
                 TransportEvent::PeerConnected(addr) => {
                     info!(?addr, "peer connected");
+                    state.file_uploads.note_peer(addr, true);
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
                     request_node_path_at_start(&env, &transport, &mut state).await;
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");
+                    state.file_uploads.note_peer(addr, false);
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {

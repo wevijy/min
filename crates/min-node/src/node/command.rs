@@ -188,6 +188,14 @@ pub(super) async fn on_command<T: Transport>(
         NodeCommand::FilePause { file_id } => {
             super::file_pull::pause(file_id, clock, events_tx, state);
         }
+        // TASK-336: the upload starts at the next outbox tick, under the
+        // same gate as an automatic one.
+        NodeCommand::FileUpload { file_id } => {
+            super::file_put::start(file_id, clock, events_tx, state);
+        }
+        NodeCommand::FileUploadCancel { file_id } => {
+            super::file_put::cancel(file_id, clock, events_tx, state);
+        }
         // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
         // (mutated only here, read only by the relay gate at the receive path
         // and in `recv_announce::on_held_announce_release`).
@@ -428,7 +436,18 @@ pub(super) async fn on_command<T: Transport>(
             file_id,
         } => {
             let file = match file_ref_of(&state.store, &file_id) {
-                Ok(file) => file,
+                // TASK-336: the node that is to hold the file, if any.
+                Ok(file) => {
+                    let holder = super::file_put::holder_for(
+                        &file_id,
+                        &recipient_hash,
+                        file.size(),
+                        &config.propagation,
+                        clock,
+                        state,
+                    );
+                    file.with_holder(holder)
+                }
                 Err(reason) => {
                     warn!(send_id = %send_id, reason, "TASK-332: file send refused");
                     emit(
@@ -817,6 +836,8 @@ pub(super) async fn handle_command<T: Transport>(
         | NodeCommand::SetFileLimits { .. }
         | NodeCommand::FileDownload { .. }
         | NodeCommand::FilePause { .. }
+        | NodeCommand::FileUpload { .. }
+        | NodeCommand::FileUploadCancel { .. }
         | NodeCommand::SetPowerState { .. }
         | NodeCommand::ResendOutbox { .. }
         | NodeCommand::SetProfileStatus { .. }

@@ -186,6 +186,12 @@ data class NodeUiState(
      */
     val filesPeerHas: Set<String> = emptySet(),
     /**
+     * TASK-336: file id hex → the live state of the upload of a file this
+     * device sent to the propagation node, from `NodeEvent.FileUpload`. A
+     * bubble without an entry shows what `FileMeta.upload` says.
+     */
+    val fileUploads: Map<String, uniffi.min_ffi.FileUploadStatus> = emptyMap(),
+    /**
      * TASK-338: bumped by every clear, so the file bubbles read the store
      * again: a clear does not say which files it took.
      */

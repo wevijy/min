@@ -789,6 +789,13 @@
     <string name="file_download_again">Download again · %1$s</string>
     <string name="file_dropped_needs_sender">Freed on this device; the sender must be online</string>
     <string name="file_peer_has_it">Downloaded by the recipient</string>
+    <string name="file_upload_to_node">Upload to node</string>
+    <string name="file_uploading">Uploading to node · %1$d%%</string>
+    <string name="file_uploading_no_percent">Uploading to node</string>
+    <string name="file_upload_cancel">Stop upload</string>
+    <string name="file_on_node">On the node: the recipient gets it without you</string>
+    <string name="file_node_refused">The node did not take it: it downloads when you are both online</string>
+    <string name="file_upload_needs_network">Uploading needs the network on</string>
     <string name="file_gone">Freed on this device</string>
     <string name="data_storage">Storage</string>
     <string name="data_nothing">No files on this device</string>
@@ -812,6 +819,13 @@
     <string name="data_keep_forever">Forever</string>
     <string name="data_hold">Wait for a recipient</string>
     <string name="data_hold_sub">How long a file you sent is kept for a recipient who has not downloaded it</string>
+    <string name="data_upload">Files on the node</string>
+    <string name="data_upload_mode">Upload files to the node</string>
+    <string name="data_upload_mode_sub">So the recipient gets a file while you are offline. A big file over Bluetooth holds the channel for hours</string>
+    <string name="data_upload_auto">Auto</string>
+    <string name="data_upload_not_ble">Not BLE</string>
+    <string name="data_upload_button">By tap</string>
+    <string name="data_upload_never">Never</string>
     <string name="data_days">%1$d d</string>
     <string name="backup_with_files">Include files</string>
     <string name="backup_with_files_sub">Adds %1$s. Without them, files show as freed after a restore</string>

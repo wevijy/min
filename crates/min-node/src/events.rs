@@ -378,6 +378,14 @@ pub enum NodeEvent {
         /// The recipient.
         peer: [u8; ADDRESS_LEN],
     },
+    /// TASK-336: where the upload of a file this node sent to the
+    /// propagation node stands.
+    FileUpload {
+        /// The file this node sent.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// Where the upload stands.
+        status: FileUploadStatus,
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI should mark the
     /// outbox messages to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64`
     /// as read (✓✓ blue). `count` = the number of marked rows
@@ -1110,6 +1118,25 @@ pub enum PropagationSyncStatus {
         /// Why the sync failed.
         reason: String,
     },
+}
+
+/// TASK-336: where the upload of a sent file to the propagation node
+/// stands (`NodeEvent::FileUpload`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileUploadStatus {
+    /// Uploading: the node holds `sent` of `size` plaintext bytes.
+    Uploading {
+        /// Plaintext bytes the node holds.
+        sent: u64,
+        /// Plaintext size of the file.
+        size: u64,
+    },
+    /// The node holds the whole file for its recipient.
+    OnNode,
+    /// The node would not take it; the recipient pulls from this device.
+    Refused,
+    /// Stopped: by the user, or because the recipient pulls directly.
+    Cancelled,
 }
 
 /// TASK-333: the states of a pull the UI shows.

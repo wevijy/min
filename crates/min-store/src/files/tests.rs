@@ -925,6 +925,56 @@ fn usage_counts_held_files_and_pins_unacknowledged_sends() {
     assert_eq!(acked.held, usage.held);
 }
 
+/// TASK-336: a file a propagation node holds for its recipient is not
+/// pinned for that recipient; one only named, uploading, or refused still is.
+#[test]
+fn a_file_the_node_holds_is_not_pinned_for_its_recipient() {
+    let scene = Scene::new("held-on-node");
+    let store = &scene.store;
+    let out = sent(&scene, 1000, "sid-n", 1.0);
+    let node = [0x9A; ADDRESS_LEN];
+    let pinned = || store.files_usage(HOLD_CUTOFF).unwrap().pinned;
+    assert!(store
+        .file_upload_add(&out.file_id, &SENT_TO, &node, NOW)
+        .unwrap());
+    assert_eq!(pinned(), tally(1000, 1), "named only");
+    assert!(store.file_upload_start(&out.file_id, NOW).unwrap());
+    assert_eq!(pinned(), tally(1000, 1), "uploading");
+    assert!(store
+        .file_upload_set(&out.file_id, UploadState::OnNode, NOW)
+        .unwrap());
+    assert_eq!(pinned(), tally(0, 0), "the node holds it");
+    let freed = store
+        .files_drop(DropScope::Unpinned, None, HOLD_CUTOFF, NOW)
+        .unwrap();
+    assert_eq!(freed, tally(1000, 1), "clearing takes it");
+}
+
+/// The same file sent to another recipient stays pinned for that one: the
+/// node holds it only for the recipient the upload named.
+#[test]
+fn a_file_the_node_holds_for_another_recipient_stays_pinned() {
+    let scene = Scene::new("held-for-other");
+    let store = &scene.store;
+    let out = sent(&scene, 1000, "sid-o", 1.0);
+    store
+        .file_upload_add(
+            &out.file_id,
+            &[0x0E; ADDRESS_LEN],
+            &[0x9A; ADDRESS_LEN],
+            NOW,
+        )
+        .unwrap();
+    store.file_upload_start(&out.file_id, NOW).unwrap();
+    store
+        .file_upload_set(&out.file_id, UploadState::OnNode, NOW)
+        .unwrap();
+    assert_eq!(
+        store.files_usage(HOLD_CUTOFF).unwrap().pinned,
+        tally(1000, 1)
+    );
+}
+
 /// "Clear cache" spares a pinned file; "free anyway" takes it. A dropped
 /// file keeps its row, reads as not found, and a peer's file goes back to
 /// the tap with its pull from the start; pulling it again makes it held.

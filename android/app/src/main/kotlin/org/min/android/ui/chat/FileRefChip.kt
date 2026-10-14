@@ -50,6 +50,8 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.FileMeta
 import uniffi.min_ffi.FileRefusal
+import uniffi.min_ffi.FileUploadState
+import uniffi.min_ffi.FileUploadStatus
 
 /** TASK-334: what a file bubble can ask for; ChatScreen binds them to `FileActions`. */
 @Stable
@@ -62,6 +64,12 @@ class FileRefActions(
     val play: (fileIdHex: String) -> Unit,
     val share: (fileIdHex: String) -> Unit,
     val save: (fileIdHex: String) -> Unit,
+    /** TASK-336: upload a sent file to the node its message names. */
+    val upload: (fileIdHex: String) -> Unit,
+    /** TASK-336: stop that upload. */
+    val cancelUpload: (fileIdHex: String) -> Unit,
+    /** TASK-336: uploads go only by the bubble's button. */
+    val uploadByHand: () -> Boolean,
 )
 
 /**
@@ -81,6 +89,7 @@ fun FileRefChip(
     live: FileLive?,
     peerReceived: Long?,
     peerHasIt: Boolean,
+    liveUpload: FileUploadStatus?,
     epoch: Int,
     actions: FileRefActions,
     modifier: Modifier = Modifier,
@@ -153,6 +162,75 @@ fun FileRefChip(
         if (shown != null) {
             FileRefState(fileIdHex, shown, size, sizeText, mine, peerReceived, peerHas, actions)
         }
+        if (mine && !peerHas) {
+            FileUploadLine(fileIdHex, liveUpload, meta?.upload, actions)
+        }
+    }
+}
+
+/**
+ * TASK-336: where the upload of a sent file to the node stands: progress
+ * with a cross, on the node, refused; by hand, the button that starts it.
+ * [live] (the node's events) overrides [stored] once it arrives.
+ */
+@Composable
+private fun FileUploadLine(
+    fileIdHex: String,
+    live: FileUploadStatus?,
+    stored: FileUploadState?,
+    actions: FileRefActions,
+) {
+    val secondary = MaterialTheme.minColors.text2
+    val note: @Composable (Int) -> Unit = { text ->
+        Text(
+            text = stringResource(text),
+            color = secondary,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+    val uploading = live is FileUploadStatus.Uploading || (live == null && stored == FileUploadState.UPLOADING)
+    when {
+        uploading -> Row(verticalAlignment = Alignment.CenterVertically) {
+            val percent = (live as? FileUploadStatus.Uploading)
+                ?.takeIf { it.size > 0uL }
+                ?.let { (it.sent * 100uL / it.size).toInt().coerceIn(0, 100) }
+            Column(modifier = Modifier.weight(1f)) {
+                if (percent != null) {
+                    LinearProgressIndicator(
+                        progress = { percent / 100f },
+                        color = MaterialTheme.minColors.ok,
+                        trackColor = MaterialTheme.minColors.border,
+                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = MaterialTheme.minColors.ok,
+                        trackColor = MaterialTheme.minColors.border,
+                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                    )
+                }
+                Text(
+                    text = percent?.let { stringResource(R.string.file_uploading, it) }
+                        ?: stringResource(R.string.file_uploading_no_percent),
+                    color = secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            IconButton(onClick = { actions.cancelUpload(fileIdHex) }) {
+                Icon(MinIcons.X, stringResource(R.string.file_upload_cancel), tint = secondary)
+            }
+        }
+        live is FileUploadStatus.OnNode || (live == null && stored == FileUploadState.ON_NODE) ->
+            note(R.string.file_on_node)
+        live is FileUploadStatus.Refused || (live == null && stored == FileUploadState.REFUSED) ->
+            note(R.string.file_node_refused)
+        live == null && stored == FileUploadState.WAITING && actions.uploadByHand() ->
+            TextButton(onClick = { actions.upload(fileIdHex) }) {
+                Text(stringResource(R.string.file_upload_to_node))
+            }
+        else -> Unit
     }
 }
 

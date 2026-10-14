@@ -5302,7 +5302,7 @@ mod prop_verdict_accepted_needs_upload_proof {
 /// rows here reads as "refused", not as "not visible", because
 /// the control arm on the same scene gives 1.
 #[cfg(test)]
-mod queue_rebuild_refuses_multi_file {
+pub(in crate::node) mod queue_rebuild_refuses_multi_file {
     use super::*;
     use crate::clock::Clock;
     use crate::link::state::LinkRegistry;
@@ -5331,7 +5331,7 @@ mod queue_rebuild_refuses_multi_file {
     /// `handle_send_lxmf_secure_routed` takes `state: &mut NodeLoopState`
     /// whole — a minimum modeled on `node_helper_tests::sync_scene_state`:
     /// empty everywhere except `ratchet_registry` (needed for `my_dest`).
-    pub(super) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
+    pub(in crate::node) fn minimal_state(my_dest: [u8; ADDRESS_LEN]) -> NodeLoopState {
         NodeLoopState {
             paths: crate::node::PathState {
                 path_table: PathTable::new(),

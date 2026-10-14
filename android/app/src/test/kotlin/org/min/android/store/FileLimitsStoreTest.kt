@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.min_ffi.FileLimits
+import uniffi.min_ffi.FileUploadMode
 
 /** In-memory [SharedPreferences] for a plain-JVM test. */
 private class MemPrefs : SharedPreferences {
@@ -54,6 +55,10 @@ class FileLimitsStoreTest {
                 else -> expr.split("*").map { it.trim().toULong() }.reduce { a, b -> a * b }
             }
         }
+        // TASK-336: the `#[default]` variant of `UploadMode`, by name.
+        val upload = src.substringAfter("pub enum UploadMode").substringAfter("#[default]")
+            .substringBefore(",").trim()
+            .replace(Regex("([a-z])([A-Z])"), "$1_$2").uppercase()
         FileLimits(
             maxSendBytes = const("DEFAULT_MAX_FILE_BYTES"),
             maxDownloadBytes = const("DEFAULT_MAX_FILE_BYTES"),
@@ -61,6 +66,7 @@ class FileLimitsStoreTest {
             slowEtaSecs = const("DEFAULT_SLOW_ETA_SECS"),
             keepFilesSecs = const("DEFAULT_KEEP_FILES_SECS"),
             senderHoldSecs = const("DEFAULT_SENDER_HOLD_SECS"),
+            upload = FileUploadMode.valueOf(upload),
         )
     }
 
@@ -80,6 +86,21 @@ class FileLimitsStoreTest {
         assertTrue(rust.slowEtaSecs in FileLimitsStore.SLOW_ETA_CHOICES)
         assertTrue(rust.keepFilesSecs in FileLimitsStore.KEEP_FILES_CHOICES)
         assertTrue(rust.senderHoldSecs in FileLimitsStore.SENDER_HOLD_CHOICES)
+        assertTrue(rust.upload in FileLimitsStore.UPLOAD_CHOICES)
+    }
+
+    /** TASK-336: the upload mode reaches the node and survives a reopen; the default is "not over BLE". */
+    @Test
+    fun the_upload_mode_goes_to_the_node() {
+        assertEquals(FileUploadMode.NOT_OVER_BLE, rust.upload)
+        val prefs = MemPrefs()
+        val store = FileLimitsStore(prefs, rust)
+        assertEquals(FileUploadMode.entries.toSet(), FileLimitsStore.UPLOAD_CHOICES.toSet())
+        store.setUpload(FileUploadMode.BUTTON_ONLY)
+        assertEquals(FileUploadMode.BUTTON_ONLY, store.limits.upload)
+        assertEquals(FileUploadMode.BUTTON_ONLY, FileLimitsStore(prefs, rust).limits.upload)
+        prefs.map[FileLimitsStore.KEY_UPLOAD] = "GONE"
+        assertEquals(rust.upload, FileLimitsStore(prefs, rust).limits.upload)
     }
 
     /** TASK-338: the keep period and the hold reach the node and survive a reopen. */
