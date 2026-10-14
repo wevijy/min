@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,17 +87,19 @@ fun VideoPlayerDialog(video: PlayableVideo, onClose: () -> Unit, onUnplayable: (
     }
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        // The dialog's own window keeps clear of the system bars; no inset
+        // padding here (the root owns insets, `ImeInsetOwnerTest`).
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             ContentFrame(player, Modifier.fillMaxSize().align(Alignment.Center))
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
             ) {
                 Icon(MinIcons.X, stringResource(R.string.video_close), tint = Color.White)
             }
-            PlayerControls(player, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+            PlayerControls(player, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
