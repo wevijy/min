@@ -296,6 +296,15 @@ pub struct Metrics {
     /// TASK-344: copies of a 1:1 ratchet frame this node already decrypted,
     /// dropped before MLS (the same AEAD nonce, arriving by a second path).
     pub ratchet_rx_copies: AtomicU64,
+    /// TASK-345: Link frames sent to the Link's peer alone (a drop on its
+    /// full queue included: the transport counts those in `dropped_frames`).
+    pub link_tx_unicast: AtomicU64,
+    /// TASK-345: Link frames sent to every neighbour because the Link was
+    /// not bound to a peer yet, or no longer.
+    pub link_tx_unrouted: AtomicU64,
+    /// TASK-345: Link frames whose peer the transport refused; the route
+    /// was dropped and the frame went to every neighbour.
+    pub link_tx_route_lost: AtomicU64,
     /// TASK-170 §5: MLS generations this node spent on group messages, one
     /// per `session.encrypt` of a group session. Catch-up delivery does not
     /// move it; re-encrypting deferred messages in MLS would.
@@ -941,6 +950,9 @@ impl Metrics {
             group_decrypt_failed_other: self.group_decrypt_failed_other.load(Ordering::Relaxed),
             ratchet_rx_failed: self.ratchet_rx_failed.load(Ordering::Relaxed),
             ratchet_rx_copies: self.ratchet_rx_copies.load(Ordering::Relaxed),
+            link_tx_unicast: self.link_tx_unicast.load(Ordering::Relaxed),
+            link_tx_unrouted: self.link_tx_unrouted.load(Ordering::Relaxed),
+            link_tx_route_lost: self.link_tx_route_lost.load(Ordering::Relaxed),
             group_mls_encrypted: self.group_mls_encrypted.load(Ordering::Relaxed),
             group_msg_unknown_group: self.group_msg_unknown_group.load(Ordering::Relaxed),
             group_fanout_no_path: self.group_fanout_no_path.load(Ordering::Relaxed),
@@ -1292,6 +1304,12 @@ pub struct MetricsSnapshot {
     pub ratchet_rx_failed: u64,
     /// Copies of a 1:1 ratchet frame already decrypted, dropped before MLS.
     pub ratchet_rx_copies: u64,
+    /// Link frames sent to the Link's peer alone.
+    pub link_tx_unicast: u64,
+    /// Link frames sent to every neighbour for want of a bound peer.
+    pub link_tx_unrouted: u64,
+    /// Link frames whose bound peer was refused, sent to every neighbour instead.
+    pub link_tx_route_lost: u64,
     /// MLS generations spent on group messages, one per encryption by a group session.
     pub group_mls_encrypted: u64,
     /// Live group messages dropped because this node does not hold the group yet.

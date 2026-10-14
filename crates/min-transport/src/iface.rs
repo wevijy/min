@@ -100,6 +100,15 @@ impl Transport for Iface {
         }
     }
 
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        match self {
+            Iface::Server(h) => Transport::try_send_to(h, addr, bytes).await,
+            Iface::Client(h) => Transport::try_send_to(h, addr, bytes).await,
+            Iface::Auto(h) => Transport::try_send_to(h, addr, bytes).await,
+            Iface::Ble(h) => Transport::try_send_to(h, addr, bytes).await,
+        }
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         match self {
             Iface::Server(h) => Transport::recv(h).await,

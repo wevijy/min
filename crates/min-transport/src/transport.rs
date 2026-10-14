@@ -90,6 +90,22 @@ pub trait Transport: Send {
     /// Send to one peer. `Err` if the peer is not found / disconnected.
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()>;
 
+    /// TASK-345: send to one peer with the semantics of [`Self::broadcast`]:
+    /// no waiting for room. A full queue drops the frame, counts it in
+    /// [`Self::dropped_frames`] and answers `ErrorKind::WouldBlock`; any other
+    /// `Err` means the peer is not reachable at `addr`.
+    ///
+    /// The node sends a Link's traffic here instead of to every neighbour.
+    /// [`Self::send_to`] would not do: it waits up to [`SEND_ENQUEUE_TIMEOUT`]
+    /// for room, and a Resource window sent through it would hold the node
+    /// loop for seconds on a slow arm, where the broadcast it replaces dropped.
+    ///
+    /// The default waits as `send_to` does; it is for test stubs, which have
+    /// no queue. A production transport implements the method EXPLICITLY.
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        self.send_to(addr, bytes).await
+    }
+
     /// Whether `addr` lies in this transport's address space.
     ///
     /// The rule "`except` is not mine ⇒ full broadcast" was rewritten by hand in
@@ -237,6 +253,18 @@ impl Transport for ServerHandle {
             .map_err(SendError::into_io)
     }
 
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        let TransportAddr::Tcp(sock) = addr else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ServerHandle supports only Tcp addresses",
+            ));
+        };
+        self.sender()
+            .try_send_to_peer(sock, bytes)
+            .map_err(SendError::into_io)
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         let ev = self.events.recv().await?;
         Some(match ev {
@@ -334,6 +362,26 @@ impl Transport for AutoInterfaceHandle {
         self.send_to_peer(addr, scope_id, &bytes).await
     }
 
+    /// TASK-345: the UDP socket has no queue to wait on, so this is
+    /// [`Self::send_to`] — with one check the latter lacks: a peer that has
+    /// left `live_peers` is refused, where the socket would send into the
+    /// void without an error and the caller would never learn the route died.
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        let TransportAddr::Udp { addr, scope_id } = addr else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "AutoInterfaceHandle supports only Udp addresses",
+            ));
+        };
+        if !self.live_peers.read().await.contains_key(&addr) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "AutoInterfaceHandle: peer is not live",
+            ));
+        }
+        self.send_to_peer(addr, scope_id, &bytes).await
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         // BUG-2: tokio::select! cancel-safety — after the select resolves, both
         // arms are STRICTLY synchronous (no `.await`). scope_id for the packet
@@ -411,6 +459,26 @@ impl Transport for TcpClientHandle {
                 io::ErrorKind::InvalidInput,
                 "TcpClientHandle: send_to address is not the connected peer",
             )),
+        }
+    }
+
+    /// The client has one peer, so this is [`Self::broadcast`] with an
+    /// address check. A refused `try_send` reads as a full queue: a closed
+    /// one is followed by `PeerDisconnected`.
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        if !self.owns(&addr) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TcpClientHandle: send_to address is not the connected peer",
+            ));
+        }
+        if self.sender().try_send(bytes) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "TcpClientHandle: outbound queue full, frame dropped",
+            ))
         }
     }
 

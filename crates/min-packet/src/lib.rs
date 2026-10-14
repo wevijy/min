@@ -37,7 +37,8 @@ pub use hdlc::{
     drain_hdlc_frames, hdlc_decode_frame, hdlc_encode, split_hdlc_frames_consumed, HdlcError,
 };
 pub use header::{
-    DestinationType as PacketDestinationType, HeaderType, PacketFlags, PacketType, TransportType,
+    link_target, DestinationType as PacketDestinationType, HeaderType, PacketFlags, PacketType,
+    TransportType,
 };
 pub use identify::{
     IdentifyError, IdentifyProof, LINKIDENTIFY_CONTEXT, LINK_ID_LEN as IDENTIFY_LINK_ID_LEN,

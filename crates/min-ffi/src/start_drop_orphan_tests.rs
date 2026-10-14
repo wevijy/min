@@ -34,7 +34,9 @@ fn stand() -> Stand {
     Stand { api, dir }
 }
 
-/// The `NodeApi` itself plus one per live `NodeContext`.
+/// The `NodeApi` itself plus the holders of one live loop (its `NodeContext`
+/// and the node's transport wrapper); a live loop's reading is taken by the
+/// control arm.
 fn contexts(api: &NodeApi) -> usize {
     Arc::strong_count(&api.metrics)
 }
@@ -89,8 +91,8 @@ async fn a_dropped_start_leaves_no_node_loop_behind() {
              idle_after_stop={control_idle:?}"
     );
     assert!(
-        control_contexts == 2 && control_tasks >= 1 && control_idle.is_some(),
-        "instrument void: a live loop must read contexts == 2 and loop_tasks >= 1, \
+        control_contexts >= 2 && control_tasks >= 1 && control_idle.is_some(),
+        "instrument void: a live loop must read contexts >= 2 and loop_tasks >= 1, \
              and a stopped one must read idle"
     );
 
@@ -164,9 +166,9 @@ async fn a_dropped_start_leaves_no_node_loop_behind() {
              loop_tasks={drop_tasks} after {ORPHAN_WINDOW:?}"
     );
     assert!(
-        second_contexts == 2 && second_tasks <= control_tasks,
+        second_contexts == control_contexts && second_tasks <= control_tasks,
         "the start after a dropped one must leave exactly one live loop: \
-             contexts={second_contexts} (one loop reads 2), loop_tasks={second_tasks} \
+             contexts={second_contexts} (one loop read {control_contexts}), loop_tasks={second_tasks} \
              (one loop read {control_tasks})"
     );
 }

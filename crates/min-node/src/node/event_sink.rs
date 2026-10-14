@@ -515,6 +515,25 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-345: a Link frame went to its peer alone.
+    pub fn note_link_tx_unicast(&self) {
+        self.metrics.link_tx_unicast.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-345: a Link frame went to every neighbour, the Link not bound.
+    pub fn note_link_tx_unrouted(&self) {
+        self.metrics
+            .link_tx_unrouted
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-345: a Link's peer was refused; the frame went to every neighbour.
+    pub fn note_link_tx_route_lost(&self) {
+        self.metrics
+            .link_tx_route_lost
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// TASK-170 §5: a live group message did not open; counted by kind.
     pub fn note_group_decrypt_failed(&self, err: &min_ratchet::RatchetError) {
         use min_ratchet::{DecryptFailure, RatchetError};

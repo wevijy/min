@@ -27,6 +27,8 @@ use min_packet::{encode_rtt, DataPacket, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, L
 use min_transport::TransportAddr;
 use zeroize::Zeroizing;
 
+use super::route::LinkRoutes;
+
 /// Default keepalive interval. Reference: `Link.py::KEEPALIVE_MAX = 360`.
 pub const KEEPALIVE: Duration = Duration::from_secs(360);
 /// The shortest keepalive interval. `Link.py::KEEPALIVE_MIN = 5`.
@@ -378,6 +380,12 @@ impl VictimRank {
 pub struct LinkRegistry {
     /// Key — `link_id` (not the address): 16 bytes.
     sessions: HashMap<[u8; LINK_ID_LEN], LinkSession>,
+    /// TASK-345: the source of the inbound packet being handled, between
+    /// [`Self::begin_inbound`] and [`Self::end_inbound`].
+    inbound_from: Option<TransportAddr>,
+    /// TASK-345: where each session's traffic goes; read by the node's
+    /// transport, kept in step with the sessions here.
+    routes: LinkRoutes,
 }
 
 impl LinkRegistry {
@@ -406,8 +414,40 @@ impl LinkRegistry {
         let evicted = self
             .responder_victim(&session)
             .and_then(|victim| self.sessions.remove(&victim));
+        if let Some(gone) = &evicted {
+            self.routes.forget(&gone.link_id);
+        }
+        if let Some(from) = self.inbound_from {
+            self.routes.bind(session.link_id, from);
+        }
         self.sessions.insert(session.link_id, session);
         evicted
+    }
+
+    /// TASK-345: the route table the node's transport reads.
+    pub fn routes(&self) -> LinkRoutes {
+        self.routes.clone()
+    }
+
+    /// TASK-345: the node loop hands over one inbound packet from `from`.
+    /// Until [`Self::end_inbound`], a session the packet establishes
+    /// ([`Self::insert`]) or confirms ([`Self::note_inbound`], called only
+    /// once the packet opened under the Link key) is bound there at once, so
+    /// what the handler sends in answer already goes there. The route
+    /// follows the path the peer's packets take.
+    pub fn begin_inbound(&mut self, from: TransportAddr) {
+        self.inbound_from = Some(from);
+    }
+
+    /// TASK-345: the inbound packet is handled; see [`Self::begin_inbound`].
+    pub fn end_inbound(&mut self) {
+        self.inbound_from = None;
+    }
+
+    /// TASK-345: `peer` is gone; the sessions bound to it go to every
+    /// neighbour until a packet binds them again.
+    pub fn forget_peer(&mut self, peer: &TransportAddr) {
+        self.routes.forget_peer(peer);
     }
 
     /// `LINK-COUNT-UNCAPPED`: whom to evict for `incoming` if unsolicited
@@ -701,6 +741,9 @@ impl LinkRegistry {
     /// revive it. Returns `true` if the session is found.
     pub fn note_inbound(&mut self, link_id: &[u8; 16], at: Instant) -> bool {
         if let Some(s) = self.sessions.get_mut(link_id) {
+            if let Some(from) = self.inbound_from {
+                self.routes.bind(*link_id, from);
+            }
             s.last_inbound = at;
             s.awaiting_reply_since = None;
             if s.state == LinkState::Stale {
@@ -735,6 +778,7 @@ impl LinkRegistry {
     /// Force-close the link (an explicit teardown by the user / a LINKCLOSE received
     /// from the peer). Removes it from the registry and returns the session for the final send.
     pub fn close(&mut self, link_id: &[u8; 16]) -> Option<LinkSession> {
+        self.routes.forget(link_id);
         self.sessions.remove(link_id)
     }
 
@@ -772,6 +816,10 @@ impl LinkRegistry {
                     if s.role == LinkRole::Initiator && since_inbound >= keepalive {
                         let last_ka = s.last_keepalive_sent.unwrap_or(s.activated_at);
                         if now.saturating_duration_since(last_ka.max(quiet_from)) >= keepalive {
+                            // TASK-345: the quiet may be a path that died
+                            // without a word; the probe goes everywhere, and
+                            // the answer binds a path that works.
+                            self.routes.forget(link_id);
                             actions.push(TickAction::SendKeepalive { link_id: *link_id });
                         }
                     }
@@ -798,6 +846,7 @@ impl LinkRegistry {
 
         for link_id in to_remove {
             self.sessions.remove(&link_id);
+            self.routes.forget(&link_id);
         }
 
         actions

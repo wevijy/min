@@ -421,6 +421,26 @@ impl Transport for MultiTransport {
         }))
     }
 
+    /// TASK-345: as [`Self::send_to`], over the owners of `addr`. An owner
+    /// that dropped the frame on a full queue answers for all: the peer is
+    /// there, and the frame went the way a broadcast's would.
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        let mut last_err = None;
+        for iface in self.ifaces.iter().filter(|i| i.owns(&addr)) {
+            match iface.try_send_to(addr, bytes.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotConnected,
+                "MultiTransport: no iface for the address",
+            )
+        }))
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         // dep-free select_all: poll each `iface.recv()` in turn.
         // `min-transport` without `futures` (zero new deps, #3).

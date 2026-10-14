@@ -141,9 +141,66 @@ impl PacketFlags {
     }
 }
 
+/// TASK-345: the `link_id` a wire frame is addressed to, read from the header
+/// alone; `None` for a frame not addressed to a Link, or too short to hold
+/// the field. Lets a sender route a Link's packet without parsing it whole.
+pub fn link_target(frame: &[u8]) -> Option<[u8; crate::link::LINK_ID_LEN]> {
+    let flags = PacketFlags::unpack(*frame.first()?);
+    if flags.destination_type != DestinationType::Link {
+        return None;
+    }
+    let start = crate::mtu::PRE_TARGET_LEN + flags.transport_id_len();
+    frame
+        .get(start..start + crate::link::LINK_ID_LEN)?
+        .try_into()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_target_reads_the_link_id_of_both_header_types() {
+        let id = [0x5A; crate::link::LINK_ID_LEN];
+        let link_data = PacketFlags {
+            header_type: HeaderType::Header1,
+            context_flag: false,
+            transport_type: TransportType::Broadcast,
+            destination_type: DestinationType::Link,
+            packet_type: PacketType::Data,
+        };
+        let mut frame = vec![link_data.pack(), 0];
+        frame.extend_from_slice(&id);
+        frame.push(0);
+        assert_eq!(link_target(&frame), Some(id));
+
+        let relayed = PacketFlags {
+            header_type: HeaderType::Header2,
+            transport_type: TransportType::Transport,
+            ..link_data
+        };
+        let mut frame = vec![relayed.pack(), 1];
+        frame.extend_from_slice(&[0xEE; min_identity::ADDRESS_LEN]);
+        frame.extend_from_slice(&id);
+        assert_eq!(link_target(&frame), Some(id));
+        assert_eq!(link_target(&frame[..frame.len() - 1]), None, "cut short");
+    }
+
+    #[test]
+    fn link_target_ignores_a_frame_to_a_destination() {
+        let single = PacketFlags {
+            header_type: HeaderType::Header1,
+            context_flag: false,
+            transport_type: TransportType::Broadcast,
+            destination_type: DestinationType::Single,
+            packet_type: PacketType::Data,
+        };
+        let mut frame = vec![single.pack(), 0];
+        frame.extend_from_slice(&[0x5A; min_identity::ADDRESS_LEN]);
+        assert_eq!(link_target(&frame), None);
+        assert_eq!(link_target(&[]), None);
+    }
 
     #[test]
     fn basic_announce_flags_byte() {

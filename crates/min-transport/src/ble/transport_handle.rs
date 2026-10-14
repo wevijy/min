@@ -708,6 +708,33 @@ impl Transport for BleTransportHandle {
             .map_err(SendFailure::to_io_error)
     }
 
+    /// TASK-345: one recipient of [`Self::broadcast`]'s fan-out — the same
+    /// per-peer share and the same drop on a full queue, no waiting.
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        let TransportAddr::Ble(peer) = addr else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "BleTransportHandle supports only Ble addresses",
+            ));
+        };
+        let (active_peers, mtu) = {
+            let m = self.peers.read().await;
+            let mtu = *m
+                .get(&peer)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "BLE peer not found"))?;
+            (m.len(), mtu)
+        };
+        let chunks = BleFragmenter::new(mtu).fragment_packet(&bytes);
+        if self.try_send_chunks_to(peer, chunks, active_peers) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "BleTransportHandle: outbound queue full, frame dropped",
+            ))
+        }
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         self.events.recv().await
     }

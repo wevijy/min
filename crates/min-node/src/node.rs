@@ -62,6 +62,7 @@ mod file_put;
 mod group_meta_recv;
 mod group_meta_send;
 mod held_queues;
+mod link_route;
 mod metrics;
 mod opportunistic;
 mod outgoing_rows;
@@ -666,7 +667,7 @@ fn lp_matches_pending_handshake(
 /// counted, and the loop goes on. The error type is `Infallible`, so a caller
 /// that joins the task needs no error arm.
 pub async fn node_loop<T: Transport>(
-    mut transport: T,
+    transport: T,
     ctx: NodeContext,
 ) -> Result<(), std::convert::Infallible> {
     let NodeContext {
@@ -742,6 +743,9 @@ pub async fn node_loop<T: Transport>(
     let (mut own_prekeys, mut own_prekeys_unsaved) = own_prekeys;
 
     let link_registry = LinkRegistry::new();
+    // TASK-345: a Link's traffic goes to its peer, not to every neighbour.
+    let mut transport =
+        link_route::LinkRouted::new(transport, link_registry.routes(), events_tx.clone());
 
     // FT-net4 bug-2/7 (sealed inbound spool): background delivery on/off.
     // ON ⇒ inbound messages with a locked DEK accumulate in the sealed spool and
@@ -1472,12 +1476,17 @@ pub async fn node_loop<T: Transport>(
                 }
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");
+                    state.link_registry.forget_peer(&addr);
                     state.file_uploads.note_peer(addr, false);
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }
                 TransportEvent::Packet { from, packet } => {
+                    // TASK-345: a Link the packet establishes or confirms is
+                    // reachable where it came from.
+                    state.link_registry.begin_inbound(from);
                     recv::on_packet(from, packet, &env, &mut own_prekeys, &transport, &mut state)
                         .await;
+                    state.link_registry.end_inbound();
                 }
             }
         }

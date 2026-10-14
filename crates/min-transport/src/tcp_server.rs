@@ -177,6 +177,10 @@ pub enum SendError {
     /// The peer's queue stayed full for [`SEND_ENQUEUE_TIMEOUT`].
     #[error("outbound queue for {0} full for {secs}s (peer not reading)", secs = SEND_ENQUEUE_TIMEOUT.as_secs())]
     EnqueueTimeout(SocketAddr),
+    /// TASK-345: the peer's queue was full and the frame was dropped
+    /// ([`ServerSender::try_send_to_peer`] does not wait).
+    #[error("outbound queue for {0} full, frame dropped")]
+    QueueFull(SocketAddr),
 }
 
 impl SendError {
@@ -189,6 +193,7 @@ impl SendError {
             }
             SendError::PeerClosed(_) => std::io::Error::new(std::io::ErrorKind::BrokenPipe, self),
             SendError::EnqueueTimeout(_) => std::io::Error::new(std::io::ErrorKind::TimedOut, self),
+            SendError::QueueFull(_) => std::io::Error::new(std::io::ErrorKind::WouldBlock, self),
         }
     }
 }
@@ -248,6 +253,27 @@ impl ServerSender {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(SendError::PeerClosed(addr)),
             Err(_) => Err(SendError::EnqueueTimeout(addr)),
+        }
+    }
+
+    /// TASK-345: send `bytes` to ONE peer without waiting for room — the
+    /// semantics of [`Self::broadcast`] narrowed to one recipient. A full queue
+    /// drops the frame and counts it, as a broadcast does.
+    pub fn try_send_to_peer(&self, addr: SocketAddr, bytes: Vec<u8>) -> Result<(), SendError> {
+        let tx = {
+            let map = lock_peers(&self.peers);
+            map.get(&addr).cloned()
+        };
+        let Some(tx) = tx else {
+            return Err(SendError::PeerNotFound(addr));
+        };
+        match tx.try_send(Arc::new(bytes)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(SendError::PeerClosed(addr)),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.note_drop(Some(addr));
+                Err(SendError::QueueFull(addr))
+            }
         }
     }
 

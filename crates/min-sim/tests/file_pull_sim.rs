@@ -242,6 +242,62 @@ async fn a_large_pull_resumes_after_the_relay_edge_breaks() {
     run.shutdown().await;
 }
 
+/// TASK-345: the Link is bound to the direct wire, and the wire goes down
+/// for good in the middle of the file. The relay beside it is the only way
+/// left; the pull goes on there without a stall and ends whole. The arm the
+/// binding must not break: losing the bound peer sends the Link's traffic to
+/// every neighbour again, and the peer's answer binds the relay.
+#[tokio::test(start_paused = true)]
+async fn a_pull_goes_on_by_the_relay_when_the_bound_wire_breaks() {
+    let bytes = 16 * MIB + 12_345;
+    let (from, to) = (NodeId(0), NodeId(2));
+    let mut scenario = scenario(3, wired_link(10_000_000), from, to, bytes);
+    scenario.topology = Topology::Ring;
+    let mut run = spawn(&scenario, Some(NodeId(1)));
+    let mut cut_at = None;
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(3_600), |run, received| {
+        if cut_at.is_none() && received >= 4 * MIB {
+            cut_at = Some(received);
+            run.net.disconnect(from, to);
+        }
+    })
+    .await;
+    let cut_at = cut_at.expect("the wire broke mid-file");
+    assert!(cut_at < bytes, "the break came before the end");
+    assert_never_back(&pulled.progress);
+    let after = pulled.progress.iter().filter(|&&r| r > cut_at).count();
+    assert!(after > 0, "progress after the break: {:?}", pulled.progress);
+    // The pull did not stop: without the fallback the Link stays bound to
+    // the dead wire, the pull sits out `PULL_STALL` and raises a new Link
+    // (measured: a 153.6 s gap after the break against 3.1 s with it).
+    let cut_idx = pulled
+        .progress
+        .iter()
+        .position(|&r| r == cut_at)
+        .expect("the cut is a progress event");
+    let gap_after = pulled.progress_ms[cut_idx..]
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .max()
+        .expect("progress after the break");
+    assert!(
+        Duration::from_millis(gap_after) < min_node::file_pull::PULL_STALL,
+        "the pull stalled after the break: {gap_after} ms between progress events"
+    );
+    // The arm went the way it names: some frame of the Link lost its bound
+    // peer and went to every neighbour.
+    let fell_back: u64 = [from, to]
+        .iter()
+        .map(|n| {
+            let m = run.nodes[n.0 as usize].metrics.snapshot();
+            m.link_tx_route_lost + m.link_tx_unrouted
+        })
+        .sum();
+    assert!(fell_back > 0, "the Link fell back to every neighbour");
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}
+
 /// A link so slow that one segment takes longer than `PULL_STALL` to cross:
 /// the pull is alive while parts arrive, so it is not taken for stalled
 /// and restarted on every segment.
@@ -358,17 +414,18 @@ async fn every_packet_twice_does_not_multiply_the_transfer() {
 }
 
 /// TASK-340, the stand's shape: a direct wire plus a relay, so each packet
-/// arrives by two routes with different delays. Counted against the line
-/// through the same relay.
+/// arrives by two routes with different delays. TASK-345: counted against
+/// the direct wire alone. The Link's parts go to its peer, so the relay
+/// beside the wire carries none of them; before, the sender gave every part
+/// to the relay as well, and the transfer cost twice the wire.
 #[tokio::test(start_paused = true)]
 async fn a_wire_beside_a_relay_does_not_multiply_the_transfer() {
     let bytes = 16 * MIB + 12_345;
-    let relay = Some(NodeId(1));
-    let line = parts_on_air(3, NodeId(2), relay, Topology::Line, 0.0, bytes).await;
-    let triangle = parts_on_air(3, NodeId(2), relay, Topology::Ring, 0.0, bytes).await;
-    assert!(line > 0, "the transfer went by Resource");
+    let one_wire = parts_on_air(2, NodeId(1), None, Topology::Line, 0.0, bytes).await;
+    let triangle = parts_on_air(3, NodeId(2), Some(NodeId(1)), Topology::Ring, 0.0, bytes).await;
+    assert!(one_wire > 0, "the transfer went by Resource");
     assert!(
-        triangle * 10 <= line * 11,
-        "wire plus relay: {triangle} parts against {line} through the relay"
+        triangle * 10 <= one_wire * 11,
+        "wire plus relay: {triangle} parts against {one_wire} over the wire alone"
     );
 }

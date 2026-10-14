@@ -173,7 +173,11 @@ pub(super) async fn on_resource_data<T: Transport>(
             sink.note_resource_tx_rejected();
         }
     }
-    state.link_registry.note_inbound(&link_id, clock.now());
+    // TASK-345: only a packet that opened: the note now also steers where
+    // the Link's traffic goes, and a forged one must not move it.
+    if r.opened {
+        state.link_registry.note_inbound(&link_id, clock.now());
+    }
     // TASK-336: the node asking for parts of a segment keeps the upload
     // alive, as arriving parts keep a pull alive.
     if is_file_put {

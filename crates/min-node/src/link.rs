@@ -9,4 +9,5 @@ pub(crate) mod budget;
 pub mod initiator;
 pub mod pq;
 pub mod restore;
+pub mod route;
 pub mod state;

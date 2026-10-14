@@ -50,6 +50,12 @@ impl Transport for SimInterface {
         self.net.send_to(self.id, target, bytes).await
     }
 
+    /// TASK-345: the simulated wire schedules a delivery and never waits for
+    /// room, so this is [`Self::send_to`].
+    async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
+        self.send_to(addr, bytes).await
+    }
+
     async fn recv(&mut self) -> Option<TransportEvent> {
         self.inbox.recv().await
     }
