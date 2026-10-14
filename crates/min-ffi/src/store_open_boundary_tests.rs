@@ -90,7 +90,14 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// table, and a clear takes only held files, never one being downloaded,
 /// so it cannot race a pull; the GC's keep-files drop and a clear on the
 /// same file mark it once, the second finding it no longer held.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 44;
+///
+/// 2026-10-14, TASK-338: +2, the backup with files. `backup_import_apply`
+/// opens the database it has just written, with no node over it (Android
+/// takes the node down first), to list the held files and mark the missing
+/// ones dropped. `backup_export_fd` reads the held-file list beside a
+/// running node; a file the loop drops after the list is skipped when its
+/// sealed file is gone, and the restore marks it dropped.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 46;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

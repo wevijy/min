@@ -77,6 +77,7 @@ mod api_lifecycle;
 mod api_messaging;
 mod api_roster;
 mod backup_bundle;
+mod backup_stream;
 mod ble_auth;
 mod channels;
 mod config_load;
@@ -93,6 +94,9 @@ pub use api_files::{
 };
 use backup_bundle::*;
 pub use backup_bundle::{backup_export, backup_import_apply, backup_import_parse, BackupContent};
+pub use backup_stream::{
+    backup_export_fd, backup_import_apply_fd, backup_read_head, BackupRestored, BackupWritten,
+};
 use ble_auth::*;
 pub use ble_auth::{
     ble_ephemeral_sign, identity_verify_ble_auth, BleEphemeralSignature, BleIdentityBinding,

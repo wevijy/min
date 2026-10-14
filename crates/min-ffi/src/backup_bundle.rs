@@ -338,18 +338,30 @@ pub fn backup_export(
     device_dek: Vec<u8>,
     passphrase: String,
 ) -> Result<Vec<u8>, FfiError> {
-    validate_identity_name(&name)?;
-    ensure_strong_backup_passphrase(&passphrase)?;
+    backup_head(&config_dir, &name, device_dek, &passphrase)
+}
+
+/// The `MNB1` blob of identity `name`: entropy, DEK, name and a snapshot of
+/// `messages.db`, under the AND gate. [`backup_export`] returns it bare;
+/// `backup_export_fd` puts it at the head of a stream of files.
+pub(super) fn backup_head(
+    config_dir: &str,
+    name: &str,
+    device_dek: Vec<u8>,
+    passphrase: &str,
+) -> Result<Vec<u8>, FfiError> {
+    validate_identity_name(name)?;
+    ensure_strong_backup_passphrase(passphrase)?;
     // SEC-4-cleanup #2: wrap the FFI-input DEK in Zeroizing — the Vec heap
     // is zeroed on drop (otherwise a plaintext leak at the FFI border).
     let device_dek = Zeroizing::new(device_dek);
     let dek = <[u8; 32]>::try_from(device_dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("device DEK must be exactly 32 bytes".into()))?;
     let dek = Zeroizing::new(dek);
-    let base = PathBuf::from(&config_dir);
+    let base = PathBuf::from(config_dir);
 
     // SEC-13: hashed-stem path.
-    let seed_path = seed_file_path(&base, &name)?;
+    let seed_path = seed_file_path(&base, name)?;
     if !seed_path.exists() {
         return Err(FfiError::NotFound(format!(
             "{name}: no sealed seed — backup requires a model-A (mnemonic) identity"
@@ -371,7 +383,7 @@ pub fn backup_export(
         )));
     }
 
-    let db_path = base.join(&name).join("messages.db");
+    let db_path = base.join(name).join("messages.db");
     // SEC: snapshot via VACUUM INTO (respects SQLite locks) — a direct
     // fs::read on a live node could return a torn state mid-transaction
     // (a backup with a broken or incomplete DB).
@@ -382,8 +394,8 @@ pub fn backup_export(
         Vec::new()
     };
 
-    let bundle = backup_bundle_encode(&entropy_v, &dek, &name, &db)?;
-    backup::wrap(&bundle, &passphrase, &entropy_v).map_err(FfiError::from)
+    let bundle = backup_bundle_encode(&entropy_v, &dek, name, &db)?;
+    backup::wrap(&bundle, passphrase, &entropy_v).map_err(FfiError::from)
 }
 
 pub(super) fn phrase_entropy(phrase: &str) -> Result<Vec<u8>, FfiError> {
@@ -446,6 +458,22 @@ pub fn backup_import_apply(
     content: BackupContent,
     force: bool,
 ) -> Result<(), FfiError> {
+    apply_restore(&config_dir, &content, force, |_, _| Ok(())).map(|_| ())
+}
+
+/// The body of [`backup_import_apply`]: `restore_files` puts the backup's
+/// sealed files into the files directory, given that directory and the
+/// held files the restored database names. Files the database names and
+/// the directory does not have are marked dropped. Returns how many were.
+pub(super) fn apply_restore(
+    config_dir: &str,
+    content: &BackupContent,
+    force: bool,
+    restore_files: impl FnOnce(
+        &std::path::Path,
+        &std::collections::HashMap<[u8; min_crypto::file_seal::FILE_ID_LEN], u64>,
+    ) -> Result<(), FfiError>,
+) -> Result<u64, FfiError> {
     validate_identity_name(&content.name)?;
     let dek = <[u8; 32]>::try_from(content.dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("backup DEK must be exactly 32 bytes".into()))?;
@@ -457,7 +485,7 @@ pub fn backup_import_apply(
         )));
     }
     let entropy: &[u8] = &content.entropy;
-    let base = PathBuf::from(&config_dir);
+    let base = PathBuf::from(config_dir);
 
     // SEC-13: hashed-stem paths. Here — a direct helper (no &self).
     let id_path = identity_file_path(&base, &content.name)?;
@@ -476,8 +504,29 @@ pub fn backup_import_apply(
     // a backup without a database used to leave it next to the new identity.
     let db_path = base.join(&content.name).join("messages.db");
     clear_store_files(&db_path)?;
+    // TASK-338: the files go with the database they belong to.
+    let files_dir = min_store::files::files_dir_for(&db_path);
+    match std::fs::remove_dir_all(&files_dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(FfiError::Io(e.to_string()))
+        }
+        _ => {}
+    }
+    let mut missing = 0;
     if !content.db.is_empty() {
         NodeApi::atomic_write_0600(&db_path, &content.db)?;
+        let store = min_store::Store::open(&db_path, Some(dek))
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        let held = store
+            .files_held()
+            .map_err(|e| FfiError::Store(e.to_string()))?
+            .into_iter()
+            .map(|h| (h.file_id, h.sealed_len))
+            .collect();
+        restore_files(&files_dir, &held)?;
+        missing = store
+            .files_mark_missing(min_store::now_ms())
+            .map_err(|e| FfiError::Store(e.to_string()))?;
     }
     // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).
     let seed_path = seed_file_path(&base, &content.name)?;
@@ -498,7 +547,7 @@ pub fn backup_import_apply(
     let id_priv = id.private_bytes();
     let id_blob = at_rest::seal(&id_priv[..], &dek, ID_AT_REST_DOMAIN, ID_AT_REST_PLACE);
     NodeApi::atomic_write_0600(&id_path, &id_blob)?;
-    Ok(())
+    Ok(missing)
 }
 
 #[cfg(test)]

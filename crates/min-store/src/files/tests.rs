@@ -1034,3 +1034,66 @@ fn the_sweep_takes_a_dropped_files_leftover() {
         "the row stays"
     );
 }
+
+/// AC #3, the store's half: a backup carries the files whose content is
+/// here, each with the length its sealed file must have. A dropped file and
+/// a pull not yet done are not carried.
+#[test]
+fn held_files_list_the_content_here_with_its_sealed_length() {
+    let scene = Scene::new("held-list");
+    let store = &scene.store;
+    let mine = sent(&scene, 70_000, "s1", 1.0);
+    let got = pulled(&scene, 0xA1, 2.0);
+    let gone = pulled(&scene, 0xA2, 3.0);
+    store
+        .files_drop(DropScope::All, Some(&SENT_BY), HOLD_CUTOFF, NOW)
+        .unwrap();
+    let got_again = pulled(&scene, 0xA3, 4.0);
+    let pulling = reference(0xA4, 0x01);
+    store
+        .file_record_reference(&pulling, "half.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&pulling.file_id, &SENT_BY, NOW)
+        .unwrap();
+
+    let mut held = store.files_held().unwrap();
+    held.sort_by_key(|h| h.file_id);
+    let mut want = vec![
+        HeldFile {
+            file_id: mine.file_id,
+            sealed_len: file_seal::sealed_len(70_000, FILE_CHUNK_LEN),
+        },
+        HeldFile {
+            file_id: got_again.file_id,
+            sealed_len: file_seal::sealed_len(5_000_000, FILE_CHUNK_LEN),
+        },
+    ];
+    want.sort_by_key(|h| h.file_id);
+    assert_eq!(held, want);
+    assert!(!held
+        .iter()
+        .any(|h| h.file_id == got.file_id || h.file_id == gone.file_id));
+}
+
+/// A restore without the files, or with some lost: the rows say the content
+/// is here and the disk does not have it. Marking them dropped turns a
+/// peer's file back into a tap to download it, and leaves the rest alone.
+#[test]
+fn a_held_file_missing_from_disk_is_marked_dropped() {
+    let scene = Scene::new("mark-missing");
+    let store = &scene.store;
+    let mine = sent(&scene, 1_000, "s1", 1.0);
+    let got = pulled(&scene, 0xB1, 2.0);
+    let kept = pulled(&scene, 0xB2, 3.0);
+    std::fs::remove_file(sealed_path(&scene.dir(), &mine.file_id)).unwrap();
+    std::fs::remove_file(sealed_path(&scene.dir(), &got.file_id)).unwrap();
+
+    assert_eq!(store.files_mark_missing(LATER).unwrap(), 2);
+    assert!(store.file_info(&mine.file_id).unwrap().unwrap().dropped);
+    assert!(store.file_info(&got.file_id).unwrap().unwrap().dropped);
+    assert!(!store.file_info(&kept.file_id).unwrap().unwrap().dropped);
+    let t = store.file_transfer(&got.file_id).unwrap().unwrap();
+    assert_eq!((t.state, t.next_segment), (TransferState::AskToDownload, 0));
+    assert_eq!(store.files_mark_missing(LATER).unwrap(), 0, "once");
+}

@@ -61,8 +61,9 @@ use crate::at_rest::{self, DEK_LEN};
 use crate::hkdf_kdf;
 
 /// Marker of the backup blob: `MNB1` (Min Backup). Carries the parameter version of
-/// Argon2id (see the module doc).
-const MAGIC: [u8; 4] = *b"MNB1";
+/// Argon2id (see the module doc). Public so a container around the blob can
+/// tell a bare one apart.
+pub const MAGIC: [u8; 4] = *b"MNB1";
 /// The only supported layout: one arm, the key derived from both
 /// factors. `1` is permanently taken by the pre-release OR gate and is not reused.
 const VERSION: u8 = 2;

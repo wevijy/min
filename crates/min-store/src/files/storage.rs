@@ -14,7 +14,7 @@
 //! never come back. Clearing the cache and the keep-files period spare a
 //! pinned file; only "free anyway" ([`DropScope::All`]) takes it.
 
-use min_crypto::file_seal::FILE_ID_LEN;
+use min_crypto::file_seal::{self, FILE_ID_LEN};
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
@@ -63,6 +63,15 @@ pub struct FilesUsage {
     pub pinned: FilesTally,
     /// Per chat, largest first. A file in two chats counts in both.
     pub chats: Vec<ChatFilesUsage>,
+}
+
+/// A held file, as a backup carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFile {
+    /// The file's id, which names its sealed file.
+    pub file_id: [u8; FILE_ID_LEN],
+    /// Bytes its sealed file has, by the size and chunk length of its row.
+    pub sealed_len: u64,
 }
 
 /// SQL condition: the content of `files` is on this device. A pull not yet
@@ -246,11 +255,7 @@ impl Store {
                 .as_slice()
                 .try_into()
                 .map_err(|_| corrupt("file_id width"))?;
-            tx.execute(
-                "UPDATE file_transfers SET state = ?2, next_segment = 0, updated_at_ms = ?3 \
-                 WHERE file_id = ?1",
-                params![&id[..], TransferState::AskToDownload.code(), now_ms],
-            )?;
+            back_to_the_tap(&tx, &id, now_ms)?;
             freed.bytes += size as u64;
             freed.files += 1;
             ids.push(id);
@@ -264,4 +269,71 @@ impl Store {
         }
         Ok(freed)
     }
+
+    /// The held files, which a backup carries.
+    pub fn files_held(&self) -> Result<Vec<HeldFile>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT file_id, size, chunk_len FROM files WHERE {}",
+            held()
+        ))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, u32>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(id, size, chunk_len)| {
+                Ok(HeldFile {
+                    file_id: id
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| corrupt("file_id width"))?,
+                    sealed_len: file_seal::sealed_len(size as u64, chunk_len),
+                })
+            })
+            .collect()
+    }
+
+    /// Mark dropped every held file whose sealed file is not on disk: a
+    /// restore without the files, or one that lost some. A peer's file goes
+    /// back to waiting for a tap. Returns how many were marked.
+    pub fn files_mark_missing(&self, now_ms: i64) -> Result<u64> {
+        let Ok(dir) = self.files_dir() else {
+            return Ok(0);
+        };
+        let mut missing = Vec::new();
+        for held in self.files_held()? {
+            if !sealed_path(&dir, &held.file_id).try_exists()? {
+                missing.push(held.file_id);
+            }
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for id in &missing {
+            tx.execute(
+                "UPDATE files SET dropped_at_ms = ?2 WHERE file_id = ?1",
+                params![&id[..], now_ms],
+            )?;
+            back_to_the_tap(&tx, id, now_ms)?;
+        }
+        tx.commit()?;
+        Ok(missing.len() as u64)
+    }
+}
+
+/// The pull of a dropped file, if any, waits for a tap and starts over.
+fn back_to_the_tap(
+    tx: &rusqlite::Transaction,
+    file_id: &[u8; FILE_ID_LEN],
+    now_ms: i64,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE file_transfers SET state = ?2, next_segment = 0, updated_at_ms = ?3 \
+         WHERE file_id = ?1",
+        params![&file_id[..], TransferState::AskToDownload.code(), now_ms],
+    )?;
+    Ok(())
 }
