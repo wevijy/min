@@ -3275,7 +3275,7 @@ mod node_helper_tests {
         let mut off = PathTable::new();
         off.seed(
             node_prop,
-            entry(crate::pn_announce::encode(false, 1, 10, "c")),
+            entry(crate::pn_announce::encode(false, 1, 10, 0, "c")),
         );
         assert_eq!(
             offline_target(peer_dest, &off, &store, &cfg, &None, OFFLINE_NOW).unwrap_err(),
@@ -3292,7 +3292,7 @@ mod node_helper_tests {
         let mut on = PathTable::new();
         on.seed(
             node_prop,
-            entry(crate::pn_announce::encode(true, 1, 10, "c")),
+            entry(crate::pn_announce::encode(true, 1, 10, 0, "c")),
         );
         // The addressee is put into the table explicitly: otherwise the refusal would happen
         // EARLIER, at
@@ -3397,7 +3397,7 @@ mod node_helper_tests {
             &mut declines,
             node_prop,
             node.public(),
-            crate::pn_announce::encode(false, 1, 10, "c"),
+            crate::pn_announce::encode(false, 1, 10, 0, "c"),
         );
         assert_eq!(
             offline_target(peer_dest, &declines, &store, &with_node, &None, OFFLINE_NOW)

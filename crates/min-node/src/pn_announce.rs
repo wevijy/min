@@ -39,9 +39,15 @@
 //! [1]      flags           bit 0 = propagation enabled; the rest 0
 //! [2..10]  u64 BE          timebase, unix seconds of the node's clock
 //! [10..14] u32 BE          stamp_cost — PoW cost in bits
-//! [14..16] u16 BE          length of the name
-//! [16..]   name            UTF-8, ≤ MAX_NODE_NAME_BYTES
+//! [14..22] u64 BE          max_file_bytes — largest file the node holds; 0 = none
+//! [22..24] u16 BE          length of the name
+//! [24..]   name            UTF-8, ≤ MAX_NODE_NAME_BYTES
 //! ```
+//!
+//! TASK-336: `max_file_bytes` is the node's per-file limit for files it holds
+//! for offline recipients; zero says it holds none. Free space is not
+//! announced: it drifts, it would re-announce across the mesh, and it tells
+//! everyone how loaded the node is. A full node refuses the upload instead.
 //!
 //! Tag `0x03` is chosen so that [`crate::profile::decode`] tells a PN card
 //! apart from a profile and does not turn it into a "contact name" from garbage bytes.
@@ -57,8 +63,9 @@ const FLAG_PROPAGATION_ENABLED: u8 = 0x01;
 /// Ceiling on the node name in bytes (mirror of `profile::MAX_NAME_BYTES`).
 const MAX_NODE_NAME_BYTES: usize = 128;
 
-/// Minimum length of a PN card: tag + flags + timebase + cost + name length.
-const PN_MIN_LEN: usize = 1 + 1 + 8 + 4 + 2;
+/// Minimum length of a PN card: tag + flags + timebase + cost + file limit +
+/// name length.
+const PN_MIN_LEN: usize = 1 + 1 + 8 + 4 + 8 + 2;
 
 /// A parsed card of a propagation node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +78,9 @@ pub struct PnAnnounce {
     /// (`config.propagation.stamp_cost`). The client must pay **that**, and not
     /// its own local number.
     pub stamp_cost: u32,
+    /// TASK-336: the largest file, in plaintext bytes, the node holds for an
+    /// offline recipient; 0 when it holds no files.
+    pub max_file_bytes: u64,
     /// Node name for the UI. May be empty.
     pub name: String,
 }
@@ -89,13 +99,20 @@ fn truncate_bytes(s: &str, max: usize) -> &str {
 }
 
 /// Assemble PN `app_data`.
-pub fn encode(enabled: bool, timebase: u64, stamp_cost: u32, name: &str) -> Vec<u8> {
+pub fn encode(
+    enabled: bool,
+    timebase: u64,
+    stamp_cost: u32,
+    max_file_bytes: u64,
+    name: &str,
+) -> Vec<u8> {
     let name = truncate_bytes(name, MAX_NODE_NAME_BYTES).as_bytes();
     let mut out = Vec::with_capacity(PN_MIN_LEN + name.len());
     out.push(PN_APP_DATA_TAG);
     out.push(if enabled { FLAG_PROPAGATION_ENABLED } else { 0 });
     out.extend_from_slice(&timebase.to_be_bytes());
     out.extend_from_slice(&stamp_cost.to_be_bytes());
+    out.extend_from_slice(&max_file_bytes.to_be_bytes());
     out.extend_from_slice(&(name.len() as u16).to_be_bytes());
     out.extend_from_slice(name);
     out
@@ -112,7 +129,8 @@ pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
     let flags = app_data[1];
     let timebase = u64::from_be_bytes(app_data[2..10].try_into().ok()?);
     let stamp_cost = u32::from_be_bytes(app_data[10..14].try_into().ok()?);
-    let name_len = u16::from_be_bytes(app_data[14..16].try_into().ok()?) as usize;
+    let max_file_bytes = u64::from_be_bytes(app_data[14..22].try_into().ok()?);
+    let name_len = u16::from_be_bytes(app_data[22..24].try_into().ok()?) as usize;
     let end = PN_MIN_LEN.checked_add(name_len)?;
     if end != app_data.len() {
         return None;
@@ -121,6 +139,7 @@ pub fn decode(app_data: &[u8]) -> Option<PnAnnounce> {
         enabled: flags & FLAG_PROPAGATION_ENABLED != 0,
         timebase,
         stamp_cost,
+        max_file_bytes,
         name: String::from_utf8_lossy(&app_data[PN_MIN_LEN..end]).into_owned(),
     })
 }
@@ -139,13 +158,14 @@ mod tests {
     #[test]
     fn golden_bytes_enabled_named() {
         // enabled, timebase = 0x0000_0000_6800_0000, cost = 10, name = "min"
-        let enc = encode(true, 0x0000_0000_6800_0000, 10, "min");
+        let enc = encode(true, 0x0000_0000_6800_0000, 10, 256 << 20, "min");
         assert_eq!(
             enc,
             vec![
                 0x03, 0x01, // tag, flags
                 0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x00, // timebase
                 0x00, 0x00, 0x00, 0x0A, // stamp_cost = 10
+                0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, // max_file_bytes = 256 MiB
                 0x00, 0x03, b'm', b'i', b'n', // name
             ]
         );
@@ -154,8 +174,10 @@ mod tests {
     #[test]
     fn golden_bytes_disabled_unnamed() {
         assert_eq!(
-            encode(false, 0, 0, ""),
-            vec![0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00]
+            encode(false, 0, 0, 0, ""),
+            vec![
+                0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x00
+            ]
         );
     }
 
@@ -165,12 +187,14 @@ mod tests {
             enabled: true,
             timebase: 1_755_000_000,
             stamp_cost: 13,
+            max_file_bytes: 1 << 30,
             name: "узел Ω".to_string(),
         };
         let dec = decode(&encode(
             src.enabled,
             src.timebase,
             src.stamp_cost,
+            src.max_file_bytes,
             &src.name,
         ))
         .unwrap();
@@ -189,7 +213,7 @@ mod tests {
     /// And vice versa: a PN card must not turn into a contact name.
     #[test]
     fn pn_app_data_is_not_a_profile_name() {
-        let pn = encode(true, 1, 10, "node-c");
+        let pn = encode(true, 1, 10, 0, "node-c");
         let p = crate::profile::decode(&pn);
         assert_eq!(p.name, "", "PN card is not a contact name");
         assert_eq!(p.status, "");
@@ -201,11 +225,11 @@ mod tests {
         assert!(decode(&[]).is_none());
         assert!(decode(&[0x03]).is_none());
         // The name length exceeds the remainder of the buffer.
-        let mut bad = encode(true, 1, 2, "abc");
-        bad[15] = 0xFF;
+        let mut bad = encode(true, 1, 2, 3, "abc");
+        bad[PN_MIN_LEN - 1] = 0xFF;
         assert!(decode(&bad).is_none());
         // Trailing bytes beyond the declared name.
-        let mut trailing = encode(true, 1, 2, "abc");
+        let mut trailing = encode(true, 1, 2, 3, "abc");
         trailing.push(0xEE);
         assert!(decode(&trailing).is_none());
     }
@@ -213,7 +237,7 @@ mod tests {
     #[test]
     fn name_truncation_respects_char_boundary() {
         let long = "я".repeat(100);
-        let dec = decode(&encode(true, 0, 0, &long)).unwrap();
+        let dec = decode(&encode(true, 0, 0, 0, &long)).unwrap();
         assert!(dec.name.len() <= MAX_NODE_NAME_BYTES);
         assert!(!dec.name.contains('\u{FFFD}'));
         assert!(long.starts_with(&dec.name));
@@ -223,10 +247,13 @@ mod tests {
     /// not as a separate packet.
     #[test]
     fn pn_app_data_is_small() {
-        assert_eq!(encode(true, u64::MAX, u32::MAX, "").len(), PN_MIN_LEN);
-        assert!(encode(true, 1, 10, &"x".repeat(200)).len() <= PN_MIN_LEN + MAX_NODE_NAME_BYTES);
+        assert_eq!(
+            encode(true, u64::MAX, u32::MAX, u64::MAX, "").len(),
+            PN_MIN_LEN
+        );
+        assert!(encode(true, 1, 10, 1, &"x".repeat(200)).len() <= PN_MIN_LEN + MAX_NODE_NAME_BYTES);
         // `ANNOUNCE-SEND-NO-MTU-GATE`: the second producer of the card's `app_data` —
-        // and its worst case fits the wire budget (175 + 144 = 319 at
+        // and its worst case fits the wire budget (175 + 152 = 327 at
         // 475). It is checked here, not by eye: the user profile's same calculation
         // diverged from the budget by 91 B and was a defect.
         let worst = PN_MIN_LEN + MAX_NODE_NAME_BYTES;

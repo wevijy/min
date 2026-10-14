@@ -748,6 +748,7 @@ pub(super) fn propagation_app_data(
         cfg.enabled,
         clock.unix_secs_f64().max(0.0) as u64,
         cfg.stamp_cost,
+        cfg.announced_max_file_bytes(),
         node_name,
     )
 }

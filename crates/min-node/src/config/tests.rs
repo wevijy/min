@@ -885,3 +885,27 @@ fn interface_debug_does_not_print_the_passphrase() {
     assert!(!shown.contains("hunter2"), "passphrase in Debug: {shown}");
     assert!(shown.contains("net"));
 }
+
+/// TASK-336: the card's per-file limit is the smaller cap, and either cap at
+/// zero turns the node's file holding off.
+#[test]
+fn the_announced_file_limit_is_the_smaller_cap_and_zero_turns_it_off() {
+    let with = |quota: u64, max_file: u64| PropagationConfig {
+        file_quota_bytes: quota,
+        max_file_bytes: max_file,
+        ..Default::default()
+    };
+    assert_eq!(
+        PropagationConfig::default().announced_max_file_bytes(),
+        DEFAULT_MAX_FILE_BYTES
+    );
+    assert_eq!(with(100, 1_000).announced_max_file_bytes(), 100);
+    assert_eq!(with(0, 1_000).announced_max_file_bytes(), 0);
+    assert_eq!(with(1_000, 0).announced_max_file_bytes(), 0);
+    let cfg: Config = toml::from_str(
+        "[propagation]\nfile_quota_bytes = 0\nmax_file_bytes = 5\nfile_disk_reserve_bytes = 7\n",
+    )
+    .unwrap();
+    assert_eq!(cfg.propagation.announced_max_file_bytes(), 0);
+    assert_eq!(cfg.propagation.file_disk_reserve_bytes, 7);
+}

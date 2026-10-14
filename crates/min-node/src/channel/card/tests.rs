@@ -176,7 +176,7 @@ fn pointer_profile_and_pn_card_are_told_apart() {
     assert_eq!(profile.name, "", "a channel pointer is not a contact name");
     assert!(crate::pn_announce::decode(&pointer).is_none());
     assert!(decode_pointer(&crate::profile::encode("alice", "hi", None)).is_none());
-    assert!(decode_pointer(&crate::pn_announce::encode(true, 1, 10, "node")).is_none());
+    assert!(decode_pointer(&crate::pn_announce::encode(true, 1, 10, 0, "node")).is_none());
     assert!(is_channel_app_data(&pointer));
 }
 

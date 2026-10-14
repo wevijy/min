@@ -18,6 +18,16 @@
 //! ```
 //! and nothing after the image. Without a preview the value is version 1,
 //! byte for byte as before.
+//!
+//! TASK-336: a reference that names the propagation node holding the file
+//! for an offline recipient is version [`FILE_REF_VER_FLAGS`]: the version 1
+//! fields, then
+//! ```text
+//! | flags (1) | [duration_ms (4, BE) | len(image) (2, BE) | image] | [holder (24)]
+//! ```
+//! where flag [`FLAG_PREVIEW`] carries the bracketed preview and
+//! [`FLAG_HOLDER`] the node's address. Version 3 always names a holder; a
+//! reference without one stays version 1 or 2, byte for byte.
 
 #[allow(unused_imports)]
 use crate::*;
@@ -27,6 +37,15 @@ pub const FILE_REF_VER: u8 = 1;
 
 /// TASK-335: version byte of a value that carries a [`FilePreview`].
 pub const FILE_REF_VER_PREVIEW: u8 = 2;
+
+/// TASK-336: version byte of a value with a flags byte; it names a holder.
+pub const FILE_REF_VER_FLAGS: u8 = 3;
+
+/// TASK-336: a version 3 flag — a preview follows the flags.
+pub const FLAG_PREVIEW: u8 = 0x01;
+
+/// TASK-336: a version 3 flag — the holder's address closes the value.
+pub const FLAG_HOLDER: u8 = 0x02;
 
 /// TASK-335: largest preview image, in bytes. A bubble thumbnail aims at
 /// about 1 KB; the cap leaves room above WebP's ~570 B floor on Android.
@@ -104,6 +123,7 @@ pub struct FileRef {
     name: String,
     mime: String,
     preview: Option<FilePreview>,
+    holder: Option<[u8; DESTINATION_LEN]>,
 }
 
 /// Why a reference cannot be built. Each names the field that broke.
@@ -168,6 +188,7 @@ impl FileRef {
             name: name.to_owned(),
             mime: mime.to_owned(),
             preview: None,
+            holder: None,
         })
     }
 
@@ -175,6 +196,19 @@ impl FileRef {
     pub fn with_preview(mut self, preview: Option<FilePreview>) -> Self {
         self.preview = preview;
         self
+    }
+
+    /// TASK-336: the same reference naming `holder`, the propagation node
+    /// the sender uploads the file to for an offline recipient.
+    pub fn with_holder(mut self, holder: Option<[u8; DESTINATION_LEN]>) -> Self {
+        self.holder = holder;
+        self
+    }
+
+    /// TASK-336: the propagation node that holds the file while the sender
+    /// is away, by its propagation address; `None` when the sender named none.
+    pub fn holder(&self) -> Option<&[u8; DESTINATION_LEN]> {
+        self.holder.as_ref()
     }
 
     /// The file's id: the sender's capability to serve it.
@@ -220,10 +254,10 @@ impl FileRef {
     /// The `min:file` value.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(FILE_REF_FIXED_LEN + self.name.len() + self.mime.len());
-        out.push(if self.preview.is_some() {
-            FILE_REF_VER_PREVIEW
-        } else {
-            FILE_REF_VER
+        out.push(match (&self.preview, &self.holder) {
+            (_, Some(_)) => FILE_REF_VER_FLAGS,
+            (Some(_), None) => FILE_REF_VER_PREVIEW,
+            (None, None) => FILE_REF_VER,
         });
         out.extend_from_slice(&self.file_id);
         out.extend_from_slice(&self.file_key);
@@ -235,21 +269,33 @@ impl FileRef {
         out.extend_from_slice(self.name.as_bytes());
         out.push(self.mime.len() as u8);
         out.extend_from_slice(self.mime.as_bytes());
+        if self.holder.is_some() {
+            let preview = if self.preview.is_some() {
+                FLAG_PREVIEW
+            } else {
+                0
+            };
+            out.push(FLAG_HOLDER | preview);
+        }
         if let Some(preview) = &self.preview {
             out.extend_from_slice(&preview.duration_ms.to_be_bytes());
             // Fits two bytes: `FilePreview::new` holds the image to the cap.
             out.extend_from_slice(&(preview.image.len() as u16).to_be_bytes());
             out.extend_from_slice(&preview.image);
         }
+        if let Some(holder) = &self.holder {
+            out.extend_from_slice(holder);
+        }
         out
     }
 
     /// Parse a `min:file` value. `None` for another version, a chunk length
     /// other than [`FILE_REF_CHUNK_LEN`], any field [`FileRef::new`] or
-    /// [`FilePreview::new`] would refuse, or trailing bytes.
+    /// [`FilePreview::new`] would refuse, version 3 flags without
+    /// [`FLAG_HOLDER`] or with an unknown bit, or trailing bytes.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (&ver, rest) = bytes.split_first()?;
-        if ver != FILE_REF_VER && ver != FILE_REF_VER_PREVIEW {
+        if !(FILE_REF_VER..=FILE_REF_VER_FLAGS).contains(&ver) {
             return None;
         }
         let (file_id, rest) = rest.split_first_chunk::<FILE_REF_ID_LEN>()?;
@@ -264,13 +310,30 @@ impl FileRef {
         let (name, rest) = rest.split_at_checked(usize::from(name_len))?;
         let (&mime_len, rest) = rest.split_first()?;
         let (mime, rest) = rest.split_at_checked(usize::from(mime_len))?;
-        let (preview, rest) = if ver == FILE_REF_VER_PREVIEW {
+        let (flags, rest) = match ver {
+            FILE_REF_VER => (0, rest),
+            FILE_REF_VER_PREVIEW => (FLAG_PREVIEW, rest),
+            _ => {
+                let (&flags, rest) = rest.split_first()?;
+                if flags & FLAG_HOLDER == 0 || flags & !(FLAG_HOLDER | FLAG_PREVIEW) != 0 {
+                    return None;
+                }
+                (flags, rest)
+            }
+        };
+        let (preview, rest) = if flags & FLAG_PREVIEW != 0 {
             let (duration_ms, rest) = rest.split_first_chunk::<4>()?;
             let (image_len, rest) = rest.split_first_chunk::<2>()?;
             let (image, rest) =
                 rest.split_at_checked(usize::from(u16::from_be_bytes(*image_len)))?;
             let preview = FilePreview::new(u32::from_be_bytes(*duration_ms), image.to_vec())?;
             (Some(preview), rest)
+        } else {
+            (None, rest)
+        };
+        let (holder, rest) = if flags & FLAG_HOLDER != 0 {
+            let (holder, rest) = rest.split_first_chunk::<DESTINATION_LEN>()?;
+            (Some(*holder), rest)
         } else {
             (None, rest)
         };
@@ -286,18 +349,20 @@ impl FileRef {
             std::str::from_utf8(mime).ok()?,
         )
         .ok()
-        .map(|file| file.with_preview(preview))
+        .map(|file| file.with_preview(preview).with_holder(holder))
     }
 }
 
 /// Longest `min:file` value: the fixed part plus the longest name, MIME
-/// type and preview.
+/// type and preview, the flags byte and a holder.
 pub const MAX_FILE_REF_BYTES: u64 = (FILE_REF_FIXED_LEN
     + MAX_FILE_REF_NAME_BYTES
     + MAX_FILE_REF_MIME_BYTES
+    + 1
     + 4
     + 2
-    + MAX_FILE_REF_PREVIEW_BYTES) as u64;
+    + MAX_FILE_REF_PREVIEW_BYTES
+    + DESTINATION_LEN) as u64;
 
 /// `fields[0xFD]["min:file"]`: a capped `bin`, then [`FileRef::decode`].
 pub(crate) fn parse_file_ref_slice(bytes: &[u8]) -> Option<FileRef> {
@@ -330,6 +395,7 @@ impl std::fmt::Debug for FileRef {
             .field("name", &self.name)
             .field("mime", &self.mime)
             .field("preview", &self.preview)
+            .field("holder", &self.holder)
             .finish()
     }
 }

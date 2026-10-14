@@ -53,7 +53,8 @@ fn the_longest_value_is_the_cap() {
     .with_preview(FilePreview::new(
         u32::MAX,
         vec![7; MAX_FILE_REF_PREVIEW_BYTES],
-    ));
+    ))
+    .with_holder(Some([9; DESTINATION_LEN]));
     let value = longest.encode();
     assert_eq!(value.len() as u64, MAX_FILE_REF_BYTES);
     assert_eq!(FileRef::decode(&value), Some(longest));
@@ -112,7 +113,7 @@ fn every_truncation_and_any_trailing_byte_is_refused() {
 fn another_version_chunk_length_or_non_utf8_name_is_refused() {
     let value = sample().encode();
     let mut ver = value.clone();
-    ver[0] = FILE_REF_VER_PREVIEW + 1;
+    ver[0] = FILE_REF_VER_FLAGS + 1;
     assert_eq!(FileRef::decode(&ver), None);
     let mut no_preview = value.clone();
     no_preview[0] = FILE_REF_VER_PREVIEW;
@@ -431,4 +432,64 @@ fn an_undecodable_reference_is_a_counted_loss() {
     assert!(parsed.file_ref.is_none());
     assert_eq!(parsed.attachments_dropped, 1);
     assert_eq!(parsed.content, b"x", "the message itself still arrives");
+}
+
+const NODE: [u8; DESTINATION_LEN] = [0x77; DESTINATION_LEN];
+
+#[test]
+fn a_holder_makes_version_3_with_its_flags_and_address_last() {
+    let bare = sample().encode();
+    let held = sample().with_holder(Some(NODE));
+    let mut want = bare.clone();
+    want[0] = FILE_REF_VER_FLAGS;
+    want.push(FLAG_HOLDER);
+    want.extend_from_slice(&NODE);
+    assert_eq!(held.encode(), want);
+    assert_eq!(FileRef::decode(&want), Some(held.clone()));
+    assert_eq!(FileRef::decode(&want).unwrap().holder(), Some(&NODE));
+
+    let both = with_preview().with_holder(Some(NODE));
+    let mut want = bare;
+    want[0] = FILE_REF_VER_FLAGS;
+    want.push(FLAG_HOLDER | FLAG_PREVIEW);
+    want.extend_from_slice(&61_500u32.to_be_bytes());
+    want.extend_from_slice(&900u16.to_be_bytes());
+    want.extend_from_slice(&[0x5A; 900]);
+    want.extend_from_slice(&NODE);
+    assert_eq!(both.encode(), want);
+    assert_eq!(FileRef::decode(&want), Some(both));
+    assert_eq!(
+        FileRef::decode(&with_preview().encode()).unwrap().holder(),
+        None
+    );
+}
+
+#[test]
+fn version_3_flags_without_a_holder_or_with_a_stray_bit_are_refused() {
+    let held = sample().with_holder(Some(NODE)).encode();
+    let flags_at = held.len() - DESTINATION_LEN - 1;
+    let mut refused = 0;
+    for flags in [0, FLAG_PREVIEW, FLAG_HOLDER | 0x04, FLAG_HOLDER | 0x80] {
+        let mut value = held.clone();
+        value[flags_at] = flags;
+        assert_eq!(FileRef::decode(&value), None, "flags {flags:#04x}");
+        refused += 1;
+    }
+    assert_eq!(refused, 4, "execution note: every case ran");
+    for len in 0..held.len() {
+        assert_eq!(FileRef::decode(&held[..len]), None, "cut at {len}");
+    }
+    let mut longer = held;
+    longer.push(0);
+    assert_eq!(FileRef::decode(&longer), None);
+}
+
+#[test]
+fn a_holder_goes_through_a_signed_message_and_back() {
+    let alice = PrivateIdentity::generate();
+    let sent = with_preview().with_holder(Some(NODE));
+    let wire = build_with_attach(&alice, DEST, 1.0, b"", None, None, Attach::Reference(&sent));
+    let parsed = parse(&wire).unwrap();
+    verify(&parsed, &alice.public(), &wire).unwrap();
+    assert_eq!(parsed.file_ref, Some(sent));
 }

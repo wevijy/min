@@ -781,6 +781,18 @@ pub struct PropagationConfig {
     /// **Node:** how many seconds a channel post lives in the archive; GC on the tick
     /// of the queue.
     pub archive_ttl_secs: u64,
+    /// **Node:** TASK-336: the bytes of sealed files the node holds for
+    /// offline recipients, in all. A file that would grow it past the cap is
+    /// refused; nothing is evicted for it. `0` = the node holds no files.
+    pub file_quota_bytes: u64,
+    /// **Node:** TASK-336: the largest file, in plaintext bytes, the node
+    /// holds. Announced in the card, so a sender knows before it uploads.
+    /// `0` = the node holds no files.
+    pub max_file_bytes: u64,
+    /// **Node:** TASK-336: the free disk the node keeps whatever the quota
+    /// says: an upload that would leave less is refused. Guards a quota set
+    /// larger than the disk.
+    pub file_disk_reserve_bytes: u64,
     /// Hex (48 chars = `ADDRESS_LEN` = 24 bytes) destination hash of the propagation node TO WHICH
     /// the client pushes LXMF for an offline recipient (Step 4.5 Phase 3 client-side).
     /// `None` = the client does not use propagation (fail as before).
@@ -888,6 +900,15 @@ pub const DEFAULT_ARCHIVE_TTL_SECS: u64 = 30 * 24 * 3600;
 pub const DEFAULT_ARCHIVE_MAX_CHANNELS: i64 = 256;
 /// TASK-265: the whole archive by default: 64 MiB, the size of the queue cap.
 pub const DEFAULT_ARCHIVE_MAX_BYTES: i64 = 64 * 1024 * 1024;
+/// TASK-336: files held for offline recipients by default: 1 GiB. A modest
+/// default the operator raises (decision 2026-10-14, variant B); not
+/// measured — the scene of TASK-336 AC #2 runs it.
+pub const DEFAULT_FILE_QUOTA_BYTES: u64 = 1 << 30;
+/// TASK-336: the largest held file by default: 256 MiB, a quarter of the
+/// quota; a larger file goes direct only (D4).
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 256 << 20;
+/// TASK-336: free disk kept by default: 2 GiB.
+pub const DEFAULT_FILE_DISK_RESERVE_BYTES: u64 = 2 << 30;
 
 impl Default for PropagationConfig {
     fn default() -> Self {
@@ -905,6 +926,9 @@ impl Default for PropagationConfig {
             archive_max_channels: DEFAULT_ARCHIVE_MAX_CHANNELS,
             archive_max_bytes: DEFAULT_ARCHIVE_MAX_BYTES,
             archive_ttl_secs: DEFAULT_ARCHIVE_TTL_SECS,
+            file_quota_bytes: DEFAULT_FILE_QUOTA_BYTES,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            file_disk_reserve_bytes: DEFAULT_FILE_DISK_RESERVE_BYTES,
             node_dest_hex: None,
             peers: Vec::new(),
             max_concurrent_deliveries: DEFAULT_MAX_CONCURRENT_DELIVERIES,
@@ -915,6 +939,12 @@ impl Default for PropagationConfig {
 }
 
 impl PropagationConfig {
+    /// TASK-336: the per-file limit the card announces — the largest file
+    /// that fits both caps; 0 when either says the node holds no files.
+    pub fn announced_max_file_bytes(&self) -> u64 {
+        self.max_file_bytes.min(self.file_quota_bytes)
+    }
+
     /// The archive caps of `CHANNEL-S3` and TASK-265.
     pub fn archive_limits(&self) -> min_store::channel_archive::ArchiveLimits {
         min_store::channel_archive::ArchiveLimits {

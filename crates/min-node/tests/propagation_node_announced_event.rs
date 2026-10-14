@@ -168,7 +168,7 @@ async fn arm(app_data: Vec<u8>) -> Arm {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pn_visiting_card_emits_propagation_node_announced_alongside_announce_received() {
-    let app_data = pn_announce::encode(true, 1_700_000_000, 12, "min-relay-1");
+    let app_data = pn_announce::encode(true, 1_700_000_000, 12, 0, "min-relay-1");
     let result = arm(app_data).await;
     assert_eq!(
         result.announce_received, 1,
