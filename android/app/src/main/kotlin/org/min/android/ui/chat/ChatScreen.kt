@@ -445,6 +445,8 @@ fun ChatScreen(
                                     mine = msg.mine,
                                     live = ui.fileTransfers[id],
                                     peerReceived = ui.filePeerProgress[id],
+                                    peerHasIt = id in ui.filesPeerHas,
+                                    epoch = ui.filesEpoch,
                                     actions = fileActions,
                                     modifier = chipModifier,
                                 )

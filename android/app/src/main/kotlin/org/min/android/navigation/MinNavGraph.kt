@@ -216,7 +216,9 @@ fun MinNavGraph(
             InterfaceSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.DATA) {
-            DataStorageSettingsScreen(onBack = { navController.popBackStack() })
+            val activity = LocalActivity.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
+            DataStorageSettingsScreen(nodeVm = nodeVm, onBack = { navController.popBackStack() })
         }
         composable(Routes.RECOVERY) {
             RecoverySettingsScreen(onBack = { navController.popBackStack() })

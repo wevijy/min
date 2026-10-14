@@ -26,11 +26,16 @@ enum class FilePhase {
 
     /** Pulled whole. */
     DONE,
+
+    /** TASK-338: this device's own file, its content freed; nothing to open. */
+    GONE,
 }
 
 /**
  * TASK-334: one file's download as the bubble draws it. [received] is kept
- * across a pause, so "continue" shows how much is already here.
+ * across a pause, so "continue" shows how much is already here. [dropped]
+ * (TASK-338): a peer's file whose content was freed here, so the download
+ * is a second one and needs the sender online.
  */
 @Immutable
 data class FileLive(
@@ -38,6 +43,7 @@ data class FileLive(
     val received: Long = 0,
     val etaSecs: Long? = null,
     val refusal: FileRefusal? = null,
+    val dropped: Boolean = false,
 )
 
 /**
@@ -46,6 +52,24 @@ data class FileLive(
  * ([onStatus]) move it.
  */
 object FileTransferReducer {
+
+    /**
+     * A bubble drawn from history: what `fileInfo` says of the pull and
+     * whether the content was freed (TASK-338).
+     */
+    fun fromStored(pull: FilePull?, dropped: Boolean): FileLive = when {
+        !dropped -> fromPull(pull)
+        pull == null -> FileLive(FilePhase.GONE)
+        else -> fromPull(pull).copy(dropped = true)
+    }
+
+    /**
+     * TASK-338: after a clear the live "done" entries no longer hold — the
+     * content may be gone — so the bubbles read the store again. Downloads
+     * under way keep their entries.
+     */
+    fun afterClear(live: Map<String, FileLive>): Map<String, FileLive> =
+        live.filterValues { it.phase != FilePhase.DONE }
 
     /** A bubble drawn from history: what `fileInfo` says of the pull. */
     fun fromPull(pull: FilePull?): FileLive {

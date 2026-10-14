@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.backup
 
-import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,34 +63,5 @@ class BackupCapTest {
             prev = cap
         }
         assertEquals(9, considered)
-    }
-
-    @Test
-    fun read_capped_accepts_exactly_the_cap_and_rejects_one_byte_more() {
-        val cap = 1024L
-        val atCap = ByteArray(cap.toInt()) { 7 }
-        val overCap = ByteArray(cap.toInt() + 1) { 7 }
-        val read = readCapped(ByteArrayInputStream(atCap), cap)
-        assertNotNull("a file exactly at the cap must be readable", read)
-        assertEquals(cap.toInt(), read!!.size)
-        assertNull("a file one byte over the cap must be rejected", readCapped(ByteArrayInputStream(overCap), cap))
-    }
-
-    @Test
-    fun read_capped_refuses_a_file_that_would_not_fit_the_heap() {
-        // Before the fix, a 100 MiB stream passed the 256 MiB cap and killed the process
-        // on a device with a 192 MiB heap. Now the cap itself rejects it.
-        val cap = backupCapBytes(192 * mib)
-        val oversized = object : java.io.InputStream() {
-            var left = 100L * mib
-            override fun read(): Int = if (left-- > 0) 0 else -1
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                if (left <= 0) return -1
-                val n = minOf(len.toLong(), left).toInt()
-                left -= n
-                return n
-            }
-        }
-        assertNull(readCapped(oversized, cap))
     }
 }

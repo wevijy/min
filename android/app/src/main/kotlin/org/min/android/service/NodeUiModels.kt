@@ -180,6 +180,17 @@ data class NodeUiState(
      */
     val filePeerProgress: Map<String, Long> = emptyMap(),
     /**
+     * TASK-338: file ids hex of files this device sent whose recipient said
+     * "downloaded", from `NodeEvent.FileDownloadedByPeer`. A bubble drawn
+     * from history reads the same from `FileMeta.peerHasIt`.
+     */
+    val filesPeerHas: Set<String> = emptySet(),
+    /**
+     * TASK-338: bumped by every clear, so the file bubbles read the store
+     * again: a clear does not say which files it took.
+     */
+    val filesEpoch: Int = 0,
+    /**
      * MSGR-BLOCK: dest_hex values of blocked contacts. The UI ChatList
      * filters previews, and the LxmfReceived reducer drops incoming messages
      * (decryption still happens — the protocol level is not bypassed).

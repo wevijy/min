@@ -42,4 +42,35 @@ class FileTransferReducerTest {
         assertEquals(FileLive(FilePhase.REFUSED, 1000, refusal = FileRefusal.NOT_SERVED), live)
         assertEquals(FileLive(FilePhase.DONE, 1000), FileTransferReducer.onStatus(live, FileTransferStatus.Done))
     }
+
+    /** TASK-338: a dropped file's bubble, from history. */
+    @Test
+    fun a_dropped_file_is_gone_when_mine_and_downloadable_again_when_a_peers() {
+        assertEquals(FileLive(FilePhase.GONE), FileTransferReducer.fromStored(null, dropped = true))
+        assertEquals(
+            "a peer's file waits for the tap, marked as a second download",
+            FileLive(FilePhase.ASK, dropped = true),
+            FileTransferReducer.fromStored(FilePull(FilePullState.ASK_TO_DOWNLOAD, 0uL), dropped = true),
+        )
+        assertEquals(FileLive(FilePhase.WHOLE), FileTransferReducer.fromStored(null, dropped = false))
+    }
+
+    /** TASK-338: once the download starts again the bubble is a download like any. */
+    @Test
+    fun a_live_event_clears_the_dropped_mark() {
+        val stored = FileTransferReducer.fromStored(FilePull(FilePullState.ASK_TO_DOWNLOAD, 0uL), dropped = true)
+        val live = FileTransferReducer.onStatus(stored, FileTransferStatus.Progress(10uL, 100uL, null))
+        assertEquals(FileLive(FilePhase.DOWNLOADING, 10), live)
+    }
+
+    /** TASK-338: a clear drops the live "done" entries, which no longer hold; downloads stay. */
+    @Test
+    fun a_clear_forgets_finished_downloads_only() {
+        val before = mapOf(
+            "a" to FileLive(FilePhase.DONE, 100),
+            "b" to FileLive(FilePhase.DOWNLOADING, 50),
+            "c" to FileLive(FilePhase.ASK, 20),
+        )
+        assertEquals(before - "a", FileTransferReducer.afterClear(before))
+    }
 }

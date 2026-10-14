@@ -34,9 +34,10 @@ class BlockingKdfPolicyTest {
     private val heavyCalls = listOf(
         "recoveryWrapDek",
         "recoveryUnwrapDek",
-        "backupExport",
+        "backupExportFd",
+        "backupReadHead",
         "backupImportParse",
-        "backupImportApply",
+        "backupImportApplyFd",
         // TASK-190: PIN PBKDF2 (100k iterations), picked-file reads and the
         // image/avatar re-encode are the same class — seconds on the UI thread.
         "setPin",

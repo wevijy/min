@@ -18,6 +18,9 @@ import org.min.android.media.FileProxyProvider
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.FilesClearScope
+import uniffi.min_ffi.FilesTally
+import uniffi.min_ffi.FilesUsage
 import uniffi.min_ffi.NodeEvent
 
 /**
@@ -56,6 +59,38 @@ class FileActions internal constructor(
     /** The cross on a running download: it waits for the tap again. */
     fun pause(fileIdHex: String) {
         scope.launchFfi("filePause") { app.nodeRepository.filePause(fileIdHex) }
+    }
+
+    /** TASK-338: the space files take; `null` without an identity or on failure. */
+    suspend fun usage(): FilesUsage? {
+        val identity = app.activeIdentity ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits) }
+                .onFailure { Timber.w(it, "filesUsage failed") }
+                .getOrNull()
+        }
+    }
+
+    /**
+     * TASK-338: free the files [scope] takes, in the chat with [peerHashHex]
+     * or in every chat. The bubbles read the store again. `null` on failure.
+     */
+    suspend fun clear(scope: FilesClearScope, peerHashHex: String? = null): FilesTally? {
+        val identity = app.activeIdentity ?: return null
+        val freed = withContext(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository.filesClear(identity, scope, peerHashHex, app.fileLimitsStore.limits)
+            }
+                .onFailure { Timber.w(it, "filesClear failed") }
+                .getOrNull()
+        }
+        state.update { s ->
+            s.copy(
+                fileTransfers = FileTransferReducer.afterClear(s.fileTransfers),
+                filesEpoch = s.filesEpoch + 1,
+            )
+        }
+        return freed
     }
 
     /** `ACTION_VIEW` of the file as a virtual file; `null` when unknown. */
@@ -137,6 +172,9 @@ class FileActions internal constructor(
             is NodeEvent.FilePeerProgress -> state.update { s ->
                 val held = maxOf(s.filePeerProgress[ev.fileIdHex] ?: 0L, ev.received.toLong())
                 s.copy(filePeerProgress = s.filePeerProgress + (ev.fileIdHex to held))
+            }
+            is NodeEvent.FileDownloadedByPeer -> state.update { s ->
+                s.copy(filesPeerHas = s.filesPeerHas + ev.fileIdHex)
             }
             else -> return false
         }

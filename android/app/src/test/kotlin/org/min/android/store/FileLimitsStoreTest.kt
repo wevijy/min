@@ -59,6 +59,8 @@ class FileLimitsStoreTest {
             maxDownloadBytes = const("DEFAULT_MAX_FILE_BYTES"),
             autoDownloadBytes = const("DEFAULT_AUTO_DOWNLOAD_BYTES"),
             slowEtaSecs = const("DEFAULT_SLOW_ETA_SECS"),
+            keepFilesSecs = const("DEFAULT_KEEP_FILES_SECS"),
+            senderHoldSecs = const("DEFAULT_SENDER_HOLD_SECS"),
         )
     }
 
@@ -76,6 +78,22 @@ class FileLimitsStoreTest {
         assertTrue(rust.maxSendBytes in FileLimitsStore.MAX_FILE_CHOICES)
         assertTrue(rust.maxDownloadBytes in FileLimitsStore.MAX_FILE_CHOICES)
         assertTrue(rust.slowEtaSecs in FileLimitsStore.SLOW_ETA_CHOICES)
+        assertTrue(rust.keepFilesSecs in FileLimitsStore.KEEP_FILES_CHOICES)
+        assertTrue(rust.senderHoldSecs in FileLimitsStore.SENDER_HOLD_CHOICES)
+    }
+
+    /** TASK-338: the keep period and the hold reach the node and survive a reopen. */
+    @Test
+    fun keep_files_and_the_hold_go_to_the_node() {
+        val prefs = MemPrefs()
+        val store = FileLimitsStore(prefs, rust)
+        val week = FileLimitsStore.KEEP_FILES_CHOICES.first { it != 0uL && it != rust.keepFilesSecs }
+        val hold = FileLimitsStore.SENDER_HOLD_CHOICES.first { it != rust.senderHoldSecs }
+        store.setKeepFilesSecs(week)
+        store.setSenderHoldSecs(hold)
+        val reopened = FileLimitsStore(prefs, rust).limits
+        assertEquals(week, reopened.keepFilesSecs)
+        assertEquals(hold, reopened.senderHoldSecs)
     }
 
     @Test

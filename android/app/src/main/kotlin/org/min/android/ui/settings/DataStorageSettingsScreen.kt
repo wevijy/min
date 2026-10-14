@@ -17,8 +17,16 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -31,21 +39,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.NodeViewModel
 import org.min.android.store.FileLimitsStore
+import org.min.android.ui.chat.humanSize
+import org.min.android.ui.components.ConfirmStopDialog
+import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import uniffi.min_ffi.ChatFilesUsage
+import uniffi.min_ffi.FilesClearScope
+import uniffi.min_ffi.FilesUsage
 
 /**
  * TASK-334: "Data and storage" — the file limits. Auto-download is a switch
  * over a size, as in Telegram; the caps on sending and downloading and the
  * "ask when slower than" bound follow. Each change is stored and pushed to
- * the running node at once. The storage half (space used, clear cache,
- * keep files) is TASK-338's, on this same screen.
+ * the running node at once. TASK-338 adds the storage half on top: the
+ * space files take, per chat, clearing, the keep-files period and the hold
+ * of a sent file.
  */
 @Composable
-fun DataStorageSettingsScreen(onBack: () -> Unit) {
+fun DataStorageSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val app = remember(ctx) { MinApp.from(ctx) }
     val store = app.fileLimitsStore
@@ -58,6 +74,24 @@ fun DataStorageSettingsScreen(onBack: () -> Unit) {
     ) {
         ScreenHeader(title = stringResource(R.string.data_title), onBack = onBack)
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            StorageSection(nodeVm)
+            SectionLabel(stringResource(R.string.data_keep))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                ChoiceRow(
+                    title = stringResource(R.string.data_keep_files),
+                    subtitle = stringResource(R.string.data_keep_files_sub),
+                    labels = FileLimitsStore.KEEP_FILES_CHOICES.map { keepLabel(it) },
+                    selected = FileLimitsStore.KEEP_FILES_CHOICES.indexOf(store.limits.keepFilesSecs),
+                    onSelect = { store.setKeepFilesSecs(FileLimitsStore.KEEP_FILES_CHOICES[it]); changed() },
+                )
+                ChoiceRow(
+                    title = stringResource(R.string.data_hold),
+                    subtitle = stringResource(R.string.data_hold_sub),
+                    labels = FileLimitsStore.SENDER_HOLD_CHOICES.map { daysLabel(it) },
+                    selected = FileLimitsStore.SENDER_HOLD_CHOICES.indexOf(store.limits.senderHoldSecs),
+                    onSelect = { store.setSenderHoldSecs(FileLimitsStore.SENDER_HOLD_CHOICES[it]); changed() },
+                )
+            }
             SectionLabel(stringResource(R.string.data_auto_download))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                 ToggleRow(
@@ -101,6 +135,129 @@ fun DataStorageSettingsScreen(onBack: () -> Unit) {
         }
     }
 }
+
+/**
+ * TASK-338: what files take here, in total and per chat, with "clear
+ * cache" (spares files waiting for a recipient) and "free anyway" (takes
+ * them too, behind a warning). A chat row clears that chat's cache.
+ */
+@Composable
+private fun StorageSection(nodeVm: NodeViewModel) {
+    val ctx = LocalContext.current
+    val ui by nodeVm.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var usage by remember { mutableStateOf<FilesUsage?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<StorageClear?>(null) }
+    LaunchedEffect(ui.filesEpoch) { usage = nodeVm.files.usage() }
+    val names = remember(ui.chats) { ui.chats.associate { it.peerHashHex to it.name } }
+
+    fun run(clear: StorageClear) {
+        busy = true
+        scope.launch {
+            val freed = nodeVm.files.clear(clear.scope, clear.peerHashHex)
+            busy = false
+            if (freed != null) {
+                Toast.makeText(
+                    ctx,
+                    ctx.getString(R.string.data_freed, humanSize(ctx, freed.bytes.toLong())),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    SectionLabel(stringResource(R.string.data_storage))
+    Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+        val held = usage?.held
+        MinRow(
+            title = if (held == null || held.files == 0uL) {
+                stringResource(R.string.data_nothing)
+            } else {
+                stringResource(R.string.data_used, humanSize(ctx, held.bytes.toLong()), held.files.toInt())
+            },
+        )
+        val pinned = usage?.pinned
+        if (pinned != null && pinned.files > 0uL) {
+            MinRow(
+                title = stringResource(R.string.data_pinned, humanSize(ctx, pinned.bytes.toLong())),
+                subtitle = stringResource(R.string.data_pinned_sub),
+            )
+        }
+        MinRow(
+            title = stringResource(R.string.data_clear_cache),
+            subtitle = stringResource(R.string.data_clear_cache_sub),
+            onClick = if (busy || held == null || held.files == pinned?.files) null else {
+                { confirm = StorageClear(FilesClearScope.CACHE, null, null) }
+            },
+        )
+        if (pinned != null && pinned.files > 0uL) {
+            MinRow(
+                title = stringResource(R.string.data_free_anyway),
+                subtitle = stringResource(R.string.data_free_anyway_sub),
+                onClick = if (busy) null else {
+                    { confirm = StorageClear(FilesClearScope.EVERYTHING, null, null) }
+                },
+            )
+        }
+    }
+    val chats = usage?.chats.orEmpty()
+    if (chats.isNotEmpty()) {
+        SectionLabel(stringResource(R.string.data_chats))
+        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+            for (chat in chats) {
+                val name = names[chat.peerHashHex] ?: chat.peerHashHex.take(8)
+                MinRow(
+                    title = name,
+                    subtitle = chatUsageLine(chat),
+                    onClick = if (busy) null else {
+                        { confirm = StorageClear(FilesClearScope.CACHE, chat.peerHashHex, name) }
+                    },
+                )
+            }
+        }
+    }
+    confirm?.let { clear ->
+        val everything = clear.scope == FilesClearScope.EVERYTHING
+        ConfirmStopDialog(
+            title = when {
+                everything -> stringResource(R.string.data_free_anyway_title)
+                clear.chatName != null -> stringResource(R.string.data_clear_chat_title, clear.chatName)
+                else -> stringResource(R.string.data_clear_cache_title)
+            },
+            body = stringResource(
+                if (everything) R.string.data_free_anyway_warn else R.string.data_clear_cache_sub,
+            ),
+            confirmLabel = stringResource(if (everything) R.string.data_free_anyway else R.string.data_clear_cache),
+            onConfirm = { confirm = null; run(clear) },
+            onDismiss = { confirm = null },
+        )
+    }
+}
+
+/** A clear the user asked for, waiting for the confirmation. */
+private data class StorageClear(val scope: FilesClearScope, val peerHashHex: String?, val chatName: String?)
+
+@Composable
+private fun chatUsageLine(chat: ChatFilesUsage): String {
+    val ctx = LocalContext.current
+    val held = stringResource(R.string.data_used, humanSize(ctx, chat.held.bytes.toLong()), chat.held.files.toInt())
+    return if (chat.pinned.files == 0uL) {
+        held
+    } else {
+        stringResource(R.string.data_chat_pinned, held, humanSize(ctx, chat.pinned.bytes.toLong()))
+    }
+}
+
+@Composable
+private fun keepLabel(secs: ULong): String = if (secs == 0uL) {
+    stringResource(R.string.data_keep_forever)
+} else {
+    daysLabel(secs)
+}
+
+@Composable
+private fun daysLabel(secs: ULong): String = stringResource(R.string.data_days, (secs / 86_400uL).toInt())
 
 @Composable
 private fun sizeLabel(bytes: ULong): String {

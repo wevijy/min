@@ -4,7 +4,9 @@ package org.min.android.ui.backup
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +62,7 @@ import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
+import org.min.android.ui.settings.ToggleRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.BackupContent
@@ -84,6 +88,10 @@ import org.min.android.ui.takeWithoutSplitting
  * is taken with a margin above the three copies visible in the code. It is closed by a
  * measurement via `Debug.getNativeHeapAllocatedSize()` / a heap dump on a device, when
  * such a run appears; until then the value is stated as an estimate.
+ *
+ * TASK-338: the ceiling now bounds only the sealed head (the database),
+ * which the core reads off the descriptor at its declared length
+ * (`backupReadHead`); the files after it stream to disk and never count.
  */
 internal const val BACKUP_HEAP_DIVISOR = 8L
 
@@ -126,31 +134,73 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     // branches. Surgical: one pipeline, two terminal branches.
     var exportStage by remember { mutableStateOf(ExportStage.IDLE) }
     var exportMode by remember { mutableStateOf(ExportMode.SAVE) }
-    var exportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    // TASK-338: the backup streams into the chosen file, so the passphrase
+    // waits for the picker instead of a finished backup in memory.
+    var exportPass by remember { mutableStateOf<String?>(null) }
+    var withFiles by remember { mutableStateOf(true) }
+    var filesBytes by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(Unit) {
+        val identity = app.activeIdentity ?: return@LaunchedEffect
+        filesBytes = withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits) }
+                .onFailure { Timber.w(it, "filesUsage failed") }
+                .getOrNull()?.held?.bytes?.toLong()
+        }
+    }
+
+    /** Write the backup to [fd] (taken); the DEK is zeroed as soon as it is used. */
+    suspend fun writeBackup(fd: Int, passphrase: String) = withContext(Dispatchers.IO) {
+        val dek = IdentityDek.load(ctx) ?: run {
+            ParcelFileDescriptor.adoptFd(fd).close()
+            error("no device DEK")
+        }
+        // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: synchronous FFI call, safe
+        // to zero immediately afterwards.
+        try {
+            app.nodeRepository.backupExportFd(
+                app.filesDir.absolutePath,
+                app.activeIdentity ?: error("no active identity"),
+                dek,
+                passphrase,
+                fd,
+                withFiles,
+            )
+        } finally {
+            dek.fill(0)
+        }
+    }
+
     val saveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri: Uri? ->
-        val bytes = exportBytes
-        exportBytes = null
+        val passphrase = exportPass
+        exportPass = null
         if (uri == null) return@rememberLauncherForActivityResult
-        if (bytes == null) {
+        if (passphrase == null) {
             // TASK-190: the screen was recreated while the picker was open and
-            // the backup it held is gone; say so, and remove the empty file
-            // the picker has already created.
+            // the passphrase it held is gone; say so, and remove the empty
+            // file the picker has already created.
             discardDocument(ctx.contentResolver, uri)
             note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
             return@rememberLauncherForActivityResult
         }
-        runCatching {
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                ?: error("no output stream")
-        }.onSuccess { note = BackupNote(resources.getString(R.string.backup_exported), failed = false) }
-            .onFailure {
-                Timber.w(it, "backup export write failed")
-                // TASK-190: a half-written backup file is worse than none.
-                discardDocument(ctx.contentResolver, uri)
-                note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+        busy = true
+        scope.launch {
+            val written = runCatching {
+                val fd = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openFileDescriptor(uri, "wt")?.detachFd()
+                } ?: error("no output descriptor")
+                writeBackup(fd, passphrase)
             }
+            busy = false
+            written.onSuccess { note = BackupNote(resources.getString(R.string.backup_exported), failed = false) }
+                .onFailure {
+                    Timber.w(it, "backup export write failed")
+                    // TASK-190: a half-written backup file is worse than none.
+                    discardDocument(ctx.contentResolver, uri)
+                    note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
+                }
+        }
     }
 
     // MSGR-IDEXPORT share-file: best-effort cleanup on leaving the screen.
@@ -164,11 +214,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    fun shareViaProvider(bytes: ByteArray) {
+    fun shareViaProvider(file: File) {
         runCatching {
-            val dir = File(ctx.cacheDir, "backups").apply { mkdirs() }
-            val file = File(dir, resources.getString(R.string.backup_save_name))
-            file.writeBytes(bytes)
             val uri = FileProvider.getUriForFile(
                 ctx,
                 "${ctx.packageName}.fileprovider",
@@ -187,42 +234,38 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     }
 
     fun produceAndDeliver(passphrase: String) {
+        if (exportMode == ExportMode.SAVE) {
+            exportPass = passphrase
+            saveLauncher.launch(resources.getString(R.string.backup_save_name))
+            return
+        }
         busy = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val dek = IdentityDek.load(ctx)
-                        ?: error("no device DEK")
-                    // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: backupExport —
-                    // synchronous FFI call, safe to zero immediately afterwards.
-                    try {
-                        app.nodeRepository.backupExport(
-                            app.filesDir.absolutePath,
-                            app.activeIdentity ?: error("no active identity"),
-                            dek,
-                            passphrase,
-                        )
-                    } finally {
-                        dek.fill(0)
-                    }
+            val file = File(File(ctx.cacheDir, "backups").apply { mkdirs() }, resources.getString(R.string.backup_save_name))
+            val result = runCatching {
+                val fd = withContext(Dispatchers.IO) {
+                    ParcelFileDescriptor.open(
+                        file,
+                        ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or
+                            ParcelFileDescriptor.MODE_TRUNCATE,
+                    ).detachFd()
                 }
+                writeBackup(fd, passphrase)
             }
             busy = false
-            result.onSuccess { bytes ->
-                when (exportMode) {
-                    ExportMode.SAVE -> {
-                        exportBytes = bytes
-                        saveLauncher.launch(resources.getString(R.string.backup_save_name))
-                    }
-                    ExportMode.SHARE -> shareViaProvider(bytes)
+            result.onSuccess { shareViaProvider(file) }
+                .onFailure {
+                    file.delete()
+                    note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true)
                 }
-            }.onFailure { note = BackupNote(resources.getString(R.string.backup_export_fail), failed = true) }
         }
     }
 
     // ── Import pipeline state ──
     var importSecret by remember { mutableStateOf(false) }
     var importBlob by remember { mutableStateOf<ByteArray?>(null) }
+    // TASK-338: the restore reads the files from the same document again.
+    var importUri by remember { mutableStateOf<Uri?>(null) }
     var parsed by remember { mutableStateOf<BackupContent?>(null) }
     var showWipe by remember { mutableStateOf(false) }
     val openLauncher = rememberLauncherForActivityResult(
@@ -230,16 +273,25 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    ctx.contentResolver.openInputStream(uri)?.use { readCapped(it) }
-                }.getOrNull()
+            val head = runCatching {
+                val fd = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openFileDescriptor(uri, "r")?.detachFd()
+                } ?: error("no input descriptor")
+                withContext(Dispatchers.IO) {
+                    app.nodeRepository.backupReadHead(fd, backupCapBytes(Runtime.getRuntime().maxMemory()))
+                }
             }
-            if (bytes == null) {
-                note = BackupNote(resources.getString(R.string.backup_too_big), failed = true)
-            } else {
-                importBlob = bytes
-                importSecret = true
+            head.onSuccess { blob ->
+                if (blob == null) {
+                    note = BackupNote(resources.getString(R.string.backup_too_big), failed = true)
+                } else {
+                    importBlob = blob
+                    importUri = uri
+                    importSecret = true
+                }
+            }.onFailure {
+                Timber.w(it, "backup head read failed")
+                note = BackupNote(resources.getString(R.string.backup_bad), failed = true)
             }
         }
     }
@@ -250,6 +302,8 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
         if (busy) return
         busy = true
         parsed = null
+        val source = importUri
+        var missing = 0uL
         scope.launchRestore(
             // A: teardown of the node on main (the owner of the bind lifecycle = Activity;
             // unbind/stopService — like onRecoveryLogout, NOT from the IO thread).
@@ -272,8 +326,16 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     runCatching {
                         // C: backup DEK under the live Keystore master (handoff).
                         IdentityDek.store(ctx, content.dek)
-                        // D: write the identity (db→seed→identity LAST).
-                        app.nodeRepository.backupImportApply(app.filesDir.absolutePath, content, true)
+                        // D: write the identity (db→seed→identity LAST), the
+                        // files streamed from the document before it (TASK-338).
+                        val fd = source?.let { ctx.contentResolver.openFileDescriptor(it, "r")?.detachFd() }
+                            ?: error("the backup document is gone")
+                        missing = app.nodeRepository.backupImportApplyFd(
+                            app.filesDir.absolutePath,
+                            content,
+                            true,
+                            fd,
+                        ).missing
                         // E: point to the restored account (atomic).
                         BackupRestore.finalizeRestore(store, content.name)
                     }.onSuccess {
@@ -296,7 +358,14 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                 // F: fresh Service+NodeApi (getOrCreate will load the backup DEK).
                 app.resetNode()
                 (ctx as? MainActivity)?.onOnboardingComplete()
-                note = BackupNote(resources.getString(R.string.backup_restored), failed = false)
+                note = BackupNote(
+                    if (missing == 0uL) {
+                        resources.getString(R.string.backup_restored)
+                    } else {
+                        resources.getString(R.string.backup_restored_missing, missing.toInt())
+                    },
+                    failed = false,
+                )
             } else {
                 // The rollback returned the former account and pointers, but the node was already
                 // stopped by step A — start it again, otherwise the "failure" looks like
@@ -326,6 +395,14 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             // The backup phrase — moved from IdentityScreen (the account). This is a
             // recovery secret, a place next to the export/import of the backup.
             BackupPhraseCard()
+            ToggleRow(
+                title = stringResource(R.string.backup_with_files),
+                subtitle = filesBytes?.let {
+                    stringResource(R.string.backup_with_files_sub, Formatter.formatShortFileSize(ctx, it))
+                } ?: stringResource(R.string.backup_with_files_sub_unknown),
+                on = withFiles,
+                onChange = { withFiles = it },
+            )
             MinRow(
                 title = stringResource(R.string.backup_export),
                 subtitle = stringResource(R.string.backup_export_sub),
@@ -466,30 +543,6 @@ private fun discardDocument(resolver: ContentResolver, uri: Uri) {
 
 /** SAVE = SAF CreateDocument (to disk); SHARE = FileProvider + ACTION_SEND. */
 private enum class ExportMode { SAVE, SHARE }
-
-/**
- * Read a stream with the ceiling [cap] (by default — [backupCapBytes] from the heap of the
- * process); exceeding → `null`.
- *
- * The ceiling is checked BEFORE writing into the buffer: otherwise the last chunk read
- * would manage to double the buffer exactly at the boundary.
- */
-internal fun readCapped(
-    input: java.io.InputStream,
-    cap: Long = backupCapBytes(Runtime.getRuntime().maxMemory()),
-): ByteArray? {
-    val buf = java.io.ByteArrayOutputStream()
-    val chunk = ByteArray(64 * 1024)
-    var total = 0L
-    while (true) {
-        val n = input.read(chunk)
-        if (n < 0) break
-        total += n
-        if (total > cap) return null
-        buf.write(chunk, 0, n)
-    }
-    return buf.toByteArray()
-}
 
 @Composable
 private fun AcknowledgeDialog(onContinue: () -> Unit, onDismiss: () -> Unit) {

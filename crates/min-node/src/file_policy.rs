@@ -60,6 +60,9 @@ pub const DEFAULT_SLOW_ETA_SECS: u64 = 30 * 60;
 /// (plan §6.1).
 pub const DEFAULT_SENDER_HOLD_SECS: u64 = 30 * 24 * 60 * 60;
 
+/// Default "Keep files": 0, files are kept until the user frees them.
+pub const DEFAULT_KEEP_FILES_SECS: u64 = 0;
+
 /// The device's file limits. Set by the user; Android holds them and pushes
 /// them to the node (`NodeCommand::SetFileLimits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +109,7 @@ impl Default for FileLimits {
             max_download_bytes: DEFAULT_MAX_FILE_BYTES,
             auto_download_bytes: DEFAULT_AUTO_DOWNLOAD_BYTES,
             slow_eta_secs: DEFAULT_SLOW_ETA_SECS,
-            keep_files_secs: 0,
+            keep_files_secs: DEFAULT_KEEP_FILES_SECS,
             sender_hold_secs: DEFAULT_SENDER_HOLD_SECS,
         }
     }

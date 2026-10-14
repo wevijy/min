@@ -69,13 +69,16 @@ fun FileRefChip(
     mine: Boolean,
     live: FileLive?,
     peerReceived: Long?,
+    peerHasIt: Boolean,
+    epoch: Int,
     actions: FileRefActions,
     modifier: Modifier = Modifier,
 ) {
-    val meta by produceState<FileMeta?>(initialValue = null, key1 = fileIdHex) {
+    val meta by produceState<FileMeta?>(initialValue = null, key1 = fileIdHex, key2 = epoch) {
         value = actions.info(fileIdHex)
     }
-    val shown = live ?: meta?.let { FileTransferReducer.fromPull(it.pull) }
+    val shown = live ?: meta?.let { FileTransferReducer.fromStored(it.pull, it.dropped) }
+    val peerHas = peerHasIt || meta?.peerHasIt == true
     val size = meta?.size?.toLong()
     val ctx = LocalContext.current
     val sizeText = size?.let { humanSize(ctx, it) }
@@ -118,7 +121,7 @@ fun FileRefChip(
             }
         }
         if (shown != null) {
-            FileRefState(fileIdHex, shown, size, sizeText, mine, peerReceived, actions)
+            FileRefState(fileIdHex, shown, size, sizeText, mine, peerReceived, peerHas, actions)
         }
     }
 }
@@ -132,19 +135,29 @@ private fun FileRefState(
     sizeText: String?,
     mine: Boolean,
     peerReceived: Long?,
+    peerHas: Boolean,
     actions: FileRefActions,
 ) {
     val percent = size?.takeIf { it > 0 }?.let { (shown.received * 100 / it).toInt().coerceIn(0, 100) } ?: 0
     val secondary = MaterialTheme.minColors.text2
     when (shown.phase) {
-        FilePhase.ASK -> TextButton(onClick = { actions.download(fileIdHex, false) }) {
-            Text(
-                if (shown.received > 0) {
-                    stringResource(R.string.file_continue, percent)
-                } else {
-                    stringResource(R.string.file_download, sizeText.orEmpty())
-                },
-            )
+        FilePhase.ASK -> Column {
+            TextButton(onClick = { actions.download(fileIdHex, false) }) {
+                Text(
+                    when {
+                        shown.received > 0 -> stringResource(R.string.file_continue, percent)
+                        shown.dropped -> stringResource(R.string.file_download_again, sizeText.orEmpty())
+                        else -> stringResource(R.string.file_download, sizeText.orEmpty())
+                    },
+                )
+            }
+            if (shown.dropped) {
+                Text(
+                    text = stringResource(R.string.file_dropped_needs_sender),
+                    color = secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
         }
         FilePhase.DOWNLOADING -> Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -197,14 +210,29 @@ private fun FileRefState(
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(top = 4.dp),
         )
-        FilePhase.WHOLE -> if (mine && peerReceived != null && size != null && size > 0) {
-            Text(
-                text = stringResource(R.string.file_peer_progress, (peerReceived * 100 / size).toInt()),
-                color = secondary,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+        FilePhase.WHOLE -> {
+            val line = when {
+                !mine -> null
+                peerHas -> stringResource(R.string.file_peer_has_it)
+                peerReceived != null && size != null && size > 0 ->
+                    stringResource(R.string.file_peer_progress, (peerReceived * 100 / size).toInt())
+                else -> null
+            }
+            if (line != null) {
+                Text(
+                    text = line,
+                    color = secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
+        FilePhase.GONE -> Text(
+            text = stringResource(R.string.file_gone),
+            color = secondary,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
         FilePhase.DONE -> Unit
     }
 }

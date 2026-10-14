@@ -106,7 +106,7 @@
     <string name="s_net">Сеть</string>
     <string name="s_net_sub">Транспорты, адрес узла, ретранслятор</string>
     <string name="s_data">Данные и память</string>
-    <string name="s_data_sub">Автозагрузка, пределы размера файлов</string>
+    <string name="s_data_sub">Память, автозагрузка, пределы размера файлов</string>
     <string name="s_about">О приложении</string>
     <string name="s_about_sub">Версия, лицензия, наши обязательства</string>
     <string name="s_interface">Интерфейс</string>
@@ -790,4 +790,36 @@
     <string name="data_size_gb">%1$d ГБ</string>
     <string name="data_minutes">%1$d мин</string>
     <string name="data_hours">%1$d ч</string>
+    <!-- TASK-338: память, срок хранения, состояния файла, бэкап с файлами -->
+    <string name="file_download_again">Скачать снова · %1$s</string>
+    <string name="file_dropped_needs_sender">Удалён с устройства; нужен отправитель в сети</string>
+    <string name="file_peer_has_it">Скачано получателем</string>
+    <string name="file_gone">Удалён с устройства</string>
+    <string name="data_storage">Память</string>
+    <string name="data_nothing">Файлов на устройстве нет</string>
+    <string name="data_used">%1$s · файлов: %2$d</string>
+    <string name="data_pinned">Ждут получателей: %1$s</string>
+    <string name="data_pinned_sub">Отправленные файлы, которые получатель ещё не скачал. Хранятся, пока не скачает или не выйдет срок</string>
+    <string name="data_clear_cache">Очистить кэш</string>
+    <string name="data_clear_cache_title">Очистить кэш?</string>
+    <string name="data_clear_cache_sub">Освобождает все файлы, кроме ждущих получателей. Присланный вам файл можно скачать снова, пока отправитель в сети</string>
+    <string name="data_clear_chat_title">Очистить файлы чата %1$s?</string>
+    <string name="data_free_anyway">Освободить всё равно</string>
+    <string name="data_free_anyway_sub">Освобождает и файлы, которые ждут получателей</string>
+    <string name="data_free_anyway_title">Освободить файлы, которые ждут получателей?</string>
+    <string name="data_free_anyway_warn">Получатели, которые ещё не скачали их, уже не получат: копия есть только на этом устройстве.</string>
+    <string name="data_freed">Освобождено %1$s</string>
+    <string name="data_chats">По чатам</string>
+    <string name="data_chat_pinned">%1$s · ждут: %2$s</string>
+    <string name="data_keep">Хранение файлов</string>
+    <string name="data_keep_files">Хранить файлы</string>
+    <string name="data_keep_files_sub">Более старые освобождаются. Присланный вам файл можно скачать снова</string>
+    <string name="data_keep_forever">Всегда</string>
+    <string name="data_hold">Ждать получателя</string>
+    <string name="data_hold_sub">Сколько хранить отправленный файл для получателя, который его не скачал</string>
+    <string name="data_days">%1$d дн.</string>
+    <string name="backup_with_files">Включить файлы</string>
+    <string name="backup_with_files_sub">Добавит %1$s. Без них после восстановления файлы будут удалены с устройства</string>
+    <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с устройства</string>
+    <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
 </resources>

@@ -106,7 +106,7 @@
     <string name="s_net">Network</string>
     <string name="s_net_sub">Transports, node address, relay</string>
     <string name="s_data">Data and storage</string>
-    <string name="s_data_sub">Auto-download, file size limits</string>
+    <string name="s_data_sub">Storage, auto-download, file size limits</string>
     <string name="s_about">About</string>
     <string name="s_about_sub">Version, license, our commitments</string>
     <string name="s_interface">Interface</string>
@@ -781,4 +781,36 @@
     <string name="data_size_gb">%1$d GB</string>
     <string name="data_minutes">%1$d min</string>
     <string name="data_hours">%1$d h</string>
+    <!-- TASK-338: storage, keep-files, file bubble states, backup with files -->
+    <string name="file_download_again">Download again · %1$s</string>
+    <string name="file_dropped_needs_sender">Freed on this device; the sender must be online</string>
+    <string name="file_peer_has_it">Downloaded by the recipient</string>
+    <string name="file_gone">Freed on this device</string>
+    <string name="data_storage">Storage</string>
+    <string name="data_nothing">No files on this device</string>
+    <string name="data_used">%1$s · files: %2$d</string>
+    <string name="data_pinned">Waiting for recipients: %1$s</string>
+    <string name="data_pinned_sub">Sent files a recipient has not downloaded yet. Kept until they do or the wait ends</string>
+    <string name="data_clear_cache">Clear cache</string>
+    <string name="data_clear_cache_title">Clear the cache?</string>
+    <string name="data_clear_cache_sub">Frees every file except those waiting for recipients. A file someone sent you can be downloaded again while they are online</string>
+    <string name="data_clear_chat_title">Clear the files of %1$s?</string>
+    <string name="data_free_anyway">Free anyway</string>
+    <string name="data_free_anyway_sub">Also frees the files waiting for recipients</string>
+    <string name="data_free_anyway_title">Free the files waiting for recipients?</string>
+    <string name="data_free_anyway_warn">Recipients who have not downloaded them yet will not get them: this device holds the only copy.</string>
+    <string name="data_freed">Freed %1$s</string>
+    <string name="data_chats">By chat</string>
+    <string name="data_chat_pinned">%1$s · waiting: %2$s</string>
+    <string name="data_keep">Keeping files</string>
+    <string name="data_keep_files">Keep files</string>
+    <string name="data_keep_files_sub">Older files are freed. A file someone sent you can be downloaded again</string>
+    <string name="data_keep_forever">Forever</string>
+    <string name="data_hold">Wait for a recipient</string>
+    <string name="data_hold_sub">How long a file you sent is kept for a recipient who has not downloaded it</string>
+    <string name="data_days">%1$d d</string>
+    <string name="backup_with_files">Include files</string>
+    <string name="backup_with_files_sub">Adds %1$s. Without them, files show as freed after a restore</string>
+    <string name="backup_with_files_sub_unknown">Without them, files show as freed after a restore</string>
+    <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
 </resources>

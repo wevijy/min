@@ -35,6 +35,8 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
     private var _maxSendBytes by mutableStateOf(load(KEY_MAX_SEND, defaults.maxSendBytes))
     private var _maxDownloadBytes by mutableStateOf(load(KEY_MAX_DOWNLOAD, defaults.maxDownloadBytes))
     private var _slowEtaSecs by mutableStateOf(load(KEY_SLOW_ETA, defaults.slowEtaSecs))
+    private var _keepFilesSecs by mutableStateOf(load(KEY_KEEP_FILES, defaults.keepFilesSecs))
+    private var _senderHoldSecs by mutableStateOf(load(KEY_SENDER_HOLD, defaults.senderHoldSecs))
 
     /** What the node is given and the UI checks against. */
     val limits: FileLimits
@@ -43,6 +45,8 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
             maxDownloadBytes = _maxDownloadBytes,
             autoDownloadBytes = if (_autoDownload) _autoDownloadBytes else 0uL,
             slowEtaSecs = _slowEtaSecs,
+            keepFilesSecs = _keepFilesSecs,
+            senderHoldSecs = _senderHoldSecs,
         )
 
     /** The node's defaults, for the screen's "default" marks. */
@@ -76,6 +80,18 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
         save(KEY_SLOW_ETA, secs)
     }
 
+    /** TASK-338: "Keep files"; 0 keeps them until the user frees them. */
+    fun setKeepFilesSecs(secs: ULong) {
+        _keepFilesSecs = secs
+        save(KEY_KEEP_FILES, secs)
+    }
+
+    /** TASK-338: how long a sent file waits for a recipient that has not downloaded it. */
+    fun setSenderHoldSecs(secs: ULong) {
+        _senderHoldSecs = secs
+        save(KEY_SENDER_HOLD, secs)
+    }
+
     private fun load(key: String, default: ULong): ULong =
         if (prefs.contains(key)) prefs.getLong(key, 0L).toULong() else default
 
@@ -89,6 +105,8 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
         const val KEY_MAX_SEND = "files_max_send_bytes"
         const val KEY_MAX_DOWNLOAD = "files_max_download_bytes"
         const val KEY_SLOW_ETA = "files_slow_eta_secs"
+        const val KEY_KEEP_FILES = "files_keep_secs"
+        const val KEY_SENDER_HOLD = "files_sender_hold_secs"
 
         private val MIB = 1uL shl 20
         private val GIB = 1uL shl 30
@@ -101,5 +119,13 @@ class FileLimitsStore(private val prefs: SharedPreferences, private val defaults
 
         /** "Ask to continue above" choices, seconds. */
         val SLOW_ETA_CHOICES = listOf(10uL * 60uL, 30uL * 60uL, 60uL * 60uL, 3uL * 60uL * 60uL)
+
+        private val DAY = 24uL * 60uL * 60uL
+
+        /** "Keep files" choices, seconds: 3 days, a week, a month, forever (0). */
+        val KEEP_FILES_CHOICES = listOf(3uL * DAY, 7uL * DAY, 30uL * DAY, 0uL)
+
+        /** How long a sent file waits for its recipient, seconds. */
+        val SENDER_HOLD_CHOICES = listOf(7uL * DAY, 30uL * DAY, 90uL * DAY)
     }
 }
