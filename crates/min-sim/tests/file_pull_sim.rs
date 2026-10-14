@@ -516,3 +516,56 @@ async fn a_pull_rides_the_chat_link_the_recipient_raised() {
         "the recipient upgraded its chat Link alone, and the pull rode it"
     );
 }
+
+/// TASK-355: a file under the auto-download threshold starts to download
+/// when its reference arrives, not at the recipient's next outbox tick. The
+/// recipient's tick is a minute, so a pull that waits for it shows a
+/// delay of tens of seconds.
+#[tokio::test(start_paused = true)]
+async fn an_auto_download_starts_when_the_reference_arrives() {
+    let (from, to) = (NodeId(0), NodeId(1));
+    let bytes = 256 * 1024;
+    let scenario = scenario(2, wired_link(10_000_000), from, to, bytes);
+    let config_fn = move |id: NodeId| {
+        let mut c = config(false);
+        if id == to {
+            c.outbox.tick_interval_secs = 60;
+        }
+        c
+    };
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let mut referenced_ms = None;
+    let first_segment_ms = tokio::time::timeout(Duration::from_secs(900), async {
+        loop {
+            let Some((node, at_ms, ev)) = run.next_event().await else {
+                panic!("the run's events closed before the first segment");
+            };
+            if node != to {
+                continue;
+            }
+            match ev {
+                NodeEvent::LxmfReceived {
+                    file_id: Some(_), ..
+                } => referenced_ms = Some(at_ms),
+                NodeEvent::FileTransfer {
+                    status: FileTransferStatus::Progress { .. } | FileTransferStatus::Done,
+                    ..
+                } => break at_ms,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("a segment arrives before the deadline");
+    run.shutdown().await;
+    let referenced_ms = referenced_ms.expect("the reference arrived before its first segment");
+    let wait_ms = first_segment_ms - referenced_ms;
+    assert!(
+        wait_ms < 5_000,
+        "the first segment came {wait_ms} ms after the reference"
+    );
+}

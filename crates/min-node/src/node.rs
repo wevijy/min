@@ -1273,6 +1273,11 @@ pub async fn node_loop<T: Transport>(
         };
 
         client_channel::run_ready(clock, &transport, &events_tx, &mut state).await;
+        // TASK-355: a reference the last turn recorded starts its pull now,
+        // not at the next outbox tick.
+        if state.store.take_file_offered() {
+            file_pull::start_pulls(clock, &my_lxmf_dest, &transport, &events_tx, &mut state).await;
+        }
         state
             .pairs
             .schedule(tokio::time::Instant::now(), state.store.is_locked());

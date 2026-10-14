@@ -253,6 +253,9 @@ pub struct Store {
     /// TASK-303: rows the reads skipped as damaged
     /// ([`Store::unreadable_rows_skipped`]).
     pub(crate) unreadable_rows: std::cell::Cell<u64>,
+    /// TASK-355: a pull was offered since the node last asked
+    /// ([`Store::take_file_offered`]).
+    pub(crate) file_offered: std::cell::Cell<bool>,
 }
 
 /// TASK-170 step 6: what the sidecar files hold, for a store with no file
@@ -463,6 +466,7 @@ impl Store {
             locked: false,
             memory_sidecars: MemorySidecars::default(),
             unreadable_rows: Default::default(),
+            file_offered: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -479,6 +483,7 @@ impl Store {
             locked: false,
             memory_sidecars: MemorySidecars::default(),
             unreadable_rows: Default::default(),
+            file_offered: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -708,6 +713,7 @@ impl Default for Store {
             locked: false,
             memory_sidecars: MemorySidecars::default(),
             unreadable_rows: Default::default(),
+            file_offered: Default::default(),
         }
     }
 }

@@ -166,7 +166,17 @@ impl Store {
                 holder.map(|h| &h[..])
             ],
         )?;
+        if inserted == 1 {
+            self.file_offered.set(true);
+        }
         Ok(inserted == 1)
+    }
+
+    /// TASK-355: whether a pull was offered since the last call. The node
+    /// asks after each step, so a file under the auto-download threshold
+    /// starts when its reference arrives rather than at the next outbox tick.
+    pub fn take_file_offered(&self) -> bool {
+        self.file_offered.take()
     }
 
     /// The pull of `file_id`; `Ok(None)` when there is none.
