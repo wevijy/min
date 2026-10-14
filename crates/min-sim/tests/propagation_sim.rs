@@ -517,3 +517,31 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
         "retry at {retry} ms, failure at {failed} ms: expected one backoff later: {tally:?}"
     );
 }
+
+/// TASK-349: A's upload rides the Link its sync raised to the node, rather
+/// than a Link of its own with an upgrade of its own (≈17 KB on this scene).
+/// The sync ends at t≈35 ms, the upload starts at t≈35 s: the sync's Link is
+/// idle and alive by then, kept so by its keepalive.
+#[test]
+fn the_upload_rides_the_link_the_sync_raised() {
+    let loaded = load_scenario_str(SCENARIO).expect("scenario parses");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("paused runtime");
+    let out = runtime
+        .block_on(run_once(RunOnceArgs {
+            loaded: &loaded,
+            trace: TraceLevel::Off,
+        }))
+        .expect("run");
+    let e2e = out.summary.e2e.expect("workload set ⇒ e2e report present");
+    assert_eq!(e2e.delivery_ratio, 1.0, "the offline message arrives");
+    let a = &out.summary.node_metrics[0];
+    assert_eq!(
+        a.link_pq_upgrade_started, 1,
+        "A upgrades one Link to the node, for the sync and the upload both"
+    );
+    assert_eq!(a.client_link_reused, 1, "the upload rode the sync's Link");
+}

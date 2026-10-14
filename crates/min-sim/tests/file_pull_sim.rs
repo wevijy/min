@@ -20,8 +20,8 @@ use min_node::events::FileTransferStatus;
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
-    spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PktCtx, Scenario, ScheduledAction,
-    ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
+    spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, PktCtx, Scenario,
+    ScheduledAction, ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
 };
 use min_store::files::{TransferState, FILE_READ_MAX};
 use min_store::Store;
@@ -472,5 +472,47 @@ async fn a_part_crosses_a_ring_by_one_arm() {
         short.min(long),
         0,
         "parts on both arms: short {short}, long {long}"
+    );
+}
+
+/// TASK-349: the recipient wrote to the sender first, so its chat Link to the
+/// sender's `lxmf.delivery` is up and upgraded when the file arrives. The
+/// pull goes to the same destination and rides that Link: no second Link,
+/// no second upgrade (≈17 KB a file before).
+#[tokio::test(start_paused = true)]
+async fn a_pull_rides_the_chat_link_the_recipient_raised() {
+    let (from, to) = (NodeId(0), NodeId(1));
+    let bytes = 3 * MIB + 12_345;
+    let mut scenario = scenario(2, wired_link(10_000_000), from, to, bytes);
+    scenario.known_peers = vec![
+        KnownPeer {
+            who: from,
+            peer: to,
+        },
+        KnownPeer {
+            who: to,
+            peer: from,
+        },
+    ];
+    scenario.schedule.push(ScheduledEvent {
+        at_ms: SEND_AT_MS / 3,
+        action: ScheduledAction::Send {
+            who: to,
+            to: from,
+            payload_bytes: 64,
+        },
+    });
+    let mut run = spawn(&scenario, None);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(300), |_, _| {}).await;
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    let recipient = run.nodes[to.0 as usize].metrics.snapshot();
+    run.shutdown().await;
+    assert_eq!(
+        (
+            recipient.link_pq_upgrade_started,
+            recipient.client_link_reused
+        ),
+        (1, 1),
+        "the recipient upgraded its chat Link alone, and the pull rode it"
     );
 }

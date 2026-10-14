@@ -54,6 +54,19 @@ pub(super) async fn open<T: Transport>(
     state: &mut NodeLoopState,
 ) -> Result<[u8; min_packet::LINK_ID_LEN], LinkPqFailure> {
     let name = leg.name();
+    if let Some(link_id) = idle_link(&node_dest, state) {
+        state.client_legs.hold_ready(link_id, leg);
+        if let Some(sink) = events_tx {
+            sink.note_client_link_reused();
+        }
+        info!(
+            node = %hex::encode(node_dest),
+            link_id = %hex::encode(link_id),
+            leg = name,
+            "TASK-349: client leg rides the Link already raised to its node"
+        );
+        return Ok(link_id);
+    }
     match super::pq_upgrade::open_pq_link(
         node_dest,
         leg.pq_leg(),
@@ -74,6 +87,7 @@ pub(super) async fn open<T: Transport>(
     {
         Ok(link_id) => {
             state.client_legs.hold(link_id, leg);
+            state.client_legs.note_raised(node_dest, link_id);
             info!(
                 node = %hex::encode(node_dest),
                 link_id = %hex::encode(link_id),
@@ -91,6 +105,57 @@ pub(super) async fn open<T: Transport>(
             );
             Err(reason)
         }
+    }
+}
+
+/// TASK-349: the Link this node raised to `dest`, if it is upgraded, alive
+/// and carries nothing now. A leg rides such a Link rather than paying for a
+/// Link and an upgrade of its own (≈15 KB). Only an idle Link: each leg's
+/// state is keyed by its Link, one of a kind per Link.
+fn idle_link(
+    dest: &[u8; ADDRESS_LEN],
+    state: &mut NodeLoopState,
+) -> Option<[u8; min_packet::LINK_ID_LEN]> {
+    use crate::link::state::{LinkRole, LinkSecurity, LinkState};
+    let link_id = state.client_legs.raised_to(dest)?;
+    let session = state.link_registry.get(&link_id);
+    let live = session.is_some_and(|s| {
+        s.role == LinkRole::Initiator
+            && s.state == LinkState::Active
+            && matches!(s.pq.security, LinkSecurity::Upgraded(_))
+    });
+    if !live {
+        // Gone, or not upgraded yet: then a leg already waits on it.
+        if session.is_none() && !state.client_legs.is_waiting(&link_id) {
+            state.client_legs.forget_raised(dest);
+        }
+        return None;
+    }
+    let busy = state.client_legs.is_waiting(&link_id)
+        || state.propagation.sync_links.contains_key(&link_id)
+        || state.resources.tracked_uploads.contains_key(&link_id)
+        || state
+            .resources
+            .resource_links
+            .get(&link_id)
+            .is_some_and(|ctx| ctx.has_pending_transfers())
+        || state.file_pulls.carries(&link_id)
+        || state.file_uploads.carries(&link_id)
+        || state.bundles.bundle_pulls.contains_key(&link_id);
+    (!busy).then_some(link_id)
+}
+
+/// TASK-349: run the legs held on Links already upgraded. Called at the
+/// start of each loop turn, so the caller that held a leg has noted its own
+/// state for the Link before the leg acts on it.
+pub(super) async fn run_ready<T: Transport>(
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    for link_id in state.client_legs.take_ready() {
+        on_upgraded(link_id, clock, transport, events_tx, state).await;
     }
 }
 
@@ -148,6 +213,9 @@ pub(super) async fn on_upgraded<T: Transport>(
             send_carry(link_id, dest, envelopes, transport, events_tx, state).await
         }
         ClientLeg::Ratchet { peer_dest, restore } => {
+            // TASK-349: the chat's Link goes to the peer's `lxmf.delivery`,
+            // where a file pull from that peer goes too.
+            state.client_legs.note_raised(peer_dest, link_id);
             start_chat(
                 link_id, peer_dest, restore, clock, transport, events_tx, state,
             )

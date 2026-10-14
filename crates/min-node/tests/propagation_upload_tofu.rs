@@ -71,7 +71,8 @@ const AFTER_REFUSAL_WAIT: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
     /// `SendReceipt::Sending` for our send_id: `client_channel::open` returned
-    /// `Ok`, i.e. the upload leg's `LinkRequest` went out.
+    /// `Ok`, i.e. the upload leg's `LinkRequest` went out or (TASK-349) the
+    /// leg took an upgraded Link already up to the node.
     Sending,
     /// `LinkPqUpgraded` to the configured node address: a key switch.
     Upgraded,
@@ -93,6 +94,8 @@ enum Seen {
 struct Verdict {
     /// Everything relevant A saw after the sync leg had settled, in order.
     seen: Vec<Seen>,
+    /// The sync leg's Link to the node was upgraded while it settled.
+    sync_upgraded: bool,
     /// Envelopes for B in C's store.
     stored_for_bob: usize,
     /// A's queue row for the message after the scene: status and payload
@@ -217,6 +220,7 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
     // offline leg declines with `NodeUnreachable`) and the sync leg's
     // outcome. The auto-sync may name its outcome before the announce event
     // arrives, so both are awaited in one loop.
+    let mut sync_upgraded = false;
     let settle = async {
         let (mut announced, mut synced) = (false, false);
         while !(announced && synced) {
@@ -224,6 +228,9 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
                 Some(NodeEvent::AnnounceReceived {
                     destination_hash, ..
                 }) if destination_hash == node_addr => announced = true,
+                Some(NodeEvent::LinkPqUpgraded { peer, .. }) if peer == node_addr => {
+                    sync_upgraded = true
+                }
                 Some(NodeEvent::PropagationSyncState { status }) if is_terminal(&status) => {
                     synced = true
                 }
@@ -311,6 +318,7 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
 
     Verdict {
         seen,
+        sync_upgraded,
         stored_for_bob,
         outbox,
     }
@@ -382,9 +390,11 @@ async fn a_node_whose_address_is_not_its_mldsa_key_gets_no_upload() {
 
 /// Control: the same node, the same bound identity, exactly one lever changed
 /// — A is pointed at C's own storage address. The envelope must arrive, and
-/// it must go after the key switch: `Sending` (the upload leg's `LinkRequest`
-/// left), then `Upgraded`, then `StoredOnNode`. Without the ordered upgrade a
-/// green arm could mean the path never ran.
+/// it must go after the key switch. TASK-349: the upload rides the Link the
+/// sync leg raised and upgraded while it settled, so the switch is that one:
+/// `Upgraded` during the settle, then `Sending`, then `StoredOnNode`, and no
+/// second switch. Without the upgrade seen a green arm could mean the path
+/// never ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_node_at_its_own_address_gets_the_upload() {
     let v = upload_scene(false).await;
@@ -400,17 +410,16 @@ async fn the_same_node_at_its_own_address_gets_the_upload() {
         "the right address is not refused: {:?}",
         v.seen
     );
+    assert!(
+        v.sync_upgraded,
+        "proof of execution: the sync leg's Link to the node was upgraded"
+    );
     let at = |wanted: &Seen| v.seen.iter().position(|s| s == wanted);
-    let sending = at(&Seen::Sending).expect("the upload leg requested its Link");
-    let upgraded = v.seen[sending..]
-        .iter()
-        .position(|s| *s == Seen::Upgraded)
-        .map(|i| sending + i)
-        .expect("proof of execution: a key switch after the upload leg's LinkRequest");
+    let sending = at(&Seen::Sending).expect("the upload leg took its Link");
     let stored = at(&Seen::StoredOnNode).expect("the node's verdict reached A");
     assert!(
-        sending < upgraded && upgraded < stored,
-        "the envelope went after the key switch: {:?}",
+        sending < stored && !v.seen.contains(&Seen::Upgraded),
+        "the envelope rode the sync's upgraded Link, with no switch of its own: {:?}",
         v.seen
     );
     assert_eq!(

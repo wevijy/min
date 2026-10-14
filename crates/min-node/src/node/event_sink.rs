@@ -534,6 +534,13 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-349: a client leg rode a Link already raised and upgraded.
+    pub fn note_client_link_reused(&self) {
+        self.metrics
+            .client_link_reused
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// TASK-170 §5: a live group message did not open; counted by kind.
     pub fn note_group_decrypt_failed(&self, err: &min_ratchet::RatchetError) {
         use min_ratchet::{DecryptFailure, RatchetError};

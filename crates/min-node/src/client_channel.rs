@@ -191,12 +191,47 @@ impl ClientLeg {
 #[derive(Default)]
 pub struct ClientLegs {
     legs: HashMap<[u8; LINK_ID_LEN], ClientLeg>,
+    /// TASK-349: the Link this node last raised to each destination — the
+    /// one a later leg to it may ride instead of raising and upgrading its
+    /// own. Whether it still lives is the registry's answer, not this map's.
+    raised: HashMap<[u8; ADDRESS_LEN], [u8; LINK_ID_LEN]>,
+    /// TASK-349: legs held on a Link already upgraded, to run at the start of
+    /// the loop's next turn — after the caller that held them has noted its
+    /// own state for the Link.
+    ready: Vec<[u8; LINK_ID_LEN]>,
 }
 
 impl ClientLegs {
     /// `leg` waits for the upgrade of `link_id`.
     pub fn hold(&mut self, link_id: [u8; LINK_ID_LEN], leg: ClientLeg) {
         self.legs.insert(link_id, leg);
+    }
+
+    /// TASK-349: `leg` rides `link_id`, upgraded already; it runs on the
+    /// loop's next turn ([`Self::take_ready`]).
+    pub fn hold_ready(&mut self, link_id: [u8; LINK_ID_LEN], leg: ClientLeg) {
+        self.legs.insert(link_id, leg);
+        self.ready.push(link_id);
+    }
+
+    /// TASK-349: the Links whose legs are due to run, removed.
+    pub fn take_ready(&mut self) -> Vec<[u8; LINK_ID_LEN]> {
+        std::mem::take(&mut self.ready)
+    }
+
+    /// TASK-349: this node raised `link_id` to `dest`.
+    pub fn note_raised(&mut self, dest: [u8; ADDRESS_LEN], link_id: [u8; LINK_ID_LEN]) {
+        self.raised.insert(dest, link_id);
+    }
+
+    /// TASK-349: the Link this node last raised to `dest`, live or not.
+    pub fn raised_to(&self, dest: &[u8; ADDRESS_LEN]) -> Option<[u8; LINK_ID_LEN]> {
+        self.raised.get(dest).copied()
+    }
+
+    /// TASK-349: the Link raised to `dest` is gone; forget it.
+    pub fn forget_raised(&mut self, dest: &[u8; ADDRESS_LEN]) {
+        self.raised.remove(dest);
     }
 
     /// The action of `link_id`, removed: it runs once, whether it runs

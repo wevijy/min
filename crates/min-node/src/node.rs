@@ -1272,6 +1272,7 @@ pub async fn node_loop<T: Transport>(
             }
         };
 
+        client_channel::run_ready(clock, &transport, &events_tx, &mut state).await;
         state
             .pairs
             .schedule(tokio::time::Instant::now(), state.store.is_locked());
