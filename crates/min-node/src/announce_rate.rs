@@ -396,6 +396,12 @@ impl IncomingPerSourceLimiter {
     pub fn tracked_originators(&self) -> usize {
         self.originators.len()
     }
+
+    /// Cards credited to `originator` in its live window.
+    #[cfg(test)]
+    pub fn originator_charges(&self, originator: &[u8; ADDRESS_LEN]) -> u32 {
+        self.originators.get(originator).map_or(0, |b| b.count)
+    }
 }
 
 /// `ANNOUNCE-LIMITER-DROPS-INSTEAD-OF-HOLDING`, verify-budget remnant:

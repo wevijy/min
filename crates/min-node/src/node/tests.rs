@@ -10031,6 +10031,35 @@ mod pair_carry_direct_tests {
         assert_eq!(scene.metrics.snapshot().pair_dead, 1, "a fresh stamp");
     }
 
+    /// TASK-343: B's one announce heard twice (UDP and TCP) is one
+    /// `AnnounceReceived` and one card credited to B, not two.
+    #[tokio::test]
+    async fn an_announce_heard_twice_is_received_once() {
+        let mut scene = Scene::new();
+        let now = Clock::real().unix_secs();
+        scene.bob_announces(now - 10, 0x01).await;
+        scene.bob_announces(now - 10, 0x01).await;
+        let mut received = 0;
+        while let Ok(ev) = scene._events.try_recv() {
+            if matches!(ev, NodeEvent::AnnounceReceived { .. }) {
+                received += 1;
+            }
+        }
+        assert_eq!(received, 1, "a copy is not a second announce");
+        let charged = scene
+            .state
+            .announce
+            .announce_per_source_rl
+            .originator_charges(&scene.bob_dest.hash);
+        assert_eq!(charged, 1, "a copy is not a second card");
+        // A new announce of B, the same second: news again.
+        scene.bob_announces(now - 10, 0x02).await;
+        let fresh = std::iter::from_fn(|| scene._events.try_recv().ok())
+            .filter(|ev| matches!(ev, NodeEvent::AnnounceReceived { .. }))
+            .count();
+        assert_eq!(fresh, 1, "another blob is another announce");
+    }
+
     /// §7.3: a frame on an upgraded Link that proved B is life; on a
     /// classic Link nothing names B.
     #[tokio::test]

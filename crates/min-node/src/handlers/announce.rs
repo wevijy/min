@@ -384,7 +384,12 @@ pub fn handle_incoming_announce(
                 app_data_len = announce.app_data.len(),
                 "announce received"
             );
-            if let Some(s) = store {
+            // TASK-343: the same card arrives over each interface that hears it (UDP
+            // and TCP, milliseconds apart). The copy passed verify above, so it may
+            // still answer a path request (the caller's PKT-F15), but it is not
+            // news: it neither touches the store nor the path.
+            let repeat = table.already_heard(announce);
+            if let (Some(s), false) = (store, repeat) {
                 // ANNOUNCE-A2: we persist in the form in which we know the peer. After
                 // A5 the profile card is always core-only (64 B) — not a loss: the hybrid
                 // arrives in the bundle, while a core-only upsert by construction cannot
@@ -417,11 +422,14 @@ pub fn handle_incoming_announce(
             // while `PathTable::gc` compares it with `clock.now()` — that is, with the
             // virtual one. The `Clock` invariant ("under Virtual ALL the node's mono values
             // come from `clock.now()`") was violated here.
-            table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs(clock));
+            if !repeat {
+                table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs(clock));
+            }
             Some(AnnounceOutcome {
                 destination_hash: announce.destination_hash,
                 identity_hash,
                 app_data: announce.app_data.clone(),
+                repeat,
             })
         }
         Err(e) => {

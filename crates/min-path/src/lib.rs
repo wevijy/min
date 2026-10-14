@@ -367,6 +367,19 @@ impl PathTable {
         self.by_destination.get(destination_hash).map(|r| &r.entry)
     }
 
+    /// `packet` is an announce this table has already accepted: the same
+    /// emission stamp and a blob already heard with it. Such a copy is the
+    /// one announce arriving a second time (another interface, another
+    /// neighbour), not news (TASK-343; RNS drops it by the same blob,
+    /// `Transport.py:1744-1817`).
+    pub fn already_heard(&self, packet: &AnnouncePacket) -> bool {
+        self.by_destination
+            .get(&packet.destination_hash)
+            .is_some_and(|r| {
+                r.emitted == announce_emitted(packet) && r.blobs.contains(&packet.random_hash)
+            })
+    }
+
     /// The emission stamp of the announce the path of `destination_hash` was
     /// last accepted by: what a fresh announce of it has to exceed.
     pub fn emitted(&self, destination_hash: &[u8; ADDRESS_LEN]) -> Option<u64> {

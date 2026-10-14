@@ -31,6 +31,10 @@ pub struct AnnounceOutcome {
     pub identity_hash: Option<[u8; ADDRESS_LEN]>,
     /// The announce `app_data` as received.
     pub app_data: Vec<u8>,
+    /// TASK-343: a verified copy of an announce already accepted (the same
+    /// card heard over a second interface). Nothing was recorded for it; the
+    /// receiver acts on it only where a copy carries news of its own.
+    pub repeat: bool,
 }
 
 /// Result of `handle_incoming_data`. Contains the PROOF bytes to send back

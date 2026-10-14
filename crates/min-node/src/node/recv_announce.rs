@@ -119,10 +119,13 @@ pub(super) async fn on_announce<T: Transport>(
         // and the victim's real card was dropped for
         // 60 s. The reference counts it the same way.
         // (`Transport.py:1676-1679`).
-        state
-            .announce
-            .announce_per_source_rl
-            .charge_originator(outcome.destination_hash, clock.now());
+        // TASK-343: a copy of a card already credited is not a second card.
+        if !outcome.repeat {
+            state
+                .announce
+                .announce_per_source_rl
+                .charge_originator(outcome.destination_hash, clock.now());
+        }
         // P0: announce is the only path that grows the table,
         // so it is also the only source of cap evictions.
         // We sync right here (rather than on the 60 s gc tick),
@@ -186,6 +189,19 @@ pub(super) async fn on_announce<T: Transport>(
                     .pending_secure_establish
                     .insert(outcome.destination_hash, tokio::time::Instant::now());
             }
+        }
+        // TASK-343: everything below reacts to the peer's news (it is back, its
+        // card changed), and a copy of the card carries none: the original
+        // already did all of it. Above stand the waits a copy may still end.
+        // On the stand each announce came twice, over UDP and over TCP: 64
+        // pairs in 126 min, each a second `AnnounceReceived`, queue redrive
+        // and limiter charge.
+        if outcome.repeat {
+            tracing::debug!(
+                destination = %hex::encode(outcome.destination_hash),
+                "announce heard again — a copy, no news"
+            );
+            return;
         }
         // MSGR-DELIVERY (SIM-FIND-8): the peer is back on
         // the network ⇒ its queue rows become
