@@ -71,7 +71,10 @@ const LXMF_HEADER_LEN: usize = 2 * ADDRESS_LEN + 64;
 ///
 /// TASK-234: the burst names its Welcome forwarders, 3 addresses of 24 B in
 /// one bin with a 2 B header: +74 B (2393 → 2467).
-const OWNER_BURST_WIRE_B: usize = 2467;
+///
+/// TASK-348: a single packet leaves the LXMF destination to its header,
+/// −24 B (2467 → 2443).
+const OWNER_BURST_WIRE_B: usize = 2443;
 
 struct MockTransport {
     broadcasts: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -115,7 +118,12 @@ fn lxmf_dest(public: &PublicIdentity) -> [u8; ADDRESS_LEN] {
 /// What `send_opportunistic` puts on the air for one signed LXMF — the same
 /// formula as `on_the_wire` in `group_meta_wire_shape.rs`.
 fn on_the_wire(recipient: &PublicIdentity, dest: [u8; ADDRESS_LEN], signed_lxmf: &[u8]) -> Vec<u8> {
-    let envelope = min_crypto::pair_envelope::seal(recipient, &[0x5E; 32], signed_lxmf);
+    // TASK-348: without the destination the packet header names.
+    let envelope = min_crypto::pair_envelope::seal(
+        recipient,
+        &[0x5E; 32],
+        min_lxmf::opportunistic_body(signed_lxmf),
+    );
     DataPacket::new(dest, envelope, CONTEXT_NONE).to_bytes()
 }
 

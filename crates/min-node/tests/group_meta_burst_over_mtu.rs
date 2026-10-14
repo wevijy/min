@@ -65,7 +65,8 @@ fn burst_wire_len(welcome_len: usize, commit_len: usize) -> usize {
         &[dest; min_lxmf::WELCOME_FORWARDERS],
     )
     .expect("fits the cap");
-    let envelope = seal_under_pair(&recipient.public(), &lxmf);
+    // TASK-348: without the destination the packet header names.
+    let envelope = seal_under_pair(&recipient.public(), min_lxmf::opportunistic_body(&lxmf));
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()
         .len()
@@ -91,8 +92,9 @@ fn add_burst_never_fits_one_packet() {
     // GROUP-BURST-ANCHOR-FROM-RATCHET-TREE: 123 B less than with the owner
     // anchor this measurement used to carry (2031 / 3387). TASK-170 step 6d:
     // sealed under a pair, as the send path is, +8 B of pair hint. TASK-234:
-    // +74 B for the named forwarders (3 × 24 B in one bin).
-    assert_eq!((b2, b6), (1990, 3346), "burst on the wire: 2 / 6 members");
+    // +74 B for the named forwarders (3 × 24 B in one bin). TASK-348: −24 B,
+    // the LXMF destination left to the packet header (1990 / 3346 before).
+    assert_eq!((b2, b6), (1966, 3322), "burst on the wire: 2 / 6 members");
     assert!(
         b2 > budget * 4,
         "the minimal burst of {b2} B must be a multiple over the budget {budget}",

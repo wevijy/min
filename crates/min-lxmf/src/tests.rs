@@ -28,6 +28,26 @@ fn build_then_parse_then_verify_roundtrip() {
     verify(&msg, &alice.public(), &wire).unwrap();
 }
 
+/// TASK-348: the opportunistic body drops the destination, and the
+/// destination the packet names brings the message back whole; another
+/// destination fails the signature.
+#[test]
+fn an_opportunistic_body_comes_back_by_its_packet_destination() {
+    let alice = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let bob_dest = make_dest(&bob.public());
+    let wire = build(&alice, bob_dest, 1_700_000_000.5, b"hello, bob");
+
+    let body = opportunistic_body(&wire);
+    assert_eq!(body.len(), wire.len() - DESTINATION_LEN);
+    let back = from_opportunistic(&bob_dest, body);
+    assert_eq!(back, wire);
+    verify(&parse(&back).unwrap(), &alice.public(), &back).unwrap();
+
+    let elsewhere = from_opportunistic(&make_dest(&alice.public()), body);
+    assert!(verify(&parse(&elsewhere).unwrap(), &alice.public(), &elsewhere).is_err());
+}
+
 /// PROD-WIRE-TS-GUARD: a NaN/±Inf wire timestamp is normalized to 0.0 on parse
 /// (otherwise `(ts*1000.0) as i64` would give 0/i64::MAX and break sorting). verify
 /// passes — the guard touches only the field, not the signed bytes.

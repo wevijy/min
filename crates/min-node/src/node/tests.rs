@@ -68,7 +68,7 @@ fn seal_under_scene_pair(
         },
         now,
     );
-    min_crypto::pair_envelope::seal(recipient, &seed, wire)
+    min_crypto::pair_envelope::seal(recipient, &seed, min_lxmf::opportunistic_body(wire))
 }
 
 /// `QUEUE-1`: the queue of held sends lost messages silently in TWO
@@ -6514,7 +6514,7 @@ mod group_meta_resource_push {
                 (*id == pair_id(&seed)).then(|| Zeroizing::new(seed))
             })
             .expect("B opens under the pair");
-            assert_eq!(opened.plaintext, wire);
+            assert_eq!(opened.plaintext, min_lxmf::opportunistic_body(&wire));
         }
 
         /// §7.1: no prekey and no confirmed pair ⇒ the send waits for B's

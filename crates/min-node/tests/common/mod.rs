@@ -304,7 +304,11 @@ pub fn seal_under_scene_pair(
     plaintext: &[u8],
 ) -> min_packet::DataPacket {
     let to = lxmf_delivery(recipient);
-    let token = min_crypto::pair_envelope::seal(recipient, &scene_pair_seed(from, &to), plaintext);
+    let token = min_crypto::pair_envelope::seal(
+        recipient,
+        &scene_pair_seed(from, &to),
+        min_lxmf::opportunistic_body(plaintext),
+    );
     min_packet::DataPacket::new(to, token, min_packet::CONTEXT_NONE)
 }
 
@@ -386,7 +390,8 @@ pub fn group_meta_messages(
         }) else {
             continue;
         };
-        let wire = opened.plaintext;
+        let wire =
+            min_lxmf::from_opportunistic(&lxmf_delivery(&recipient.public()), &opened.plaintext);
         let Ok(parsed) = min_lxmf::parse(&wire) else {
             continue;
         };

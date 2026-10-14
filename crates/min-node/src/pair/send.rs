@@ -56,9 +56,12 @@ pub(crate) fn seal_for_peer(
     let confirmed = registry
         .outbound_confirmed(&target.dest, now)
         .map(|pair| (pair.seed.clone(), pair.established_at));
+    // TASK-348: a packet under the pair carries the LXMF without the
+    // destination its header names; the receiver puts it back.
+    let body = min_lxmf::opportunistic_body(signed_lxmf);
     if let Some((seed, established_at)) = &confirmed {
         if now.saturating_sub(*established_at) < PREKEY_ROTATION_PERIOD_SECS {
-            let envelope = pair_envelope::seal(target.identity, seed, signed_lxmf);
+            let envelope = pair_envelope::seal(target.identity, seed, body);
             return PeerSeal::Packet(envelope, seed.clone());
         }
     }
@@ -67,7 +70,7 @@ pub(crate) fn seal_for_peer(
     }
     match confirmed {
         Some((seed, _)) => {
-            let envelope = pair_envelope::seal(target.identity, &seed, signed_lxmf);
+            let envelope = pair_envelope::seal(target.identity, &seed, body);
             PeerSeal::Packet(envelope, seed)
         }
         None => PeerSeal::NeedsBundle,
@@ -258,12 +261,14 @@ mod tests {
             }
         }
 
-        /// Open a one-packet envelope as Bob, holding `seed`.
+        /// Open a one-packet envelope as Bob, holding `seed`, and put back the
+        /// destination its packet names, as the receiver does (TASK-348).
         fn open_packet(&self, packet: &[u8], seed: &[u8; PAIR_SEED_LEN]) -> Vec<u8> {
             let seed = *seed;
-            pair_envelope::open(&self.bob, packet, |_| Some(Zeroizing::new(seed)))
+            let body = pair_envelope::open(&self.bob, packet, |_| Some(Zeroizing::new(seed)))
                 .expect("the packet opens under the pair")
-                .plaintext
+                .plaintext;
+            min_lxmf::from_opportunistic(&DEST, &body)
         }
 
         fn confirm(&mut self, seed: &[u8; PAIR_SEED_LEN]) {

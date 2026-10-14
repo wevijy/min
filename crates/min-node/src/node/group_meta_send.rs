@@ -12,11 +12,12 @@ use super::*;
 /// overrun the budget exactly on its last fragments.
 ///
 /// The number is measured by an instrument, not derived: `build_group_meta_frag` with a chunk of
-/// 1/100/200 B gives 165 B of overhead at small `index`/`total`, 167 at `u8`-large ones
-/// (measurement 2026-09-02), and 169 at `index`/`total` from 256. The test pins it
+/// 1/100/200 B gives 141 B of overhead at small `index`/`total`, 143 at `u8`-large ones, and 145
+/// at `index`/`total` from 256 (measurement 2026-10-14; 24 B more each before TASK-348, when the
+/// fragment carried its destination). The test pins it
 /// `tests/wire_group_meta_budget.rs::group_meta_frag_chunk_is_the_exact_boundary`
 /// — not by repeating the arithmetic, but by assembling a real packet at the boundary.
-pub(super) const GROUP_META_FRAG_LXMF_OVERHEAD: usize = 169;
+pub(super) const GROUP_META_FRAG_LXMF_OVERHEAD: usize = 145;
 
 /// How many bytes of the original signed wire one fragment carries. It is computed from the
 /// originator's budget, not written as a literal: a change of address width or of the AEAD suite
@@ -487,7 +488,11 @@ pub(super) async fn send_group_meta_segmented<T: Transport>(
             total as u16,
             chunk,
         );
-        let envelope = min_crypto::pair_envelope::seal(recipient_pub, pair_seed, &frag);
+        let envelope = min_crypto::pair_envelope::seal(
+            recipient_pub,
+            pair_seed,
+            min_lxmf::opportunistic_body(&frag),
+        );
         let wire = DataPacket::new(dest_hash, envelope, min_packet::CONTEXT_NONE).to_bytes();
         packets.extend(min_packet::compute_packet_hash(&wire));
         // The distinguisher of the split itself: if even one fragment went beyond the budget, the

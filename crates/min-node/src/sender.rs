@@ -197,8 +197,8 @@ mod tests {
     /// `PKT-F12`. The single-packet budget under the pair, measured by assembly, and
     /// not derived by a formula: the packet overhead is exactly
     /// [`mtu::HEADER_MINSIZE_SINGLE`] plus [`mtu::SINGLE_ENVELOPE_OVERHEAD`]
-    /// (envelope v3, TASK-170 §4), the empty LXMF body is 127 B, so 240 bytes
-    /// remain for the text.
+    /// (envelope v3, TASK-170 §4), and the empty LXMF goes as 103 B without the
+    /// destination its packet names (TASK-348; 127 B and 240 B of text before).
     #[test]
     fn single_packet_text_budget_is_measured() {
         let alice = PrivateIdentity::generate();
@@ -208,23 +208,31 @@ mod tests {
 
         let build = |text: &[u8]| {
             let lxmf = min_lxmf::build_with_fields(&alice, bob_dest.hash, 1.0, text, None, None);
-            let token = min_crypto::pair_envelope::seal(&bob.public(), &seed, &lxmf);
+            let token = min_crypto::pair_envelope::seal(
+                &bob.public(),
+                &seed,
+                min_lxmf::opportunistic_body(&lxmf),
+            );
             DataPacket::new(bob_dest.hash, token, min_packet::CONTEXT_NONE).to_bytes()
         };
 
         // The packet overhead does not depend on the text length.
         let empty_lxmf = min_lxmf::build_with_fields(&alice, bob_dest.hash, 1.0, b"", None, None);
-        assert_eq!(empty_lxmf.len(), 127, "empty LXMF body");
+        let empty_body = min_lxmf::opportunistic_body(&empty_lxmf).len();
+        assert_eq!(empty_body, 103, "empty LXMF body without its destination");
         assert_eq!(
-            build(b"").len() - empty_lxmf.len(),
+            build(b"").len() - empty_body,
             mtu::HEADER_MINSIZE_SINGLE + mtu::SINGLE_ENVELOPE_OVERHEAD,
         );
 
-        // The text boundary — where the wire hits the relay-safe budget.
-        let text_max = mtu::ENCRYPTED_MDU - empty_lxmf.len();
-        assert_eq!(text_max, 240);
-        assert_eq!(build(&vec![b'x'; text_max]).len(), mtu::ORIGINATOR_WIRE_MAX);
-        assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max])).is_ok());
+        // The text boundary — where the wire hits the relay-safe budget. Found by
+        // search: past 255 B the text's msgpack prefix grows by a byte, so
+        // `ENCRYPTED_MDU - empty_body` would overshoot it.
+        let text_max = (0..mtu::ENCRYPTED_MDU)
+            .take_while(|&n| mtu::ensure_relayable(&build(&vec![b'x'; n])).is_ok())
+            .last()
+            .expect("an empty text fits");
+        assert_eq!(text_max, 263);
         assert!(mtu::ensure_relayable(&build(&vec![b'x'; text_max + 1])).is_err());
     }
 }

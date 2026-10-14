@@ -14,6 +14,7 @@
 //! The measurement mirrors the real send path of the group app-msg
 //! (`NodeCommand::SendGroupMessage` → `send_opportunistic`):
 //!   build_mls_app_msg(me, dest, ts, group_id, ciphertext)
+//!     → min_lxmf::opportunistic_body(·)   // TASK-348: without the destination
 //!     → min_crypto::pair_envelope::seal(recipient_pub, seed, ·) // v3 envelope
 //!     → DataPacket::new(dest, envelope, CONTEXT_NONE).to_bytes()
 //!
@@ -31,11 +32,11 @@ use min_identity::{Destination, PrivateIdentity, PublicIdentity, ADDRESS_LEN};
 use min_node::group::app::GROUP_APP_HEADER_LEN;
 use min_packet::{mtu, DataPacket, CONTEXT_NONE};
 
-/// LXMF header: `destination_hash ‖ source_hash ‖ ed25519_signature`.
+/// LXMF header as a single packet carries it: `source_hash ‖ ed25519_signature`;
+/// the destination is the packet header's (TASK-348).
 /// Assembled from the public constants of `min-lxmf` — `HEADER_LEN` itself is private, and
-/// repeating '112' as a literal would lose the link to the width of the address.
-const LXMF_HEADER_LEN: usize =
-    min_lxmf::DESTINATION_LEN + min_lxmf::DESTINATION_LEN + min_lxmf::SIGNATURE_LEN;
+/// repeating '88' as a literal would lose the link to the width of the address.
+const LXMF_HEADER_LEN: usize = min_lxmf::DESTINATION_LEN + min_lxmf::SIGNATURE_LEN;
 
 /// openmls 0.8 generates a `group_id` of 16 B length (`GroupId::random`).
 /// It is exactly 16, not the 32 from the doc comment of `min-lxmf`: the length goes into the
@@ -63,7 +64,7 @@ fn wire_len_for_ciphertext(ct_len: usize) -> usize {
     let ciphertext = vec![0xA7u8; ct_len];
 
     let lxmf = min_lxmf::build_mls_app_msg(&sender, dest, 1_700_000_000.0, &group_id, &ciphertext);
-    let envelope = identity_encrypt(&recipient.public(), &lxmf);
+    let envelope = identity_encrypt(&recipient.public(), min_lxmf::opportunistic_body(&lxmf));
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()
         .len()
@@ -112,7 +113,7 @@ fn group_app_msg_wire_overhead_is_measured() {
             mtu::SINGLE_ENVELOPE_OVERHEAD,
             LXMF_HEADER_LEN
         ),
-        (27, 81, 112),
+        (27, 81, 88),
         "components of the overheads",
     );
     assert_eq!(
@@ -125,16 +126,17 @@ fn group_app_msg_wire_overhead_is_measured() {
     // below about the text ceiling shifts too, so they are pinned here, not in a comment.
     assert_eq!(
         (ovh_lo, ovh_hi),
-        (275, 276),
+        (251, 252),
         "overheads over the CIPHERTEXT (bin8 / bin16)",
     );
     assert_eq!(msgpack_frame, 55, "msgpack frame fields[0xFD]+group_id");
 }
 
 /// The rule 'text + overhead': is it confirmed, and at what length.
-/// `wire = text + GROUP_APP_HEADER_LEN(9) + MLS(145..=146) + ovh(275..=276)`;
-/// up to envelope v3 (TASK-170 §4) — `text + 421`, up to the header of the live
-/// message (TASK-170 §5) — `text + 412`.
+/// `wire = text + GROUP_APP_HEADER_LEN(9) + MLS(145..=146) + ovh(251..=252)`;
+/// with the destination inside (up to TASK-348) — `text + 429`, up to envelope v3
+/// (TASK-170 §4) — `text + 421`, up to the header of the live message (TASK-170 §5) —
+/// `text + 412`.
 #[test]
 fn plaintext_to_wire_rule_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
@@ -146,18 +148,19 @@ fn plaintext_to_wire_rule_is_measured() {
     let rule_high = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX + ovh_bin16;
 
     assert_eq!(
-        rule_low, 429,
-        "\"text + 429\" holds for a SHORT text (ct ≤ 255 ⇒ bin8)",
+        rule_low, 405,
+        "\"text + 405\" holds for a SHORT text (ct ≤ 255 ⇒ bin8)",
     );
     assert_eq!(
-        rule_high, 431,
-        "for a long text the rule gives 431, not 429 — the divergence is real",
+        rule_high, 407,
+        "for a long text the rule gives 407, not 405 — the divergence is real",
     );
 
-    // 'hello mesh' (10 B): 431 B up to envelope v3, 422 B up to the header; the header of
-    // `group_wire_size_gate.rs` once claimed 432.
+    // 'hello mesh' (10 B): 439 B with the destination inside (up to TASK-348), 431 B up to
+    // envelope v3, 422 B up to the header; the header of `group_wire_size_gate.rs` once
+    // claimed 432.
     let hello_mesh = 10 + rule_low;
-    assert_eq!(hello_mesh, 439, "\"hello mesh\" = 439 B on the wire");
+    assert_eq!(hello_mesh, 415, "\"hello mesh\" = 415 B on the wire");
 }
 
 /// The ceiling of open text that still travels in ONE packet, and how much room
@@ -165,7 +168,11 @@ fn plaintext_to_wire_rule_is_measured() {
 #[test]
 fn single_packet_text_budget_is_measured() {
     let ovh_bin8 = wire_len_for_ciphertext(255) - 255;
-    let per_msg = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN + ovh_bin8;
+    // At this length MLS takes its upper overhead: the content (header + text) is past
+    // 63 B, and its varint length prefix grows to two bytes. With the lower one the
+    // ceiling reads 70, a byte the real group session does not give
+    // (`group_wire_size_gate.rs` searches it with a live MLS session).
+    let per_msg = GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX + ovh_bin8;
 
     // The sender's budget: the packet must survive a relay (HEADER_1 → HEADER_2
     // adds transport_id), therefore the ceiling is 475, not 500.
@@ -174,14 +181,15 @@ fn single_packet_text_budget_is_measured() {
 
     let max_text = budget - per_msg;
     assert_eq!(
-        max_text, 46,
-        "text ceiling in one packet — 46 B (54 before envelope v3, 63 before the TASK-170 header)",
+        max_text, 69,
+        "text ceiling in one packet — 69 B (46 with the destination inside, before TASK-348; \
+         54 before envelope v3, 63 before the TASK-170 header)",
     );
 
-    // The check is not by arithmetic but by assembly: 46 B of text fit, 47 do not.
-    let fits = wire_len_for_ciphertext(max_text + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
+    // The check is not by arithmetic but by assembly: 69 B of text fit, 70 do not.
+    let fits = wire_len_for_ciphertext(max_text + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX);
     let overflows =
-        wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MIN);
+        wire_len_for_ciphertext(max_text + 1 + GROUP_APP_HEADER_LEN + MLS_APP_OVERHEAD_MAX);
     assert!(
         mtu::ensure_relayable(&vec![0u8; fits]).is_ok(),
         "{max_text} B of text ({fits} B wire) must fit the budget",
@@ -192,7 +200,7 @@ fn single_packet_text_budget_is_measured() {
         max_text + 1,
     );
 
-    // 54 bytes — that is less than one chat line. That is exactly why
+    // 69 bytes — that is less than one chat line. That is exactly why
     // 'the excess is visible but not removed' = a blocker of interop with RNS nodes
     // (LoRa/RNode, hard MTU 500), and not a cosmetic issue.
     assert!(

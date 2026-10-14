@@ -50,6 +50,24 @@ pub(crate) fn signed_part_bytes(
     buf
 }
 
+/// TASK-348: what a single packet to the recipient carries of `wire` — all
+/// but the destination hash, which the packet's own header already names.
+/// As in LXMF (`LXMessage.py:631`, `self.packed[DESTINATION_LENGTH:]` for an
+/// opportunistic packet); 24 bytes is half a short text in a group packet.
+pub fn opportunistic_body(wire: &[u8]) -> &[u8] {
+    wire.get(DESTINATION_LEN..).unwrap_or_default()
+}
+
+/// TASK-348: the wire back from [`opportunistic_body`] and the destination
+/// the packet was addressed to (`LXMRouter.py:2324-2333`). The signature
+/// covers the destination, so a packet re-addressed on its way fails it.
+pub fn from_opportunistic(destination_hash: &[u8; DESTINATION_LEN], body: &[u8]) -> Vec<u8> {
+    let mut wire = Vec::with_capacity(DESTINATION_LEN + body.len());
+    wire.extend_from_slice(destination_hash);
+    wire.extend_from_slice(body);
+    wire
+}
+
 pub(crate) fn assemble_signed_wire(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],

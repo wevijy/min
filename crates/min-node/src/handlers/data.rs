@@ -222,6 +222,9 @@ pub fn handle_incoming_data_paired(
     else {
         return out;
     };
+    // TASK-348: the packet carried the LXMF without the destination its
+    // header names; it opened only for ours.
+    let plaintext = min_lxmf::from_opportunistic(my_lxmf_dest_hash, &plaintext);
 
     let lxmf = match min_lxmf::parse(&plaintext) {
         Ok(m) => m,

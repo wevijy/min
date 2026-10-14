@@ -231,7 +231,8 @@ fn group_meta_fragment_now_fits_the_relay_ceiling() {
         "a fragment other than the one built was parsed",
     );
 
-    let envelope = seal_under_pair(&recipient.public(), &signed);
+    // TASK-348: as the sender does, without the destination the header names.
+    let envelope = seal_under_pair(&recipient.public(), min_lxmf::opportunistic_body(&signed));
     let pkt = DataPacket::new(dest, envelope, CONTEXT_NONE);
     let originator_len = pkt.to_bytes().len();
     println!(

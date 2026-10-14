@@ -53,7 +53,12 @@ fn on_the_wire(
     dest_hash: [u8; ADDRESS_LEN],
     signed_lxmf: &[u8],
 ) -> Vec<u8> {
-    let envelope = min_crypto::pair_envelope::seal(recipient, &PAIR_SEED, signed_lxmf);
+    // TASK-348: without the destination the packet header names.
+    let envelope = min_crypto::pair_envelope::seal(
+        recipient,
+        &PAIR_SEED,
+        min_lxmf::opportunistic_body(signed_lxmf),
+    );
     DataPacket::new(dest_hash, envelope, CONTEXT_NONE).to_bytes()
 }
 

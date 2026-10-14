@@ -201,7 +201,9 @@ fn frag_wire_len(chunk_len: usize, index: u16, total: u16) -> usize {
         total,
         &chunk,
     );
-    let envelope = identity_encrypt(&recipient.public(), &lxmf);
+    // TASK-348: a fragment goes as a single packet, without the destination
+    // its header names.
+    let envelope = identity_encrypt(&recipient.public(), min_lxmf::opportunistic_body(&lxmf));
     DataPacket::new(dest, envelope, CONTEXT_NONE)
         .to_bytes()
         .len()
@@ -226,13 +228,13 @@ fn group_meta_frag_overhead_is_measured() {
     let hi = frag_wire_len(200, 1022, 1023) - 200;
     assert_eq!(
         (lo_big, mid, hi),
-        (273, 275, 277),
+        (249, 251, 253),
         "fragment overheads on the wire: small / u8-large / u16 index+total",
     );
     // Of these, 108 B are the packet header and the v3 envelope, the rest LXMF wrapping.
     assert_eq!(
         hi - mtu::HEADER_MINSIZE_SINGLE - mtu::SINGLE_ENVELOPE_OVERHEAD,
-        169,
+        145,
         "LXMF fragment wrapper (the number the chunk is derived from)",
     );
 }
@@ -248,8 +250,9 @@ fn group_meta_frag_overhead_is_measured() {
 fn group_meta_frag_chunk_is_the_exact_boundary() {
     let chunk = min_node::GROUP_META_FRAG_CHUNK_BYTES;
     assert_eq!(
-        chunk, 198,
-        "split chunk (measured 2026-10-01, u16 index, envelope v3)"
+        chunk, 222,
+        "split chunk (measured 2026-10-14, u16 index, envelope v3, no destination; \
+         198 with the destination inside, before TASK-348)"
     );
 
     // The worst case for indexing — we measure with it, and it is also the longest.
@@ -277,8 +280,8 @@ fn group_meta_frag_chunk_is_the_exact_boundary() {
         - mtu::SINGLE_ENVELOPE_OVERHEAD;
     assert_eq!(
         (parts_needed(w6, chunk), parts_needed(c6, chunk)),
-        (10, 7),
-        "split parts: Welcome@6 / Commit@6",
+        (9, 6),
+        "split parts: Welcome@6 / Commit@6 (10 / 7 before TASK-348)",
     );
     // The measured classes are two orders of magnitude below the parts ceiling.
     assert!(
@@ -348,7 +351,8 @@ fn carried_caps_fit_the_segmented_carrier() {
     // looked the same before this line.
     assert_eq!(
         (parts, min_node::MAX_GROUP_META_FRAG_PARTS - parts),
-        (913, 111),
-        "burst parts at the ceilings and the margin to the index ceiling",
+        (815, 209),
+        "burst parts at the ceilings and the margin to the index ceiling (913, 111 before \
+         TASK-348)",
     );
 }

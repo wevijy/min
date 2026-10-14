@@ -68,7 +68,11 @@ impl Scene {
     }
 
     fn under_pair(&self, seed: [u8; 32], body: &str) -> DataPacket {
-        let token = min_crypto::pair_envelope::seal(&self.bob.public(), &seed, &self.message(body));
+        let token = min_crypto::pair_envelope::seal(
+            &self.bob.public(),
+            &seed,
+            min_lxmf::opportunistic_body(&self.message(body)),
+        );
         DataPacket::new(self.bob_lxmf.hash, token, min_packet::CONTEXT_NONE)
     }
 

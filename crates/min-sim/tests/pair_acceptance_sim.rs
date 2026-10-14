@@ -295,6 +295,12 @@ const B: u32 = 2;
 /// constant and never turn red when the budget moves.
 const ORIGINATOR_BUDGET_BYTES: u64 = 475;
 
+// The scenes' group texts are 72 B: a group message under the pair then
+// cuts into three frames, two parts and their parity, which the tables
+// below were measured with. TASK-348 took the destination out of a single
+// packet, and the 64 B the scenes had fit one frame since; 70..=74 B is
+// the window for three.
+
 /// (a): two group messages after the group formed.
 const SCENE_A: &str = r#"
 schema_version = 1
@@ -323,13 +329,13 @@ name = "pair-scene"
 at_ms = 120000
 action = "group_send"
 node = 0
-payload_bytes = 64
+payload_bytes = 72
 
 [[schedule]]
 at_ms = 150000
 action = "group_send"
 node = 0
-payload_bytes = 64
+payload_bytes = 72
 
 [node_config]
 self_announce_interval_secs = 5
@@ -341,7 +347,7 @@ fn scene_g() -> String {
     SCENE_A.replace("name = \"pair_over_relay\"", "name = \"pair_first_ack_lost\"")
         .replace(
             "[node_config]",
-            "[[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n[node_config]",
+            "[[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n[node_config]",
         )
 }
 
@@ -434,7 +440,7 @@ fn scene_lost_then_five() -> String {
     let five: String = (0..5)
         .map(|i| {
             format!(
-                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
                 125_000 + i * 5_000
             )
         })
@@ -442,7 +448,7 @@ fn scene_lost_then_five() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_lost_message\"")
         .replace(
-            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             &five,
         )
         .replace("duration_ms = 240000", "duration_ms = 300000")
@@ -953,7 +959,7 @@ fn scene_commit_then_dead_pair() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_commit_dead\"")
         .replace(
-            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             "[[schedule]]\nat_ms = 125000\naction = \"group_role\"\nnode = 0\npeer = 2\nrole = 1\n\n\
              [[schedule]]\nat_ms = 135000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
              [[schedule]]\nat_ms = 170000\naction = \"node_restart\"\nnode = 2\n\n",
@@ -1035,8 +1041,8 @@ fn scene_commit_on_a_forgotten_link() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_commit_forgotten_link\"")
         .replace(
-            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             "[[schedule]]\nat_ms = 60000\naction = \"send\"\nnode = 0\npeer = 2\npayload_bytes = 64\n\n\
              [[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n\
              [[schedule]]\nat_ms = 120000\naction = \"group_role\"\nnode = 0\npeer = 2\nrole = 1\n\n",
@@ -1088,8 +1094,8 @@ fn messages_after_a_peer_restart_do_not_wait_for_the_link_to_time_out() {
     let toml = SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_restart_keepalive\"")
         .replace(
-            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             &format!(
                 "[[schedule]]\nat_ms = 60000\naction = \"send\"\nnode = 0\npeer = 2\npayload_bytes = 64\n\n\
                  [[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n{sends}"
@@ -1154,7 +1160,7 @@ fn scene_announce_life() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_announce_life\"")
         .replace(
-            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             "",
         )
         .replace("duration_ms = 240000", "duration_ms = 400000")
@@ -1211,7 +1217,7 @@ fn scene_restart(forget_pairs: bool) -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_restart\"")
         .replace(
-            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             &format!(
                 "[[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\nforget_pairs = {forget_pairs}\n\n"
             ),
@@ -1315,13 +1321,13 @@ fn scene_locked_transfer() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_locked_transfer\"")
         .replace(
-            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             "[[schedule]]\nat_ms = 60000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\n\n\
              [[schedule]]\nat_ms = 70000\naction = \"node_lock\"\nnode = 2\n\n\
-             [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+             [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
              [[schedule]]\nat_ms = 200000\naction = \"node_restart\"\nnode = 2\n\n\
-             [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+             [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
         )
         .replace("duration_ms = 240000", "duration_ms = 400000")
 }
@@ -1383,7 +1389,7 @@ fn scene_locked_welcome() -> String {
              [[schedule]]\nat_ms = 30000\naction = \"group_create\"",
         )
         .replace(
-            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             "[[schedule]]\nat_ms = 100000\naction = \"node_restart\"\nnode = 2\n\n",
         )
 }
@@ -1432,7 +1438,7 @@ fn scene_clock_back(restart: bool, group: bool) -> String {
     if group {
         schedule.push_str(
             "[[schedule]]\nat_ms = 90000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
-             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
         );
     }
     format!(
@@ -1523,11 +1529,11 @@ fn scene_old_pair() -> String {
     SCENE_A
         .replace("name = \"pair_over_relay\"", "name = \"pair_older_than_t\"")
         .replace(
-            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+            "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+             [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
             &format!(
-                "{}[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-                 {}[[schedule]]\nat_ms = 220000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                "{}[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+                 {}[[schedule]]\nat_ms = 220000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
                 shift(100_000, 20 * DAY_MS - HOUR_MS),
                 shift(200_000, 20 * DAY_MS + HOUR_MS),
             ),
@@ -1611,7 +1617,7 @@ fn scene_bundle_at_the_node_only() -> String {
          [[schedule]]\nat_ms = 30000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
          {}[[schedule]]\nat_ms = 61000\naction = \"node_restart\"\nnode = 2\n\n\
          [[schedule]]\nat_ms = 120000\naction = \"node_offline\"\nnode = 2\n\n\
-         {}[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         {}[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
          [[schedule]]\nat_ms = 1100000\naction = \"node_online\"\nnode = 2\n\n\
          [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n",
         shift(60_000, 8 * DAY_MS),
@@ -1744,13 +1750,13 @@ fn scene_held_pair() -> String {
     let five: String = (0..5)
         .map(|i| {
             format!(
-                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                "[[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
                 40_000 + i * 5_000
             )
         })
         .collect();
-    let sends = "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-                 [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n";
+    let sends = "[[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+                 [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n";
     assert_eq!(SCENE_A.matches(sends).count(), 1, "scene (a) changed shape");
     SCENE_A
         .replace(
@@ -1869,7 +1875,7 @@ fn a_lost_ack_rides_the_next_link_a_raises() {
 /// Group meta has no scene action, and an app message is capped at 64 KiB.
 fn scene_big_wait() -> String {
     let one =
-        "[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n";
+        "[[schedule]]\nat_ms = 900000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n";
     let scene = scene_bundle_at_the_node_only();
     assert_eq!(scene.matches(one).count(), 1, "scene (n) changed shape");
     let four: String = (0..4)
@@ -1930,10 +1936,10 @@ fn scene_lost_slots() -> String {
      [workload]\nkind = \"none\"\n\n[propagation]\nenabled = true\nnode = 1\nclients = [0, 2]\n\n\
      [[schedule]]\nat_ms = 30000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
      [[schedule]]\nat_ms = 60000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\nforget_prekeys = true\n\n\
-     [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-     [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-     [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-     [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+     [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+     [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+     [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+     [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
      [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
         .to_string()
 }
@@ -1997,10 +2003,10 @@ fn scene_rolled_back_slots() -> String {
          [[schedule]]\nat_ms = 30000\naction = \"group_create\"\nnode = 0\nmembers = [2]\nname = \"pair-scene\"\n\n\
          [[schedule]]\nat_ms = 60000\naction = \"clock_shift\"\nnode = 2\nwall_shift_ms = 0\n\n\
          [[schedule]]\nat_ms = 61000\naction = \"node_restart\"\nnode = 2\nforget_pairs = true\nrestore_prekeys = true\n\n\
-         [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-         [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-         [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
-         [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n\
+         [[schedule]]\nat_ms = 120000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+         [[schedule]]\nat_ms = 150000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+         [[schedule]]\nat_ms = 180000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
+         [[schedule]]\nat_ms = 240000\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n\
          [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
     )
 }
@@ -2072,7 +2078,7 @@ fn scene_rolled_back_push() -> String {
          [[schedule]]\nat_ms = 120000\naction = \"node_offline\"\nnode = 2\n\n\
          [[schedule]]\nat_ms = 150000\naction = \"group_create\"\nnode = 3\nmembers = [2]\nname = \"push-scene\"\n\n\
          [[schedule]]\nat_ms = 400000\naction = \"node_online\"\nnode = 2\n\n\
-         [[schedule]]\nat_ms = 600000\naction = \"group_send\"\nnode = 3\npayload_bytes = 64\n\n\
+         [[schedule]]\nat_ms = 600000\naction = \"group_send\"\nnode = 3\npayload_bytes = 72\n\n\
          [node_config]\nself_announce_interval_secs = 5\nrelay = [1]\n"
     )
 }
@@ -2147,7 +2153,7 @@ impl NewMembersScene {
             format!(
                 "[[schedule]]\nat_ms = {NEW_MEMBERS_CREATE_MS}\naction = \"group_create\"\nnode = 0\n\
                  members = [{members}]\nname = \"pair-scene\"\n\n\
-                 [[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 64\n\n",
+                 [[schedule]]\nat_ms = {}\naction = \"group_send\"\nnode = 0\npayload_bytes = 72\n\n",
                 self.send_at_ms,
             )
         } else {

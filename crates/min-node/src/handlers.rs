@@ -125,7 +125,11 @@ pub(crate) fn under_test_pair(
         },
         0,
     );
-    let token = min_crypto::pair_envelope::seal(&recipient.public(), &seed, plaintext);
+    let token = min_crypto::pair_envelope::seal(
+        &recipient.public(),
+        &seed,
+        min_lxmf::opportunistic_body(plaintext),
+    );
     (
         DataPacket::new(recipient_lxmf, token, min_packet::CONTEXT_NONE),
         registry,
