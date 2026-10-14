@@ -537,7 +537,9 @@ async fn recv_loop(
             continue;
         }
 
-        debug!(%sender_addr, scope_id = src_v6.scope_id(), "discovery: peer alive");
+        // TASK-357: every beacon of every neighbour, ~80 lines a minute on
+        // the stand; a new neighbour is logged once as `peer connected`.
+        trace!(%sender_addr, scope_id = src_v6.scope_id(), "discovery: peer alive");
         let _ = tx
             .send(DiscoveryEvent::PeerAlive {
                 addr: sender_addr,

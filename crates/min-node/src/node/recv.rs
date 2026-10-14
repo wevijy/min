@@ -315,7 +315,9 @@ pub(super) async fn on_packet<T: Transport>(
             .await;
         }
         IncomingPacket::Data(data) => {
-            tracing::debug!(?from, "data from peer");
+            // TASK-357: one line per packet wiped the logcat ring during a
+            // file transfer (12 904 lines in 6 s on the stand).
+            tracing::trace!(?from, "data from peer");
             if let Some(link_id) = data.target.as_link().copied() {
                 // `LINK-PQ-UPGRADE`: the quarantine and the
                 // upgrade's own `0x13` come before every

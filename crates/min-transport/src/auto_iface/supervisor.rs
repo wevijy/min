@@ -22,7 +22,7 @@ use std::time::Instant;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{debug, info, trace, warn};
 
 use super::discovery::{own_announce_token, DiscoveryHandle, OwnInterface};
 use super::group::{
@@ -158,7 +158,8 @@ async fn send_reverse_announces(
         let hash = own_announce_token(group_id, own_addr);
         match sock.send_to(&hash, dest).await {
             Ok(n) if n == PEERING_HASH_LEN => {
-                debug!(%peer_addr, port = dest.port(), "reverse announce sent");
+                // TASK-357: one per peer every `PEER_JOB_INTERVAL`.
+                trace!(%peer_addr, port = dest.port(), "reverse announce sent");
                 sent.push(peer_addr);
             }
             Ok(n) => warn!(sent = n, "short send on reverse announce"),

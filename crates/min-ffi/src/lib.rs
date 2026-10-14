@@ -590,8 +590,10 @@ pub struct ConfigFallback {
 
 /// Default logcat-layer filter for the dev build (`debug_assertions` enabled).
 /// FT-net bug-1 diagnostics: `min_transport` discovery logs
-/// (`"discovery started"` with ifname/mcast address, `"peer alive"`) are needed in
-/// `adb logcat -s min` during a 2-device check of "devices do not see each other".
+/// (`"discovery started"` with ifname/mcast address) and the node's `"peer connected"`
+/// are needed in `adb logcat -s min` during a 2-device check of "devices do not see
+/// each other". Per-beacon `"peer alive"` is `trace` since TASK-357
+/// (`RUST_LOG=min_transport=trace` brings it back).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const ANDROID_LOG_FILTER_DEV: &str = "info,min_transport=debug,min_node=debug";
 
