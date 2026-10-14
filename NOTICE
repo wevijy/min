@@ -429,17 +429,17 @@ of this section for zstd-sys and libsqlite3-sys.
   zstd-sys 2.1.0+zstd.1.5.7 -- BSD-3-Clause
 
 --------------------------------------------------------------------------
-Android / Gradle dependency inventory (from gradle.lockfile, 2026-10-05)
+Android / Gradle dependency inventory (from gradle.lockfile, 2026-10-14)
 --------------------------------------------------------------------------
 
 android/build.gradle.kts turns on Gradle dependency locking
 (`lockAllConfigurations()` / `LockMode.STRICT`) across all configurations of
 both Android modules; the resolved graph is checked into
 android/app/gradle.lockfile and android/min-core/gradle.lockfile. Combined,
-they resolve to 325 unique Maven coordinates: app locks 325, min-core locks
+they resolve to 335 unique Maven coordinates: app locks 335, min-core locks
 109, all of which the app locks too. Two versions of one library appear
 where a compile classpath resolves a lower version than the runtime one
-(kotlinx-coroutines 1.9.0 on compile classpaths, 1.11.0 at runtime). 32
+(kotlinx-coroutines 1.9.0 on compile classpaths, 1.11.0 at runtime). 34
 direct Gradle dependency declarations stand in the two build.gradle.kts
 files; the rest is the transitive graph. No
 build.gradle file was modified to produce this inventory -- license data was
@@ -448,9 +448,13 @@ read directly from each artifact's Maven POM (own POM if it declares a
 guava-parent, hamcrest-parent), as Gradle downloaded it into its module
 cache from Google's Maven repo (dl.google.com/android/maven2) and Maven
 Central (repo1.maven.org/maven2), the repositories declared in
-android/settings.gradle.kts.
+android/settings.gradle.kts. Each coordinate is placed by its lock
+configurations: on a debug or release runtime/compile classpath it is
+shipped; otherwise on an androidTest/unitTest or Unified Test Platform
+classpath it is test-only, even when Lint's classpath holds it too; the rest
+is build tooling.
 
-Shipped in the app (present on a debug or release runtime/compile classpath; 140 coordinates):
+Shipped in the app (present on a debug or release runtime/compile classpath; 152 coordinates):
   androidx.activity:activity-compose:1.13.0 -- The Apache Software License, Version 2.0
   androidx.activity:activity-ktx:1.13.0 -- The Apache Software License, Version 2.0
   androidx.activity:activity:1.13.0 -- The Apache Software License, Version 2.0
@@ -517,6 +521,7 @@ Shipped in the app (present on a debug or release runtime/compile classpath; 140
   androidx.customview:customview:1.0.0 -- The Apache Software License, Version 2.0
   androidx.drawerlayout:drawerlayout:1.0.0 -- The Apache Software License, Version 2.0
   androidx.emoji2:emoji2:1.4.0 -- The Apache Software License, Version 2.0
+  androidx.exifinterface:exifinterface:1.3.6 -- The Apache Software License, Version 2.0
   androidx.fragment:fragment:1.9.1 -- The Apache Software License, Version 2.0
   androidx.graphics:graphics-path:1.0.1 -- The Apache Software License, Version 2.0
   androidx.interpolator:interpolator:1.0.0 -- The Apache Software License, Version 2.0
@@ -541,6 +546,15 @@ Shipped in the app (present on a debug or release runtime/compile classpath; 140
   androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.0 -- The Apache Software License, Version 2.0
   androidx.lifecycle:lifecycle-viewmodel:2.11.0 -- The Apache Software License, Version 2.0
   androidx.loader:loader:1.0.0 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-common-ktx:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-common:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-container:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-database:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-datasource:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-decoder:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-exoplayer:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-extractor:1.11.1 -- The Apache Software License, Version 2.0
+  androidx.media3:media3-ui-compose:1.11.1 -- The Apache Software License, Version 2.0
   androidx.navigation:navigation-common-android:2.10.2 -- The Apache Software License, Version 2.0
   androidx.navigation:navigation-common:2.10.2 -- The Apache Software License, Version 2.0
   androidx.navigation:navigation-compose-android:2.10.2 -- The Apache Software License, Version 2.0
@@ -571,7 +585,9 @@ Shipped in the app (present on a debug or release runtime/compile classpath; 140
   androidx.window:window-core-android:1.5.0 -- The Apache Software License, Version 2.0
   androidx.window:window-core:1.5.0 -- The Apache Software License, Version 2.0
   androidx.window:window:1.5.0 -- The Apache Software License, Version 2.0
-  com.google.guava:listenablefuture:1.0 -- The Apache Software License, Version 2.0
+  com.google.guava:failureaccess:1.0.2 -- The Apache Software License, Version 2.0
+  com.google.guava:guava:33.3.1-android -- Apache License, Version 2.0
+  com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava -- The Apache Software License, Version 2.0
   com.google.zxing:core:3.5.4 -- The Apache Software License, Version 2.0
   com.jakewharton.timber:timber:5.0.1 -- The Apache Software License, Version 2.0
   com.journeyapps:zxing-android-embedded:4.3.0 -- The Apache License, Version 2.0
@@ -592,7 +608,7 @@ Shipped in the app (present on a debug or release runtime/compile classpath; 140
   org.jetbrains:annotations:23.0.0 -- The Apache Software License, Version 2.0
   org.jspecify:jspecify:1.0.0 -- The Apache License, Version 2.0
 
-Build-tooling only -- Kotlin compiler, Compose mapping and Android Lint classpaths, not packaged into the APK (89 coordinates):
+Build-tooling only -- Kotlin compiler, Compose mapping and Android Lint classpaths, not packaged into the APK (86 coordinates):
   androidx.compose.material:material-icons-core-desktop:1.7.8 -- The Apache Software License, Version 2.0
   com.android.tools.analytics-library:protos:32.4.1 -- The Apache Software License, Version 2.0
   com.android.tools.analytics-library:shared:32.4.1 -- The Apache Software License, Version 2.0
@@ -621,9 +637,7 @@ Build-tooling only -- Kotlin compiler, Compose mapping and Android Lint classpat
   com.google.code.findbugs:jsr305:3.0.2 -- The Apache Software License, Version 2.0
   com.google.code.gson:gson:2.11.0 -- Apache-2.0
   com.google.errorprone:error_prone_annotations:2.36.0 -- Apache 2.0
-  com.google.guava:failureaccess:1.0.2 -- The Apache Software License, Version 2.0
   com.google.guava:guava:33.4.0-jre -- Apache License, Version 2.0
-  com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava -- The Apache Software License, Version 2.0
   com.google.j2objc:j2objc-annotations:3.0.0 -- Apache License, Version 2.0
   com.google.jimfs:jimfs:1.1 -- The Apache Software License, Version 2.0
   com.sun.istack:istack-commons-runtime:3.0.8 -- Eclipse Distribution License - v 1.0
@@ -644,7 +658,6 @@ Build-tooling only -- Kotlin compiler, Compose mapping and Android Lint classpat
   org.apache.httpcomponents:httpcore:4.4.16 -- Apache License, Version 2.0
   org.apache.httpcomponents:httpmime:4.5.14 -- Apache License, Version 2.0
   org.bouncycastle:bcpkix-jdk18on:1.86 -- Bouncy Castle Licence
-  org.bouncycastle:bcprov-jdk18on:1.86 -- Bouncy Castle Licence
   org.bouncycastle:bcutil-jdk18on:1.86 -- Bouncy Castle Licence
   org.checkerframework:checker-qual:3.43.0 -- The MIT License
   org.glassfish.jaxb:jaxb-runtime:2.3.2 -- Eclipse Distribution License - v 1.0
@@ -683,7 +696,7 @@ Build-tooling only -- Kotlin compiler, Compose mapping and Android Lint classpat
   org.ow2.asm:asm:9.9 -- BSD-3-Clause
   org.ow2.asm:asm:9.9.1 -- BSD-3-Clause
 
-Test-only -- androidTest/unitTest classpath and the Unified Test Platform runner, not packaged into a release APK (96 coordinates):
+Test-only -- androidTest/unitTest classpath and the Unified Test Platform runner, not packaged into a release APK (97 coordinates):
   androidx.compose.ui:ui-test-android:1.12.1 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-test-junit4-android:1.12.1 -- The Apache Software License, Version 2.0
   androidx.compose.ui:ui-test-junit4:1.12.1 -- The Apache Software License, Version 2.0
@@ -740,6 +753,7 @@ Test-only -- androidTest/unitTest classpath and the Unified Test Platform runner
   javax.inject:javax.inject:1 -- The Apache Software License, Version 2.0
   junit:junit:4.13.2 -- Eclipse Public License 1.0
   org.bouncycastle:bc-jdk18on-bom:1.86 -- Bouncy Castle Licence
+  org.bouncycastle:bcprov-jdk18on:1.86 -- Bouncy Castle Licence
   org.conscrypt:conscrypt-openjdk-uber:2.6.2 -- Apache 2
   org.hamcrest:hamcrest-core:1.3 -- New BSD License
   org.hamcrest:hamcrest-integration:1.3 -- New BSD License
@@ -828,7 +842,7 @@ No crate published by BeechatNetworkSystemsLtd (reticulum, Reticulum-rs,
 kaonic-*, rns-vpn-rs, rns-tun-rs, kaonic-android) is a dependency of this
 project, directly or transitively. Checked against the full transitive
 graph above: all 352 Cargo.lock package names/repository URLs (2026-09-29)
-and all 325 Android/Gradle coordinates (2026-10-05) were grepped for
+and all 335 Android/Gradle coordinates (2026-10-14) were grepped for
 reticulum/kaonic/rns-vpn/rns-tun/beechat -- no match in either tree.
 
 This is a positioning decision, not a licensing one: those crates are
