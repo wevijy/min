@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -144,6 +145,7 @@ fun DataStorageSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
 @Composable
 private fun StorageSection(nodeVm: NodeViewModel) {
     val ctx = LocalContext.current
+    val resources = LocalResources.current
     val ui by nodeVm.state.collectAsState()
     val scope = rememberCoroutineScope()
     var usage by remember { mutableStateOf<FilesUsage?>(null) }
@@ -160,7 +162,7 @@ private fun StorageSection(nodeVm: NodeViewModel) {
             if (freed != null) {
                 Toast.makeText(
                     ctx,
-                    ctx.getString(R.string.data_freed, humanSize(ctx, freed.bytes.toLong())),
+                    resources.getString(R.string.data_freed, humanSize(ctx, freed.bytes.toLong())),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
