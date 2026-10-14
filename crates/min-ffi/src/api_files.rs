@@ -288,6 +288,12 @@ impl NodeApi {
         .map_err(|e| FfiError::Io(format!("file_import_fd join: {e}")))?
     }
 
+    /// TASK-335: the largest preview image the wire carries, in bytes, so
+    /// Kotlin compresses to the same bound rather than to its own copy.
+    pub fn file_preview_max_bytes(&self) -> u32 {
+        min_node::MAX_FILE_REF_PREVIEW_BYTES as u32
+    }
+
     /// Apply the device's file limits to the running node. Fire-and-forget
     /// like [`Self::set_background_resend`]: `NotRunning` is not an error,
     /// Android pushes again at the next node start.

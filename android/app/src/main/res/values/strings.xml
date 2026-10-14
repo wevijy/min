@@ -764,6 +764,10 @@
     <string name="file_saved">Saved to Downloads/Min</string>
     <string name="file_not_saved">Could not save the file</string>
     <string name="file_no_app">No app here opens this file</string>
+    <string name="video_play">Play</string>
+    <string name="video_pause">Pause</string>
+    <string name="video_close">Close the player</string>
+    <string name="video_seek">Position in the video</string>
     <string name="file_eta_under_min">under a minute</string>
     <string name="file_eta_min">%1$d min</string>
     <string name="file_eta_hours">%1$d h %2$d min</string>

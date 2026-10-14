@@ -391,4 +391,13 @@ object MinIcons {
         arcToRelative(1f, 1f, 0f, false, false, 1f, -1f); verticalLineTo(8f); close()
         moveTo(14f, 3f); verticalLineToRelative(5f); horizontalLineToRelative(5f)
     }
+
+    val Play: ImageVector = stroke("play") {
+        moveTo(7f, 4.5f); verticalLineTo(19.5f); lineTo(19f, 12f); close()
+    }
+
+    val Pause: ImageVector = stroke("pause") {
+        moveTo(8f, 5f); verticalLineTo(19f)
+        moveTo(16f, 5f); verticalLineTo(19f)
+    }
 }

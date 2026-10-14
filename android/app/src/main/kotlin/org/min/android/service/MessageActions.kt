@@ -11,6 +11,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
+import org.min.android.media.videoPreview
 import org.min.android.store.ContactStore
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
@@ -318,7 +319,16 @@ class MessageActions internal constructor(
             if (app.fileLimitsStore.refusesSend(p.statSize)) return PickedFile.OverLimit
             p.detachFd()
         }
-        val imported = app.nodeRepository.fileImportFd(identity, fd, name, mime)
+        // TASK-335: a video's bubble shows a frame and the length before the
+        // download. A preview that fails is left off; the file still goes.
+        val preview = if (mime.startsWith("video/")) {
+            runCatching { videoPreview(app, uri, app.nodeRepository.filePreviewMaxBytes().toInt()) }
+                .onFailure { Timber.w(it, "video preview failed") }
+                .getOrNull()
+        } else {
+            null
+        }
+        val imported = app.nodeRepository.fileImportFd(identity, fd, name, mime, preview)
         return PickedFile.Sealed(imported.fileIdHex, name)
     }
 

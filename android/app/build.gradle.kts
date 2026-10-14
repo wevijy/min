@@ -266,6 +266,11 @@ dependencies {
     implementation("com.google.zxing:core:3.5.4") // QR encode (no camera)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // QR scan (UX-C)
     implementation("com.jakewharton.timber:timber:5.0.1") // structured logging
+    // TASK-335: video playback (decision 2026-10-14: these two only — no
+    // material3, HLS, DASH, Cast or FFmpeg). The data source reads the sealed file
+    // by range through the core.
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-ui-compose:1.11.1")
 
     testImplementation("junit:junit:4.13.2")
     // BUG-NEW-5: the suspend AppLockVault.verify() requires runTest for

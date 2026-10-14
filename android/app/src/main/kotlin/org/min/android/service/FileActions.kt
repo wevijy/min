@@ -10,11 +10,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.media.FileProxyProvider
+import org.min.android.media.PlayableVideo
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
@@ -99,6 +101,20 @@ class FileActions internal constructor(
         return Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, meta.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    /**
+     * TASK-335: the file for the in-app player, read from the core by range
+     * on the player's loader thread; `null` unless it is a video.
+     */
+    suspend fun playable(fileIdHex: String): PlayableVideo? {
+        val identity = app.activeIdentity ?: return null
+        val meta = info(fileIdHex) ?: return null
+        if (!meta.mime.startsWith("video/")) return null
+        val repo = app.nodeRepository
+        return PlayableVideo(fileIdHex, meta.mime, meta.size.toLong()) { offset, len ->
+            runBlocking { repo.fileRead(identity, fileIdHex, offset.toULong(), len.toULong()) }
+        }
     }
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */

@@ -165,6 +165,10 @@ fn set_file_limits_without_a_node_is_ok() {
 fn a_preview_is_kept_at_import_unless_the_wire_would_refuse_it() {
     let (dir, api) = scene("preview");
     let rt = runtime();
+    // The bound Kotlin compresses to is the wire's: an image of exactly
+    // that many bytes is kept, one more is left off.
+    let cap = api.file_preview_max_bytes() as usize;
+    assert_eq!(cap, min_node::MAX_FILE_REF_PREVIEW_BYTES);
     let import = |name: &str, preview: FilePreview| {
         let source = dir.join(name);
         std::fs::write(&source, plaintext(1_000)).expect("source");
@@ -187,14 +191,20 @@ fn a_preview_is_kept_at_import_unless_the_wire_would_refuse_it() {
         duration_ms: 61_500,
         image: vec![0x5A; 900],
     };
+    let at_cap = FilePreview {
+        duration_ms: 1,
+        image: vec![0x5A; cap],
+    };
     let over = FilePreview {
         duration_ms: 1,
-        image: vec![0x5A; min_node::MAX_FILE_REF_PREVIEW_BYTES + 1],
+        image: vec![0x5A; cap + 1],
     };
     let shown = import("clip.mp4", kept.clone());
+    let full = import("full.mp4", at_cap.clone());
     let refused = import("long.mp4", over);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(shown, Some(kept));
+    assert_eq!(full, Some(at_cap));
     assert_eq!(refused, None);
 }
 

@@ -773,6 +773,10 @@
     <string name="file_saved">Сохранено в «Загрузки/Min»</string>
     <string name="file_not_saved">Не удалось сохранить файл</string>
     <string name="file_no_app">Нет приложения, которое откроет этот файл</string>
+    <string name="video_play">Воспроизвести</string>
+    <string name="video_pause">Пауза</string>
+    <string name="video_close">Закрыть плеер</string>
+    <string name="video_seek">Позиция в видео</string>
     <string name="file_eta_under_min">меньше минуты</string>
     <string name="file_eta_min">%1$d мин</string>
     <string name="file_eta_hours">%1$d ч %2$d мин</string>

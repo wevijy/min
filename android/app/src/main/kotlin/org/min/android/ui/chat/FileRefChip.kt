@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -28,11 +31,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.media.ImageAttachment
+import org.min.android.media.durationText
 import org.min.android.service.FileLive
 import org.min.android.service.FilePhase
 import org.min.android.service.FileTransferReducer
@@ -49,6 +58,8 @@ class FileRefActions(
     val download: (fileIdHex: String, acceptSlow: Boolean) -> Unit,
     val pause: (fileIdHex: String) -> Unit,
     val open: (fileIdHex: String) -> Unit,
+    /** TASK-335: a video in the in-app player; anything else as [open]. */
+    val play: (fileIdHex: String) -> Unit,
     val share: (fileIdHex: String) -> Unit,
     val save: (fileIdHex: String) -> Unit,
 )
@@ -83,6 +94,14 @@ fun FileRefChip(
     val ctx = LocalContext.current
     val sizeText = size?.let { humanSize(ctx, it) }
     val whole = shown?.phase == FilePhase.WHOLE || shown?.phase == FilePhase.DONE
+    val isVideo = meta?.mime?.startsWith("video/") == true
+    val preview = meta?.preview
+    val previewImage = remember(preview?.image) {
+        preview?.image?.let { ImageAttachment.decodeInbound(it)?.asImageBitmap() }
+    }
+    // Without a frame to carry it, the length joins the name line.
+    val durationLine = preview?.durationMs?.takeIf { previewImage == null && it > 0u }
+        ?.let { durationText(it.toLong()) }
     var menuOpen by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
@@ -90,6 +109,14 @@ fun FileRefChip(
             .background(MaterialTheme.minColors.surface2)
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
+        if (previewImage != null) {
+            FilePreviewTile(
+                image = previewImage,
+                durationMs = preview?.durationMs?.toLong() ?: 0L,
+                playable = whole && isVideo,
+                onPlay = { actions.play(fileIdHex) },
+            )
+        }
         Box {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -97,7 +124,7 @@ fun FileRefChip(
             ) {
                 Icon(MinIcons.File, null, tint = MaterialTheme.minColors.text2, modifier = Modifier.size(18.dp))
                 Text(
-                    text = listOfNotNull(meta?.name ?: fallbackName, sizeText).joinToString("  ·  "),
+                    text = listOfNotNull(meta?.name ?: fallbackName, sizeText, durationLine).joinToString("  ·  "),
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
@@ -108,7 +135,10 @@ fun FileRefChip(
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.file_open)) },
-                    onClick = { menuOpen = false; actions.open(fileIdHex) },
+                    onClick = {
+                        menuOpen = false
+                        if (isVideo) actions.play(fileIdHex) else actions.open(fileIdHex)
+                    },
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.file_share)) },
@@ -125,6 +155,47 @@ fun FileRefChip(
         }
     }
 }
+
+/**
+ * TASK-335: the frame the sender attached, with the length over it; a tap
+ * plays the video once it is downloaded.
+ */
+@Composable
+private fun FilePreviewTile(image: ImageBitmap, durationMs: Long, playable: Boolean, onPlay: () -> Unit) {
+    val aspect = (image.width.toFloat() / image.height).coerceIn(PREVIEW_ASPECT_MIN, PREVIEW_ASPECT_MAX)
+    Box(
+        modifier = Modifier
+            .padding(bottom = 6.dp)
+            .width(PREVIEW_WIDTH)
+            .aspectRatio(aspect)
+            .clip(MinShapes.inBubbleChip)
+            .clickable(enabled = playable, onClick = onPlay),
+    ) {
+        Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        Icon(
+            MinIcons.Play,
+            if (playable) stringResource(R.string.video_play) else null,
+            tint = Color.White,
+            modifier = Modifier.align(Alignment.Center).size(36.dp),
+        )
+        if (durationMs > 0) {
+            Text(
+                text = durationText(durationMs),
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), MinShapes.inBubbleChip)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+private val PREVIEW_WIDTH = 200.dp
+private const val PREVIEW_ASPECT_MIN = 0.5f
+private const val PREVIEW_ASPECT_MAX = 2f
 
 /** The line under the name: a button, the progress, or why not. */
 @Composable

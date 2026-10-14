@@ -20,11 +20,13 @@ class BlockReader(
     private var block: ByteArray? = null
 
     /**
-     * Copy up to [len] bytes at [offset] into [out]; the count copied, `0`
-     * at or past the end.
+     * Copy up to [len] bytes at [offset] into [out] from [outOffset]; the
+     * count copied, `0` at or past the end.
      */
-    fun read(offset: Long, len: Int, out: ByteArray): Int {
-        require(offset >= 0 && len >= 0 && len <= out.size) { "read($offset, $len) into ${out.size}" }
+    fun read(offset: Long, len: Int, out: ByteArray, outOffset: Int = 0): Int {
+        require(offset >= 0 && len >= 0 && outOffset >= 0 && len <= out.size - outOffset) {
+            "read($offset, $len) into ${out.size} at $outOffset"
+        }
         var copied = 0
         while (copied < len) {
             val at = offset + copied
@@ -34,7 +36,7 @@ class BlockReader(
             val inBlock = (at - start).toInt()
             val n = minOf(len - copied, bytes.size - inBlock)
             if (n <= 0) break
-            System.arraycopy(bytes, inBlock, out, copied, n)
+            System.arraycopy(bytes, inBlock, out, outOffset + copied, n)
             copied += n
         }
         return copied

@@ -56,6 +56,7 @@ import org.min.android.media.BYTES_PER_MIB
 import org.min.android.media.ImageAttachment
 import org.min.android.MainActivity
 import org.min.android.MinApp
+import org.min.android.media.PlayableVideo
 import org.min.android.R
 import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
@@ -206,6 +207,8 @@ fun ChatScreen(
             pendingReply = null
         }
     }
+    // TASK-335: the downloaded video open in the in-app player, if any.
+    var playing by remember { mutableStateOf<PlayableVideo?>(null) }
     // TASK-334: a file bubble's taps. Open and share hand the chosen app a
     // virtual file; with no app for the type the user is told so.
     val fileActions = remember(nodeVm, ctx) {
@@ -224,6 +227,12 @@ fun ChatScreen(
             download = files::download,
             pause = files::pause,
             open = { id -> pickScope.launch { launch(files.openIntent(id), chooser = false) } },
+            play = { id ->
+                pickScope.launch {
+                    val video = files.playable(id)
+                    if (video != null) playing = video else launch(files.openIntent(id), chooser = false)
+                }
+            },
             share = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
             save = { id -> pickScope.launch { files.saveToDownloads(id) } },
         )
@@ -652,6 +661,18 @@ fun ChatScreen(
                     }
                 },
                 onDismiss = { showVoiceDialog = false },
+            )
+        }
+
+        // TASK-335: a video Media3 cannot play goes to another app instead.
+        playing?.let { video ->
+            VideoPlayerDialog(
+                video = video,
+                onClose = { playing = null },
+                onUnplayable = {
+                    playing = null
+                    fileActions.open(video.fileIdHex)
+                },
             )
         }
 
