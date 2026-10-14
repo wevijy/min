@@ -18,6 +18,7 @@ use std::time::Duration;
 use min_node::config::{Config, TransportMode};
 use min_node::events::FileTransferStatus;
 use min_node::{NodeCommand, NodeEvent};
+use min_sim::trace::{TraceEvent, TraceRecord};
 use min_sim::{
     spawn_scenario, LinkModel, LossModel, MtuPolicy, NodeId, PktCtx, Scenario, ScheduledAction,
     ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
@@ -427,5 +428,49 @@ async fn a_wire_beside_a_relay_does_not_multiply_the_transfer() {
     assert!(
         triangle * 10 <= one_wire * 11,
         "wire plus relay: {triangle} parts against {one_wire} over the wire alone"
+    );
+}
+
+/// TASK-347: in a ring of five every node but the ends a relay, the Link
+/// request floods both arms, and before TASK-345 the Link's traffic then
+/// went down every arm it had crossed: three relays forwarded each part
+/// where one path needs one. The parts must keep to a single arm.
+#[tokio::test(start_paused = true)]
+async fn a_part_crosses_a_ring_by_one_arm() {
+    let (from, to) = (NodeId(0), NodeId(2));
+    let bytes = 2 * MIB + 12_345;
+    let mut scenario = scenario(5, wired_link(10_000_000), from, to, bytes);
+    scenario.topology = Topology::Ring;
+    let config_fn = move |id: NodeId| config(id != from && id != to);
+    let mut run = spawn_scenario(SpawnArgs {
+        scenario: &scenario,
+        config_fn: &config_fn,
+    })
+    .expect("spawn");
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
+    let pulled = pull_until_done(&mut run, to, Duration::from_secs(600), |_, _| {}).await;
+    assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+
+    // The short arm is 0—1—2, the long one 0—4—3—2.
+    let (mut short, mut long) = (0u64, 0u64);
+    while let Ok(record) = trace_rx.try_recv() {
+        let TraceEvent::Pkt { from, to, ctx, .. } = record.event else {
+            continue;
+        };
+        if ctx != Some(PktCtx::ResourcePart) {
+            continue;
+        }
+        match (from.min(to), from.max(to)) {
+            (0, 1) | (1, 2) => short += 1,
+            _ => long += 1,
+        }
+    }
+    assert!(short + long > 0, "the transfer went by Resource");
+    assert_eq!(
+        short.min(long),
+        0,
+        "parts on both arms: short {short}, long {long}"
     );
 }
