@@ -664,9 +664,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // not a volatile typing state — a single send on chat open could be dropped
                 // by a path miss. Re-send once the path to the ACTIVE chat peer resolves
                 // (announce). Otherwise: "A is on, but the counterpart still screenshots".
-                if (ev.destinationHashHex == signals.activeChatPeer) {
-                    signals.sendScreenPolicyTo(ev.destinationHashHex)
-                }
+                // TASK-346: once per chat open, not on every announce.
+                signals.onPeerAnnounced(ev.destinationHashHex)
                 ev.endpoint?.let { transport.onEndpointHint(it) }
             }
             is NodeEvent.LxmfReceived -> {

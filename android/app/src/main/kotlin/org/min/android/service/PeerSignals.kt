@@ -10,6 +10,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
+import org.min.android.policy.screenPolicyResendDue
 import org.min.android.policy.typingMarkerLeaves
 import org.min.android.store.ContactStore
 import timber.log.Timber
@@ -34,6 +35,8 @@ class PeerSignals internal constructor(
     // Used to re-send the screen policy on AnnounceReceived if the
     // first send on chat open was dropped by a path miss (advisor#4 robustness).
     internal var activeChatPeer: String? = null
+    // TASK-346: the policy already went again on an announce since the chat opened.
+    private var policyResentSinceOpen = false
 
     /**
      * A-S1-S4b: reset a desynchronized MLS session with the peer (by Reset
@@ -88,6 +91,7 @@ class PeerSignals internal constructor(
      */
     fun onChatOpened(peerHashHex: String) {
         activeChatPeer = peerHashHex
+        policyResentSinceOpen = false
         // SCRSEC-2 fail-secure (advisor#1): pull the PERSISTENT policy of the peer
         // into the reactive set. History may not contain the peer (the policy
         // arrives on chat open, before any message exchange), or be cut by
@@ -104,6 +108,16 @@ class PeerSignals internal constructor(
         }
         sendScreenPolicyTo(peerHashHex)
         sendMyAvatarTo(peerHashHex)
+    }
+
+    /**
+     * SCRSEC-2 A: the peer's announce brings a path, so the policy that may
+     * have been dropped on chat open goes again — once ([screenPolicyResendDue]).
+     */
+    internal fun onPeerAnnounced(peerHashHex: String) {
+        if (!screenPolicyResendDue(peerHashHex, activeChatPeer, policyResentSinceOpen)) return
+        policyResentSinceOpen = true
+        sendScreenPolicyTo(peerHashHex)
     }
 
     /** SCRSEC-2 A: ChatScreen closed — clear the active peer. */
