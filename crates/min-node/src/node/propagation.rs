@@ -226,6 +226,64 @@ impl QueuedMessage {
     }
 }
 
+/// The offline upload of the outbox row `outbox_id` is under way, in any of its states.
+/// Both paths that hand a row to the node ask this before they seal: the outbox tick
+/// (`delivery_tick`) and the establish timeout of the secure queue (`ticks.rs`).
+///
+/// `TASK-341`: only the tick asked it, and the timeout, which still held the message
+/// in memory, uploaded the row a second time right after the tick had
+/// (`offline_upload_once_sim`: 2 envelopes stored per row, text and file alike; the
+/// TASK-342 survey put the second one at ~19 KB of air and a slot in the node's quota).
+pub(super) fn offline_upload_in_flight(state: &NodeLoopState, outbox_id: i64) -> bool {
+    // `PKT-F20`: "a transfer is already going" is TWO states, not one.
+    // `pending_uploads` covers only the wait for a `LinkProof` (the Link has not come
+    // up yet). As soon as the Link is up and the Resource has set off, the row stays
+    // `in_flight`, but the old gate no longer sees it, and the repeat starts a
+    // SECOND transfer of the same body on top of the first, without cancelling it.
+    //
+    // Measurement (`long_body`, 128 KB, single send, 5 seeds): with a transfer of
+    // ~87 s and a queue tick of 10 s, the counter of started Resources showed
+    // **9 starts per message** for one repeat of the announcement, i.e. the body
+    // went out again nine times.
+    // `PKT-F21`: the predicate is "a transfer exists", not "it is moving". The second
+    // wording was a compensation for a defect in the direct-repeat branch (a
+    // 200 KB frame went out as one Link packet and tore the connection), and it cost
+    // an extra full copy of the body for EVERY message: the window between ADV and
+    // the first REQ is always non-zero, and a tick that fell into it started a
+    // second transfer.
+    let resource_in_flight = state
+        .resources
+        .resource_links
+        .values()
+        .any(|rctx| rctx.has_outgoing_for_outbox(outbox_id));
+    // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: the upload has THREE states, and the gate
+    // knew two. The third begins where the Resource ends: on the proof the binding
+    // goes out of `resource_links` (`resource_session.rs:365,764`), while the node's
+    // application verdict arrives in a separate packet, arbitrarily later. In this
+    // window the row is still `in_flight` (only the verdict moves it to
+    // `stored_on_node`), is already overdue, and is covered by nothing: the next
+    // tick re-sent the same envelope again.
+    //
+    // `tracked_uploads` has no lifetime of its own, but there is no leak either:
+    // `forget_link_satellites` removes the record when the Link dies, so "the verdict
+    // will never come" automatically opens the gate again.
+    let awaiting_upload_verdict = state
+        .resources
+        .tracked_uploads
+        .values()
+        .any(|u| u.outbox_id == outbox_id);
+    // `LINK-PQ-ALL-LEGS`: the first of the three states has moved from `pending_links`
+    // into `client_legs` together with the wait itself: the upload now waits for an
+    // upgrade, not a `LinkProof`. The question of the gate is the same.
+    //
+    // TASK-279 added a state before all three: the envelope is sealed and its stamp is
+    // being worked off the loop.
+    resource_in_flight
+        || state.client_legs.is_uploading(outbox_id)
+        || awaiting_upload_verdict
+        || state.propagation.stamps.uploading(outbox_id)
+}
+
 /// PQ-BODY-1 **P3-C.2**: the secure-MLS establish timed out (the recipient is offline), but
 /// its static ML-KEM prekey is known (announce v2 → persisted P3-C.1) and a propagation node
 /// is configured. Instead of a classic-opportunistic leak (the red line) or a bare `Failed`,
@@ -256,6 +314,13 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
     // `None`: the node said nothing about itself ⇒ we pay by the config.
     node_stamp_cost: Option<u32>,
 ) -> bool {
+    if offline_upload_in_flight(state, item.outbox_id) {
+        debug!(
+            outbox_id = item.outbox_id,
+            "TASK-341: the upload of this row is already under way"
+        );
+        return true;
+    }
     // The full 1-1 wire (ttl/reply/attachments) is byte-symmetric with the secure single
     // packet (`handle_send_secure` builds it with the same builder). The sender's signature
     // is inside the body (sender-auth is not the job of the offline seal layer).
@@ -361,14 +426,8 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
     // TASK-279: the PoW takes seconds, and it is worked off the loop; the stamp arm of
     // `node_loop` finishes the upload ([`upload_envelope`]). The envelope is already
     // assembled, so the work is computed over its final bytes and the tail is appended
-    // to them. `true` here means "the upload is under way", the same as a raised leg.
-    if state.propagation.stamps.uploading(upload.outbox_id) {
-        debug!(
-            outbox_id = upload.outbox_id,
-            "P3-C.2: the stamp of this row is being worked"
-        );
-        return true;
-    }
+    // to them. `true` here means "the upload is under way", the same as a raised leg;
+    // a row whose stamp is being worked returned above.
     let material = crate::stamp::envelope_stamp_material(&upload.envelope);
     state
         .propagation

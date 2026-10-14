@@ -138,48 +138,14 @@ pub(super) async fn delivery_tick<T: Transport>(
         // locked. Without this check every tick would make a doomed `outbox_get` and
         // write a warning. The message is not lost meanwhile: it goes out by a direct
         // repeat of the saved frame, and the column gets it after unlock.
-        // `PKT-F20`: "a transfer is already going" is TWO states, not one.
-        // `pending_uploads` covers only the wait for a `LinkProof` (the Link has not come
-        // up yet). As soon as the Link is up and the Resource has set off, the row stays
-        // `in_flight`, but the old gate no longer sees it, and the repeat below starts a
-        // SECOND transfer of the same body on top of the first, without cancelling it.
-        //
-        // Measurement (`long_body`, 128 KB, single send, 5 seeds): with a transfer of
-        // ~87 s and a queue tick of 10 s, the counter of started Resources showed
-        // **9 starts per message** for one repeat of the announcement, i.e. the body
-        // went out again nine times.
-        // `PKT-F21`: the predicate is "a transfer exists", not "it is moving". The second
-        // wording was a compensation for a defect in the direct-repeat branch below (a
-        // 200 KB frame went out as one Link packet and tore the connection), and it cost
-        // an extra full copy of the body for EVERY message: the window between ADV and
-        // the first REQ is always non-zero, and a tick that fell into it started a
-        // second transfer.
+        // `PKT-F21`: the re-encrypt below must not start a second transfer on top of a
+        // Resource that is going; see [`offline_upload_in_flight`] for the measurement.
         let resource_in_flight = state
             .resources
             .resource_links
             .values()
             .any(|rctx| rctx.has_outgoing_for_outbox(row.id));
-        // `PROP-UPLOAD-REPEATS-STORED-ENVELOPE`: the upload has THREE states, and the gate
-        // knew two. The third begins where the Resource ends: on the proof the binding
-        // goes out of `resource_links` (`resource_session.rs:365,764`), while the node's
-        // application verdict arrives in a separate packet, arbitrarily later. In this
-        // window the row is still `in_flight` (only the verdict moves it to
-        // `stored_on_node`), is already overdue, and is covered by nothing: the next
-        // tick re-sent the same envelope again.
-        //
-        // `tracked_uploads` has no lifetime of its own, but there is no leak either:
-        // `forget_link_satellites` removes the record when the Link dies, so "the verdict
-        // will never come" automatically opens the gate again.
-        let awaiting_upload_verdict = state
-            .resources
-            .tracked_uploads
-            .values()
-            .any(|u| u.outbox_id == row.id);
-        // `LINK-PQ-ALL-LEGS`: the first of the three states has moved from `pending_links`
-        // into `client_legs` together with the wait itself: the upload now waits for an
-        // upgrade, not a `LinkProof`. The question of the gate is the same.
-        let upload_in_flight =
-            resource_in_flight || state.client_legs.is_uploading(row.id) || awaiting_upload_verdict;
+        let upload_in_flight = offline_upload_in_flight(state, row.id);
         if row.attempts >= delivery.offline_handoff_after_attempts
             && !upload_in_flight
             && !store.is_locked()
