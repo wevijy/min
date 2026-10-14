@@ -40,6 +40,9 @@ hex = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 zeroize = { workspace = true }
+# TASK-336: the propagation node's disk guard reads free space with a safe
+# `statvfs` (no `unsafe` here); already in the lock through `tempfile`.
+rustix = { version = "1.1.5", features = ["fs"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }

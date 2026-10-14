@@ -381,12 +381,20 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
 ///
 /// TASK-338: then the keep-files period drops the content of unpinned files
 /// held longer than it.
+///
+/// TASK-336: and a propagation node lets go of the files it held for
+/// recipients past their TTL or an hour after they were served.
 pub(super) async fn on_files_gc(state: &mut NodeLoopState) {
     let store = std::mem::take(&mut state.store);
     let limits = state.device.file_limits;
-    let (store, result, kept) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+    let (store, result, kept, pn) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let now = min_store::now_ms();
         let result = store.files_gc(now);
+        let pn = store.pn_files_gc(
+            now,
+            crate::pn_files::PN_FILE_TTL.as_millis() as i64,
+            crate::pn_files::PN_FILE_AFTER_SERVED.as_millis() as i64,
+        );
         let kept = limits.keep_cutoff_ms(now).map(|cutoff| {
             store.files_drop(
                 min_store::files::DropScope::HeldSince(cutoff),
@@ -395,10 +403,15 @@ pub(super) async fn on_files_gc(state: &mut NodeLoopState) {
                 now,
             )
         });
-        (store, result, kept)
+        (store, result, kept, pn)
     }))
     .await;
     state.store = store;
+    match pn {
+        Ok(n) if n > 0 => tracing::debug!(removed = n, "TASK-336: held files GC"),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "TASK-336: held files GC failed"),
+    }
     match result {
         Ok(n) if n > 0 => tracing::debug!(removed = n, "files GC"),
         Ok(_) => {}

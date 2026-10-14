@@ -46,6 +46,7 @@ pub mod pathfinder;
 pub(crate) mod peer_channel;
 pub(crate) mod peer_sync;
 pub mod pn_announce;
+pub mod pn_files;
 pub mod power;
 pub mod pq_bundle_session;
 pub mod pq_link;

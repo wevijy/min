@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::path::PathBuf;
+
+use super::*;
+
+const DEK: [u8; 32] = [0x44; 32];
+const NOW: i64 = 1_800_000_000_000;
+const HOUR: i64 = 60 * 60 * 1000;
+const WEEK: i64 = 7 * 24 * HOUR;
+const BOB: [u8; ADDRESS_LEN] = [0xB0; ADDRESS_LEN];
+const ALICE: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+const MALLORY: [u8; ADDRESS_LEN] = [0x66; ADDRESS_LEN];
+
+fn db_path(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "min-store-pn-files-{tag}-{}-{n}.db",
+        std::process::id()
+    ))
+}
+
+/// Removes the database and its directory of held files when the test ends.
+struct Scene {
+    db: PathBuf,
+    store: Store,
+}
+
+impl Scene {
+    fn new(tag: &str) -> Self {
+        let db = db_path(tag);
+        let store = Store::open(&db, Some(DEK)).unwrap();
+        Self { db, store }
+    }
+
+    fn dir(&self) -> PathBuf {
+        pn_files_dir_for(&self.db)
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.dir());
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = self.db.as_os_str().to_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(name));
+        }
+    }
+}
+
+fn req(id: u8, sealed_len: u64) -> PnFileRequest {
+    PnFileRequest {
+        file_id: [id; FILE_ID_LEN],
+        recipient: BOB,
+        uploader: ALICE,
+        size: sealed_len - 16,
+        chunk_len: 64 * 1024,
+        sealed_len,
+    }
+}
+
+#[test]
+fn a_file_over_the_quota_is_refused_and_nothing_is_evicted() {
+    let s = Scene::new("quota");
+    let quota = 1_000;
+    assert_eq!(
+        s.store.pn_file_reserve(&req(1, 600), quota, NOW).unwrap(),
+        PnReservation::Upload { next_segment: 0 }
+    );
+    assert_eq!(
+        s.store.pn_file_reserve(&req(2, 401), quota, NOW).unwrap(),
+        PnReservation::Full,
+        "600 + 401 is over 1000"
+    );
+    assert!(s.store.pn_file(&[2; FILE_ID_LEN]).unwrap().is_none());
+    assert!(
+        s.store.pn_file(&[1; FILE_ID_LEN]).unwrap().is_some(),
+        "the held file stays"
+    );
+    assert_eq!(
+        s.store.pn_file_reserve(&req(3, 400), quota, NOW).unwrap(),
+        PnReservation::Upload { next_segment: 0 },
+        "live control: exactly the room left fits"
+    );
+    assert_eq!(s.store.pn_files_bytes().unwrap(), 1_000);
+}
+
+#[test]
+fn an_upload_resumes_only_for_its_own_uploader_and_sizes() {
+    let s = Scene::new("resume");
+    let first = req(1, 500);
+    s.store.pn_file_reserve(&first, 10_000, NOW).unwrap();
+    s.store.pn_file_advance(&first.file_id, 3).unwrap();
+    assert_eq!(
+        s.store.pn_file_reserve(&first, 10_000, NOW).unwrap(),
+        PnReservation::Upload { next_segment: 3 }
+    );
+    let mut stranger = first.clone();
+    stranger.uploader = MALLORY;
+    let mut resized = first.clone();
+    resized.sealed_len += 1;
+    let mut readdressed = first.clone();
+    readdressed.recipient = MALLORY;
+    for (what, other) in [
+        ("uploader", stranger),
+        ("size", resized),
+        ("recipient", readdressed),
+    ] {
+        assert_eq!(
+            s.store.pn_file_reserve(&other, 10_000, NOW).unwrap(),
+            PnReservation::Taken,
+            "{what}"
+        );
+    }
+    s.store.pn_file_complete(&first.file_id, NOW).unwrap();
+    assert_eq!(
+        s.store.pn_file_reserve(&first, 10_000, NOW).unwrap(),
+        PnReservation::Complete
+    );
+    let held = s.store.pn_file(&first.file_id).unwrap().unwrap();
+    assert!(held.complete);
+    assert_eq!((held.recipient, held.uploader), (BOB, ALICE));
+}
+
+#[test]
+fn gc_takes_a_file_after_its_ttl_or_an_hour_after_it_was_served() {
+    let s = Scene::new("gc");
+    let dir = s.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for id in [1, 2, 3] {
+        s.store.pn_file_reserve(&req(id, 100), 10_000, NOW).unwrap();
+        s.store.pn_file_complete(&[id; FILE_ID_LEN], NOW).unwrap();
+        std::fs::write(pn_file_path(&dir, &[id; FILE_ID_LEN]), b"x").unwrap();
+    }
+    s.store
+        .pn_file_mark_served(&[2; FILE_ID_LEN], NOW + HOUR)
+        .unwrap();
+    s.store
+        .pn_file_mark_served(&[2; FILE_ID_LEN], NOW + 2 * HOUR)
+        .unwrap();
+    std::fs::write(uploading_file_path(&dir, &[9; FILE_ID_LEN]), b"orphan").unwrap();
+
+    assert_eq!(
+        s.store.pn_files_gc(NOW + 2 * HOUR - 1, WEEK, HOUR).unwrap(),
+        0,
+        "served an hour less a millisecond ago: kept, the first serve counts"
+    );
+    assert!(
+        !uploading_file_path(&dir, &[9; FILE_ID_LEN]).exists(),
+        "a file no row names is swept"
+    );
+    assert_eq!(s.store.pn_files_gc(NOW + 2 * HOUR, WEEK, HOUR).unwrap(), 1);
+    assert!(!pn_file_path(&dir, &[2; FILE_ID_LEN]).exists());
+    assert!(pn_file_path(&dir, &[1; FILE_ID_LEN]).exists());
+
+    assert_eq!(s.store.pn_files_gc(NOW + WEEK - 1, WEEK, HOUR).unwrap(), 0);
+    assert_eq!(s.store.pn_files_gc(NOW + WEEK, WEEK, HOUR).unwrap(), 2);
+    assert_eq!(s.store.pn_files_bytes().unwrap(), 0);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn an_in_memory_store_reserves_but_has_no_directory() {
+    let store = Store::open_in_memory().unwrap();
+    assert!(store.pn_files_dir().is_err());
+    store.pn_file_reserve(&req(1, 100), 1_000, NOW).unwrap();
+    assert_eq!(store.pn_files_gc(NOW + WEEK, WEEK, HOUR).unwrap(), 1);
+}
