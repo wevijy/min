@@ -1845,6 +1845,38 @@ fn delivery_ack_wrong_length_ignored() {
     );
 }
 
+/// TASK-338: a "downloaded" receipt round-trips signed, as a meta message,
+/// and an ordinary message never carries one.
+#[test]
+fn file_got_roundtrip_and_signed() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = [0x7Au8; DESTINATION_LEN];
+    let file_id = [0x3Fu8; FILE_REF_ID_LEN];
+    let w = build_file_got(&alice, bob_dest, 3.5, &file_id);
+    let m = parse(&w).expect("parse file_got");
+    assert_eq!(m.file_got, Some(file_id));
+    assert!(m.delivery_ack.is_none());
+    assert!(m.content.is_empty() && m.title.is_empty(), "a meta message");
+    verify(&m, &alice.public(), &w).expect("verify");
+
+    let plain = build(&alice, bob_dest, 1.0, b"hello");
+    assert!(parse(&plain).expect("parse").file_got.is_none());
+    assert!(!plain.windows(12).any(|s| s == b"min:file_got"));
+}
+
+/// TASK-338: a value that is not exactly a file id is ignored.
+#[test]
+fn file_got_of_another_length_is_ignored() {
+    for bad in [0usize, 16, 31, 33] {
+        let mut buf = Vec::new();
+        rmp::encode::write_bin(&mut buf, &vec![0xEEu8; bad]).unwrap();
+        assert!(parse_file_got_slice(&buf).is_none(), "length {bad}");
+    }
+    let mut ok = Vec::new();
+    rmp::encode::write_bin(&mut ok, &[0xEEu8; FILE_REF_ID_LEN]).unwrap();
+    assert_eq!(parse_file_got_slice(&ok), Some([0xEEu8; FILE_REF_ID_LEN]));
+}
+
 /// The same reversal on the relay triple and on the burst: both carry a Welcome, and both
 /// used to lose it silently together with the whole field.
 #[test]

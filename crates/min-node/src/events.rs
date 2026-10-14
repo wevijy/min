@@ -369,6 +369,15 @@ pub enum NodeEvent {
         /// Plaintext size of the file.
         size: u64,
     },
+    /// TASK-338: the recipient of a file this node sent said it has it
+    /// whole (`min:file_got`, signed, from the address the file went to).
+    /// The copy here is no longer held for that peer.
+    FileDownloadedByPeer {
+        /// The file this node sent.
+        file_id: [u8; min_crypto::file_seal::FILE_ID_LEN],
+        /// The recipient.
+        peer: [u8; ADDRESS_LEN],
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI should mark the
     /// outbox messages to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64`
     /// as read (✓✓ blue). `count` = the number of marked rows

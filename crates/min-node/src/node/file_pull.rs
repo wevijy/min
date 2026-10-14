@@ -452,6 +452,7 @@ fn write_segment(
 pub(super) async fn on_answer<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
     raw: Vec<u8>,
+    me: &PrivateIdentity,
     clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -502,6 +503,7 @@ pub(super) async fn on_answer<T: Transport>(
                 state.file_pulls.end(&link_id, None);
                 info!(file_id = %hex::encode(file_id), "TASK-333: file pulled whole");
                 note(events_tx, file_id, FileTransferStatus::Done);
+                send_file_got(me, clock, transport, events_tx, state, row.peer, file_id).await;
                 return;
             }
             let rate = state.file_pulls.get(&link_id).and_then(|p| p.rate(now));
@@ -555,6 +557,46 @@ pub(super) async fn on_answer<T: Transport>(
             state.file_pulls.end(&link_id, Some(now));
         }
     }
+}
+
+/// TASK-338: tell the sender of `file_id` this node has it whole, so it
+/// stops holding its copy for us. A signed meta LXMF sealed to the sender
+/// alone, as a read receipt is; best-effort, since a lost one only keeps
+/// the sender's copy until its hold period ends. The pull has just run, so
+/// a path to the sender is known.
+async fn send_file_got<T: Transport>(
+    me: &PrivateIdentity,
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    peer: [u8; min_identity::ADDRESS_LEN],
+    file_id: FileId,
+) {
+    let Some(path) = state.paths.path_table.get(&peer) else {
+        debug!(peer = %hex::encode(peer), "TASK-338: no path — \"downloaded\" not sent");
+        return;
+    };
+    let recipient_pub = path.public_identity.clone();
+    let signed = min_lxmf::build_file_got(me, peer, clock.unix_secs_f64(), &file_id);
+    send_opportunistic(
+        transport,
+        me,
+        peer,
+        &recipient_pub,
+        &signed,
+        &mut state.holds.blocked_sends,
+        events_tx,
+        &mut state.store,
+        clock.unix_ms_i64(),
+        &mut MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resources.resource_links,
+            &mut state.pairs,
+        ),
+    )
+    .await;
 }
 
 /// A link response on `link_id`, which carries a pull: the sender's

@@ -89,6 +89,8 @@ pub(crate) struct MinFields {
     pub(crate) file_ref_refused: bool,
     /// TASK-332: `min:voice`.
     pub(crate) voice: bool,
+    /// TASK-338: `min:file_got`.
+    pub(crate) file_got: Option<[u8; FILE_REF_ID_LEN]>,
 }
 
 /// Parsed payload (RORO — instead of a "very complex" tuple).
@@ -402,6 +404,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.file_ref_refused = out.file_ref.is_none();
         } else if key == MIN_VOICE_KEY.as_bytes() {
             out.voice = parse_bool_slice(val) == Some(true);
+        } else if key == MIN_FILE_GOT_KEY.as_bytes() {
+            out.file_got = parse_file_got_slice(val);
         }
     }
     // Atomic assembly: both keys are mandatory (forward-compat —

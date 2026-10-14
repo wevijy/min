@@ -88,7 +88,8 @@ mod pending_drain;
 mod tcp_peer;
 mod tls;
 pub use api_files::{
-    file_limits_default, FileLimits, FileMeta, FilePull, FilePullState, ImportedFile,
+    file_limits_default, ChatFilesUsage, FileLimits, FileMeta, FilePull, FilePullState,
+    FilesClearScope, FilesTally, FilesUsage, ImportedFile,
 };
 use backup_bundle::*;
 pub use backup_bundle::{backup_export, backup_import_apply, backup_import_parse, BackupContent};

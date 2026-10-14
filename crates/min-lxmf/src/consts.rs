@@ -511,6 +511,12 @@ pub(crate) const MIN_GROUP_NACK_KEY: &str = "min:group_nack";
 /// message; a message with it carries no inline attachment.
 pub(crate) const MIN_FILE_KEY: &str = "min:file";
 
+/// TASK-338: the recipient of a file has it whole ("downloaded"). Value =
+/// `bin`, the 32-byte file id. Only a signed message counts (SEC-5), and
+/// only from the peer the file was sent to; the sender then stops holding
+/// its copy for that peer.
+pub(crate) const MIN_FILE_GOT_KEY: &str = "min:file_got";
+
 /// TASK-332: the one `fields[0x05]` entry is a voice note. Value = `true`.
 /// The kind is stated, never guessed from the file name: a document named
 /// `x.m4a` is a document.

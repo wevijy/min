@@ -75,6 +75,7 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
     // 1-1 meta.
     lxmf.read_to.is_some()
         || lxmf.delivery_ack.is_some()
+        || lxmf.file_got.is_some()
         || lxmf.reaction.is_some()
         || lxmf.edit_ref.is_some()
         || lxmf.delete_target_ts.is_some()

@@ -82,7 +82,15 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// the read sees the last write the loop finished. The two new offline
 /// queue exports add no site: `queue_lxmf_offline`, `queue_file_offline`
 /// and `queue_voice_offline` share the one opening of `queue_offline`.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 42;
+///
+/// 2026-10-14, TASK-338: +2, `files_usage` (reads `files`, the message
+/// tables and `file_acks`) and `files_clear` (marks held files dropped,
+/// resets their pulls, unlinks their content). The loop has no mirror of
+/// any of them. It writes `file_acks` and `dropped_at_ms` straight to the
+/// table, and a clear takes only held files, never one being downloaded,
+/// so it cannot race a pull; the GC's keep-files drop and a clear on the
+/// same file mark it once, the second finding it no longer held.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 44;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

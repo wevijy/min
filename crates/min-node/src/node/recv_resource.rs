@@ -250,7 +250,7 @@ pub(super) async fn on_resource_data<T: Transport>(
     let completed = match r.completed_lxmf.take() {
         Some(raw) if state.file_pulls.carries(&link_id) => {
             send_completion_proof(link_id, completion_proof.take(), transport).await;
-            super::file_pull::on_answer(link_id, raw, clock, transport, events_tx, state).await;
+            super::file_pull::on_answer(link_id, raw, me, clock, transport, events_tx, state).await;
             None
         }
         other => other,

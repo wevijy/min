@@ -133,6 +133,8 @@ fn file_limits_cross_the_boundary_unchanged() {
         max_download_bytes: 2,
         auto_download_bytes: 3,
         slow_eta_secs: 4,
+        keep_files_secs: 5,
+        sender_hold_secs: 6,
     };
     assert_eq!(
         FileLimits::from(min_node::file_policy::FileLimits::from(set)),
@@ -224,6 +226,8 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
             mime: "application/pdf".into(),
             size: 70_000,
             pull: None,
+            dropped: false,
+            peer_has_it: false,
         })
     );
     assert_eq!(no_meta.expect("info"), None);
@@ -309,10 +313,112 @@ fn file_info_tells_where_a_pull_stands() {
                 state: FilePullState::Downloading,
                 received: held,
             }),
+            dropped: false,
+            peer_has_it: false,
         })
     );
     assert!(
         matches!(paused, Err(FfiError::NotRunning)),
         "a pause goes through the node: {paused:?}"
+    );
+}
+
+/// TASK-338: a file pulled whole counts in its chat; "clear cache" frees it
+/// and the bubble then reads it as cleared, its pull back at the tap.
+#[test]
+fn storage_counts_a_chats_files_and_clears_them() {
+    let (dir, api) = scene("storage");
+    let rt = runtime();
+    let sealed = min_store::files::seal_into_dir(&dir.join("sender-files"), &b"twelve bytes"[..])
+        .expect("seal");
+    let peer = [0x7Bu8; min_identity::ADDRESS_LEN];
+    let store = api.open_store("alice").expect("store");
+    let now = min_store::now_ms();
+    store
+        .file_record_reference(&sealed, "a.bin", "application/octet-stream", now)
+        .expect("reference");
+    store
+        .file_transfer_offer(&sealed.file_id, &peer, now)
+        .expect("offer");
+    store
+        .file_transfer_set(&sealed.file_id, min_store::files::TransferState::Done, now)
+        .expect("done");
+    store
+        .inbox_insert_full(min_store::inbox::InboxInsertFull {
+            from_hash: peer,
+            title: None,
+            content: b"",
+            received_at_ms: now,
+            expires_at_ms: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(1.0),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            msg_hash: None,
+            file_id: Some(&sealed.file_id),
+            voice: false,
+        })
+        .expect("inbox");
+    drop(store);
+    let peer_hex = hex::encode(peer);
+    let usage = rt
+        .block_on(api.files_usage("alice".into(), file_limits_default()))
+        .expect("usage");
+    let other_chat = rt
+        .block_on(api.files_clear(
+            "alice".into(),
+            FilesClearScope::Cache,
+            Some(hex::encode([0x01u8; min_identity::ADDRESS_LEN])),
+            file_limits_default(),
+        ))
+        .expect("clear another chat");
+    let freed = rt
+        .block_on(api.files_clear(
+            "alice".into(),
+            FilesClearScope::Cache,
+            Some(peer_hex.clone()),
+            file_limits_default(),
+        ))
+        .expect("clear");
+    let meta = rt
+        .block_on(api.file_info("alice".into(), hex::encode(sealed.file_id)))
+        .expect("info")
+        .expect("row kept");
+    let bad_peer = rt.block_on(api.files_clear(
+        "alice".into(),
+        FilesClearScope::Everything,
+        Some("zz".into()),
+        file_limits_default(),
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let twelve = FilesTally {
+        bytes: 12,
+        files: 1,
+    };
+    assert_eq!(
+        usage,
+        FilesUsage {
+            held: twelve,
+            pinned: FilesTally { bytes: 0, files: 0 },
+            chats: vec![ChatFilesUsage {
+                peer_hash_hex: peer_hex,
+                held: twelve,
+                pinned: FilesTally { bytes: 0, files: 0 },
+            }],
+        }
+    );
+    assert_eq!(other_chat, FilesTally { bytes: 0, files: 0 });
+    assert_eq!(freed, twelve);
+    assert!(meta.dropped);
+    assert_eq!(
+        meta.pull.map(|p| p.state),
+        Some(FilePullState::AskToDownload)
+    );
+    assert!(
+        matches!(bad_peer, Err(FfiError::InvalidArgument(_))),
+        "{bad_peer:?}"
     );
 }

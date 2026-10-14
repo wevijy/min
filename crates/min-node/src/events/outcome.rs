@@ -138,6 +138,11 @@ pub struct LxmfOutcome {
     /// i.e. silence the delivery).
     /// `msg_hash` of the confirmed message — not an address, 16 bytes.
     pub delivery_ack: Option<[u8; min_lxmf::DELIVERY_ACK_LEN]>,
+    /// TASK-338: "downloaded" (`lxmf.file_got`), a meta message: the sender
+    /// of the file stops holding it for this peer. Unverified ones are
+    /// rejected (`from_parsed` zeroes them): an unsigned claim would let
+    /// anyone make the sender drop a file its recipient still needs.
+    pub file_got: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
     /// MSGR-REACT: the reaction reference (`lxmf.reaction`). `Some(ReactionRef)` +
     /// empty content+title ⇒ a meta message: node.rs applies it to the
     /// outbox/inbox via `*_set_reaction(Theirs)`, does NOT emit
@@ -358,6 +363,7 @@ impl LxmfOutcome {
                 voice: lxmf.voice,
                 read_to: lxmf.read_to,
                 delivery_ack: lxmf.delivery_ack,
+                file_got: lxmf.file_got,
                 reaction: lxmf.reaction,
                 channel_id: lxmf.channel_id,
                 edit_ref: lxmf.edit_ref,
@@ -408,6 +414,7 @@ impl LxmfOutcome {
                 voice: false,
                 read_to: None,
                 delivery_ack: None,
+                file_got: None,
                 reaction: None,
                 channel_id: None,
                 edit_ref: None,

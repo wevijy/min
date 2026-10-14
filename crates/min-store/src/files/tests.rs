@@ -789,3 +789,248 @@ fn a_file_is_served_only_to_whom_it_was_sent() {
         "a deleted message gives no right"
     );
 }
+
+// TASK-338: storage management.
+
+const HOLD_CUTOFF: i64 = NOW - 1;
+const LATER: i64 = NOW + 10_000;
+const SENT_TO: [u8; ADDRESS_LEN] = [8; ADDRESS_LEN];
+const SENT_BY: [u8; ADDRESS_LEN] = [7; ADDRESS_LEN];
+
+/// A file `SENT_BY` sent and this device pulled whole, its content on disk.
+fn pulled(scene: &Scene, id: u8, ts: f64) -> SealedFile {
+    let store = &scene.store;
+    let held = reference(id, 0x01);
+    store
+        .file_record_reference(&held, "got.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&held.file_id, &SENT_BY, NOW)
+        .unwrap();
+    store.file_transfer_advance(&held.file_id, 3, NOW).unwrap();
+    store
+        .file_transfer_set(&held.file_id, TransferState::Done, NOW)
+        .unwrap();
+    std::fs::create_dir_all(scene.dir()).unwrap();
+    std::fs::write(sealed_path(&scene.dir(), &held.file_id), b"sealed").unwrap();
+    store
+        .inbox_insert_full(inbox_row(&held.file_id, ts))
+        .unwrap()
+        .unwrap();
+    held
+}
+
+/// A file this device sealed and sent to `SENT_TO`.
+fn sent(scene: &Scene, len: usize, send_id: &str, ts: f64) -> SealedFile {
+    let sealed = scene.import(&plaintext(len), "sent.bin");
+    scene
+        .store
+        .outbox_insert_full(outbox_row(&sealed.file_id, send_id, ts))
+        .unwrap();
+    sealed
+}
+
+fn tally(bytes: u64, files: u64) -> FilesTally {
+    FilesTally { bytes, files }
+}
+
+/// AC #2, the store's half: "downloaded" counts only from the peer the file
+/// went to. Anyone else's claim, or a claim about a file never sent, is
+/// refused, so it cannot unpin anything.
+#[test]
+fn an_ack_counts_only_from_whom_the_file_went() {
+    let scene = Scene::new("ack");
+    let store = &scene.store;
+    let out = sent(&scene, 10, "sid-a", 1.0);
+    let kept = scene.import(&plaintext(11), "never sent");
+    assert!(!store
+        .file_ack_record(&out.file_id, &[9; ADDRESS_LEN], NOW)
+        .unwrap());
+    assert!(!store.file_ack_record(&kept.file_id, &SENT_TO, NOW).unwrap());
+    assert!(!store
+        .file_ack_record(&[0xEE; FILE_ID_LEN], &SENT_TO, NOW)
+        .unwrap());
+    assert!(!store.file_acked(&out.file_id).unwrap());
+    assert!(store.file_ack_record(&out.file_id, &SENT_TO, NOW).unwrap());
+    assert!(
+        !store
+            .file_ack_record(&out.file_id, &SENT_TO, NOW + 1)
+            .unwrap(),
+        "once"
+    );
+    assert!(store.file_acked(&out.file_id).unwrap());
+    assert!(!store.file_acked(&kept.file_id).unwrap());
+}
+
+/// Held files count per chat; a sent file is pinned until its recipient
+/// acknowledges it or the hold passes; a pull not done holds nothing.
+#[test]
+fn usage_counts_held_files_and_pins_unacknowledged_sends() {
+    let scene = Scene::new("usage");
+    let store = &scene.store;
+    let out = sent(&scene, 1000, "sid-u", 1.0);
+    let got = pulled(&scene, 0xD1, 2.0);
+    let waiting = reference(0xD2, 0x01);
+    store
+        .file_record_reference(&waiting, "later.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&waiting.file_id, &SENT_BY, NOW)
+        .unwrap();
+    store
+        .inbox_insert_full(inbox_row(&waiting.file_id, 3.0))
+        .unwrap()
+        .unwrap();
+
+    let usage = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(usage.held, tally(1000 + got.size, 2));
+    assert_eq!(usage.pinned, tally(1000, 1));
+    assert_eq!(
+        usage.chats,
+        vec![
+            ChatFilesUsage {
+                peer: SENT_BY,
+                held: tally(got.size, 1),
+                pinned: tally(0, 0),
+            },
+            ChatFilesUsage {
+                peer: SENT_TO,
+                held: tally(1000, 1),
+                pinned: tally(1000, 1),
+            },
+        ]
+    );
+
+    let past_hold = store.files_usage(NOW).unwrap();
+    assert_eq!(past_hold.pinned, tally(0, 0), "the hold has passed");
+    store.file_ack_record(&out.file_id, &SENT_TO, NOW).unwrap();
+    let acked = store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(acked.pinned, tally(0, 0), "the recipient has it");
+    assert_eq!(acked.held, usage.held);
+}
+
+/// "Clear cache" spares a pinned file; "free anyway" takes it. A dropped
+/// file keeps its row, reads as not found, and a peer's file goes back to
+/// the tap with its pull from the start; pulling it again makes it held.
+#[test]
+fn clearing_spares_pinned_files_and_free_anyway_takes_them() {
+    let scene = Scene::new("drop");
+    let store = &scene.store;
+    let out = sent(&scene, 1000, "sid-d", 1.0);
+    let got = pulled(&scene, 0xD3, 2.0);
+    let dir = scene.dir();
+
+    let freed = store
+        .files_drop(DropScope::Unpinned, None, HOLD_CUTOFF, NOW)
+        .unwrap();
+    assert_eq!(freed, tally(got.size, 1));
+    assert!(sealed_on_disk(&dir, &out.file_id), "pinned: kept");
+    assert!(!sealed_on_disk(&dir, &got.file_id));
+    let info = store.file_info(&got.file_id).unwrap().unwrap();
+    assert!(info.dropped);
+    assert!(matches!(
+        store.file_read(&got.file_id, 0, 1),
+        Err(StoreError::FileNotFound)
+    ));
+    let pull = store.file_transfer(&got.file_id).unwrap().unwrap();
+    assert_eq!(pull.state, TransferState::AskToDownload);
+    assert_eq!(pull.next_segment, 0);
+    assert_eq!(
+        store
+            .files_drop(DropScope::Unpinned, None, HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(0, 0),
+        "nothing held is left to clear"
+    );
+
+    let freed = store
+        .files_drop(DropScope::All, None, HOLD_CUTOFF, NOW)
+        .unwrap();
+    assert_eq!(freed, tally(1000, 1));
+    assert!(!sealed_on_disk(&dir, &out.file_id));
+    assert!(store.file_info(&out.file_id).unwrap().unwrap().dropped);
+    assert!(store.file_transfer(&out.file_id).unwrap().is_none());
+    assert_eq!(
+        store.files_usage(HOLD_CUTOFF).unwrap(),
+        FilesUsage::default()
+    );
+
+    store
+        .file_transfer_accept(&got.file_id, false, LATER)
+        .unwrap();
+    store
+        .file_transfer_set(&got.file_id, TransferState::Done, LATER)
+        .unwrap();
+    assert!(!store.file_info(&got.file_id).unwrap().unwrap().dropped);
+    assert_eq!(
+        store.files_usage(HOLD_CUTOFF).unwrap().held,
+        tally(got.size, 1)
+    );
+    assert_eq!(
+        store
+            .files_drop(DropScope::HeldSince(LATER - 1), None, HOLD_CUTOFF, LATER)
+            .unwrap(),
+        tally(0, 0),
+        "pulled again: its keep period starts over"
+    );
+}
+
+/// The keep-files period takes unpinned files held since its cutoff; a
+/// chat's clear takes that chat's files only.
+#[test]
+fn the_keep_period_and_a_chat_clear_take_only_their_files() {
+    let scene = Scene::new("keep");
+    let store = &scene.store;
+    let got = pulled(&scene, 0xD4, 1.0);
+    let out = sent(&scene, 1000, "sid-k", 2.0);
+    store.file_ack_record(&out.file_id, &SENT_TO, NOW).unwrap();
+
+    assert_eq!(
+        store
+            .files_drop(DropScope::HeldSince(NOW - 1), None, HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(0, 0),
+        "recorded after the cutoff"
+    );
+    assert_eq!(
+        store
+            .files_drop(DropScope::Unpinned, Some(&SENT_BY), HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(got.size, 1)
+    );
+    assert!(sealed_on_disk(&scene.dir(), &out.file_id), "another chat");
+    assert_eq!(
+        store
+            .files_drop(DropScope::HeldSince(NOW), None, HOLD_CUTOFF, NOW)
+            .unwrap(),
+        tally(1000, 1),
+        "acknowledged, so no longer pinned"
+    );
+}
+
+/// A crash between the row marked dropped and the unlink leaves a file no
+/// read opens; the sweep removes it once old.
+#[test]
+fn the_sweep_takes_a_dropped_files_leftover() {
+    let scene = Scene::new("drop-sweep");
+    let store = &scene.store;
+    let got = pulled(&scene, 0xD5, 1.0);
+    store
+        .conn
+        .execute(
+            "UPDATE files SET dropped_at_ms = ?2 WHERE file_id = ?1",
+            params![&got.file_id[..], NOW],
+        )
+        .unwrap();
+    let path = sealed_path(&scene.dir(), &got.file_id);
+    age(
+        &path,
+        Duration::from_millis(UNREFERENCED_GRACE_MS as u64 + 60_000),
+    );
+    store.files_gc(NOW).unwrap();
+    assert!(!path.exists());
+    assert!(
+        store.file_info(&got.file_id).unwrap().is_some(),
+        "the row stays"
+    );
+}

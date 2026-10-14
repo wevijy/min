@@ -92,6 +92,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) file_ref: Option<&'a [u8]>,
     /// TASK-332: the one `files` entry is a voice note (`min:voice`).
     pub(crate) voice: bool,
+    /// TASK-338: the file this message says was downloaded (`min:file_got`).
+    pub(crate) file_got: Option<&'a [u8; FILE_REF_ID_LEN]>,
 }
 
 /// The value of a meta key `fields[0xFD]` in staged form.
@@ -171,6 +173,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         group_nack,
         file_ref,
         voice,
+        file_got,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -438,6 +441,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if voice {
         meta.push((MIN_VOICE_KEY, MetaVal::Bool(true)));
+    }
+    if let Some(file_id) = file_got {
+        meta.push((MIN_FILE_GOT_KEY, MetaVal::Bin(file_id)));
     }
     // `META-PADDING-POLICY`: padding is the LAST key. Then a message without
     // padding is byte-identical to the former one, and no golden shifts.

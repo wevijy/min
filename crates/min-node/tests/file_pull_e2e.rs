@@ -72,6 +72,10 @@ fn plant_pull(store: &Store, file: &SealedFile, peer: &[u8; min_identity::ADDRES
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
@@ -151,17 +155,25 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     };
     let join_a = tokio::spawn(async move { node_loop(client, ctx_a).await });
     // TASK-334: what Alice is told of Bob's progress, from his requests.
+    // TASK-338: and Bob's "downloaded" once he holds the file whole.
+    let (got_tx, got_rx) = tokio::sync::oneshot::channel();
     let peer_progress_a = tokio::spawn(async move {
         let mut seen = Vec::new();
+        let mut got_tx = Some(got_tx);
         while let Some(ev) = eva_rx.recv().await {
-            if let NodeEvent::FilePeerProgress {
-                file_id,
-                peer,
-                received,
-                size,
-            } = ev
-            {
-                seen.push((file_id, peer, received, size));
+            match ev {
+                NodeEvent::FilePeerProgress {
+                    file_id,
+                    peer,
+                    received,
+                    size,
+                } => seen.push((file_id, peer, received, size)),
+                NodeEvent::FileDownloadedByPeer { file_id, peer } => {
+                    if let Some(tx) = got_tx.take() {
+                        let _ = tx.send((file_id, peer));
+                    }
+                }
+                _ => {}
             }
         }
         seen
@@ -329,6 +341,11 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     // 3 MiB in 15-chunk segments: four segments, three progress reports.
     assert_eq!(progress.len(), 3, "{progress:?}");
     assert!(progress.windows(2).all(|w| w[0] < w[1]), "{progress:?}");
+    let downloaded = tokio::time::timeout(Duration::from_secs(30), got_rx)
+        .await
+        .expect("alice hears \"downloaded\"")
+        .expect("alice's events");
+    assert_eq!(downloaded, (sent.file_id, bob_dest_hash));
 
     cancel_a.cancel();
     cancel_b.cancel();

@@ -32,6 +32,62 @@ pub struct FileMeta {
     /// Where this device's download of it stands (TASK-334); `None` for a
     /// file this device sealed itself, which is whole.
     pub pull: Option<FilePull>,
+    /// TASK-338: the content was cleared to free space. A file a peer sent
+    /// can be downloaded again from that peer; one this device sent is gone.
+    pub dropped: bool,
+    /// TASK-338: the recipient of a file this device sent said it has it
+    /// whole ("downloaded").
+    pub peer_has_it: bool,
+}
+
+/// TASK-338: bytes and files, one line of the storage screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FilesTally {
+    /// Plaintext bytes.
+    pub bytes: u64,
+    /// Distinct files.
+    pub files: u64,
+}
+
+impl From<min_store::files::FilesTally> for FilesTally {
+    fn from(t: min_store::files::FilesTally) -> Self {
+        Self {
+            bytes: t.bytes,
+            files: t.files,
+        }
+    }
+}
+
+/// TASK-338: the files of one chat.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatFilesUsage {
+    /// The peer, LXMF address hex.
+    pub peer_hash_hex: String,
+    /// Every file held in the chat.
+    pub held: FilesTally,
+    /// Of those, the ones waiting for the peer to download them.
+    pub pinned: FilesTally,
+}
+
+/// TASK-338: the space files take on this device.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FilesUsage {
+    /// Every held file, each counted once.
+    pub held: FilesTally,
+    /// Of those, the ones waiting for recipients.
+    pub pinned: FilesTally,
+    /// Per chat, largest first.
+    pub chats: Vec<ChatFilesUsage>,
+}
+
+/// TASK-338: what a clear on the storage screen takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FilesClearScope {
+    /// "Clear cache": every file not waiting for a recipient.
+    Cache,
+    /// "Free anyway": the waiting ones too; their recipients will not get
+    /// them.
+    Everything,
 }
 
 /// TASK-334: a download as the store keeps it, for a bubble drawn after a
@@ -97,6 +153,12 @@ pub struct FileLimits {
     /// A download whose remaining time at the measured rate is over this
     /// many seconds asks to continue.
     pub slow_eta_secs: u64,
+    /// TASK-338, "Keep files": a file held this many seconds is cleared,
+    /// unless waiting for a recipient; 0 keeps files forever.
+    pub keep_files_secs: u64,
+    /// TASK-338: a sent file waits for a recipient that has not downloaded
+    /// it at most this many seconds after the message.
+    pub sender_hold_secs: u64,
 }
 
 impl From<min_node::file_policy::FileLimits> for FileLimits {
@@ -106,6 +168,8 @@ impl From<min_node::file_policy::FileLimits> for FileLimits {
             max_download_bytes: l.max_download_bytes,
             auto_download_bytes: l.auto_download_bytes,
             slow_eta_secs: l.slow_eta_secs,
+            keep_files_secs: l.keep_files_secs,
+            sender_hold_secs: l.sender_hold_secs,
         }
     }
 }
@@ -117,6 +181,8 @@ impl From<FileLimits> for min_node::file_policy::FileLimits {
             max_download_bytes: l.max_download_bytes,
             auto_download_bytes: l.auto_download_bytes,
             slow_eta_secs: l.slow_eta_secs,
+            keep_files_secs: l.keep_files_secs,
+            sender_hold_secs: l.sender_hold_secs,
         }
     }
 }
@@ -294,15 +360,83 @@ impl NodeApi {
                 return Ok(None);
             };
             let pull = store.file_transfer(&file_id).map_err(file_error)?;
+            let peer_has_it = store.file_acked(&file_id).map_err(file_error)?;
             Ok(Some(FileMeta {
                 name: info.name,
                 mime: info.mime,
                 size: info.size,
                 pull: pull.as_ref().map(FilePull::from),
+                dropped: info.dropped,
+                peer_has_it,
             }))
         })
         .await
         .map_err(|e| FfiError::Io(format!("file_info join: {e}")))?
+    }
+
+    /// TASK-338: the space files take, in total and per chat. `limits` is
+    /// the device's own: its hold decides which sent files still wait for
+    /// recipients.
+    pub async fn files_usage(
+        &self,
+        identity: String,
+        limits: FileLimits,
+    ) -> Result<FilesUsage, FfiError> {
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        let limits = min_node::file_policy::FileLimits::from(limits);
+        tokio::task::spawn_blocking(move || {
+            let store = min_store::Store::open(&store_path, dek).map_err(file_error)?;
+            let usage = store
+                .files_usage(limits.hold_cutoff_ms(min_store::now_ms()))
+                .map_err(file_error)?;
+            Ok(FilesUsage {
+                held: usage.held.into(),
+                pinned: usage.pinned.into(),
+                chats: usage
+                    .chats
+                    .into_iter()
+                    .map(|c| ChatFilesUsage {
+                        peer_hash_hex: hex::encode(c.peer),
+                        held: c.held.into(),
+                        pinned: c.pinned.into(),
+                    })
+                    .collect(),
+            })
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("files_usage join: {e}")))?
+    }
+
+    /// TASK-338: clear files to free space, in the chat with
+    /// `peer_hash_hex` or in every chat. The messages stay; a file a peer
+    /// sent shows "download again". Returns what was freed.
+    pub async fn files_clear(
+        &self,
+        identity: String,
+        scope: FilesClearScope,
+        peer_hash_hex: Option<String>,
+        limits: FileLimits,
+    ) -> Result<FilesTally, FfiError> {
+        let peer = peer_hash_hex.map(|h| parse_dest_hash(&h)).transpose()?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        let limits = min_node::file_policy::FileLimits::from(limits);
+        let scope = match scope {
+            FilesClearScope::Cache => min_store::files::DropScope::Unpinned,
+            FilesClearScope::Everything => min_store::files::DropScope::All,
+        };
+        tokio::task::spawn_blocking(move || {
+            let now = min_store::now_ms();
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| {
+                    store.files_drop(scope, peer.as_ref(), limits.hold_cutoff_ms(now), now)
+                })
+                .map(FilesTally::from)
+                .map_err(file_error)
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("files_clear join: {e}")))?
     }
 
     /// Delete a file no message refers to (a compose cancelled). `false` when

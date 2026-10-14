@@ -36,7 +36,7 @@ pub enum TransferState {
 }
 
 impl TransferState {
-    fn code(self) -> i64 {
+    pub(super) fn code(self) -> i64 {
         match self {
             Self::Offered => 0,
             Self::AskToDownload => 1,
@@ -190,12 +190,19 @@ impl Store {
 
     /// Move the pull of `file_id` to `state`. A finished pull stays
     /// finished. `Ok(false)` when there is no such pull or it is done.
+    /// Done makes a dropped file held again (TASK-338).
     pub fn file_transfer_set(
         &self,
         file_id: &[u8; FILE_ID_LEN],
         state: TransferState,
         now_ms: i64,
     ) -> Result<bool> {
+        if state == TransferState::Done {
+            self.conn.execute(
+                "UPDATE files SET dropped_at_ms = NULL WHERE file_id = ?1",
+                params![&file_id[..]],
+            )?;
+        }
         let changed = self.conn.execute(
             "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3 \
              WHERE file_id = ?1 AND state != ?4",

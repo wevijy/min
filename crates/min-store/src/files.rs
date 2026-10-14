@@ -88,6 +88,9 @@ pub struct FileInfo {
     pub content_hash: [u8; 32],
     /// When the row was written, wall-clock ms ([`crate::now_ms`]).
     pub created_at_ms: i64,
+    /// TASK-338: the content was dropped to free space; a peer's file can
+    /// be pulled again, this device's own cannot.
+    pub dropped: bool,
 }
 
 /// A message row's `file_id` column at `idx`: absent, or exactly
@@ -272,8 +275,8 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT name, mime, size, chunk_len, content_hash, created_at_ms \
-                 FROM files WHERE file_id = ?1",
+                "SELECT name, mime, size, chunk_len, content_hash, created_at_ms, \
+                 dropped_at_ms IS NOT NULL FROM files WHERE file_id = ?1",
                 params![&file_id[..]],
                 |r| {
                     Ok((
@@ -283,11 +286,12 @@ impl Store {
                         r.get::<_, u32>(3)?,
                         r.get::<_, Vec<u8>>(4)?,
                         r.get::<_, i64>(5)?,
+                        r.get::<_, bool>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((name, mime, size, chunk_len, content_hash, created_at_ms)) = row else {
+        let Some((name, mime, size, chunk_len, content_hash, created_at_ms, dropped)) = row else {
             return Ok(None);
         };
         let text = |cell, stored: &[u8]| {
@@ -303,11 +307,13 @@ impl Store {
                 .try_into()
                 .map_err(|_| corrupt("content_hash width"))?,
             created_at_ms,
+            dropped,
         }))
     }
 
     /// Plaintext bytes `[offset, offset + len)` of the file, decrypting only
-    /// the chunks they touch. At most [`FILE_READ_MAX`] bytes per call.
+    /// the chunks they touch. At most [`FILE_READ_MAX`] bytes per call. A
+    /// dropped file is not found.
     pub fn file_read(&self, file_id: &[u8; FILE_ID_LEN], offset: u64, len: u64) -> Result<Vec<u8>> {
         if len > FILE_READ_MAX {
             return Err(StoreError::FileReadTooLarge {
@@ -318,7 +324,8 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT file_key, size, chunk_len FROM files WHERE file_id = ?1",
+                "SELECT file_key, size, chunk_len FROM files \
+                 WHERE file_id = ?1 AND dropped_at_ms IS NULL",
                 params![&file_id[..]],
                 |r| {
                     Ok((
@@ -407,8 +414,12 @@ impl Store {
                 .modified()?
                 .elapsed()
                 .is_ok_and(|age| age >= grace);
-            let named = ext == Some(SEALED_EXT) || ext == Some(PULLING_EXT);
-            if !old || (named && self.row_names(&path)?) {
+            let named = match ext {
+                Some(SEALED_EXT) => self.row_names(&path, true)?,
+                Some(PULLING_EXT) => self.row_names(&path, false)?,
+                _ => false,
+            };
+            if !old || named {
                 continue;
             }
             remove_if_present(&path)?;
@@ -416,8 +427,9 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a `files` row names the sealed file at `path`.
-    fn row_names(&self, path: &Path) -> Result<bool> {
+    /// Whether a `files` row names the file at `path`; with `held`, only a
+    /// row whose content is not dropped (a crash mid-drop leaves the file).
+    fn row_names(&self, path: &Path, held: bool) -> Result<bool> {
         let Some(id) = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -428,8 +440,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM files WHERE file_id = ?1",
-                params![&id[..]],
+                "SELECT 1 FROM files WHERE file_id = ?1 AND (?2 = 0 OR dropped_at_ms IS NULL)",
+                params![&id[..], held],
                 |_| Ok(()),
             )
             .optional()?
@@ -468,7 +480,9 @@ fn corrupt(detail: &str) -> StoreError {
     }
 }
 
+mod storage;
 mod transfers;
+pub use storage::{ChatFilesUsage, DropScope, FilesTally, FilesUsage};
 pub use transfers::{pulling_file_path, sealed_file_path, FileTransfer, TransferState};
 
 #[cfg(test)]

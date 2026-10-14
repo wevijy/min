@@ -350,6 +350,24 @@ pub fn build_delivery_ack(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-338: an "empty" LXMF "downloaded" receipt — title=[], content=[],
+/// `fields[0xFD]={"min:file_got": <32-byte file id>}`. Sent by the recipient
+/// of a file once it holds the file whole, through the same end-to-end path
+/// as a delivery ACK; the sender stops holding its copy for this peer.
+pub fn build_file_got(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    file_id: &[u8; FILE_REF_ID_LEN],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        file_got: Some(file_id),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// MSGR-REACT S1: an "empty" LXMF reaction meta — title=[], content=[],
 /// `fields[0xFD]={"min:react_t": target_ts, "min:react_e": emoji}`
 /// (Min extension). The recipient sees a non-empty `reaction` and applies

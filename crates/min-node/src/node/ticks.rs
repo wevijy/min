@@ -378,11 +378,24 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
 /// removed free their files in the same tick. Unlinking a gigabyte and
 /// sweeping the directory are file I/O, so the store goes to a blocking
 /// thread. Wall-clock axis, as `file_insert` writes it (see `prekey_wanted_gc`).
+///
+/// TASK-338: then the keep-files period drops the content of unpinned files
+/// held longer than it.
 pub(super) async fn on_files_gc(state: &mut NodeLoopState) {
     let store = std::mem::take(&mut state.store);
-    let (store, result) = crate::blocking::join(tokio::task::spawn_blocking(move || {
-        let result = store.files_gc(min_store::now_ms());
-        (store, result)
+    let limits = state.device.file_limits;
+    let (store, result, kept) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+        let now = min_store::now_ms();
+        let result = store.files_gc(now);
+        let kept = limits.keep_cutoff_ms(now).map(|cutoff| {
+            store.files_drop(
+                min_store::files::DropScope::HeldSince(cutoff),
+                None,
+                limits.hold_cutoff_ms(now),
+                now,
+            )
+        });
+        (store, result, kept)
     }))
     .await;
     state.store = store;
@@ -390,6 +403,17 @@ pub(super) async fn on_files_gc(state: &mut NodeLoopState) {
         Ok(n) if n > 0 => tracing::debug!(removed = n, "files GC"),
         Ok(_) => {}
         Err(e) => warn!(error = %e, "files GC failed"),
+    }
+    match kept {
+        Some(Ok(freed)) if freed.files > 0 => {
+            tracing::debug!(
+                files = freed.files,
+                bytes = freed.bytes,
+                "keep-files period"
+            )
+        }
+        Some(Err(e)) => warn!(error = %e, "keep-files period failed"),
+        _ => {}
     }
 }
 

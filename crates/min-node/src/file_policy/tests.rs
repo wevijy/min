@@ -63,6 +63,27 @@ fn defaults_are_the_planned_ones() {
     assert_eq!(limits.max_download_bytes, 1 << 30);
     assert_eq!(limits.auto_download_bytes, 16 * MIB);
     assert_eq!(limits.slow_eta_secs, 1800);
+    assert_eq!(limits.keep_files_secs, 0, "forever");
+    assert_eq!(limits.sender_hold_secs, 30 * 24 * 3600);
+}
+
+#[test]
+fn storage_cutoffs_follow_the_settings() {
+    let now = 1_800_000_000_000;
+    let limits = FileLimits {
+        keep_files_secs: 0,
+        sender_hold_secs: 10,
+        ..FileLimits::default()
+    };
+    assert_eq!(limits.keep_cutoff_ms(now), None, "kept forever");
+    assert_eq!(limits.hold_cutoff_ms(now), now - 10_000);
+    let week = FileLimits {
+        keep_files_secs: 7 * 24 * 3600,
+        sender_hold_secs: u64::MAX,
+        ..FileLimits::default()
+    };
+    assert_eq!(week.keep_cutoff_ms(now), Some(now - 7 * 24 * 3_600_000));
+    assert!(week.hold_cutoff_ms(now) < 0, "a hold before any message");
 }
 
 #[test]
@@ -72,6 +93,7 @@ fn send_is_refused_only_past_the_senders_own_limit() {
         max_download_bytes: 0,
         auto_download_bytes: 0,
         slow_eta_secs: 0,
+        ..FileLimits::default()
     };
     let send = |size| file_policy(FileQuery::Send { size }, &limits);
     assert_eq!(send(0), FileDecision::Allow);
@@ -105,6 +127,7 @@ fn download_table() {
         max_download_bytes: 100 * MIB,
         auto_download_bytes: 10 * MIB,
         slow_eta_secs: 60,
+        ..FileLimits::default()
     };
     let table = [
         // Over this device's limit: refused, tap or not.

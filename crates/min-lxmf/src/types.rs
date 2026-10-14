@@ -259,6 +259,9 @@ pub struct LxmfMessage {
     /// A reference beside an inline attachment or a voice marker is refused
     /// with them and counted in [`Self::attachments_dropped`].
     pub file_ref: Option<FileRef>,
+    /// TASK-338: `Some(file_id)` ⇒ the sender has the file it was sent
+    /// whole (`min:file_got`), a meta message with empty content and title.
+    pub file_got: Option<[u8; FILE_REF_ID_LEN]>,
     /// TASK-332: `true` ⇒ the one entry of [`Self::files`] is a voice note
     /// (`min:voice`). Stated by the sender, never guessed from the name;
     /// `false` beside any shape other than exactly one file.

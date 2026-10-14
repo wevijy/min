@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-338 (plan `large-files.md` §6.1, D10): the space files take, and
+//! freeing it.
+//!
+//! A file is **held** when its content sits on this device: sealed here, or
+//! pulled whole, and not dropped since. Dropping removes the content and
+//! keeps the row with its key, so a file a peer sent can be pulled again;
+//! one this device sent is gone for every recipient that has not pulled it.
+//!
+//! A file this device sent is **pinned** while a live message carries it to
+//! a peer that has not said "downloaded" (`file_acks`) and the message is
+//! younger than the hold period: the recipient pulls from this copy and has
+//! nowhere else to pull from. The hold bounds it, because a recipient may
+//! never come back. Clearing the cache and the keep-files period spare a
+//! pinned file; only "free anyway" ([`DropScope::All`]) takes it.
+
+use min_crypto::file_seal::FILE_ID_LEN;
+use min_identity::ADDRESS_LEN;
+use rusqlite::{params, OptionalExtension};
+
+use super::{corrupt, pulling_file_path, remove_if_present, sealed_path, TransferState};
+use crate::{Result, Store};
+
+/// Which held files a drop takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropScope {
+    /// The keep-files period: unpinned files held since at or before this
+    /// wall-clock instant: sealed here then, or pulled whole then. A file
+    /// pulled again after a drop starts its period over.
+    HeldSince(i64),
+    /// "Clear cache": every unpinned file.
+    Unpinned,
+    /// "Free anyway": pinned files too; their recipients will not get them.
+    All,
+}
+
+/// Bytes and files, as one line of the storage screen counts them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FilesTally {
+    /// Plaintext bytes.
+    pub bytes: u64,
+    /// Distinct files.
+    pub files: u64,
+}
+
+/// The files of one chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatFilesUsage {
+    /// The peer the chat is with.
+    pub peer: [u8; ADDRESS_LEN],
+    /// Every held file of the chat.
+    pub held: FilesTally,
+    /// Of those, the ones waiting for the peer to download them.
+    pub pinned: FilesTally,
+}
+
+/// The space files take on this device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilesUsage {
+    /// Every held file, each counted once.
+    pub held: FilesTally,
+    /// Of those, the pinned ones.
+    pub pinned: FilesTally,
+    /// Per chat, largest first. A file in two chats counts in both.
+    pub chats: Vec<ChatFilesUsage>,
+}
+
+/// SQL condition: the content of `files` is on this device. A pull not yet
+/// done holds at most a partial file, which is not counted.
+fn held() -> String {
+    format!(
+        "files.dropped_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM file_transfers t \
+         WHERE t.file_id = files.file_id AND t.state != {})",
+        TransferState::Done.code()
+    )
+}
+
+/// SQL condition: a live message younger than the hold (`?1` is its cutoff)
+/// carries `files` to a peer that has not acknowledged it.
+const PINNED: &str = "EXISTS (SELECT 1 FROM outbox o WHERE o.file_id = files.file_id \
+     AND o.deleted_at_ms IS NULL AND o.created_at_ms > ?1 AND NOT EXISTS \
+     (SELECT 1 FROM file_acks a WHERE a.file_id = o.file_id AND a.peer = o.dest_hash))";
+
+/// SQL rows `(file_id, peer)`: the chats a file is in, by its live messages.
+const CHATS_OF_FILES: &str = "SELECT file_id, from_hash AS peer FROM inbox \
+     WHERE file_id IS NOT NULL AND deleted_at_ms IS NULL \
+     UNION SELECT file_id, dest_hash FROM outbox \
+     WHERE file_id IS NOT NULL AND deleted_at_ms IS NULL";
+
+/// The scopes' SQL condition, with `?1` the hold cutoff and `?2` the
+/// keep-files cutoff.
+fn scope_condition(scope: DropScope) -> String {
+    match scope {
+        DropScope::HeldSince(_) => format!(
+            "NOT {PINNED} AND COALESCE((SELECT t.updated_at_ms FROM file_transfers t \
+             WHERE t.file_id = files.file_id), files.created_at_ms) <= ?2"
+        ),
+        DropScope::Unpinned => format!("NOT {PINNED}"),
+        DropScope::All => "1".into(),
+    }
+}
+
+impl Store {
+    /// `peer` says it has `file_id` whole. Recorded only when this device
+    /// sent the file to `peer` in a live message: anything else is a claim
+    /// about a file `peer` was never offered. `Ok(true)` when recorded now.
+    pub fn file_ack_record(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        peer: &[u8; ADDRESS_LEN],
+        now_ms: i64,
+    ) -> Result<bool> {
+        if !self.file_sent_to(file_id, peer)? {
+            return Ok(false);
+        }
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO file_acks (file_id, peer, at_ms) VALUES (?1, ?2, ?3)",
+            params![&file_id[..], &peer[..], now_ms],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    /// Whether a recipient said it has `file_id` whole. Files go to one
+    /// peer each, so any acknowledgement is the recipient's.
+    pub fn file_acked(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM file_acks WHERE file_id = ?1 LIMIT 1",
+                params![&file_id[..]],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The space held files take, in total and per chat. `hold_cutoff_ms`
+    /// is the wall-clock instant before which a sent file is no longer
+    /// pinned (`now - hold`).
+    pub fn files_usage(&self, hold_cutoff_ms: i64) -> Result<FilesUsage> {
+        let held = held();
+        let total = |condition: &str| -> Result<FilesTally> {
+            let (bytes, files) = self.conn.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM(size), 0), COUNT(*) FROM files \
+                     WHERE {held} AND {condition}"
+                ),
+                params![hold_cutoff_ms],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )?;
+            Ok(FilesTally {
+                bytes: bytes as u64,
+                files: files as u64,
+            })
+        };
+        let held_total = total("?1 = ?1")?;
+        let pinned = total(PINNED)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT c.peer, SUM(files.size), COUNT(*), \
+             SUM(CASE WHEN p THEN files.size ELSE 0 END), SUM(p) \
+             FROM (SELECT files.file_id, {PINNED} AS p FROM files WHERE {held}) h \
+             JOIN files ON files.file_id = h.file_id \
+             JOIN ({CHATS_OF_FILES}) c ON c.file_id = h.file_id \
+             GROUP BY c.peer ORDER BY SUM(files.size) DESC, c.peer"
+        ))?;
+        let rows = stmt
+            .query_map(params![hold_cutoff_ms], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let chats = rows
+            .into_iter()
+            .map(|(peer, bytes, files, pinned_bytes, pinned_files)| {
+                Ok(ChatFilesUsage {
+                    peer: peer
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| corrupt("chat peer width"))?,
+                    held: FilesTally {
+                        bytes: bytes as u64,
+                        files: files as u64,
+                    },
+                    pinned: FilesTally {
+                        bytes: pinned_bytes as u64,
+                        files: pinned_files as u64,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(FilesUsage {
+            held: held_total,
+            pinned,
+            chats,
+        })
+    }
+
+    /// Drop the content of the held files `scope` takes, in the chat with
+    /// `peer` or in every chat. The rows and keys stay; a file a peer sent
+    /// goes back to waiting for a tap, its pull from the start. Returns what
+    /// was freed. `now_ms` and `hold_cutoff_ms` are wall-clock.
+    pub fn files_drop(
+        &self,
+        scope: DropScope,
+        peer: Option<&[u8; ADDRESS_LEN]>,
+        hold_cutoff_ms: i64,
+        now_ms: i64,
+    ) -> Result<FilesTally> {
+        let Ok(dir) = self.files_dir() else {
+            return Ok(FilesTally::default());
+        };
+        let keep_cutoff = match scope {
+            DropScope::HeldSince(cutoff) => cutoff,
+            _ => i64::MIN,
+        };
+        let in_chat = if peer.is_some() {
+            format!("AND files.file_id IN (SELECT file_id FROM ({CHATS_OF_FILES}) WHERE peer = ?3)")
+        } else {
+            "AND ?3 IS NULL".into()
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let gone = {
+            let mut stmt = tx.prepare(&format!(
+                "UPDATE files SET dropped_at_ms = ?4 WHERE {} AND {} {in_chat} \
+                 RETURNING file_id, size",
+                held(),
+                scope_condition(scope)
+            ))?;
+            let rows = stmt
+                .query_map(
+                    params![hold_cutoff_ms, keep_cutoff, peer.map(|p| &p[..]), now_ms],
+                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut freed = FilesTally::default();
+        let mut ids = Vec::with_capacity(gone.len());
+        for (id, size) in gone {
+            let id: [u8; FILE_ID_LEN] = id
+                .as_slice()
+                .try_into()
+                .map_err(|_| corrupt("file_id width"))?;
+            tx.execute(
+                "UPDATE file_transfers SET state = ?2, next_segment = 0, updated_at_ms = ?3 \
+                 WHERE file_id = ?1",
+                params![&id[..], TransferState::AskToDownload.code(), now_ms],
+            )?;
+            freed.bytes += size as u64;
+            freed.files += 1;
+            ids.push(id);
+        }
+        tx.commit()?;
+        // The rows say "dropped" before the content goes: a crash in between
+        // leaves a file no read opens, which the sweep removes.
+        for id in &ids {
+            remove_if_present(&sealed_path(&dir, id))?;
+            remove_if_present(&pulling_file_path(&dir, id))?;
+        }
+        Ok(freed)
+    }
+}

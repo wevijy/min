@@ -220,6 +220,11 @@ pub(crate) fn parse_file_ref_slice(bytes: &[u8]) -> Option<FileRef> {
     FileRef::decode(&parse_capped_bin(bytes, MAX_FILE_REF_BYTES, true)?)
 }
 
+/// `fields[0xFD]["min:file_got"]`: exactly a file id, or nothing.
+pub(crate) fn parse_file_got_slice(bytes: &[u8]) -> Option<[u8; FILE_REF_ID_LEN]> {
+    parse_fixed_bin::<FILE_REF_ID_LEN>(bytes)
+}
+
 /// The key stays out of logs.
 impl std::fmt::Debug for FileRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

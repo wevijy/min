@@ -56,6 +56,10 @@ pub const DEFAULT_AUTO_DOWNLOAD_BYTES: u64 = 16 << 20;
 /// Default ETA above which a download asks to continue: 30 minutes.
 pub const DEFAULT_SLOW_ETA_SECS: u64 = 30 * 60;
 
+/// Default hold of a sent file a recipient has not downloaded: 30 days
+/// (plan §6.1).
+pub const DEFAULT_SENDER_HOLD_SECS: u64 = 30 * 24 * 60 * 60;
+
 /// The device's file limits. Set by the user; Android holds them and pushes
 /// them to the node (`NodeCommand::SetFileLimits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +73,30 @@ pub struct FileLimits {
     /// A download whose remaining time at the measured rate is over this
     /// asks to continue.
     pub slow_eta_secs: u64,
+    /// TASK-338, "Keep files": a file held this long is dropped on the GC
+    /// tick unless pinned; 0 keeps files forever.
+    pub keep_files_secs: u64,
+    /// TASK-338: a sent file stays pinned for a recipient that has not
+    /// downloaded it at most this long after the message.
+    pub sender_hold_secs: u64,
+}
+
+impl FileLimits {
+    /// The wall-clock instant before which a sent message no longer pins
+    /// its file.
+    pub fn hold_cutoff_ms(&self, now_ms: i64) -> i64 {
+        now_ms.saturating_sub(secs_to_ms(self.sender_hold_secs))
+    }
+
+    /// The wall-clock instant a file held since then is dropped at; `None`
+    /// when files are kept forever.
+    pub fn keep_cutoff_ms(&self, now_ms: i64) -> Option<i64> {
+        (self.keep_files_secs > 0).then(|| now_ms.saturating_sub(secs_to_ms(self.keep_files_secs)))
+    }
+}
+
+fn secs_to_ms(secs: u64) -> i64 {
+    i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX)
 }
 
 impl Default for FileLimits {
@@ -78,6 +106,8 @@ impl Default for FileLimits {
             max_download_bytes: DEFAULT_MAX_FILE_BYTES,
             auto_download_bytes: DEFAULT_AUTO_DOWNLOAD_BYTES,
             slow_eta_secs: DEFAULT_SLOW_ETA_SECS,
+            keep_files_secs: 0,
+            sender_hold_secs: DEFAULT_SENDER_HOLD_SECS,
         }
     }
 }

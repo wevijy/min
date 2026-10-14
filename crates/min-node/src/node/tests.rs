@@ -1235,6 +1235,7 @@ mod node_helper_tests {
             not_stored: false,
             reply_quote: None,
             delivery_ack: None,
+            file_got: None,
             image: None,
             files: Vec::new(),
             read_to: None,
@@ -1509,6 +1510,7 @@ mod node_helper_tests {
             not_stored: false,
             reply_quote: None,
             delivery_ack: None,
+            file_got: None,
             image: None,
             files: Vec::new(),
             read_to: None,
@@ -1566,6 +1568,7 @@ mod node_helper_tests {
             not_stored: false,
             reply_quote: None,
             delivery_ack: None,
+            file_got: None,
             image: None,
             files: Vec::new(),
             read_to: None,
@@ -1757,6 +1760,75 @@ mod node_helper_tests {
             }
         }
         assert_eq!(seen, sent, "one event per policy, in order");
+    }
+
+    /// TASK-338 AC #2: "downloaded" unpins a sent file only when it is
+    /// signed by the peer the file went to. The same receipt whose signature
+    /// did not verify, and a genuine one from anyone else, change nothing.
+    #[test]
+    fn only_the_recipients_signed_file_got_unpins_the_file() {
+        let me = PrivateIdentity::generate();
+        let recipient = PrivateIdentity::generate();
+        let stranger = PrivateIdentity::generate();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let file_id = [0x6Bu8; 32];
+        let sealed = min_store::files::SealedFile {
+            file_id,
+            file_key: zeroize::Zeroizing::new([0x01; 32]),
+            size: 1000,
+            chunk_len: 65_536,
+            content_hash: [0x02; 32],
+        };
+        store
+            .file_insert(&sealed, "a.bin", "application/octet-stream", 1_000)
+            .unwrap();
+        store
+            .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                send_id: "sid-file",
+                dest_hash: author_delivery_hash(&recipient),
+                payload: b"wire",
+                payload_kind: min_store::outbox::PayloadKind::RawLxmf,
+                title: None,
+                content: b"",
+                now_ms: min_store::now_ms(),
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(1.0),
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+                file_id: Some(&file_id),
+                voice: false,
+            })
+            .unwrap();
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(8);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let sink = Some(EventSink::new(events_tx, receipts_tx));
+        let my_dest = author_delivery_hash(&me);
+        let receipt = |from: &PrivateIdentity| {
+            min_lxmf::parse(&min_lxmf::build_file_got(from, my_dest, 2.0, &file_id)).unwrap()
+        };
+
+        let unverified = LxmfOutcome::from_parsed(receipt(&recipient), false);
+        assert!(unverified.file_got.is_none(), "SEC-5 strips it");
+        emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, unverified);
+        let foreign = LxmfOutcome::from_parsed(receipt(&stranger), true);
+        assert_eq!(foreign.file_got, Some(file_id));
+        emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, foreign);
+        assert!(!store.file_acked(&file_id).unwrap(), "still pinned");
+        assert!(receipts_rx.try_recv().is_err(), "no event");
+
+        let genuine = LxmfOutcome::from_parsed(receipt(&recipient), true);
+        emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, genuine);
+        assert!(store.file_acked(&file_id).unwrap());
+        match receipts_rx.try_recv() {
+            Ok(NodeEvent::FileDownloadedByPeer { file_id: id, peer }) => {
+                assert_eq!(id, file_id);
+                assert_eq!(peer, author_delivery_hash(&recipient));
+            }
+            other => panic!("expected FileDownloadedByPeer, got {other:?}"),
+        }
     }
 
     /// TASK-209: the reliable lane is unbounded, so how many invite prompts

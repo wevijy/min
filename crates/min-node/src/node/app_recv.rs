@@ -22,6 +22,10 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             apply_incoming_delivery_ack(tx, store, lxmf.source_hash, msg_hash);
             return;
         }
+        if let Some(file_id) = lxmf.file_got {
+            apply_incoming_file_got(clock, tx, store, lxmf.source_hash, file_id);
+            return;
+        }
         if let Some(read_to_f64) = lxmf.read_to {
             let now = clock.unix_ms_i64();
             match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
@@ -357,6 +361,27 @@ pub(super) fn ratchet_peer_pub_snapshot(
         })
         .into_iter()
         .collect()
+}
+
+/// TASK-338: the recipient of a file says it has it whole. The store
+/// records it only when the file went to that address; a claim about any
+/// other file changes nothing.
+pub(super) fn apply_incoming_file_got(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    store: &min_store::Store,
+    peer: [u8; ADDRESS_LEN],
+    file_id: [u8; min_lxmf::FILE_REF_ID_LEN],
+) {
+    match store.file_ack_record(&file_id, &peer, clock.unix_ms_i64()) {
+        Ok(true) => emit(tx, NodeEvent::FileDownloadedByPeer { file_id, peer }),
+        Ok(false) => debug!(
+            peer = %hex::encode(peer),
+            file_id = %hex::encode(file_id),
+            "TASK-338: \"downloaded\" for a file not sent to this peer, or again — ignored",
+        ),
+        Err(e) => warn!(error = %e, "TASK-338: file_ack_record failed"),
+    }
 }
 
 pub(super) fn apply_incoming_delivery_ack(

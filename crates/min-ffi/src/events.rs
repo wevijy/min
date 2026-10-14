@@ -570,6 +570,15 @@ pub enum NodeEvent {
         /// Plaintext size of the file.
         size: u64,
     },
+    /// TASK-338: the recipient of a file this device sent has it whole
+    /// ("downloaded", signed by that recipient); keyed by the `file_id_hex`
+    /// the sent message named.
+    FileDownloadedByPeer {
+        /// The file, hex.
+        file_id_hex: String,
+        /// The recipient, LXMF address hex.
+        peer_hash_hex: String,
+    },
     /// MSGR-READ: an incoming read receipt was applied — the UI must mark the
     /// outbox messages for `peer_hash_hex` with `lxmf_timestamp <=
     /// read_to_f64` as read (✓✓ blue in the Bubble). `count` =
