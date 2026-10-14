@@ -327,7 +327,9 @@ pub(super) async fn on_packet<T: Transport>(
                 } else if is_ratchet_context(data.context) {
                     on_ratchet_data(data, link_id, env, transport, state).await;
                 } else if is_resource_context(data.context)
-                    && state.resources.resource_links.contains_key(&link_id)
+                    && (state.resources.resource_links.contains_key(&link_id)
+                        || (data.context == min_packet::resource::RESOURCE_ADV_CONTEXT
+                            && ratchet_link::revive_resource_context(&link_id, state)))
                 {
                     on_resource_data(
                         data,

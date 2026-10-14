@@ -82,6 +82,45 @@ pub(super) fn link_resource_context_is_idle(
         .unwrap_or(true)
 }
 
+/// `RESOURCE-CONTEXT-GONE-ON-LIVE-LINK` (found by TASK-338): a context torn
+/// down as idle by [`link_resource_context_is_idle`] leaves its Link alive,
+/// and the peer may advertise another Resource on it later — a meta push, a
+/// long reply. Without a context the advertisement fell through to "unknown
+/// context, ignore", and the peer's Resource never arrived: measured in
+/// `file_pull_e2e`, where the recipient's "downloaded" went over the secure
+/// Link the sender had already used and proved its message on.
+///
+/// A new advertisement on an upgraded Link gets a fresh context, built as
+/// [`super::pq_upgrade`]'s switch builds it. Only an upgraded Link: before
+/// the upgrade its context carries the upgrade's gate, and a Link that
+/// never had one is not this node's to give one. `true` when the Link now
+/// has a context.
+pub(super) fn revive_resource_context(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    state: &mut NodeLoopState,
+) -> bool {
+    if state.resources.resource_links.contains_key(link_id) {
+        return true;
+    }
+    let Some(session) = state.link_registry.get(link_id) else {
+        return false;
+    };
+    if !matches!(
+        session.pq.security,
+        crate::link::state::LinkSecurity::Upgraded(_)
+    ) {
+        return false;
+    }
+    let mut rctx = ResourceLinkContext::new(*session.derived_key, *link_id, session.role);
+    rctx.set_rtt(state.link_registry.rtt(link_id));
+    state.resources.resource_links.insert(*link_id, rctx);
+    debug!(
+        link_id = %hex::encode(link_id),
+        "Resource context revived for a new advertisement on a live Link"
+    );
+    true
+}
+
 /// Satellites are created on EVERY established Link (`resource_links`, unconditionally
 /// at establish; `bundle_served`, at the first bundle request; `sync_links`, on the
 /// client leg of the sync), and have no lifetime of their own: their only collector
