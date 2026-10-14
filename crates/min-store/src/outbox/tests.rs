@@ -129,6 +129,33 @@ fn unacked_rows_surface_only_after_ack_deadline() {
     assert!(store.outbox_due_unacked(99_999, 10).unwrap().is_empty());
 }
 
+/// TASK-350: a send restarts the ACK window of an `in_flight` row, even one
+/// an announce redrove to 'now', and is not counted as a retry.
+#[test]
+fn a_send_restarts_the_ack_window_of_a_redriven_row() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store.outbox_insert([1; ADDRESS_LEN], b"hi", 1000).unwrap();
+    store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
+    store
+        .outbox_redrive_unacked([1; ADDRESS_LEN], 2000)
+        .unwrap();
+    assert_eq!(store.outbox_due_unacked(2000, 10).unwrap().len(), 1);
+
+    assert!(store.outbox_restart_ack_window(id, 32_000).unwrap());
+    assert!(
+        store.outbox_due_unacked(31_999, 10).unwrap().is_empty(),
+        "the window runs from the send"
+    );
+    let due = store.outbox_due_unacked(32_000, 10).unwrap();
+    assert_eq!(due[0].attempts, 1, "the send is not a retry");
+
+    let pending = store.outbox_insert([2; ADDRESS_LEN], b"yo", 1000).unwrap();
+    assert!(
+        !store.outbox_restart_ack_window(pending, 32_000).unwrap(),
+        "a pending row has no window to restart"
+    );
+}
+
 /// A duplicate delivery-ACK must neither change the status a second time, nor
 /// roll it back: `outbox_mark_delivered` suppresses the repeat with its own
 /// `WHERE status IN (...)`. The SIM-FIND-4 bug class (idempotency of duplicates).

@@ -308,6 +308,9 @@ pub struct Metrics {
     /// TASK-349: client legs that rode a Link this node had already raised
     /// and upgraded to the same destination, instead of raising their own.
     pub client_link_reused: AtomicU64,
+    /// TASK-350: 1-1 bodies that arrived again after their first copy was
+    /// stored; the second copy is dropped before `LxmfReceived`.
+    pub lxmf_duplicate_received: AtomicU64,
     /// TASK-170 §5: MLS generations this node spent on group messages, one
     /// per `session.encrypt` of a group session. Catch-up delivery does not
     /// move it; re-encrypting deferred messages in MLS would.
@@ -957,6 +960,7 @@ impl Metrics {
             link_tx_unrouted: self.link_tx_unrouted.load(Ordering::Relaxed),
             link_tx_route_lost: self.link_tx_route_lost.load(Ordering::Relaxed),
             client_link_reused: self.client_link_reused.load(Ordering::Relaxed),
+            lxmf_duplicate_received: self.lxmf_duplicate_received.load(Ordering::Relaxed),
             group_mls_encrypted: self.group_mls_encrypted.load(Ordering::Relaxed),
             group_msg_unknown_group: self.group_msg_unknown_group.load(Ordering::Relaxed),
             group_fanout_no_path: self.group_fanout_no_path.load(Ordering::Relaxed),
@@ -1316,6 +1320,8 @@ pub struct MetricsSnapshot {
     pub link_tx_route_lost: u64,
     /// Client legs that rode an upgraded Link already raised to the same destination.
     pub client_link_reused: u64,
+    /// 1-1 bodies received again after their first copy was stored.
+    pub lxmf_duplicate_received: u64,
     /// MLS generations spent on group messages, one per encryption by a group session.
     pub group_mls_encrypted: u64,
     /// Live group messages dropped because this node does not hold the group yet.

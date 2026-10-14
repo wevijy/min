@@ -152,6 +152,12 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// arrived ADVs 0→1 stayed seven (measured); why the missing bundle reply did
 /// not lower it — the medium's shifted loss sequence, as above — is
 /// `UNCONFIRMED`.
+///
+/// **7 → 6 (TASK-350):** the seventh was the body sent twice — two 468 B
+/// ADVs at 64 039 and 64 048 ms. Node 1's announce redrove the queued row to
+/// 'now', the session flush sent it and left that deadline, and the delivery
+/// tick sent the body again. With the send restarting the ACK window the
+/// body goes once; the scene's bytes fell 131 845 → 90 836.
 #[test]
 fn scene_reproduces_first_contact_traffic() {
     let r = run_mode(false);
@@ -162,8 +168,8 @@ fn scene_reproduces_first_contact_traffic() {
     );
     assert_eq!(
         r.adv_0_to_1_ms.len(),
-        7,
-        "expected exactly seven delivered ResourceAdv 0→1 (body + PQ-handshake stages over the Link + upgrade M1 and M3), but the scene gave {}: {:?}",
+        6,
+        "expected exactly six delivered ResourceAdv 0→1 (body + PQ-handshake stages over the Link + upgrade M1 and M3), but the scene gave {}: {:?}",
         r.adv_0_to_1_ms.len(),
         r.adv_0_to_1_ms
     );

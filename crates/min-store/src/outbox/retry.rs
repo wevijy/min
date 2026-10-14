@@ -76,6 +76,20 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// TASK-350: a frame of an `in_flight` row went on the wire; its ACK
+    /// window starts now. `attempts` stays: the send that the row was
+    /// waiting for is not a retry. Without it a row redriven to 'now' while
+    /// it waited for its session was sent by the session flush and, on the
+    /// same turn, again by the delivery tick.
+    pub fn outbox_restart_ack_window(&self, id: i64, ack_deadline_ms: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE outbox SET next_attempt_at_ms = ?2 \
+             WHERE id = ?1 AND status = 'in_flight'",
+            params![id, ack_deadline_ms],
+        )?;
+        Ok(n > 0)
+    }
+
     /// MSGR-DELIVERY: store the bytes for re-sending a secure message.
     ///
     /// `frame` = MLS `PrivateMessage` (output of `Session::encrypt`), `flags` =

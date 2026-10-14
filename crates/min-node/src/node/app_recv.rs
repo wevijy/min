@@ -279,6 +279,9 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     // do not reach here (the branches above all `return`), so the flag refers
     // only to bodies — and those are deduplicated by `inbox_insert_full`.
     if lxmf.duplicate {
+        if let Some(sink) = tx {
+            sink.note_lxmf_duplicate_received();
+        }
         return;
     }
     emit(

@@ -589,8 +589,17 @@ pub(super) async fn transmit_secure_lxmf<T: Transport>(
         // (they have stayed pending since they were enqueued); for freshly promoted ones it
         // is a no-op by `WHERE status='pending'`.
         let deadline = delivery.ack_deadline_at(clock.unix_ms_i64());
-        if let Err(e) = store.outbox_promote_to_in_flight_until(id, deadline) {
-            warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: promote failed");
+        match store.outbox_promote_to_in_flight_until(id, deadline) {
+            Ok(true) => {}
+            // TASK-350: an `in_flight` row keeps whatever deadline it had, and
+            // an announce may have redriven it to 'now' while it waited for the
+            // session: the delivery tick would send it a second time.
+            Ok(false) => {
+                if let Err(e) = store.outbox_restart_ack_window(id, deadline) {
+                    warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: ACK window not restarted");
+                }
+            }
+            Err(e) => warn!(error = %e, outbox_id = id, "MSGR-DELIVERY: promote failed"),
         }
     }
     // The Link is dead (teardown / the addressee has left). For a queue row this is NOT

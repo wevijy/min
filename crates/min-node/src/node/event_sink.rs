@@ -541,6 +541,13 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-350: a 1-1 body arrived again after its first copy was stored.
+    pub(crate) fn note_lxmf_duplicate_received(&self) {
+        self.metrics
+            .lxmf_duplicate_received
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// TASK-170 §5: a live group message did not open; counted by kind.
     pub fn note_group_decrypt_failed(&self, err: &min_ratchet::RatchetError) {
         use min_ratchet::{DecryptFailure, RatchetError};
