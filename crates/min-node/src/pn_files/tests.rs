@@ -73,3 +73,28 @@ fn free_disk_is_read_through_a_missing_directory() {
     let free = free_disk_bytes(&missing).expect("temp dir's file system reads");
     assert!(free > 0, "a writable temp dir has room: {free}");
 }
+
+/// The defaults side by side: a file at the default per-file limit passes,
+/// one byte more does not, and the quota counts sealed bytes, so three
+/// whole files at the limit fit the default quota and a fourth does not.
+#[test]
+fn the_default_quota_holds_three_files_at_the_default_limit() {
+    use crate::config::{DEFAULT_FILE_QUOTA_BYTES, DEFAULT_MAX_FILE_BYTES};
+    use min_crypto::file_seal::{sealed_len, FILE_CHUNK_LEN};
+    let defaults = PropagationConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let at_limit = sealed_len(DEFAULT_MAX_FILE_BYTES, FILE_CHUNK_LEN);
+    let free = Some(100 * GIB);
+    assert_eq!(
+        admit(&defaults, DEFAULT_MAX_FILE_BYTES, at_limit, free),
+        Ok(())
+    );
+    assert_eq!(
+        admit(&defaults, DEFAULT_MAX_FILE_BYTES + 1, at_limit + 1, free),
+        Err(PnFileRefusal::TooBig)
+    );
+    assert!(3 * at_limit <= DEFAULT_FILE_QUOTA_BYTES);
+    assert!(4 * at_limit > DEFAULT_FILE_QUOTA_BYTES);
+}

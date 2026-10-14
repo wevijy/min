@@ -383,15 +383,17 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
 /// held longer than it.
 ///
 /// TASK-336: and a propagation node lets go of the files it held for
-/// recipients past their TTL or an hour after they were served.
-pub(super) async fn on_files_gc(state: &mut NodeLoopState) {
+/// recipients past their TTL or an hour after they were served, on the
+/// `clock` axis it dates them by (`super::pn_files`).
+pub(super) async fn on_files_gc(clock: Clock, state: &mut NodeLoopState) {
     let store = std::mem::take(&mut state.store);
     let limits = state.device.file_limits;
+    let pn_now = clock.unix_ms_i64();
     let (store, result, kept, pn) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let now = min_store::now_ms();
         let result = store.files_gc(now);
         let pn = store.pn_files_gc(
-            now,
+            pn_now,
             crate::pn_files::PN_FILE_TTL.as_millis() as i64,
             crate::pn_files::PN_FILE_AFTER_SERVED.as_millis() as i64,
         );

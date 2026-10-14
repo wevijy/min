@@ -1433,7 +1433,7 @@ pub async fn node_loop<T: Transport>(
 
         _ = proof_gc_tick.tick() => {
             on_proof_gc(clock, &config, &mut state);
-            on_files_gc(&mut state).await;
+            on_files_gc(clock, &mut state).await;
         }
 
         // `PROP-PEER-SYNC-DRIVER`: side A's own driver. The guard keeps a node

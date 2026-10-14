@@ -4054,7 +4054,7 @@ mod node_helper_tests {
             .file_insert(&young, "young", "text/plain", now)
             .unwrap();
 
-        super::on_files_gc(&mut state).await;
+        super::on_files_gc(crate::clock::Clock::real(), &mut state).await;
 
         let store = &state.store;
         assert!(store.file_info(&old.file_id).unwrap().is_none());
@@ -4063,6 +4063,43 @@ mod node_helper_tests {
         assert_eq!(left, 1, "only the young file is on disk");
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// TASK-336: a propagation node's held files are dated by the node's
+    /// clock (`pn_files::on_put`), so their GC reads the same clock. A
+    /// virtual clock far from the system's must neither drop a fresh upload
+    /// nor keep one past its TTL.
+    #[tokio::test]
+    async fn held_files_gc_reads_the_clock_they_are_dated_by() {
+        use min_store::pn_files::{PnFileRequest, PnReservation};
+        let db = std::env::temp_dir().join(format!("min-node-pn-gc-{}.db", std::process::id()));
+        let mut state = sync_scene_state([0x13; ADDRESS_LEN]);
+        state.store = min_store::Store::open(&db, None).unwrap();
+        let clock = crate::clock::Clock::virtual_paused(1_750_000_000_000);
+        let now = clock.unix_ms_i64();
+        let ttl = crate::pn_files::PN_FILE_TTL.as_millis() as i64;
+        let reserve = |id: u8, at_ms: i64| {
+            let req = PnFileRequest {
+                file_id: [id; 32],
+                recipient: [0xB0; ADDRESS_LEN],
+                uploader: [0xA0; ADDRESS_LEN],
+                size: 10,
+                chunk_len: 64 * 1024,
+                sealed_len: 100,
+            };
+            let got = state.store.pn_file_reserve(&req, u64::MAX, at_ms).unwrap();
+            assert_eq!(got, PnReservation::Upload { next_segment: 0 });
+        };
+        reserve(0xF1, now);
+        reserve(0xF2, now - ttl - 1);
+
+        super::on_files_gc(clock, &mut state).await;
+
+        let store = &state.store;
+        assert!(store.pn_file(&[0xF1; 32]).unwrap().is_some(), "fresh");
+        assert!(store.pn_file(&[0xF2; 32]).unwrap().is_none(), "past TTL");
+        drop(state);
         let _ = std::fs::remove_file(&db);
     }
 

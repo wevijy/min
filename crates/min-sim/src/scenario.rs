@@ -708,10 +708,12 @@ impl Default for Scenario {
 impl Scenario {
     /// Nodes whose store is a file under the scene's DEK, so that it can
     /// lock, unlock and outlive a restart, or hold a file: the ones those
-    /// actions and `send_file` name. The
-    /// rest keep an in-memory store, and their runs stay as they were.
+    /// actions and `send_file` name, and in a scene that sends a file the
+    /// propagation nodes, which may hold it for the recipient (TASK-336).
+    /// The rest keep an in-memory store, and their runs stay as they were.
     pub fn durable_nodes(&self) -> HashSet<NodeId> {
-        self.schedule
+        let mut durable: HashSet<NodeId> = self
+            .schedule
             .iter()
             .flat_map(|ev| match ev.action {
                 ScheduledAction::NodeLock { id }
@@ -720,7 +722,15 @@ impl Scenario {
                 ScheduledAction::SendFile { who, to, .. } => vec![who, to],
                 _ => Vec::new(),
             })
-            .collect()
+            .collect();
+        let sends_file = self
+            .schedule
+            .iter()
+            .any(|ev| matches!(ev.action, ScheduledAction::SendFile { .. }));
+        if let (true, Some(roles)) = (sends_file, &self.propagation) {
+            durable.extend(roles.nodes.iter().map(|r| r.node));
+        }
+        durable
     }
 
     /// Nodes whose wall clock the scene moves (`clock_shift`), each with the
