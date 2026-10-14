@@ -91,6 +91,18 @@ pub struct FileInfo {
     /// TASK-338: the content was dropped to free space; a peer's file can
     /// be pulled again, this device's own cannot.
     pub dropped: bool,
+    /// TASK-335: what the sender attached for the bubble, if anything.
+    pub preview: Option<StoredPreview>,
+}
+
+/// TASK-335: a file's preview as the store keeps it: a small image and a
+/// video's length (0 for none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPreview {
+    /// A video's length, in milliseconds; 0 when there is none.
+    pub duration_ms: u32,
+    /// The image bytes; may be empty.
+    pub image: Vec<u8>,
 }
 
 /// A message row's `file_id` column at `idx`: absent, or exactly
@@ -276,7 +288,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT name, mime, size, chunk_len, content_hash, created_at_ms, \
-                 dropped_at_ms IS NOT NULL FROM files WHERE file_id = ?1",
+                 dropped_at_ms IS NOT NULL, preview, duration_ms FROM files WHERE file_id = ?1",
                 params![&file_id[..]],
                 |r| {
                     Ok((
@@ -287,12 +299,32 @@ impl Store {
                         r.get::<_, Vec<u8>>(4)?,
                         r.get::<_, i64>(5)?,
                         r.get::<_, bool>(6)?,
+                        r.get::<_, Option<Vec<u8>>>(7)?,
+                        r.get::<_, Option<u32>>(8)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((name, mime, size, chunk_len, content_hash, created_at_ms, dropped)) = row else {
+        let Some((
+            name,
+            mime,
+            size,
+            chunk_len,
+            content_hash,
+            created_at_ms,
+            dropped,
+            image,
+            duration,
+        )) = row
+        else {
             return Ok(None);
+        };
+        let preview = match (image, duration) {
+            (Some(image), Some(duration_ms)) => Some(StoredPreview {
+                duration_ms,
+                image: self.open_col(cells::FILES_PREVIEW, &image)?,
+            }),
+            _ => None,
         };
         let text = |cell, stored: &[u8]| {
             String::from_utf8(self.open_col(cell, stored)?).map_err(|_| StoreError::Decrypt)
@@ -308,7 +340,24 @@ impl Store {
                 .map_err(|_| corrupt("content_hash width"))?,
             created_at_ms,
             dropped,
+            preview,
         }))
+    }
+
+    /// TASK-335: keep `preview` for the bubble of `file_id`: the sender's
+    /// own at import, or the one a reference carried. `Ok(false)` when the
+    /// file is unknown.
+    pub fn file_set_preview(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        preview: &StoredPreview,
+    ) -> Result<bool> {
+        let image = self.seal_col(cells::FILES_PREVIEW, &preview.image)?;
+        let updated = self.conn.execute(
+            "UPDATE files SET preview = ?2, duration_ms = ?3 WHERE file_id = ?1",
+            params![&file_id[..], image, preview.duration_ms],
+        )?;
+        Ok(updated == 1)
     }
 
     /// Plaintext bytes `[offset, offset + len)` of the file, decrypting only

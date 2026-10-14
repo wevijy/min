@@ -10,12 +10,27 @@
 //! ```
 //! Nothing may trail `mime`. `file_key` opens the content, so the reference
 //! travels only inside an end-to-end encrypted message.
+//!
+//! TASK-335: a reference with a [`FilePreview`] is version
+//! [`FILE_REF_VER_PREVIEW`]: the same fields, then
+//! ```text
+//! | duration_ms (4, BE) | len(image) (2, BE) | image
+//! ```
+//! and nothing after the image. Without a preview the value is version 1,
+//! byte for byte as before.
 
 #[allow(unused_imports)]
 use crate::*;
 
 /// Version byte of the value.
 pub const FILE_REF_VER: u8 = 1;
+
+/// TASK-335: version byte of a value that carries a [`FilePreview`].
+pub const FILE_REF_VER_PREVIEW: u8 = 2;
+
+/// TASK-335: largest preview image, in bytes. A bubble thumbnail aims at
+/// about 1 KB; the cap leaves room above WebP's ~570 B floor on Android.
+pub const MAX_FILE_REF_PREVIEW_BYTES: usize = 2048;
 
 /// Length of a file id, in bytes (`min_crypto::file_seal::FILE_ID_LEN`).
 pub const FILE_REF_ID_LEN: usize = 32;
@@ -47,6 +62,37 @@ pub const MAX_FILE_REF_SIZE: u64 = 1 << 40;
 pub const FILE_REF_FIXED_LEN: usize =
     1 + FILE_REF_ID_LEN + FILE_REF_KEY_LEN + FILE_REF_HASH_LEN + 8 + 4 + 1 + 1;
 
+/// TASK-335: what a bubble shows before the file is downloaded: a small
+/// image and, for a video, its length. Built only through
+/// [`FilePreview::new`], so every value in hand encodes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FilePreview {
+    duration_ms: u32,
+    image: Vec<u8>,
+}
+
+impl FilePreview {
+    /// `duration_ms` 0 means "no length" (a still image). `None` when the
+    /// image is over [`MAX_FILE_REF_PREVIEW_BYTES`] or the preview is empty
+    /// (no length and no image).
+    pub fn new(duration_ms: u32, image: Vec<u8>) -> Option<Self> {
+        if image.len() > MAX_FILE_REF_PREVIEW_BYTES || (duration_ms == 0 && image.is_empty()) {
+            return None;
+        }
+        Some(Self { duration_ms, image })
+    }
+
+    /// The length of a video, in milliseconds; 0 when there is none.
+    pub fn duration_ms(&self) -> u32 {
+        self.duration_ms
+    }
+
+    /// The image bytes, as the sender encoded them; may be empty.
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+}
+
 /// A reference to a sealed file. Built only through [`FileRef::new`] or
 /// [`FileRef::decode`], so every value in hand encodes.
 #[derive(Clone, PartialEq, Eq)]
@@ -57,6 +103,7 @@ pub struct FileRef {
     size: u64,
     name: String,
     mime: String,
+    preview: Option<FilePreview>,
 }
 
 /// Why a reference cannot be built. Each names the field that broke.
@@ -120,7 +167,14 @@ impl FileRef {
             size,
             name: name.to_owned(),
             mime: mime.to_owned(),
+            preview: None,
         })
+    }
+
+    /// TASK-335: the same reference with `preview`.
+    pub fn with_preview(mut self, preview: Option<FilePreview>) -> Self {
+        self.preview = preview;
+        self
     }
 
     /// The file's id: the sender's capability to serve it.
@@ -158,10 +212,19 @@ impl FileRef {
         &self.mime
     }
 
+    /// TASK-335: the preview the sender attached, if any.
+    pub fn preview(&self) -> Option<&FilePreview> {
+        self.preview.as_ref()
+    }
+
     /// The `min:file` value.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(FILE_REF_FIXED_LEN + self.name.len() + self.mime.len());
-        out.push(FILE_REF_VER);
+        out.push(if self.preview.is_some() {
+            FILE_REF_VER_PREVIEW
+        } else {
+            FILE_REF_VER
+        });
         out.extend_from_slice(&self.file_id);
         out.extend_from_slice(&self.file_key);
         out.extend_from_slice(&self.content_hash);
@@ -172,15 +235,21 @@ impl FileRef {
         out.extend_from_slice(self.name.as_bytes());
         out.push(self.mime.len() as u8);
         out.extend_from_slice(self.mime.as_bytes());
+        if let Some(preview) = &self.preview {
+            out.extend_from_slice(&preview.duration_ms.to_be_bytes());
+            // Fits two bytes: `FilePreview::new` holds the image to the cap.
+            out.extend_from_slice(&(preview.image.len() as u16).to_be_bytes());
+            out.extend_from_slice(&preview.image);
+        }
         out
     }
 
     /// Parse a `min:file` value. `None` for another version, a chunk length
-    /// other than [`FILE_REF_CHUNK_LEN`], any field [`FileRef::new`] would
-    /// refuse, or trailing bytes.
+    /// other than [`FILE_REF_CHUNK_LEN`], any field [`FileRef::new`] or
+    /// [`FilePreview::new`] would refuse, or trailing bytes.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (&ver, rest) = bytes.split_first()?;
-        if ver != FILE_REF_VER {
+        if ver != FILE_REF_VER && ver != FILE_REF_VER_PREVIEW {
             return None;
         }
         let (file_id, rest) = rest.split_first_chunk::<FILE_REF_ID_LEN>()?;
@@ -195,6 +264,16 @@ impl FileRef {
         let (name, rest) = rest.split_at_checked(usize::from(name_len))?;
         let (&mime_len, rest) = rest.split_first()?;
         let (mime, rest) = rest.split_at_checked(usize::from(mime_len))?;
+        let (preview, rest) = if ver == FILE_REF_VER_PREVIEW {
+            let (duration_ms, rest) = rest.split_first_chunk::<4>()?;
+            let (image_len, rest) = rest.split_first_chunk::<2>()?;
+            let (image, rest) =
+                rest.split_at_checked(usize::from(u16::from_be_bytes(*image_len)))?;
+            let preview = FilePreview::new(u32::from_be_bytes(*duration_ms), image.to_vec())?;
+            (Some(preview), rest)
+        } else {
+            (None, rest)
+        };
         if !rest.is_empty() {
             return None;
         }
@@ -207,13 +286,18 @@ impl FileRef {
             std::str::from_utf8(mime).ok()?,
         )
         .ok()
+        .map(|file| file.with_preview(preview))
     }
 }
 
-/// Longest `min:file` value: the fixed part plus the longest name and MIME
-/// type.
-pub const MAX_FILE_REF_BYTES: u64 =
-    (FILE_REF_FIXED_LEN + MAX_FILE_REF_NAME_BYTES + MAX_FILE_REF_MIME_BYTES) as u64;
+/// Longest `min:file` value: the fixed part plus the longest name, MIME
+/// type and preview.
+pub const MAX_FILE_REF_BYTES: u64 = (FILE_REF_FIXED_LEN
+    + MAX_FILE_REF_NAME_BYTES
+    + MAX_FILE_REF_MIME_BYTES
+    + 4
+    + 2
+    + MAX_FILE_REF_PREVIEW_BYTES) as u64;
 
 /// `fields[0xFD]["min:file"]`: a capped `bin`, then [`FileRef::decode`].
 pub(crate) fn parse_file_ref_slice(bytes: &[u8]) -> Option<FileRef> {
@@ -223,6 +307,16 @@ pub(crate) fn parse_file_ref_slice(bytes: &[u8]) -> Option<FileRef> {
 /// `fields[0xFD]["min:file_got"]`: exactly a file id, or nothing.
 pub(crate) fn parse_file_got_slice(bytes: &[u8]) -> Option<[u8; FILE_REF_ID_LEN]> {
     parse_fixed_bin::<FILE_REF_ID_LEN>(bytes)
+}
+
+/// The image is content: only its length goes to logs.
+impl std::fmt::Debug for FilePreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FilePreview")
+            .field("duration_ms", &self.duration_ms)
+            .field("image_len", &self.image.len())
+            .finish()
+    }
 }
 
 /// The key stays out of logs.
@@ -235,6 +329,7 @@ impl std::fmt::Debug for FileRef {
             .field("size", &self.size)
             .field("name", &self.name)
             .field("mime", &self.mime)
+            .field("preview", &self.preview)
             .finish()
     }
 }

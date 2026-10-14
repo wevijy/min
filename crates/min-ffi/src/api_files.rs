@@ -38,6 +38,19 @@ pub struct FileMeta {
     /// TASK-338: the recipient of a file this device sent said it has it
     /// whole ("downloaded").
     pub peer_has_it: bool,
+    /// TASK-335: what the sender attached for the bubble, if anything.
+    pub preview: Option<FilePreview>,
+}
+
+/// TASK-335: what a file bubble shows before the download: a small image
+/// and a video's length. The wire takes an image of at most
+/// `min_node::MAX_FILE_REF_PREVIEW_BYTES`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FilePreview {
+    /// A video's length, in milliseconds; 0 when there is none.
+    pub duration_ms: u32,
+    /// The image bytes (WebP from Android); may be empty.
+    pub image: Vec<u8>,
 }
 
 /// TASK-338: bytes and files, one line of the storage screen.
@@ -219,13 +232,16 @@ impl NodeApi {
     /// every outcome (Kotlin: `ParcelFileDescriptor.detachFd()`). The file is
     /// read and sealed on the blocking pool, two chunks in memory whatever its
     /// size. Until a message names it, the file is kept for
-    /// `min_store::files::UNREFERENCED_GRACE_MS`.
+    /// `min_store::files::UNREFERENCED_GRACE_MS`. `preview` (TASK-335) goes
+    /// into the reference; one the wire would refuse is left off, and the
+    /// file imports without it.
     pub async fn file_import_fd(
         &self,
         identity: String,
         fd: i32,
         name: String,
         mime: String,
+        preview: Option<FilePreview>,
     ) -> Result<ImportedFile, FfiError> {
         if fd < 0 {
             return Err(FfiError::InvalidArgument(format!("fd {fd}")));
@@ -242,8 +258,26 @@ impl NodeApi {
             let sealed = min_store::files::seal_into_dir(&dir, source).map_err(file_error)?;
             // A failed insert leaves a sealed file no row names; the files
             // GC sweeps it after the grace.
+            let preview = preview.and_then(|p| {
+                let kept = min_node::FilePreview::new(p.duration_ms, p.image).map(|p| {
+                    min_store::files::StoredPreview {
+                        duration_ms: p.duration_ms(),
+                        image: p.image().to_vec(),
+                    }
+                });
+                if kept.is_none() {
+                    tracing::warn!("TASK-335: preview over the wire cap or empty, left off");
+                }
+                kept
+            });
             min_store::Store::open(&store_path, dek)
-                .and_then(|store| store.file_insert(&sealed, &name, &mime, min_store::now_ms()))
+                .and_then(|store| {
+                    store.file_insert(&sealed, &name, &mime, min_store::now_ms())?;
+                    if let Some(preview) = &preview {
+                        store.file_set_preview(&sealed.file_id, preview)?;
+                    }
+                    Ok(())
+                })
                 .map_err(file_error)?;
             Ok(ImportedFile {
                 file_id_hex: hex::encode(sealed.file_id),
@@ -368,6 +402,10 @@ impl NodeApi {
                 pull: pull.as_ref().map(FilePull::from),
                 dropped: info.dropped,
                 peer_has_it,
+                preview: info.preview.map(|p| FilePreview {
+                    duration_ms: p.duration_ms,
+                    image: p.image,
+                }),
             }))
         })
         .await

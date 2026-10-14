@@ -1097,3 +1097,44 @@ fn a_held_file_missing_from_disk_is_marked_dropped() {
     assert_eq!((t.state, t.next_segment), (TransferState::AskToDownload, 0));
     assert_eq!(store.files_mark_missing(LATER).unwrap(), 0, "once");
 }
+
+#[test]
+fn a_preview_reads_back_sealed_and_only_for_a_known_file() {
+    let scene = Scene::new("preview");
+    let sealed = scene.import(&plaintext(10), "clip.mp4");
+    assert_eq!(
+        scene
+            .store
+            .file_info(&sealed.file_id)
+            .unwrap()
+            .unwrap()
+            .preview,
+        None
+    );
+
+    let preview = StoredPreview {
+        duration_ms: 61_500,
+        image: vec![0x5A; 900],
+    };
+    assert!(scene
+        .store
+        .file_set_preview(&sealed.file_id, &preview)
+        .unwrap());
+    let info = scene.store.file_info(&sealed.file_id).unwrap().unwrap();
+    assert_eq!(info.preview, Some(preview.clone()));
+
+    let stored: Vec<u8> = scene
+        .store
+        .conn
+        .query_row(
+            "SELECT preview FROM files WHERE file_id = ?1",
+            params![&sealed.file_id[..]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !stored.windows(16).any(|w| w == [0x5A; 16]),
+        "the image is sealed at rest"
+    );
+    assert!(!scene.store.file_set_preview(&[9; 32], &preview).unwrap());
+}

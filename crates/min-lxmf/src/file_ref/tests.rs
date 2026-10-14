@@ -49,7 +49,11 @@ fn the_longest_value_is_the_cap() {
         &"n".repeat(MAX_FILE_REF_NAME_BYTES),
         &format!("a/{}", "b".repeat(MAX_FILE_REF_MIME_BYTES - 2)),
     )
-    .unwrap();
+    .unwrap()
+    .with_preview(FilePreview::new(
+        u32::MAX,
+        vec![7; MAX_FILE_REF_PREVIEW_BYTES],
+    ));
     let value = longest.encode();
     assert_eq!(value.len() as u64, MAX_FILE_REF_BYTES);
     assert_eq!(FileRef::decode(&value), Some(longest));
@@ -108,8 +112,15 @@ fn every_truncation_and_any_trailing_byte_is_refused() {
 fn another_version_chunk_length_or_non_utf8_name_is_refused() {
     let value = sample().encode();
     let mut ver = value.clone();
-    ver[0] = FILE_REF_VER + 1;
+    ver[0] = FILE_REF_VER_PREVIEW + 1;
     assert_eq!(FileRef::decode(&ver), None);
+    let mut no_preview = value.clone();
+    no_preview[0] = FILE_REF_VER_PREVIEW;
+    assert_eq!(
+        FileRef::decode(&no_preview),
+        None,
+        "version 2 needs its preview"
+    );
 
     let chunk_at = 1 + FILE_REF_ID_LEN + FILE_REF_KEY_LEN + FILE_REF_HASH_LEN + 8;
     let mut chunk = value.clone();
@@ -119,6 +130,80 @@ fn another_version_chunk_length_or_non_utf8_name_is_refused() {
     let mut name = value.clone();
     name[chunk_at + 5] = 0xFF;
     assert_eq!(FileRef::decode(&name), None);
+}
+
+fn with_preview() -> FileRef {
+    sample().with_preview(FilePreview::new(61_500, vec![0x5A; 900]))
+}
+
+#[test]
+fn a_preview_makes_version_2_and_a_bare_reference_stays_version_1() {
+    let bare = sample().encode();
+    let value = with_preview().encode();
+    let mut want = bare.clone();
+    want[0] = FILE_REF_VER_PREVIEW;
+    want.extend_from_slice(&61_500u32.to_be_bytes());
+    want.extend_from_slice(&900u16.to_be_bytes());
+    want.extend_from_slice(&[0x5A; 900]);
+    assert_eq!(value, want);
+    assert_eq!(bare[0], FILE_REF_VER);
+    let back = FileRef::decode(&value).unwrap();
+    assert_eq!(back, with_preview());
+    let preview = back.preview().unwrap();
+    assert_eq!(
+        (preview.duration_ms(), preview.image().len()),
+        (61_500, 900)
+    );
+    assert_eq!(FileRef::decode(&bare).unwrap().preview(), None);
+}
+
+#[test]
+fn a_preview_cut_short_too_long_or_empty_is_refused() {
+    let value = with_preview().encode();
+    for len in 0..value.len() {
+        assert_eq!(FileRef::decode(&value[..len]), None, "cut at {len}");
+    }
+    let mut longer = value.clone();
+    longer.push(0);
+    assert_eq!(FileRef::decode(&longer), None);
+
+    let tail = |duration_ms: u32, image: &[u8]| {
+        let mut v = sample().encode();
+        v[0] = FILE_REF_VER_PREVIEW;
+        v.extend_from_slice(&duration_ms.to_be_bytes());
+        v.extend_from_slice(&(image.len() as u16).to_be_bytes());
+        v.extend_from_slice(image);
+        v
+    };
+    assert_eq!(FileRef::decode(&tail(0, &[])), None, "an empty preview");
+    let over = vec![1; MAX_FILE_REF_PREVIEW_BYTES + 1];
+    assert_eq!(
+        FileRef::decode(&tail(1, &over)),
+        None,
+        "an image over the cap"
+    );
+    assert!(FileRef::decode(&tail(1, &[])).is_some(), "a length alone");
+    assert!(FileRef::decode(&tail(0, &[1])).is_some(), "an image alone");
+
+    assert_eq!(FilePreview::new(0, Vec::new()), None);
+    assert_eq!(FilePreview::new(1, over), None);
+}
+
+#[test]
+fn debug_does_not_print_the_preview_image() {
+    let printed = format!("{:?}", with_preview());
+    assert!(printed.contains("image_len: 900"), "{printed}");
+    assert!(!printed.contains("90, 90"), "image bytes leaked: {printed}");
+}
+
+#[test]
+fn a_preview_goes_through_a_signed_message_and_back() {
+    let alice = PrivateIdentity::generate();
+    let sent = with_preview();
+    let wire = build_with_attach(&alice, DEST, 1.0, b"", None, None, Attach::Reference(&sent));
+    let parsed = parse(&wire).unwrap();
+    verify(&parsed, &alice.public(), &wire).unwrap();
+    assert_eq!(parsed.file_ref, Some(sent));
 }
 
 #[test]

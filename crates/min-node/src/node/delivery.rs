@@ -594,6 +594,13 @@ pub(super) fn file_ref_of(
         &info.name,
         &info.mime,
     )
+    .map(|file| {
+        // TASK-335: a stored preview the wire would refuse is left off.
+        file.with_preview(
+            info.preview
+                .and_then(|p| min_lxmf::FilePreview::new(p.duration_ms, p.image)),
+        )
+    })
     .map_err(|_| FILE_NAME_OR_TYPE_REFUSED)
 }
 

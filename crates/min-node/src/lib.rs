@@ -16,6 +16,9 @@
 pub use min_lxmf::MAX_AVATAR_BYTES;
 /// TASK-234: how many members forward a newcomer's Welcome.
 pub use min_lxmf::WELCOME_FORWARDERS;
+/// TASK-335: a file bubble's preview as the wire takes it, so `min-ffi`
+/// checks an import against the same caps the reference is decoded with.
+pub use min_lxmf::{FilePreview, MAX_FILE_REF_PREVIEW_BYTES};
 
 pub mod announce_hold;
 pub mod announce_rate;

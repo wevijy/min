@@ -10,6 +10,8 @@
 //!   event and inbox row say voice, from the mark, not from the name.
 //! - A `file_id` this device never imported is refused loudly, before any
 //!   queue row.
+//! - TASK-335: the preview the sender stored goes with the reference, and
+//!   the recipient stores it beside the key.
 
 use std::time::Duration;
 
@@ -73,6 +75,12 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
         )
         .unwrap();
     let file_id = sealed.file_id;
+    // TASK-335: the preview rides in the reference.
+    let preview = min_store::files::StoredPreview {
+        duration_ms: 61_500,
+        image: content(0x9E3, 900),
+    };
+    assert!(store_a.file_set_preview(&file_id, &preview).unwrap());
 
     // --- node-B (responder) ---
     let server = serve("127.0.0.1:0", None).await.expect("serve bind");
@@ -256,6 +264,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
         ("report.pdf", "application/pdf", plain.len() as u64)
     );
     assert_eq!(held.content_hash, sealed.content_hash);
+    assert_eq!(held.preview, Some(preview));
     assert_eq!(
         *bob_store.file_key(&file_id).unwrap().unwrap(),
         *alice_store.file_key(&file_id).unwrap().unwrap()

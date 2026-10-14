@@ -49,6 +49,7 @@ fn import_by_fd_then_read_then_delete() {
             fd,
             "picked.bin".into(),
             "application/pdf".into(),
+            None,
         ))
         .expect("import");
     assert_eq!(imported.size, plain.len() as u64);
@@ -82,7 +83,8 @@ fn import_by_fd_then_read_then_delete() {
 fn bad_arguments_are_refused() {
     let (dir, api) = scene("args");
     let rt = runtime();
-    let negative = rt.block_on(api.file_import_fd("alice".into(), -1, "a".into(), "b".into()));
+    let negative =
+        rt.block_on(api.file_import_fd("alice".into(), -1, "a".into(), "b".into(), None));
     let short = rt.block_on(api.file_read("alice".into(), "ab".repeat(16), 0, 1));
     let not_hex = rt.block_on(api.file_delete("alice".into(), "zz".repeat(32)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -111,7 +113,7 @@ fn a_refused_import_still_closes_the_fd() {
     let before = fd_target(fd);
     assert!(before.is_some(), "scene: fd open");
     let refused =
-        runtime().block_on(api.file_import_fd("../evil".into(), fd, "a".into(), "b".into()));
+        runtime().block_on(api.file_import_fd("../evil".into(), fd, "a".into(), "b".into(), None));
     let after = fd_target(fd);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(refused.is_err(), "scene: the name is refused");
@@ -157,6 +159,45 @@ fn set_file_limits_without_a_node_is_ok() {
 /// into the "waiting for transport" queue, and the history says which is
 /// which from the row, not from a name. An id never imported is refused
 /// before any row, and the live send paths answer `NotRunning`.
+/// TASK-335: a preview given at import reads back in `file_info`; one the
+/// wire would refuse is left off and the file still imports.
+#[test]
+fn a_preview_is_kept_at_import_unless_the_wire_would_refuse_it() {
+    let (dir, api) = scene("preview");
+    let rt = runtime();
+    let import = |name: &str, preview: FilePreview| {
+        let source = dir.join(name);
+        std::fs::write(&source, plaintext(1_000)).expect("source");
+        let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
+        let imported = rt
+            .block_on(api.file_import_fd(
+                "alice".into(),
+                fd,
+                name.into(),
+                "video/mp4".into(),
+                Some(preview),
+            ))
+            .expect("import");
+        rt.block_on(api.file_info("alice".into(), imported.file_id_hex))
+            .expect("info")
+            .expect("row")
+            .preview
+    };
+    let kept = FilePreview {
+        duration_ms: 61_500,
+        image: vec![0x5A; 900],
+    };
+    let over = FilePreview {
+        duration_ms: 1,
+        image: vec![0x5A; min_node::MAX_FILE_REF_PREVIEW_BYTES + 1],
+    };
+    let shown = import("clip.mp4", kept.clone());
+    let refused = import("long.mp4", over);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(shown, Some(kept));
+    assert_eq!(refused, None);
+}
+
 #[test]
 fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
     let (dir, api) = scene("queued");
@@ -170,6 +211,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
             fd,
             "report.pdf".into(),
             "application/pdf".into(),
+            None,
         ))
         .expect("import");
     let peer = hex::encode([0x7Au8; min_identity::ADDRESS_LEN]);
@@ -228,6 +270,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
             pull: None,
             dropped: false,
             peer_has_it: false,
+            preview: None,
         })
     );
     assert_eq!(no_meta.expect("info"), None);
@@ -315,6 +358,7 @@ fn file_info_tells_where_a_pull_stands() {
             }),
             dropped: false,
             peer_has_it: false,
+            preview: None,
         })
     );
     assert!(

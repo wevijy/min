@@ -603,6 +603,15 @@ pub(crate) fn record_file_reference(
     };
     match store.file_record_reference(&sealed, file.name(), file.mime(), now_ms) {
         Ok(true) => {
+            if let Some(preview) = file.preview() {
+                let stored = min_store::files::StoredPreview {
+                    duration_ms: preview.duration_ms(),
+                    image: preview.image().to_vec(),
+                };
+                if let Err(e) = store.file_set_preview(&sealed.file_id, &stored) {
+                    warn!(error = %e, "TASK-335: preview of a referenced file not recorded");
+                }
+            }
             // TASK-333: the pull starts as offered by the message's sender;
             // the download policy decides at the next tick.
             if let Err(e) = store.file_transfer_offer(&sealed.file_id, peer, now_ms) {

@@ -73,7 +73,8 @@ fn file_import_fd_seals_off_the_worker() {
     std::fs::write(&source, vec![7u8; 4 * 1024 * 1024]).expect("source");
     let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi");
-    let steps = neighbour_steps(|| api.file_import_fd("alice".into(), fd, "a".into(), "b".into()));
+    let steps =
+        neighbour_steps(|| api.file_import_fd("alice".into(), fd, "a".into(), "b".into(), None));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         steps > 0,
