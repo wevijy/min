@@ -75,10 +75,17 @@ fn make_session(role: LinkRole, at: Instant) -> LinkSession {
 
 #[test]
 fn a_session_debug_does_not_print_its_key() {
-    let printed = format!("{:?}", make_session(LinkRole::Initiator, Instant::now()));
+    let session = make_session(LinkRole::Initiator, Instant::now());
+    let printed = format!("{session:?}");
     assert!(printed.contains("Initiator"), "control: the role prints");
-    // 0xCD is the key byte, printed as 205 by a derived `Debug`.
-    assert!(!printed.contains("205"), "the Link key printed: {printed}");
+    // 0xCD is the key byte; a derived `Debug` prints the key as a run of
+    // "205, 205". A bare "205" also turns up in an `Instant`'s digits.
+    let leak = "205, 205";
+    assert!(
+        format!("{:?}", session.derived_key).contains(leak),
+        "control: the key itself prints as the run looked for"
+    );
+    assert!(!printed.contains(leak), "the Link key printed: {printed}");
 }
 
 /// An initiator's session of RTT 0.1 s: its probe interval while it
