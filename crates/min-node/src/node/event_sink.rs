@@ -501,6 +501,20 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-344: a 1:1 ratchet frame on a Link did not open or decrypt.
+    pub fn note_ratchet_rx_failed(&self) {
+        self.metrics
+            .ratchet_rx_failed
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// TASK-344: a copy of a 1:1 ratchet frame already decrypted was dropped.
+    pub fn note_ratchet_rx_copy(&self) {
+        self.metrics
+            .ratchet_rx_copies
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// TASK-170 §5: a live group message did not open; counted by kind.
     pub fn note_group_decrypt_failed(&self, err: &min_ratchet::RatchetError) {
         use min_ratchet::{DecryptFailure, RatchetError};

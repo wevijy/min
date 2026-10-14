@@ -289,6 +289,13 @@ pub struct Metrics {
     pub group_decrypt_failed_epoch: AtomicU64,
     /// See [`Self::group_decrypt_failed_past`]: any other refusal.
     pub group_decrypt_failed_other: AtomicU64,
+    /// TASK-344: 1:1 ratchet frames on a Link that did not open or did not
+    /// decrypt (`on_link_message` failed). A network copy of a frame already
+    /// decrypted used to land here as an MLS `SecretReuseError`.
+    pub ratchet_rx_failed: AtomicU64,
+    /// TASK-344: copies of a 1:1 ratchet frame this node already decrypted,
+    /// dropped before MLS (the same AEAD nonce, arriving by a second path).
+    pub ratchet_rx_copies: AtomicU64,
     /// TASK-170 §5: MLS generations this node spent on group messages, one
     /// per `session.encrypt` of a group session. Catch-up delivery does not
     /// move it; re-encrypting deferred messages in MLS would.
@@ -932,6 +939,8 @@ impl Metrics {
             group_decrypt_failed_future: self.group_decrypt_failed_future.load(Ordering::Relaxed),
             group_decrypt_failed_epoch: self.group_decrypt_failed_epoch.load(Ordering::Relaxed),
             group_decrypt_failed_other: self.group_decrypt_failed_other.load(Ordering::Relaxed),
+            ratchet_rx_failed: self.ratchet_rx_failed.load(Ordering::Relaxed),
+            ratchet_rx_copies: self.ratchet_rx_copies.load(Ordering::Relaxed),
             group_mls_encrypted: self.group_mls_encrypted.load(Ordering::Relaxed),
             group_msg_unknown_group: self.group_msg_unknown_group.load(Ordering::Relaxed),
             group_fanout_no_path: self.group_fanout_no_path.load(Ordering::Relaxed),
@@ -1279,6 +1288,10 @@ pub struct MetricsSnapshot {
     pub group_decrypt_failed_epoch: u64,
     /// Group messages refused for any other decryption reason.
     pub group_decrypt_failed_other: u64,
+    /// 1:1 ratchet frames on a Link that failed to open or decrypt.
+    pub ratchet_rx_failed: u64,
+    /// Copies of a 1:1 ratchet frame already decrypted, dropped before MLS.
+    pub ratchet_rx_copies: u64,
     /// MLS generations spent on group messages, one per encryption by a group session.
     pub group_mls_encrypted: u64,
     /// Live group messages dropped because this node does not hold the group yet.

@@ -809,6 +809,30 @@ pub(super) async fn on_ratchet_data<T: Transport>(
             .link_registry
             .verified_peer(&link_id)
             .map(|p| p.address);
+        // TASK-344: Min sends a Link frame on every interface (TASK-345), so
+        // with two paths to the peer each frame arrives twice. `on_link_data`
+        // drops such a copy by its AEAD nonce; this branch opens the frame
+        // inside `on_link_message` and had no such check, so the copy reached
+        // MLS a second time and failed there as a `SecretReuseError` (stand:
+        // 10 per side for 10 texts). The nonce is random per seal, so an honest
+        // resend always carries a fresh one; it is recorded only once the
+        // frame opened and decrypted, so a forgery cannot shadow a frame.
+        let now_ms = clock.unix_ms_i64();
+        let nonce_id = min_crypto::link_nonce_of(&data.encrypted_token).map(|nonce24| {
+            let mut id = [0u8; 32];
+            id[..24].copy_from_slice(&nonce24);
+            id
+        });
+        if nonce_id.is_some_and(|id| state.nonce_tracker.is_replay(&id, now_ms)) {
+            if let Some(sink) = events_tx.as_ref() {
+                sink.note_ratchet_rx_copy();
+            }
+            tracing::debug!(
+                link = %hex::encode(link_id),
+                "ratchet frame already decrypted — a copy by a second path, drop"
+            );
+            return;
+        }
         let token = data.encrypted_token;
         let mut st = std::mem::take(&mut state.store);
         let mut reg = std::mem::take(&mut state.ratchet_registry);
@@ -881,6 +905,9 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         }
         match res {
             Ok(actions) => {
+                if let Some(id) = nonce_id {
+                    state.nonce_tracker.record(id, now_ms);
+                }
                 state.link_registry.note_inbound(&link_id, clock.now());
                 apply_ratchet_actions(
                     actions, my_dir, &dk, None, clock, me, transport, events_tx, state,
@@ -888,6 +915,9 @@ pub(super) async fn on_ratchet_data<T: Transport>(
                 .await;
             }
             Err(e) => {
+                if let Some(sink) = events_tx.as_ref() {
+                    sink.note_ratchet_rx_failed();
+                }
                 warn!(error = %e,
                                                     link_id = %hex::encode(link_id),
                                                     "ratchet on_link_message failed");
