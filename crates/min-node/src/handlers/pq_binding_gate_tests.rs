@@ -159,13 +159,22 @@ fn pq_bound_sender_is_still_verified() {
         out.needs_bundle.is_none(),
         "no reason to fetch the bundle — it is already bound"
     );
-    // There are TWO of them, and this is not a typo: the transport one (`ProofKind::Packet`)
-    // and the LXMF one (`ProofKind::Lxmf`) go out as a pair — exactly as the
-    // `PROOF-SENT-BEFORE-SIGNATURE-CHECK` fix left them, having moved both
-    // behind the signature check without touching their count.
+    // TASK-351: one proof, the LXMF one. The transport proof used to go
+    // with it for the same `packet_hash`, and a relay forwards only the first
+    // proof of a hash (its reverse record is one-shot), so the pair never
+    // reached a sender beyond one hop anyway.
+    let kinds: Vec<_> = out
+        .proofs
+        .iter()
+        .map(|wire| {
+            min_packet::ProofPacket::from_bytes(wire)
+                .expect("a proof")
+                .kind
+        })
+        .collect();
     assert_eq!(
-        out.proofs.len(),
-        2,
-        "an accepted message gets a pair of proofs: transport and LXMF"
+        kinds,
+        vec![min_packet::ProofKind::Lxmf],
+        "an accepted message gets one LXMF proof"
     );
 }

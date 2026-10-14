@@ -1101,7 +1101,7 @@ pub fn prepare_relayed_proof(src: &ProofPacket) -> Option<ProofPacket> {
 /// of a single Data that passed through us.
 ///
 /// The Proof is addressed by `packet_hash`, but signed with the RECIPIENT's key of the Data
-/// (`handlers::push_delivery_proofs`, received at a propagation node); its address
+/// (`handlers::push_delivery_proof`, received at a propagation node); its address
 /// is only in the Data itself. Without a second field, the Proof cannot be verified.
 #[derive(Debug, Clone)]
 pub struct ProofTransit<A> {

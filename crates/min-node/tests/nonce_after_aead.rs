@@ -124,7 +124,7 @@ fn a_garbage_copy_first_does_not_spend_the_single_nonce() {
 
     let genuine = sc.deliver(&pkt, &mut tracker);
     assert_eq!(sc.inbox_len(), 1, "the genuine packet is not a replay");
-    assert_eq!(genuine.proofs.len(), 2);
+    assert_eq!(genuine.proofs.len(), 1, "one LXMF proof (TASK-351)");
 }
 
 #[test]
@@ -137,8 +137,8 @@ fn a_resend_of_a_proven_packet_is_proven_again() {
     let first = sc.deliver(&pkt, &mut tracker);
     assert_eq!(
         first.proofs.len(),
-        2,
-        "execution proof: delivered and proven"
+        1,
+        "execution proof: delivered and proven by one LXMF proof (TASK-351)"
     );
     assert_eq!(sc.inbox_len(), 1);
 

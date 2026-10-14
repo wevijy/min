@@ -312,7 +312,7 @@ fn recipient_lxmf_ttl_sets_inbox_expiry_then_swept() {
             &mut min_node::nonce_cache::NonceTracker::new(),
             Some(&mut pairs),
         );
-        assert_eq!(out.proofs.len(), 2, "verified → Packet-PROOF + Lxmf-PROOF");
+        assert_eq!(out.proofs.len(), 1, "verified → one Lxmf-PROOF (TASK-351)");
         assert!(out.lxmf.is_some(), "delivery → LxmfReceived");
     }
     assert_eq!(

@@ -478,7 +478,7 @@ struct Outcome {
     b_data_other_at: Vec<u64>,
     /// `DataOther` packets lost on their way to A.
     data_other_lost_to_a: u32,
-    /// Packet proofs lost on their way to A.
+    /// Delivery proofs lost on their way to A (one per frame, LXMF kind: TASK-351).
     proofs_lost_to_a: u32,
     /// LXMF frames lost on their way to B.
     lxmf_lost_to_b: u32,
@@ -594,7 +594,7 @@ fn run_scene(seed: u64, toml: &str, arm: impl FnOnce(&SimNet)) -> Outcome {
                     Some(PktCtx::Lxmf) if to == B && outcome == PktOutcome::Loss => {
                         out.lxmf_lost_to_b += 1
                     }
-                    Some(PktCtx::ProofPacket) if to == A && outcome == PktOutcome::Loss => {
+                    Some(PktCtx::ProofLxmf) if to == A && outcome == PktOutcome::Loss => {
                         out.proofs_lost_to_a += 1
                     }
                     Some(PktCtx::DataOther) if to == A && outcome == PktOutcome::Loss => {
@@ -847,7 +847,7 @@ fn lost_proofs_bring_a_false_verdict_and_a_duplicate_delivered_once() {
                     arm_at(net, 119_000, |net| {
                         net.drop_pkts_to_with_ctx(
                             NodeId(A),
-                            PktCtx::ProofPacket,
+                            PktCtx::ProofLxmf,
                             PROOFS_OF_ONE_MESSAGE,
                         )
                     });
@@ -1184,7 +1184,7 @@ fn an_announce_is_life_on_the_scene_clock() {
                     arm_at(net, 119_000, |net| {
                         net.drop_pkts_to_with_ctx(
                             NodeId(A),
-                            PktCtx::ProofPacket,
+                            PktCtx::ProofLxmf,
                             PROOFS_OF_ONE_MESSAGE,
                         )
                     });

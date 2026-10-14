@@ -238,7 +238,7 @@ pub(super) async fn relay_packet<T: Transport>(
                 if relay.data_dedup.try_record(id, d.hops, now) {
                     // The return path for a future PROOF: it is addressed by packet_hash and
                     // otherwise is routed only by flood. A Proof is issued only for a single-packet
-                    // Data (`handlers::push_delivery_proofs`), so a Link packet needs no record.
+                    // Data (`handlers::push_delivery_proof`), so a Link packet needs no record.
                     if let Some(dest_hash) = d.target.as_single() {
                         relay.reverse_table.record(
                             id,

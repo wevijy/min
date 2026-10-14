@@ -96,17 +96,23 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || carries_group_meta(lxmf)
 }
 
-/// Both delivery proofs — transport and LXMF — for `packet_hash`, in the
-/// order the sender expects them.
-pub(super) fn push_delivery_proofs(
+/// The delivery proof for `packet_hash`: one, of the LXMF kind.
+///
+/// TASK-351: a transport proof used to go with it. Both went out at the same
+/// point, after the signature check and the write, so the transport one
+/// claimed nothing the LXMF one did not; the sender's outbox takes the LXMF
+/// kind straight from `in_flight`, and the pair registry ignores the kind. A
+/// relay forwards only the first proof of a hash (its reverse record is
+/// one-shot), so beyond one hop the second never arrived: 83 B per packet
+/// spent for nothing.
+pub(super) fn push_delivery_proof(
     out: &mut DataOutcome,
     packet_hash: [u8; min_identity::TRUNCATED_HASH_LEN],
     me: &PrivateIdentity,
 ) {
-    for kind in [min_packet::ProofKind::Packet, min_packet::ProofKind::Lxmf] {
-        out.proofs
-            .push(min_packet::ProofPacket::build(packet_hash, kind, me).to_bytes());
-    }
+    out.proofs.push(
+        min_packet::ProofPacket::build(packet_hash, min_packet::ProofKind::Lxmf, me).to_bytes(),
+    );
 }
 
 /// Process an incoming DATA packet (single destination).
@@ -265,11 +271,10 @@ pub fn handle_incoming_data_paired(
             warn!("DM not stored — proof withheld, the sender will resend");
             return out;
         }
-        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: both proofs — the transport one and
-        // the LXMF one — go out HERE, that is, after `parse`, after the
-        // sender's signature has matched, and after the write. Their order in
-        // `out.proofs` is unchanged.
-        push_delivery_proofs(&mut out, packet_hash, me);
+        // `PROOF-SENT-BEFORE-SIGNATURE-CHECK`: the proof goes out HERE, that is,
+        // after `parse`, after the sender's signature has matched, and after
+        // the write.
+        push_delivery_proof(&mut out, packet_hash, me);
         nonce_tracker.mark_proven(&single_nonce);
         (spooled, duplicate, file_id)
     } else {
@@ -441,7 +446,7 @@ fn open_single_under_pair(
         // vain. The proof signs `packet_hash` alone and needs no decrypt.
         if nonce_tracker.was_proven(&nonce_id) {
             tracing::debug!("replay of a proven single data packet, proof resent");
-            push_delivery_proofs(out, packet_hash, me);
+            push_delivery_proof(out, packet_hash, me);
         } else {
             warn!("replay detected on single data, drop");
         }
