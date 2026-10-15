@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+//! [`format_event`]: the field rules, on events made by the real macros.
+
+use std::sync::{Arc, Mutex};
+
+use tracing::subscriber::with_default;
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+use super::line::{format_event, literal_message, LINE_MAX};
+
+fn tag(value: &str) -> String {
+    format!("@<{value}>")
+}
+
+/// Collects the journal lines of the events logged inside it.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<String>>>);
+
+impl<S: Subscriber> Layer<S> for Lines {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        self.0.lock().unwrap().push(format_event(event, 42, &tag));
+    }
+}
+
+fn lines_of(log: impl FnOnce()) -> Vec<String> {
+    let lines = Lines::default();
+    with_default(tracing_subscriber::registry().with(lines.clone()), log);
+    let out = lines.0.lock().unwrap().clone();
+    out
+}
+
+fn one_line(log: impl FnOnce()) -> String {
+    let lines = lines_of(log);
+    assert_eq!(lines.len(), 1, "one event logged: {lines:?}");
+    lines[0].trim_end().to_string()
+}
+
+#[test]
+fn a_literal_is_one_piece_and_an_interpolation_is_not() {
+    let name = "Alice";
+    assert_eq!(
+        literal_message(&format_args!("link opened")),
+        Some("link opened".into())
+    );
+    assert_eq!(literal_message(&format_args!("hello {name}")), None);
+    assert_eq!(literal_message(&format_args!("{name} said hi")), None);
+    let (a, b) = (1, 2);
+    assert_eq!(literal_message(&format_args!("{a} {b}")), None);
+    // rustc folds literal arguments into the template: still a literal.
+    assert_eq!(
+        literal_message(&format_args!("{} {}", 1, 2)),
+        Some("1 2".into())
+    );
+}
+
+#[test]
+fn the_line_names_offset_level_and_target() {
+    let line = one_line(|| tracing::warn!(target: "min_node::link", "link stalled"));
+    assert_eq!(line, "42 W min_node::link: link stalled");
+}
+
+#[test]
+fn an_interpolated_message_is_dropped() {
+    let text = "встретимся у Казанского";
+    let line = one_line(|| tracing::info!("got {}", text));
+    assert!(line.ends_with(": <fmt>"), "{line}");
+}
+
+#[test]
+fn numbers_pass_and_identifiers_become_pseudonyms_under_any_name() {
+    let id = "00112233445566778899aabbccddeeff";
+    let line = one_line(
+        || tracing::info!(len = 1601u64, hops = -1i64, ok = true, link_id = %id, anything = %id, "sent"),
+    );
+    assert!(line.contains(" len=1601 hops=-1 ok=true"), "{line}");
+    assert!(
+        line.contains(&format!(" link_id=@<{id}> anything=@<{id}>")),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_text_field_is_scrubbed_and_any_other_string_dropped() {
+    let line = one_line(|| {
+        tracing::warn!(
+            error = %"connect 10.0.0.7:4242 refused",
+            name = %"Alice",
+            content = ?"привет",
+            count = %"17",
+            "send failed"
+        )
+    });
+    assert!(line.contains(" error=connect <ip4>:4242 refused"), "{line}");
+    assert!(line.contains(" name=<str>"), "{line}");
+    assert!(line.contains(" content=<str>"), "{line}");
+    assert!(line.contains(" count=17"), "{line}");
+    assert!(
+        !line.contains("Alice") && !line.contains("привет"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_long_line_is_cut() {
+    let long = "x".repeat(2 * LINE_MAX);
+    let line = one_line(|| tracing::error!(reason = %long, "too long"));
+    assert!(line.len() <= LINE_MAX, "{}", line.len());
+}

@@ -81,6 +81,7 @@ mod backup_stream;
 mod ble_auth;
 mod channels;
 mod config_load;
+mod diag;
 mod event_convert;
 mod events;
 mod history;
@@ -103,6 +104,7 @@ pub use ble_auth::{
     ble_ephemeral_sign, identity_verify_ble_auth, BleEphemeralSignature, BleIdentityBinding,
 };
 pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
+pub use diag::{diag_clear, diag_export, diag_layer, diag_note, diag_start, diag_stop};
 use event_convert::*;
 pub use events::{
     Attachment, BleOutboundChunk, ChannelPostInfo, DiscoveredChannelInfo, FfiProofKind,
@@ -638,8 +640,13 @@ fn init_android_tracing() {
         let layer = paranoid_android::layer("min")
             .with_ansi(false)
             .with_filter(filter);
+        // TASK-361: the journal for bug reports has its own level, independent
+        // of logcat's; it writes nothing until `diag_start`.
         // `try_init` — do not panic if a subscriber is already set (a double new()).
-        let _ = tracing_subscriber::registry().with(layer).try_init();
+        let _ = tracing_subscriber::registry()
+            .with(layer)
+            .with(diag::diag_layer())
+            .try_init();
     });
 }
 

@@ -30,6 +30,8 @@ rand = { workspace = true }
 sha2 = { workspace = true } # SEC-13: hashed identity-file stems
 zeroize = { workspace = true } # IDEXPORT #1: zeroize NodeApi.dek on drop
 tracing = { workspace = true }
+# TASK-361: the bug-report journal is a `tracing` layer on every target.
+tracing-subscriber.workspace = true
 
 [build-dependencies]
 uniffi_build = { workspace = true }
@@ -58,7 +60,6 @@ required-features = ["bindgen-cli"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 paranoid-android = { version = "0.2.2", default-features = false }
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
