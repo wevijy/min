@@ -219,6 +219,8 @@ mod queue1_blocked_send_drops {
                 pending_secure_establish: HashMap::new(),
                 pending_secure_send: HashMap::new(),
                 delivery_kick: false,
+                ack_batch: Vec::new(),
+                ack_flush_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -960,6 +962,8 @@ mod node_helper_tests {
                 pending_secure_establish: std::collections::HashMap::new(),
                 pending_secure_send: std::collections::HashMap::new(),
                 delivery_kick: false,
+                ack_batch: Vec::new(),
+                ack_flush_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -4695,6 +4699,8 @@ mod delivery_tick_establish_tests {
                 pending_secure_establish: std::collections::HashMap::new(),
                 pending_secure_send: std::collections::HashMap::new(),
                 delivery_kick: false,
+                ack_batch: Vec::new(),
+                ack_flush_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5081,6 +5087,8 @@ mod prekey_rotation_tick_tests {
                 pending_secure_establish: std::collections::HashMap::new(),
                 pending_secure_send: std::collections::HashMap::new(),
                 delivery_kick: false,
+                ack_batch: Vec::new(),
+                ack_flush_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5438,6 +5446,8 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 pending_secure_establish: HashMap::new(),
                 pending_secure_send: HashMap::new(),
                 delivery_kick: false,
+                ack_batch: Vec::new(),
+                ack_flush_at: None,
             },
             device: crate::node::DeviceState {
                 background_delivery: false,

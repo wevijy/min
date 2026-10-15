@@ -878,6 +878,38 @@ pub(super) fn redrive_after_session_up(
     }
 }
 
+/// TASK-352: how long an ACK waits for others to the same peer. After an
+/// offline spell the queued texts arrive in one burst (`delivery_ack_bytes_sim`:
+/// ten within one millisecond on `tcp_lan` and `tcp_wan`); texts typed a second
+/// apart still get an ACK each, and the sender's retry deadline is seconds.
+pub(super) const ACK_BATCH_WINDOW: Duration = Duration::from_millis(100);
+
+/// TASK-352: hold `acks` for [`ACK_BATCH_WINDOW`] from the first one held.
+pub(super) fn queue_delivery_acks(
+    delivery: &mut DeliveryState,
+    acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
+) {
+    if acks.is_empty() {
+        return;
+    }
+    delivery.ack_batch.extend(acks);
+    delivery
+        .ack_flush_at
+        .get_or_insert_with(|| tokio::time::Instant::now() + ACK_BATCH_WINDOW);
+}
+
+/// TASK-352: the batch window closed; send what it held.
+pub(super) async fn flush_delivery_acks<T: Transport>(transport: &T, state: &mut NodeLoopState) {
+    state.delivery.ack_flush_at = None;
+    send_delivery_acks(
+        std::mem::take(&mut state.delivery.ack_batch),
+        &state.ratchet_registry,
+        &state.link_registry,
+        transport,
+    )
+    .await;
+}
+
 /// MSGR-DELIVERY (SIM-FIND-8): send the accumulated delivery confirmations over the same
 /// secure sessions along which the confirmed messages arrived.
 ///
@@ -886,8 +918,8 @@ pub(super) fn redrive_after_session_up(
 /// on the wire for one hash instead of 363 B of a full ratchet message. The Link carries an established
 /// session only after its PQ upgrade, so the ACK keeps the hybrid. An observer
 /// tells it from a message by size and by the cleartext flag byte — a choice
-/// recorded in TASK-352. The ACKs of one call to one peer go out as one frame
-/// with a list of hashes.
+/// recorded in TASK-352. The ACKs of one batch window to one peer go out as one
+/// frame with a list of hashes.
 ///
 /// Best-effort by construction: a lost ACK does not lose the message, the sender simply
 /// repeats at the deadline, and the recipient answers the duplicate with a new ACK

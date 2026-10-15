@@ -438,13 +438,7 @@ pub(super) async fn apply_ratchet_actions<T: Transport>(
             }
         }
     }
-    send_delivery_acks(
-        pending_acks,
-        &state.ratchet_registry,
-        &state.link_registry,
-        transport,
-    )
-    .await;
+    queue_delivery_acks(&mut state.delivery, pending_acks);
 }
 
 /// A-S4c2: the common seam for "bring up a direct Link under the PQXDH→MLS handshake".

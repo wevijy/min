@@ -1210,6 +1210,8 @@ pub async fn node_loop<T: Transport>(
             pending_secure_establish,
             pending_secure_send,
             delivery_kick,
+            ack_batch: Vec::new(),
+            ack_flush_at: None,
         },
         device: DeviceState {
             background_delivery,
@@ -1297,6 +1299,13 @@ pub async fn node_loop<T: Transport>(
         if let Some(sink) = &events_tx {
             sink.set_own_prekey_epoch(u64::from(own_prekeys.current_epoch()));
         }
+        let ack_flush_at = state.delivery.ack_flush_at;
+        let ack_flush_fut = async move {
+            match ack_flush_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let pair_flush_at = state.pairs.flush_deadline();
         let pair_flush_fut = async move {
             match pair_flush_at {
@@ -1438,6 +1447,10 @@ pub async fn node_loop<T: Transport>(
 
         _ = pair_flush_fut => {
             flush_pairs(clock, &mut state).await;
+        }
+
+        _ = ack_flush_fut => {
+            flush_delivery_acks(&transport, &mut state).await;
         }
 
         _ = nonce_persist_tick.tick() => {

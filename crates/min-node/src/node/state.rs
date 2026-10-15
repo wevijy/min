@@ -138,6 +138,11 @@ pub(super) struct DeliveryState {
     pub(super) pending_secure_establish: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
     pub(super) pending_secure_send: HashMap<[u8; ADDRESS_LEN], Vec<PendingSecureSend>>,
     pub(super) delivery_kick: bool,
+    /// TASK-352: delivery ACKs held for [`super::delivery::ACK_BATCH_WINDOW`],
+    /// so a burst of texts is ACKed with one frame per peer.
+    pub(super) ack_batch: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
+    /// When [`Self::ack_batch`] goes out; `None` while it is empty.
+    pub(super) ack_flush_at: Option<tokio::time::Instant>,
 }
 
 /// Device settings set by commands: background modes, power, profile status.

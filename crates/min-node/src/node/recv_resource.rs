@@ -934,13 +934,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             proof_withheld |= !kept;
                         }
                     }
-                    send_delivery_acks(
-                        pending_acks,
-                        &state.ratchet_registry,
-                        &state.link_registry,
-                        transport,
-                    )
-                    .await;
+                    queue_delivery_acks(&mut state.delivery, pending_acks);
                 }
                 // TASK-314: the store refused the session state, so the
                 // message is lost; unproven, the sender retries it.

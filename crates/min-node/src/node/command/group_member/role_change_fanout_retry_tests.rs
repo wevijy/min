@@ -163,6 +163,8 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             pending_secure_establish: HashMap::new(),
             pending_secure_send: HashMap::new(),
             delivery_kick: false,
+            ack_batch: Vec::new(),
+            ack_flush_at: None,
         },
         device: crate::node::DeviceState {
             background_delivery: false,
