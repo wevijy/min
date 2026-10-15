@@ -3223,3 +3223,160 @@ fn an_app_frame_that_overtakes_the_welcome_opens_after_it() {
         .collect();
     assert_eq!(opened, vec![&b"first"[..]], "the held frame opened once");
 }
+
+/// Feeds `b`'s delivery-ACK frame of `hashes` to `a` over (`link_id`, `link_key`).
+fn deliver_acks(
+    a: &mut Side,
+    b: &Side,
+    link_id: [u8; 16],
+    link_key: [u8; 64],
+    hashes: &[[u8; DELIVERY_ACK_LEN]],
+) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+    let wire = wrap_for_ratchet(
+        &encode_delivery_acks(hashes),
+        &link_id,
+        min_crypto::LINK_DIR_RESPONDER,
+        F_DELIVERY_ACK,
+        &link_key,
+    );
+    a.reg.on_link_message(
+        link_id,
+        link_key,
+        min_crypto::LINK_DIR_RESPONDER,
+        &wire,
+        Some(b.dest),
+        &a.pid,
+        lookup_for(b),
+        &mut a.store,
+    )
+}
+
+/// TASK-352: a delivery ACK is accepted only on the Link the peer's
+/// established session is bound to, and its peer comes from that session.
+/// A Link that `link_to_dest` knows from a handshake still pending — open to
+/// anyone with an honest bundle — does not carry ACKs.
+#[test]
+fn delivery_acks_ride_the_established_link_only() {
+    let (mut alice, mut bob) = (side(), side());
+    let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+    run_handshake(&mut alice, &mut bob, lid, key);
+    let hashes = [[0x01u8; DELIVERY_ACK_LEN], [0x02u8; DELIVERY_ACK_LEN]];
+
+    // Control: on the session's Link the hashes reach the node under Bob.
+    let acts = deliver_acks(&mut alice, &bob, lid, key, &hashes).expect("ack");
+    let [RatchetAction::DeliveryAcks {
+        dest_hash,
+        msg_hashes,
+    }] = acts.as_slice()
+    else {
+        panic!("expected DeliveryAcks, got {} actions", acts.len())
+    };
+    assert_eq!(*dest_hash, bob.dest);
+    assert_eq!(msg_hashes.as_slice(), &hashes);
+
+    // Mallory's Link to Alice with an honest bundle: known to `link_to_dest`,
+    // no established session on it.
+    let mut mallory = side();
+    let (mlid, mkey) = ([0x99u8; 16], [0xAAu8; 64]);
+    mallory
+        .reg
+        .start_initiator(alice.dest, &mallory.pid)
+        .expect("start");
+    let acts = mallory
+        .reg
+        .on_link_established_as_initiator(alice.dest, mlid)
+        .expect("lp");
+    let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+        panic!("expected BUNDLE_REQUEST")
+    };
+    let wire = wrap_for_ratchet(
+        bundle,
+        &mlid,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_HANDSHAKE,
+        &mkey,
+    );
+    alice
+        .reg
+        .on_link_message(
+            mlid,
+            mkey,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            Some(mallory.dest),
+            &alice.pid,
+            lookup_for(&mallory),
+            &mut alice.store,
+        )
+        .expect("bundle");
+    assert!(alice.reg.link_to_dest.contains_key(&mlid));
+    let refused = deliver_acks(&mut alice, &mallory, mlid, mkey, &hashes);
+    assert!(refused.is_err(), "ACK on a Link without its session");
+
+    // A Link nobody set up.
+    let stray = deliver_acks(&mut alice, &bob, [0x33u8; 16], key, &hashes);
+    assert!(stray.is_err(), "ACK on an unknown Link");
+}
+
+/// TASK-352: a payload is one to [`DELIVERY_ACKS_PER_FRAME_MAX`] whole hashes.
+#[test]
+fn delivery_ack_payload_is_whole_hashes_within_the_cap() {
+    let hash = [0x5Au8; DELIVERY_ACK_LEN];
+    for good in [1, DELIVERY_ACKS_PER_FRAME_MAX] {
+        let payload = encode_delivery_acks(&vec![hash; good]);
+        assert_eq!(decode_delivery_acks(&payload).expect("decode").len(), good);
+    }
+    for bad_len in [
+        0,
+        DELIVERY_ACK_LEN - 1,
+        DELIVERY_ACK_LEN + 1,
+        DELIVERY_ACK_LEN * (DELIVERY_ACKS_PER_FRAME_MAX + 1),
+    ] {
+        assert!(
+            decode_delivery_acks(&vec![0u8; bad_len]).is_err(),
+            "{bad_len} bytes"
+        );
+    }
+}
+
+/// TASK-352: one ACK is 77 B on the wire, and a full frame is still one
+/// relayable packet.
+#[test]
+fn delivery_ack_frame_at_the_cap_is_relayable() {
+    use min_packet::mtu;
+
+    let frame = |n: usize| {
+        crate::sender::build_ratchet_datapacket(
+            &encode_delivery_acks(&vec![[0x5Au8; DELIVERY_ACK_LEN]; n]),
+            &[0x01u8; 16],
+            min_crypto::LINK_DIR_RESPONDER,
+            F_DELIVERY_ACK,
+            &[0x11u8; 64],
+        )
+    };
+    assert_eq!(frame(1).len(), 77);
+    let full = frame(DELIVERY_ACKS_PER_FRAME_MAX);
+    assert!(mtu::ensure_relayable(&full).is_ok(), "{}", full.len());
+}
+
+/// TASK-352: the peer ACKs only what it opened, so a delivery ACK on the
+/// session's Link ends the initiator's WELCOME retransmit, as a decrypted
+/// app message does (SIM-FIND-6). The control pair gets no ACK and resends.
+#[test]
+fn a_delivery_ack_ends_the_welcome_retransmit() {
+    let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
+    let later = Instant::now() + HS_RETRANSMIT_BASE * 2;
+
+    let (mut alice, mut bob) = (side(), side());
+    run_handshake(&mut alice, &mut bob, lid, key);
+    assert_eq!(
+        alice.reg.tick_retransmits(later).len(),
+        1,
+        "control resends"
+    );
+
+    let (mut alice, mut bob) = (side(), side());
+    run_handshake(&mut alice, &mut bob, lid, key);
+    deliver_acks(&mut alice, &bob, lid, key, &[[0x01u8; DELIVERY_ACK_LEN]]).expect("ack");
+    assert!(alice.reg.tick_retransmits(later).is_empty(), "ACK ends it");
+}

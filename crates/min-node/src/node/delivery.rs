@@ -881,50 +881,33 @@ pub(super) fn redrive_after_session_up(
 /// MSGR-DELIVERY (SIM-FIND-8): send the accumulated delivery confirmations over the same
 /// secure sessions along which the confirmed messages arrived.
 ///
-/// An ACK is an ordinary "empty" LXMF message with `min:ack`, encrypted by the same ratchet
-/// as the body ⇒ to an observer on the wire it is indistinguishable from a short message, and
-/// the address and the content of the confirmation do not leak.
+/// TASK-352: an ACK is the message hash sealed by the AEAD of the session's Link
+/// ([`min_crypto::wrapper::flags::F_DELIVERY_ACK`]), without MLS and LXMF: 77 B
+/// on the wire for one hash instead of 363 B of a full ratchet message. The Link carries an established
+/// session only after its PQ upgrade, so the ACK keeps the hybrid. An observer
+/// tells it from a message by size and by the cleartext flag byte — a choice
+/// recorded in TASK-352. The ACKs of one call to one peer go out as one frame
+/// with a list of hashes.
 ///
 /// Best-effort by construction: a lost ACK does not lose the message, the sender simply
 /// repeats at the deadline, and the recipient answers the duplicate with a new ACK
-/// (`outbox_mark_delivered` is idempotent). Therefore any failure here is a `warn`, not an
-/// error: the only consequence is an extra repeat.
+/// (`outbox_mark_delivered` is idempotent). Therefore any failure here is a `debug`/`warn`,
+/// not an error: the only consequence is an extra repeat.
 pub(super) async fn send_delivery_acks<T: Transport>(
     acks: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
-    clock: Clock,
-    me: &PrivateIdentity,
-    mut store: min_store::Store,
-    mut registry: RatchetRegistry,
+    registry: &RatchetRegistry,
     link_registry: &LinkRegistry,
     transport: &T,
-) -> (min_store::Store, RatchetRegistry) {
+) {
+    let mut by_peer: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
     for (peer_dest, msg_hash) in acks {
-        if !registry.is_established(&peer_dest) {
+        by_peer.entry(peer_dest).or_default().push(msg_hash);
+    }
+    for (peer_dest, msg_hashes) in by_peer {
+        let Some(link_id) = registry.established_link_id(&peer_dest) else {
             debug!(
                 peer = %hex::encode(peer_dest),
                 "MSGR-DELIVERY: session went away before ACK was sent — sender will retry",
-            );
-            continue;
-        }
-        let ack_wire =
-            min_lxmf::build_delivery_ack(me, peer_dest, clock.unix_secs_f64(), &msg_hash);
-        let (res, st_back, reg_back) =
-            crate::blocking::join(tokio::task::spawn_blocking(move || {
-                let r = registry.encrypt_app(&peer_dest, &ack_wire, &mut store);
-                (r, store, registry)
-            }))
-            .await;
-        store = st_back;
-        registry = reg_back;
-        let Ok(RatchetAction::SendOnLink {
-            link_id,
-            wrapper_flags,
-            plain,
-        }) = res
-        else {
-            warn!(
-                peer = %hex::encode(peer_dest),
-                "MSGR-DELIVERY: encrypt ACK did not yield SendOnLink — skipped",
             );
             continue;
         };
@@ -938,19 +921,20 @@ pub(super) async fn send_delivery_acks<T: Transport>(
             );
             continue;
         };
-        let wire = crate::sender::build_ratchet_datapacket(
-            &plain,
-            &link_id,
-            my_dir,
-            wrapper_flags,
-            &link_key,
-        );
-        transport.broadcast(wire).await;
+        for frame in msg_hashes.chunks(crate::ratchet_session::DELIVERY_ACKS_PER_FRAME_MAX) {
+            let wire = crate::sender::build_ratchet_datapacket(
+                &crate::ratchet_session::encode_delivery_acks(frame),
+                &link_id,
+                my_dir,
+                min_crypto::wrapper::flags::F_DELIVERY_ACK,
+                &link_key,
+            );
+            transport.broadcast(wire).await;
+        }
         debug!(
             peer = %hex::encode(peer_dest),
-            msg_hash = %hex::encode(msg_hash),
+            acks = msg_hashes.len(),
             "MSGR-DELIVERY: ACK sent",
         );
     }
-    (store, registry)
 }

@@ -63,6 +63,7 @@ use std::time::{Duration, Instant};
 use crate::clock::Clock;
 use min_crypto::wrapper::flags::*;
 use min_identity::PrivateIdentity;
+use min_lxmf::DELIVERY_ACK_LEN;
 use min_packet::CONTEXT_RATCHET;
 use min_ratchet::handshake::{
     HandshakeInitiator, HandshakeResponder, HS_TYPE_BUNDLE_REQUEST, HS_TYPE_RESPONSE_AND_KP,
@@ -225,6 +226,13 @@ pub enum RatchetAction {
         /// The epoch in the public header of the peer's last undecryptable message.
         peer_epoch: u64,
     },
+    /// TASK-352: the peer acknowledged these messages of ours.
+    DeliveryAcks {
+        /// The peer of the session the ACK arrived on.
+        dest_hash: [u8; ADDRESS_LEN],
+        /// Hashes of the acknowledged messages.
+        msg_hashes: Vec<[u8; DELIVERY_ACK_LEN]>,
+    },
     /// TASK-177: the peer sealed a new message under a generation we had
     /// opened — its state was rolled back, and every further message would
     /// reuse a message key. The session is already dropped here; the caller
@@ -250,6 +258,36 @@ pub const DESYNC_DECRYPT_FAILURES: u32 = 3;
 /// rolled-back peer sealed under a spent generation. Both fail as
 /// [`min_ratchet::DecryptFailure::Reused`]; only the copy matches a hash.
 const OPENED_HASHES_KEPT: usize = 64;
+
+/// TASK-352: the most message hashes one delivery-ACK frame carries. A full
+/// frame stays one relayable packet (`delivery_ack_frame_at_the_cap_is_relayable`).
+pub const DELIVERY_ACKS_PER_FRAME_MAX: usize = 16;
+
+/// TASK-352: the payload of an [`F_DELIVERY_ACK`] frame — the hashes back to back.
+pub fn encode_delivery_acks(msg_hashes: &[[u8; DELIVERY_ACK_LEN]]) -> Vec<u8> {
+    msg_hashes.concat()
+}
+
+/// TASK-352: the hashes of an [`F_DELIVERY_ACK`] payload: one to
+/// [`DELIVERY_ACKS_PER_FRAME_MAX`] whole hashes, or an error.
+pub fn decode_delivery_acks(
+    plain: &[u8],
+) -> Result<Vec<[u8; DELIVERY_ACK_LEN]>, RatchetSessionError> {
+    let count = plain.len() / DELIVERY_ACK_LEN;
+    if plain.is_empty()
+        || plain.len() % DELIVERY_ACK_LEN != 0
+        || count > DELIVERY_ACKS_PER_FRAME_MAX
+    {
+        return Err(RatchetSessionError::Wrap(format!(
+            "delivery ack of {} bytes",
+            plain.len()
+        )));
+    }
+    Ok(plain
+        .chunks_exact(DELIVERY_ACK_LEN)
+        .map(|h| h.try_into().expect("chunk of DELIVERY_ACK_LEN"))
+        .collect())
+}
 
 /// Peek at the context byte of an incoming `DataPacket-over-Link` — is it a ratchet?
 /// Mirror of `is_resource_context` in [`crate::resource_session`].
@@ -794,7 +832,9 @@ impl RatchetRegistry {
         if plain.is_empty() {
             return Err(RatchetSessionError::Wrap("ratchet plain is empty".into()));
         }
-        if flags & F_MLS_HANDSHAKE != 0 {
+        if flags & F_DELIVERY_ACK != 0 {
+            self.dispatch_delivery_acks(link_id, &plain)
+        } else if flags & F_MLS_HANDSHAKE != 0 {
             self.dispatch_handshake(
                 link_id,
                 &link_key,
@@ -869,6 +909,50 @@ impl RatchetRegistry {
             &peer_pub_lookup,
             store,
         )
+    }
+
+    /// TASK-352: delivery ACKs under the Link AEAD. Accepted only on the Link
+    /// the peer's Established session is bound to: `link_to_dest` alone can
+    /// come from an unsigned BUNDLE_REQUEST (`RATCHET-LINK-BINDS-TO-CLAIMED-DEST`),
+    /// and an ACK accepted there would let a stranger mark Alice's messages
+    /// delivered. The peer comes from the session, never from the payload.
+    ///
+    /// The peer ACKs only what it opened, so the ACK proves its session the
+    /// way a decrypted app message does and ends the WELCOME retransmit
+    /// (SIM-FIND-6). Before TASK-352 the ACK was that app message; without
+    /// this the initiator resent its WELCOME to a peer that only ACKs.
+    fn dispatch_delivery_acks(
+        &mut self,
+        link_id: [u8; 16],
+        plain: &[u8],
+    ) -> Result<Vec<RatchetAction>, RatchetSessionError> {
+        let peer_dest = *self.link_to_dest.get(&link_id).ok_or_else(|| {
+            RatchetSessionError::Registry(format!(
+                "delivery ack for unknown link_id {}",
+                hex::encode(link_id)
+            ))
+        })?;
+        let Some(Entry::Established {
+            link_id: est_link_id,
+            welcome_retx,
+            ..
+        }) = self.entries.get_mut(&peer_dest)
+        else {
+            return Err(RatchetSessionError::Registry(
+                "delivery ack on a link without its established session".into(),
+            ));
+        };
+        if *est_link_id != link_id {
+            return Err(RatchetSessionError::Registry(
+                "delivery ack on a link without its established session".into(),
+            ));
+        }
+        let msg_hashes = decode_delivery_acks(plain)?;
+        *welcome_retx = None;
+        Ok(vec![RatchetAction::DeliveryAcks {
+            dest_hash: peer_dest,
+            msg_hashes,
+        }])
     }
 
     fn dispatch_app(

@@ -27,5 +27,10 @@ pub mod flags {
     /// `ratchet_session::accepts_resource_handshake`); RESPONSE_AND_KP and
     /// WELCOME already find it via the standard `dest_for_link`.
     pub const F_MLS_HANDSHAKE_RESOURCE_ANNOUNCE: u8 = 0b0000_1000;
+    /// TASK-352: delivery ACKs of 1:1 secure messages — the payload is a list
+    /// of 16-byte message hashes, sealed by the Link AEAD only, without MLS
+    /// or LXMF. Rides only a Link that carries an established session, which
+    /// binds only to a PQ-upgraded Link.
+    pub const F_DELIVERY_ACK: u8 = 0b0001_0000;
     // Future: F_PADDED, F_FRAGMENTED, F_COMPRESSED, ...
 }

@@ -428,22 +428,23 @@ pub(super) async fn apply_ratchet_actions<T: Transport>(
             RatchetAction::StaleSender { dest_hash } => {
                 start_over_with_stale_sender(dest_hash, me, transport, events_tx, state).await;
             }
+            RatchetAction::DeliveryAcks {
+                dest_hash,
+                msg_hashes,
+            } => {
+                for msg_hash in msg_hashes {
+                    apply_incoming_delivery_ack(events_tx, &state.store, dest_hash, msg_hash);
+                }
+            }
         }
     }
-    if !pending_acks.is_empty() {
-        let (st, reg) = send_delivery_acks(
-            pending_acks,
-            clock,
-            me,
-            std::mem::take(&mut state.store),
-            std::mem::take(&mut state.ratchet_registry),
-            &state.link_registry,
-            transport,
-        )
-        .await;
-        state.store = st;
-        state.ratchet_registry = reg;
-    }
+    send_delivery_acks(
+        pending_acks,
+        &state.ratchet_registry,
+        &state.link_registry,
+        transport,
+    )
+    .await;
 }
 
 /// A-S4c2: the common seam for "bring up a direct Link under the PQXDH→MLS handshake".

@@ -934,20 +934,13 @@ pub(super) async fn on_resource_data<T: Transport>(
                             proof_withheld |= !kept;
                         }
                     }
-                    if !pending_acks.is_empty() {
-                        let (st, reg) = send_delivery_acks(
-                            pending_acks,
-                            clock,
-                            me,
-                            std::mem::take(&mut state.store),
-                            std::mem::take(&mut state.ratchet_registry),
-                            &state.link_registry,
-                            transport,
-                        )
-                        .await;
-                        state.store = st;
-                        state.ratchet_registry = reg;
-                    }
+                    send_delivery_acks(
+                        pending_acks,
+                        &state.ratchet_registry,
+                        &state.link_registry,
+                        transport,
+                    )
+                    .await;
                 }
                 // TASK-314: the store refused the session state, so the
                 // message is lost; unproven, the sender retries it.

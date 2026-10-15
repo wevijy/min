@@ -4795,6 +4795,35 @@ async fn s3_d_a_classical_bundle_is_dropped_by_the_responder() {
     common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
 }
 
+/// TASK-352: a delivery ACK is a ratchet frame like any other, so on a
+/// classical Link it is dropped and counted before its flags are read: no
+/// ACK keeps a classical leg.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivery_ack_on_a_classical_link_is_dropped() {
+    let (a, b) = (ChatEnd::new("chat-a"), ChatEnd::new("chat-b"));
+    let mut bob = b.start("bob", &a, true);
+    let mut frames = Frames::of(&mut bob);
+    let link = ScriptedLink::initiate(&bob, &mut frames, b.dest, addr(0x0A)).await;
+    let ack = min_node::ratchet_session::wrap_for_ratchet(
+        &min_node::ratchet_session::encode_delivery_acks(&[[0x5A; min_lxmf::DELIVERY_ACK_LEN]]),
+        &link.link_id,
+        min_crypto::LINK_DIR_INITIATOR,
+        min_crypto::wrapper::flags::F_DELIVERY_ACK,
+        &link.base.clone(),
+    );
+    bob.feed(
+        addr(0x0A),
+        &DataPacket::new_for_link(link.link_id, ack, min_packet::CONTEXT_RATCHET).to_bytes(),
+    )
+    .await;
+    bob.metrics_until("the dropped ACK", WAIT, |m| {
+        m.link_pq_classic_ratchet_drop == 1
+    })
+    .await;
+    bob.shutdown().await;
+    common::discard_scene_dirs(&[a.db.clone(), b.db.clone()]);
+}
+
 /// R's config for the TASK-149 scenes: a propagation node with no peers, so
 /// §6.4 item 6's PeerTable case never applies.
 fn no_peer_config() -> Config {
