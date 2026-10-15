@@ -241,6 +241,7 @@ fn full_handshake_via_resource_round_trip() {
     let bob_acts = bob
         .on_resource_handshake_message(
             link_id,
+            &link_key,
             bundle_req,
             Some(alice_dest),
             &bob_pid,
@@ -264,6 +265,7 @@ fn full_handshake_via_resource_round_trip() {
     let alice_acts = alice
         .on_resource_handshake_message(
             link_id,
+            &link_key,
             response_kp,
             Some(bob_dest),
             &alice_pid,
@@ -292,6 +294,7 @@ fn full_handshake_via_resource_round_trip() {
     let bob_acts2 = bob
         .on_resource_handshake_message(
             link_id,
+            &link_key,
             welcome_plain,
             Some(alice_dest),
             &bob_pid,
@@ -2417,7 +2420,7 @@ fn rekey_identity_binding_mismatch_keeps_old_session() {
     else {
         panic!()
     };
-    let welcome = attacker_hs.on_response(response).unwrap();
+    let welcome = attacker_hs.on_response(response, &key2).unwrap();
     let wire = wrap_for_ratchet(
         &welcome,
         &link2,
@@ -3118,4 +3121,105 @@ fn handshake_while_locked_survives_unlock() {
         row.version > prior.version,
         "the disk moved past the earlier session"
     );
+}
+
+/// TASK-366: the initiator's first app frame overtakes its WELCOME (the
+/// WELCOME is a Resource, the frame a single packet). The responder holds it
+/// and opens it once the WELCOME lands, instead of refusing it as a frame on
+/// a non-Established session.
+#[test]
+fn an_app_frame_that_overtakes_the_welcome_opens_after_it() {
+    let mut a = side();
+    let mut b = side();
+    let (link_id, link_key) = ([0x36u8; 16], [0x66u8; 64]);
+    a.reg.start_initiator(b.dest, &a.pid).expect("start");
+    let acts = a
+        .reg
+        .on_link_established_as_initiator(b.dest, link_id)
+        .expect("lp");
+    let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+        panic!()
+    };
+    let deliver = |to: &mut Side, from: &Side, plain: &[u8], dir: u8, flags: u8| {
+        let wire = wrap_for_ratchet(plain, &link_id, dir, flags, &link_key);
+        to.reg.on_link_message(
+            link_id,
+            link_key,
+            dir,
+            &wire,
+            Some(from.dest),
+            &to.pid,
+            lookup_for(from),
+            &mut to.store,
+        )
+    };
+    let bacts = deliver(
+        &mut b,
+        &a,
+        bundle,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_HANDSHAKE,
+    )
+    .expect("bundle");
+    let RatchetAction::SendOnLink {
+        plain: response, ..
+    } = &bacts[0]
+    else {
+        panic!()
+    };
+    let aacts = deliver(
+        &mut a,
+        &b,
+        response,
+        min_crypto::LINK_DIR_RESPONDER,
+        F_MLS_HANDSHAKE,
+    )
+    .expect("response");
+    let RatchetAction::SendOnLink { plain: welcome, .. } = &aacts[0] else {
+        panic!()
+    };
+    let RatchetAction::SendOnLink { plain: ct, .. } = a
+        .reg
+        .encrypt_app(&b.dest, b"first", &mut a.store)
+        .expect("encrypt")
+    else {
+        panic!()
+    };
+
+    let early = deliver(
+        &mut b,
+        &a,
+        &ct,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_APP_MESSAGE,
+    )
+    .expect("the early frame is held, not refused");
+    assert!(
+        early.is_empty(),
+        "nothing opens before the WELCOME: {early:?}"
+    );
+
+    let wacts = deliver(
+        &mut b,
+        &a,
+        welcome,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_HANDSHAKE,
+    )
+    .expect("welcome");
+    assert!(matches!(
+        wacts[0],
+        RatchetAction::Established {
+            role: LinkRole::Responder,
+            ..
+        }
+    ));
+    let opened: Vec<&[u8]> = wacts
+        .iter()
+        .filter_map(|act| match act {
+            RatchetAction::DecryptedApp { plaintext, .. } => Some(plaintext.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, vec![&b"first"[..]], "the held frame opened once");
 }

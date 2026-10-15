@@ -974,8 +974,8 @@ pub(super) async fn on_resource_data<T: Transport>(
         }
         // `RELAY-DOES-NOT-CHECK-MTU` (R): the handshake stage (BUNDLE_REQUEST /
         // RESPONSE_AND_KP / WELCOME), arriving as a Resource instead of one
-        // raw frame — ML-KEM-1024 makes them structurally oversized
-        // (`min_packet::mtu::LINK_MDU`). The same approach as
+        // raw frame when it outgrows `min_packet::mtu::LINK_MDU` (a KeyPackage
+        // or a Welcome can). The same approach as
         // `PKT-F12-mtu-policy` a line above, with its own tag (`0xC6`) and its own gate:
         // `dest_for_link` does not see one BUNDLE_REQUEST (the addressee is not yet
         // known), so `accepts_resource_handshake` also wires in the
@@ -1005,16 +1005,27 @@ pub(super) async fn on_resource_data<T: Transport>(
                 .link_registry
                 .verified_peer(&link_id)
                 .map(|p| p.address);
+            // TASK-366: the handshake's PSK comes from the base of an upgraded
+            // Link, so a stage on any other Link is refused here as well as on
+            // the single-packet path.
+            let link_key = link_peer.and(state.link_registry.derived_key(&link_id));
             let mut st = std::mem::take(&mut state.store);
             let mut reg = std::mem::take(&mut state.ratchet_registry);
             let (res, st_back, reg_back) =
                 crate::blocking::join(tokio::task::spawn_blocking(move || {
                     // RATCHET-RX-JOINERROR-KILLS-NODE-LOOP: see on_ratchet_data —
-                    // the same shield, the same source of risk (openmls/ML-KEM inside).
+                    // the same shield, the same source of risk (openmls inside).
+                    let Some(link_key) = link_key else {
+                        let refused = Err(crate::ratchet_session::RatchetSessionError::Wrap(
+                            "handshake Resource on a Link that is not upgraded".into(),
+                        ));
+                        return (refused, st, reg);
+                    };
                     let hs_res =
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             reg.on_resource_handshake_message(
                                 link_id,
+                                &link_key,
                                 &plain_owned,
                                 link_peer,
                                 &me_bg,

@@ -171,6 +171,11 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// the one re-advertisement back. Counted since then are transfers — arrived
 /// ADVs minus re-advertisements, five in both arms — so which packet the
 /// timing makes repeat no longer moves the number.
+///
+/// **5 → 4 (TASK-366):** the handshake no longer carries a PQXDH of its own,
+/// so BUNDLE_REQUEST is 41 B and goes as one raw packet, not a Resource. The
+/// four left are the body, the WELCOME and the upgrade's M1 and M3 (arrived
+/// at 60 173, 60 676, 62 492 and 63 039 ms, none re-advertised).
 #[test]
 fn scene_reproduces_first_contact_traffic() {
     let r = run_mode(false);
@@ -182,8 +187,8 @@ fn scene_reproduces_first_contact_traffic() {
     let transfers = r.adv_0_to_1_ms.len() as u64 - r.readvertised_0;
     assert_eq!(
         transfers,
-        5,
-        "expected exactly five ResourceAdv transfers 0→1 (body + PQ-handshake stages over the Link + upgrade M1 and M3), but the scene gave {transfers}: arrived {:?}, re-advertised {}",
+        4,
+        "expected exactly four ResourceAdv transfers 0→1 (body + WELCOME + upgrade M1 and M3), but the scene gave {transfers}: arrived {:?}, re-advertised {}",
         r.adv_0_to_1_ms,
         r.readvertised_0
     );

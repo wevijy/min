@@ -365,14 +365,18 @@ stays usable for `PREKEY_GRACE_SECS` (14 days)
 **The 1:1 session** is MLS (`openmls`) with ciphersuite `BASELINE_CIPHERSUITE`
 (`MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`). It is made hybrid by
 PQXDH (`min_ratchet::pqxdh`), which uses X25519 plus ML-KEM-1024
-(`MLKEM1024_EK_LEN` = 1568). The PQXDH secret goes into MLS as an external
-pre-shared key, so the session key depends on both halves.
+(`MLKEM1024_EK_LEN` = 1568). The handshake runs only on a Link that has
+passed LINK-PQ-UPGRADE, whose base comes from an ephemeral PQXDH under
+Ed25519 and ML-DSA-65 signatures. MLS takes an external pre-shared key
+derived from that base (`min_ratchet::handshake::link_psk`), so the session
+key depends on both halves.
 
-The handshake runs over a Link on context `CONTEXT_RATCHET` (0x10), in three
-steps (`min_ratchet::handshake`):
+The handshake runs over that Link on context `CONTEXT_RATCHET` (0x10), in
+three steps (`min_ratchet::handshake`):
 
-1. `BUNDLE_REQUEST` (`BUNDLE_REQUEST_WIRE_LEN` = 1626 bytes);
-2. the PQXDH response together with an MLS KeyPackage;
+1. `BUNDLE_REQUEST` (`BUNDLE_REQUEST_WIRE_LEN` = 41 bytes): the initiator's
+   address and a fresh nonce that salts the PSK;
+2. the PSK id together with an MLS KeyPackage;
 3. the MLS Welcome.
 
 When both sides start at once, the lower destination hash wins. An
@@ -383,7 +387,7 @@ three ways:
 
 - in transport (the upgraded Link);
 - in authentication (ML-DSA in the upgrade transcript);
-- in content (the PQXDH PSK inside MLS).
+- in content (the PSK inside MLS, derived from the upgraded Link).
 
 Identity and bundle rules: [identity.md](spec/identity.md).
 

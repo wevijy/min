@@ -516,9 +516,8 @@ async fn start_chat<T: Transport>(
                     plain,
                 } = a
                 {
-                    // `RELAY-DOES-NOT-CHECK-MTU` (R): BUNDLE_REQUEST does not
-                    // fit one frame — `send_ratchet_stage` picks raw or
-                    // Resource itself.
+                    // `RELAY-DOES-NOT-CHECK-MTU` (R): `send_ratchet_stage`
+                    // picks raw or Resource itself.
                     send_ratchet_stage(
                         transport,
                         &mut state.resources.resource_links,

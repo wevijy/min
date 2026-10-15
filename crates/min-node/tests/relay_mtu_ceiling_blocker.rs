@@ -19,6 +19,11 @@
 //! (`target=single`), and with `3f96fc1` plus `e622a90` it is cut into fragments,
 //! which pass the relay normally (see [`group_meta_fragment_now_fits_the_relay_ceiling`]).
 //!
+//! Since TASK-366 the handshake carries no PQXDH of its own (its PSK comes from
+//! the upgraded Link) and BUNDLE_REQUEST is 41 B; the lengths below are the
+//! frame of `e622a90`, kept as the record of why an oversized stage travels as
+//! a Resource. A KeyPackage or a Welcome still can outgrow a frame.
+//!
 //! # Decision (R): a Resource over the already-raised Link
 //!
 //! The middle row of the table decomposes without remainder and without a single "approximately"

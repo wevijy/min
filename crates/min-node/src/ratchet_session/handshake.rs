@@ -7,9 +7,11 @@
 use super::*;
 
 impl RatchetRegistry {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_handshake(
         &mut self,
         link_id: [u8; 16],
+        link_key: &[u8; 64],
         plain: &[u8],
         link_peer: Option<[u8; ADDRESS_LEN]>,
         me: &PrivateIdentity,
@@ -97,7 +99,8 @@ impl RatchetRegistry {
                 {
                     let identity = Identity::from_min_identity(me)?;
                     let mut responder = HandshakeResponder::new(identity);
-                    let (got_peer_dest, response_plain) = responder.on_bundle_request(plain)?;
+                    let (got_peer_dest, response_plain) =
+                        responder.on_bundle_request(plain, link_key)?;
                     if got_peer_dest != peer_dest {
                         return Err(RatchetSessionError::Wrap(
                             "BUNDLE_REQUEST peer_dest mismatch (internal invariant)".into(),
@@ -129,7 +132,8 @@ impl RatchetRegistry {
                 }
                 let identity = Identity::from_min_identity(me)?;
                 let mut responder = HandshakeResponder::new(identity);
-                let (got_peer_dest, response_plain) = responder.on_bundle_request(plain)?;
+                let (got_peer_dest, response_plain) =
+                    responder.on_bundle_request(plain, link_key)?;
                 if got_peer_dest != peer_dest {
                     return Err(RatchetSessionError::Wrap(
                         "BUNDLE_REQUEST peer_dest mismatch (internal invariant)".into(),
@@ -145,6 +149,7 @@ impl RatchetRegistry {
                         response_plain: response_plain.clone(),
                         last_hs_sent: self.clock.now(),
                         hs_attempts: 0,
+                        early_app: Vec::new(),
                     },
                 );
                 self.link_to_dest.insert(link_id, peer_dest);
@@ -191,7 +196,7 @@ impl RatchetRegistry {
                         "RESPONSE_AND_KP: expected PendingInitiator".into(),
                     ));
                 };
-                let welcome_plain = handshake.on_response(plain)?;
+                let welcome_plain = handshake.on_response(plain, link_key)?;
                 let session = handshake.into_session().ok_or_else(|| {
                     RatchetSessionError::Ratchet("session not Established after on_response".into())
                 })?;
@@ -269,6 +274,7 @@ impl RatchetRegistry {
                 let Entry::PendingResponder {
                     mut handshake,
                     link_id: lid,
+                    early_app,
                     ..
                 } = entry
                 else {
@@ -303,10 +309,20 @@ impl RatchetRegistry {
                             },
                         );
                         self.persist_after_op(&peer_dest, store, OnLocked::Defer)?;
-                        Ok(vec![RatchetAction::Established {
+                        let mut actions = vec![RatchetAction::Established {
                             dest_hash: peer_dest,
                             role: LinkRole::Responder,
-                        }])
+                        }];
+                        for frame in early_app {
+                            match self.dispatch_app(lid, &frame, store) {
+                                Ok(opened) => actions.extend(opened),
+                                Err(e) => tracing::warn!(
+                                    error = %e,
+                                    "app frame that overtook the WELCOME did not open"
+                                ),
+                            }
+                        }
+                        Ok(actions)
                     }
                     Err(reason) => {
                         self.link_to_dest.remove(&link_id);

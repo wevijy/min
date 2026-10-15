@@ -411,6 +411,7 @@ fn establish_one_session() -> Vec<Frame> {
     let bob_acts = if bundle_via_resource {
         bob_ratchet.on_resource_handshake_message(
             link_id,
+            &link_key,
             &bundle_req,
             None,
             &bob_pid,
@@ -463,6 +464,7 @@ fn establish_one_session() -> Vec<Frame> {
     let alice_acts = if response_via_resource {
         alice_ratchet.on_resource_handshake_message(
             link_id,
+            &link_key,
             &response_kp,
             None,
             &alice_pid,
@@ -529,6 +531,7 @@ fn establish_one_session() -> Vec<Frame> {
     let bob_final = if welcome_via_resource {
         bob_ratchet.on_resource_handshake_message(
             link_id,
+            &link_key,
             &welcome_plain,
             None,
             &bob_pid,

@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A-S4c1: mock byte exchange of the full PQXDH → MLS handshake.
+//! A-S4c1: mock byte exchange of the full MLS handshake.
 //!
 //! Verifies the protocol in isolation, without transport and without min-node:
 //! - the two sides exchange ONLY serialized bytes;
 //! - after 2 RTT both sides have an Established `Session`;
 //! - encrypt/decrypt round-trip works on the obtained sessions;
-//! - PSK binding holds: substituting bytes responder→initiator breaks the join.
+//! - PSK binding holds: substituting bytes responder→initiator breaks the join,
+//!   and so does a Link base that differs between the two ends (TASK-366).
 
-use min_ratchet::handshake::{HandshakeInitiator, HandshakeResponder, HS_TYPE_BUNDLE_REQUEST};
+use min_crypto::link::LINK_SESSION_BASE_LEN;
+use min_ratchet::handshake::{
+    link_psk, HandshakeInitiator, HandshakeResponder, BUNDLE_REQUEST_WIRE_LEN, HANDSHAKE_NONCE_LEN,
+    HS_TYPE_BUNDLE_REQUEST,
+};
 use min_ratchet::Identity;
+
+/// The base of the upgraded Link both ends share.
+const LINK_BASE: [u8; LINK_SESSION_BASE_LEN] = [0x5A; LINK_SESSION_BASE_LEN];
 
 fn make_identities() -> (Identity, Identity, [u8; min_identity::ADDRESS_LEN]) {
     let alice_pid = min_identity::PrivateIdentity::generate();
@@ -33,14 +41,18 @@ fn full_handshake_via_bytes_then_app_round_trip() {
     assert_eq!(bundle_req[0], HS_TYPE_BUNDLE_REQUEST);
 
     // RT1↓
-    let (got_alice_dest, response_kp) = bob.on_bundle_request(&bundle_req).expect("bob processes");
+    let (got_alice_dest, response_kp) = bob
+        .on_bundle_request(&bundle_req, &LINK_BASE)
+        .expect("bob processes");
     assert_eq!(
         got_alice_dest, alice_dest,
         "initiator_lxmf_dest_hash is passed to the caller byte-for-byte"
     );
 
     // Alice local: process response → register PSK → create_group → add_member → welcome
-    let welcome = alice.on_response(&response_kp).expect("alice processes");
+    let welcome = alice
+        .on_response(&response_kp, &LINK_BASE)
+        .expect("alice processes");
 
     // RT2↑
     bob.on_welcome(&welcome).expect("bob joins");
@@ -69,7 +81,7 @@ fn handshake_rejects_wrong_subtype() {
     let mut bundle_req = alice.start().expect("start");
     bundle_req[0] = 0xFF;
     assert!(
-        bob.on_bundle_request(&bundle_req).is_err(),
+        bob.on_bundle_request(&bundle_req, &LINK_BASE).is_err(),
         "subtype 0xFF in BUNDLE_REQUEST must be rejected"
     );
 }
@@ -82,7 +94,7 @@ fn handshake_rejects_truncated_message() {
 
     let bundle_req = alice.start().expect("start");
     let truncated = &bundle_req[..bundle_req.len() - 10];
-    assert!(bob.on_bundle_request(truncated).is_err());
+    assert!(bob.on_bundle_request(truncated, &LINK_BASE).is_err());
 }
 
 #[test]
@@ -94,13 +106,13 @@ fn tampered_response_breaks_handshake() {
     let mut bob = HandshakeResponder::new(bob_id);
 
     let bundle_req = alice.start().expect("start");
-    let (_got_dest, mut response_kp) = bob.on_bundle_request(&bundle_req).expect("bob");
+    let (_got_dest, mut response_kp) = bob.on_bundle_request(&bundle_req, &LINK_BASE).expect("bob");
 
     // Corrupt a byte inside the payload (NOT the subtype): a KP byte.
     let mid = response_kp.len() - 5;
     response_kp[mid] ^= 0xFF;
 
-    let alice_result = alice.on_response(&response_kp);
+    let alice_result = alice.on_response(&response_kp, &LINK_BASE);
     assert!(
         alice_result.is_err(),
         "tampered response must break the handshake"
@@ -135,8 +147,8 @@ fn other_member_credential_matches_peer_ed25519() {
     let mut bob = HandshakeResponder::new(bob_id);
 
     let bundle_req = alice.start().expect("start");
-    let (_, response_kp) = bob.on_bundle_request(&bundle_req).expect("bob");
-    let welcome = alice.on_response(&response_kp).expect("alice");
+    let (_, response_kp) = bob.on_bundle_request(&bundle_req, &LINK_BASE).expect("bob");
+    let welcome = alice.on_response(&response_kp, &LINK_BASE).expect("alice");
     bob.on_welcome(&welcome).expect("bob joins");
 
     let alice_session = alice.into_session().expect("alice Established");
@@ -158,9 +170,9 @@ fn other_member_credential_matches_peer_ed25519() {
 }
 
 /// Bob's KeyPackage from `RESPONSE_AND_KP`:
-/// `subtype | response | psk_id_len(4 BE) | psk_id | kp_len(4 BE) | kp`.
+/// `subtype | psk_id_len(4 BE) | psk_id | kp_len(4 BE) | kp`.
 fn kp_from_response(msg: &[u8]) -> Vec<u8> {
-    let psk_len_off = 1 + min_ratchet::pqxdh::PQXDH_RESPONSE_WIRE_LEN;
+    let psk_len_off = 1;
     let psk_len = u32::from_be_bytes(msg[psk_len_off..psk_len_off + 4].try_into().unwrap());
     let kp_len_off = psk_len_off + 4 + psk_len as usize;
     let kp_len = u32::from_be_bytes(msg[kp_len_off..kp_len_off + 4].try_into().unwrap());
@@ -175,7 +187,7 @@ fn frame_welcome(welcome: &[u8]) -> Vec<u8> {
     out
 }
 
-/// TASK-198: a modified initiator skips the PQXDH PSK proposal and adds Bob
+/// TASK-198: a modified initiator skips the PSK proposal and adds Bob
 /// by his KeyPackage alone. The Welcome is valid MLS, but the session is
 /// classical — the hybrid baseline is gone without a signal. Bob must refuse.
 #[test]
@@ -185,7 +197,9 @@ fn welcome_without_the_registered_psk_is_refused() {
     let mut bob = HandshakeResponder::new(bob_id);
 
     let bundle_req = alice.start().expect("start");
-    let (_, response_kp) = bob.on_bundle_request(&bundle_req).expect("bob processes");
+    let (_, response_kp) = bob
+        .on_bundle_request(&bundle_req, &LINK_BASE)
+        .expect("bob processes");
 
     let (downgrader, _, _) = make_identities();
     let mut session = min_ratchet::Session::create_group(downgrader).expect("group");
@@ -196,10 +210,70 @@ fn welcome_without_the_registered_psk_is_refused() {
     let joined = bob.on_welcome(&frame_welcome(&artifacts.welcome));
     assert!(
         matches!(joined, Err(min_ratchet::RatchetError::MissingHandshakePsk)),
-        "Welcome without the PQXDH PSK must not join: {joined:?}"
+        "Welcome without the handshake PSK must not join: {joined:?}"
     );
     assert!(
         bob.into_session().is_none(),
         "no session after a refused Welcome"
     );
+}
+
+/// TASK-366: the request carries no key material, only the initiator's
+/// address and the attempt's nonce.
+#[test]
+fn bundle_request_is_address_and_nonce() {
+    let (alice_id, _, alice_dest) = make_identities();
+    let mut alice = HandshakeInitiator::new(alice_id, alice_dest);
+    let req = alice.start().expect("start");
+    assert_eq!(req.len(), BUNDLE_REQUEST_WIRE_LEN);
+    assert_eq!(req.len(), 1 + alice_dest.len() + HANDSHAKE_NONCE_LEN);
+    assert_eq!(&req[1..1 + alice_dest.len()], &alice_dest[..]);
+}
+
+/// TASK-366: two attempts of one initiator differ, and so do their PSKs —
+/// a rekey on the same Link gets a fresh one, and the duplicate filter keyed
+/// by the request's hash tells the attempts apart.
+#[test]
+fn every_attempt_draws_its_own_nonce_and_psk() {
+    let (alice_id, _, alice_dest) = make_identities();
+    let (alice_id2, _, _) = make_identities();
+    let first = HandshakeInitiator::new(alice_id, alice_dest)
+        .start()
+        .expect("start");
+    let second = HandshakeInitiator::new(alice_id2, alice_dest)
+        .start()
+        .expect("start");
+    assert_ne!(first, second, "same address, fresh nonce");
+    let nonce = |req: &[u8]| -> [u8; HANDSHAKE_NONCE_LEN] {
+        req[req.len() - HANDSHAKE_NONCE_LEN..].try_into().unwrap()
+    };
+    assert_ne!(
+        *link_psk(&LINK_BASE, &nonce(&first)),
+        *link_psk(&LINK_BASE, &nonce(&second))
+    );
+}
+
+/// TASK-366: the PSK is bound to the Link. Ends that hold different Link
+/// bases — a relay that terminated two Links, one to each — derive different
+/// PSKs, and Bob refuses the Welcome.
+#[test]
+fn ends_on_different_link_bases_do_not_join() {
+    let (alice_id, bob_id, alice_dest) = make_identities();
+    let mut alice = HandshakeInitiator::new(alice_id, alice_dest);
+    let mut bob = HandshakeResponder::new(bob_id);
+    let other_base = [0xA5; LINK_SESSION_BASE_LEN];
+
+    let bundle_req = alice.start().expect("start");
+    let (_, response_kp) = bob
+        .on_bundle_request(&bundle_req, &other_base)
+        .expect("bob processes");
+    let welcome = alice
+        .on_response(&response_kp, &LINK_BASE)
+        .expect("alice builds a Welcome under her PSK");
+
+    assert!(
+        bob.on_welcome(&welcome).is_err(),
+        "a Welcome under another Link's PSK must not join"
+    );
+    assert!(bob.into_session().is_none());
 }

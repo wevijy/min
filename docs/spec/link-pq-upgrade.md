@@ -216,6 +216,14 @@ A low-order (non-contributory) X25519 result MUST abort the upgrade with
 `base'` takes `base_classic` as input, so the new key is at least as strong as
 the classical one. It takes `hyb`, so an attacker must also break ML-KEM-1024.
 
+The 1:1 ratchet handshake on the chat Link draws its MLS pre-shared key from
+`base'` too (`min_ratchet::handshake::link_psk`, TASK-366), salted with the
+16-byte nonce of its `BUNDLE_REQUEST`:
+
+```
+psk = HKDF-SHA256(salt = nonce, ikm = base', info = "min-ratchet-handshake-v2/link-psk", L = 32)
+```
+
 ### 4.4 Signatures
 
 Every upgrade signature is over a 64-byte message `label(32) ‖ digest(32)`:

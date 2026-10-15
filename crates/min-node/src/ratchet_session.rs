@@ -9,9 +9,10 @@
 //!   - `flags = F_MLS_APP_MESSAGE` ⇒ `plain` = TLS-bytes MLS PrivateMessage
 //!     (`Session::encrypt` output).
 //!
-//! `RELAY-DOES-NOT-CHECK-MTU` (R): ML-KEM-1024 makes the handshake stages
-//! structurally oversized for the relay (BUNDLE_REQUEST 1711 B / RESPONSE_AND_KP
-//! 2056 B / WELCOME 992 B against a ceiling of 499 B) — a stage that does not fit in
+//! `RELAY-DOES-NOT-CHECK-MTU` (R): the handshake stages were oversized for the
+//! relay (BUNDLE_REQUEST 1711 B / RESPONSE_AND_KP 2056 B / WELCOME 992 B against
+//! a ceiling of 499 B; since TASK-366 the first two no longer carry PQXDH, and
+//! BUNDLE_REQUEST is 41 B) — a stage that does not fit in
 //! [`min_packet::mtu::LINK_MDU`] travels as a Resource over the already-up Link
 //! instead of one raw frame (`wrap_handshake_resource`/`send_ratchet_stage`
 //! in `min-node/src/node.rs`), by the same trick as `PKT-F12-mtu-policy`, for
@@ -88,6 +89,10 @@ pub const RATCHET_PENDING_TTL: Duration = Duration::from_secs(30);
 pub const HS_RETRANSMIT_BASE: Duration = Duration::from_secs(1);
 /// SIM-FIND-6: maximum retransmits of one handshake stage.
 pub const HS_RETRANSMIT_MAX_ATTEMPTS: u32 = 3;
+
+/// Single-packet app frames a responder holds while its WELCOME is still in
+/// flight; the initiator sends right behind the WELCOME, so a few suffice.
+pub const EARLY_APP_FRAMES_MAX: usize = 4;
 
 /// SIM-FIND-6: whether it is time to retransmit the stage (exponential backoff).
 fn hs_retransmit_due(now: Instant, last_sent: Instant, attempts: u32) -> bool {
@@ -428,6 +433,9 @@ enum Entry {
         last_hs_sent: Instant,
         /// SIM-FIND-6: backoff retransmit counter of the RESPONSE.
         hs_attempts: u32,
+        /// App frames that overtook the WELCOME on this Link, opened once it
+        /// lands (at most [`EARLY_APP_FRAMES_MAX`]).
+        early_app: Vec<Vec<u8>>,
     },
     /// Established: encrypt/decrypt available.
     Established {
@@ -787,7 +795,15 @@ impl RatchetRegistry {
             return Err(RatchetSessionError::Wrap("ratchet plain is empty".into()));
         }
         if flags & F_MLS_HANDSHAKE != 0 {
-            self.dispatch_handshake(link_id, &plain, link_peer, me, &peer_pub_lookup, store)
+            self.dispatch_handshake(
+                link_id,
+                &link_key,
+                &plain,
+                link_peer,
+                me,
+                &peer_pub_lookup,
+                store,
+            )
         } else if flags & F_MLS_APP_MESSAGE != 0 {
             self.dispatch_app(link_id, &plain, store)
         } else {
@@ -827,9 +843,11 @@ impl RatchetRegistry {
     /// concurrent-init tiebreak — all in one place). It clears the
     /// `expected_bundle_via_resource` marker unconditionally (one-shot —
     /// a re-send either will not be needed, or will get a fresh marker).
+    #[allow(clippy::too_many_arguments)]
     pub fn on_resource_handshake_message(
         &mut self,
         link_id: [u8; 16],
+        link_key: &[u8; 64],
         plain: &[u8],
         link_peer: Option<[u8; ADDRESS_LEN]>,
         me: &PrivateIdentity,
@@ -842,7 +860,15 @@ impl RatchetRegistry {
                 "resource-handshake plain is empty".into(),
             ));
         }
-        self.dispatch_handshake(link_id, plain, link_peer, me, &peer_pub_lookup, store)
+        self.dispatch_handshake(
+            link_id,
+            link_key,
+            plain,
+            link_peer,
+            me,
+            &peer_pub_lookup,
+            store,
+        )
     }
 
     fn dispatch_app(
@@ -861,6 +887,24 @@ impl RatchetRegistry {
             .entries
             .get_mut(&peer_dest)
             .ok_or_else(|| RatchetSessionError::Registry("app msg: no entry".into()))?;
+        // The initiator sends its first app frame right behind the WELCOME,
+        // and the WELCOME travels as a Resource, so on a fast wire the frame
+        // arrives first. It waits for the WELCOME instead of being refused and
+        // resent a whole ACK window later.
+        if let Entry::PendingResponder {
+            link_id: pending_lid,
+            early_app,
+            ..
+        } = entry
+        {
+            if *pending_lid == link_id
+                && plain.len() <= min_packet::mtu::LINK_MDU
+                && early_app.len() < EARLY_APP_FRAMES_MAX
+            {
+                early_app.push(plain.to_vec());
+                return Ok(vec![]);
+            }
+        }
         let Entry::Established {
             session,
             link_id: est_link_id,
