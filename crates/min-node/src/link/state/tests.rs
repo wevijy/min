@@ -268,6 +268,36 @@ fn verified_peer_and_rule_e_follow_the_link_security() {
     }
 }
 
+/// TASK-365: `proved_identity` answers for the address an `Upgraded` Link
+/// proved, and for nothing else: not a classical or mid-upgrade Link, not
+/// another address on an upgraded one.
+#[test]
+fn proved_identity_reads_an_upgraded_link_only() {
+    let t0 = Instant::now();
+    let peer = upgraded_peer();
+    let other = [0x5A; min_identity::ADDRESS_LEN];
+    assert_ne!(other, peer.address, "the control address must differ");
+    for (security, proved) in [
+        (LinkSecurity::Classical, false),
+        (LinkSecurity::Upgrading(UpgradeStage::AwaitFin), false),
+        (LinkSecurity::Upgraded(Box::new(peer.clone())), true),
+    ] {
+        let mut reg = LinkRegistry::new();
+        let mut session = make_session(LinkRole::Responder, t0);
+        session.pq.security = security.clone();
+        let _ = reg.insert(session);
+        assert_eq!(
+            reg.proved_identity(&peer.address).cloned(),
+            proved.then(|| peer.identity.clone()),
+            "{security:?}"
+        );
+        assert!(
+            reg.proved_identity(&other).is_none(),
+            "{security:?}: other address"
+        );
+    }
+}
+
 #[test]
 fn fresh_active_session_no_actions_in_first_tick() {
     let mut reg = LinkRegistry::new();

@@ -632,6 +632,20 @@ impl LinkRegistry {
         }
     }
 
+    /// TASK-365: the hybrid identity a live Link's upgrade proved for
+    /// `address`. A first contact can finish its upgrade before the sender's
+    /// announce, and a stranger gets no `known_dest` row from M3; the proof
+    /// then lives here, for as long as the Link does, and nowhere else.
+    pub fn proved_identity(
+        &self,
+        address: &[u8; min_identity::ADDRESS_LEN],
+    ) -> Option<&min_identity::PublicIdentity> {
+        self.sessions.values().find_map(|s| match &s.pq.security {
+            LinkSecurity::Upgraded(peer) if peer.address == *address => Some(&peer.identity),
+            _ => None,
+        })
+    }
+
     /// `LINK-PQ-UPGRADE`: the upgrade state of a Link.
     pub fn security(&self, link_id: &[u8; 16]) -> Option<&LinkSecurity> {
         self.sessions.get(link_id).map(|s| &s.pq.security)

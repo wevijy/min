@@ -267,8 +267,9 @@ impl LoopTimers {
         //
         // `BLE-CROWD-COLLISIONS`: a moving deadline with a random shift instead of
         // an `Interval`, see [`SELF_ANNOUNCE_JITTER_PERCENT`]. The first announce
-        // still goes at once: delaying it left a first contact whose PQ upgrade
-        // came before the sender's announce with its message refused (TASK-365).
+        // still goes at once. A delayed one used to refuse a first contact whose
+        // PQ upgrade came before the sender's announce; TASK-365 fixed that, so
+        // a start window is now a choice, not a hazard.
         let announce_rng = self_announce_rng(config);
         let announce_at = tokio::time::Instant::now();
         let watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);

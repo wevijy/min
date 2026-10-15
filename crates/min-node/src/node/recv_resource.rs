@@ -993,6 +993,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             // spawn_blocking as the single-packet path.
             let peer_pubs = ratchet_peer_pub_snapshot(
                 &state.paths.path_table,
+                &state.link_registry,
                 state.ratchet_registry.dest_for_link(&link_id),
             );
             let peer_pub_misses = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1154,10 +1155,11 @@ pub(super) async fn on_resource_data<T: Transport>(
             // ResourceReceiveProgress).
             if let Some(lxmf_bytes) = lxmf_owned {
                 let rhash_hex = r.completed_rhash_hex.clone();
-                let ingested = crate::handlers::ingest_link_lxmf(
+                let ingested = crate::handlers::ingest_link_lxmf_proved(
                     clock,
                     &lxmf_bytes,
                     &state.paths.path_table,
+                    Some(&state.link_registry),
                     Some(&state.store),
                     me,
                     state.device.background_delivery,

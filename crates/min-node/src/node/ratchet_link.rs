@@ -294,6 +294,16 @@ pub(super) async fn announce_a4_gate<T: Transport>(
     let Some(peer) = state.ratchet_registry.dest_for_link(&link_id) else {
         return false;
     };
+    // TASK-365: this Link's upgrade already proved the peer. A core-only row
+    // from an announce that landed after M3 must not throw the
+    // `PendingResponder` away: the initiator's next stage would find none.
+    if state
+        .link_registry
+        .verified_peer(&link_id)
+        .is_some_and(|p| p.address == peer)
+    {
+        return false;
+    }
     let PqReadiness::NeedsBundle(core) = pq_readiness(&peer, &state.paths.path_table, &state.store)
     else {
         return false;

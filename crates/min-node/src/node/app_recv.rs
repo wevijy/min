@@ -352,15 +352,22 @@ pub(super) fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 /// If the premise went stale, the lookup would return `None`, which `check_identity_binding`
 /// reads as "the peer has not announced an identity" and kills the session. So at the site
 /// stands a miss counter with `warn!`: this cannot degenerate silently.
+///
+/// TASK-365: a first contact may finish the Link upgrade before its announce
+/// lands, so the table has no record yet; the identity the upgrade proved
+/// stands in for it ([`LinkRegistry::proved_identity`]).
 pub(super) fn ratchet_peer_pub_snapshot(
     path_table: &PathTable,
+    links: &LinkRegistry,
     peer_dest: Option<[u8; ADDRESS_LEN]>,
 ) -> HashMap<[u8; ADDRESS_LEN], [u8; 32]> {
     peer_dest
         .and_then(|dest| {
             path_table
                 .get(&dest)
-                .map(|e| (dest, e.public_identity.sign_pub_bytes()))
+                .map(|e| e.public_identity.sign_pub_bytes())
+                .or_else(|| links.proved_identity(&dest).map(|id| id.sign_pub_bytes()))
+                .map(|sign_pub| (dest, sign_pub))
         })
         .into_iter()
         .collect()
@@ -893,10 +900,11 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     let background_delivery = state.device.background_delivery;
     // MSGR-DELIVERY: the hash of exactly that signed wire which the sender hashed.
     let msg_hash = min_identity::truncated_hash(plaintext);
-    let Some(lxmf) = crate::handlers::ingest_link_lxmf(
+    let Some(lxmf) = crate::handlers::ingest_link_lxmf_proved(
         clock,
         plaintext,
         path_table,
+        Some(&state.link_registry),
         Some(store),
         me,
         background_delivery,

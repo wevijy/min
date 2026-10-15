@@ -781,6 +781,7 @@ pub(super) async fn on_ratchet_data<T: Transport>(
         // table, see `ratchet_peer_pub_snapshot`.
         let peer_pubs = ratchet_peer_pub_snapshot(
             &state.paths.path_table,
+            &state.link_registry,
             state.ratchet_registry.dest_for_link(&link_id),
         );
         // A tripwire on the snapshot assumption: a foreign address

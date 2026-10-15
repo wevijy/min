@@ -24,6 +24,32 @@ pub fn ingest_link_lxmf(
     background_delivery: bool,
     resource_rhash_hex: Option<String>,
 ) -> Option<LxmfOutcome> {
+    ingest_link_lxmf_proved(
+        clock,
+        raw_signed_lxmf,
+        table,
+        None,
+        store,
+        me,
+        background_delivery,
+        resource_rhash_hex,
+    )
+}
+
+/// [`ingest_link_lxmf`] that also accepts a sender proved by a live Link's
+/// upgrade (TASK-365): a first contact whose upgrade beat its announce has
+/// no PQ-bound row yet, and the M3 proof on the Link stands in for one.
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_link_lxmf_proved(
+    clock: Clock,
+    raw_signed_lxmf: &[u8],
+    table: &PathTable,
+    links: Option<&LinkRegistry>,
+    store: Option<&min_store::Store>,
+    me: &PrivateIdentity,
+    background_delivery: bool,
+    resource_rhash_hex: Option<String>,
+) -> Option<LxmfOutcome> {
     // `GROUP-SIZE-CEILING-IS-SILENT`: what arrives here is a payload assembled by
     // the carrier — a Resource over an established Link, or a held inbound
     // already glued together from fragments. Both paid for entry, so MLS
@@ -37,9 +63,18 @@ pub fn ingest_link_lxmf(
         }
     };
     // source_hash = the sender's delivery-dest → direct lookup in path_table.
-    let source_pub: Option<PublicIdentity> = table
+    let from_table: Option<PublicIdentity> = table
         .get(&lxmf.source_hash)
         .map(|entry| entry.public_identity.clone());
+    // TASK-365: a PQ-bound row wins; without one, the identity a live Link's
+    // upgrade proved for this very address.
+    let source_pub = match from_table {
+        Some(id) if id.is_pq_bound() => Some(id),
+        other => links
+            .and_then(|l| l.proved_identity(&lxmf.source_hash))
+            .cloned()
+            .or(other),
+    };
     // `INBOUND-VERIFIED-DOES-NOT-REQUIRE-PQ-BINDING`: mirror of
     // `handle_incoming_data` — a self-consistent core-only alias passes
     // `verify` without a single PQ byte, so the binding is required separately.

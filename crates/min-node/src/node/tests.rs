@@ -5586,7 +5586,7 @@ mod ratchet_rx_snapshot_is_pointwise {
             "the scene did not fill — nothing to compare with"
         );
 
-        let snap = ratchet_peer_pub_snapshot(&pt, Some(dest));
+        let snap = ratchet_peer_pub_snapshot(&pt, &LinkRegistry::new(), Some(dest));
         assert_eq!(
             snap.len(),
             1,
@@ -5608,7 +5608,7 @@ mod ratchet_rx_snapshot_is_pointwise {
     fn unknown_link_gives_an_empty_snapshot() {
         let (pt, _dest, _pub) = table_of(8);
         assert_eq!(pt.len(), 8);
-        assert!(ratchet_peer_pub_snapshot(&pt, None).is_empty());
+        assert!(ratchet_peer_pub_snapshot(&pt, &LinkRegistry::new(), None).is_empty());
     }
 
     /// Control of the reverse side: the addressee is named, but there is no path to it — the
@@ -5619,7 +5619,7 @@ mod ratchet_rx_snapshot_is_pointwise {
     fn dest_without_a_path_gives_an_empty_snapshot() {
         let (pt, _dest, _pub) = table_of(4);
         let stranger = PrivateIdentity::generate().public().hash();
-        assert!(ratchet_peer_pub_snapshot(&pt, Some(stranger)).is_empty());
+        assert!(ratchet_peer_pub_snapshot(&pt, &LinkRegistry::new(), Some(stranger)).is_empty());
     }
 }
 
@@ -12324,16 +12324,24 @@ mod bundle_relay_node_tests {
     /// messages 24 times and never pulled A's bundle; the co-member pre-pull
     /// this change removed used to hide it. A sender that said "busy" is not
     /// asked until the time it named.
+    ///
+    /// TASK-365: the Link here carries the message for someone else (a
+    /// carrier's upgrade proved the carrier, not Alice). On a Link whose
+    /// upgrade proved Alice herself the message is hers by that proof: it is
+    /// taken at once, neither held nor followed by a pull.
     #[tokio::test]
     async fn a_resource_from_a_sender_without_its_bundle_pulls_the_bundle() {
         let too_big = crate::held_inbound::MAX_HELD_WIRE + 1;
-        for (body_len, held, busy) in [
-            (64, true, false),
-            (too_big, false, false),
-            (too_big, false, true),
+        // (body, busy, Link proved Alice) => (held, refused for size, pulls, shown)
+        for ((body_len, busy, proved_alice), want) in [
+            ((64, false, false), (1, 0, 1, 0)),
+            ((too_big, false, false), (0, 1, 1, 0)),
+            ((too_big, true, false), (0, 1, 0, 0)),
+            ((64, false, true), (0, 0, 0, 1)),
         ] {
             let mut bob = Node::new(false);
             let (alice, alice_dest) = identity();
+            let (carrier, carrier_dest) = identity();
             bob.state.paths.path_table.seed(
                 alice_dest.hash,
                 min_path::PathEntry {
@@ -12348,10 +12356,15 @@ mod bundle_relay_node_tests {
             );
             // TASK-281: a plain LXMF Resource is taken only on an upgraded
             // Link, the one an honest sender pushes it on.
+            let proved = if proved_alice {
+                (&alice, alice_dest.hash)
+            } else {
+                (&carrier, carrier_dest.hash)
+            };
             bob.link(
                 ASK_LINK,
                 crate::link::state::LinkTargetKind::Delivery,
-                Some((&alice, alice_dest.hash)),
+                Some(proved),
             );
             if busy {
                 let now = tokio::time::Instant::now();
@@ -12375,18 +12388,26 @@ mod bundle_relay_node_tests {
                 .expect("an ADV");
             bob.pump(ASK_LINK, &mut far, vec![adv]).await;
             let m = bob.metrics.snapshot();
+            let mut shown = 0;
+            while let Ok(event) = bob._events.try_recv() {
+                if matches!(
+                    event,
+                    NodeEvent::LxmfReceived { verified: true, source_hash, .. }
+                        if source_hash == alice_dest.hash
+                ) {
+                    shown += 1;
+                }
+            }
             assert_eq!(
                 (
                     bob.state.holds.awaiting_sender_bundle.len(),
-                    m.held_inbound_refused_size
+                    m.held_inbound_refused_size,
+                    m.pq_bundle_pull_started,
+                    shown
                 ),
-                (usize::from(held), u64::from(!held)),
-                "{body_len} B: held or refused for its size"
-            );
-            assert_eq!(
-                m.pq_bundle_pull_started,
-                u64::from(!busy),
-                "{body_len} B, busy {busy}: the sender's bundle is pulled unless busy"
+                want,
+                "{body_len} B, busy {busy}, proved Alice {proved_alice}: \
+                 held, refused for its size, bundle pulls, shown verified"
             );
         }
     }
@@ -12766,7 +12787,7 @@ mod secure_body_ack_tests {
     use min_transport::{Transport, TransportAddr, TransportEvent};
     use tokio::sync::mpsc;
 
-    struct SilentTransport;
+    pub(super) struct SilentTransport;
     impl Transport for SilentTransport {
         async fn broadcast(&self, _bytes: Vec<u8>) -> usize {
             0
@@ -13026,5 +13047,156 @@ mod command_refusals {
             .iter()
             .any(|e| matches!(e, NodeEvent::GroupLeft { .. })));
         assert!(refusals(&events).is_empty());
+    }
+}
+
+/// TASK-365: the A4 gate keeps a `PendingResponder` whose Link upgrade
+/// already proved the initiator. An announce that lands after M3 leaves a
+/// core-only row; the gate used to read it as "unverified", drop the
+/// responder and pull the bundle, and the initiator's next stage found no
+/// `PendingResponder`. The classical arm is the control: the same scene on
+/// a Link with no upgrade still drops it.
+#[cfg(test)]
+mod first_contact_a4_gate_tests {
+    use super::secure_body_ack_tests::SilentTransport;
+    use crate::clock::Clock;
+    use crate::link::state::{LinkRole, LinkSecurity, LinkSession, LinkState, LinkTargetKind};
+    use crate::pq_bundle_session::{pq_readiness, PqReadiness};
+    use crate::ratchet_session::{wrap_for_ratchet, RatchetAction, RatchetRegistry};
+    use min_identity::{Destination, PrivateIdentity, PublicIdentity};
+    use zeroize::Zeroizing;
+
+    const LINK_ID: [u8; 16] = [0x65; 16];
+    const LINK_KEY: [u8; 64] = [0x36; 64];
+
+    /// Bob's state after Alice's BUNDLE_REQUEST on `security`, with only
+    /// her announce's core in the path table: whether the gate dropped the
+    /// responder, and whether the Link still maps to her.
+    async fn gate_on(
+        security: impl FnOnce(&PrivateIdentity, [u8; 24]) -> LinkSecurity,
+    ) -> (bool, bool) {
+        let alice = PrivateIdentity::generate();
+        let bob = PrivateIdentity::generate();
+        let alice_dest = Destination::single_input(&alice.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let bob_dest = Destination::single_input(&bob.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash;
+        let mut state = super::delivery_tick_establish_tests::minimal_state(bob_dest);
+        let core = PublicIdentity::from_bytes(&alice.public().to_bytes()).unwrap();
+        state.paths.path_table.record(
+            &min_packet::AnnouncePacket {
+                destination_hash: alice_dest,
+                public_key: alice.public().to_bytes(),
+                name_hash: [0u8; 10],
+                random_hash: [0u8; 10],
+                signature: [0u8; 64],
+                app_data: Vec::new(),
+                hops: 0,
+                transport_id: None,
+                is_path_response: false,
+            },
+            core,
+        );
+        assert!(
+            matches!(
+                pq_readiness(&alice_dest, &state.paths.path_table, &state.store),
+                PqReadiness::NeedsBundle(_)
+            ),
+            "scene: Bob knows only Alice's core"
+        );
+        let now = std::time::Instant::now();
+        let mut session = LinkSession {
+            link_id: LINK_ID,
+            derived_key: Zeroizing::new(LINK_KEY),
+            role: LinkRole::Responder,
+            target_kind: LinkTargetKind::Delivery,
+            state: LinkState::Active,
+            activated_at: now,
+            last_inbound: now,
+            last_keepalive_sent: None,
+            awaiting_reply_since: None,
+            verified_identity: None,
+            rtt: None,
+            responder_lp_wire: None,
+            source: None,
+            pq: Default::default(),
+        };
+        session.pq.security = security(&alice, alice_dest);
+        let _ = state.link_registry.insert(session);
+
+        let mut initiator = RatchetRegistry::new(alice_dest);
+        initiator.start_initiator(bob_dest, &alice).unwrap();
+        let acts = initiator
+            .on_link_established_as_initiator(bob_dest, LINK_ID)
+            .unwrap();
+        let RatchetAction::SendOnLink {
+            wrapper_flags,
+            plain,
+            ..
+        } = &acts[0]
+        else {
+            panic!("expected the BUNDLE_REQUEST")
+        };
+        let wire = wrap_for_ratchet(
+            plain,
+            &LINK_ID,
+            min_crypto::LINK_DIR_INITIATOR,
+            *wrapper_flags,
+            &LINK_KEY,
+        );
+        let sign_pub = alice.public().sign_pub_bytes();
+        state
+            .ratchet_registry
+            .on_link_message(
+                LINK_ID,
+                LINK_KEY,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                Some(alice_dest),
+                &bob,
+                |d| (*d == alice_dest).then_some(sign_pub),
+                &mut state.store,
+            )
+            .unwrap();
+        assert_eq!(
+            state.ratchet_registry.dest_for_link(&LINK_ID),
+            Some(alice_dest),
+            "scene: the BUNDLE_REQUEST made a PendingResponder for Alice"
+        );
+
+        let dropped = super::ratchet_link::announce_a4_gate(
+            LINK_ID,
+            Clock::real(),
+            &SilentTransport,
+            &None,
+            &mut state,
+        )
+        .await;
+        let mapped = state.ratchet_registry.dest_for_link(&LINK_ID) == Some(alice_dest);
+        (dropped, mapped)
+    }
+
+    #[tokio::test]
+    async fn an_upgraded_link_keeps_the_pending_responder() {
+        let kept = gate_on(|alice, dest| {
+            LinkSecurity::Upgraded(Box::new(min_ratchet::link_upgrade::VerifiedPeer {
+                address: dest,
+                identity: alice.public(),
+            }))
+        })
+        .await;
+        assert_eq!(kept, (false, true), "the upgrade's proof stands");
+    }
+
+    #[tokio::test]
+    async fn a_classical_link_still_drops_it() {
+        let dropped = gate_on(|_, _| LinkSecurity::Classical).await;
+        assert_eq!(
+            dropped,
+            (true, false),
+            "control: the gate fires without a proof"
+        );
     }
 }
