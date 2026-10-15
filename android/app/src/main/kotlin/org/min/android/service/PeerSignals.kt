@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.coroutine.launchFfi
@@ -50,6 +51,23 @@ class PeerSignals internal constructor(
             app.nodeRepository.resetRatchet(peerCredentialPkHex)
         }
         dismissDesync()
+    }
+
+    /**
+     * TASK-361: ask the peer for a pair bug report. Returns the pair code
+     * the asker's own report is exported under, or null when the request
+     * did not go (the node is not running).
+     */
+    suspend fun askBugReport(peerHashHex: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.sendDiagPair(peerHashHex) }
+                .onFailure { Timber.w(it, "sendDiagPair failed") }
+                .getOrNull()
+        }
+
+    /** TASK-361: close the pair bug-report prompt. */
+    fun dismissDiagPair() {
+        state.update { it.copy(diagPairAsk = null) }
     }
 
     /** A-S1-S4b: close the desync prompt without resetting the session. */

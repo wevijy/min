@@ -989,11 +989,13 @@ internal class EventFanout<T>(
 /**
  * TASK-241: the parking key of a node event a remote peer can repeat without
  * end. Each carries the whole state, so the last one wins: a screen policy
- * per peer, an invite question per sender (`superseded` is cumulative).
+ * per peer, an invite question per sender (`superseded` is cumulative), a
+ * pair bug-report request (TASK-361) once for all — the UI holds one.
  */
 internal fun parkingKeyOf(event: NodeEvent): Any? = when (event) {
     is NodeEvent.ScreenPolicyReceived -> NodeEvent.ScreenPolicyReceived::class to event.peerHashHex
     is NodeEvent.GroupInviteOffered -> NodeEvent.GroupInviteOffered::class to event.senderHex
+    is NodeEvent.DiagPairRequested -> NodeEvent.DiagPairRequested::class
     else -> null
 }
 

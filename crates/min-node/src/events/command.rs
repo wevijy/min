@@ -467,6 +467,15 @@ pub enum NodeCommand {
         /// The avatar image bytes.
         avatar: Vec<u8>,
     },
+    /// TASK-361: ask the peer for a pair bug report (`min:diag_pair`).
+    /// HIT-only opportunistic, like all 1-1 meta: a path miss is a silent
+    /// drop, and the asker can ask again.
+    SendDiagPair {
+        /// The peer asked.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The pair code.
+        code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
+    },
     /// GROUP-leave-wire: send the owner a signal 'I am leaving roster R'.
     /// The caller (Android) has already done `roster_delete(R)` locally — node.rs
     /// here ONLY builds the meta-LXMF and broadcasts it, with no self-mutation.

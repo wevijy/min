@@ -39,13 +39,15 @@ internal data class Diagnostics(val header: String, val journal: String) {
 
 /**
  * TASK-213: the report is shown exactly as it will leave, and leaves only on
- * [onShare]. An empty report says so instead of doing nothing.
+ * [onShare]. An empty report says so instead of doing nothing. A [paired]
+ * report (TASK-361) says how its names match the other side's.
  */
 @Composable
 internal fun DiagnosticsPreviewDialog(
     report: Diagnostics,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
+    paired: Boolean = false,
 ) {
     if (report.isEmpty) {
         MinDialog(
@@ -68,6 +70,14 @@ internal fun DiagnosticsPreviewDialog(
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (paired) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.about_diag_pair_note),
+                        color = MaterialTheme.minColors.text2,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 // A week of journal runs to megabytes: one Text per line,
                 // composed only while on screen.

@@ -58,6 +58,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) mls_left: Option<&'a [u8]>,
     pub(crate) mls_kicked: Option<&'a [u8]>,
     pub(crate) qr_invite_token: Option<&'a [u8]>,
+    /// TASK-361: the pair-report code (`min:diag_pair`).
+    pub(crate) diag_pair: Option<&'a [u8]>,
     pub(crate) noss: Option<bool>,
     /// FWD-POLICY: the second flag of the same policy message (see `MIN_NOFWD_KEY`).
     pub(crate) nofwd: Option<bool>,
@@ -160,6 +162,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         mls_left,
         mls_kicked,
         qr_invite_token,
+        diag_pair,
         noss,
         nofwd,
         avatar,
@@ -267,6 +270,8 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     // GROUP-FS F10 S4: qr_invite_token — a fixed 32 bytes. Any other length ⇒
     // silently NOT written (a sender bug = wire degradation; not a hard crash).
     let qr_tok: Option<&[u8]> = qr_invite_token.filter(|t| t.len() == QR_INVITE_TOKEN_LEN);
+    // TASK-361: the pair code has one length; any other is not written.
+    let pair_code: Option<&[u8]> = diag_pair.filter(|c| c.len() == DIAG_PAIR_CODE_LEN);
     // GROUP-ROLES S6c: member_block — group_id non-empty ≤ MAX_GROUP_ID_BYTES
     // (target is guaranteed by the type; blocked is a bool). Invalid ⇒ silently NOT
     // written (forward-compat).
@@ -384,6 +389,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(t) = qr_tok {
         meta.push((MIN_QR_INVITE_KEY, MetaVal::Bin(t)));
+    }
+    if let Some(c) = pair_code {
+        meta.push((MIN_DIAG_PAIR_KEY, MetaVal::Bin(c)));
     }
     if let Some(b) = noss {
         meta.push((MIN_NOSS_KEY, MetaVal::Bool(b)));

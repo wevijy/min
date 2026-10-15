@@ -552,6 +552,18 @@ impl NodeApi {
             .await
     }
 
+    /// TASK-361: ask the peer for a pair bug report. Draws the pair code,
+    /// sends it to the peer and returns it: the asker's own report is
+    /// `diag_export_paired(dir, code)`. Opportunistic, like all 1-1 meta: no
+    /// path means no request, and the user can ask again.
+    pub async fn send_diag_pair(&self, peer_hash_hex: String) -> Result<Vec<u8>, FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let code = rand::random::<[u8; min_node::DIAG_PAIR_CODE_LEN]>();
+        self.dispatch_command(CoreCommand::SendDiagPair { peer_hash, code })
+            .await?;
+        Ok(code.to_vec())
+    }
+
     /// MSGR-PROFILE: the avatar ceiling on the wire in bytes — so that Kotlin squeezes
     /// the picture to THE SAME boundary, not to its own copy of the number.
     pub fn avatar_max_bytes(&self) -> u32 {

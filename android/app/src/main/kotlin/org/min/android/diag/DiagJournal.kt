@@ -19,6 +19,7 @@ import timber.log.Timber
 import uniffi.min_ffi.NodeMetrics
 import uniffi.min_ffi.diagClear
 import uniffi.min_ffi.diagExport
+import uniffi.min_ffi.diagExportPaired
 import uniffi.min_ffi.diagNote
 import uniffi.min_ffi.diagStart
 import uniffi.min_ffi.diagStop
@@ -112,9 +113,16 @@ object DiagJournal {
         prefs.edit().remove(KEY_EPOCH).apply()
     }
 
-    /** The journal so far; empty when it is off. */
-    fun journal(context: Context, prefs: SharedPreferences): String =
-        if (isEnabled(prefs)) diagExport(dir(context).absolutePath) else ""
+    /**
+     * The journal so far; empty when it is off. With a pair [code] (sent by
+     * whoever asked for the report) every pseudonym is renamed under it, so
+     * the two reports name a common peer alike.
+     */
+    fun journal(context: Context, prefs: SharedPreferences, code: ByteArray? = null): String {
+        if (!isEnabled(prefs)) return ""
+        val dir = dir(context).absolutePath
+        return if (code == null) diagExport(dir) else diagExportPaired(dir, code)
+    }
 
     /** Write [text] where the share sheet can read it. */
     fun reportFile(context: Context, text: String): File =
@@ -126,7 +134,7 @@ object DiagJournal {
      * decision 2026-10-15). The journal's start is a date without the hour;
      * its lines carry offsets from it.
      */
-    fun header(prefs: SharedPreferences, metrics: String?): String {
+    fun header(prefs: SharedPreferences, metrics: String?, paired: Boolean = false): String {
         val epochMs = prefs.getLong(KEY_EPOCH, 0L)
         val since = if (epochMs > 0L) utcDate(epochMs) else "-"
         return buildString {
@@ -135,6 +143,7 @@ object DiagJournal {
             append("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
             append("device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
             append("journal since: $since UTC; a line starts with ms since then\n")
+            if (paired) append("pair report: a #name is the same peer in the other side's report\n")
             if (metrics != null) append(metrics).append('\n')
         }
     }

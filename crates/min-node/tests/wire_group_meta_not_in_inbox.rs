@@ -177,3 +177,33 @@ fn delivery_ack_leaves_no_row_in_direct_inbox() {
         "delivery-ACK must NOT leave a row in the 1-1 inbox",
     );
 }
+
+/// TASK-361: a pair bug-report request — empty meta too; the code reaches
+/// the outcome, not the history.
+#[test]
+fn diag_pair_leaves_no_row_in_direct_inbox() {
+    let sender = PrivateIdentity::generate();
+    let recipient = PrivateIdentity::generate();
+    let dest = lxmf_dest(&recipient.public());
+    let code = [0x5Cu8; min_lxmf::DIAG_PAIR_CODE_LEN];
+
+    let ask = min_lxmf::build_diag_pair(&sender, dest, 1_700_000_000.0, &code);
+    assert_eq!(
+        inbox_rows_after_ingest(&sender, &ask),
+        0,
+        "diag-pair must NOT leave a row in the 1-1 inbox",
+    );
+
+    let store = min_store::Store::open_in_memory().unwrap();
+    let outcome = min_node::handlers::ingest_link_lxmf(
+        Clock::real(),
+        &ask,
+        &table_knowing(&sender),
+        Some(&store),
+        &recipient,
+        false,
+        None,
+    )
+    .expect("LXMF parses");
+    assert_eq!(outcome.diag_pair, Some(code));
+}

@@ -568,6 +568,54 @@ pub(super) async fn send_screen_policy<T: Transport>(
     );
 }
 
+/// [`NodeCommand::SendDiagPair`].
+pub(super) async fn send_diag_pair<T: Transport>(
+    cx: CommandCtx<'_, T>,
+    state: &mut NodeLoopState,
+    peer_hash: [u8; ADDRESS_LEN],
+    code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
+) {
+    let CommandCtx {
+        clock,
+        me,
+        transport,
+        events_tx,
+        ..
+    } = cx;
+    let path_entry = match state.paths.path_table.get(&peer_hash) {
+        Some(p) => p,
+        None => {
+            tracing::info!(
+                peer = %hex::encode(peer_hash),
+                "SendDiagPair: no path — silent drop",
+            );
+            return;
+        }
+    };
+    let recipient_pub = path_entry.public_identity.clone();
+    let now_f64 = clock.unix_secs_f64();
+    let signed_lxmf = min_lxmf::build_diag_pair(me, peer_hash, now_f64, &code);
+    send_opportunistic(
+        transport,
+        me,
+        peer_hash,
+        &recipient_pub,
+        &signed_lxmf,
+        &mut state.holds.blocked_sends,
+        events_tx,
+        &mut state.store,
+        clock.unix_ms_i64(),
+        &mut MetaResourcePush::new(
+            &state.ratchet_registry,
+            &state.link_registry,
+            &mut state.resources.resource_links,
+            &mut state.pairs,
+        ),
+    )
+    .await;
+    tracing::info!(peer = %hex::encode(peer_hash), "SendDiagPair: sent opportunistic");
+}
+
 /// [`NodeCommand::SendScreenshotTaken`].
 pub(super) async fn send_screenshot_taken<T: Transport>(
     cx: CommandCtx<'_, T>,

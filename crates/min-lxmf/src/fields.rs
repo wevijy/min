@@ -237,6 +237,17 @@ pub(crate) fn parse_qr_invite_slice(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(raw)
 }
 
+/// TASK-361: bin → the pair-report code. A length ≠ [`DIAG_PAIR_CODE_LEN`]
+/// ⇒ `None` (forward-compat: the parse does not fail).
+pub(crate) fn parse_diag_pair_slice(bytes: &[u8]) -> Option<[u8; DIAG_PAIR_CODE_LEN]> {
+    // DoS cap before the read: msgpack header + payload ≈ 2 + DIAG_PAIR_CODE_LEN.
+    if bytes.len() > DIAG_PAIR_CODE_LEN + 16 {
+        return None;
+    }
+    let raw = read_bin_or_str(&mut Cursor::new(bytes), MAX_BIN_OR_STR_BYTES).ok()?;
+    raw.try_into().ok()
+}
+
 /// `ONBOARD-3`: bin → 64-byte owner signature from the invite blob. A length ≠
 /// [`ROSTER_JOIN_SIG_LEN`] ⇒ `None` (forward-compat: the parse does not fail).
 /// The strict length is not decoration here: there is nothing to feed the verifier that is

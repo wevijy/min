@@ -350,6 +350,12 @@ data class NodeUiState(
      */
     val desyncPrompt: DesyncInfo? = null,
     /**
+     * TASK-361: a peer asks for a pair bug report (`NodeEvent.DiagPairRequested`).
+     * A global prompt offers the report under the request's code; the last
+     * request wins (one dialog at a time). `null` = none. Live-only.
+     */
+    val diagPairAsk: DiagPairAsk? = null,
+    /**
      * `ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH`: invites a roster owner pushed to
      * us (`NodeEvent.RosterInviteReceived`) that are not answered yet, at most
      * one per roster. The core does not mutate the store on receipt:
@@ -461,6 +467,13 @@ data class RosterInviteNotice(
  * arrived in `NodeEvent.SessionDesyncDetected`). Epochs are for diagnostics
  * ("N vs M" in the dialog).
  */
+/** TASK-361: who asks for a pair bug report, and the code to export it under. */
+class DiagPairAsk(
+    val peerHashHex: String,
+    val peerName: String,
+    val code: ByteArray,
+)
+
 data class DesyncInfo(
     val peerCredentialPkHex: String,
     val ownEpoch: Long,

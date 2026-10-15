@@ -931,6 +931,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 groups.refreshGroups()
             }
+            is NodeEvent.DiagPairRequested -> {
+                // TASK-361: a blocked peer is not heard; otherwise the last
+                // request takes the single slot, as the desync prompt does.
+                if (ev.peerHashHex !in _state.value.blocked) {
+                    val ask = DiagPairAsk(ev.peerHashHex, nameFor(ev.peerHashHex), ev.code)
+                    _state.update { it.copy(diagPairAsk = ask) }
+                }
+            }
             is NodeEvent.SessionDesyncDetected -> {
                 // A-S1-S4b: the responder detected MLS epoch drift via a restore-LR.
                 // We raise the global prompt; the user decides Reset (resetRatchet)

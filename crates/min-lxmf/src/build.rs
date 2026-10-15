@@ -921,6 +921,23 @@ pub fn build_qr_invite(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-361: a pair-report request — `fields[0xFD]={"min:diag_pair": <code>}`,
+/// title/content empty. A code length ≠ [`DIAG_PAIR_CODE_LEN`] ⇒ silently NOT
+/// written (see `encode_payload`).
+pub fn build_diag_pair(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    code: &[u8],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        diag_pair: Some(code),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// GROUP-FS F3: KeyPackage response — an empty meta message from the future member in
 /// reply to [`build_kp_request`]. `fields[0xFD]={"min:kp_resp": <kp_bytes>}`.
 /// `kp_bytes` = `Identity::keypackage()` (tls_serialize_detached). Cap

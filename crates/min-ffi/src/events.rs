@@ -740,6 +740,15 @@ pub enum NodeEvent {
         /// WebP image bytes, at most `min_lxmf::MAX_AVATAR_BYTES`.
         avatar: Vec<u8>,
     },
+    /// TASK-361: the peer asks for a bug report of our chat. The UI asks the
+    /// user; on yes, the report is `diag_export_paired(dir, code)`, and the
+    /// code is forgotten once it leaves. Verified-only.
+    DiagPairRequested {
+        /// The peer asking, LXMF address hex.
+        peer_hash_hex: String,
+        /// The pair code, `min_node::DIAG_PAIR_CODE_LEN` bytes.
+        code: Vec<u8>,
+    },
     /// SCRSEC-2 notification: the peer took a screenshot of our chat. The UI shows
     /// a "N took a screenshot" line. Verified-only.
     ScreenshotTaken {

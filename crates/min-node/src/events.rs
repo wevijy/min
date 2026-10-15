@@ -466,6 +466,15 @@ pub enum NodeEvent {
         /// The avatar image bytes.
         avatar: Vec<u8>,
     },
+    /// TASK-361 (pair report): the peer asks for a bug report of our chat
+    /// (`min:diag_pair`), keyed by `code` so its report and ours name each
+    /// node alike. The UI asks the user. Verified-only (SEC-5 strip).
+    DiagPairRequested {
+        /// The peer asking.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The pair code.
+        code: [u8; min_lxmf::DIAG_PAIR_CODE_LEN],
+    },
     /// FT-net4 bug-2/7 (sealed inbound spool, M4): an incoming DM arrived while the
     /// DEK was locked (app backgrounded) and went into the sealed spool. The content is NOT
     /// carried (it arrives in the chat on drain after unlock) — only `source_hash`

@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import uniffi.min_ffi.NodeEvent
 
@@ -145,6 +146,33 @@ class EventFanoutTest {
             ),
             seen,
         )
+        assertEquals("nothing evicted", 0, fanout.dropped)
+        job.cancel()
+    }
+
+    /**
+     * TASK-361: a pair bug-report request is a remote event too, and the UI
+     * holds one; a flood from many peers parks as one, the last.
+     */
+    @Test
+    fun aPairRequestFloodParksAsOne() = runTest {
+        val fanout = EventFanout(MinService.EVENT_BACKLOG_CAPACITY, ::parkingKeyOf)
+        val added = NodeEvent.GroupMemberAdded("aa", "bb", 2uL)
+        fanout.emit(added)
+        var last: NodeEvent? = null
+        repeat(4 * MinService.EVENT_BACKLOG_CAPACITY) { i ->
+            val ask = NodeEvent.DiagPairRequested("%032x".format(i), ByteArray(16) { i.toByte() })
+            fanout.emit(ask)
+            last = ask
+        }
+
+        val seen = mutableListOf<NodeEvent>()
+        val job = launch { fanout.flow.toList(seen) }
+        yield()
+
+        assertEquals(2, seen.size)
+        assertSame(added, seen[0])
+        assertSame(last, seen[1])
         assertEquals("nothing evicted", 0, fanout.dropped)
         job.cancel()
     }

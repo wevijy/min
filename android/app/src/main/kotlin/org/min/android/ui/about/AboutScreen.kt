@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.about
 
-import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,11 +30,9 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import org.min.android.BuildConfig
 import org.min.android.diag.DiagJournal
 import org.min.android.R
@@ -54,7 +51,6 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     val ctx = LocalContext.current
-    val resources = LocalResources.current
 
     // PROD-OBS-CRASH Part 2: a snapshot of the node's lifetime counters (rx/tx/dropped/
     // spooled) for on-device diagnosis of silent loss (FT-net4-2/7). The read is
@@ -70,45 +66,11 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     }
 
     // TASK-361: the bug-report journal with a header, shown first exactly as
-    // it will leave (TASK-213); after it leaves, a new journal under a new
-    // secret, so the next report does not link to this one.
+    // it will leave (TASK-213); see [BugReportHost].
     val app = ctx.applicationContext as org.min.android.MinApp
     val scope = rememberCoroutineScope()
-    var preview by remember { mutableStateOf<Diagnostics?>(null) }
+    var report by remember { mutableStateOf<BugReportRequest?>(null) }
     var journalOn by remember { mutableStateOf(DiagJournal.isEnabled(app.prefs)) }
-
-    fun openPreview() {
-        val summary = metrics?.let(DiagJournal::metricsLine)
-        scope.launch {
-            preview = withContext(Dispatchers.IO) {
-                val journal = runCatching { DiagJournal.journal(app, app.prefs) }.getOrDefault("")
-                Diagnostics(header = DiagJournal.header(app.prefs, summary), journal = journal)
-            }
-        }
-    }
-
-    fun shareDiagnostics(report: Diagnostics) {
-        scope.launch {
-            val file = withContext(Dispatchers.IO) {
-                runCatching { DiagJournal.reportFile(app, report.text) }.getOrNull()
-            } ?: return@launch
-            runCatching {
-                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                ctx.startActivity(
-                    Intent.createChooser(send, resources.getString(R.string.about_log_chooser))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-            withContext(Dispatchers.IO) {
-                runCatching { DiagJournal.rotate(app, app.prefs) }
-            }
-        }
-    }
 
     fun switchJournal(on: Boolean) {
         journalOn = on
@@ -207,7 +169,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
-                onClick = ::openPreview,
+                onClick = { report = BugReportRequest() },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.about_share_log))
@@ -215,16 +177,7 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
         }
     }
 
-    preview?.let { report ->
-        DiagnosticsPreviewDialog(
-            report = report,
-            onShare = {
-                preview = null
-                shareDiagnostics(report)
-            },
-            onDismiss = { preview = null },
-        )
-    }
+    BugReportHost(report, onDone = { report = null })
 }
 
 /** A "label — value" row (the value monospaced for the version/SHA). */

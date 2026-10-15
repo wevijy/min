@@ -104,7 +104,9 @@ pub use ble_auth::{
     ble_ephemeral_sign, identity_verify_ble_auth, BleEphemeralSignature, BleIdentityBinding,
 };
 pub use channels::{ChannelCursorEntry, HostedChannelInfo, PulledChannelPost};
-pub use diag::{diag_clear, diag_export, diag_layer, diag_note, diag_start, diag_stop};
+pub use diag::{
+    diag_clear, diag_export, diag_export_paired, diag_layer, diag_note, diag_start, diag_stop,
+};
 use event_convert::*;
 pub use events::{
     Attachment, BleOutboundChunk, ChannelPostInfo, DiscoveredChannelInfo, FfiProofKind,

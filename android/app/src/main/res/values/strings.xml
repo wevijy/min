@@ -147,6 +147,13 @@
     <string name="about_diag_body">This is everything that will leave the phone, exactly as shown. Check it before you send it.</string>
     <string name="about_diag_share">Share</string>
     <string name="about_diag_empty">Nothing to send yet: the bug-report journal is empty or turned off.</string>
+    <string name="about_diag_pair_note">A pair report: a name starting with # is the same peer in the other side\'s report.</string>
+    <string name="chat_ask_bug_report">Ask for a bug report</string>
+    <string name="chat_ask_bug_report_failed">Couldn\'t send the request: Min is not running</string>
+    <string name="diag_pair_title">Bug report requested</string>
+    <string name="diag_pair_body">%1$s asks for a report on a bug you both saw. You will see the report before anything leaves the phone.</string>
+    <string name="diag_pair_review">Review report</string>
+    <string name="diag_pair_later">Not now</string>
     <string name="about_journal_title">Journal for bug reports</string>
     <string name="about_journal_sub">Errors and counters, without names, addresses or message texts. Stays on the phone until you share it, and starts afresh after each report.</string>
     <!-- PROD-OBS-CRASH Part 2: node lifetime counters -->

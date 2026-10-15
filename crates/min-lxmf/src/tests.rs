@@ -2450,6 +2450,40 @@ fn qr_invite_wrong_length_dropped_at_decode() {
 }
 
 #[test]
+fn build_diag_pair_roundtrip_and_signed() {
+    let asker = PrivateIdentity::generate();
+    let peer_dest = [9u8; DESTINATION_LEN];
+    let code = [0x5Au8; DIAG_PAIR_CODE_LEN];
+    let w = build_diag_pair(&asker, peer_dest, 4.0, &code);
+    let m = parse(&w).expect("parse");
+    assert_eq!(m.diag_pair, Some(code));
+    assert!(m.content.is_empty() && m.title.is_empty() && m.qr_invite_token.is_none());
+    verify(&m, &asker.public(), &w).expect("signature verifies");
+}
+
+#[test]
+fn diag_pair_of_another_length_is_dropped_at_both_ends() {
+    let asker = PrivateIdentity::generate();
+    let w = build_diag_pair(
+        &asker,
+        [9u8; DESTINATION_LEN],
+        1.0,
+        &[1u8; DIAG_PAIR_CODE_LEN - 1],
+    );
+    assert!(parse(&w).expect("parse").diag_pair.is_none());
+    assert!(!w.windows(13).any(|s| s == b"min:diag_pair"));
+
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_str(&mut f, "min:diag_pair").unwrap();
+    rmp::encode::write_bin(&mut f, &[0u8; DIAG_PAIR_CODE_LEN + 1]).unwrap();
+    let m = parse(&wire_with_fields(b"", &f)).expect("parse does not fail");
+    assert!(m.diag_pair.is_none());
+}
+
+#[test]
 fn no_qr_invite_key_byte_identical_to_pre_f10() {
     let alice = PrivateIdentity::generate();
     let dest = [3u8; DESTINATION_LEN];

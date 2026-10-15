@@ -15,9 +15,13 @@
 //! The app owns the secret and the journal's start time and hands both to
 //! [`diag_start`]; the journal itself is two files in the directory it names
 //! ([`journal`]).
+//!
+//! A pair report (two phones' reports about one chat) renames pseudonyms
+//! under a code the two sides share; [`names`] keeps the values that takes.
 
 mod journal;
 mod line;
+mod names;
 mod scrub;
 
 use std::path::{Path, PathBuf};
@@ -63,6 +67,7 @@ struct Active {
     secret: Zeroizing<[u8; DEK_LEN]>,
     epoch_ms: u64,
     writer: journal::Writer,
+    names: names::Names,
 }
 
 impl Active {
@@ -71,8 +76,11 @@ impl Active {
     }
 
     fn pseudonym(&self, value: &str) -> String {
-        let digest = keyed_digest(&self.secret, PSEUDONYM_INFO, value.as_bytes());
-        format!("{PSEUDONYM_MARK}{}", hex::encode(&digest[..PSEUDONYM_LEN]))
+        let name = pseudonym_of(&self.secret, value);
+        if let Some(record) = self.names.note(&name, value, &self.secret) {
+            self.writer.push_name(record);
+        }
+        name
     }
 
     fn push(&self, line: String) {
@@ -104,10 +112,12 @@ impl Diag {
         epoch_ms: u64,
     ) -> std::io::Result<()> {
         self.stop();
+        let names = names::Names::load(dir, &secret, |v| pseudonym_of(&secret, v));
         let active = Arc::new(Active {
             secret: Zeroizing::new(secret),
             epoch_ms,
             writer: journal::Writer::start(dir)?,
+            names,
         });
         active.push(line::format_note(
             active.offset_ms(),
@@ -136,6 +146,20 @@ impl Diag {
             active.writer.flush();
         }
         journal::read_all(dir)
+    }
+
+    /// [`Self::export`] with every pseudonym renamed under the pair `code`,
+    /// so the peer's report, renamed under the same code, names each node
+    /// alike. Without a running journal the names are not known: nothing
+    /// is renamed.
+    pub(crate) fn export_paired(&self, dir: &Path, code: &[u8]) -> std::io::Result<String> {
+        let text = self.export(dir)?;
+        Ok(match self.active() {
+            Some(active) => active
+                .names
+                .pair(&text, PSEUDONYM_MARK, 2 * PSEUDONYM_LEN, code),
+            None => text,
+        })
     }
 
     /// Stop and delete the journal in `dir`.
@@ -180,6 +204,11 @@ impl<S: Subscriber> Layer<S> for DiagLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         self.diag.record(event);
     }
+}
+
+fn pseudonym_of(secret: &[u8; DEK_LEN], value: &str) -> String {
+    let digest = keyed_digest(secret, PSEUDONYM_INFO, value.as_bytes());
+    format!("{PSEUDONYM_MARK}{}", hex::encode(&digest[..PSEUDONYM_LEN]))
 }
 
 fn now_ms() -> u64 {
@@ -233,6 +262,22 @@ pub fn diag_export(dir: String) -> Result<String, FfiError> {
         .map_err(|e| FfiError::Io(format!("diag journal: {e}")))
 }
 
+/// The journal in `dir` for a pair report: every pseudonym renamed under
+/// `code`, the code of a [`NodeApi::send_diag_pair`](crate::NodeApi) request
+/// or of the peer's. The code itself is not in the text.
+#[uniffi::export]
+pub fn diag_export_paired(dir: String, code: Vec<u8>) -> Result<String, FfiError> {
+    if code.len() != min_node::DIAG_PAIR_CODE_LEN {
+        return Err(FfiError::InvalidArgument(format!(
+            "diag pair code must be {} bytes",
+            min_node::DIAG_PAIR_CODE_LEN
+        )));
+    }
+    JOURNAL
+        .export_paired(&PathBuf::from(dir), &code)
+        .map_err(|e| FfiError::Io(format!("diag journal: {e}")))
+}
+
 /// Stop the journal and delete it from `dir`.
 #[uniffi::export]
 pub fn diag_clear(dir: String) -> Result<(), FfiError> {
@@ -260,3 +305,6 @@ mod journal_tests;
 
 #[cfg(test)]
 mod lint_tests;
+
+#[cfg(test)]
+mod names_tests;

@@ -21,6 +21,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 
+use super::names::NAMES;
+
 /// Size at which the current segment is closed.
 pub(crate) const SEGMENT_MAX_BYTES: u64 = 1 << 20;
 
@@ -42,6 +44,8 @@ pub(crate) const PREVIOUS: &str = "diag.1.log";
 
 enum Cmd {
     Line(String),
+    /// A record for the pseudonym table ([`super::names`]).
+    Name(Vec<u8>),
     Flush(SyncSender<()>),
     Stop,
 }
@@ -82,6 +86,12 @@ impl Writer {
         }
     }
 
+    /// Queue a pseudonym-table record. It waits for room instead of being
+    /// dropped: a lost record leaves its name unpaired for the journal's life.
+    pub(crate) fn push_name(&self, record: Vec<u8>) {
+        let _ = self.tx.send(Cmd::Name(record));
+    }
+
     /// Wait until every queued line is on disk.
     pub(crate) fn flush(&self) {
         let (done_tx, done_rx) = mpsc::sync_channel(1);
@@ -107,6 +117,9 @@ fn run(mut segments: Segments, rx: Receiver<Cmd>) {
                 // A full disk loses log lines, not the app: there is nowhere
                 // to report the failure but the journal itself.
                 let _ = segments.write(&line);
+            }
+            Cmd::Name(record) => {
+                let _ = segments.write_name(&record);
             }
             Cmd::Flush(done) => {
                 let _ = segments.file.flush();
@@ -157,11 +170,19 @@ impl Segments {
         Ok(())
     }
 
+    fn write_name(&mut self, record: &[u8]) -> io::Result<()> {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(NAMES))?
+            .write_all(record)
+    }
+
     /// Close the current segment; a `stale` one is deleted, not kept.
     fn rotate(&mut self, stale: bool) -> io::Result<()> {
         self.file.flush()?;
         if stale {
-            remove_all(&self.dir)?;
+            remove_segments(&self.dir)?;
         } else {
             fs::rename(self.dir.join(CURRENT), self.dir.join(PREVIOUS))?;
         }
@@ -216,14 +237,25 @@ fn remove_stale(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Delete both segments in `dir`.
+/// Delete both segments in `dir` and the pseudonym table.
 pub(crate) fn remove_all(dir: &Path) -> io::Result<()> {
+    remove_segments(dir)?;
+    remove_file_if_any(&dir.join(NAMES))
+}
+
+/// Delete both segments in `dir`; the pseudonym table stays, since the
+/// lines written next may name the nodes it holds.
+fn remove_segments(dir: &Path) -> io::Result<()> {
     for name in [PREVIOUS, CURRENT] {
-        match fs::remove_file(dir.join(name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        remove_file_if_any(&dir.join(name))?;
     }
     Ok(())
+}
+
+fn remove_file_if_any(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }

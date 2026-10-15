@@ -127,6 +127,18 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             );
             return;
         }
+        // TASK-361: the peer asks for a pair bug report (min:diag_pair). The
+        // UI asks its user; nothing is stored.
+        if let Some(code) = lxmf.diag_pair {
+            emit(
+                tx,
+                NodeEvent::DiagPairRequested {
+                    peer_hash: lxmf.source_hash,
+                    code,
+                },
+            );
+            return;
+        }
         // SCRSEC-2 notification: the peer took a screenshot (min:ss_taken).
         if lxmf.ss_taken {
             emit(

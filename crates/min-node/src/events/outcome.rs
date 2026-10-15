@@ -256,6 +256,10 @@ pub struct LxmfOutcome {
     /// (one-shot) + trigger AddGroupMember(source_hash). SEC-5 strip:
     /// unverified ⇒ `None` (protection against a forged 'I accepted your invite').
     pub qr_invite_token: Option<Vec<u8>>,
+    /// TASK-361: `Some(code)` ⇒ the peer asks for a pair bug report
+    /// (`min:diag_pair`). node.rs emits `DiagPairRequested`, NOT inbox_insert.
+    /// SEC-5 strip: unverified ⇒ `None` (a stranger must not prompt our user).
+    pub diag_pair: Option<[u8; min_lxmf::DIAG_PAIR_CODE_LEN]>,
     /// SCRSEC-2 A: `Some(true/false)` ⇒ the peer sent a screen policy (`min:noss`).
     /// node.rs emits `ScreenPolicyReceived`, NOT inbox_insert. SEC-5 strip:
     /// unverified ⇒ `None` (a forgery must not impose FLAG_SECURE on a foreign client).
@@ -386,6 +390,7 @@ impl LxmfOutcome {
                 mls_left: lxmf.mls_left,
                 mls_kicked: lxmf.mls_kicked,
                 qr_invite_token: lxmf.qr_invite_token,
+                diag_pair: lxmf.diag_pair,
                 noss: lxmf.noss,
                 nofwd: lxmf.nofwd,
                 avatar: lxmf.avatar,
@@ -437,6 +442,7 @@ impl LxmfOutcome {
                 mls_left: None,
                 mls_kicked: None,
                 qr_invite_token: None,
+                diag_pair: None,
                 noss: None,
                 nofwd: None,
                 avatar: None,

@@ -147,6 +147,13 @@
     <string name="about_diag_body">Вот всё, что уйдёт с телефона, ровно в таком виде. Проверьте перед отправкой.</string>
     <string name="about_diag_share">Отправить</string>
     <string name="about_diag_empty">Пока нечего отправлять: журнал для отчётов пуст или выключен.</string>
+    <string name="about_diag_pair_note">Отчёт пары: имя с # — тот же собеседник, что в отчёте другой стороны.</string>
+    <string name="chat_ask_bug_report">Запросить отчёт об ошибке</string>
+    <string name="chat_ask_bug_report_failed">Запрос не отправлен: Min не запущен</string>
+    <string name="diag_pair_title">Запрос отчёта об ошибке</string>
+    <string name="diag_pair_body">%1$s просит отчёт об ошибке, которую вы видели оба. Вы увидите отчёт до того, как что-то уйдёт с телефона.</string>
+    <string name="diag_pair_review">Посмотреть отчёт</string>
+    <string name="diag_pair_later">Не сейчас</string>
     <string name="about_journal_title">Журнал для отчётов об ошибках</string>
     <string name="about_journal_sub">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и после каждого отчёта начинается заново.</string>
     <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->

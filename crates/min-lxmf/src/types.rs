@@ -198,6 +198,10 @@ pub struct LxmfMessage {
     /// on a match — consume + trigger AddGroupMember(source_hash). A length ≠
     /// [`QR_INVITE_TOKEN_LEN`] ⇒ `None` (forward-compat, parse does not fail).
     pub qr_invite_token: Option<Vec<u8>>,
+    /// TASK-361: `Some(code)` ⇒ the peer asks for a bug report keyed by
+    /// `code` (`min:diag_pair`). Any other length / not a bin ⇒ `None`.
+    /// Empty content/title.
+    pub diag_pair: Option<[u8; DIAG_PAIR_CODE_LEN]>,
     /// SCRSEC-2 A (screen policy): `Some(true/false)` ⇒ the peer reported its
     /// policy "do not screenshot our chat". `None` for ordinary messages / non-Min /
     /// malformed (forward-compat: not a bool ⇒ `None`). Empty content/title.

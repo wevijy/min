@@ -753,6 +753,9 @@ pub(super) async fn handle_command<T: Transport>(
             no_screenshot,
             no_forward,
         } => message::send_screen_policy(cx, state, peer_hash, no_screenshot, no_forward).await,
+        NodeCommand::SendDiagPair { peer_hash, code } => {
+            message::send_diag_pair(cx, state, peer_hash, code).await
+        }
         NodeCommand::SendScreenshotTaken { peer_hash } => {
             message::send_screenshot_taken(cx, state, peer_hash).await
         }

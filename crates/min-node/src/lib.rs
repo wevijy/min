@@ -14,6 +14,8 @@
 /// not a copy of the number: `min-ffi` (and through it Kotlin) must compress the picture
 /// to THE SAME boundary from which the packet budget in `min-lxmf` was computed.
 pub use min_lxmf::MAX_AVATAR_BYTES;
+// TASK-361: the FFI draws the pair-report code at this length.
+pub use min_lxmf::DIAG_PAIR_CODE_LEN;
 /// TASK-234: how many members forward a newcomer's Welcome.
 pub use min_lxmf::WELCOME_FORWARDERS;
 /// TASK-335: a file bubble's preview as the wire takes it, so `min-ffi`

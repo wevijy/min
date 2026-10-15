@@ -357,6 +357,7 @@ fun ChatScreen(
                     nodeVm.signals.establishSecure(peerHashHex)
                 }
             },
+            onAskBugReport = { nodeVm.signals.askBugReport(peerHashHex) },
         )
 
         if (searchOpen) {

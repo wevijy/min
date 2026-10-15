@@ -176,6 +176,7 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         mls_left: p.fields.mls_left,
         mls_kicked: p.fields.mls_kicked,
         qr_invite_token: p.fields.qr_invite_token,
+        diag_pair: p.fields.diag_pair,
         noss: p.fields.noss,
         nofwd: p.fields.nofwd,
         avatar: p.fields.avatar,

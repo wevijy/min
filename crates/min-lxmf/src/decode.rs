@@ -65,6 +65,7 @@ pub(crate) struct MinFields {
     pub(crate) mls_left: Option<Vec<u8>>,
     pub(crate) mls_kicked: Option<Vec<u8>>,
     pub(crate) qr_invite_token: Option<Vec<u8>>,
+    pub(crate) diag_pair: Option<[u8; DIAG_PAIR_CODE_LEN]>,
     pub(crate) noss: Option<bool>,
     pub(crate) nofwd: Option<bool>,
     pub(crate) avatar: Option<Vec<u8>>,
@@ -371,6 +372,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.mls_kicked = parse_mls_kicked_slice(val);
         } else if key == MIN_QR_INVITE_KEY.as_bytes() {
             out.qr_invite_token = parse_qr_invite_slice(val);
+        } else if key == MIN_DIAG_PAIR_KEY.as_bytes() {
+            out.diag_pair = parse_diag_pair_slice(val);
         } else if key == MIN_NOSS_KEY.as_bytes() {
             // SCRSEC-2 A: a bool policy (true/false). Not a bool ⇒ None
             // (forward-compat: a foreign client with min:noss=str is ignored).

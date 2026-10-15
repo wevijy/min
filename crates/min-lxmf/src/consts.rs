@@ -337,6 +337,17 @@ pub(crate) const MIN_QR_INVITE_KEY: &str = "min:qr_invite";
 /// the binding to the KP happens through token consumption + the standard kp_req flow.
 pub const QR_INVITE_TOKEN_LEN: usize = 32;
 
+/// TASK-361 (pair report): a request "send me a bug report for our chat",
+/// carrying a random code both sides key their report pseudonyms with, so
+/// the two reports name each node alike. The value is bin of
+/// [`DIAG_PAIR_CODE_LEN`] bytes. Sent as a standalone meta-LXMF; the receiver
+/// asks its user and keeps the code only until the report leaves.
+/// Verified-only (SEC-5 strip).
+pub(crate) const MIN_DIAG_PAIR_KEY: &str = "min:diag_pair";
+
+/// Bytes of the pair-report code: 128 random bits.
+pub const DIAG_PAIR_CODE_LEN: usize = 16;
+
 /// DoS-resistance cap for `min:mls_commit` that arrived as ONE ordinary packet:
 /// a mirror of [`MAX_WELCOME_BYTES`] and for the same reason. The ceiling of the carried form
 /// is [`MAX_COMMIT_CARRIED_BYTES`]. A measurement of the slope

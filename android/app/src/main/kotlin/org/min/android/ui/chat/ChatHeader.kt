@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,20 +21,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.node.ConnStatus
 import org.min.android.R
+import org.min.android.ui.about.BugReportHost
+import org.min.android.ui.about.BugReportRequest
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
+import kotlinx.coroutines.launch
 
 /**
  * FT-QR-STARTCHAT-CRASH: chat header extracted from [ChatScreen]. State
@@ -72,6 +78,8 @@ internal fun ChatHeader(
     onBack: () -> Unit,
     onVerify: () -> Unit,
     onEstablishSecure: () -> Unit,
+    /** TASK-361: ask the peer for a pair bug report; the pair code, or null. */
+    onAskBugReport: suspend () -> ByteArray?,
 ) {
     Row(
         modifier = Modifier
@@ -211,6 +219,10 @@ internal fun ChatHeader(
         }
         if (!isSaved) Box {
             var moreOpen by remember { mutableStateOf(false) }
+            var bugReport by remember { mutableStateOf<BugReportRequest?>(null) }
+            val scope = rememberCoroutineScope()
+            val ctx = LocalContext.current
+            BugReportHost(bugReport, onDone = { bugReport = null })
             IconButton(onClick = { moreOpen = true }) {
                 Icon(
                     MinIcons.More,
@@ -267,6 +279,23 @@ internal fun ChatHeader(
                     onClick = {
                         moreOpen = false
                         onMutedToggle()
+                    },
+                )
+                // TASK-361: the peer gets a code and a prompt; our own report
+                // opens under the same code, so the two name common peers alike.
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_ask_bug_report)) },
+                    leadingIcon = { MenuIcon(MinIcons.Info) },
+                    onClick = {
+                        moreOpen = false
+                        scope.launch {
+                            val code = onAskBugReport()
+                            if (code != null) {
+                                bugReport = BugReportRequest(code)
+                            } else {
+                                Toast.makeText(ctx, R.string.chat_ask_bug_report_failed, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     },
                 )
             }

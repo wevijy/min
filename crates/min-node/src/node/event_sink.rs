@@ -1115,6 +1115,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // not mutated before an explicit accept, so a dropped event could only
         // be recovered by the owner sending the invite again by hand.
         NodeEvent::RosterInviteReceived { .. } => (Band::Reliable, "RosterInviteReceived"),
+        // Reliable, same reasoning: the only carrier of a pair-report request
+        // (TASK-361); the asker does not resend it by itself.
+        NodeEvent::DiagPairRequested { .. } => (Band::Reliable, "DiagPairRequested"),
         NodeEvent::GroupMemberRemoved { .. } => (Band::Reliable, "GroupMemberRemoved"),
         NodeEvent::GroupKicked { .. } => (Band::Reliable, "GroupKicked"),
         // Reliable: the only carrier of the refusal, and the app holds a wait

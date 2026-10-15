@@ -349,5 +349,7 @@ fun MinNavGraph(
         // ROSTER-ADD-MEMBER-NO-PRODUCTION-PATH: global accept/decline prompt
         // for pushed invites, hosted the same way as the desync prompt.
         RosterInviteDialog(rootNodeVm)
+        // TASK-361: a peer's request for a pair bug report.
+        org.min.android.ui.about.DiagPairDialog(rootNodeVm)
     }
 }
