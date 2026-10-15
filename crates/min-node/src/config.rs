@@ -457,6 +457,11 @@ pub struct AnnounceConfig {
     /// read from `config.toml`: the key in it belongs to the node's state.
     #[serde(skip)]
     pub endpoint: Option<crate::profile::EndpointHint>,
+    /// Seed of the self-announce shift (`BLE-CROWD-COLLISIONS`). Set only by
+    /// the simulator, so a scene's timing follows its seed; never read from
+    /// `config.toml`, and a node without it draws from the OS.
+    #[serde(skip)]
+    pub jitter_seed: Option<u64>,
 }
 
 impl Default for AnnounceConfig {
@@ -467,6 +472,7 @@ impl Default for AnnounceConfig {
             capacity_bps: DEFAULT_ANNOUNCE_CAPACITY_BPS,
             window_secs: DEFAULT_ANNOUNCE_WINDOW_SECS,
             endpoint: None,
+            jitter_seed: None,
         }
     }
 }

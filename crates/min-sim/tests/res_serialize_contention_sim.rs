@@ -61,6 +61,8 @@ struct ModeResult {
     /// from the fact itself, "which one in order", membership cannot be restored,
     /// so it is printed as raw numbers.
     adv_0_to_1_ms: Vec<u64>,
+    /// Node 0's re-advertisements: an arrived ADV that repeats a transfer.
+    readvertised_0: u64,
     /// How many times node 1 requested someone else's bundle: the scene must give 1.
     bundle_pulls: u64,
     /// Median e2e latency of the workload message (body), virtual ms.
@@ -106,9 +108,11 @@ fn run_mode(serialize: bool) -> ModeResult {
         .iter()
         .map(|m| m.pq_bundle_pull_started)
         .sum();
+    let readvertised_0 = out.summary.node_metrics[0].resource_tx_readvertised;
     let e2e = out.summary.e2e;
     ModeResult {
         adv_0_to_1_ms,
+        readvertised_0,
         bundle_pulls,
         p50_ms: e2e
             .as_ref()
@@ -158,6 +162,15 @@ fn run_mode(serialize: bool) -> ModeResult {
 /// 'now', the session flush sent it and left that deadline, and the delivery
 /// tick sent the body again. With the send restarting the ACK window the
 /// body goes once; the scene's bytes fell 131 845 → 90 836.
+///
+/// **Six arrivals → five transfers (`BLE-CROWD-COLLISIONS`):** one of the six
+/// was a re-advertisement — node 0's `resource_tx_readvertised = 1`, a second
+/// 187 B ADV at 61 052 ms. With the self-announce shifted the scene's timing
+/// moved and no ADV is repeated: five arrivals, no re-advertisement. The
+/// counterfactual arm (shift set to zero, same binary) gave the old six and
+/// the one re-advertisement back. Counted since then are transfers — arrived
+/// ADVs minus re-advertisements, five in both arms — so which packet the
+/// timing makes repeat no longer moves the number.
 #[test]
 fn scene_reproduces_first_contact_traffic() {
     let r = run_mode(false);
@@ -166,12 +179,13 @@ fn scene_reproduces_first_contact_traffic() {
         "TASK-149: M3 proves node 0 to node 1, so no bundle pull is expected; the scene gave {}",
         r.bundle_pulls
     );
+    let transfers = r.adv_0_to_1_ms.len() as u64 - r.readvertised_0;
     assert_eq!(
-        r.adv_0_to_1_ms.len(),
-        6,
-        "expected exactly six delivered ResourceAdv 0→1 (body + PQ-handshake stages over the Link + upgrade M1 and M3), but the scene gave {}: {:?}",
-        r.adv_0_to_1_ms.len(),
-        r.adv_0_to_1_ms
+        transfers,
+        5,
+        "expected exactly five ResourceAdv transfers 0→1 (body + PQ-handshake stages over the Link + upgrade M1 and M3), but the scene gave {transfers}: arrived {:?}, re-advertised {}",
+        r.adv_0_to_1_ms,
+        r.readvertised_0
     );
     assert_eq!(
         r.sent, 1,

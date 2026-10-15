@@ -132,6 +132,9 @@ fn spawn_clock_metronome(step_ms: u64) -> Option<JoinHandle<()>> {
     }))
 }
 
+/// Salt of the per-node self-announce shift seed, as `LAYOUT_SEED_SALT` in `geo`.
+const ANNOUNCE_JITTER_SEED_SALT: u64 = 0x5349_4d41_4e4e_4f55; // "SIMANNOU"
+
 /// Build the network from the scenario and spawn the `node_loop` of each node.
 /// Identities are generated in place (`sim-{i}`), store is in-memory.
 pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
@@ -178,7 +181,14 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
         let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(CMD_CHANNEL_CAP);
         let metrics = std::sync::Arc::new(min_node::Metrics::default());
-        let config = propagation_wired_config(&scenario, id, (args.config_fn)(id), &cards);
+        let mut config = propagation_wired_config(&scenario, id, (args.config_fn)(id), &cards);
+        // `BLE-CROWD-COLLISIONS`: the self-announce shift follows the scene seed,
+        // so one seed keeps one timing; the index keeps the nodes' shifts apart.
+        // A test that seeds it itself keeps its own.
+        config
+            .announce
+            .jitter_seed
+            .get_or_insert(scenario.seed ^ ANNOUNCE_JITTER_SEED_SALT ^ (u64::from(id.0) << 32));
         // One atomic per shifted node for the run's life: the clock is
         // `Copy` and lives in every structure of the node, so the shift it
         // reads is a `'static` reference — a few bytes a run, in tests only.

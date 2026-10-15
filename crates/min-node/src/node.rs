@@ -810,7 +810,8 @@ pub async fn node_loop<T: Transport>(
         Err(e) => warn!(error = %e, "nonce_journal load_recent failed (continuing)"),
     }
     let LoopTimers {
-        mut announce_tick,
+        mut announce_at,
+        mut announce_rng,
         mut watchdog_tick,
         mut resource_watchdog_tick,
         mut path_gc_tick,
@@ -1305,7 +1306,9 @@ pub async fn node_loop<T: Transport>(
         };
 
         tokio::select! {
-        _ = announce_tick.tick() => {
+        _ = tokio::time::sleep_until(announce_at) => {
+            announce_at =
+                state::next_self_announce_at(state::self_announce_interval(&config), &mut announce_rng);
             on_announce_tick(&env, &transport, &mut state)
             .await;
         }

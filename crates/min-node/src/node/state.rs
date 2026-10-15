@@ -4,6 +4,8 @@
 //! Moved out of `node.rs` verbatim (TASK-322).
 
 use super::*;
+use rand::rngs::StdRng;
+use rand::SeedableRng;
 
 /// NODE-LOOP-IS-THE-ONLY-HUB, phase 1: mutable state that lives across every
 /// `node_loop` iteration and is threaded into the helper functions below it.
@@ -177,11 +179,60 @@ const NONCE_PERSIST_TICK: Duration = Duration::from_millis(500);
 const PROOF_GC_TICK: Duration = Duration::from_secs(60);
 /// How often pending invites and group fan-outs are retried or expired.
 const GROUP_PENDING_TICK: Duration = Duration::from_secs(60);
+/// How far each self-announce may slide either way, as a percentage of the
+/// configured interval (`BLE-CROWD-COLLISIONS`). A plain `Interval` kept every
+/// node that started together on the same instant for good, and a crowd on one
+/// medium collided on every tick: at 20 nodes `announce_storm` lost 25 % of
+/// receptions on BLE and 70 % at 50 kbit/s with the air ~0 % busy.
+pub(super) const SELF_ANNOUNCE_JITTER_PERCENT: u64 = 10;
+
+/// The configured interval of the node's own announce.
+pub(super) fn self_announce_interval(config: &Config) -> Duration {
+    Duration::from_secs(config.announce.self_interval_secs)
+}
+
+/// The widest a self-announce may slide either way, in milliseconds.
+fn self_announce_jitter_ms(interval: Duration) -> u64 {
+    interval.as_millis() as u64 * SELF_ANNOUNCE_JITTER_PERCENT / 100
+}
+
+/// One interval of the self-announce, shifted by `roll_ms`.
+///
+/// `roll_ms` is drawn over `0..=2×jitter`, so the interval lands in
+/// `base ± jitter`; a draw outside the span is clamped, as in
+/// `peer_sync::tick_interval_ms`.
+pub(super) fn self_announce_next_ms(interval: Duration, roll_ms: u64) -> u64 {
+    let jitter = self_announce_jitter_ms(interval);
+    interval.as_millis() as u64 - jitter + roll_ms.min(2 * jitter)
+}
+
+/// The generator of the self-announce shift. A seed from the config makes the
+/// shift reproducible (the simulator derives one per node from the scene seed:
+/// its time is virtual, and an unseeded draw would make every scene's timing
+/// differ from run to run); without one the node draws from the OS.
+pub(super) fn self_announce_rng(config: &Config) -> StdRng {
+    match config.announce.jitter_seed {
+        Some(seed) => StdRng::seed_from_u64(seed),
+        None => StdRng::from_rng(&mut rand::rng()),
+    }
+}
+
+/// The deadline of the next self-announce.
+pub(super) fn next_self_announce_at(interval: Duration, rng: &mut StdRng) -> tokio::time::Instant {
+    let roll = self_announce_roll(rng, 2 * self_announce_jitter_ms(interval));
+    tokio::time::Instant::now() + Duration::from_millis(self_announce_next_ms(interval, roll))
+}
+
+fn self_announce_roll(rng: &mut StdRng, span_ms: u64) -> u64 {
+    use rand::RngExt;
+    rng.random_range(0..=span_ms)
+}
 
 /// The timers of `node_loop`'s `select!`. Where an arm must not fire at
 /// once, its first tick is consumed here.
 pub(super) struct LoopTimers {
-    pub(super) announce_tick: tokio::time::Interval,
+    pub(super) announce_at: tokio::time::Instant,
+    pub(super) announce_rng: StdRng,
     pub(super) watchdog_tick: tokio::time::Interval,
     pub(super) resource_watchdog_tick: tokio::time::Interval,
     pub(super) path_gc_tick: tokio::time::Interval,
@@ -201,7 +252,6 @@ pub(super) struct LoopTimers {
 
 impl LoopTimers {
     pub(super) async fn start(config: &Config) -> Self {
-        let self_announce_interval = Duration::from_secs(config.announce.self_interval_secs);
         let mut nonce_persist_tick = tokio::time::interval(NONCE_PERSIST_TICK);
         nonce_persist_tick.tick().await; // skip immediate
 
@@ -214,7 +264,13 @@ impl LoopTimers {
         // (0.3% → 0.6%). On churn scenes at the same interval p95 moved from 89 s to 85 s
         // (churn_cold) and did not move at all on churn_direct/ring5: a returning peer is
         // repaired by the durable MSGR-DELIVERY queue, not by the announce.
-        let announce_tick = tokio::time::interval(self_announce_interval);
+        //
+        // `BLE-CROWD-COLLISIONS`: a moving deadline with a random shift instead of
+        // an `Interval`, see [`SELF_ANNOUNCE_JITTER_PERCENT`]. The first announce
+        // still goes at once: delaying it left a first contact whose PQ upgrade
+        // came before the sender's announce with its message refused (TASK-365).
+        let announce_rng = self_announce_rng(config);
+        let announce_at = tokio::time::Instant::now();
         let watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
 
         // PKT-F7: the Resource watchdog is a SEPARATE timer (see the docs at
@@ -268,7 +324,8 @@ impl LoopTimers {
             tokio::time::interval(Duration::from_millis(SECURE_FLUSH_TICK_MS));
         secure_flush_tick.tick().await; // skip immediate fire
         Self {
-            announce_tick,
+            announce_at,
+            announce_rng,
             watchdog_tick,
             resource_watchdog_tick,
             path_gc_tick,
@@ -287,3 +344,6 @@ impl LoopTimers {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
