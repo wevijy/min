@@ -8,16 +8,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import java.io.File
 import org.min.android.R
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -25,17 +26,15 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.theme.minColors
 
 /**
- * What "Share diagnostics" would send: the node counters as one line and
- * the crash log as text. `null` fields are absent, not empty.
+ * What "Share diagnostics" sends (TASK-361): the [header] — build, OS,
+ * device model, node counters — and the bug-report [journal].
  */
-internal data class Diagnostics(val summary: String?, val logText: String?) {
-    val isEmpty: Boolean get() = summary == null && logText == null
-}
+internal data class Diagnostics(val header: String, val journal: String) {
+    /** Nothing worth sending: the journal holds no line. */
+    val isEmpty: Boolean get() = journal.isBlank()
 
-/** Read [log] for the preview (blocking I/O — call off the main thread). */
-internal fun readDiagnostics(log: File, summary: String?): Diagnostics {
-    val text = log.takeIf { it.exists() && it.length() > 0L }?.readText()
-    return Diagnostics(summary = summary, logText = text?.takeIf { it.isNotEmpty() })
+    /** The report exactly as it leaves. */
+    val text: String get() = header + "\n" + journal
 }
 
 /**
@@ -70,17 +69,25 @@ internal fun DiagnosticsPreviewDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(12.dp))
+                // A week of journal runs to megabytes: one Text per line,
+                // composed only while on screen.
+                val lines = remember(report) { report.text.lines() }
                 SelectionContainer {
-                    Text(
-                        listOfNotNull(report.summary, report.logText).joinToString("\n\n"),
-                        style = MaterialTheme.typography.bodySmall,
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 320.dp)
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .verticalScroll(rememberScrollState())
                             .padding(8.dp),
-                    )
+                    ) {
+                        items(lines) { line ->
+                            Text(
+                                line,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
                 }
             }
         },

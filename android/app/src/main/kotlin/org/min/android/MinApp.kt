@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
 import org.min.android.diag.CrashLog
+import org.min.android.diag.DiagJournal
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
 import org.min.android.recovery.RecoverySession
@@ -47,13 +48,19 @@ class MinApp : Application() {
     override fun onCreate() {
         super.onCreate()
         // PROD-OBS-CRASH: the global uncaught handler FIRST — otherwise Kotlin crashes in
-        // release (where Timber is silent) cannot be diagnosed. It writes the stacktrace
-        // to filesDir/logs/crash.log and is shared from "About the app".
+        // release (where logcat is silent) cannot be diagnosed. It records the crash
+        // in the bug-report journal, shared from "About the app".
         CrashLog.install(this)
-        // Timber only in the debug build: release (isDebuggable=false) does NOT plant
-        // a tree → zero logs in logcat (privacy: no secrets in prod).
+        // logcat only in the debug build: release (isDebuggable=false) does NOT plant
+        // a DebugTree → zero logs in logcat (privacy: no secrets in prod).
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             Timber.plant(Timber.DebugTree())
+        }
+        // TASK-361: the bug-report journal, in every build; it plants its
+        // own Timber tree once it runs. Keystore + file I/O: off the main thread.
+        sec9Scope.launch(Dispatchers.IO) {
+            runCatching { DiagJournal.start(this@MinApp, prefs) }
+                .onFailure { Timber.w(it, "diag journal start failed") }
         }
         // MSGR-APPLOCK A4: relock when the WHOLE process has gone to the background.
         // ProcessLifecycleOwner.ON_STOP fires only on a real
@@ -601,6 +608,7 @@ class MinApp : Application() {
             KEY_NODE_ADDRS,
             KEY_ACTIVE_NODES,
             RecoverySession.KEY_RECOVERY_BLOB,
+            DiagJournal.KEY_SECRET,
         )
         // MSGR-DELIVERY: the key "relay_nodes" was removed together with the UI section
         // "Relays" (2026-07-25). The orphaned value in prefs is harmless;

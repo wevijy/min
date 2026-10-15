@@ -36,12 +36,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import java.io.File
 import org.min.android.BuildConfig
-import org.min.android.diag.CrashLog
+import org.min.android.diag.DiagJournal
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
+import org.min.android.ui.settings.ToggleRow
 import org.min.android.ui.theme.minColors
 
 /**
@@ -69,46 +69,51 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
         }
     }
 
-    // PROD-OBS-CRASH: hand the crash log + the metrics snapshot to the system chooser.
-    // TASK-213: first a preview of exactly what will go out; an empty report is
-    // a message, not a silent no-op.
+    // TASK-361: the bug-report journal with a header, shown first exactly as
+    // it will leave (TASK-213); after it leaves, a new journal under a new
+    // secret, so the next report does not link to this one.
+    val app = ctx.applicationContext as org.min.android.MinApp
     val scope = rememberCoroutineScope()
     var preview by remember { mutableStateOf<Diagnostics?>(null) }
+    var journalOn by remember { mutableStateOf(DiagJournal.isEnabled(app.prefs)) }
 
     fun openPreview() {
-        val summary = metrics?.let { m ->
-            "min metrics — rx=${m.rxMessages} tx=${m.txMessages} " +
-                "spooled=${m.spooledMessages} dropped=${m.droppedEvents} " +
-                "ble_dropped=${m.bleChunksDropped}"
-        }
+        val summary = metrics?.let(DiagJournal::metricsLine)
         scope.launch {
             preview = withContext(Dispatchers.IO) {
-                runCatching { readDiagnostics(CrashLog.logFile(ctx), summary) }
-                    .getOrElse { Diagnostics(summary = summary, logText = null) }
+                val journal = runCatching { DiagJournal.journal(app, app.prefs) }.getOrDefault("")
+                Diagnostics(header = DiagJournal.header(app.prefs, summary), journal = journal)
             }
         }
     }
 
     fun shareDiagnostics(report: Diagnostics) {
-        runCatching {
-            val log = CrashLog.logFile(ctx)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                if (report.summary != null) putExtra(Intent.EXTRA_TEXT, report.summary)
-                if (report.logText != null) {
-                    val uri = FileProvider.getUriForFile(
-                        ctx,
-                        "${ctx.packageName}.fileprovider",
-                        File(log.parentFile, log.name),
-                    )
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching { DiagJournal.reportFile(app, report.text) }.getOrNull()
+            } ?: return@launch
+            runCatching {
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                ctx.startActivity(
+                    Intent.createChooser(send, resources.getString(R.string.about_log_chooser))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
             }
-            ctx.startActivity(
-                Intent.createChooser(send, resources.getString(R.string.about_log_chooser))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+            withContext(Dispatchers.IO) {
+                runCatching { DiagJournal.rotate(app, app.prefs) }
+            }
+        }
+    }
+
+    fun switchJournal(on: Boolean) {
+        journalOn = on
+        scope.launch(Dispatchers.IO) {
+            runCatching { DiagJournal.setEnabled(app, app.prefs, on) }
         }
     }
 
@@ -189,6 +194,16 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
             LicenceSection(onOpenLicenses)
+
+            Spacer(Modifier.height(16.dp))
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                ToggleRow(
+                    title = stringResource(R.string.about_journal_title),
+                    subtitle = stringResource(R.string.about_journal_sub),
+                    on = journalOn,
+                    onChange = ::switchJournal,
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
             OutlinedButton(

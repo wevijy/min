@@ -52,12 +52,14 @@ import org.min.android.security.KeystoreAnchorKeys
 import org.min.android.security.NodeAnchorFile
 import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
+import org.min.android.diag.DiagJournal
 import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.TcpPeer
+import uniffi.min_ffi.diagNote
 
 /**
  * Foreground Service — the driver of the node lifecycle (Phase 4d). The owner of NodeApi —
@@ -366,6 +368,7 @@ class MinService : Service() {
         scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
+        scope.launch { diagMetricsLoop() }
     }
 
     /**
@@ -390,6 +393,23 @@ class MinService : Service() {
                 )
             }
             delay(POWER_PUSH_INTERVAL_MS)
+        }
+    }
+
+    /**
+     * TASK-361: the node counters into the bug-report journal, once a
+     * minute and only when they moved, so an idle phone does not fill it.
+     */
+    private suspend fun diagMetricsLoop() {
+        var last: String? = null
+        while (scope.isActive) {
+            delay(DIAG_METRICS_INTERVAL_MS)
+            val line = runCatching { DiagJournal.metricsLine(MinApp.from(this).nodeApi.metrics()) }
+                .getOrNull()
+            if (line != null && line != last) {
+                runCatching { diagNote("I", "metrics", line) }
+                last = line
+            }
         }
     }
 
@@ -883,6 +903,9 @@ class MinService : Service() {
         // `min_node::config::DEFAULT_POWER_STALE_AFTER_MINS` (5 minutes) on the
         // Rust side; the constant's name matches the comment there.
         internal const val POWER_PUSH_INTERVAL_MS = 2 * 60_000L
+
+        // TASK-361: the period of the metrics line in the bug-report journal.
+        internal const val DIAG_METRICS_INTERVAL_MS = 60_000L
     }
 }
 

@@ -6,10 +6,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import java.io.File
-import java.nio.file.Files
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -22,10 +19,10 @@ import org.robolectric.annotation.Config
 
 /**
  * TASK-213 (AUDIT-3, LOW): "Share diagnostics" handed the crash log to the
- * system chooser without showing it. A stack trace can carry what the user
- * would not send, so the log and the counters are now shown first, exactly
- * as they will leave, and go out only on an explicit Share. With nothing to
- * send the button used to do nothing; now it says so.
+ * system chooser without showing it. The report (since TASK-361 a header
+ * and the bug-report journal) is now shown first, exactly as it will leave,
+ * and goes out only on an explicit Share. With nothing to send the button
+ * used to do nothing; now it says so.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "en")
@@ -36,25 +33,10 @@ class DiagnosticsPreviewTest {
 
     private fun str(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 
-    private fun tempLog(text: String?): File {
-        val dir = Files.createTempDirectory("diag").toFile()
-        return File(dir, "crash.log").also { if (text != null) it.writeText(text) }
-    }
-
     @Test
-    fun the_report_carries_the_log_text_and_the_summary() {
-        val report = readDiagnostics(tempLog("=== ts=1 thread=main ===\nboom"), "rx=1 tx=2")
-        assertEquals("=== ts=1 thread=main ===\nboom", report.logText)
-        assertEquals("rx=1 tx=2", report.summary)
-        assertTrue(!report.isEmpty)
-    }
-
-    @Test
-    fun a_missing_or_empty_log_and_no_counters_is_an_empty_report() {
-        assertTrue(readDiagnostics(tempLog(null), null).isEmpty)
-        val empty = readDiagnostics(tempLog(""), null)
-        assertNull(empty.logText)
-        assertTrue(empty.isEmpty)
+    fun an_empty_journal_is_an_empty_report_whatever_the_header() {
+        assertTrue(Diagnostics(header = "Min bug report\n", journal = "").isEmpty)
+        assertTrue(!Diagnostics(header = "", journal = "0 I min_diag: journal started").isEmpty)
     }
 
     @Test
@@ -63,7 +45,7 @@ class DiagnosticsPreviewTest {
         compose.setContent {
             MinTheme {
                 DiagnosticsPreviewDialog(
-                    report = Diagnostics(summary = "rx=1 tx=2", logText = "boom-trace"),
+                    report = Diagnostics(header = "metrics rx=1 tx=2", journal = "12 E crash: boom-trace"),
                     onShare = { shared++ },
                     onDismiss = {},
                 )
@@ -82,7 +64,7 @@ class DiagnosticsPreviewTest {
         compose.setContent {
             MinTheme {
                 DiagnosticsPreviewDialog(
-                    report = Diagnostics(summary = null, logText = null),
+                    report = Diagnostics(header = "Min bug report", journal = ""),
                     onShare = { error("must not share an empty report") },
                     onDismiss = {},
                 )

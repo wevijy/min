@@ -142,11 +142,13 @@
     <string name="about_tagline">Privacy-first mesh-мессенджер</string>
     <!-- PROD-OBS-CRASH: шаринг crash-лога -->
     <string name="about_share_log">Поделиться диагностикой</string>
-    <string name="about_log_chooser">Отправить отчёт о сбое</string>
+    <string name="about_log_chooser">Отправить отчёт об ошибке</string>
     <string name="about_diag_title">Отправить диагностику?</string>
     <string name="about_diag_body">Вот всё, что уйдёт с телефона, ровно в таком виде. Проверьте перед отправкой.</string>
     <string name="about_diag_share">Отправить</string>
-    <string name="about_diag_empty">Пока нечего отправлять: нет ни отчёта о сбое, ни счётчиков.</string>
+    <string name="about_diag_empty">Пока нечего отправлять: журнал для отчётов пуст или выключен.</string>
+    <string name="about_journal_title">Журнал для отчётов об ошибках</string>
+    <string name="about_journal_sub">Ошибки и счётчики, без имён, адресов и текстов сообщений. Остаётся на телефоне, пока вы им не поделитесь, и после каждого отчёта начинается заново.</string>
     <!-- PROD-OBS-CRASH Part 2: lifetime-счётчики узла -->
     <string name="about_metric_rx">Принято сообщений</string>
     <string name="about_metric_tx">Отправлено</string>
