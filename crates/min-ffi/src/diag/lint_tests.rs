@@ -70,7 +70,7 @@ fn the_scan_sees_both_shapes() {
     assert_eq!(single, [true, false, false]);
 }
 
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;

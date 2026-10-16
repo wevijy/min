@@ -308,3 +308,6 @@ mod lint_tests;
 
 #[cfg(test)]
 mod names_tests;
+
+#[cfg(test)]
+mod error_text_tests;

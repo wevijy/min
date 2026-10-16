@@ -204,7 +204,7 @@ pub(super) async fn on_command<T: Transport>(
             battery_percent,
             on_wifi,
         } => {
-            state.device.power_state.update(
+            let previous = state.device.power_state.update(
                 crate::power::BatteryReading {
                     charging,
                     battery_percent,
@@ -212,10 +212,20 @@ pub(super) async fn on_command<T: Transport>(
                 },
                 clock.now(),
             );
-            info!(
-                charging,
-                battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
-            );
+            // TASK-367: Android re-pushes every 2 min; only a change of what the
+            // relay gate reads first (charger, Wi-Fi) is worth a line in the
+            // week-long journal.
+            if previous.is_none_or(|p| p.charging != charging || p.on_wifi != on_wifi) {
+                info!(
+                    charging,
+                    battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
+                );
+            } else {
+                debug!(
+                    charging,
+                    battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
+                );
+            }
         }
         // `PKT-F10d` G1: "fetch my mail". Intercepted here,
         // and not in `handle_command` — it needs two more

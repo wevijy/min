@@ -377,18 +377,37 @@ pub fn handle_incoming_announce(
     let known_mldsa = known.as_ref().and_then(|id| id.mldsa_public());
     match announce.verify(known_mldsa) {
         Ok(pub_id) => {
-            // SEC-7: app_data carries the display name (PII) — we log only the length.
-            tracing::info!(
-                destination = %hex::encode(announce.destination_hash),
-                address_verified = known_mldsa.is_some(),
-                app_data_len = announce.app_data.len(),
-                "announce received"
-            );
             // TASK-343: the same card arrives over each interface that hears it (UDP
             // and TCP, milliseconds apart). The copy passed verify above, so it may
             // still answer a path request (the caller's PKT-F15), but it is not
             // news: it neither touches the store nor the path.
             let repeat = table.already_heard(announce);
+            // TASK-367: the journal keeps `info` for a week, and a peer re-announces
+            // every few minutes, so in a room of ten this line alone outgrew the
+            // budget. Only an announce that changes what we know of the peer goes
+            // to `info`; a copy or a periodic re-announce goes to `debug`.
+            let news = !repeat
+                && table.get(&announce.destination_hash).is_none_or(|path| {
+                    path.hops != announce.hops
+                        || path.transport_id != announce.transport_id
+                        || path.app_data != announce.app_data
+                });
+            // SEC-7: app_data carries the display name (PII) — we log only the length.
+            if news {
+                tracing::info!(
+                    destination = %hex::encode(announce.destination_hash),
+                    address_verified = known_mldsa.is_some(),
+                    app_data_len = announce.app_data.len(),
+                    "announce received"
+                );
+            } else {
+                tracing::debug!(
+                    destination = %hex::encode(announce.destination_hash),
+                    address_verified = known_mldsa.is_some(),
+                    app_data_len = announce.app_data.len(),
+                    "announce received"
+                );
+            }
             if let (Some(s), false) = (store, repeat) {
                 // ANNOUNCE-A2: we persist in the form in which we know the peer. After
                 // A5 the profile card is always core-only (64 B) — not a loss: the hybrid

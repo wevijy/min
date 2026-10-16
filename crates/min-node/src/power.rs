@@ -95,10 +95,10 @@ impl PowerState {
 
     /// Record a fresh reading. `now` — `Clock::now()`, never a raw
     /// `Instant::now()` (node code must stay comparable under `min-sim`'s
-    /// virtual clock).
-    pub fn update(&mut self, reading: BatteryReading, now: Instant) {
-        self.last_reading = Some(reading);
+    /// virtual clock). Returns the reading it replaces.
+    pub fn update(&mut self, reading: BatteryReading, now: Instant) -> Option<BatteryReading> {
         self.updated_at = now;
+        self.last_reading.replace(reading)
     }
 
     /// The gentle-relay verdict: does the current power state permit relay?

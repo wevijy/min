@@ -566,7 +566,10 @@ fn open_link_data(
     let mut nonce_id = [0u8; 32];
     nonce_id[..24].copy_from_slice(&nonce24);
     if nonce_tracker.is_replay(&nonce_id, now_ms) {
-        warn!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
+        // TASK-367: with two interfaces to one peer every Link packet arrives
+        // twice, keepalives included; the copy is routine, not a warning for
+        // the week-long journal (TASK-368 stand: 4-6 lines per idle 13 min).
+        tracing::debug!(link_id = %hex::encode(link_id), "replay detected on link-data, drop");
         return None;
     }
     let (_flags, plain) =
