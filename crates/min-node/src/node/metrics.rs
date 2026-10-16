@@ -737,7 +737,8 @@ pub struct Metrics {
     pub data_dropped_not_our_dest: AtomicU64,
     /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a Link-addressed data packet
     /// was suppressed because we have no live session with such a `link_id` (a foreign
-    /// or an expired Link).
+    /// or an expired Link). TASK-377: a Link this node carries as a relay is
+    /// not counted — its packets are transit, forwarded before the dispatch.
     ///
     /// There was a log line here (`debug!`), but no number: "a neighbour sends into a
     /// dead Link" could be told apart from "there is no traffic" only by grepping the log.
