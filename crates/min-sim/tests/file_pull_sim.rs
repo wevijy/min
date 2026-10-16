@@ -13,6 +13,8 @@
 //! back piece by piece from both stores, and the progress the recipient
 //! reported never goes back.
 
+#![allow(clippy::print_stdout)]
+
 use std::time::Duration;
 
 use min_node::config::{Config, TransportMode};
@@ -419,11 +421,17 @@ async fn every_packet_twice_does_not_multiply_the_transfer() {
 /// the direct wire alone. The Link's parts go to its peer, so the relay
 /// beside the wire carries none of them; before, the sender gave every part
 /// to the relay as well, and the transfer cost twice the wire.
+///
+/// TASK-362: 2026-10-16 on `a7413bc6` the triangle put 40 666 parts on the air,
+/// as many as the wire alone; with Link traffic broadcast again (TASK-345 out)
+/// 81 332. Re-measure: `cargo nextest run -p min-sim
+/// --no-capture -E 'test(a_wire_beside_a_relay_does_not_multiply_the_transfer)'`.
 #[tokio::test(start_paused = true)]
 async fn a_wire_beside_a_relay_does_not_multiply_the_transfer() {
     let bytes = 16 * MIB + 12_345;
     let one_wire = parts_on_air(2, NodeId(1), None, Topology::Line, 0.0, bytes).await;
     let triangle = parts_on_air(3, NodeId(2), Some(NodeId(1)), Topology::Ring, 0.0, bytes).await;
+    println!("wire plus relay: {triangle} parts against {one_wire} over the wire alone");
     assert!(one_wire > 0, "the transfer went by Resource");
     assert!(
         triangle * 10 <= one_wire * 11,
@@ -475,6 +483,16 @@ async fn a_part_crosses_a_ring_by_one_arm() {
     );
 }
 
+/// TASK-362: ceiling of the wire bytes per 10 000 bytes of file in the scene
+/// below, announces and path responses excluded. Measured 2026-10-16 on
+/// `a7413bc6`: 3 742 271 B for 3 158 073 B (11 850), the same on three runs.
+/// The margin (≈6 KB) is under the second Link and upgrade TASK-349 removed
+/// (≈17 KB).
+///
+/// Re-measure: `cargo nextest run -p min-sim --no-capture -E
+/// 'test(a_pull_rides_the_chat_link_the_recipient_raised)'` prints the bytes.
+const PULL_WIRE_PER_10K_FILE_CEILING: u64 = 11_870;
+
 /// TASK-349: the recipient wrote to the sender first, so its chat Link to the
 /// sender's `lxmf.delivery` is up and upgraded when the file arrives. The
 /// pull goes to the same destination and rides that Link: no second Link,
@@ -506,7 +524,15 @@ async fn a_pull_rides_the_chat_link_the_recipient_raised() {
     let pulled = pull_until_done(&mut run, to, Duration::from_secs(300), |_, _| {}).await;
     assert_same_content(&run, from, to, &pulled.file_id, bytes);
     let recipient = run.nodes[to.0 as usize].metrics.snapshot();
+    let wire = bytes_beside_announces(&run);
     run.shutdown().await;
+    println!("pull over the chat Link: {wire} B on the wire for {bytes} B of file");
+    assert!(
+        wire * 10_000 <= bytes * PULL_WIRE_PER_10K_FILE_CEILING,
+        "{wire} B on the wire for {bytes} B of file, ceiling \
+         {PULL_WIRE_PER_10K_FILE_CEILING} per 10 000: a second Link and upgrade \
+         is the known way (TASK-349)"
+    );
     assert_eq!(
         (
             recipient.link_pq_upgrade_started,
@@ -515,6 +541,18 @@ async fn a_pull_rides_the_chat_link_the_recipient_raised() {
         (1, 1),
         "the recipient upgraded its chat Link alone, and the pull rode it"
     );
+}
+
+/// Bytes of every transmission of the run, each counted once, announces and
+/// path responses excluded.
+fn bytes_beside_announces(run: &SimRun) -> u64 {
+    run.net
+        .report()
+        .tx_bytes_by_ctx
+        .iter()
+        .filter(|(ctx, _)| !matches!(ctx, PktCtx::Announce | PktCtx::PathResponse))
+        .map(|(_, bytes)| bytes)
+        .sum()
 }
 
 /// TASK-355: a file under the auto-download threshold starts to download
