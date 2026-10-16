@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `SimNet` — simulator node graph + packet delivery over [`crate::LinkModel`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
@@ -171,6 +171,10 @@ struct SimNetInner {
     /// bytes, which `PktCtx` cannot name (all ratchet frames share one
     /// context byte). `None` means off.
     drop_filter: Option<DropFilter>,
+    /// TASK-382: directions `(from, to)` an edge does not carry. An edge stays
+    /// undirected in the topology; a blocked direction loses every frame, as
+    /// a BLE link heard one way only does.
+    blocked_directions: HashSet<(NodeId, NodeId)>,
 }
 
 /// TASK-384: a standing loss of one sender's frames picked by their bytes.
@@ -212,10 +216,13 @@ impl SimNetInner {
         true
     }
 
-    /// TASK-384: the standing filter takes this frame.
-    fn filtered_out(&self, from: NodeId, bytes: &[u8]) -> bool {
-        self.drop_filter
-            .is_some_and(|f| f.from == from && (f.matches)(bytes))
+    /// TASK-384: the standing filter takes this frame; TASK-382: or the edge
+    /// does not carry this direction.
+    fn filtered_out(&self, from: NodeId, target: NodeId, bytes: &[u8]) -> bool {
+        self.blocked_directions.contains(&(from, target))
+            || self
+                .drop_filter
+                .is_some_and(|f| f.from == from && (f.matches)(bytes))
     }
 }
 
@@ -263,6 +270,7 @@ impl SimNet {
                 radios: HashMap::new(),
                 drop_hook: None,
                 drop_filter: None,
+                blocked_directions: HashSet::new(),
             })),
         }
     }
@@ -296,6 +304,16 @@ impl SimNet {
             .lock()
             .expect("SimNet mutex poisoned")
             .drop_filter = Some(DropFilter { from, matches });
+    }
+
+    /// TASK-382: the edge `from—to` stops carrying frames from `from` to `to`;
+    /// the other direction is untouched. Lasts for the rest of the run.
+    pub fn block_direction(&self, from: NodeId, to: NodeId) {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .blocked_directions
+            .insert((from, to));
     }
 
     /// `ANNOUNCE-CAP-BANDWIDTH`: the NARROWEST bandwidth among the node's edges, bit/s.
@@ -856,7 +874,9 @@ impl SimNet {
             return;
         }
         // `SYNC-IDENTIFY-RETRY`: a targeted drop, not tied to `LinkModel.loss`.
-        if inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, &frame.bytes) {
+        if inner.take_injected_drop(meta.ctx, target)
+            || inner.filtered_out(from, target, &frame.bytes)
+        {
             drop_with(inner, PktOutcome::Loss);
             return;
         }
@@ -959,8 +979,8 @@ impl SimNet {
                 return;
             }
             // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
-            let injected_drop =
-                inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, &bytes);
+            let injected_drop = inner.take_injected_drop(meta.ctx, target)
+                || inner.filtered_out(from, target, &bytes);
             let loss_p = link.loss.packet_loss_p(bytes.len());
             let drop_pkt = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
             if drop_pkt {
@@ -1072,6 +1092,9 @@ fn synth_addr_transport(id: NodeId) -> TransportAddr {
 
 #[cfg(test)]
 mod addr_tests;
+
+#[cfg(test)]
+mod direction_tests;
 
 #[cfg(test)]
 mod medium_tests;

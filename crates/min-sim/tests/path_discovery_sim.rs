@@ -57,6 +57,8 @@ struct Round {
     answers_sent: u64,
     /// Path-request transmissions, the requester's own and relayed ones.
     requests_sent: u64,
+    /// Path-response frames of the target lost on the way to the requester.
+    target_answers_lost: u32,
 }
 
 /// Whether the requester (node 0) gets the target's card back inside
@@ -81,6 +83,18 @@ async fn round(
     nodes: u32,
     forgetting: &[NodeId],
     target_leaves: bool,
+) -> Round {
+    round_with_one_way(topology, nodes, forgetting, target_leaves, None).await
+}
+
+/// [`round`] with the `(from, to)` direction of one edge blocked for the
+/// whole run (TASK-382).
+async fn round_with_one_way(
+    topology: Topology,
+    nodes: u32,
+    forgetting: &[NodeId],
+    target_leaves: bool,
+    blocked: Option<(NodeId, NodeId)>,
 ) -> Round {
     let target = NodeId(nodes - 1);
     let scenario = Scenario {
@@ -115,6 +129,9 @@ async fn round(
         config_fn: &config_fn,
     })
     .expect("spawn line");
+    if let Some((from, to)) = blocked {
+        run.net.block_direction(from, to);
+    }
     let target_dest = run.nodes[target.0 as usize].dest_hash;
 
     // The network converged: the target's card reached the requester.
@@ -186,6 +203,7 @@ async fn round(
         answers_away: 0,
         answers_sent,
         requests_sent,
+        target_answers_lost: 0,
     };
     while let Ok(rec) = trace_rx.try_recv() {
         let TraceEvent::Pkt {
@@ -199,6 +217,9 @@ async fn round(
             continue;
         };
         if matches!(outcome, PktOutcome::Loss) {
+            if ctx == PktCtx::PathResponse && from == target.0 && to == 0 {
+                seen.target_answers_lost += 1;
+            }
             continue;
         }
         match ctx {
@@ -290,4 +311,21 @@ async fn a_full_mesh_answers_no_more_than_before() {
         "{} path-response frames, {FULL_MESH_ANSWERS_BEFORE} before",
         seen.answers_sent
     );
+}
+
+/// TASK-382 AC#2: the target hears the requester, the requester does not
+/// hear the target, and a relay between them knows the path. On a ring of 3
+/// the target's direct answer is lost; only the relay's answer from its
+/// table can reach the requester, and the target's own card must not cancel
+/// it. Cancelling on any verified card of the target, as RNS does not,
+/// would leave the requester without an answer here.
+#[tokio::test(start_paused = true)]
+async fn a_target_the_requester_cannot_hear_leaves_the_relay_answer() {
+    let (requester, target) = (NodeId(0), NodeId(2));
+    let seen = round_with_one_way(Topology::Ring, 3, &[], false, Some((target, requester))).await;
+    assert!(
+        seen.target_answers_lost > 0,
+        "the target's direct answer is lost on the one-way edge"
+    );
+    assert!(seen.answered, "the relay's answer reaches the requester");
 }
