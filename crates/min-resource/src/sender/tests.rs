@@ -527,3 +527,85 @@ fn sender_silence_windows_back_off_like_the_receiver() {
         "discriminator alive: windows are not constant"
     );
 }
+
+/// TASK-378: a sender nobody has asked yet, and the advertisement times of a
+/// silent peer: each `Readvertise` and the tick of `Failed`, ticking every
+/// 0.25 s.
+fn advertised_sender_silence(cap: Option<u32>) -> (Vec<f64>, f64) {
+    const STEP: f64 = 0.25;
+    let payload: Vec<u8> = (0..300u32).map(|x| (x % 251) as u8).collect();
+    let (mut sender, _adv) = (0u8..16)
+        .find_map(|seed| {
+            ResourceSender::new(
+                &payload,
+                &payload,
+                false,
+                &[0xA1, 0xA2, 0xA3, 0xA4],
+                &[seed, 0x5A, 0xC3, 0x0F],
+                crate::consts::SDU,
+                None,
+                identity,
+            )
+            .ok()
+        })
+        .expect("collision-free sender");
+    if let Some(cap) = cap {
+        sender.set_adv_retry_cap(cap);
+    }
+    let mut readvertised = Vec::new();
+    let mut now = 0.0f64;
+    for _ in 0..4000 {
+        match sender.tick(now) {
+            TxTick::Failed => return (readvertised, now),
+            TxTick::Readvertise => readvertised.push(now),
+            TxTick::Idle => {}
+            TxTick::KnockProof(_) => panic!("an unasked sender has nothing to knock with"),
+        }
+        now += STEP;
+    }
+    panic!("the sender did not fail within 4000 ticks");
+}
+
+/// TASK-378: an ordinary transfer gives up its advertisement exactly as
+/// before — `MAX_ADV_RETRIES` repeats at a constant window, as `Resource.py`
+/// does — whatever an upgrade raises its own cap to.
+#[test]
+fn an_ordinary_sender_gives_up_after_the_rns_advertisement_retries() {
+    let (repeats, failed_at) = advertised_sender_silence(None);
+    assert_eq!(repeats.len(), crate::consts::MAX_ADV_RETRIES as usize);
+    let windows: Vec<f64> = repeats.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        windows
+            .iter()
+            .all(|w| *w == crate::consts::PART_RTX_TIMEOUT),
+        "constant windows: {windows:?}"
+    );
+    assert_eq!(
+        failed_at - repeats[repeats.len() - 1],
+        crate::consts::PART_RTX_TIMEOUT
+    );
+}
+
+/// TASK-378: a raised cap keeps the advertisement going past the RNS four,
+/// and each window past them backs off by `retry_extra_wait`, like the
+/// transfer's own silence windows; the first four stay constant.
+#[test]
+fn a_raised_advertisement_cap_backs_off_past_the_rns_retries() {
+    let cap = crate::consts::MAX_RETRIES;
+    let (repeats, failed_at) = advertised_sender_silence(Some(cap));
+    assert_eq!(repeats.len(), cap as usize);
+    let mut marks = repeats.clone();
+    marks.push(failed_at);
+    let windows: Vec<f64> = marks.windows(2).map(|w| w[1] - w[0]).collect();
+    let expected: Vec<f64> = (1..=cap)
+        .map(|n| {
+            let extra = if n > crate::consts::MAX_ADV_RETRIES {
+                crate::consts::retry_extra_wait(n)
+            } else {
+                0.0
+            };
+            crate::consts::PART_RTX_TIMEOUT + extra
+        })
+        .collect();
+    assert_eq!(windows, expected);
+}

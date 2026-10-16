@@ -893,6 +893,7 @@ impl EventSink {
             C::Failed(F::AckMismatch) => &m.link_pq_failed_ack_mismatch,
             C::Failed(F::Timeout) => &m.link_pq_failed_timeout,
             C::Failed(F::ResourceRx) => &m.link_pq_failed_resource_rx,
+            C::Failed(F::ResourceTx) => &m.link_pq_failed_resource_tx,
             C::Failed(F::Codec) => &m.link_pq_failed_codec,
             C::Failed(F::NoCommonVersion) => &m.link_pq_failed_no_common_version,
             C::Failed(F::ClaimMismatch) => &m.link_pq_failed_claim_mismatch,

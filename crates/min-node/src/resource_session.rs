@@ -69,6 +69,16 @@ pub const MAX_INCOMING_RESOURCES: usize = (1 + crate::propagation::sync::MAX_SYN
 /// the sync for the budget.
 pub const MAX_INCOMING_BYTES: usize = 2 * 4 * 1024 * 1024;
 
+/// TASK-378: how many times an upgrade message repeats its advertisement
+/// before its sender gives up. The four of `Resource.py` last a few seconds,
+/// so a cut swallowing the receiver's first request outlived the sender and
+/// left the upgrade to its silence window. As many as the transfer's own
+/// silent windows ([`min_resource::consts::MAX_RETRIES`]), backing off past
+/// the four: on the fastest Link that outlasts
+/// [`min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE`] (asserted by
+/// `an_upgrade_sender_outlives_the_upgrade_silence_window`).
+pub const UPGRADE_ADV_RETRY_CAP: u32 = min_resource::consts::MAX_RETRIES;
+
 /// `LINK-BUDGET-PRODUCT`: what the MARKUP of declared bytes costs.
 ///
 /// `ResourceReceiver::accept` allocates `vec![None; total_parts]` twice —
@@ -624,6 +634,9 @@ impl ResourceLinkContext {
         let (rhash, (ctx, adv_plain)) =
             self.state
                 .start_send_uncompressed(data, prefix_random, resource_random)?;
+        if let Some(sender) = self.state.outgoing.get_mut(&rhash) {
+            sender.set_adv_retry_cap(UPGRADE_ADV_RETRY_CAP);
+        }
         if let Some(gate) = self.upgrade_gate.as_mut() {
             gate.outgoing.push(rhash);
         }
@@ -731,6 +744,16 @@ impl ResourceLinkContext {
             return true;
         }
         false
+    }
+
+    /// TASK-378: whether one of the `failed` senders carried the upgrade
+    /// message the peer has not answered — the newest one, with no
+    /// advertisement of the answer admitted in this state. An older message
+    /// was answered, or the newer one would not exist.
+    fn upgrade_tx_lost(&self, failed: &[Vec<u8>]) -> bool {
+        self.upgrade_gate.as_ref().is_some_and(|gate| {
+            gate.incoming.is_none() && gate.outgoing.last().is_some_and(|h| failed.contains(h))
+        })
     }
 
     /// The node's global budget refused an advertisement the gate had just
@@ -1281,6 +1304,7 @@ impl ResourceLinkContext {
         // S4: outer Link layer → XChaCha20-Poly1305 seal (REQ/cancel packets).
         let r = self.state.tick(now);
         out.upgrade_rx_failed = self.upgrade_rx_lost();
+        out.upgrade_tx_failed = self.upgrade_tx_lost(&r.failed_outgoing);
         for (ctx, pl) in r.sends {
             out.sends.push((ctx, self.outer_seal(&pl)));
         }
@@ -1364,12 +1388,29 @@ pub struct ResourceContextTick {
     /// `LINK-PQ-UPGRADE` (§6.2): the admitted upgrade transfer's receiver gave
     /// up this tick: `Failed{resource_rx}`.
     pub upgrade_rx_failed: bool,
+    /// TASK-378: the sender of the upgrade message the peer has not answered
+    /// gave up this tick: `Failed{resource_tx}`.
+    pub upgrade_tx_failed: bool,
     /// `STAGE-OVERTAKEN-BY-BODY`: advertisements of the sends that waited
     /// behind a handshake stage. First starts, not repeats — apart from
     /// `sends`, which the caller counts as retransmits.
     pub started: Vec<OutPacket>,
     /// How many of `started` are tracked sends (`resource_tx_started`).
     pub started_tracked: u64,
+}
+
+impl ResourceContextTick {
+    /// The upgrade failure this tick names, if any (§6.2, TASK-378).
+    pub fn upgrade_failure(&self) -> Option<crate::link::pq::LinkPqFailure> {
+        use crate::link::pq::LinkPqFailure;
+        if self.upgrade_rx_failed {
+            Some(LinkPqFailure::ResourceRx)
+        } else if self.upgrade_tx_failed {
+            Some(LinkPqFailure::ResourceTx)
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 //! timers themselves stay in `node_loop`; each function here is one tick's body.
 
 use super::*;
+use crate::link::pq::LinkPqFailure;
 
 /// `path_gc_tick`: evicts path-table entries older than `path_ttl`.
 pub(super) fn on_path_gc(clock: Clock, path_ttl: Duration, state: &mut NodeLoopState) {
@@ -213,8 +214,9 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     // is proof that the field did not lie.
     let mut declared_all = 0usize;
     // `LINK-PQ-UPGRADE` §6.2: Links whose expected upgrade message failed to
-    // arrive; they fail after the loop, which holds the context map.
-    let mut upgrade_rx_failed: Vec<[u8; 16]> = Vec::new();
+    // arrive, or whose own unanswered one failed to leave (TASK-378); they
+    // fail after the loop, which holds the context map.
+    let mut upgrade_failed: Vec<([u8; 16], LinkPqFailure)> = Vec::new();
     for (link_id, rctx) in state.resources.resource_links.iter_mut() {
         // RNS-C2-S3b: refresh the link RTT (LRRTT may have arrived after
         // the context was created) ⇒ new transfers take the adaptive
@@ -229,8 +231,8 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
         // a discrepancy and `drift` would stop being a bug signal.
         let declared_before = rctx.incoming_declared_bytes();
         let rt = rctx.tick(res_now);
-        if rt.upgrade_rx_failed {
-            upgrade_rx_failed.push(*link_id);
+        if let Some(reason) = rt.upgrade_failure() {
+            upgrade_failed.push((*link_id, reason));
         }
         let declared_after = rctx.incoming_declared_bytes();
         state
@@ -276,7 +278,7 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     if let Some(sink) = &events_tx {
         sink.note_resource_budget_drift(state.resources.resource_budget.drift());
     }
-    super::pq_upgrade::on_tick(upgrade_rx_failed, clock, transport, events_tx, state).await;
+    super::pq_upgrade::on_tick(upgrade_failed, clock, transport, events_tx, state).await;
 }
 
 /// `proof_gc_tick`: store GC — proofs, propagation queue, prekey intents, message retention.
