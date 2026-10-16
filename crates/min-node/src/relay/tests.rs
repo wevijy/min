@@ -713,6 +713,108 @@ fn a_pending_link_path_follows_the_repeated_lr() {
     assert_eq!(t.next_hop(&L1, &20, t0 + Duration::from_secs(1)), Some(30));
 }
 
+// ---- TASK-380: the LR pass keeps both relay tables on one path ----
+
+/// What the LP arm does to the tables once the proof is verified.
+fn pass_link_proof(
+    r: &mut RelayState<u8>,
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    from: u8,
+    now: Instant,
+) {
+    r.link_table.take(&link_id, now);
+    r.link_paths.record(link_id, LinkSide::Responder, from, now);
+}
+
+/// TASK-380, seed 6 of the random graphs: the LR reached relay 4 via 6 and,
+/// 36 ms later, a shorter copy via 1. The Link was confirmed in between, so
+/// TASK-195 kept the initiator side on 6, while the copy laid the LP return
+/// path on 1. The second LP raised the Link through 1, and every packet the
+/// initiator sent through 1 was dropped as off the path.
+#[test]
+fn a_late_lr_copy_does_not_part_the_two_tables() {
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    assert!(matches!(
+        r.admit_link_request(&lr, 6, t0),
+        LinkRequestRelay::Send { .. }
+    ));
+    pass_link_proof(&mut r, link_id, 7, t0 + Duration::from_millis(3));
+
+    let t1 = t0 + Duration::from_millis(36);
+    let late = r.admit_link_request(&fake_link_request(1), 1, t1);
+    assert!(
+        !matches!(late, LinkRequestRelay::Send { .. }),
+        "the responder would answer the copy with a second LP"
+    );
+    assert!(
+        r.link_table.peek(&link_id, t1).is_none(),
+        "a second LP would go back through 1, off the Link's path"
+    );
+    assert_eq!(r.link_paths.next_hop(&link_id, &7, t1), Some(6));
+}
+
+/// TASK-380 control: the initiator's retry after a lost LP comes from the
+/// same side and still reaches the responder, which re-sends the LP.
+#[test]
+fn a_retry_from_the_initiator_side_still_relays() {
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    r.admit_link_request(&lr, 6, t0);
+    pass_link_proof(&mut r, link_id, 7, t0 + Duration::from_millis(3));
+
+    let t1 = t0 + crate::node::RATCHET_LR_RETRANSMIT_BASE;
+    assert!(matches!(
+        r.admit_link_request(&lr, 6, t1),
+        LinkRequestRelay::Send { .. }
+    ));
+    assert_eq!(r.link_table.peek(&link_id, t1).map(|t| t.via), Some(6));
+}
+
+/// TASK-380: a retry that enters through another neighbour (the initiator's
+/// path moved) is refused only for this `link_id` and only while the
+/// record lives. The initiator gives the pending Link up within its LP
+/// window and the next Link has a fresh `link_id`; a Link that stays silent
+/// frees its id after [`LINK_PATH_TTL`].
+#[test]
+fn a_refused_retry_does_not_close_the_link_for_good() {
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    r.admit_link_request(&lr, 6, t0);
+    pass_link_proof(&mut r, link_id, 7, t0 + Duration::from_millis(3));
+
+    let t1 = t0 + crate::node::RATCHET_LR_RETRANSMIT_BASE;
+    assert!(!matches!(
+        r.admit_link_request(&lr, 1, t1),
+        LinkRequestRelay::Send { .. }
+    ));
+    let next_link = LinkRequest {
+        initiator_x25519_pub: [0x77; 32],
+        ..fake_link_request(2)
+    };
+    assert!(
+        matches!(
+            r.admit_link_request(&next_link, 1, t1),
+            LinkRequestRelay::Send { .. }
+        ),
+        "a new Link from the same neighbour is not refused"
+    );
+    let t2 = t0 + LINK_PATH_TTL + Duration::from_secs(1);
+    assert!(
+        matches!(
+            r.admit_link_request(&lr, 1, t2),
+            LinkRequestRelay::Send { .. }
+        ),
+        "the refusal ends with the silent Link's record"
+    );
+}
+
 // ---- SIM-FIND-13: relay_link_request ----
 
 /// The core of the fix: a copy that came back around the loop is suppressed at 3 s and at

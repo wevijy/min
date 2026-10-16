@@ -542,6 +542,29 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         Some(via)
     }
 
+    /// TASK-380: whether a `LinkRequest` for `link_id` from neighbour `from`
+    /// must not pass. It must not when the Link is already confirmed through
+    /// us and `from` is not its initiator side: the copy would lay an LP return
+    /// path that the initiator side, fixed by TASK-195, no longer follows.
+    pub fn refuses_initiator(
+        &self,
+        link_id: &[u8; min_packet::LINK_ID_LEN],
+        from: &A,
+        now: Instant,
+    ) -> bool {
+        let Some(path) = self.entries.get(link_id) else {
+            return false;
+        };
+        if now.saturating_duration_since(path.last_seen) > self.ttl {
+            return false;
+        }
+        path.toward_responder.is_some()
+            && path
+                .toward_initiator
+                .as_ref()
+                .is_some_and(|side| side != from)
+    }
+
     /// Delete Link paths that carried no packet for longer than the TTL.
     pub fn gc(&mut self, now: Instant) {
         let ttl = self.ttl;
@@ -906,7 +929,8 @@ pub enum LinkRequestRelay {
         /// The Link id computed from the LR.
         link_id: [u8; min_packet::LINK_ID_LEN],
     },
-    /// We have already relayed a copy of this LR — a loop.
+    /// We have already relayed a copy of this LR — a loop, or a copy off the
+    /// path of a Link already confirmed through us (TASK-380).
     Duplicate,
     /// The hop counter is exhausted.
     HopLimit,
@@ -1457,6 +1481,49 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
             reverse_table: ReversePathTable::new(REVERSE_PATH_TTL),
             our_transport_id,
         }
+    }
+
+    /// One `LinkRequest` from neighbour `from`: the dedup decision and, when
+    /// relayed, both tables the pass lays.
+    ///
+    /// SIM-FIND-10: the LR pass lays the return path for the LinkProof: it is
+    /// addressed by link_id, has no destination_hash, and the path table cannot
+    /// route it by that. PKT-F14: together with the neighbour we remember the
+    /// address of the responder; without it there is no way to verify the
+    /// signature of the returning LP. S2: the same pass is half of the path for
+    /// all of the Link's traffic.
+    ///
+    /// TASK-380: on a Link confirmed through us, only the initiator side may
+    /// pass an LR — the initiator's retry after a lost LP. A copy from another
+    /// neighbour is refused before the dedup, so its fewer hops do not lower
+    /// the bar that the next retry is judged by. python-rns gets the same
+    /// outcome differently: an LR is routed to one next hop, its
+    /// `packet_hashlist` drops any repeat of the bytes, and `link_table` is
+    /// written once per `link_id`; there is no LR retry there to keep alive.
+    pub fn admit_link_request(
+        &mut self,
+        lr: &LinkRequest,
+        from: A,
+        now: Instant,
+    ) -> LinkRequestRelay {
+        let link_id = min_packet::compute_link_id(lr);
+        if self.link_paths.refuses_initiator(&link_id, &from, now) {
+            return LinkRequestRelay::Duplicate;
+        }
+        let decision = relay_link_request(lr, &mut self.lr_dedup, now);
+        if let LinkRequestRelay::Send { link_id, .. } = &decision {
+            self.link_table.record(
+                *link_id,
+                LinkTransit {
+                    via: from,
+                    dest_hash: lr.destination_hash,
+                },
+                now,
+            );
+            self.link_paths
+                .record(*link_id, LinkSide::Initiator, from, now);
+        }
+        decision
     }
 }
 

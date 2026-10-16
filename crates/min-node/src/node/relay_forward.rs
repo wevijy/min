@@ -336,37 +336,18 @@ pub(super) async fn relay_packet<T: Transport>(
         // not reach an off-mesh peer, the LinkProof does not come back. compute_link_id
         // does not depend on hops ⇒ both sides converge; non-target nodes silently drop
         // foreign LR/LP/Proof (addressed by dest/link_id/pkt_hash).
-        IncomingPacket::LinkRequest(lr) => {
-            match relay_link_request(lr, &mut relay.lr_dedup, now) {
-                LinkRequestRelay::Send { lr: r, link_id } => {
-                    // SIM-FIND-10: the LR pass lays the return path for the LinkProof: it is
-                    // addressed by link_id, has no destination_hash, and the path table cannot
-                    // route it by that. PKT-F14: together with the neighbour we remember the
-                    // address of the responder; without it there is no way to verify the signature
-                    // of the returning LP.
-                    relay.link_table.record(
-                        link_id,
-                        LinkTransit {
-                            via: from,
-                            dest_hash: lr.destination_hash,
-                        },
-                        now,
-                    );
-                    // S2: the same pass, half of the path for all of the Link's traffic.
-                    relay
-                        .link_paths
-                        .record(link_id, LinkSide::Initiator, from, now);
-                    let n = transport.broadcast_except(from, r.to_bytes()).await;
-                    tracing::debug!(?from, hops = r.hops, recipients = n, "relayed LinkRequest");
-                }
-                LinkRequestRelay::Duplicate => {
-                    note_relay_duplicate(events_tx, from, RelayDupKind::LinkRequest, None)
-                }
-                LinkRequestRelay::HopLimit => {
-                    note_relay_hop_limit(events_tx, from, RelayHopKind::LinkRequest)
-                }
+        IncomingPacket::LinkRequest(lr) => match relay.admit_link_request(lr, from, now) {
+            LinkRequestRelay::Send { lr: r, .. } => {
+                let n = transport.broadcast_except(from, r.to_bytes()).await;
+                tracing::debug!(?from, hops = r.hops, recipients = n, "relayed LinkRequest");
             }
-        }
+            LinkRequestRelay::Duplicate => {
+                note_relay_duplicate(events_tx, from, RelayDupKind::LinkRequest, None)
+            }
+            LinkRequestRelay::HopLimit => {
+                note_relay_hop_limit(events_tx, from, RelayHopKind::LinkRequest)
+            }
+        },
         // SIM-FIND-10: LinkProof and Proof are NO LONGER flooded. Both are replies, and
         // the return path is known for free: the matching LR (Data) passed through us,
         // and we remembered the neighbour. One unicast instead of a broadcast removes
