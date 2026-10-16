@@ -9,12 +9,12 @@ import androidx.compose.runtime.Immutable
  * `WAITING` — `PREKEY-NO-USER-SURFACE`: the direct path did not come together, the offline leg
  * did not assemble, the letter waits for the addressee to come back (up to 7 days). Kept apart from
  * `SENDING` because both states used to be drawn with the same clock: the user could not tell
- * "sending right now" from "waiting a week".
+ * "sending right now" from "waiting a week". TASK-374: a message undelivered for an hour
+ * (`[outbox] waiting_status_after_secs`) reads `WAITING` too, whatever the legs do, until it
+ * is delivered or the queue TTL turns it `FAILED`.
  *
- * It arrives only as a live event: chat history is loaded from `messages.db`,
- * where a waiting row is indistinguishable from a sending one (both `in_flight`) ⇒ after
- * a restart the bubble shows `SENDING` until the node again refuses the offline leg
- * (`OFFLINE-WAIT-NOT-DURABLE`).
+ * It survives a restart: the node marks the row (`waiting_peer_since_ms`,
+ * `OFFLINE-WAIT-NOT-DURABLE`) and history maps the mark to `WAITING`.
  */
 /**
  * `LOCAL` (unit 12) — a note in "Favourites". It did not travel over the wire,

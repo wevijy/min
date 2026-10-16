@@ -1913,3 +1913,26 @@ fn insert_full_with_oversized_attachment_is_an_error() {
         Some(MAX_ATTACH_BYTES)
     );
 }
+
+/// TASK-374: "send again" starts the message afresh, so the waiting mark of
+/// the dead attempt goes with it. Left in place, `history` would read the
+/// revived row as "waiting" from its first second after a restart.
+#[test]
+fn resend_clears_the_waiting_mark() {
+    let store = Store::open_in_memory().unwrap();
+    let id = store
+        .outbox_insert_with_send_id("snd-w", [0xC1; ADDRESS_LEN], b"p", None, b"hi", 1000)
+        .unwrap();
+    store.outbox_set_msg_hash(id, &[7; 16]).unwrap();
+    store.outbox_promote_to_in_flight_until(id, 31_000).unwrap();
+    assert!(store.outbox_mark_waiting_peer(id, 2000).unwrap());
+    store.outbox_mark_dead(id, "expired").unwrap();
+
+    assert_eq!(
+        store.outbox_revive_for_resend("snd-w", 5000).unwrap(),
+        Some(id)
+    );
+    let row = store.outbox_get(id).unwrap().unwrap();
+    assert_eq!(row.status, Status::InFlight);
+    assert_eq!(row.waiting_peer_since_ms, None);
+}

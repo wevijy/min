@@ -136,6 +136,12 @@ pub(super) async fn delivery_tick<T: Transport>(
             );
         }
 
+        // TASK-374: the bubble's verdict for this row, surfaced after the
+        // sends below so that a retry's `Sending` does not take it back. An
+        // old enough row reads "waiting" whatever the legs do; a refused
+        // hand-off says it earlier.
+        let mut waiting = delivery.reads_waiting(row.created_at_ms, now_ms);
+
         // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: no ACK came within the allotted number
         // of repeats ⇒ we also hand the message to the offline leg.
         //
@@ -187,46 +193,13 @@ pub(super) async fn delivery_tick<T: Transport>(
                     reason = why.as_str(),
                     "hand-off to the propagation node not assembled — row stays queued",
                 );
-                // `PREKEY-NO-USER-SURFACE`: the same, outwards. Until this line the state
-                // "the letter is waiting for the addressee" lived only in `debug!` and in the
-                // counter, and the last event remained `Queued`, issued when it was enqueued.
-                //
-                // Emitted on EVERY refusal, not once: events are transient, and the chat
-                // history is rebuilt by the UI from the DB, where a waiting row is
-                // indistinguishable from a sending one (both `in_flight`). A repeat is what
-                // repairs the bubble after an app restart, and its cost is small: a refusal
-                // happens once per attempt of the offline leg (measured: 3 in 45 s), not
-                // once per tick.
-                if let Some(send_id) = row.send_id.clone() {
-                    emit(
-                        events_tx,
-                        NodeEvent::SendReceipt {
-                            send_id,
-                            status: SendStatus::WaitingForPeer,
-                        },
-                    );
-                }
-                // `OFFLINE-WAIT-NOT-DURABLE`: and the same, into the DB.
-                //
-                // The repeat of the event above repairs the bubble while the process is alive;
-                // a restart does not survive it, because there is nothing to survive: the UI
-                // rebuilds history from rows, and there a waiting row is indistinguishable from
-                // a sending one (both `in_flight`). Between the restart and the next attempt
-                // there is the remainder of the backoff, up to 3600 s for a row that has been
-                // lying there, and all that time the bubble shows "sending".
-                //
-                // The mark is idempotent: we land here on EVERY refusal, and "waiting since"
-                // must remain the moment of the FIRST one.
-                if let Err(e) = store.outbox_mark_waiting_peer(row.id, clock.unix_ms_i64()) {
-                    warn!(outbox_id = row.id, error = %e,
-                        "OFFLINE-WAIT: wait mark not written — the bubble will lie after restart");
-                }
-            } else {
+                waiting = true;
+            } else if !waiting {
                 // The reverse transition is the only one that must clear the mark in place:
                 // the hand-off now assembles, the row stays non-terminal, and a left-over mark
                 // would go on saying "waiting for the addressee" about a letter that has
                 // already gone. The other exits are terminal: the read by the pair
-                // (status + mark) screens them out.
+                // (status + mark) screens them out. A row past the waiting age keeps it.
                 if let Err(e) = store.outbox_clear_waiting_peer(row.id) {
                     warn!(outbox_id = row.id, error = %e,
                         "OFFLINE-WAIT: wait mark not cleared — the bubble will stay stuck waiting");
@@ -378,6 +351,9 @@ pub(super) async fn delivery_tick<T: Transport>(
                 needs_establish.push(row.dest_hash);
             }
         }
+        if waiting {
+            surface_waiting_for_peer(&store, &row, clock, events_tx);
+        }
         // Defer in any case: both after resending (we wait for an ACK) and when there is
         // nothing to resend with (the peer is offline, or the frame was reset by a re-key).
         // The backoff grows by `attempts`, so "the peer offline for a week" does not turn
@@ -388,6 +364,51 @@ pub(super) async fn delivery_tick<T: Transport>(
         }
     }
     (store, registry, needs_establish)
+}
+
+/// What the bubble of a waiting row says, live and after a restart: the
+/// `WaitingForPeer` event and the durable mark `history` reads. Called last
+/// for the row in [`delivery_tick`], after any resend, so a retry's `Sending`
+/// does not take the status back (TASK-374).
+fn surface_waiting_for_peer(
+    store: &min_store::Store,
+    row: &min_store::outbox::UnackedRow,
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+) {
+    // `PREKEY-NO-USER-SURFACE`: before this event the state "the letter is
+    // waiting for the addressee" lived only in `debug!` and in the counter, and
+    // the last event remained `Queued`, issued when it was enqueued.
+    //
+    // Emitted on EVERY due tick of a waiting row, not once: events are
+    // transient, and the chat history is rebuilt by the UI from the DB, where a waiting row is
+    // indistinguishable from a sending one (both `in_flight`). A repeat is what
+    // repairs the bubble after an app restart, and its cost is small: a row is
+    // due once per backoff step or redrive, not once per tick.
+    if let Some(send_id) = row.send_id.clone() {
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::WaitingForPeer,
+            },
+        );
+    }
+    // `OFFLINE-WAIT-NOT-DURABLE`: and the same, into the DB.
+    //
+    // The repeat of the event above repairs the bubble while the process is alive;
+    // a restart does not survive it, because there is nothing to survive: the UI
+    // rebuilds history from rows, and there a waiting row is indistinguishable from
+    // a sending one (both `in_flight`). Between the restart and the next attempt
+    // there is the remainder of the backoff, up to 3600 s for a row that has been
+    // lying there, and all that time the bubble shows "sending".
+    //
+    // The mark is idempotent: we land here on EVERY due tick of a waiting row,
+    // and "waiting since" must remain the moment of the FIRST one.
+    if let Err(e) = store.outbox_mark_waiting_peer(row.id, clock.unix_ms_i64()) {
+        warn!(outbox_id = row.id, error = %e,
+            "OFFLINE-WAIT: wait mark not written — the bubble will lie after restart");
+    }
 }
 
 /// MSGR-DELIVERY (SIM-FIND-8): rebuild the message from the queue row afresh and send

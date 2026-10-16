@@ -576,6 +576,13 @@ pub enum RedriveOnAnnounce {
     Off,
 }
 
+/// TASK-374: default `[outbox] waiting_status_after_secs`: 1 hour. A message
+/// undelivered for longer reads "recipient offline, waiting"
+/// (`SendStatus::WaitingForPeer`) until it is delivered or the queue TTL ends
+/// it. Decision 2026-10-16, variant (b); the hour is the maintainer's threshold,
+/// the user named none: a neutral status that early does not alarm.
+pub const DEFAULT_OUTBOX_WAITING_STATUS_AFTER_SECS: u64 = 60 * 60;
+
 /// Configuration of the outbox tick. Period of processing pending rows (retry/resurrect).
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
@@ -597,6 +604,9 @@ pub struct OutboxConfig {
     /// `DELIVERY-REDRIVE-POLICY`: what a peer's announce does with its queue.
     /// See [`RedriveOnAnnounce`].
     pub redrive_on_announce: RedriveOnAnnounce,
+    /// TASK-374: age after which an undelivered message reads "waiting".
+    /// See [`DEFAULT_OUTBOX_WAITING_STATUS_AFTER_SECS`].
+    pub waiting_status_after_secs: u64,
 }
 
 impl Default for OutboxConfig {
@@ -607,6 +617,7 @@ impl Default for OutboxConfig {
             queue_ttl_secs: DEFAULT_OUTBOX_QUEUE_TTL_SECS,
             offline_handoff_after_attempts: DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS,
             redrive_on_announce: DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE,
+            waiting_status_after_secs: DEFAULT_OUTBOX_WAITING_STATUS_AFTER_SECS,
         }
     }
 }

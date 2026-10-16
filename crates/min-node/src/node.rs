@@ -342,6 +342,8 @@ pub(crate) struct DeliveryPolicy {
     offline_handoff_after_attempts: u32,
     /// `DELIVERY-REDRIVE-POLICY`: what a peer's announce does to its queue.
     redrive_on_announce: crate::config::RedriveOnAnnounce,
+    /// TASK-374: age after which an undelivered message reads "waiting".
+    waiting_status_after_ms: i64,
 }
 
 impl DeliveryPolicy {
@@ -351,6 +353,7 @@ impl DeliveryPolicy {
             queue_ttl_ms: (c.queue_ttl_secs as i64).saturating_mul(1000),
             offline_handoff_after_attempts: c.offline_handoff_after_attempts,
             redrive_on_announce: c.redrive_on_announce,
+            waiting_status_after_ms: (c.waiting_status_after_secs as i64).saturating_mul(1000),
         }
     }
 
@@ -362,6 +365,12 @@ impl DeliveryPolicy {
     /// Whether the queue TTL has run out for a row enqueued at `created_at_ms`.
     fn queue_expired(&self, created_at_ms: i64, now_ms: i64) -> bool {
         now_ms.saturating_sub(created_at_ms) >= self.queue_ttl_ms
+    }
+
+    /// TASK-374: whether a row enqueued at `created_at_ms` is old enough to read
+    /// "recipient offline, waiting".
+    fn reads_waiting(&self, created_at_ms: i64, now_ms: i64) -> bool {
+        now_ms.saturating_sub(created_at_ms) >= self.waiting_status_after_ms
     }
 }
 

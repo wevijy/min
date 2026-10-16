@@ -736,6 +736,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     is SendStatus.Delivered -> MsgStatus.DELIVERED
                     is SendStatus.Failed -> MsgStatus.FAILED
                     is SendStatus.WaitingForPeer -> MsgStatus.WAITING
+                    is SendStatus.StoredOnNode -> MsgStatus.STORED_ON_NODE
                     else -> MsgStatus.SENDING
                 }
                 msgMap.values.forEach { list ->

@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use min_node::config::Config;
 use min_node::{NodeEvent, SendStatus};
-use min_packet::{DataPacket, CONTEXT_RATCHET};
 use min_sim::{
     spawn_scenario, KnownPeer, LinkModel, NodeId, Scenario, ScheduledAction, ScheduledEvent,
     SpawnArgs, Topology, Workload,
@@ -29,17 +28,6 @@ const B: NodeId = NodeId(1);
 
 /// The first text, virtual ms; the rest follow a second apart.
 const FIRST_AT_MS: u64 = 10_000;
-
-/// A delivery-ACK frame: a ratchet data packet whose cleartext wrapper flag
-/// byte carries [`min_node::F_DELIVERY_ACK`].
-fn is_delivery_ack(wire: &[u8]) -> bool {
-    DataPacket::from_bytes(wire).is_ok_and(|p| {
-        p.context == CONTEXT_RATCHET
-            && p.encrypted_token
-                .first()
-                .is_some_and(|flags| flags & min_node::F_DELIVERY_ACK != 0)
-    })
-}
 
 fn config(_id: NodeId) -> Config {
     Config::default()
@@ -90,7 +78,7 @@ async fn handshakes(texts: u64, stage: Duration) -> Seen {
         config_fn: &config,
     })
     .expect("spawn");
-    run.net.drop_pkts_from_matching(B, is_delivery_ack);
+    run.net.drop_pkts_from_matching(B, min_sim::is_delivery_ack);
     let mut seen = Seen {
         handshakes: 0,
         received: 0,

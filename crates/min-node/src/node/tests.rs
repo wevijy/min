@@ -2120,6 +2120,7 @@ mod node_helper_tests {
             queue_ttl_secs: 60,
             offline_handoff_after_attempts: 1,
             redrive_on_announce: Default::default(),
+            waiting_status_after_secs: 3600,
         });
         assert_eq!(p.ack_deadline_at(1_000), 31_000);
         assert!(!p.queue_expired(0, 59_999));

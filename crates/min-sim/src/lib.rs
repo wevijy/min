@@ -197,6 +197,6 @@ pub use scenario_file::{
     SCENARIO_SCHEMA_VERSION,
 };
 pub use trace::{
-    PktClass, PktCtx, PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink,
+    is_delivery_ack, PktClass, PktCtx, PktOutcome, SummaryJson, TraceEvent, TraceRecord, TraceSink,
     TransportSummary, SCHEMA_VERSION,
 };

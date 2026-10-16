@@ -271,7 +271,8 @@ impl Store {
     ///
     /// `created_at_ms` is shifted to 'now': the user explicitly asked to
     /// send again, and counting the 7-day TTL from the original moment would mean
-    /// instantly returning 'not delivered' for an expired message. Returns the `id` of
+    /// instantly returning 'not delivered' for an expired message. The waiting mark
+    /// of the old attempt goes for the same reason (TASK-374). Returns the `id` of
     /// the revived row.
     ///
     /// `stored_on_node` is NOT excluded from the ban, and this is a decision, not an oversight:
@@ -282,7 +283,7 @@ impl Store {
     pub fn outbox_revive_for_resend(&self, send_id: &str, now_ms: i64) -> Result<Option<i64>> {
         let n = self.conn.execute(
             "UPDATE outbox SET status = 'in_flight', next_attempt_at_ms = ?2, \
-             created_at_ms = ?2, last_error = NULL \
+             created_at_ms = ?2, last_error = NULL, waiting_peer_since_ms = NULL \
              WHERE send_id = ?1 AND msg_hash IS NOT NULL \
              AND status NOT IN ('delivered_packet', 'delivered_lxmf')",
             params![send_id, now_ms],

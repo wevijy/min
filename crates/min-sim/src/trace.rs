@@ -211,6 +211,19 @@ impl PktCtx {
     }
 }
 
+/// TASK-384: a delivery-ACK frame — a ratchet data packet whose cleartext
+/// wrapper flag byte carries [`min_node::F_DELIVERY_ACK`]. `PktCtx` cannot tell
+/// it apart: every ratchet frame has the same context byte. A predicate for
+/// [`crate::SimNet::drop_pkts_from_matching`].
+pub fn is_delivery_ack(wire: &[u8]) -> bool {
+    min_packet::DataPacket::from_bytes(wire).is_ok_and(|p| {
+        p.context == min_packet::CONTEXT_RATCHET
+            && p.encrypted_token
+                .first()
+                .is_some_and(|flags| flags & min_node::F_DELIVERY_ACK != 0)
+    })
+}
+
 /// Typed trace events. `serde` tags are stable (contract!).
 ///
 /// NB: the edges of the INITIAL topology are raised before the trace sink is connected
