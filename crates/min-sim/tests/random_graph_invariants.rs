@@ -171,10 +171,12 @@ fn offline_recipient_turns_lost_red() {
 /// recipient counts 7 failed ratchet receives and 1 exhausted ratchet
 /// handshake, and Link data is dropped for want of a session (288 times on
 /// node 2, 464 on relay 3). The counters are named in the TASK-364 file;
-/// this test asserts delivery, not them. Ten runs make the arm red with ~97 % odds while the defect
-/// stands. Ignored until it is fixed in min-node.
+/// this test asserts delivery, not them.
+///
+/// TASK-371 named the mechanism: the responder dropped its handshake during
+/// the cut, proved the late WELCOME and discarded it, and the initiator sat
+/// on a one-sided session. On main before the fix 6 of 278 runs were red.
 #[test]
-#[ignore = "red: first contact stalls past a cut, seed 24 (TASK-364 report)"]
 fn seed_24_first_contact_survives_a_cut() {
     for run_no in 0..10 {
         let (obs, violations) = run_seed(24, Arm::default(), SWEEP_LIMITS);

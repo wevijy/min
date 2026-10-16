@@ -220,6 +220,7 @@ impl RatchetRegistry {
                                 welcome_retx: Some(Box::new(WelcomeRetx {
                                     plain: welcome_plain.clone(),
                                     link_id,
+                                    sent_at: self.clock.now(),
                                     last_sent: self.clock.now(),
                                     attempts: 0,
                                     proved: false,

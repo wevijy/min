@@ -119,6 +119,23 @@ pub(super) async fn delivery_tick<T: Transport>(
             continue;
         }
 
+        // TASK-371: the row outlived its ACK window on a session the peer has
+        // never confirmed. A responder that lost its handshake to a cut proves
+        // our late WELCOME and discards it, then refuses every frame of this
+        // session as an unknown link; nothing heals that while the peer has
+        // nothing to send. Dropping the session lets the branch below ask for a
+        // new establish, at the row's backoff. A peer that does hold the
+        // session takes the new BUNDLE as a rotate.
+        let ack_window = Duration::from_millis(delivery.unacked_deadline_ms.max(0) as u64);
+        if registry.welcome_unconfirmed_past(&row.dest_hash, ack_window) {
+            registry.remove(&row.dest_hash);
+            info!(
+                outbox_id = row.id,
+                peer = %hex::encode(row.dest_hash),
+                "TASK-371: session never confirmed by the peer — dropped for a new handshake",
+            );
+        }
+
         // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: no ACK came within the allotted number
         // of repeats ⇒ we also hand the message to the offline leg.
         //

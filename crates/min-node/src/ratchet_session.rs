@@ -105,8 +105,8 @@ fn hs_retransmit_due(now: Instant, last_sent: Instant, attempts: u32) -> bool {
 /// `COLD-START-STALL-UNDER-LOSS`: the stage exhausted its retransmits and its last
 /// window has also passed — there is nothing more to wait for from it.
 ///
-/// Verbatim the same condition by which [`Entry::Established`] drops
-/// `welcome_retx`; here it applies to the handshake itself.
+/// The same window the last WELCOME retransmit of [`Entry::Established`]
+/// waits out; here it applies to the handshake itself.
 /// Why the entry was removed by [`RatchetRegistry::gc_expired`]. The discriminator
 /// is needed not for the report but for the user: `Ttl` — the handshake really did
 /// not complete, an honest `Failed` on screen; `StageExhausted` — the stage gave up,
@@ -434,11 +434,14 @@ struct PendingRekey {
 
 /// SIM-FIND-6: retransmit state of the WELCOME at the Established initiator. WELCOME
 /// is not acked by the protocol — the plain is kept until the first incoming app message
-/// from the peer (possible ONLY after an accepted WELCOME = implicit ack) or until
-/// the attempts run out.
+/// or ACK from the peer (possible ONLY after an accepted WELCOME = implicit ack).
+/// TASK-371: retransmits that end, proved or exhausted, leave it in place as
+/// the mark of an unconfirmed session ([`RatchetRegistry::welcome_unconfirmed_past`]).
 struct WelcomeRetx {
     plain: Vec<u8>,
     link_id: [u8; 16],
+    /// When the WELCOME first went to the wire.
+    sent_at: Instant,
     last_sent: Instant,
     attempts: u32,
     /// TASK-370: the peer proved the Resource that carried this WELCOME. The
@@ -504,8 +507,8 @@ enum Entry {
         /// Rotate-in-progress (see [`PendingRekey`]). `None` = normal mode.
         rekey: Option<Box<PendingRekey>>,
         /// SIM-FIND-6: see [`WelcomeRetx`]. `Some` only for the initiator right
-        /// after sending WELCOME; reset by the first incoming app message
-        /// from the peer or by exhausting the attempts.
+        /// after sending WELCOME; reset by the first incoming app message or
+        /// ACK from the peer.
         welcome_retx: Option<Box<WelcomeRetx>>,
         /// `A-S1-DRIFT-AUTHENTICATED-PATH`: how many app messages in a row did not
         /// decrypt on this session. Any success zeroes it.
@@ -623,6 +626,23 @@ impl RatchetRegistry {
     /// `true` ⇒ there is an Established session with this peer.
     pub fn is_established(&self, peer_dest: &[u8; ADDRESS_LEN]) -> bool {
         matches!(self.entries.get(peer_dest), Some(Entry::Established { .. }))
+    }
+
+    /// TASK-371: our side of the session with the peer is Established, but
+    /// the peer has not shown it has one — no ACK and no app message in the
+    /// `window` since our WELCOME. A responder that dropped its handshake
+    /// before the WELCOME landed proves the Resource and discards it; silence
+    /// is the only sign the initiator gets that the session is one-sided.
+    pub fn welcome_unconfirmed_past(
+        &self,
+        peer_dest: &[u8; ADDRESS_LEN],
+        window: Duration,
+    ) -> bool {
+        matches!(
+            self.entries.get(peer_dest),
+            Some(Entry::Established { welcome_retx: Some(w), .. })
+                if self.clock.now().saturating_duration_since(w.sent_at) >= window
+        )
     }
 
     /// MSGR-DELIVERY (SIM-FIND-8): `link_id` of the live Established session with the peer.
@@ -1186,29 +1206,21 @@ impl RatchetRegistry {
                     *hs_attempts += 1;
                     *last_hs_sent = now;
                 }
+                // TASK-371: the end of the retransmits confirms nothing. A
+                // responder that dropped its handshake during a cut proves the
+                // late WELCOME and discards it, so the entry stays as the mark
+                // that the peer has not answered yet.
                 Entry::Established {
-                    welcome_retx: retx @ Some(_),
+                    welcome_retx: Some(w),
                     ..
-                } => {
-                    let w = retx.as_mut().expect("guard @ Some");
-                    if !w.proved && hs_retransmit_due(now, w.last_sent, w.attempts) {
-                        acts.push(RatchetAction::SendOnLink {
-                            link_id: w.link_id,
-                            wrapper_flags: F_MLS_HANDSHAKE,
-                            plain: w.plain.clone(),
-                        });
-                        w.attempts += 1;
-                        w.last_sent = now;
-                    }
-                    // Attempts exhausted — we stop holding the plain (the peer
-                    // recovers via the re-bundle/rotate path on its next
-                    // send).
-                    if (w.proved || w.attempts >= HS_RETRANSMIT_MAX_ATTEMPTS)
-                        && now.saturating_duration_since(w.last_sent)
-                            >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
-                    {
-                        *retx = None;
-                    }
+                } if !w.proved && hs_retransmit_due(now, w.last_sent, w.attempts) => {
+                    acts.push(RatchetAction::SendOnLink {
+                        link_id: w.link_id,
+                        wrapper_flags: F_MLS_HANDSHAKE,
+                        plain: w.plain.clone(),
+                    });
+                    w.attempts += 1;
+                    w.last_sent = now;
                 }
                 _ => {}
             }
