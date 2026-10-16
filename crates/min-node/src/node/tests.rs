@@ -4779,6 +4779,93 @@ mod delivery_tick_establish_tests {
         );
     }
 
+    /// TASK-371: a due row on a session whose WELCOME went out `elapsed` ago
+    /// and was never answered. Returns whether the session survived the
+    /// tick, the peers the tick named, and the peers a second tick at once
+    /// named.
+    async fn unconfirmed_session_after(
+        elapsed: std::time::Duration,
+    ) -> (bool, Vec<[u8; ADDRESS_LEN]>, Vec<[u8; ADDRESS_LEN]>) {
+        let me = PrivateIdentity::generate();
+        let peer = PrivateIdentity::generate();
+        let my_dest = delivery_dest(&me);
+        let peer_dest = delivery_dest(&peer);
+        let mut registry = super::group_meta_resource_push::established_sender(
+            &me,
+            my_dest,
+            me.public().sign_pub_bytes(),
+            &peer,
+            peer_dest,
+            peer.public().sign_pub_bytes(),
+            [0x37; 16],
+            [0x73; 64],
+        );
+        let clock = Clock::virtual_paused(1_700_000_000_000);
+        registry.set_clock(clock);
+        tokio::time::advance(elapsed).await;
+
+        let now_ms = clock.unix_ms_i64();
+        let store = min_store::Store::open_in_memory().unwrap();
+        let outbox_id = store.outbox_insert(peer_dest, b"body", now_ms).unwrap();
+        assert!(store
+            .outbox_promote_to_in_flight_until(outbox_id, now_ms - 1_000)
+            .unwrap());
+
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(64);
+        let sink = Some(EventSink::test(etx));
+        let mut state = minimal_state(my_dest);
+        let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+        let policy = DeliveryPolicy::from_config(&crate::config::OutboxConfig::default());
+        let mut ticks = Vec::new();
+        let mut held = (store, registry);
+        for _ in 0..2 {
+            let (store, registry, needs) = delivery_tick(
+                clock,
+                policy,
+                true,
+                &me,
+                &my_lxmf_dest,
+                held.0,
+                held.1,
+                &SilentTransport,
+                &sink,
+                &crate::config::PropagationConfig::default(),
+                &mut state,
+            )
+            .await;
+            ticks.push((registry.is_established(&peer_dest), needs));
+            held = (store, registry);
+        }
+        let (established, first) = ticks.remove(0);
+        (established, first, ticks.remove(0).1)
+    }
+
+    /// TASK-371, seed 24: the responder lost its handshake to a cut and
+    /// refused every frame of the session for 240 s. A row that outlives
+    /// its ACK window on a session the peer never confirmed drops it and
+    /// names the peer for a new establish — once per backoff, not per tick.
+    #[tokio::test(start_paused = true)]
+    async fn unconfirmed_session_past_the_ack_window_is_reestablished() {
+        let (established, first, second) =
+            unconfirmed_session_after(std::time::Duration::from_secs(40)).await;
+        assert!(!established, "the one-sided session must be dropped");
+        assert_eq!(first.len(), 1, "the peer is named for a new establish");
+        assert!(
+            second.is_empty(),
+            "the row's backoff paces the next attempt, not the tick"
+        );
+    }
+
+    /// The control arm: a WELCOME younger than the ACK window is still in
+    /// flight, and its session is left alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_fresh_unconfirmed_session_is_left_alone() {
+        let (established, first, _) =
+            unconfirmed_session_after(std::time::Duration::from_secs(20)).await;
+        assert!(established, "a WELCOME inside its window is not suspect");
+        assert!(first.is_empty());
+    }
+
     // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER ────────────────────────────
 
     /// Run the delivery tick over one overdue row, behind which there is exactly

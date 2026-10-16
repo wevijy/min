@@ -3408,3 +3408,172 @@ fn a_delivery_ack_ends_the_welcome_retransmit() {
         "ACK ends it"
     );
 }
+
+/// TASK-371, the mechanism of seed 24: the responder drops its handshake
+/// during a cut, the WELCOME lands late, is proved and discarded. The
+/// initiator's retransmits end on the proof, and before the fix the mark of
+/// an unconfirmed WELCOME went with them: the session looked confirmed
+/// while the peer refused every frame of it.
+#[test]
+fn a_proved_welcome_stays_unconfirmed_until_the_peer_answers() {
+    use sha2::Digest as _;
+    let mut alice = side();
+    let mut bob = side();
+    let (link_id, link_key) = ([0x71u8; 16], [0x17u8; 64]);
+    alice
+        .reg
+        .start_initiator(bob.dest, &alice.pid)
+        .expect("start");
+    let acts = alice
+        .reg
+        .on_link_established_as_initiator(bob.dest, link_id)
+        .expect("lp");
+    let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+        panic!()
+    };
+    let wire = wrap_for_ratchet(
+        bundle,
+        &link_id,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_HANDSHAKE,
+        &link_key,
+    );
+    let racts = bob
+        .reg
+        .on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            Some(alice.dest),
+            &bob.pid,
+            lookup_for(&alice),
+            &mut bob.store,
+        )
+        .expect("bundle");
+    let RatchetAction::SendOnLink {
+        plain: response, ..
+    } = &racts[0]
+    else {
+        panic!()
+    };
+    let wire = wrap_for_ratchet(
+        response,
+        &link_id,
+        min_crypto::LINK_DIR_RESPONDER,
+        F_MLS_HANDSHAKE,
+        &link_key,
+    );
+    let iacts = alice
+        .reg
+        .on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_RESPONDER,
+            &wire,
+            Some(bob.dest),
+            &alice.pid,
+            lookup_for(&bob),
+            &mut alice.store,
+        )
+        .expect("response");
+    let RatchetAction::SendOnLink { plain: welcome, .. } = &iacts[0] else {
+        panic!()
+    };
+    // The responder's stage ran out during the cut.
+    bob.reg.remove(&alice.dest);
+    let digest = <[u8; 32]>::from(sha2::Sha256::digest(wrap_handshake_resource(welcome)));
+    alice.reg.on_stage_resource_proved(link_id, &digest);
+    let far = Instant::now() + Duration::from_secs(120);
+    assert!(
+        alice.reg.tick_retransmits(far).is_empty(),
+        "a proved WELCOME is not sent again"
+    );
+    assert!(alice.reg.is_established(&bob.dest));
+    assert!(
+        alice
+            .reg
+            .welcome_unconfirmed_past(&bob.dest, Duration::ZERO),
+        "the end of the retransmits must not read as the peer's confirmation"
+    );
+    assert!(
+        !alice
+            .reg
+            .welcome_unconfirmed_past(&bob.dest, Duration::from_secs(3600)),
+        "a WELCOME younger than the window is not yet suspect"
+    );
+}
+
+/// TASK-371, the arm where only the ACK was lost: the responder holds the
+/// session, the initiator drops its side after the ACK window and starts
+/// over on the same Link. The responder takes the new BUNDLE as a rotate,
+/// the pair converges, and a message on the new session opens exactly once.
+#[test]
+fn a_dropped_unconfirmed_session_rotates_with_a_responder_that_holds_it() {
+    let mut alice = side();
+    let mut bob = side();
+    let (link_id, link_key) = ([0x72u8; 16], [0x27u8; 64]);
+    run_handshake(&mut alice, &mut bob, link_id, link_key);
+    assert!(
+        alice
+            .reg
+            .welcome_unconfirmed_past(&bob.dest, Duration::ZERO),
+        "no answer from Bob yet"
+    );
+
+    alice.reg.remove(&bob.dest);
+    run_handshake(&mut alice, &mut bob, link_id, link_key);
+
+    let RatchetAction::SendOnLink { plain: ct, .. } = alice
+        .reg
+        .encrypt_app(&bob.dest, b"after-rotate", &mut alice.store)
+        .expect("encrypt")
+    else {
+        panic!()
+    };
+    let wire = wrap_for_ratchet(
+        &ct,
+        &link_id,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_APP_MESSAGE,
+        &link_key,
+    );
+    let mut opened = 0;
+    for _ in 0..2 {
+        let delivered = bob.reg.on_link_message(
+            link_id,
+            link_key,
+            min_crypto::LINK_DIR_INITIATOR,
+            &wire,
+            Some(alice.dest),
+            &bob.pid,
+            lookup_for(&alice),
+            &mut bob.store,
+        );
+        if let Ok(acts) = delivered {
+            opened += acts
+                .iter()
+                .filter(|a| {
+                    matches!(a, RatchetAction::DecryptedApp { plaintext, .. }
+                        if plaintext.as_slice() == b"after-rotate")
+                })
+                .count();
+        }
+    }
+    assert_eq!(opened, 1, "the copy must not open a second time");
+
+    exchange(
+        &mut bob,
+        &mut alice,
+        link_id,
+        link_key,
+        min_crypto::LINK_DIR_RESPONDER,
+        b"bob-answers",
+    );
+    assert!(
+        !alice
+            .reg
+            .welcome_unconfirmed_past(&bob.dest, Duration::ZERO),
+        "the peer's app message confirms the session"
+    );
+}
