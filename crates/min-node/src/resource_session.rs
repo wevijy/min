@@ -25,6 +25,7 @@ use min_packet::resource::{
 use min_resource::consts::{MAX_PROOF_KNOCKS, SDU};
 use min_resource::receiver::{AssembleOutcome, PartOutcome, ProofEcho, ResourceReceiver, RxTick};
 use min_resource::sender::{ResourceSender, SenderError, TxTick};
+use sha2::Digest as _;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use zeroize::Zeroizing;
@@ -267,6 +268,9 @@ pub struct ResourceRouteOutcome {
     /// `GROUP-META-RESOURCE-UNTRACKED`: a watched send was proved by its
     /// receiver — the token it was started with.
     pub delivered_watched: Option<[u8; WATCH_TOKEN_LEN]>,
+    /// TASK-370: a handshake stage ([`ResourceLinkContext::start_send_stage`])
+    /// was proved by its receiver — SHA-256 of the bytes it carried.
+    pub delivered_stage: Option<[u8; 32]>,
     /// PKT-F8: the receiver rejected the outgoing Resource (`RESOURCE_RCL`) —
     /// `(send_id, outbox_id)` for the same `fail_upload_attempt` by which
     /// a timeout failure is already handled (`ResourceContextTick::failed`).
@@ -353,9 +357,10 @@ pub struct ResourceLinkContext {
     /// handshake stage was in flight; they start once none is left.
     outgoing_pending: VecDeque<PendingOutgoing>,
     /// `STAGE-OVERTAKEN-BY-BODY`: resource hashes of the handshake stages
-    /// sent on this Link ([`Self::start_send_stage`]). Pruned against
+    /// sent on this Link ([`Self::start_send_stage`]), each with SHA-256 of
+    /// its bytes for [`ResourceRouteOutcome::delivered_stage`]. Pruned against
     /// `state.outgoing`, so a finished or failed stage needs no removal.
-    outgoing_stages: std::collections::HashSet<Vec<u8>>,
+    outgoing_stages: HashMap<Vec<u8>, [u8; 32]>,
     /// `LINK-PQ-UPGRADE`: set while the Link upgrades (§3.6 I2); `None` on
     /// every other Link, where the context behaves as before.
     upgrade_gate: Option<UpgradeGate>,
@@ -497,7 +502,7 @@ impl ResourceLinkContext {
             link_id,
             role,
             outgoing_pending: VecDeque::new(),
-            outgoing_stages: std::collections::HashSet::new(),
+            outgoing_stages: HashMap::new(),
             upgrade_gate: None,
             seen: SeenNonces::default(),
         }
@@ -507,7 +512,7 @@ impl ResourceLinkContext {
     /// on this Link.
     fn stage_in_flight(&mut self) -> bool {
         let live = &self.state.outgoing;
-        self.outgoing_stages.retain(|h| live.contains_key(h));
+        self.outgoing_stages.retain(|h, _| live.contains_key(h));
         !self.outgoing_stages.is_empty()
     }
 
@@ -559,7 +564,8 @@ impl ResourceLinkContext {
                     self.outgoing_watched.insert(rhash.clone(), token);
                 }
                 if stage {
-                    self.outgoing_stages.insert(rhash);
+                    self.outgoing_stages
+                        .insert(rhash, sha2::Sha256::digest(&data).into());
                 }
                 adv
             }),
@@ -979,7 +985,8 @@ impl ResourceLinkContext {
             self.outgoing_watched.insert(rhash.clone(), token);
         }
         if stage {
-            self.outgoing_stages.insert(rhash);
+            self.outgoing_stages
+                .insert(rhash, sha2::Sha256::digest(data).into());
         }
         Ok(Some((ctx, self.outer_seal(&adv_plain))))
     }
@@ -1110,6 +1117,7 @@ impl ResourceLinkContext {
             out.delivered = self.outgoing_ids.remove(&rh);
             out.delivered_delivery = self.outgoing_delivery.remove(&rh);
             out.delivered_watched = self.outgoing_watched.remove(&rh);
+            out.delivered_stage = self.outgoing_stages.remove(&rh);
         }
         // PKT-F8: the same rhash → (send_id, outbox_id) mapping as for
         // `delivered`/`failed`, only the outcome is reversed. The delivery binding

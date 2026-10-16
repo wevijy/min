@@ -57,6 +57,7 @@
 
 use min_identity::ADDRESS_LEN;
 use min_packet::LINK_ID_LEN;
+use sha2::Digest as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -440,6 +441,10 @@ struct WelcomeRetx {
     link_id: [u8; 16],
     last_sent: Instant,
     attempts: u32,
+    /// TASK-370: the peer proved the Resource that carried this WELCOME. The
+    /// timer stops re-sending it; a duplicate RESPONSE still does, since that
+    /// one says the peer has no WELCOME.
+    proved: bool,
 }
 
 /// State of one 1:1 session with a specific peer.
@@ -1112,6 +1117,30 @@ impl RatchetRegistry {
         })
     }
 
+    /// TASK-370: the handshake stage whose bytes hash to `stage_digest` was
+    /// sent as a Resource on `link_id` and its receiver proved it. A WELCOME
+    /// is the last stage — no reply ends its retransmit, so without this only
+    /// the peer's first app message or ACK did, and a proved WELCOME went out
+    /// again. BUNDLE and RESPONSE stop on the peer's next stage and are left
+    /// as they are: a proved BUNDLE may still be dropped by the ANNOUNCE-A4
+    /// gate, which counts on its retransmit.
+    pub fn on_stage_resource_proved(&mut self, link_id: [u8; 16], stage_digest: &[u8; 32]) {
+        for entry in self.entries.values_mut() {
+            if let Entry::Established {
+                welcome_retx: Some(w),
+                ..
+            } = entry
+            {
+                if w.link_id == link_id
+                    && <[u8; 32]>::from(sha2::Sha256::digest(wrap_handshake_resource(&w.plain)))
+                        == *stage_digest
+                {
+                    w.proved = true;
+                }
+            }
+        }
+    }
+
     /// GC: returns the `Vec<dest_hash>` of Pending sessions whose `started_at`
     /// is older than [`RATCHET_PENDING_TTL`]. The caller emits `SecureSessionFailed`
     /// for each one.
@@ -1159,7 +1188,7 @@ impl RatchetRegistry {
                     ..
                 } => {
                     let w = retx.as_mut().expect("guard @ Some");
-                    if hs_retransmit_due(now, w.last_sent, w.attempts) {
+                    if !w.proved && hs_retransmit_due(now, w.last_sent, w.attempts) {
                         acts.push(RatchetAction::SendOnLink {
                             link_id: w.link_id,
                             wrapper_flags: F_MLS_HANDSHAKE,
@@ -1171,7 +1200,7 @@ impl RatchetRegistry {
                     // Attempts exhausted — we stop holding the plain (the peer
                     // recovers via the re-bundle/rotate path on its next
                     // send).
-                    if w.attempts >= HS_RETRANSMIT_MAX_ATTEMPTS
+                    if (w.proved || w.attempts >= HS_RETRANSMIT_MAX_ATTEMPTS)
                         && now.saturating_duration_since(w.last_sent)
                             >= HS_RETRANSMIT_BASE * (1u32 << (HS_RETRANSMIT_MAX_ATTEMPTS - 1))
                     {

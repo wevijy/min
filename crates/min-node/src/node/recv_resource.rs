@@ -1445,6 +1445,12 @@ pub(super) async fn on_resource_data<T: Transport>(
             sink.set_unproven_bytes(state.pairs.proofs.bytes());
         }
     }
+    // TASK-370: a proved WELCOME stops its handshake retransmit.
+    if let Some(digest) = r.delivered_stage {
+        state
+            .ratchet_registry
+            .on_stage_resource_proved(link_id, &digest);
+    }
     // P2-A.2 delete-on-proof: Resource-proof
     // the addressee's delivery envelope → we remove
     // the stored record (not earlier). A separate
