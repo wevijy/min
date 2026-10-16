@@ -222,6 +222,7 @@ impl RatchetRegistry {
                                     link_id,
                                     last_sent: self.clock.now(),
                                     attempts: 0,
+                                    proved: false,
                                 })),
                                 decrypt_failures: 0,
                                 opened: VecDeque::new(),

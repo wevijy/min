@@ -463,8 +463,9 @@ fn autosync_runs_again_only_after_the_path_to_the_node_was_lost() {
 /// `BOOT-SYNC-FAILURE-NEVER-RETRIED`: the start-of-session sync fails while
 /// the path to the node stays known, and the client retries it on its own.
 ///
-/// C goes offline 2 ms into the run, right after A's first sync raised its
-/// Link (1 ms, measured 2026-10-05), and returns at 15 s. A keeps C's path
+/// C goes offline 3 ms into the run, right after A's first sync raised its
+/// Link (1 ms, measured 2026-10-05; 2 ms since the first self-announce is
+/// drawn from a start window, TASK-369), and returns at 15 s. A keeps C's path
 /// (default TTL), so C's later announces do not "open" it, and no trigger
 /// existed for a second sync.
 ///
@@ -478,7 +479,7 @@ fn a_failed_start_of_session_sync_is_retried_while_the_path_lives() {
     use min_node::sync_debt::SYNC_RETRY_BASE;
     use min_sim::{ScheduledAction, ScheduledEvent};
 
-    const NODE_OFFLINE_MS: u64 = 2;
+    const NODE_OFFLINE_MS: u64 = 3;
     const NODE_ONLINE_MS: u64 = 15_000;
     let mut loaded = load_scenario_str(SCENARIO).expect("scenario parses");
     loaded.scenario.schedule.push(ScheduledEvent {

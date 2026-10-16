@@ -578,24 +578,25 @@ async fn propagation_node_announces_both_delivery_and_propagation_dests() {
         .await
     });
 
-    // The first announce_tick fires immediately; wait one more cycle for reliability.
-    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 2 of 3 fail — it guards.
-    tokio::time::sleep(Duration::from_millis(1300)).await;
-    cancel.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
-
+    // The first announce goes at a random moment of a 2 s window (TASK-369),
+    // so wait for both cards rather than a fixed sleep: 1.3 s, sized for an
+    // immediate first tick, missed it in 7 of 20 runs.
     let mut saw_delivery = false;
     let mut saw_propagation = false;
-    while let Ok(raw) = sent_rx.try_recv() {
-        if let Ok(ann) = AnnouncePacket::from_bytes(&raw) {
-            if ann.destination_hash == lxmf_hash {
-                saw_delivery = true;
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(raw) = sent_rx.recv().await {
+            if let Ok(ann) = AnnouncePacket::from_bytes(&raw) {
+                saw_delivery |= ann.destination_hash == lxmf_hash;
+                saw_propagation |= ann.destination_hash == prop_hash;
             }
-            if ann.destination_hash == prop_hash {
-                saw_propagation = true;
+            if saw_delivery && saw_propagation {
+                break;
             }
         }
-    }
+    })
+    .await;
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
     assert!(saw_delivery, "the node must announce lxmf.delivery");
     assert!(
         saw_propagation,

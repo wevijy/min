@@ -191,6 +191,14 @@ const GROUP_PENDING_TICK: Duration = Duration::from_secs(60);
 /// receptions on BLE and 70 % at 50 kbit/s with the air ~0 % busy.
 pub(super) const SELF_ANNOUNCE_JITTER_PERCENT: u64 = 10;
 
+/// The window the node's first self-announce is drawn from (`ANNOUNCE-START-WINDOW`).
+/// Nodes that start together (a crowd switched on, a shared Doze wake-up) sent
+/// the first announce in the same instant, and with the per-tick shift in place
+/// that first round was the whole remaining collision rate: `announce_storm`, 20
+/// nodes, 240 s, 3 seeds — 8.2 % → 0.0 % on BLE, 23.4 % → 0.0 % at 50 kbit/s
+/// (TASK-369). Two seconds stays well under the first contact a user waits for.
+pub(super) const SELF_ANNOUNCE_START_WINDOW: Duration = Duration::from_secs(2);
+
 /// The configured interval of the node's own announce.
 pub(super) fn self_announce_interval(config: &Config) -> Duration {
     Duration::from_secs(config.announce.self_interval_secs)
@@ -226,6 +234,19 @@ pub(super) fn self_announce_rng(config: &Config) -> StdRng {
 pub(super) fn next_self_announce_at(interval: Duration, rng: &mut StdRng) -> tokio::time::Instant {
     let roll = self_announce_roll(rng, 2 * self_announce_jitter_ms(interval));
     tokio::time::Instant::now() + Duration::from_millis(self_announce_next_ms(interval, roll))
+}
+
+/// The delay of the first self-announce, `roll_ms` clamped to the start window.
+pub(super) fn self_announce_first_ms(roll_ms: u64) -> u64 {
+    roll_ms.min(SELF_ANNOUNCE_START_WINDOW.as_millis() as u64)
+}
+
+/// A draw of the first self-announce delay over `0..=window`, in milliseconds.
+pub(super) fn self_announce_first_roll(rng: &mut StdRng) -> u64 {
+    self_announce_first_ms(self_announce_roll(
+        rng,
+        SELF_ANNOUNCE_START_WINDOW.as_millis() as u64,
+    ))
 }
 
 fn self_announce_roll(rng: &mut StdRng, span_ms: u64) -> u64 {
@@ -272,11 +293,12 @@ impl LoopTimers {
         //
         // `BLE-CROWD-COLLISIONS`: a moving deadline with a random shift instead of
         // an `Interval`, see [`SELF_ANNOUNCE_JITTER_PERCENT`]. The first announce
-        // still goes at once. A delayed one used to refuse a first contact whose
-        // PQ upgrade came before the sender's announce; TASK-365 fixed that, so
-        // a start window is now a choice, not a hazard.
-        let announce_rng = self_announce_rng(config);
-        let announce_at = tokio::time::Instant::now();
+        // goes at a random moment of [`SELF_ANNOUNCE_START_WINDOW`]. A delayed one
+        // used to refuse a first contact whose PQ upgrade came before the
+        // sender's announce; TASK-365 fixed that.
+        let mut announce_rng = self_announce_rng(config);
+        let announce_at = tokio::time::Instant::now()
+            + Duration::from_millis(self_announce_first_roll(&mut announce_rng));
         let watchdog_tick = tokio::time::interval(WATCHDOG_MAX_SLEEP);
 
         // PKT-F7: the Resource watchdog is a SEPARATE timer (see the docs at

@@ -808,8 +808,9 @@ fn tick_retransmits_recovers_lost_response_and_welcome() {
     assert!(matches!(alice_acts[0], RatchetAction::SendOnLink { .. }));
     assert!(alice.is_established(&bob_dest));
 
-    // WELCOME retransmit from alice — bob completes on it.
-    let wretx = alice.tick_retransmits(now + HS_RETRANSMIT_BASE * 2);
+    // WELCOME retransmit from alice — bob completes on it. The WELCOME was
+    // armed after `now`, so its deadline is taken afresh.
+    let wretx = alice.tick_retransmits(Instant::now() + HS_RETRANSMIT_BASE * 2);
     assert_eq!(wretx.len(), 1, "WELCOME must be relayed");
     let RatchetAction::SendOnLink {
         plain: welcome_plain,
@@ -3365,12 +3366,14 @@ fn delivery_ack_frame_at_the_cap_is_relayable() {
 #[test]
 fn a_delivery_ack_ends_the_welcome_retransmit() {
     let (lid, key) = ([0x11u8; 16], [0x22u8; 64]);
-    let later = Instant::now() + HS_RETRANSMIT_BASE * 2;
+    // Taken after the handshake: one slower than the base under load left
+    // the control's WELCOME not yet due, and the ACK arm green for free.
+    let later = || Instant::now() + HS_RETRANSMIT_BASE * 2;
 
     let (mut alice, mut bob) = (side(), side());
     run_handshake(&mut alice, &mut bob, lid, key);
     assert_eq!(
-        alice.reg.tick_retransmits(later).len(),
+        alice.reg.tick_retransmits(later()).len(),
         1,
         "control resends"
     );
@@ -3378,5 +3381,8 @@ fn a_delivery_ack_ends_the_welcome_retransmit() {
     let (mut alice, mut bob) = (side(), side());
     run_handshake(&mut alice, &mut bob, lid, key);
     deliver_acks(&mut alice, &bob, lid, key, &[[0x01u8; DELIVERY_ACK_LEN]]).expect("ack");
-    assert!(alice.reg.tick_retransmits(later).is_empty(), "ACK ends it");
+    assert!(
+        alice.reg.tick_retransmits(later()).is_empty(),
+        "ACK ends it"
+    );
 }

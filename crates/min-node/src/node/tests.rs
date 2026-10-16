@@ -12471,6 +12471,166 @@ mod bundle_relay_node_tests {
         super::on_kp_req_retry(clock, &alice_me, &alice.out, &alice.sink, &mut alice.state).await;
         assert_eq!(started(&alice), 1, "B is asked again");
     }
+
+    /// TASK-370: a WELCOME that went as a Resource and came back proved is
+    /// delivered — the handshake retransmit must not send it again. Before the
+    /// fix only the peer's decrypt or delivery ACK cleared it, so a body that
+    /// left later than the retransmit tick let a second WELCOME onto the air
+    /// (`res_serialize_contention`, 18 of 20 runs with TASK-369's window).
+    #[tokio::test]
+    async fn a_welcome_proved_by_its_resource_is_not_retransmitted() {
+        use crate::ratchet_session::{RatchetAction, RatchetRegistry, HS_RETRANSMIT_BASE};
+        use min_crypto::wrapper::flags::F_MLS_HANDSHAKE;
+        const CHAT_LINK: [u8; 16] = [0x53; 16];
+
+        let mut alice = Node::new(false);
+        let alice_me = Arc::clone(&alice.me);
+        let alice_dest = alice.dest.hash;
+        let alice_pub = alice_me.public().sign_pub_bytes();
+        let (bob_me, bob_dest) = identity();
+        let bob_dest = bob_dest.hash;
+        let bob_pub = bob_me.public().sign_pub_bytes();
+        alice.link_as(
+            CHAT_LINK,
+            crate::link::state::LinkTargetKind::Delivery,
+            Some((&bob_me, bob_dest)),
+            crate::link::state::LinkRole::Initiator,
+        );
+        let mut bob = RatchetRegistry::new(bob_dest);
+        let mut bob_store = min_store::Store::open_in_memory().unwrap();
+        let send_plain = |acts: &[RatchetAction]| match &acts[0] {
+            RatchetAction::SendOnLink {
+                wrapper_flags,
+                plain,
+                ..
+            } => (*wrapper_flags, plain.clone()),
+            other => panic!("expected a stage to send, got {other:?}"),
+        };
+
+        let registry = &mut alice.state.ratchet_registry;
+        registry.start_initiator(bob_dest, &alice_me).unwrap();
+        let (_, bundle) = send_plain(
+            &registry
+                .on_link_established_as_initiator(bob_dest, CHAT_LINK)
+                .unwrap(),
+        );
+        let wire = wrap_for_ratchet(
+            &bundle,
+            &CHAT_LINK,
+            min_crypto::LINK_DIR_INITIATOR,
+            F_MLS_HANDSHAKE,
+            &KEY,
+        );
+        let (_, response) = send_plain(
+            &bob.on_link_message(
+                CHAT_LINK,
+                KEY,
+                min_crypto::LINK_DIR_INITIATOR,
+                &wire,
+                Some(alice_dest),
+                &bob_me,
+                move |d: &[u8; ADDRESS_LEN]| (*d == alice_dest).then_some(alice_pub),
+                &mut bob_store,
+            )
+            .unwrap(),
+        );
+        let wire = wrap_for_ratchet(
+            &response,
+            &CHAT_LINK,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &KEY,
+        );
+        let (flags, welcome) = send_plain(
+            &alice
+                .state
+                .ratchet_registry
+                .on_link_message(
+                    CHAT_LINK,
+                    KEY,
+                    min_crypto::LINK_DIR_RESPONDER,
+                    &wire,
+                    Some(bob_dest),
+                    &alice_me,
+                    move |d: &[u8; ADDRESS_LEN]| (*d == bob_dest).then_some(bob_pub),
+                    &mut alice.state.store,
+                )
+                .unwrap(),
+        );
+        assert!(
+            super::ratchet_link::oversized_handshake_stage(flags, &welcome),
+            "scene: the WELCOME goes as a Resource"
+        );
+        // A proof of some other stage on this Link leaves the WELCOME armed.
+        alice
+            .state
+            .ratchet_registry
+            .on_stage_resource_proved(CHAT_LINK, &[0; 32]);
+        assert_eq!(
+            alice
+                .state
+                .ratchet_registry
+                .tick_retransmits(std::time::Instant::now() + HS_RETRANSMIT_BASE * 2)
+                .len(),
+            1,
+            "a foreign proof silenced the WELCOME"
+        );
+
+        super::ratchet_link::send_ratchet_stage(
+            &alice.out,
+            &mut alice.state.resources.resource_links,
+            CHAT_LINK,
+            min_crypto::LINK_DIR_INITIATOR,
+            flags,
+            &welcome,
+            &KEY,
+        )
+        .await;
+        let mut bob_end =
+            ResourceLinkContext::new(KEY, CHAT_LINK, crate::link::state::LinkRole::Responder);
+        let assembled = alice.pump(CHAT_LINK, &mut bob_end, Vec::new()).await;
+        assert_eq!(
+            assembled.len(),
+            1,
+            "Bob assembled the WELCOME and proved it"
+        );
+
+        // A duplicate RESPONSE still says Bob has no WELCOME: re-send it.
+        let wire = wrap_for_ratchet(
+            &response,
+            &CHAT_LINK,
+            min_crypto::LINK_DIR_RESPONDER,
+            F_MLS_HANDSHAKE,
+            &KEY,
+        );
+        let (_, again) = send_plain(
+            &alice
+                .state
+                .ratchet_registry
+                .on_link_message(
+                    CHAT_LINK,
+                    KEY,
+                    min_crypto::LINK_DIR_RESPONDER,
+                    &wire,
+                    Some(bob_dest),
+                    &alice_me,
+                    move |d: &[u8; ADDRESS_LEN]| (*d == bob_dest).then_some(bob_pub),
+                    &mut alice.state.store,
+                )
+                .unwrap(),
+        );
+        assert_eq!(again, welcome, "a duplicate RESPONSE re-sends the WELCOME");
+
+        let later = std::time::Instant::now() + HS_RETRANSMIT_BASE * 8;
+        assert!(
+            alice
+                .state
+                .ratchet_registry
+                .tick_retransmits(later)
+                .is_empty(),
+            "a WELCOME its Resource proved went out again"
+        );
+    }
 }
 
 /// TASK-167 row E: a store that does not open says which file, as a field
