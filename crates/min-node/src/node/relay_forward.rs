@@ -312,7 +312,26 @@ pub(super) async fn relay_packet<T: Transport>(
                         ?from, target = %hex::encode(pr.target_hash),
                         "relay: path-request burst from a neighbour, drop"
                     );
+                } else if matches!(
+                    crate::relay::path_answer_from_table(
+                        pr,
+                        path_table.get(&pr.target_hash),
+                        relay.our_transport_id,
+                    ),
+                    crate::relay::PathAnswer::Send(_)
+                ) {
+                    // TASK-381: we answer it from our table (PKT-F15, `recv.rs`),
+                    // so the request stops here, as in RNS
+                    // (`Transport.py:2933`, the "path is known" branch).
+                    tracing::trace!(
+                        ?from, target = %hex::encode(pr.target_hash),
+                        "relay: path known, the request is answered, not passed on"
+                    );
                 } else if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
+                    // TASK-376: with no card of the target to answer from, we
+                    // remember who asked; the card that comes back goes to it
+                    // (`recv_announce::answer_waiting_path_request`).
+                    relay.discovery.record(pr.target_hash, from, now);
                     let n = transport.broadcast_except(from, r.to_bytes()).await;
                     tracing::debug!(
                         ?from, target = %hex::encode(pr.target_hash),

@@ -31,6 +31,10 @@
 //!   right to cancel the answer |
 //! | `genuine` | a fresh genuine announce of the victim | 0 — cancellation by a valid
 //!   announce must work |
+//! | `own` | the victim's own card, not relayed | 1 — it reaches one hop only (TASK-376) |
+//!
+//! The forged and genuine cards come relayed (`transport_id` set): only such a
+//! copy cancels, as in RNS (`Transport.py:1700-1722`).
 //!
 //! The `genuine` arm here is load-bearing, not "for completeness": without it the fix
 //! "never cancel" would pass the first two arms.
@@ -42,7 +46,7 @@ use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use min_identity::{Destination, PrivateIdentity};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::Config;
 use min_node::{node_loop, EventSink, NodeContext, NodeEvent};
 use min_packet::{AnnouncePacket, PathRequest};
@@ -57,6 +61,17 @@ enum InGrace {
     Nothing,
     ForgedCard,
     GenuineCard,
+    OwnCard,
+}
+
+/// Another relay's id on a relayed copy of the victim's card.
+const OTHER_RELAY: [u8; ADDRESS_LEN] = [0x77; ADDRESS_LEN];
+
+/// `card` as another relay passes it on: header type 2, its `transport_id`.
+fn relayed(mut card: AnnouncePacket) -> AnnouncePacket {
+    card.transport_id = Some(OTHER_RELAY);
+    card.hops = 2;
+    card
 }
 
 // ------------------------------------------------------------ mock transport
@@ -217,7 +232,7 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
     match in_grace {
         InGrace::Nothing => {}
         InGrace::ForgedCard => {
-            let mut forged = victim_card(&victim, &victim_dest, 2);
+            let mut forged = relayed(victim_card(&victim, &victim_dest, 2));
             forged.signature[0] ^= 0xFF;
             transport_tx
                 .send(TransportEvent::Packet {
@@ -231,10 +246,23 @@ async fn answers_for_victim(in_grace: InGrace) -> usize {
             transport_tx
                 .send(TransportEvent::Packet {
                     from: neighbour,
-                    packet: Box::new(IncomingPacket::Announce(victim_card(
+                    packet: Box::new(IncomingPacket::Announce(relayed(victim_card(
                         &victim,
                         &victim_dest,
                         3,
+                    )))),
+                })
+                .await
+                .expect("node_loop is alive");
+        }
+        InGrace::OwnCard => {
+            transport_tx
+                .send(TransportEvent::Packet {
+                    from: neighbour,
+                    packet: Box::new(IncomingPacket::Announce(victim_card(
+                        &victim,
+                        &victim_dest,
+                        4,
                     ))),
                 })
                 .await
@@ -264,7 +292,8 @@ async fn a_forged_card_does_not_cancel_the_deferred_path_answer() {
     let quiet = answers_for_victim(InGrace::Nothing).await;
     let forged = answers_for_victim(InGrace::ForgedCard).await;
     let genuine = answers_for_victim(InGrace::GenuineCard).await;
-    println!("path answers: quiet={quiet} forged={forged} genuine={genuine}");
+    let own = answers_for_victim(InGrace::OwnCard).await;
+    println!("path answers: quiet={quiet} forged={forged} genuine={genuine} own={own}");
 
     assert_eq!(
         quiet, 1,
@@ -279,5 +308,9 @@ async fn a_forged_card_does_not_cancel_the_deferred_path_answer() {
         genuine, 0,
         "a genuine card must cancel the answer — otherwise the cure degenerated into \
          'never cancel'"
+    );
+    assert_eq!(
+        own, 1,
+        "the victim's own card cancelled our answer, yet it reaches one hop only"
     );
 }

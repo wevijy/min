@@ -104,10 +104,21 @@ pub(super) async fn on_announce<T: Transport>(
         // our real reply has already been cleared. The class is
         // the same as that of `LP-FORGED-DROPS-PENDING-HANDSHAKE`
         // below.
-        state
-            .paths
-            .pending_path_answers
-            .remove(&outcome.destination_hash);
+        //
+        // TASK-376: only a copy another relay sent (it carries a
+        // `transport_id`) cancels. The addressee's own card, an
+        // answer included, travels one hop: our neighbours on the
+        // asker's side never hear it, and dropping our reply for it
+        // left them without one. RNS cancels on the same sign
+        // (`Transport.py:1700-1722`).
+        if announce.transport_id.is_some() {
+            state
+                .paths
+                .pending_path_answers
+                .remove(&outcome.destination_hash);
+        }
+        answer_waiting_path_request(outcome.destination_hash, clock, transport, events_tx, state)
+            .await;
         // `ANNOUNCE-LIMITER-KEYED-ON-ATTACKER-CHOSEN-ADDR`:
         // the card is credited to its author HERE, after
         // `verify()` inside `handle_incoming_announce`,
@@ -545,4 +556,54 @@ pub(super) async fn on_held_announce_release<T: Transport>(
         state,
     )
     .await;
+}
+
+/// TASK-376: a card for an address someone asked us the path to, while we
+/// knew none, goes to that neighbour at once, as a path response from our
+/// table (RNS `Transport.py:1969-1995`). Airtime comes from the same
+/// `announce_limiter` as the F15 replies: it is the same kind of card.
+async fn answer_waiting_path_request<T: Transport>(
+    target: [u8; ADDRESS_LEN],
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    let now = clock.now();
+    let Some(via) = state.relay.discovery.take(&target, now) else {
+        return;
+    };
+    let answer = crate::relay::path_answer_from_table(
+        &min_packet::PathRequest {
+            target_hash: target,
+            tag: [0u8; min_packet::TAG_LEN],
+            transport_id: None,
+            hops: 0,
+        },
+        state.paths.path_table.get(&target),
+        state.relay.our_transport_id,
+    );
+    let crate::relay::PathAnswer::Send(wire) = answer else {
+        tracing::debug!(target = %hex::encode(target), reason = ?answer,
+            "TASK-376: nothing to answer a waiting path request with");
+        return;
+    };
+    let bytes = wire.len() as u64;
+    if !state.announce.announce_limiter.can_send(now, bytes) {
+        if let Some(sink) = events_tx {
+            sink.note_announce_tx_capped();
+        }
+        tracing::debug!(target = %hex::encode(target),
+            "TASK-376: the waiting path request's answer was eaten by the rate cap");
+        return;
+    }
+    match transport.send_to(via, wire).await {
+        Ok(()) => {
+            state.announce.announce_limiter.record_sent(now, bytes);
+            tracing::debug!(target = %hex::encode(target), ?via,
+                "TASK-376: answered a waiting path request");
+        }
+        Err(e) => tracing::debug!(?via, error = %e,
+            "TASK-376: waiting path request answer send failed"),
+    }
 }

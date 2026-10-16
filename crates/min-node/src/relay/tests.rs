@@ -1671,3 +1671,61 @@ fn source_map_is_capped() {
         "{over} neighbours considered, ceiling {PATH_REQUEST_MAX_SOURCES}"
     );
 }
+
+// ---- TASK-376: DiscoveryPathRequests ----
+
+const T1: [u8; ADDRESS_LEN] = [0xB1; ADDRESS_LEN];
+
+/// The card for the target goes to the neighbour that asked, once.
+#[test]
+fn a_waiting_path_request_is_answered_once() {
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
+    let t0 = Instant::now();
+    d.record(T1, 10, t0);
+    assert_eq!(d.take(&T1, t0 + Duration::from_millis(50)), Some(10));
+    assert_eq!(d.take(&T1, t0 + Duration::from_millis(60)), None);
+}
+
+/// A second request for the same target keeps the first requester while
+/// the entry lives, as RNS does.
+#[test]
+fn a_waiting_path_request_keeps_its_first_requester() {
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
+    let t0 = Instant::now();
+    d.record(T1, 10, t0);
+    d.record(T1, 20, t0 + Duration::from_secs(1));
+    assert_eq!(d.take(&T1, t0 + Duration::from_secs(2)), Some(10));
+}
+
+/// Past [`DISCOVERY_PATH_REQUEST_TTL`] nobody waits any more.
+#[test]
+fn a_waiting_path_request_expires() {
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
+    let t0 = Instant::now();
+    d.record(T1, 10, t0);
+    let late = t0 + DISCOVERY_PATH_REQUEST_TTL + Duration::from_millis(1);
+    assert_eq!(d.take(&T1, late), None);
+}
+
+/// A flood of requests for made-up targets stays under the cap, and the
+/// oldest entry is the one that goes.
+#[test]
+fn waiting_path_requests_are_bounded_by_cap() {
+    let mut d: DiscoveryPathRequests<u8> = DiscoveryPathRequests::new();
+    let t0 = Instant::now();
+    let target = |i: usize| {
+        let mut key = [0u8; ADDRESS_LEN];
+        key[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        key
+    };
+    for i in 0..(DISCOVERY_PATH_REQUEST_CAP + 100) {
+        d.record(target(i), 1, t0 + Duration::from_micros(i as u64));
+    }
+    assert_eq!(d.len(), DISCOVERY_PATH_REQUEST_CAP);
+    let now = t0 + Duration::from_secs(1);
+    assert_eq!(d.take(&target(0), now), None, "the oldest went");
+    assert_eq!(
+        d.take(&target(DISCOVERY_PATH_REQUEST_CAP + 99), now),
+        Some(1)
+    );
+}
