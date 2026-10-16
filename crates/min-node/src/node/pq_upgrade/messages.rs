@@ -109,6 +109,7 @@ pub(super) async fn on_m1<T: Transport>(
             let sent = send_upgrade_message(transport, link_id, &m2, state).await;
             if let Some(flight) = state.link_pq.flights.get_mut(&link_id) {
                 flight.stage = Stage::AwaitFin { fin: Box::new(fin) };
+                flight.note_progress(clock.now());
             }
             if !sent {
                 fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
@@ -181,6 +182,7 @@ pub(super) async fn on_m2<T: Transport>(
                 .set_upgrading(&link_id, UpgradeStage::AwaitDone);
             let sent = send_upgrade_message(transport, link_id, &m3, state).await;
             flight.stage = Stage::AwaitDone { done };
+            flight.note_progress(clock.now());
             state.link_pq.flights.insert(link_id, flight);
             if !sent {
                 fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;

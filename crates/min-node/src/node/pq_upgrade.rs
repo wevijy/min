@@ -379,6 +379,7 @@ pub(super) async fn start_on_proved_link<T: Transport>(
         link_id,
         Flight {
             started: now,
+            last_progress: now,
             m1_len,
             dest: Some(dest),
             needs_bundle,
@@ -698,10 +699,12 @@ async fn on_announce<T: Transport>(
             ResourceLinkContext::new(*key, link_id, crate::link::state::LinkRole::Responder)
         })
         .set_upgrade_gate(vec![usize::from(m1_len)]);
+    let now = clock.now();
     state.link_pq.flights.insert(
         link_id,
         Flight {
-            started: clock.now(),
+            started: now,
+            last_progress: now,
             m1_len,
             dest: None,
             needs_bundle: false,
@@ -764,7 +767,7 @@ async fn on_upgrading_0x13<T: Transport>(
         UpgradeStage::AwaitFin => note(events_tx, passed(lu::parse_announce(&plain))),
         UpgradeStage::AwaitResp => note(events_tx, passed(lu::parse_announce_ack(&plain))),
         UpgradeStage::AwaitAck => match lu::check_announce_ack(&plain, m1_len) {
-            Ok(()) => on_ack(link_id, transport, events_tx, state).await,
+            Ok(()) => on_ack(link_id, clock, transport, events_tx, state).await,
             Err(lu::UpgradeError::AckMismatch { .. }) => {
                 fail(
                     link_id,
@@ -784,6 +787,7 @@ async fn on_upgrading_0x13<T: Transport>(
 /// I0 → I1: the `ACK` echoed our `m1_len`; M1 goes out uncompressed.
 async fn on_ack<T: Transport>(
     link_id: [u8; 16],
+    clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
@@ -807,6 +811,7 @@ async fn on_ack<T: Transport>(
         .set_upgrading(&link_id, UpgradeStage::AwaitResp);
     let sent = send_upgrade_message(transport, link_id, resp.m1(), state).await;
     flight.stage = Stage::AwaitResp { resp };
+    flight.note_progress(clock.now());
     state.link_pq.flights.insert(link_id, flight);
     if !sent {
         fail(link_id, LinkPqFailure::Codec, transport, events_tx, state).await;
@@ -922,6 +927,8 @@ pub(super) struct ResourceUpgrade {
     pub(super) quarantine_drops: u64,
     pub(super) message: Option<Vec<u8>>,
     pub(super) rx_failed: bool,
+    /// TASK-375: the packet moved an upgrade transfer forward.
+    pub(super) progressed: bool,
 }
 
 /// The Resource half: `before` is where the Link stood when the packet came.
@@ -957,6 +964,11 @@ pub(super) async fn on_resource_outcome<T: Transport>(
     };
     if let Some(sink) = events_tx.as_ref() {
         sink.note_link_pq_n(LinkPqCounter::QuarantineDrop, out.quarantine_drops);
+    }
+    if out.progressed {
+        if let Some(flight) = state.link_pq.flights.get_mut(&link_id) {
+            flight.note_progress(clock.now());
+        }
     }
     if out.rx_failed {
         fail(

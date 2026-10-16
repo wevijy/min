@@ -17,7 +17,7 @@
 #
 # Run:
 #   cargo run -p min-sim --release --example run_campaign -- \
-#     crates/min-sim/scenarios/life_train.toml --seeds 10 --jobs 2
+#     crates/min-sim/scenarios/life_train.toml --seeds 30 --jobs 2
 # Read `e2e.delivery_ratio`, `e2e.p50_ms`/`e2e.p95_ms` (the tail is the
 # tunnel), `e2e.failed` vs `e2e.silent`, `cost.bytes_per_delivered`.
 #
@@ -51,6 +51,28 @@
 # cost two thirds of the delivery, far more than the 90 s of the 210 s send
 # window they cut (TASK-375). The tail of 30-40 s on a clean line is one
 # lost packet waiting for `[outbox] unacked_deadline_secs`, by design.
+#
+# --- MEASUREMENT 2026-10-16, release, seeds 1-30 (TASK-375) ---
+# Ten seeds were too few for this scene, and it is not deterministic from
+# run to run: two 30-seed runs of the before code gave tunnel medians 0.583
+# and 0.750 (the 10-seed one above, 0.323). Read the quartiles and the
+# upgrade timeouts (`pq.failed_timeout`, summed over seeds), not the median.
+# median [q1..q3], `--seeds 30 --jobs 2`:
+#   before (tree 5778f230), tunnels:   delivery 0.750 [0.281..0.802],
+#       p95 168 s, silent 12, 26 178 B per delivered, pq timeouts 164
+#       (TASK-372 build: 0.583 [0.245..0.797], silent 20, timeouts 157)
+#   WITHOUT tunnels (TASK-372 build): delivery 0.958 [0.938..0.979],
+#       p95 75 s, 15 475 B per delivered
+#   after (upgrade deadline = 60 s of silence, hard cap 180 s), tunnels:
+#       delivery 0.844 [0.688..0.917], p95 146 s, silent 7.5,
+#       18 389 B per delivered, pq timeouts 11;
+#       P(after > before) = 0.70 and 0.76 against the two runs
+#   cap 300 s instead of 180 s: delivery 0.812 [0.578..0.885], pq
+#       timeouts 15, P(> cap 180 s) = 0.45 — the cap does not bind.
+# How to read it. A tunnel landing mid-upgrade used to kill the Link's PQ
+# upgrade, whose 60 s ran from its start; the message waited for the next
+# attempt. What is left is a Resource stall after a cut (TASK-378) and
+# path discovery through two relays (TASK-376).
 schema_version = 1
 name = "life_train"
 seed = 1

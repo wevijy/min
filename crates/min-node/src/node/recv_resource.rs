@@ -233,6 +233,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             quarantine_drops: r.quarantine_drops,
             message: r.upgrade_message.take(),
             rx_failed: r.upgrade_rx_failed,
+            progressed: r.upgrade_progressed,
         },
         clock,
         me,
