@@ -39,11 +39,30 @@
 # arm separated them. A shorter announce interval removes the delay at
 # about six times the announce count (26 vs 162 per run); the start window
 # of announces is the other lever (TASK-369).
+#
+# --- MEASUREMENT 2026-10-16, release, seeds 1-10 (TASK-373) ---
+# before: tree edf50795 (start window of TASK-369, every node starts at t=0)
+#   delivery 1.000 [0.963..1.000], p50 10 ms, p95 36 s [2.3..112],
+#   4490 B per delivered, collisions 39.5 [20..68] (2.7 %), silent 0 [0..3]
+# after: `start_jitter_ms = 1000` (each node starts at a seeded moment of the
+# first second)
+#   delivery 1.000 [0.988..1.000], p50 10 ms, p95 6.7 s [0.013..12.1],
+#   4332 B per delivered, collisions 12 [4..25] (0.9 %), silent 0 [0..1]
+# Path requests: none in the seed-1 packet trace, before or after
+# (`run_scenario --trace packets`, 1834 and 1752 records; 41 before the
+# window). The window of TASK-369 removed the path wait. What was left was
+# the start: with every node at t=0 all `tokio::interval`s share one phase,
+# so 0 and 5, hidden from each other behind the relay, re-request the same
+# Resource on the same watchdog tick and collide at 4 again and again (seed
+# 1: 32005, 34005, ... 46005 ms). Phones do not start in one millisecond;
+# the scene now does not either. A single lost packet still costs ~36 s:
+# `[outbox] unacked_deadline_secs` (30 s) plus the 10 s tick, by design.
 schema_version = 1
 name = "life_village"
 seed = 1
 nodes = 9
 duration_ms = 240000
+start_jitter_ms = 1000
 
 [topology]
 kind = "graph"
