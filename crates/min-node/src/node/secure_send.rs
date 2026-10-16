@@ -71,7 +71,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
     let now_ms = clock.unix_ms_i64();
     // MSGR-DELIVERY: the wire timestamp is fixed ONCE per message and survives all
     // attempts; see `PendingSecureSend::wire_ts`.
-    let wire_ts = clock.unix_secs_f64();
+    let wire_ts = state.delivery.wire_clock.next(clock);
     // 0. Early fail-closed size gate for attachments. `PKT-F12-mtu-policy` moved the
     //    THRESHOLD, but not the meaning: exceeding the single packet now selects a
     //    Resource, and the refusal must sit where even a Resource would fail. The early
@@ -405,7 +405,7 @@ pub(super) async fn handle_send_secure<T: Transport>(
     // Build the signed LXMF wire: the same builder as the opportunistic path
     // (`build_with_attachments`) ⇒ a byte-identical symmetric wire (the receive-side
     // `ingest_link_lxmf` already parses ttl/reply/attach).
-    let timestamp = wire_ts.unwrap_or_else(|| clock.unix_secs_f64());
+    let timestamp = wire_ts.unwrap_or_else(|| state.delivery.wire_clock.next(clock));
     let lxmf_wire = min_lxmf::build_with_attach(
         me,
         recipient_hash,

@@ -165,6 +165,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             delivery_kick: false,
             ack_batch: Vec::new(),
             ack_flush_at: None,
+            wire_clock: Default::default(),
         },
         device: crate::node::DeviceState {
             background_delivery: false,

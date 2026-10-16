@@ -1212,6 +1212,7 @@ pub async fn node_loop<T: Transport>(
             delivery_kick,
             ack_batch: Vec::new(),
             ack_flush_at: None,
+            wire_clock: Default::default(),
         },
         device: DeviceState {
             background_delivery,

@@ -231,18 +231,35 @@ pub(super) fn emit_lxmf_or_apply_receipt(
                             // (an approximation of `received_at_ms`); ts_f64 = the wire
                             // timestamp (for UI sort and dedup).
                             let now_ms = clock.unix_ms_i64();
-                            if let Err(e) = store.roster_post_insert(
+                            // TASK-383: a relayed post is keyed by its author too — the owner
+                            // signs every member's post, and the copy carries the author's stamp.
+                            let rel_from = lxmf
+                                .relayed_from
+                                .as_deref()
+                                .and_then(|author| hex::decode(author).ok())
+                                .unwrap_or_default();
+                            match store.roster_post_insert(
                                 &roster_id,
                                 &lxmf.source_hash,
+                                &rel_from,
                                 &lxmf.content,
                                 lxmf.timestamp,
                                 now_ms,
                             ) {
-                                warn!(
+                                // TASK-383: a copy of a post already kept (a resend, a second
+                                // relay): the feed was told about it once.
+                                Ok(0) => {
+                                    if let Some(sink) = tx {
+                                        sink.note_lxmf_duplicate_received();
+                                    }
+                                    return;
+                                }
+                                Ok(_) => {}
+                                Err(e) => warn!(
                                     error = %e,
                                     roster = %roster_id_hex,
                                     "roster_post_insert failed (post will still be emitted)"
-                                );
+                                ),
                             }
                             // MSGR-GROUP G-S1: rel_from is valid ONLY if it
                             // matches a real member of the roster. Otherwise
@@ -955,7 +972,7 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     if is_body && lxmf.verified && lxmf.delivery_ack.is_none() {
         pending_acks.push((peer_dest, msg_hash));
     }
-    let relay_copies = prepare_relay_copies(clock, &lxmf, store, me);
+    let relay_copies = prepare_relay_copies(&lxmf, store, me);
     let mut push = MetaResourcePush::new(
         &state.ratchet_registry,
         &state.link_registry,

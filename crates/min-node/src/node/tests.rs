@@ -221,6 +221,7 @@ mod queue1_blocked_send_drops {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -964,6 +965,7 @@ mod node_helper_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -1324,7 +1326,7 @@ mod node_helper_tests {
         lxmf.relayed_from = Some(author_hex.clone());
 
         // No panic + re-fanout to the other members (EXCEPT owner and author).
-        let pkts = super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner);
+        let pkts = super::prepare_relay_copies(&lxmf, &store, &owner);
         assert_eq!(
             pkts.len(),
             2,
@@ -1377,7 +1379,7 @@ mod node_helper_tests {
         let mut lxmf = fake_outcome_channel(author_delivery_hash(&outsider), &rid_hex, b"x");
         lxmf.relayed_from = Some(hex::encode(outsider.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).is_empty(),
+            super::prepare_relay_copies(&lxmf, &store, &owner).is_empty(),
             "rel_from ∉ members ⇒ no relay (forge-protection)",
         );
     }
@@ -1417,7 +1419,7 @@ mod node_helper_tests {
             fake_outcome_channel(author_delivery_hash(&mallory), &rid_hex, b"post by mallory");
         honest.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
         assert_eq!(
-            super::prepare_relay_copies(Clock::real(), &honest, &store, &owner).len(),
+            super::prepare_relay_copies(&honest, &store, &owner).len(),
             2,
             "scene precondition: Mallory's honest post is relayed to bob+other",
         );
@@ -1426,7 +1428,7 @@ mod node_helper_tests {
         let mut forged = honest.clone();
         forged.relayed_from = Some(hex::encode(bob.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_copies(Clock::real(), &forged, &store, &owner).is_empty(),
+            super::prepare_relay_copies(&forged, &store, &owner).is_empty(),
             "a member claiming to be another member is not relayed",
         );
 
@@ -1436,7 +1438,7 @@ mod node_helper_tests {
             fake_outcome_channel(author_delivery_hash(&bob), &rid_hex, b"post by mallory");
         swapped.relayed_from = Some(hex::encode(mallory.public().sign_pub_bytes()));
         assert!(
-            super::prepare_relay_copies(Clock::real(), &swapped, &store, &owner).is_empty(),
+            super::prepare_relay_copies(&swapped, &store, &owner).is_empty(),
             "swapping sender and author is the same forgery",
         );
 
@@ -1445,7 +1447,7 @@ mod node_helper_tests {
         let mut unverified = honest.clone();
         unverified.verified = false;
         assert!(
-            super::prepare_relay_copies(Clock::real(), &unverified, &store, &owner).is_empty(),
+            super::prepare_relay_copies(&unverified, &store, &owner).is_empty(),
             "an unverified post is not relayed",
         );
     }
@@ -1481,7 +1483,7 @@ mod node_helper_tests {
 
         // Sanity: before the block, the post is relayed to `other`.
         assert_eq!(
-            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
+            super::prepare_relay_copies(&lxmf, &store, &owner).len(),
             1,
             "before the block — re-fanout to other",
         );
@@ -1489,16 +1491,155 @@ mod node_helper_tests {
         // The owner blocks the author → re-fanout is empty (block check BEFORE fan-out).
         store.roster_block_author(&rid, &author_ed, 100).unwrap();
         assert!(
-            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).is_empty(),
+            super::prepare_relay_copies(&lxmf, &store, &owner).is_empty(),
             "a blocked author is not relayed (S3 owner moderation)",
         );
 
         // Unblock → the relay is restored.
         store.roster_unblock_author(&rid, &author_ed).unwrap();
         assert_eq!(
-            super::prepare_relay_copies(Clock::real(), &lxmf, &store, &owner).len(),
+            super::prepare_relay_copies(&lxmf, &store, &owner).len(),
             1,
             "after unblock — re-fanout to other again",
+        );
+    }
+
+    /// TASK-383: a channel with an author and a reader, the owner's store
+    /// and the reader's.
+    struct RelayScene {
+        owner: PrivateIdentity,
+        reader: PrivateIdentity,
+        owner_store: min_store::Store,
+        reader_store: min_store::Store,
+        rid: [u8; 16],
+    }
+
+    fn relay_scene(authors: &[&PrivateIdentity]) -> RelayScene {
+        let owner = PrivateIdentity::generate();
+        let reader = PrivateIdentity::generate();
+        let owner_store = min_store::Store::open_in_memory().unwrap();
+        let rid = owner_store
+            .roster_create(&owner.public_hybrid_bytes(), "ch", RosterPolicy::Group, 1)
+            .unwrap();
+        for (i, m) in authors.iter().copied().chain([&reader]).enumerate() {
+            owner_store
+                .roster_add_member(
+                    &rid,
+                    &m.public_hybrid_bytes(),
+                    min_store::roster::RosterRole::Member,
+                    2 + i as i64,
+                )
+                .unwrap();
+        }
+        // The reader joined by invite: its store knows the owner, not the
+        // other members.
+        let reader_store = min_store::Store::open_in_memory().unwrap();
+        reader_store
+            .roster_join(
+                rid,
+                &owner.public_hybrid_bytes(),
+                "ch",
+                RosterPolicy::Group,
+                1,
+                1,
+            )
+            .unwrap();
+        RelayScene {
+            owner,
+            reader,
+            owner_store,
+            reader_store,
+            rid,
+        }
+    }
+
+    /// A member's post as it reaches the owner: signed by the author, who
+    /// names itself, stamped `timestamp`.
+    fn member_post(author: &PrivateIdentity, rid: &[u8; 16], timestamp: f64) -> LxmfOutcome {
+        let mut post =
+            fake_outcome_channel(author_delivery_hash(author), &hex::encode(rid), b"one post");
+        post.relayed_from = Some(hex::encode(author.public().sign_pub_bytes()));
+        post.timestamp = timestamp;
+        post
+    }
+
+    /// The owner relays `post` at the wall time `at_ms`, and the reader takes
+    /// its copy the way the receive path does.
+    fn relay_to_reader(
+        scene: &RelayScene,
+        post: &LxmfOutcome,
+        at_ms: u64,
+        sink: &Option<EventSink>,
+    ) {
+        let copies = super::prepare_relay_copies(post, &scene.owner_store, &scene.owner);
+        let reader_dest = author_delivery_hash(&scene.reader);
+        let copy = copies
+            .iter()
+            .find(|c| c.dest == reader_dest)
+            .expect("the owner relays the post to the reader");
+        let parsed = min_lxmf::parse(&copy.wire).expect("parse relayed");
+        min_lxmf::verify(&parsed, &scene.owner.public(), &copy.wire).expect("owner-signed");
+        emit_lxmf_or_apply_receipt(
+            Clock::virtual_paused(at_ms),
+            sink,
+            &scene.reader_store,
+            &scene.reader,
+            LxmfOutcome::from_parsed(parsed, true),
+        );
+    }
+
+    fn channel_posts_told(rx: &mut mpsc::Receiver<NodeEvent>) -> usize {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|ev| matches!(ev, NodeEvent::ChannelPostReceived { .. }))
+            .count()
+    }
+
+    /// TASK-383: the author resent its post after a lost ack, and the owner
+    /// relayed it a second time 30 s later. The reader keeps one post and
+    /// is told about it once.
+    #[test]
+    fn a_post_relayed_twice_reaches_the_reader_once() {
+        let author = PrivateIdentity::generate();
+        let scene = relay_scene(&[&author]);
+        let post = member_post(&author, &scene.rid, 1_750_000_000.5);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let sink = Some(EventSink::test(tx));
+
+        relay_to_reader(&scene, &post, 1_750_000_001_000, &sink);
+        relay_to_reader(&scene, &post, 1_750_000_031_000, &sink);
+
+        assert_eq!(
+            (
+                scene.reader_store.roster_posts_count(&scene.rid).unwrap(),
+                channel_posts_told(&mut rx),
+            ),
+            (1, 1),
+            "(rows, ChannelPostReceived) at the reader",
+        );
+    }
+
+    /// TASK-383: two authors stamp their posts with one timestamp. The
+    /// reader keeps both: the author is part of the dedup key.
+    #[test]
+    fn two_authors_with_one_stamp_are_two_posts() {
+        let first = PrivateIdentity::generate();
+        let second = PrivateIdentity::generate();
+        let scene = relay_scene(&[&first, &second]);
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let sink = Some(EventSink::test(tx));
+
+        for author in [&first, &second] {
+            let post = member_post(author, &scene.rid, 1_750_000_000.5);
+            relay_to_reader(&scene, &post, 1_750_000_001_000, &sink);
+        }
+
+        assert_eq!(
+            (
+                scene.reader_store.roster_posts_count(&scene.rid).unwrap(),
+                channel_posts_told(&mut rx),
+            ),
+            (2, 2),
+            "(rows, ChannelPostReceived) at the reader",
         );
     }
 
@@ -4701,6 +4842,7 @@ mod delivery_tick_establish_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5176,6 +5318,7 @@ mod prekey_rotation_tick_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5535,6 +5678,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,

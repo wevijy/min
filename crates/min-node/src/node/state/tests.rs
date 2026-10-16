@@ -36,3 +36,19 @@ fn the_start_window_draw_follows_the_seed_and_spreads_over_the_window() {
         "64 seeds started within [{lo}..{hi}] ms of a {window} ms window"
     );
 }
+
+/// TASK-379: messages composed within one millisecond get distinct wire
+/// timestamps, and the stamp rejoins the clock once the clock is ahead.
+#[test]
+fn wire_timestamps_never_repeat_within_a_millisecond() {
+    let clock = Clock::virtual_paused(1_700_000_000_000);
+    let mut wire = WireClock::default();
+    let burst: Vec<f64> = (0..3).map(|_| wire.next(clock)).collect();
+    assert_eq!(burst[0], clock.unix_secs_f64(), "the first is the clock");
+    assert!(
+        burst.windows(2).all(|w| w[1] > w[0]),
+        "strictly increasing: {burst:?}"
+    );
+    let later = Clock::virtual_paused(1_700_000_001_000);
+    assert_eq!(wire.next(later), later.unix_secs_f64());
+}

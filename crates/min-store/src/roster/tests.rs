@@ -233,8 +233,15 @@ fn pending_post_shows_up_in_its_own_feed_and_only_pending_is_listed() {
     let me = [0x31u8; ADDRESS_LEN];
     // An ordinary (received) post must not get into the waiting query — otherwise
     // the drain would send out someone else's.
-    s.roster_post_insert(&r1, &[0x32u8; ADDRESS_LEN], "чужой".as_bytes(), 10.0, 100)
-        .unwrap();
+    s.roster_post_insert(
+        &r1,
+        &[0x32u8; ADDRESS_LEN],
+        &[],
+        "чужой".as_bytes(),
+        10.0,
+        100,
+    )
+    .unwrap();
     s.roster_post_insert_pending(&r1, &me, "мой ждёт".as_bytes(), 20.0, 200, "pid-1")
         .unwrap();
     s.roster_post_insert_pending(&r2, &me, "и тут ждёт".as_bytes(), 30.0, 300, "pid-2")
@@ -307,10 +314,10 @@ fn roster_post_insert_and_list_roundtrips_in_order() {
         .unwrap();
     let src = [0x55u8; ADDRESS_LEN];
     let id1 = s
-        .roster_post_insert(&rid, &src, b"first", 100.0, 1000)
+        .roster_post_insert(&rid, &src, &[], b"first", 100.0, 1000)
         .unwrap();
     let id2 = s
-        .roster_post_insert(&rid, &src, b"second", 200.0, 2000)
+        .roster_post_insert(&rid, &src, &[], b"second", 200.0, 2000)
         .unwrap();
     assert!(id1 > 0 && id2 > id1, "incremental ids");
     let posts = s.roster_posts_list(&rid, 50).unwrap();
@@ -327,11 +334,15 @@ fn roster_post_dedup_via_unique_constraint() {
         .roster_create(&owner, "g", RosterPolicy::Group, 1)
         .unwrap();
     let src = [0x66u8; ADDRESS_LEN];
-    let id1 = s.roster_post_insert(&rid, &src, b"x", 50.0, 100).unwrap();
+    let id1 = s
+        .roster_post_insert(&rid, &src, &[], b"x", 50.0, 100)
+        .unwrap();
     assert!(id1 > 0);
     // The same (roster, source, lxmf_ts) — fan-out over two paths ⇒
     // INSERT OR IGNORE silently no-op (id=0).
-    let id2 = s.roster_post_insert(&rid, &src, b"x", 50.0, 200).unwrap();
+    let id2 = s
+        .roster_post_insert(&rid, &src, &[], b"x", 50.0, 200)
+        .unwrap();
     assert_eq!(id2, 0, "dedup worked");
     assert_eq!(s.roster_posts_count(&rid).unwrap(), 1);
 }
@@ -347,6 +358,7 @@ fn roster_posts_limit_keeps_latest() {
         s.roster_post_insert(
             &rid,
             &[i as u8; ADDRESS_LEN],
+            &[],
             format!("p{i}").as_bytes(),
             i as f64,
             i as i64 * 100,
@@ -367,9 +379,9 @@ fn roster_delete_cascades_posts() {
     let rid = s
         .roster_create(&owner, "g", RosterPolicy::Group, 1)
         .unwrap();
-    s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], b"x", 1.0, 1)
+    s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], &[], b"x", 1.0, 1)
         .unwrap();
-    s.roster_post_insert(&rid, &[2u8; ADDRESS_LEN], b"y", 2.0, 2)
+    s.roster_post_insert(&rid, &[2u8; ADDRESS_LEN], &[], b"y", 2.0, 2)
         .unwrap();
     s.roster_delete(&rid).unwrap();
     assert_eq!(
@@ -391,7 +403,7 @@ fn roster_post_content_sealed_under_dek() {
     let rid = s
         .roster_create(&owner, "c", RosterPolicy::Group, 1)
         .unwrap();
-    s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], "секрет".as_bytes(), 1.0, 1)
+    s.roster_post_insert(&rid, &[1u8; ADDRESS_LEN], &[], "секрет".as_bytes(), 1.0, 1)
         .unwrap();
     let raw: Vec<u8> = s
         .conn
@@ -423,4 +435,186 @@ fn policy_and_role_check_constraints_reject_garbage() {
         params![&rid[..], &owner[..], b"x".as_ref()],
     );
     assert!(err2.is_err(), "my_role='god' must fail CHECK");
+}
+
+/// TASK-383: a second relay of one post carries the author's stamp and is the
+/// same row; two authors who stamp one millisecond are two rows.
+#[test]
+fn the_relayed_author_is_part_of_the_dedup_key() {
+    let s = Store::open_in_memory().unwrap();
+    let rid = s
+        .roster_create(&ident(0x91), "ch", RosterPolicy::Group, 1)
+        .unwrap();
+    let owner_src = [0x92u8; ADDRESS_LEN];
+    let (first, second) = ([0xA1u8; 32], [0xA2u8; 32]);
+    assert!(
+        s.roster_post_insert(&rid, &owner_src, &first, b"a", 5.0, 10)
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        s.roster_post_insert(&rid, &owner_src, &first, b"a", 5.0, 20)
+            .unwrap(),
+        0,
+        "a second relay of one post is the row already there"
+    );
+    assert!(
+        s.roster_post_insert(&rid, &owner_src, &second, b"b", 5.0, 30)
+            .unwrap()
+            > 0,
+        "another author with the same stamp is another post"
+    );
+    let posts = s.roster_posts_list(&rid, 10).unwrap();
+    let authors: Vec<_> = posts.iter().map(|p| p.rel_from.clone()).collect();
+    assert_eq!(
+        authors,
+        vec![first.to_vec(), second.to_vec()],
+        "history names the author"
+    );
+}
+
+/// TASK-383: the history is read in the order posts arrived. A relayed post
+/// carries its author's clock: one stamped earlier but received later comes
+/// last, as it did in the live feed.
+#[test]
+fn history_is_in_arrival_order_not_stamp_order() {
+    let s = Store::open_in_memory().unwrap();
+    let rid = s
+        .roster_create(&ident(0x93), "ch", RosterPolicy::Group, 1)
+        .unwrap();
+    let src = [0x94u8; ADDRESS_LEN];
+    s.roster_post_insert(
+        &rid,
+        &src,
+        &[0xB1; 32],
+        b"stamped later, came first",
+        200.0,
+        1_000,
+    )
+    .unwrap();
+    s.roster_post_insert(
+        &rid,
+        &src,
+        &[0xB2; 32],
+        b"stamped earlier, came last",
+        100.0,
+        2_000,
+    )
+    .unwrap();
+    let feed: Vec<_> = s
+        .roster_posts_list(&rid, 10)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.content)
+        .collect();
+    assert_eq!(
+        feed,
+        vec![
+            b"stamped later, came first".to_vec(),
+            b"stamped earlier, came last".to_vec()
+        ]
+    );
+}
+
+/// TASK-383: migration 0055 on a database at schema 54. The rows move with
+/// their place in the history, a copy of a moved post is still refused, and
+/// the new key is a real index.
+#[test]
+fn migration_0055_keeps_the_posts_and_their_dedup() {
+    let path = std::env::temp_dir().join(format!(
+        "min-store-rp0055-{}-{}.db",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let rid = [0x95u8; 16];
+    let src = [0x96u8; ADDRESS_LEN];
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        Store::configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for &(version, sql) in crate::MIGRATIONS.iter().filter(|(v, _)| *v <= 54) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [version],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO rosters (roster_id, owner_identity, name, policy, my_role, \
+             created_at_ms, joined_at_ms) VALUES (?1, ?2, ?3, 'group', 'member', 1, 1)",
+            params![&rid[..], &ident(0x97)[..], b"ch".as_ref()],
+        )
+        .unwrap();
+        for (content, ts, at) in [(b"old first", 10.0, 100i64), (b"old other", 20.0, 200)] {
+            conn.execute(
+                "INSERT INTO roster_posts \
+                 (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![&rid[..], &src[..], content.as_ref(), ts, at],
+            )
+            .unwrap();
+        }
+    }
+
+    let s = Store::open(&path, None).unwrap();
+    assert_eq!(s.roster_posts_count(&rid).unwrap(), 2, "every row moved");
+    s.roster_post_insert(&rid, &src, &[], b"new", 30.0, 300)
+        .unwrap();
+    let feed: Vec<_> = s
+        .roster_posts_list(&rid, 10)
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.content, p.rel_from))
+        .collect();
+    assert_eq!(
+        feed,
+        vec![
+            (b"old first".to_vec(), Vec::new()),
+            (b"old other".to_vec(), Vec::new()),
+            (b"new".to_vec(), Vec::new()),
+        ],
+        "the old rows keep their place, with no author named"
+    );
+    assert_eq!(
+        s.roster_post_insert(&rid, &src, &[], b"old first", 10.0, 400)
+            .unwrap(),
+        0,
+        "a copy of a moved post is refused"
+    );
+    let unique_columns: Vec<Vec<String>> = {
+        let mut list = s.conn.prepare("PRAGMA index_list(roster_posts)").unwrap();
+        let names: Vec<(String, bool)> = list
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        names
+            .into_iter()
+            .filter(|(_, unique)| *unique)
+            .map(|(name, _)| {
+                let mut info = s
+                    .conn
+                    .prepare(&format!("PRAGMA index_info({name})"))
+                    .unwrap();
+                info.query_map([], |r| r.get::<_, String>(2))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            })
+            .collect()
+    };
+    assert_eq!(
+        unique_columns,
+        vec![vec![
+            "roster_id".to_string(),
+            "source_hash".to_string(),
+            "lxmf_timestamp_f64".to_string(),
+            "rel_from".to_string(),
+        ]],
+        "the one unique index is the new key"
+    );
+    drop(s);
+    let _ = std::fs::remove_file(&path);
 }

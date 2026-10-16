@@ -1282,7 +1282,7 @@ pub(super) async fn on_resource_data<T: Transport>(
                             .await;
                         }
                     } else {
-                        let relay_copies = prepare_relay_copies(clock, &lxmf, &state.store, me);
+                        let relay_copies = prepare_relay_copies(&lxmf, &state.store, me);
                         let consumed = handle_incoming_group_meta_pushing(
                             clock,
                             events_tx,
