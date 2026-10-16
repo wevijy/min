@@ -394,7 +394,7 @@ pub(super) async fn handle_send_edit_or_delete<T: Transport>(
         return;
     };
     let recipient_pub = path_entry.public_identity.clone();
-    let timestamp = clock.unix_secs_f64();
+    let timestamp = state.delivery.wire_clock.next(clock);
 
     let signed_lxmf = if let Some(text) = new_content.as_deref() {
         min_lxmf::build_edit_message(me, recipient_hash, timestamp, target_ts_f64, text)

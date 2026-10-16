@@ -143,6 +143,34 @@ pub(super) struct DeliveryState {
     pub(super) ack_batch: Vec<([u8; ADDRESS_LEN], [u8; min_lxmf::DELIVERY_ACK_LEN])>,
     /// When [`Self::ack_batch`] goes out; `None` while it is empty.
     pub(super) ack_flush_at: Option<tokio::time::Instant>,
+    /// TASK-379: the wire timestamps of the messages a user composes.
+    pub(super) wire_clock: WireClock,
+}
+
+/// TASK-379: one step of [`WireClock`], the clock's own resolution.
+const WIRE_TS_STEP_SECS: f64 = 0.001;
+
+/// TASK-379: the source of the LXMF timestamp of a message a user composes.
+///
+/// The timestamp is in the message's hash. One content to one peer composed
+/// twice within a millisecond was one message twice: the receiver kept the
+/// first and dropped the rest as duplicates, and every proof closed only the
+/// newest outbox row, so the older ones were resent until the queue's TTL.
+/// Each stamp is past the previous one, so two messages of this node never
+/// share one. A resend keeps the stamp its message was built with.
+#[derive(Default)]
+pub(super) struct WireClock {
+    last: f64,
+}
+
+impl WireClock {
+    /// The clock, or a step past the previous stamp if the clock has not
+    /// moved past it.
+    pub(super) fn next(&mut self, clock: Clock) -> f64 {
+        let stamp = clock.unix_secs_f64().max(self.last + WIRE_TS_STEP_SECS);
+        self.last = stamp;
+        stamp
+    }
 }
 
 /// Device settings set by commands: background modes, power, profile status.

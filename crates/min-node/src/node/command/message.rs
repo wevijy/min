@@ -55,7 +55,7 @@ pub(super) async fn send_channel_post<T: Transport>(
     // --- HIT: the path is known — send at once. ---
     if let Some(path_entry) = state.paths.path_table.get(&recipient_hash) {
         let recipient_pub = path_entry.public_identity.clone();
-        let timestamp = clock.unix_secs_f64();
+        let timestamp = state.delivery.wire_clock.next(clock);
 
         // TASK-170 §7.1: the post goes through the funnel. Its row
         // keeps the signed LXMF, so a replay seals it afresh.
@@ -138,7 +138,7 @@ pub(super) async fn send_channel_post<T: Transport>(
     // --- MISS: the path is unknown — start the pathfinder state machine. ---
     // TASK-188, TASK-170 §7.1: a post is signed now, without B's key,
     // so its row keeps the channel while the path resolves.
-    let timestamp = clock.unix_secs_f64();
+    let timestamp = state.delivery.wire_clock.next(clock);
     let post = build_post(
         me,
         recipient_hash,
@@ -367,7 +367,7 @@ pub(super) async fn send_reaction<T: Transport>(
         }
     };
     let recipient_pub = path_entry.public_identity.clone();
-    let now_f64 = clock.unix_secs_f64();
+    let now_f64 = state.delivery.wire_clock.next(clock);
     let signed_lxmf = min_lxmf::build_reaction(me, peer_hash, now_f64, target_ts_f64, &emoji);
     send_opportunistic(
         transport,

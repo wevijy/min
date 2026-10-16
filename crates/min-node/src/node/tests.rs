@@ -221,6 +221,7 @@ mod queue1_blocked_send_drops {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -964,6 +965,7 @@ mod node_helper_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -4701,6 +4703,7 @@ mod delivery_tick_establish_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5089,6 +5092,7 @@ mod prekey_rotation_tick_tests {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
@@ -5448,6 +5452,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 delivery_kick: false,
                 ack_batch: Vec::new(),
                 ack_flush_at: None,
+                wire_clock: Default::default(),
             },
             device: crate::node::DeviceState {
                 background_delivery: false,
