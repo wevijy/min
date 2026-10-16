@@ -42,11 +42,24 @@
 # them is pulls and which group traffic is not split. The group loses a fifth
 # of its pairs, and its p95 is a minute and a half. A member who missed the
 # Welcome would miss every post — UNCONFIRMED: no per-member split was taken.
+#
+# --- MEASUREMENT 2026-10-16, release, seeds 1-10 (TASK-372/373) ---
+# before: tree edf50795 (start window of TASK-369, every node starts at t=0)
+#   pairs: delivery 1.000 [0.983..1.000], p95 32 s [14..48]
+#   group: delivery 0.821 [0.548..0.881], p95 67 s [2.5..143]
+#   25 089 B per delivered, collisions 54 [18..86] (0.4 %)
+# after: `start_jitter_ms = 1000`
+#   pairs: delivery 1.000 [0.983..1.000], p95 37 s [13..47]
+#   group: delivery 0.762 [0.571..0.905], p95 91 s [31..151]
+#   27 932 B per delivered, collisions 31.5 [20..69] (0.2 %)
+# The staggered start halves the collisions and leaves delivery inside the
+# seed spread: the group loss here is not the start.
 schema_version = 1
 name = "life_concert"
 seed = 1
 nodes = 12
 duration_ms = 240000
+start_jitter_ms = 1000
 
 [topology]
 kind = "full_mesh"

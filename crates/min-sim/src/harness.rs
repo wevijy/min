@@ -141,6 +141,30 @@ const ANNOUNCE_JITTER_SEED_SALT: u64 = 0x5349_4d41_4e4e_4f55; // "SIMANNOU"
 /// Build the network from the scenario and spawn the `node_loop` of each node.
 /// Identities are generated in place (`sim-{i}`), store is in-memory.
 pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
+    spawn_scenario_staggered(args, 0)
+}
+
+/// Salt of the per-node start-offset seed, as [`ANNOUNCE_JITTER_SEED_SALT`].
+const START_JITTER_SEED_SALT: u64 = 0x5349_4d53_5441_5254; // "SIMSTART"
+
+/// TASK-372/373: when `node` starts, in ms after the scene's t=0 — a draw over
+/// `[0, start_jitter_ms)` fixed by the scene seed and the node index; `0` when
+/// `start_jitter_ms` is `0`.
+pub fn start_offset_ms(seed: u64, start_jitter_ms: u64, node: NodeId) -> u64 {
+    if start_jitter_ms == 0 {
+        return 0;
+    }
+    use rand::{RngExt, SeedableRng};
+    rand::rngs::StdRng::seed_from_u64(seed ^ START_JITTER_SEED_SALT ^ (u64::from(node.0) << 32))
+        .random_range(0..start_jitter_ms)
+}
+
+/// [`spawn_scenario`] whose nodes start at [`start_offset_ms`]
+/// (see [`crate::LoadedScenario::start_jitter_ms`]).
+pub fn spawn_scenario_staggered(
+    args: SpawnArgs<'_>,
+    start_jitter_ms: u64,
+) -> anyhow::Result<SimRun> {
     let scenario = args.scenario.clone();
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
@@ -181,6 +205,10 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
             .pair_secrets_save(&pairs[i].to_bytes())
             .map_err(|e| anyhow::anyhow!("pair secrets node {i}: {e:?}"))?;
 
+        // TASK-372/373: `None` at the default 0 — no sleep, the start as before.
+        let start_delay = Some(start_offset_ms(scenario.seed, start_jitter_ms, id))
+            .filter(|&ms| ms > 0)
+            .map(Duration::from_millis);
         let cancel = CancellationToken::new();
         let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(EVENT_CHANNEL_CAP);
         let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(CMD_CHANNEL_CAP);
@@ -220,9 +248,16 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                     metrics: metrics.clone(),
                 };
                 let (restart_tx, restart_rx) = mpsc::unbounded_channel();
+                let net = net.clone();
+                let cancel = cancel.clone();
                 let join = tokio::spawn(
-                    run_durable_node(node, iface, net.clone(), cmd_rx, restart_rx, cancel.clone())
-                        .instrument(tracing::info_span!("node", id = i)),
+                    async move {
+                        if let Some(delay) = start_delay {
+                            tokio::time::sleep(delay).await;
+                        }
+                        run_durable_node(node, iface, net, cmd_rx, restart_rx, cancel).await
+                    }
+                    .instrument(tracing::info_span!("node", id = i)),
                 );
                 (join, Some(restart_tx))
             }
@@ -242,8 +277,13 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                 };
                 (
                     tokio::spawn(
-                        async move { Ok(node_loop(iface, ctx).await?) }
-                            .instrument(tracing::info_span!("node", id = i)),
+                        async move {
+                            if let Some(delay) = start_delay {
+                                tokio::time::sleep(delay).await;
+                            }
+                            Ok(node_loop(iface, ctx).await?)
+                        }
+                        .instrument(tracing::info_span!("node", id = i)),
                     ),
                     None,
                 )

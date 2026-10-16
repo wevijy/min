@@ -15,7 +15,7 @@
 //! tests have but the library itself does not; if the library built its own runtime, `cargo
 //! build -p min-sim` would stop compiling.
 
-use crate::harness::{spawn_scenario, SpawnArgs};
+use crate::harness::{spawn_scenario_staggered, SpawnArgs};
 use crate::net::NodeId;
 use crate::scenario_file::LoadedScenario;
 use crate::trace::{
@@ -128,10 +128,13 @@ pub async fn run_once(args: RunOnceArgs<'_>) -> anyhow::Result<RunOnce> {
 
     let config_fn = |id: NodeId| node_config(loaded, id);
 
-    let mut run = spawn_scenario(SpawnArgs {
-        scenario: &loaded.scenario,
-        config_fn: &config_fn,
-    })?;
+    let mut run = spawn_scenario_staggered(
+        SpawnArgs {
+            scenario: &loaded.scenario,
+            config_fn: &config_fn,
+        },
+        loaded.start_jitter_ms,
+    )?;
 
     let mut trace_rx = None;
     if trace != TraceLevel::Off {

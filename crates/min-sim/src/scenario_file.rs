@@ -154,6 +154,15 @@ pub struct LoadedScenario {
     /// resolves to [`LinkModel::ideal`] (`bandwidth_bps = u64::MAX`,
     /// `mtu_policy = Drop`), and the predicate "radio" on it is false.
     pub declares_radio: bool,
+    /// TASK-372/373: each node starts at its own moment of `[0, start_jitter_ms)`
+    /// ([`crate::harness::start_offset_ms`]). `0` keeps every node starting at
+    /// t=0 — the mode that exposed TASK-369 and TASK-370, so it stays the
+    /// default. A synchronous start also puts every node's periodic timers in
+    /// one phase, and two hidden terminals then retry in lockstep and collide
+    /// at the node between them on every attempt; phones never start together.
+    /// Kept out of [`Scenario`] so that the scenes built in code stay as they
+    /// are.
+    pub start_jitter_ms: u64,
 }
 
 impl LoadedScenario {
@@ -191,6 +200,10 @@ struct ScenarioFileRepr {
     /// delivery is built in by the setup (see [`Scenario::delivery_is_metric`]).
     #[serde(default)]
     delivery_is_metric: Option<bool>,
+    /// TASK-372/373: staggered node start (see
+    /// [`LoadedScenario::start_jitter_ms`]). Not set — `0`, every node at t=0.
+    #[serde(default)]
+    start_jitter_ms: Option<u64>,
     topology: TopologyRepr,
     #[serde(default)]
     link: LinkRepr,
@@ -1107,6 +1120,7 @@ fn load_from_repr(repr: ScenarioFileRepr) -> Result<LoadedScenario, ScenarioFile
         handshake_stage_grace_secs: repr.node_config.handshake_stage_grace_secs,
         bundle_serve: repr.node_config.bundle_serve,
         positions: positions_out,
+        start_jitter_ms: repr.start_jitter_ms.unwrap_or(0),
     })
 }
 

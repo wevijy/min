@@ -30,24 +30,33 @@
 #       (the same scene with the [[schedule]] removed)
 #   announce 30 s (--set node_config.self_announce_interval_secs=30):
 #                                     delivery 0.646 [0.292..0.917]
-# How to read it. The tunnel question is NOT answered yet: the chain fails
-# without any tunnel, and the tunnels add nothing measurable. A BLE chain
-# with the medium loses the first contact itself. Hand sweep of a BLE line
-# with [medium] ble and NO cuts, ends writing to each other, 3 seeds:
-# 2 nodes deliver 1.000; from 3 nodes on, a seed delivers 0 or most of it
-# (L3 0.500, L6 0.375 median). The same lines WITHOUT [medium] deliver
-# 0.98-1.0. With the medium, the line sends path requests (27 median here;
-# none in the L3 arm without the medium). Presumably a relayed announce dies
-# at the relay, where two neighbours that do not hear each other collide, and
-# at the production interval the next announce is minutes away —
-# UNCONFIRMED: no arm turned the collisions off while keeping the medium.
-# Until first contact on a relayed BLE chain is fixed, this scene measures
-# that, not the tunnels.
+# How it was read then: the chain failed without any tunnel, so the scene
+# measured the first contact, not the tunnels. That is no longer so (below).
+#
+# --- MEASUREMENT 2026-10-16, release, seeds 1-10 (TASK-372) ---
+# before: tree edf50795 (start window of TASK-369, every node starts at t=0)
+#   tunnels:          delivery 0.312 [0.000..0.708], p95 192 s [61..228]
+#   WITHOUT tunnels:  delivery 0.896 [0.604..1.000], p95 134 s [75..209]
+# after: `start_jitter_ms = 1000`
+#   tunnels:          delivery 0.323 [0.083..0.896], p50 30.7 s,
+#                     p95 136 s [76..225], silent 32.5 [5..44], failed 0
+#   WITHOUT tunnels:  delivery 0.948 [0.771..0.979], p50 192 ms,
+#                     p95 69 s [41..209]
+# BLE lines with [medium], no cuts, ends writing to each other, same window:
+# L3 0.958 -> 0.979, L6 0.969 -> 0.958, within the seed spread (B's hand
+# sweep before the window: L3 0.500, L6 0.375). How to read it. The first contact on a relayed BLE
+# chain was lost to the start announces and the window of TASK-369 fixed
+# it; the staggered start takes the lock-step re-requests off the relays.
+# Now the scene answers its question, and the answer is bad: the tunnels
+# cost two thirds of the delivery, far more than the 90 s of the 210 s send
+# window they cut (TASK-375). The tail of 30-40 s on a clean line is one
+# lost packet waiting for `[outbox] unacked_deadline_secs`, by design.
 schema_version = 1
 name = "life_train"
 seed = 1
 nodes = 6
 duration_ms = 240000
+start_jitter_ms = 1000
 
 [topology]
 kind = "line"
