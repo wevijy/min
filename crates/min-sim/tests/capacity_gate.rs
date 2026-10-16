@@ -290,6 +290,11 @@ fn run_point(nodes: u32, seed: u64, pairs: Pairs) -> BTreeMap<String, f64> {
         set_toml_path(&mut value, "workload.pairs", "all_to_one").expect("--set pairs");
         set_toml_path(&mut value, "workload.sink", "0").expect("--set sink");
     }
+    run_value(value)
+}
+
+/// Runs one scenario value in its own paused runtime.
+fn run_value(value: toml::Value) -> BTreeMap<String, f64> {
     let loaded = load_scenario_value(value).expect("scenario is valid");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -308,10 +313,16 @@ fn run_point(nodes: u32, seed: u64, pairs: Pairs) -> BTreeMap<String, f64> {
 /// All seeds of the point: in parallel (runs are independent: each its own runtime, its own
 /// nodes, its own store).
 fn point_stats(nodes: u32, pairs: Pairs) -> BTreeMap<String, Aggregate> {
+    seed_stats(|seed| run_point(nodes, seed, pairs))
+}
+
+/// Medians over [`SEEDS`] of whatever `run` measures for one seed.
+fn seed_stats(run: impl Fn(u64) -> BTreeMap<String, f64> + Sync) -> BTreeMap<String, Aggregate> {
+    let run = &run;
     let runs: Vec<BTreeMap<String, f64>> = std::thread::scope(|scope| {
         let handles: Vec<_> = SEEDS
             .iter()
-            .map(|seed| scope.spawn(move || run_point(nodes, *seed, pairs)))
+            .map(|seed| scope.spawn(move || run(*seed)))
             .collect();
         handles
             .into_iter()
@@ -466,5 +477,65 @@ fn ble_crowd_capacity_stays_above_floor() {
          {:.3} at {SMALL_CROWD}",
         mid["medium.busy_mean"].median,
         small["medium.busy_mean"].median
+    );
+}
+
+/// TASK-362: the announce storm of a BLE crowd switched on together, on the
+/// production interval. Before TASK-360 every node kept the instant it started
+/// with for good, and each round collided; TASK-369 spread the first round
+/// over [`min_node`]'s two-second start window.
+const STORM: &str = include_str!("../scenarios/announce_storm.toml");
+/// The crowd that collided: 20 nodes in one broadcast domain.
+const STORM_NODES: u32 = 20;
+/// Ceiling of `medium.collision_rate`, median of [`SEEDS`], in the storm above.
+///
+/// Measured 2026-10-16 on `a7413bc6`: 0.0 [0.0..0.0]. Counterfactual arms on
+/// the same tree, this test: the first announce at once (TASK-369 out) 8.2 %
+/// [7.8..15.8], and with the per-tick shift out as well (TASK-360) 25.0 %
+/// [22.5..37.5]. Two percent lies under the best seed of either arm.
+///
+/// Re-measure: `cargo run -p min-sim --release --example run_campaign --
+/// crates/min-sim/scenarios/announce_storm.toml --seeds 3 --sweep nodes=20
+/// --set link.preset=ble --set medium.preset=ble --set
+/// node_config.self_announce_interval_secs=240 --set duration_ms=600000`.
+const STORM_COLLISION_CEILING: f64 = 0.02;
+
+fn storm_run(seed: u64) -> BTreeMap<String, f64> {
+    let mut value: toml::Value = toml::from_str(STORM).expect("scenario parses");
+    for (path, set) in [
+        ("seed", seed.to_string()),
+        ("nodes", STORM_NODES.to_string()),
+        ("link.preset", "ble".into()),
+        ("medium.preset", "ble".into()),
+        ("node_config.self_announce_interval_secs", "240".into()),
+        ("duration_ms", "600000".into()),
+    ] {
+        set_toml_path(&mut value, path, &set).expect("--set");
+    }
+    run_value(value)
+}
+
+#[test]
+fn a_crowd_switched_on_together_does_not_collide_on_its_announces() {
+    let storm = seed_stats(storm_run);
+    let rate = storm["medium.collision_rate"];
+    assert!(
+        rate.median <= STORM_COLLISION_CEILING,
+        "{STORM_NODES} nodes on BLE: {:.1}% of announce receptions collide \
+         [{:.1}..{:.1}], ceiling {:.0}%. The crowd announces in step again: \
+         look at the self-announce shift and its start window (TASK-360/369)",
+        rate.median * 100.0,
+        rate.min * 100.0,
+        rate.max * 100.0,
+        STORM_COLLISION_CEILING * 100.0
+    );
+    // Without receptions there is nothing to collide: a silent crowd would pass.
+    let heard = storm["node.announce_rx"];
+    assert!(
+        heard.min > 0.0,
+        "a seed heard no announce at all: {:.0} [{:.0}..{:.0}]",
+        heard.median,
+        heard.min,
+        heard.max
     );
 }

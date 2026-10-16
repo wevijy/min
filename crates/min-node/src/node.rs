@@ -41,8 +41,8 @@ use crate::ratchet_session::{
 };
 use crate::relay::{
     prepare_relayed_data, prepare_relayed_path_request, relay_announce, relay_link_proof,
-    relay_link_request, relay_proof, AnnounceRelay, LinkProofRelay, LinkRequestRelay, LinkSide,
-    LinkTransit, ProofRelay, ProofTransit, RelayState,
+    relay_proof, AnnounceRelay, LinkProofRelay, LinkRequestRelay, LinkSide, ProofRelay,
+    ProofTransit, RelayState,
 };
 use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use min_packet::ProofKind;

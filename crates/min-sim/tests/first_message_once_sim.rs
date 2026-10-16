@@ -8,14 +8,24 @@
 //! place, and the delivery tick sent it again: B stored the first copy and dropped the second, and both copies
 //! and both ACKs crossed the wire.
 //!
-//! The instrument is B's count of dropped second copies: one on the old
-//! code. The send restarts the row's ACK window now, so the tick no longer
-//! finds it due.
+//! The instruments are B's count of dropped second copies, one on the old
+//! code, and the bytes of the scene. The send restarts the row's ACK window
+//! now, so the tick no longer finds it due.
+//!
+//! TASK-362: the wire is slow and B announces every second, so an announce
+//! always lands while the session comes up. On `tcp_lan` with a 2 s
+//! interval the session came up in 251 ms once TASK-366 dropped the second
+//! PQXDH, no announce landed in the wait, and the scene stayed green with
+//! the TASK-350 fix taken out.
 
+#![allow(clippy::print_stdout)]
+
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use min_node::config::Config;
 use min_node::{MetricsSnapshot, NodeEvent};
+use min_sim::trace::{PktCtx, PktOutcome, TraceEvent, TraceRecord};
 use min_sim::{
     spawn_scenario, KnownPeer, LinkModel, NodeId, Scenario, ScheduledAction, ScheduledEvent,
     SpawnArgs, Topology, Workload,
@@ -24,12 +34,28 @@ use min_sim::{
 const A: NodeId = NodeId(0);
 const B: NodeId = NodeId(1);
 
+/// When A sends, virtual ms.
+const SEND_AT_MS: u64 = 10_000;
+
 /// Virtual time the scene may take.
 const STAGE: Duration = Duration::from_secs(60);
 
+/// Wire speed: the session's PQ upgrade takes over a second at it, longer
+/// than B's announce interval.
+const WIRE_BPS: u64 = 20_000;
+
+/// TASK-362: ceiling of the scene's bytes from [`SEND_AT_MS`] on, announces
+/// and path responses excluded. Measured 2026-10-16 on `a7413bc6`: 18 887 B
+/// on three runs. With the TASK-350 fix taken out the second copy and its
+/// ACK add 414 B (19 301 B on two runs); the margin is under that.
+///
+/// Re-measure: `cargo nextest run -p min-sim --no-capture -E
+/// 'binary(first_message_once_sim)'` prints the bytes by context.
+const BYTES_CEILING: u64 = 19_100;
+
 fn config(_id: NodeId) -> Config {
     let mut c = Config::default();
-    c.announce.self_interval_secs = 2;
+    c.announce.self_interval_secs = 1;
     c
 }
 
@@ -44,10 +70,13 @@ async fn the_first_message_to_a_known_peer_is_sent_once() {
         seed: 1,
         nodes: 2,
         topology: Topology::Line,
-        default_link: LinkModel::preset_tcp_lan(),
+        default_link: LinkModel {
+            bandwidth_bps: WIRE_BPS,
+            ..LinkModel::preset_tcp_lan()
+        },
         link_overrides: Vec::new(),
         schedule: vec![ScheduledEvent {
-            at_ms: 10_000,
+            at_ms: SEND_AT_MS,
             action: ScheduledAction::Send {
                 who: A,
                 to: B,
@@ -67,6 +96,8 @@ async fn the_first_message_to_a_known_peer_is_sent_once() {
         config_fn: &config,
     })
     .expect("spawn");
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
     let mut received = 0;
     let watch = async {
         while let Some((node, _, ev)) = run.next_event().await {
@@ -82,10 +113,37 @@ async fn the_first_message_to_a_known_peer_is_sent_once() {
     let b: MetricsSnapshot = run.nodes[B.0 as usize].metrics.snapshot();
     run.shutdown().await;
 
+    let mut by_ctx = BTreeMap::new();
+    while let Ok(rec) = trace_rx.try_recv() {
+        let TraceEvent::Pkt {
+            bytes,
+            outcome,
+            ctx,
+            ..
+        } = rec.event
+        else {
+            continue;
+        };
+        if rec.t < SEND_AT_MS
+            || matches!(outcome, PktOutcome::Loss)
+            || matches!(ctx, Some(PktCtx::Announce | PktCtx::PathResponse))
+        {
+            continue;
+        }
+        *by_ctx.entry(ctx).or_insert(0u64) += bytes;
+    }
+    let total: u64 = by_ctx.values().sum();
+    println!("first message: {total} B after {SEND_AT_MS} ms; by context {by_ctx:?}");
+
     assert_eq!(received, 1, "the text arrives");
     assert_eq!(
         b.lxmf_duplicate_received, 0,
         "B got the text once; second copies: {}",
         b.lxmf_duplicate_received
+    );
+    assert!(
+        total <= BYTES_CEILING,
+        "{total} B, ceiling {BYTES_CEILING} B: the first message costs more than \
+         it did; a second copy is the known way (TASK-350). By context: {by_ctx:?}"
     );
 }
