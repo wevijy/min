@@ -517,7 +517,7 @@ impl SimNet {
         // left without edges does exercise the mechanism, but never reached
         // `tx_by_ctx` — i.e. it produced exactly the zero that reads as
         // "there is no mechanism".
-        self.note_tx(meta);
+        self.note_tx(meta, bytes.len());
         // P1: with a medium a broadcast is ONE transmission, however many neighbours
         // listen. Without it (pre-P1 model) it is k independent deliveries, each with
         // its own bandwidth; that is where the falsely optimistic capacity figures came from.
@@ -558,7 +558,7 @@ impl SimNet {
             ));
         }
         let meta = PktMeta::classify(&bytes);
-        self.note_tx(meta);
+        self.note_tx(meta, bytes.len());
         if self.medium_enabled() {
             // Addressed sending on radio occupies the air just like a broadcast:
             // neighbours hear it anyway, the addressee is simply one.
@@ -582,10 +582,11 @@ impl SimNet {
     /// transmitter queue: the coverage-table question is "does the scene exercise the
     /// mechanism", not "did the packet arrive". Otherwise the cell would go dark on a
     /// scene with losses and read as "no mechanism".
-    fn note_tx(&self, meta: PktMeta) {
+    fn note_tx(&self, meta: PktMeta, len: usize) {
         let Some(ctx) = meta.ctx else { return };
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         *inner.report.tx_by_ctx.entry(ctx).or_insert(0) += 1;
+        *inner.report.tx_bytes_by_ctx.entry(ctx).or_insert(0) += len as u64;
         if meta.hops.is_some_and(|h| h > 0) {
             *inner.report.tx_relayed_by_ctx.entry(ctx).or_insert(0) += 1;
         }

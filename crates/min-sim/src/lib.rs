@@ -164,6 +164,7 @@ mod link;
 pub(crate) mod medium;
 mod net;
 mod presets;
+pub mod random_graph;
 mod report;
 pub mod runner;
 mod scenario;

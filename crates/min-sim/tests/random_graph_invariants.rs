@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-364: random graphs by seed against four invariants (see
+//! `min_sim::random_graph`): not lost, not twice, not multiplied, no runaway
+//! repeats.
+//!
+//! The gate runs [`GATE_SEEDS`] against [`GATE_LIMITS`]; the sweep over many
+//! seeds is `graph_seed_sweep`, ignored, with the seeds in
+//! `MIN_SIM_GRAPH_SEEDS` (`7`, `1-200` or `3,9,12`; a seed may repeat) and
+//! the looser [`SWEEP_LIMITS`]. A failed seed prints the command that
+//! replays it alone.
+//!
+//! The numbers below were taken on the tree of TASK-364 (base `7a95d829`),
+//! debug, each run on its own paused runtime. Take them again with
+//! ```text
+//! MIN_SIM_GRAPH_SEEDS=1-60 cargo test -p min-sim --test random_graph_invariants \
+//!     -- --ignored --exact graph_seed_sweep --nocapture
+//! ```
+//! which prints one `seed …` line per run.
+
+// The `seed …` lines and the replay command are the output of the sweep,
+// not a debug trace: the print lint is lifted per-file.
+#![allow(clippy::print_stderr)]
+
+use min_sim::random_graph::{
+    check, generate, replay_command, run, Arm, GraphSpec, Limits, Observation, Violation,
+};
+
+/// The scene of the gate and of the sweep: eight nodes of mean degree three,
+/// loss up to 5 % per edge, three temporary cuts, ten sends.
+const SPEC: GraphSpec = GraphSpec {
+    nodes: 8,
+    mean_degree: 3.0,
+    max_loss_p: 0.05,
+    cuts: 3,
+    sends: 10,
+};
+
+/// Seeds of the gate: each held 0 losses in 10 runs, slowest delivery
+/// 84 s against the 180 s deadline.
+const GATE_SEEDS: [u64; 3] = [2, 5, 6];
+
+/// Ceilings of the gate seeds. Over 30 runs (10 per seed) bytes per hop
+/// spanned 36 131..47 992 and the busiest node repeated 38 times. 64 000 B
+/// is a third over the worst run, and a doubling of the cheapest run (72 262)
+/// lands above it, so a ×2 multiplication turns any of the three seeds red.
+/// 60 repeats is 6 per send of ten.
+const GATE_LIMITS: Limits = Limits {
+    bytes_per_hop: 64_000,
+    repeats_per_send: 6,
+    repeats_floor: 0,
+};
+
+/// Ceilings of the sweep, where a seed is any graph. Over 60 seeds (run with
+/// the deadline at 240 s, a minute longer than now) bytes per
+/// hop spanned 21 482..70 783 (median 41 270) and the busiest node of a run
+/// repeated up to 63 times. The ceilings are twice the worst of them: the
+/// sweep looks for a broken invariant on a graph nobody drew, not for a
+/// percent of drift.
+const SWEEP_LIMITS: Limits = Limits {
+    bytes_per_hop: 140_000,
+    repeats_per_send: 12,
+    repeats_floor: 0,
+};
+
+/// One seed on a fresh paused runtime, so its virtual clock starts at zero.
+fn run_seed(seed: u64, arm: Arm, limits: Limits) -> (Observation, Vec<Violation>) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let graph = generate(seed, SPEC);
+    let (obs, _report) = rt.block_on(run(&graph, arm)).expect("run");
+    let violations = check(&obs, limits);
+    (obs, violations)
+}
+
+/// The numbers a seed is judged by, on one line.
+fn describe(obs: &Observation) -> String {
+    let hops: u64 = obs.sent.iter().map(|s| u64::from(s.hops)).sum();
+    let max_latency = obs
+        .sent
+        .iter()
+        .filter_map(|s| {
+            obs.deliveries
+                .iter()
+                .filter(|d| d.id == s.id && d.node == s.plan.to)
+                .map(|d| d.at_ms.saturating_sub(s.plan.at_ms))
+                .min()
+        })
+        .max()
+        .unwrap_or(0);
+    format!(
+        "seed {}: sent {} delivered {} max_latency_ms {max_latency} send_bytes {} hops {} \
+         bytes/hop {} repeats {:?}",
+        obs.seed,
+        obs.sent.len(),
+        obs.deliveries.len(),
+        obs.send_bytes,
+        hops,
+        obs.send_bytes / hops.max(1),
+        obs.repeats,
+    )
+}
+
+/// What a failed seed needs for reading: the violations, the trail of each
+/// lost send, and the command that replays the seed.
+fn explain(obs: &Observation, violations: &[Violation]) -> String {
+    let mut out = String::new();
+    for v in violations {
+        out.push_str(&format!("  {v}\n"));
+        if let Violation::Lost { id } = v {
+            let sent = obs.sent.iter().find(|s| &s.id == id).expect("sent");
+            out.push_str(&format!("    {:?} hops {}\n", sent.plan, sent.hops));
+            for (_, at, status) in obs.receipts.iter().filter(|r| &r.0 == id) {
+                out.push_str(&format!("    receipt at {at} ms: {status}\n"));
+            }
+        }
+    }
+    out.push_str(&format!("  replay: {}", replay_command(obs.seed)));
+    out
+}
+
+#[test]
+fn gate_seeds_hold_the_invariants() {
+    for seed in GATE_SEEDS {
+        let (obs, violations) = run_seed(seed, Arm::default(), GATE_LIMITS);
+        eprintln!("{}", describe(&obs));
+        assert!(violations.is_empty(), "{}", explain(&obs, &violations));
+    }
+}
+
+/// Live counterfactual of invariant 2: every send issued twice under one
+/// marker reaches the application twice, and the check sees it.
+#[test]
+fn double_send_turns_duplicate_red() {
+    let arm = Arm {
+        double_send: true,
+        ..Arm::default()
+    };
+    let (obs, violations) = run_seed(GATE_SEEDS[0], arm, SWEEP_LIMITS);
+    eprintln!("{}", describe(&obs));
+    assert!(
+        violations
+            .iter()
+            .any(|v| matches!(v, Violation::Duplicate { .. })),
+        "{violations:?}"
+    );
+}
+
+/// Live counterfactual of invariant 1: the recipient of the first send goes
+/// offline after the warmup, so that send cannot arrive.
+#[test]
+fn offline_recipient_turns_lost_red() {
+    let arm = Arm {
+        drop_first_recipient: true,
+        ..Arm::default()
+    };
+    let (obs, violations) = run_seed(GATE_SEEDS[0], arm, SWEEP_LIMITS);
+    eprintln!("{}", describe(&obs));
+    assert!(
+        violations.contains(&Violation::Lost { id: "rg-0".into() }),
+        "{violations:?}"
+    );
+}
+
+/// Pinned failure of the sweep: seed 24, ten runs. Send `rg-4` (node 2 to
+/// node 0, two hops) goes out at 38.8 s, a second before edge 0–3 is cut for
+/// ten seconds; in 3 runs of 10 it never arrives: the sender cycles
+/// `WaitingForPeer`/`Sending` every 10–60 s for over 240 s, while the
+/// recipient counts 7 failed ratchet receives and 1 exhausted ratchet
+/// handshake, and Link data is dropped for want of a session (288 times on
+/// node 2, 464 on relay 3). The counters are named in the TASK-364 file;
+/// this test asserts delivery, not them. Ten runs make the arm red with ~97 % odds while the defect
+/// stands. Ignored until it is fixed in min-node.
+#[test]
+#[ignore = "red: first contact stalls past a cut, seed 24 (TASK-364 report)"]
+fn seed_24_first_contact_survives_a_cut() {
+    for run_no in 0..10 {
+        let (obs, violations) = run_seed(24, Arm::default(), SWEEP_LIMITS);
+        eprintln!("run {run_no}: {}", describe(&obs));
+        assert!(violations.is_empty(), "{}", explain(&obs, &violations));
+    }
+}
+
+/// Seeds from `MIN_SIM_GRAPH_SEEDS`: `7`, `1-200` or `3,9,12`.
+fn sweep_seeds() -> Vec<u64> {
+    let spec = std::env::var("MIN_SIM_GRAPH_SEEDS").unwrap_or_else(|_| "1-20".to_string());
+    spec.split(',')
+        .flat_map(|part| match part.split_once('-') {
+            Some((a, b)) => {
+                let a: u64 = a.trim().parse().expect("seed");
+                let b: u64 = b.trim().parse().expect("seed");
+                (a..=b).collect::<Vec<_>>()
+            }
+            None => vec![part.trim().parse().expect("seed")],
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "sweep: run by hand or at night, seeds in MIN_SIM_GRAPH_SEEDS"]
+fn graph_seed_sweep() {
+    let mut failed = Vec::new();
+    for seed in sweep_seeds() {
+        let (obs, violations) = run_seed(seed, Arm::default(), SWEEP_LIMITS);
+        eprintln!("{}", describe(&obs));
+        if !violations.is_empty() {
+            eprintln!("  FAILED\n{}", explain(&obs, &violations));
+            failed.push(seed);
+        }
+    }
+    assert!(failed.is_empty(), "failed seeds: {failed:?}");
+}

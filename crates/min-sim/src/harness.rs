@@ -889,7 +889,7 @@ pub fn plain_send_lxmf(
 
 /// Workload message payload: `send_id` marker + zero-padding up to
 /// `payload_bytes` (the marker is longer: the payload equals the marker).
-fn marker_payload(send_id: &str, payload_bytes: usize) -> Vec<u8> {
+pub(crate) fn marker_payload(send_id: &str, payload_bytes: usize) -> Vec<u8> {
     let mut payload = send_id.as_bytes().to_vec();
     if payload.len() < payload_bytes {
         payload.resize(payload_bytes, 0);
@@ -898,7 +898,7 @@ fn marker_payload(send_id: &str, payload_bytes: usize) -> Vec<u8> {
 }
 
 /// Reverse parse of the marker: bytes up to the first `\0` as UTF-8.
-fn parse_marker(content: &[u8]) -> Option<&str> {
+pub(crate) fn parse_marker(content: &[u8]) -> Option<&str> {
     let end = content
         .iter()
         .position(|b| *b == 0)
