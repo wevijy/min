@@ -166,6 +166,18 @@ struct SimNetInner {
     /// once and cannot tell "identify was lost" from "anything was lost").
     /// `None` means the hook is off: a normal run.
     drop_hook: Option<DropHook>,
+    /// TASK-384: every frame `from` sends that `matches` is lost, for the
+    /// whole run. Models a peer or relay that drops one kind of frame by its
+    /// bytes, which `PktCtx` cannot name (all ratchet frames share one
+    /// context byte). `None` means off.
+    drop_filter: Option<DropFilter>,
+}
+
+/// TASK-384: a standing loss of one sender's frames picked by their bytes.
+#[derive(Debug, Clone, Copy)]
+struct DropFilter {
+    from: NodeId,
+    matches: fn(&[u8]) -> bool,
 }
 
 /// Targeted loss for tests: the next `remaining` packets with this `ctx` —
@@ -198,6 +210,12 @@ impl SimNetInner {
             self.drop_hook = None;
         }
         true
+    }
+
+    /// TASK-384: the standing filter takes this frame.
+    fn filtered_out(&self, from: NodeId, bytes: &[u8]) -> bool {
+        self.drop_filter
+            .is_some_and(|f| f.from == from && (f.matches)(bytes))
     }
 }
 
@@ -244,6 +262,7 @@ impl SimNet {
                 medium: None,
                 radios: HashMap::new(),
                 drop_hook: None,
+                drop_filter: None,
             })),
         }
     }
@@ -268,6 +287,15 @@ impl SimNet {
             to: Some(to),
             remaining: count,
         });
+    }
+
+    /// TASK-384: lose every frame `from` sends for which `matches` is true,
+    /// to every neighbour, for the rest of the run. A second call replaces it.
+    pub fn drop_pkts_from_matching(&self, from: NodeId, matches: fn(&[u8]) -> bool) {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .drop_filter = Some(DropFilter { from, matches });
     }
 
     /// `ANNOUNCE-CAP-BANDWIDTH`: the NARROWEST bandwidth among the node's edges, bit/s.
@@ -828,7 +856,7 @@ impl SimNet {
             return;
         }
         // `SYNC-IDENTIFY-RETRY`: a targeted drop, not tied to `LinkModel.loss`.
-        if inner.take_injected_drop(meta.ctx, target) {
+        if inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, &frame.bytes) {
             drop_with(inner, PktOutcome::Loss);
             return;
         }
@@ -931,7 +959,8 @@ impl SimNet {
                 return;
             }
             // `SYNC-IDENTIFY-RETRY`: targeted drop, not tied to `LinkModel.loss`.
-            let injected_drop = inner.take_injected_drop(meta.ctx, target);
+            let injected_drop =
+                inner.take_injected_drop(meta.ctx, target) || inner.filtered_out(from, &bytes);
             let loss_p = link.loss.packet_loss_p(bytes.len());
             let drop_pkt = injected_drop || inner.rng.random_bool(loss_p.clamp(0.0, 1.0));
             if drop_pkt {

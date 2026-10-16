@@ -15,6 +15,9 @@
 /// to THE SAME boundary from which the packet budget in `min-lxmf` was computed.
 pub use min_lxmf::MAX_AVATAR_BYTES;
 // TASK-361: the FFI draws the pair-report code at this length.
+/// TASK-384: the cleartext flag of a delivery-ACK frame, so `min-sim` scenes
+/// tell an ACK from other ratchet frames on the wire.
+pub use min_crypto::wrapper::flags::F_DELIVERY_ACK;
 pub use min_lxmf::DIAG_PAIR_CODE_LEN;
 /// TASK-234: how many members forward a newcomer's Welcome.
 pub use min_lxmf::WELCOME_FORWARDERS;
