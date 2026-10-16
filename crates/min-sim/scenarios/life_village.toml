@@ -1,0 +1,72 @@
+# TASK-363: VILLAGE — two clusters joined by one relay.
+#
+# Question: what share of messages between the two ends of a village crosses
+# a single relay, how long it takes, and what it costs on the air, when the
+# relay is the only node with transport on.
+#
+# Shape. Two households of four on Wi-Fi ad hoc (0-3 and 5-8), each a full
+# mesh; the clusters do not hear each other. Node 4 — a phone on the hill —
+# hears all eight and is the only relay (`relay = [4]`). One shared Wi-Fi
+# medium: the relay hears both clusters, the clusters do not hear each
+# other, so the relay is a hidden-terminal receiver by construction. Every
+# message crosses: the fixed pairs go 0→5, 6→1, 2→7, 8→3 in turn, one every
+# 3 s for the village.
+#
+# Run:
+#   cargo run -p min-sim --release --example run_campaign -- \
+#     crates/min-sim/scenarios/life_village.toml --seeds 10 --jobs 2
+# Read `e2e.delivery_ratio`, `e2e.p50_ms`/`e2e.p95_ms`,
+# `cost.bytes_per_delivered`, `medium.collision_rate`.
+#
+# --- MEASUREMENT 2026-10-16, tree bbdcde94, release, seeds 1-10 ---
+# median [min..max] over 10 seeds, the run command above.
+#   base (announce 240 s): delivery 0.738 [0.487..0.950]
+#       p50 75.5 s [12.3..123.3], p95 213 s [197..231], 5350 B per delivered,
+#       collisions 3.7 %, path requests 41 [37..53]; every undelivered
+#       message is silent (`e2e.failed` 0)
+#   announce 30 s (--set node_config.self_announce_interval_secs=30):
+#       delivery 1.000 [0.988..1.000], p50 10 ms, p95 25 s [12..79],
+#       4639 B per delivered, path requests 2
+#   counterfactual WITHOUT [medium] (same link, infinite air):
+#       delivery 1.000 [0.988..1.000], p50 6 ms, p95 2.3 s [0.009..37],
+#       no path requests
+# How to read it. The relay carries the traffic once paths exist; what is
+# slow is getting the paths: 41 path requests against 2 with the shorter
+# interval and none without the medium. So the loss lives in the medium,
+# and with the air busy 0.1 % of the time the suspect left is collisions at
+# the relay, which hears both clusters while they do not hear each other.
+# That the START announces are the ones that die there is UNCONFIRMED: no
+# arm separated them. A shorter announce interval removes the delay at
+# about six times the announce count (26 vs 162 per run); the start window
+# of announces is the other lever (TASK-369).
+schema_version = 1
+name = "life_village"
+seed = 1
+nodes = 9
+duration_ms = 240000
+
+[topology]
+kind = "graph"
+edges = [
+    [0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3],
+    [5, 6], [5, 7], [5, 8], [6, 7], [6, 8], [7, 8],
+    [4, 0], [4, 1], [4, 2], [4, 3], [4, 5], [4, 6], [4, 7], [4, 8],
+]
+
+[link]
+preset = "wifi_adhoc"
+
+[medium]
+preset = "wifi_adhoc"
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 3000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 5], [6, 1], [2, 7], [8, 3]]
+
+[node_config]
+relay = [4]
+self_announce_interval_secs = 240

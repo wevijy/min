@@ -1,0 +1,107 @@
+# TASK-363: TRAIN — a chain of carriages, the chain breaks in tunnels.
+#
+# Question: do messages written while the chain is broken arrive after it
+# heals, how long do they wait, and what does the wait cost on the air.
+#
+# Shape. Six phones along a train, one per carriage, each hearing only its
+# neighbours: a line on the BLE link class with the BLE medium, every node a
+# relay (in a chain nobody else would carry the traffic). The ends write to
+# each other and 1 writes to 4, one message every 5 s for the train. Three
+# tunnels cut one edge of the chain for 30 s each: 2–3 at 60 s, 3–4 at
+# 140 s, 2–3 at 210 s. A message sent into a cut has to wait in the node
+# and leave after the edge returns; delivery is counted until the run ends
+# (send window plus 10 s of drain), so the last tunnel's backlog has 30 s.
+#
+# ⚠️ BLE numbers are MODEL numbers until the model is calibrated on phones
+# (decided 2026-10-15).
+#
+# Run:
+#   cargo run -p min-sim --release --example run_campaign -- \
+#     crates/min-sim/scenarios/life_train.toml --seeds 10 --jobs 2
+# Read `e2e.delivery_ratio`, `e2e.p50_ms`/`e2e.p95_ms` (the tail is the
+# tunnel), `e2e.failed` vs `e2e.silent`, `cost.bytes_per_delivered`.
+#
+# --- MEASUREMENT 2026-10-16, tree bbdcde94, release, seeds 1-10 ---
+# median [min..max] over 10 seeds, the run command above. Undelivered
+# messages are all silent (`e2e.failed` 0 in every arm).
+#   base (tunnels, announce 240 s):  delivery 0.333 [0.000..0.938]
+#       p50 30.2 s [19.3..189.6], p95 133 s [70..235], 18 545 B per delivered
+#   counterfactual WITHOUT tunnels:   delivery 0.312 [0.104..0.938]
+#       (the same scene with the [[schedule]] removed)
+#   announce 30 s (--set node_config.self_announce_interval_secs=30):
+#                                     delivery 0.646 [0.292..0.917]
+# How to read it. The tunnel question is NOT answered yet: the chain fails
+# without any tunnel, and the tunnels add nothing measurable. A BLE chain
+# with the medium loses the first contact itself. Hand sweep of a BLE line
+# with [medium] ble and NO cuts, ends writing to each other, 3 seeds:
+# 2 nodes deliver 1.000; from 3 nodes on, a seed delivers 0 or most of it
+# (L3 0.500, L6 0.375 median). The same lines WITHOUT [medium] deliver
+# 0.98-1.0. With the medium, the line sends path requests (27 median here;
+# none in the L3 arm without the medium). Presumably a relayed announce dies
+# at the relay, where two neighbours that do not hear each other collide, and
+# at the production interval the next announce is minutes away —
+# UNCONFIRMED: no arm turned the collisions off while keeping the medium.
+# Until first contact on a relayed BLE chain is fixed, this scene measures
+# that, not the tunnels.
+schema_version = 1
+name = "life_train"
+seed = 1
+nodes = 6
+duration_ms = 240000
+
+[topology]
+kind = "line"
+
+[link]
+preset = "ble"
+
+[medium]
+preset = "ble"
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 5000
+payload_bytes = 128
+pairs = "fixed"
+fixed = [[0, 5], [5, 0], [1, 4]]
+
+[node_config]
+relay_all = true
+self_announce_interval_secs = 240
+
+[[schedule]]
+at_ms = 60000
+action = "link_down"
+a = 2
+b = 3
+
+[[schedule]]
+at_ms = 90000
+action = "link_up"
+a = 2
+b = 3
+
+[[schedule]]
+at_ms = 140000
+action = "link_down"
+a = 3
+b = 4
+
+[[schedule]]
+at_ms = 170000
+action = "link_up"
+a = 3
+b = 4
+
+[[schedule]]
+at_ms = 210000
+action = "link_down"
+a = 2
+b = 3
+
+[[schedule]]
+at_ms = 240000
+action = "link_up"
+a = 2
+b = 3

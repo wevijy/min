@@ -1,0 +1,111 @@
+# TASK-363: CONCERT — a crowd in one BLE air, chatting in pairs and in a group.
+#
+# Question: what share of messages arrives, how fast, and at what air cost
+# per delivered message, when twelve people in one room write to each other
+# in pairs and a group of eight posts into its chat.
+#
+# Shape. Twelve nodes in a full mesh on the BLE link class with the BLE
+# medium: one room is one broadcast domain, everyone hears everyone (the same
+# reasoning as `ble_crowd.toml`, whose curve puts the knee at 10-15 people;
+# twelve sits on it on purpose). Pairs are random, one message every 4 s for
+# the whole room. Node 0 creates a group with 1..7 at second 40; from second
+# 90 the owner and two members (3 and 5) post into it in turn. A member's
+# post is issued only if the member has the group by then; otherwise it is
+# counted as `group.skipped`, and its recipients stay in `group.expected`.
+#
+# The announce interval is the production default: a lower one would buy
+# delivery with air the real network does not spend.
+#
+# ⚠️ BLE numbers are MODEL numbers until the model is calibrated on phones
+# (decided 2026-10-15): read them as the shape of the scene, not as a promise.
+#
+# Run:
+#   cargo run -p min-sim --release --example run_campaign -- \
+#     crates/min-sim/scenarios/life_concert.toml --seeds 10 --jobs 2
+# Read `e2e.*` (pairs), `group.*` (the group: one post to seven members is
+# seven deliveries), `cost.bytes_per_delivered` (all transmitted bytes of the
+# run, announces included, over pair + group deliveries).
+#
+# --- MEASUREMENT 2026-10-16, tree bbdcde94, release, seeds 1-10 ---
+# median [min..max] over 10 seeds, the run command above.
+#   pairs:  delivery 1.000 [0.983..1.000]   p50 4787 ms [3307..6079]
+#           p95 23.5 s [13.5..42.0]; undelivered pairs are silent (failed 0)
+#   group:  delivery 0.786 [0.571..0.905] = 33 [24..38] of 42 pairs,
+#           skipped posts 0 [0..2], p50 584 ms [208..2687], p95 93 s [34..121]
+#   cost:   26 568 B per delivered message [23 217..31 742]
+#   air:    busy 11.5 % [10.7..12.2], collisions 0.3 % [0.2..0.6]
+# How to read it. The pairs arrive, but the first message of a new pair
+# waits seconds: random pairs are mostly strangers, and a stranger costs a
+# PQ key-bundle pull (`ble_crowd.toml`, SIM-FIND-13): 89 pulls started per
+# run (median). Resource parts, which carry those pulls, take 65.5 %
+# [60.8..70.3] of the airtime (`airctx.resource_part_pct`); which share of
+# them is pulls and which group traffic is not split. The group loses a fifth
+# of its pairs, and its p95 is a minute and a half. A member who missed the
+# Welcome would miss every post — UNCONFIRMED: no per-member split was taken.
+schema_version = 1
+name = "life_concert"
+seed = 1
+nodes = 12
+duration_ms = 240000
+
+[topology]
+kind = "full_mesh"
+
+[link]
+preset = "ble"
+
+[medium]
+preset = "ble"
+
+[workload]
+kind = "uniform"
+warmup_ms = 30000
+period_ms = 4000
+payload_bytes = 128
+pairs = "random"
+
+[node_config]
+self_announce_interval_secs = 240
+
+[[schedule]]
+at_ms = 40000
+action = "group_create"
+node = 0
+members = [1, 2, 3, 4, 5, 6, 7]
+name = "concert"
+
+[[schedule]]
+at_ms = 90000
+action = "group_send"
+node = 0
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 120000
+action = "group_send"
+node = 3
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 150000
+action = "group_send"
+node = 5
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 180000
+action = "group_send"
+node = 0
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 210000
+action = "group_send"
+node = 3
+payload_bytes = 128
+
+[[schedule]]
+at_ms = 240000
+action = "group_send"
+node = 5
+payload_bytes = 128
