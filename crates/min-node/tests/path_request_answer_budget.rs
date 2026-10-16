@@ -55,6 +55,11 @@ const ANSWER_CAP: usize = 10;
 /// without the bucket the replies burn the window and the node's own card stops going out.
 /// 26 000 bit/s × 2% × 60 s / 8 ≈ 3 900 bytes.
 const NARROW_BAND_BPS: u64 = 26_000;
+/// Both arms draw their own cards' times from one seed — the start window
+/// (TASK-369) included — so the subtraction leaves only the answers. Drawn
+/// from the OS, the control sent 1 to 3 cards in its 2.5 s and the delta
+/// crossed the cap in 7 of 20 runs.
+const ANNOUNCE_JITTER_SEED: u64 = 0x369;
 
 // ------------------------------------------------------------ mock transport
 
@@ -101,6 +106,7 @@ async fn arm(requests: usize) -> Arm {
     // cannot be observed, the own-card cap simply has nothing to attach to.
     config.announce.self_interval_secs = 1;
     config.announce.capacity_bps = NARROW_BAND_BPS;
+    config.announce.jitter_seed = Some(ANNOUNCE_JITTER_SEED);
 
     let metrics = Arc::new(Metrics::default());
     let cancel = CancellationToken::new();
