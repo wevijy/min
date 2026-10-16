@@ -13,3 +13,26 @@ fn a_self_announce_interval_stays_within_its_jitter() {
     // A draw outside the span is clamped, not trusted.
     assert_eq!(self_announce_next_ms(BASE, u64::MAX), base + jitter);
 }
+
+#[test]
+fn the_first_self_announce_lands_inside_the_start_window() {
+    let window = SELF_ANNOUNCE_START_WINDOW.as_millis() as u64;
+    assert_eq!(self_announce_first_ms(0), 0);
+    assert_eq!(self_announce_first_ms(window), window);
+    // A draw outside the window is clamped, not trusted.
+    assert_eq!(self_announce_first_ms(u64::MAX), window);
+}
+
+#[test]
+fn the_start_window_draw_follows_the_seed_and_spreads_over_the_window() {
+    let window = SELF_ANNOUNCE_START_WINDOW.as_millis() as u64;
+    let draw = |seed: u64| self_announce_first_roll(&mut StdRng::seed_from_u64(seed));
+    assert_eq!(draw(7), draw(7), "one seed, one start");
+    let starts: Vec<u64> = (0..64).map(draw).collect();
+    let (lo, hi) = (*starts.iter().min().unwrap(), *starts.iter().max().unwrap());
+    assert!(hi <= window, "a start past the window: {hi} ms");
+    assert!(
+        lo < window / 4 && hi > 3 * window / 4,
+        "64 seeds started within [{lo}..{hi}] ms of a {window} ms window"
+    );
+}
