@@ -36,6 +36,10 @@ fn wired_link() -> LinkModel {
     }
 }
 
+/// Pause after convergence: relays' rebroadcasts of the target's card are
+/// over, so the requester cannot relearn the path except by asking.
+const QUIET: Duration = Duration::from_secs(10);
+
 /// Room after the answer for any further answer of the same round to land.
 const SETTLE: Duration = Duration::from_secs(2);
 
@@ -49,6 +53,10 @@ struct Round {
     answers_toward: u32,
     /// Path-response frames heard on an edge away from the requester.
     answers_away: u32,
+    /// Path-response transmissions, one per frame put on the air.
+    answers_sent: u64,
+    /// Path-request transmissions, the requester's own and relayed ones.
+    requests_sent: u64,
 }
 
 /// Whether the requester (node 0) gets the target's card back inside
@@ -56,17 +64,29 @@ struct Round {
 /// the target before the request. `target_leaves` cuts the target off before
 /// the send, so only a relay's table can answer.
 async fn answered(nodes: u32, forgetting: &[NodeId], target_leaves: bool) -> bool {
-    round(nodes, forgetting, target_leaves).await.answered
+    round(Topology::Line, nodes, forgetting, target_leaves)
+        .await
+        .answered
+}
+
+/// Transmissions of `ctx` so far, one per frame put on the air.
+fn sent(report: &min_sim::SimReport, ctx: PktCtx) -> u64 {
+    report.tx_by_ctx.get(&ctx).copied().unwrap_or(0)
 }
 
 /// One run of the scene, with the path-request and path-response frames
 /// counted on the edges of the line from the send on.
-async fn round(nodes: u32, forgetting: &[NodeId], target_leaves: bool) -> Round {
+async fn round(
+    topology: Topology,
+    nodes: u32,
+    forgetting: &[NodeId],
+    target_leaves: bool,
+) -> Round {
     let target = NodeId(nodes - 1);
     let scenario = Scenario {
         seed: 7,
         nodes,
-        topology: Topology::Line,
+        topology,
         default_link: wired_link(),
         link_overrides: Vec::new(),
         schedule: Vec::new(),
@@ -113,6 +133,8 @@ async fn round(nodes: u32, forgetting: &[NodeId], target_leaves: bool) -> Round 
     })
     .await
     .expect("the target's card crosses the line");
+    // Rebroadcasts of that card die out before anyone forgets it.
+    tokio::time::sleep(QUIET).await;
 
     for who in std::iter::once(NodeId(0)).chain(forgetting.iter().copied()) {
         run.nodes[who.0 as usize]
@@ -131,6 +153,8 @@ async fn round(nodes: u32, forgetting: &[NodeId], target_leaves: bool) -> Round 
 
     let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
     run.set_trace(trace_tx);
+    let answers_before = sent(&run.net.report(), PktCtx::PathResponse);
+    let requests_before = sent(&run.net.report(), PktCtx::PathRequest);
     run.nodes[0]
         .cmd_tx
         .send(min_sim::plain_send_lxmf(
@@ -151,6 +175,8 @@ async fn round(nodes: u32, forgetting: &[NodeId], target_leaves: bool) -> Round 
     .await
     .is_ok();
     tokio::time::sleep(SETTLE).await;
+    let answers_sent = sent(&run.net.report(), PktCtx::PathResponse) - answers_before;
+    let requests_sent = sent(&run.net.report(), PktCtx::PathRequest) - requests_before;
     run.shutdown().await;
 
     let mut seen = Round {
@@ -158,6 +184,8 @@ async fn round(nodes: u32, forgetting: &[NodeId], target_leaves: bool) -> Round 
         requests: 0,
         answers_toward: 0,
         answers_away: 0,
+        answers_sent,
+        requests_sent,
     };
     while let Ok(rec) = trace_rx.try_recv() {
         let TraceEvent::Pkt {
@@ -215,7 +243,13 @@ async fn a_silent_target_is_answered_from_the_relay_table() {
 #[tokio::test(start_paused = true)]
 async fn a_waiting_relay_answers_only_the_neighbour_that_asked() {
     let nodes = 5;
-    let seen = round(nodes, &[NodeId(1), NodeId(2), NodeId(3)], false).await;
+    let seen = round(
+        Topology::Line,
+        nodes,
+        &[NodeId(1), NodeId(2), NodeId(3)],
+        false,
+    )
+    .await;
     assert!(seen.answered);
     assert!(seen.requests > 0, "the requester's path request is seen");
     assert_eq!(
@@ -227,5 +261,33 @@ async fn a_waiting_relay_answers_only_the_neighbour_that_asked() {
         "{} answers for {} requests on a line of {nodes}",
         seen.answers_toward,
         seen.requests
+    );
+}
+
+/// TASK-381: a relay that can answer from its table keeps the request; on a
+/// line where every relay knows the target only the requester's frame is on
+/// the air. Passing it on regardless put 4 frames there.
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_knows_the_path_keeps_the_request() {
+    let seen = round(Topology::Line, 5, &[], false).await;
+    assert!(seen.answered);
+    assert_eq!(seen.requests_sent, 1, "path requests on the air");
+}
+
+/// Path-response frames on a full mesh of 5 for one request before TASK-376
+/// (`74de6198`): the target answered the request and each relay's copy of it.
+const FULL_MESH_ANSWERS_BEFORE: u64 = 4;
+
+/// TASK-376 AC #2: answers on a full mesh are no more than before. The target
+/// answers once, each relay once from its table; the flood of 381 on top of
+/// the narrower cancel made it 7.
+#[tokio::test(start_paused = true)]
+async fn a_full_mesh_answers_no_more_than_before() {
+    let seen = round(Topology::FullMesh, 5, &[], false).await;
+    assert!(seen.answered);
+    assert!(
+        seen.answers_sent <= FULL_MESH_ANSWERS_BEFORE,
+        "{} path-response frames, {FULL_MESH_ANSWERS_BEFORE} before",
+        seen.answers_sent
     );
 }
