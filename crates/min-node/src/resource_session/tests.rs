@@ -1394,3 +1394,98 @@ fn only_a_new_step_of_an_upgrade_transfer_is_progress() {
         "assembled {assembled}, proved {proved}"
     );
 }
+
+/// TASK-378: tick `ctx` every 0.25 s with nobody answering, from `from` up
+/// to `until`; the readvertisements on the way and the tick an upgrade
+/// sender's end was reported, if it was.
+fn tick_silent(ctx: &mut ResourceLinkContext, from: f64, until: f64) -> (u64, Option<f64>) {
+    let mut readvertised = 0;
+    let mut now = from;
+    while now < until {
+        let t = ctx.tick(now);
+        readvertised += t.readvertised;
+        if t.upgrade_tx_failed {
+            assert_eq!(
+                t.upgrade_failure(),
+                Some(crate::link::pq::LinkPqFailure::ResourceTx)
+            );
+            return (readvertised, Some(now));
+        }
+        now += 0.25;
+    }
+    (readvertised, None)
+}
+
+/// TASK-378: the sender of an upgrade message outlives the upgrade's silence
+/// window — a 30 s cut that swallows the receiver's first request no longer
+/// leaves the receiver asking a sender that gave up after the four RNS
+/// advertisements — and when it does give up, the context says so once.
+/// The fastest Link is the shortest horizon: `set_rtt` floors the windows.
+#[test]
+fn an_upgrade_sender_outlives_the_upgrade_silence_window() {
+    let mut a =
+        ResourceLinkContext::new([0x4B; 64], [0x78; 16], crate::events::LinkRole::Initiator);
+    a.set_rtt(Some(0.001));
+    a.set_upgrade_gate(Vec::new());
+    a.start_send_upgrade(&incompressible(4_000, 378), &[1; 4], &[2; 4])
+        .expect("upgrade message starts");
+    let (readvertised, failed_at) = tick_silent(&mut a, 0.0, 600.0);
+    let failed_at = failed_at.expect("the upgrade sender's end is reported");
+    let window = min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE.as_secs_f64();
+    assert!(
+        failed_at >= window,
+        "the sender gave up at {failed_at} s, inside the {window} s silence window"
+    );
+    assert_eq!(readvertised, u64::from(UPGRADE_ADV_RETRY_CAP));
+    assert_eq!(
+        tick_silent(&mut a, failed_at + 0.25, failed_at + 30.0).1,
+        None,
+        "reported once"
+    );
+}
+
+/// TASK-378: only the end of the message the upgrade waits on is the
+/// upgrade's failure. An older message is not: the peer answered it, or the
+/// newer one would not exist. Nor is the current one once the peer's answer
+/// to it has been admitted.
+#[test]
+fn only_the_unanswered_upgrade_message_fails_the_upgrade() {
+    let dk = [0x4Bu8; 64];
+    let link_id = [0x79u8; 16];
+    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+    a.set_upgrade_gate(Vec::new());
+    a.start_send_upgrade(&incompressible(4_000, 1), &[1; 4], &[2; 4])
+        .expect("first message starts");
+    let (_, older) = tick_silent(&mut a, 0.0, 20.0);
+    assert_eq!(older, None, "the first message is still advertised");
+    a.start_send_upgrade(&incompressible(4_000, 2), &[3; 4], &[4; 4])
+        .expect("second message starts");
+    let (_, newer) = tick_silent(&mut a, 20.0, 600.0);
+    let newer = newer.expect("the newer message's end is the upgrade's");
+    let (_, first_end) = {
+        let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+        b.set_upgrade_gate(Vec::new());
+        b.start_send_upgrade(&incompressible(4_000, 1), &[1; 4], &[2; 4])
+            .expect("starts");
+        tick_silent(&mut b, 0.0, 600.0)
+    };
+    assert!(
+        first_end.expect("a lone message's end is reported") < newer,
+        "the first message ended before the second, unreported"
+    );
+
+    // The peer's answer is admitted: the message it answers is no longer
+    // waited on.
+    let reply = incompressible(4_000, 3);
+    let mut i = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+    let mut r = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    i.set_upgrade_gate(vec![reply.len()]);
+    r.set_upgrade_gate(Vec::new());
+    i.start_send_upgrade(&incompressible(4_000, 4), &[5; 4], &[6; 4])
+        .expect("I's message starts");
+    let adv = r
+        .start_send_upgrade(&reply, &[7; 4], &[8; 4])
+        .expect("R's answer starts");
+    i.on_link_packet(adv.0, &adv.1, 0.0);
+    assert_eq!(tick_silent(&mut i, 0.0, 600.0).1, None);
+}

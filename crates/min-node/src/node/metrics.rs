@@ -737,7 +737,8 @@ pub struct Metrics {
     pub data_dropped_not_our_dest: AtomicU64,
     /// `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`: a Link-addressed data packet
     /// was suppressed because we have no live session with such a `link_id` (a foreign
-    /// or an expired Link).
+    /// or an expired Link). TASK-377: a Link this node carries as a relay is
+    /// not counted — its packets are transit, forwarded before the dispatch.
     ///
     /// There was a log line here (`debug!`), but no number: "a neighbour sends into a
     /// dead Link" could be told apart from "there is no traffic" only by grepping the log.
@@ -819,6 +820,8 @@ pub struct Metrics {
     pub link_pq_failed_timeout: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_failed_resource_rx: AtomicU64,
+    /// See [`Self::link_pq_upgrade_started`].
+    pub link_pq_failed_resource_tx: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
     pub link_pq_failed_codec: AtomicU64,
     /// See [`Self::link_pq_upgrade_started`].
@@ -1141,6 +1144,7 @@ impl Metrics {
             link_pq_failed_ack_mismatch: self.link_pq_failed_ack_mismatch.load(Ordering::Relaxed),
             link_pq_failed_timeout: self.link_pq_failed_timeout.load(Ordering::Relaxed),
             link_pq_failed_resource_rx: self.link_pq_failed_resource_rx.load(Ordering::Relaxed),
+            link_pq_failed_resource_tx: self.link_pq_failed_resource_tx.load(Ordering::Relaxed),
             link_pq_failed_codec: self.link_pq_failed_codec.load(Ordering::Relaxed),
             link_pq_failed_no_common_version: self
                 .link_pq_failed_no_common_version
@@ -1619,6 +1623,8 @@ pub struct MetricsSnapshot {
     pub link_pq_failed_timeout: u64,
     /// Upgrades failed because receiving an expected upgrade message failed.
     pub link_pq_failed_resource_rx: u64,
+    /// Upgrades failed because the sender of this side's upgrade message gave up unanswered.
+    pub link_pq_failed_resource_tx: u64,
     /// Upgrades failed because a recognised upgrade message did not parse.
     pub link_pq_failed_codec: u64,
     /// Upgrades failed because the peers share no upgrade version.

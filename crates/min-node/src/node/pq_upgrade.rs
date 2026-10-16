@@ -1218,30 +1218,24 @@ async fn send_upgrade_message<T: Transport>(
 // ─────────────────────────────── the tick ────────────────────────────────────
 
 /// On `resource_watchdog_tick` (1 s): failed receptions, LRs without LP,
-/// deadlines, `ANNOUNCE` and M4 resends (§6.2). `rx_failed` are the Links
-/// whose context gave up on the expected upgrade message this tick.
+/// deadlines, `ANNOUNCE` and M4 resends (§6.2). `resource_failed` are the
+/// Links whose context gave up on the expected upgrade message, or on its
+/// own unanswered one (TASK-378), this tick, with the reason.
 pub(super) async fn on_tick<T: Transport>(
-    rx_failed: Vec<[u8; 16]>,
+    resource_failed: Vec<([u8; 16], LinkPqFailure)>,
     clock: Clock,
     transport: &T,
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    for link_id in rx_failed {
+    for (link_id, reason) in resource_failed {
         if state
             .link_pq
             .flights
             .get(&link_id)
             .is_some_and(|f| !f.is_done())
         {
-            fail(
-                link_id,
-                LinkPqFailure::ResourceRx,
-                transport,
-                events_tx,
-                state,
-            )
-            .await;
+            fail(link_id, reason, transport, events_tx, state).await;
         }
     }
     let now = clock.now();

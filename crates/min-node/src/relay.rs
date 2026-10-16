@@ -581,6 +581,15 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// TASK-377: whether we are a link of `link_id`'s chain — its path is
+    /// held and not expired. A pure read: unlike [`Self::next_hop`] it does
+    /// not refresh the path.
+    pub fn carries(&self, link_id: &[u8; min_packet::LINK_ID_LEN], now: Instant) -> bool {
+        self.entries
+            .get(link_id)
+            .is_some_and(|p| now.saturating_duration_since(p.last_seen) <= self.ttl)
+    }
 }
 
 /// Evict the record with the oldest timestamp. Called only on

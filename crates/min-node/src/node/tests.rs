@@ -8376,6 +8376,53 @@ mod pair_transfer_node_tests {
         assert_eq!(pair_acks_on(&out, SWITCHED), 1);
         assert_eq!(b.metrics.snapshot().pair_reack_sent_link, 1);
     }
+
+    /// TASK-378: the end of an upgrade message's sender, reported by the
+    /// Resource tick, fails the upgrade in that tick with its own reason —
+    /// not a silence window later as a `Timeout`. The control is the same
+    /// fresh flight on a tick that reports nothing: it lives on.
+    #[tokio::test]
+    async fn an_upgrade_sender_that_gave_up_fails_the_upgrade_at_once() {
+        use crate::link::pq::{Flight, LinkPqFailure, Stage};
+        const LINK: [u8; 16] = [0x7C; 16];
+        let clock = Clock::real();
+        let a = Side::new();
+        let mut b = Side::new();
+        let out = Capture::default();
+        upgraded_link_from(&mut b, &a, LINK, [0x3D; 64]);
+        let now = std::time::Instant::now();
+        b.state.link_pq.flights.insert(
+            LINK,
+            Flight {
+                started: now,
+                last_progress: now,
+                m1_len: 0,
+                dest: None,
+                needs_bundle: false,
+                neighbour: None,
+                stage: Stage::AwaitInit,
+            },
+        );
+        super::pq_upgrade::on_tick(Vec::new(), clock, &out, &b.sink, &mut b.state).await;
+        assert!(
+            b.state.link_pq.flights.contains_key(&LINK),
+            "a fresh flight outlives a quiet tick"
+        );
+        super::pq_upgrade::on_tick(
+            vec![(LINK, LinkPqFailure::ResourceTx)],
+            clock,
+            &out,
+            &b.sink,
+            &mut b.state,
+        )
+        .await;
+        assert!(b.state.link_pq.flights.is_empty(), "the upgrade failed");
+        let m = b.metrics.snapshot();
+        assert_eq!(
+            (m.link_pq_failed_resource_tx, m.link_pq_failed_timeout),
+            (1, 0)
+        );
+    }
 }
 
 /// TASK-170 §3.1, step 5f-4: the direct leg. A has B's prekey and no Link

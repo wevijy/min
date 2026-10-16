@@ -445,6 +445,10 @@ The node applies the gate per Link:
 - The gate runs before the node-wide Resource budget. If that budget refuses
   the ADV, the admission is withdrawn.
 - A lost incoming upgrade Resource fails the upgrade with `resource_rx`.
+- The sender of an upgrade message repeats its advertisement up to
+  `MAX_RETRIES` times, backing off past the four of RNS, so that it outlives
+  the upgrade's silence window. If it gives up before the peer answered the
+  message, the upgrade fails with `resource_tx`.
 
 The gate bounds R's work before M1: an attacker who has not been admitted
 cannot make R receive, decrypt or parse anything larger than the announced
@@ -645,6 +649,7 @@ All are node metrics. Failure counters are `link_pq_failed_<reason>`.
 | `link_pq_failed_ack_mismatch` | ACK echoed another `m1_len`. |
 | `link_pq_failed_timeout` | Deadline in any other stage. |
 | `link_pq_failed_resource_rx` | Reception of an upgrade Resource failed. |
+| `link_pq_failed_resource_tx` | The sender of an unanswered upgrade message gave up. |
 | `link_pq_failed_codec` | A message did not parse (also caller bugs). |
 | `link_pq_failed_no_common_version` | No common version. |
 | `link_pq_failed_claim_mismatch` | M3 proved an address other than the claim. |

@@ -16,9 +16,18 @@
 //!
 //! Measurement of [`a_tunnel_mid_upgrade_does_not_time_it_out`] (seeds
 //! 1..=30, 27 start the upgrade; first attempts timed out, three runs each):
-//! old code 21, 20, 20; this one 7, 4, 6. The scene is not deterministic
-//! from run to run, hence a threshold and not a list. The rest is a Resource
-//! stall after the cut (TASK-378), not the deadline.
+//! old code 21, 20, 20; the silence window 7, 4, 6. The scene is not
+//! deterministic from run to run, hence a threshold and not a list.
+//!
+//! TASK-378: the rest was the sender of an upgrade message giving up in the
+//! cut. The receiver's first request was lost there, the sender repeated its
+//! advertisement the four times of `Resource.py`, a few seconds, and was gone
+//! when the receiver asked again after the cut. Its sender now repeats
+//! `UPGRADE_ADV_RETRY_CAP` times with back-off and outlives the silence
+//! window. First attempts that did not upgrade (runs of this test plus one of
+//! the traced copy of the scene): with four repeats 6, 5, 7 (five of the
+//! seven as `ResourceTx` at once); with this cap 0, 0, 0.
+//!
 //! The duplicates and steady-progress arms are unit tests
 //! (`resource_session::tests`, `link::pq::tests`): the simulator does not
 //! inject duplicates.
@@ -200,8 +209,10 @@ fn cut_mid_upgrade(seed: u64, cut_after_ms: u64, cut_ms: u64) -> Ended {
 }
 
 /// A 30 s tunnel 10 s into the upgrade on five BLE hops: the attempt rides
-/// it out. The threshold — at most half of the started attempts time out —
-/// sits between old code (20–21 of 27) and this one (4–7 of 27).
+/// it out. Any attempt that did not upgrade counts, not only `Timeout`:
+/// since TASK-378 a sender that gave up fails the upgrade at once as
+/// `ResourceTx`. The threshold — at most two of the started attempts fail — sits between the four-repeat
+/// sender (5–7 of 27) and this one (0 of 27).
 #[test]
 fn a_tunnel_mid_upgrade_does_not_time_it_out() {
     let ends: Vec<(u64, Attempt)> = (1..=30u64)
@@ -211,17 +222,17 @@ fn a_tunnel_mid_upgrade_does_not_time_it_out() {
         .iter()
         .filter(|(_, a)| *a != Attempt::NotStarted)
         .count();
-    let timed_out = ends
+    let failed = ends
         .iter()
-        .filter(|(_, a)| *a == Attempt::Failed(LinkPqFailure::Timeout))
+        .filter(|(_, a)| !matches!(a, Attempt::Upgraded | Attempt::NotStarted))
         .count();
     assert!(
         started >= 24,
         "the scene did not start the upgrade: {ends:?}"
     );
     assert!(
-        timed_out * 2 <= started,
-        "the tunnel still times the upgrade out: {timed_out} of {started}: {ends:?}"
+        failed <= 2,
+        "the tunnel still fails the upgrade: {failed} of {started}: {ends:?}"
     );
 }
 

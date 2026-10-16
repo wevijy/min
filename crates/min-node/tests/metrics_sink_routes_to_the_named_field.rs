@@ -47,6 +47,7 @@ const ROUTES: &[(C, &str)] = &[
     (C::Failed(F::AckMismatch), "link_pq_failed_ack_mismatch"),
     (C::Failed(F::Timeout), "link_pq_failed_timeout"),
     (C::Failed(F::ResourceRx), "link_pq_failed_resource_rx"),
+    (C::Failed(F::ResourceTx), "link_pq_failed_resource_tx"),
     (C::Failed(F::Codec), "link_pq_failed_codec"),
     (
         C::Failed(F::NoCommonVersion),

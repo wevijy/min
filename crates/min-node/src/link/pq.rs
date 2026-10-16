@@ -37,6 +37,9 @@ pub enum LinkPqFailure {
     Timeout,
     /// Reception of the expected upgrade message failed.
     ResourceRx,
+    /// TASK-378: the sender of this side's upgrade message gave up before
+    /// the peer answered it.
+    ResourceTx,
     /// A recognised upgrade message did not parse.
     Codec,
     /// No version is in both the local `accepted_versions` and the peer's set.

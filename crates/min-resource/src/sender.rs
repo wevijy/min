@@ -148,10 +148,14 @@ pub struct ResourceSender {
     /// Growth ⇒ the transfer is active; a freeze ⇒ the peer is silent.
     progress_marker: u64,
     /// `SIM-FIND-13-S3`: how many times the advertisement was repeated (cap
-    /// [`MAX_ADV_RETRIES`]). A separate counter from `tick_retries`: silence BEFORE
+    /// [`Self::adv_retry_cap`]). A separate counter from `tick_retries`: silence BEFORE
     /// the first `REQ` means "I was not heard" and is cured by repeating the ADV, while
     /// silence AFTER — "the receiver is dead" — is cured only by failing.
     adv_retries: u32,
+    /// TASK-378: the advertisement repeat ceiling. Default [`MAX_ADV_RETRIES`],
+    /// as `Resource.py`; a driver whose transfer must outlive a longer silence
+    /// raises it, and the repeats past [`MAX_ADV_RETRIES`] back off.
+    adv_retry_cap: u32,
     /// The advertisement itself — so as to repeat it without re-assembling.
     advertisement: ResourceAdvertisement,
     /// `PKT-F1`: how many knocks have already been made in `AWAITING_PROOF` (cap
@@ -273,6 +277,7 @@ impl ResourceSender {
                 progress_marker: 0,
                 part_rtx_timeout: PART_RTX_TIMEOUT,
                 adv_retries: 0,
+                adv_retry_cap: MAX_ADV_RETRIES,
                 advertisement: adv.clone(),
                 proof_knocks: 0,
                 proof_knock_cap: MAX_PROOF_KNOCKS,
@@ -304,6 +309,12 @@ impl ResourceSender {
     /// `0` — the mechanism is disabled completely.
     pub fn set_proof_knock_cap(&mut self, cap: u32) {
         self.proof_knock_cap = cap;
+    }
+
+    /// TASK-378: override the advertisement repeat ceiling (see
+    /// [`Self::adv_retry_cap`]).
+    pub fn set_adv_retry_cap(&mut self, cap: u32) {
+        self.adv_retry_cap = cap;
     }
 
     /// `request(request_data)` (`:982-1074`): hand over the requested
@@ -524,11 +535,19 @@ impl ResourceSender {
         // the Resource's ARQ does not exist. We repeat the ADV, as `Resource.py` does.
         if self.status == STATUS_ADVERTISED {
             self.adv_retries += 1;
-            if self.adv_retries > MAX_ADV_RETRIES {
+            if self.adv_retries > self.adv_retry_cap {
                 self.status = STATUS_FAILED;
                 return TxTick::Failed;
             }
-            self.tick_deadline = Some(now + self.part_rtx_timeout);
+            // TASK-378: the repeats RNS makes keep its constant window; the
+            // ones a raised cap adds back off like the silence windows below,
+            // so an advertisement outliving a cut does not flood it.
+            let extra = if self.adv_retries > MAX_ADV_RETRIES {
+                retry_extra_wait(self.adv_retries)
+            } else {
+                0.0
+            };
+            self.tick_deadline = Some(now + self.part_rtx_timeout + extra);
             self.tick_marker = self.progress_marker;
             return TxTick::Readvertise;
         }

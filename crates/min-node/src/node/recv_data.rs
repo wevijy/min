@@ -32,8 +32,13 @@ pub(super) async fn on_link_data<T: Transport>(
         propagation_gate,
     );
     // `IFAC-NO-SEGMENT-DROPS-ARE-UNCOUNTED`:
-    // the `handlers.rs` gate: "no live link".
-    if ld_outcome.no_live_link {
+    // the `handlers.rs` gate: "no live link". TASK-377: a Link we carry as a
+    // relay is not ours to end; its packet was transit, not a drop.
+    let carried = data
+        .target
+        .as_link()
+        .is_some_and(|link_id| state.relay.link_paths.carries(link_id, clock.now()));
+    if ld_outcome.no_live_link && !carried {
         if let Some(sink) = &events_tx {
             sink.note_link_data_dropped_no_session();
         }
