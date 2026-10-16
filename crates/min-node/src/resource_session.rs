@@ -1047,16 +1047,21 @@ impl ResourceLinkContext {
             out.quarantine_drops += 1;
             return out;
         }
-        // The global admission — only on responder links (unsolicited; the same
-        // argument as for `MAX_RESPONDER_LINKS`) and only for ADV, BEFORE
-        // `route`. The refusal is said aloud with `RESOURCE_RCL` — by the same path as
-        // both per-Link refusals; no amplification (RCL is shorter than the ADV).
-        if context == min_packet::RESOURCE_ADV_CONTEXT
-            && self.role == crate::events::LinkRole::Responder
-        {
+        // The global admission — only for ADV, BEFORE `route`: responder links
+        // against `cap` and the rate, initiator links against the headroom
+        // (TASK-328, `resource_budget.rs`). The refusal is said aloud with
+        // `RESOURCE_RCL` — by the same path as both per-Link refusals; no
+        // amplification (RCL is shorter than the ADV).
+        if context == min_packet::RESOURCE_ADV_CONTEXT {
             if let Ok(adv) = ResourceAdvertisement::unpack(&plain) {
                 budget.refill(now);
-                if !budget.can_admit(adv.t as usize) {
+                let admitted = match self.role {
+                    crate::events::LinkRole::Responder => budget.can_admit(adv.t as usize),
+                    crate::events::LinkRole::Initiator => {
+                        budget.can_admit_initiated(adv.t as usize)
+                    }
+                };
+                if !admitted {
                     self.upgrade_gate_unadmit(&adv.h);
                     out.refused_global += 1;
                     out.sends

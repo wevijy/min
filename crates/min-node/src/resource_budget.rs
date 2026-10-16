@@ -21,12 +21,17 @@
 //! actual sum and raises `drift`. Zero `drift` on all arms of the measurement is
 //! the proof that the field did not lie.
 //!
-//! # Responder links only
+//! # Responder links against `cap`, initiator links against the headroom
 //!
-//! Only unsolicited (responder) Links are charged — by the same argument by which
-//! `MAX_RESPONDER_LINKS` counts only them: outgoing Links are opened by our own code,
-//! and their number is bounded by our own queues. Otherwise a flood would starve our own
-//! mail sync.
+//! Responder (unsolicited) Links are admitted against `cap` and the rate, by the
+//! same argument by which `MAX_RESPONDER_LINKS` counts only them. Initiator
+//! Links are opened by our own code, but nothing bounds their number, and the
+//! peer may advertise on them too: TASK-328 measured 64 initiator Links holding
+//! 64 advertisements against a `cap` of four (`tests/resource_budget_initiator_links.rs`).
+//! So they are admitted against [`INITIATOR_CEILING_FACTOR`] × `cap` of the
+//! same `level`, occupancy only. A responder flood stops at `cap` and leaves a
+//! whole `cap` to the node's own transfers — it cannot starve our mail sync —
+//! and the rate stays a responder-only axis, so our own pulls are not throttled.
 
 /// The default of the global ceiling: [`crate::config::DEFAULT_MAX_QUEUE_BYTES`] =
 /// 64 MiB. An anchor, not an arbitrary choice: accepting AT ONCE more declared bytes
@@ -48,6 +53,10 @@ pub const REFILL_WINDOW_SECS: u64 = 64;
 /// syncs is limited by this rate, not unbounded. `0` — the rate is lifted.
 pub const DEFAULT_MAX_INCOMING_BYTES_PER_SEC: u64 =
     DEFAULT_MAX_INCOMING_BYTES_GLOBAL as u64 / REFILL_WINDOW_SECS;
+
+/// The node ceiling for initiator Links, in multiples of `cap`: the responder
+/// share (`cap`) plus one more `cap` that only the node's own Links can use.
+pub const INITIATOR_CEILING_FACTOR: usize = 2;
 
 /// The global budget of declared bytes of the node's incoming Resources: a token bucket.
 ///
@@ -127,6 +136,13 @@ impl GlobalRxBudget {
     /// actual delta of the map via [`Self::apply_delta`] only after `route`.
     pub fn can_admit(&self, bytes: usize) -> bool {
         self.occupancy_ok(bytes) && self.rate_ok(bytes)
+    }
+
+    /// Whether an initiator Link may take a further `bytes` declared bytes:
+    /// occupancy only, against [`INITIATOR_CEILING_FACTOR`] × `cap`. Does NOT mutate.
+    pub fn can_admit_initiated(&self, bytes: usize) -> bool {
+        self.is_unlimited()
+            || self.level.saturating_add(bytes) <= self.cap.saturating_mul(INITIATOR_CEILING_FACTOR)
     }
 
     fn occupancy_ok(&self, bytes: usize) -> bool {
