@@ -17,8 +17,11 @@ use super::*;
 /// fan-out.
 /// SYNC phase of the relay: prepare the copies for distribution. The store is `!Send`, so
 /// everything that needs a reference to it is done before the `.await`.
+///
+/// TASK-383: a copy carries the author's own timestamp, so a second relay of one post (the
+/// author resent it, the owner replayed it) is byte for byte the first and the member keeps it
+/// once; the member's dedup key names the author, so two authors' stamps do not meet.
 pub(super) fn prepare_relay_copies(
-    clock: Clock,
     lxmf: &crate::events::LxmfOutcome,
     store: &min_store::Store,
     me: &PrivateIdentity,
@@ -115,7 +118,7 @@ pub(super) fn prepare_relay_copies(
             return Vec::new();
         }
     }
-    let timestamp = clock.unix_secs_f64();
+    let timestamp = lxmf.timestamp;
 
     let mut out = Vec::new();
     for member in members {

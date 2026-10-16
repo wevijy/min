@@ -33,8 +33,8 @@ pub struct RosterPostRow {
     pub source_hash: [u8; ADDRESS_LEN],
     /// Post content, already opened.
     pub content: Vec<u8>,
-    /// Sender-set LXMF timestamp, seconds; with `roster_id` and `source_hash`
-    /// it is the dedup key of received posts.
+    /// Sender-set LXMF timestamp, seconds; with `roster_id`, `source_hash`
+    /// and `rel_from` it is the dedup key of received posts.
     pub lxmf_timestamp_f64: f64,
     /// Unix milliseconds the post was stored on this device.
     pub received_at_ms: i64,
@@ -44,6 +44,9 @@ pub struct RosterPostRow {
     /// mark. `None` ⇒ an ordinary post (received from the author, or already
     /// sent out).
     pub pending_send_id: Option<String>,
+    /// TASK-383: the author of a post the owner relayed, its 32 B Ed25519
+    /// key as the copy names it; empty for a post the owner wrote.
+    pub rel_from: Vec<u8>,
 }
 
 /// What a roster may do. The owner-only `channel` is removed: its
@@ -438,13 +441,16 @@ impl Store {
     }
 
     /// ROSTER R-S4: insert a received channel post (sender-verified C-S2).
-    /// `INSERT OR IGNORE` via `UNIQUE(roster_id, source_hash, lxmf_ts)` —
-    /// a duplicate (fan-out over two paths) is a silent no-op. `content` is sealed
-    /// under the device DEK if there is one. Returns the row id (0 when ignored).
+    /// `INSERT OR IGNORE` via `UNIQUE(roster_id, source_hash, lxmf_ts,
+    /// rel_from)` — a duplicate (fan-out over two paths, a second relay of one
+    /// post) is a silent no-op. `rel_from` is the relayed author's key, empty
+    /// for the owner's own post (TASK-383). `content` is sealed under the
+    /// device DEK if there is one. Returns the row id (0 when ignored).
     pub fn roster_post_insert(
         &self,
         roster_id: &[u8; 16],
         source_hash: &[u8; ADDRESS_LEN],
+        rel_from: &[u8],
         content: &[u8],
         lxmf_timestamp_f64: f64,
         received_at_ms: i64,
@@ -455,14 +461,15 @@ impl Store {
         let sealed = seal_with(self.dek.as_deref(), cells::ROSTER_POST_CONTENT, content);
         let changes = self.conn.execute(
             "INSERT OR IGNORE INTO roster_posts \
-             (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+             (roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, rel_from) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 &roster_id[..],
                 &source_hash[..],
                 &sealed,
                 lxmf_timestamp_f64,
                 received_at_ms,
+                rel_from,
             ],
         )?;
         if changes == 0 {
@@ -472,7 +479,9 @@ impl Store {
     }
 
     /// Load the last N posts of a roster (oldest-first for the UI feed:
-    /// the limit applies to the latest by lxmf_timestamp, then reversed).
+    /// the limit applies to the latest received, then reversed). TASK-383:
+    /// the order is arrival on this device, as the live feed shows it; a
+    /// relayed post carries its author's clock, not this one.
     pub fn roster_posts_list(
         &self,
         roster_id: &[u8; 16],
@@ -483,9 +492,9 @@ impl Store {
         }
         let mut out = self.roster_posts_query(
             "SELECT id, roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, \
-                    pending_send_id \
+                    pending_send_id, rel_from \
              FROM roster_posts WHERE roster_id = ?1 \
-             ORDER BY lxmf_timestamp_f64 DESC LIMIT ?2",
+             ORDER BY received_at_ms DESC, id DESC LIMIT ?2",
             params![&roster_id[..], limit as i64],
         )?;
         // ORDER BY DESC + LIMIT gives the last N; reverse to ASC for the UI.
@@ -505,7 +514,7 @@ impl Store {
         }
         self.roster_posts_query(
             "SELECT id, roster_id, source_hash, content, lxmf_timestamp_f64, received_at_ms, \
-                    pending_send_id \
+                    pending_send_id, rel_from \
              FROM roster_posts WHERE pending_send_id IS NOT NULL \
              ORDER BY lxmf_timestamp_f64 ASC, id ASC LIMIT ?1",
             params![limit as i64],
@@ -529,11 +538,12 @@ impl Store {
                 let ts: f64 = r.get(4)?;
                 let ra: i64 = r.get(5)?;
                 let pending: Option<String> = r.get(6)?;
-                Ok((id, rid, sh, sealed, ts, ra, pending))
+                let rel_from: Vec<u8> = r.get(7)?;
+                Ok((id, rid, sh, sealed, ts, ra, pending, rel_from))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = Vec::with_capacity(rows.len());
-        for (id, rid, sh, sealed, ts, ra, pending) in rows {
+        for (id, rid, sh, sealed, ts, ra, pending, rel_from) in rows {
             let plain = open_with(dek_ref, cells::ROSTER_POST_CONTENT, &sealed)?;
             out.push(RosterPostRow {
                 id,
@@ -543,6 +553,7 @@ impl Store {
                 lxmf_timestamp_f64: ts,
                 received_at_ms: ra,
                 pending_send_id: pending,
+                rel_from,
             });
         }
         Ok(out)

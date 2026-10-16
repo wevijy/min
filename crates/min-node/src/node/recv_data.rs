@@ -692,7 +692,7 @@ pub(super) async fn on_nonlink_data<T: Transport>(
                 .proofs
                 .note_life(&lxmf.source_hash, tokio::time::Instant::now());
         }
-        let relay_copies = prepare_relay_copies(clock, &lxmf, &state.store, me);
+        let relay_copies = prepare_relay_copies(&lxmf, &state.store, me);
         let consumed = handle_incoming_group_meta_pushing(
             clock,
             events_tx,

@@ -461,7 +461,7 @@ pub(super) async fn replay_held_inbound<T: Transport>(
             held_pairs = rest;
             released_pairs.extend(rode);
         }
-        let relay_copies = prepare_relay_copies(clock, &lxmf, store, me);
+        let relay_copies = prepare_relay_copies(&lxmf, store, me);
         let consumed = handle_incoming_group_meta_pushing(
             clock,
             events_tx,
