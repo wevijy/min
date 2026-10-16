@@ -570,6 +570,12 @@ impl ResourceSender {
         }
         (self.sent_parts as f64 / self.parts.len() as f64).min(1.0)
     }
+
+    /// How many requests moved the transfer on (see [`Self::on_request`]):
+    /// a repeated request moves nothing; the tick's retry fuse reads it.
+    pub fn progress_marker(&self) -> u64 {
+        self.progress_marker
+    }
 }
 
 #[cfg(test)]

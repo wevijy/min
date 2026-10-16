@@ -671,13 +671,16 @@ impl RatchetRegistry {
     }
 
     /// §16.5 D5: the chat Link of a pre-LP initiator is proved and starts its
-    /// upgrade, which has a deadline of its own (`LINK_PQ_UPGRADE_DEADLINE`).
+    /// upgrade, which has a deadline of its own: a silence window that
+    /// progress restarts, up to `LINK_PQ_UPGRADE_HARD_CAP` (TASK-375).
     /// The pending TTL does not count the upgrade: in a busy medium LR phase
     /// and upgrade together outlived it, and the upgraded Link found no
     /// initiator to start the BUNDLE from. Nor does it run alongside it: two
     /// equal windows from the same instant let the sweep win the race and
     /// name a handshake timeout where the upgrade failed. The window resumes
-    /// after the upgrade deadline; the BUNDLE restarts it anyway.
+    /// after the hard cap — the latest an upgrade can still succeed; a failed
+    /// one frees the entry itself (`client_channel::note_failure`), and the
+    /// BUNDLE restarts the window anyway.
     pub fn note_link_proved(&mut self, peer_dest: &[u8; ADDRESS_LEN]) {
         if let Some(Entry::PendingInitiator {
             link_id: None,
@@ -685,7 +688,7 @@ impl RatchetRegistry {
             ..
         }) = self.entries.get_mut(peer_dest)
         {
-            *started_at = self.clock.now() + min_ratchet::link_upgrade::LINK_PQ_UPGRADE_DEADLINE;
+            *started_at = self.clock.now() + min_ratchet::link_upgrade::LINK_PQ_UPGRADE_HARD_CAP;
         }
     }
 

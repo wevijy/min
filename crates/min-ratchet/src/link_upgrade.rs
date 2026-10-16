@@ -214,7 +214,23 @@ pub const LINK_UPGRADE_CONTEXT_LEN: usize = LINK_ID_LEN + 1 + DIGEST_LEN;
 /// I: from the first ANNOUNCE to M4; R: from admission to M3. S2: the
 /// design's 30 s cut live upgrades at `p_frag` 0.05 (4 timeouts of 144, and 4
 /// of 356 on `ble_crowd`); 60 s on the same point gave 0 of 138.
+///
+/// TASK-375: a window of silence, not of the whole upgrade. It runs from the
+/// last authenticated step forward — a stage entered after its check, or a
+/// new part of an upgrade transfer taken under the Link key — so an upgrade
+/// that a 30 s break of a relayed chain stalls resumes instead of dying. A
+/// copy or a resent part moves nothing. [`LINK_PQ_UPGRADE_HARD_CAP`] bounds
+/// the whole.
 pub const LINK_PQ_UPGRADE_DEADLINE: Duration = Duration::from_secs(60);
+/// TASK-375: the upgrade's whole life, however steadily it moves; it bounds
+/// how long R keeps the anonymous state an admission created. Decision of
+/// the coordinator (b/c fork, 2026-10-16): a silence window plus this cap on
+/// both sides, rather than a longer deadline.
+pub const LINK_PQ_UPGRADE_HARD_CAP: Duration = Duration::from_secs(3 * 60);
+const _: () = assert!(
+    LINK_PQ_UPGRADE_HARD_CAP.as_secs() == 3 * LINK_PQ_UPGRADE_DEADLINE.as_secs(),
+    "the cap is three silence windows"
+);
 /// Floor of the ANNOUNCE resend period `max(2·rtt, floor)`.
 pub const LINK_PQ_ANNOUNCE_RESEND_FLOOR: Duration = Duration::from_secs(1);
 /// Floor of the M4 resend period `max(2·rtt, floor)`.

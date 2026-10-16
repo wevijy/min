@@ -328,6 +328,10 @@ pub struct ResourceRouteOutcome {
     /// `FILES-PULL-DUAL-PATH-STALL`: authentic copies of a packet this Link
     /// already handled, dropped (see [`SeenNonces`]).
     pub duplicate_drops: u64,
+    /// TASK-375: the packet moved an upgrade transfer forward — a new part
+    /// taken or handed out, the expected advertisement admitted, a transfer
+    /// assembled or proved. A copy or a resent part never sets it.
+    pub upgrade_progressed: bool,
 }
 
 /// R4b-integ production wrapper over the proven [`ResourceLinkState`]:
@@ -384,6 +388,29 @@ struct UpgradeGate {
     /// All of them, not only the current one: a late proof or request for
     /// M1 after M3 has left is still an upgrade transfer's packet.
     outgoing: Vec<Vec<u8>>,
+}
+
+/// TASK-375: a snapshot of [`ResourceLinkContext::upgrade_reach`].
+struct UpgradeReach {
+    admitted: Option<Vec<u8>>,
+    /// The admitted transfer's receiver; `None` before it exists or once gone.
+    received: Option<u64>,
+    /// By the gate's outgoing hashes, in order; `None` once a sender is gone.
+    sent: Vec<Option<u64>>,
+}
+
+impl UpgradeReach {
+    /// Whether `self`, taken after a packet, is further than `before`. A
+    /// transfer that ended is not a step: its end shows elsewhere (an
+    /// assembled message, a proof).
+    fn beyond(&self, before: &UpgradeReach) -> bool {
+        let newly_admitted = self.admitted.is_some() && before.admitted.is_none();
+        let moved = |now: &Option<u64>, was: &Option<u64>| matches!((now, was), (Some(n), Some(w)) if n > w);
+        let same_incoming = self.admitted.is_some() && self.admitted == before.admitted;
+        let received = same_incoming && moved(&self.received, &before.received);
+        let sent = self.sent.iter().zip(&before.sent).any(|(n, w)| moved(n, w));
+        newly_admitted || received || sent
+    }
 }
 
 #[derive(Debug)]
@@ -659,6 +686,28 @@ impl ResourceLinkContext {
             }
             _ => false,
         }
+    }
+
+    /// TASK-375: how far the upgrade transfers of this Link got — the
+    /// admitted advertisement and the progress markers of its receiver and of
+    /// each sender, the transfers' own measure of moving on. `None` on a Link
+    /// that does not upgrade.
+    fn upgrade_reach(&self) -> Option<UpgradeReach> {
+        let gate = self.upgrade_gate.as_ref()?;
+        let admitted = gate.incoming.as_ref().map(|i| i.hash.clone());
+        let received = admitted
+            .as_deref()
+            .and_then(|h| self.state.incoming_marker(h));
+        let sent = gate
+            .outgoing
+            .iter()
+            .map(|h| self.state.outgoing_marker(h))
+            .collect();
+        Some(UpgradeReach {
+            admitted,
+            received,
+            sent,
+        })
     }
 
     /// Follow the admitted upgrade transfer's receiver after the router or the
@@ -1047,6 +1096,8 @@ impl ResourceLinkContext {
                 return out;
             }
         }
+        // TASK-375: before the gate, which admits the expected advertisement.
+        let reach_before = self.upgrade_reach();
         // `LINK-PQ-UPGRADE` §3.6 I2: before the budget and before the router —
         // a refused advertisement must not allocate, a foreign packet must
         // not reach a transfer.
@@ -1111,6 +1162,16 @@ impl ResourceLinkContext {
             }
         }
         out.upgrade_rx_failed = self.upgrade_rx_lost();
+        let upgrade_proved = r.delivered.as_ref().is_some_and(|rh| {
+            self.upgrade_gate
+                .as_ref()
+                .is_some_and(|g| g.outgoing.contains(rh))
+        });
+        out.upgrade_progressed = out.upgrade_message.is_some()
+            || upgrade_proved
+            || reach_before
+                .zip(self.upgrade_reach())
+                .is_some_and(|(before, after)| after.beyond(&before));
         if let Some(rh) = r.delivered {
             // One proof → one rhash: it is either a tracked-outbox send, or
             // a delivery send (the maps do not intersect). We check both.

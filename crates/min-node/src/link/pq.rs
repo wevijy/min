@@ -17,6 +17,7 @@ use min_ratchet::link_upgrade::{
     LINK_PQ_ANON_BUDGET_PER_WINDOW, LINK_PQ_ANON_BUDGET_WINDOW, LINK_PQ_ANON_GLOBAL_PER_WINDOW,
     LINK_PQ_KNOWN_BUDGET_PER_WINDOW, LINK_PQ_KNOWN_BUDGET_WINDOW, LINK_PQ_KNOWN_GLOBAL_PER_WINDOW,
     LINK_PQ_PEER_BUDGET_PER_WINDOW, LINK_PQ_PEER_BUDGET_WINDOW, LINK_PQ_UPGRADE_DEADLINE,
+    LINK_PQ_UPGRADE_HARD_CAP,
 };
 use min_transport::TransportAddr;
 
@@ -449,8 +450,11 @@ pub enum Stage {
 
 /// One Link's upgrade in the node's map, keyed by `link_id`.
 pub struct Flight {
-    /// I: the first `ANNOUNCE`; R: the admission. The deadline runs from it.
+    /// I: the first `ANNOUNCE`; R: the admission. The hard cap runs from it.
     pub started: Instant,
+    /// TASK-375: the last authenticated step forward ([`Flight::note_progress`]);
+    /// the silence deadline runs from it.
+    pub last_progress: Instant,
     /// `m1_len` fixed on this Link by the first `ANNOUNCE`.
     pub m1_len: u16,
     /// I: the destination upgraded to; its failure event names it. `None`
@@ -470,10 +474,20 @@ impl Flight {
         matches!(self.stage, Stage::Done { .. })
     }
 
-    /// The failure a deadline decides at `now`, if it has run out (§6.2).
+    /// TASK-375: an authenticated step forward at `now` — a stage entered
+    /// after its check, or a new part of an upgrade transfer taken under the
+    /// Link key. A copy or a resent part is not one; the caller decides.
+    pub fn note_progress(&mut self, now: Instant) {
+        self.last_progress = self.last_progress.max(now);
+    }
+
+    /// The failure a deadline decides at `now`, if it has run out (§6.2):
+    /// [`LINK_PQ_UPGRADE_DEADLINE`] of silence, or [`LINK_PQ_UPGRADE_HARD_CAP`]
+    /// in all.
     pub fn expired(&self, now: Instant) -> Option<LinkPqFailure> {
-        if self.is_done() || now.saturating_duration_since(self.started) < LINK_PQ_UPGRADE_DEADLINE
-        {
+        let silent = now.saturating_duration_since(self.last_progress) >= LINK_PQ_UPGRADE_DEADLINE;
+        let capped = now.saturating_duration_since(self.started) >= LINK_PQ_UPGRADE_HARD_CAP;
+        if self.is_done() || !(silent || capped) {
             return None;
         }
         Some(match self.stage {
@@ -685,6 +699,79 @@ mod tests {
             spoil(&mut f);
             assert_eq!(admission(&f), Err(why));
         }
+    }
+
+    /// R's flight admitted at `at`, waiting for M1.
+    fn flight_at(at: Instant) -> Flight {
+        Flight {
+            started: at,
+            last_progress: at,
+            m1_len: min_ratchet::link_upgrade::M1_LEN as u16,
+            dest: None,
+            needs_bundle: false,
+            neighbour: None,
+            stage: Stage::AwaitInit,
+        }
+    }
+
+    /// TASK-375: a peer that never moves the upgrade fails it one silence
+    /// window after the start, as before the window ran from the last step.
+    #[test]
+    fn a_silent_upgrade_times_out_one_window_after_the_start() {
+        let t0 = Instant::now();
+        let flight = flight_at(t0);
+        let window = LINK_PQ_UPGRADE_DEADLINE;
+        assert_eq!(flight.expired(t0 + window - Duration::from_millis(1)), None);
+        assert_eq!(flight.expired(t0 + window), Some(LinkPqFailure::Timeout));
+    }
+
+    /// TASK-375: a step forward restarts the silence window; a step dated
+    /// before the last one does not pull it back.
+    #[test]
+    fn a_step_forward_restarts_the_silence_window() {
+        let t0 = Instant::now();
+        let window = LINK_PQ_UPGRADE_DEADLINE;
+        let mut flight = flight_at(t0);
+        let step = t0 + Duration::from_secs(50);
+        flight.note_progress(step);
+        flight.note_progress(t0 + Duration::from_secs(10));
+        assert_eq!(flight.expired(t0 + window), None, "the step moved it");
+        assert_eq!(
+            flight.expired(step + window - Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(flight.expired(step + window), Some(LinkPqFailure::Timeout));
+    }
+
+    /// TASK-375: steady steps keep the window open, never past the hard cap.
+    #[test]
+    fn steady_progress_ends_at_the_hard_cap() {
+        let t0 = Instant::now();
+        let cap = LINK_PQ_UPGRADE_HARD_CAP;
+        let mut flight = flight_at(t0);
+        let every = Duration::from_secs(10);
+        let mut at = t0;
+        while at + every < t0 + cap {
+            at += every;
+            flight.note_progress(at);
+            assert_eq!(flight.expired(at), None, "{:?} in", at - t0);
+        }
+        flight.note_progress(t0 + cap - Duration::from_millis(1));
+        assert_eq!(flight.expired(t0 + cap - Duration::from_millis(1)), None);
+        assert_eq!(flight.expired(t0 + cap), Some(LinkPqFailure::Timeout));
+    }
+
+    /// TASK-375: a switched Link has no deadline, not even the hard cap.
+    #[test]
+    fn a_switched_link_never_expires() {
+        let t0 = Instant::now();
+        let mut flight = flight_at(t0);
+        flight.stage = Stage::Done {
+            version: 1,
+            resends_left: 0,
+            last_sent: t0,
+        };
+        assert_eq!(flight.expired(t0 + LINK_PQ_UPGRADE_HARD_CAP), None);
     }
 
     /// §6.4 and decision Q1: the anonymous budget is per previous hop.

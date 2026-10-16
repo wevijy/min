@@ -1307,3 +1307,90 @@ fn a_packet_delivered_twice_is_handled_once() {
     );
     assert!(dropped > 0, "the copies are counted where they are dropped");
 }
+
+/// TASK-375: `upgrade_progressed` marks only a step forward of an upgrade
+/// transfer, so a peer that drips copies cannot keep the upgrade's silence
+/// window open. Each step is followed by its two copies: the same sealed
+/// packet (dropped by nonce) and the same plaintext sealed afresh (past the
+/// nonce check, and a resent part or a repeated request for the router).
+#[test]
+fn only_a_new_step_of_an_upgrade_transfer_is_progress() {
+    let dk = [0x4Bu8; 64];
+    let link_id = [0x75u8; 16];
+    let mut a = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Initiator);
+    let mut b = ResourceLinkContext::new(dk, link_id, crate::events::LinkRole::Responder);
+    let data = incompressible(4_000, 375);
+    a.set_upgrade_gate(Vec::new());
+    b.set_upgrade_gate(vec![data.len()]);
+
+    // `to` takes the step `pkt`, then its replay and its resealed copy;
+    // `from` sealed it. Returns what the step produced.
+    let step_and_copies = |from: &ResourceLinkContext,
+                           to: &mut ResourceLinkContext,
+                           pkt: &OutPacket,
+                           what: &str|
+     -> ResourceRouteOutcome {
+        let r = to.on_link_packet(pkt.0, &pkt.1, 0.0);
+        assert!(r.upgrade_progressed, "{what}: the step itself");
+        let replay = to.on_link_packet(pkt.0, &pkt.1, 0.0);
+        assert_eq!(replay.duplicate_drops, 1, "{what}: the replay is seen");
+        assert!(!replay.upgrade_progressed, "{what}: the replay");
+        let plain = to.outer_open(&pkt.1).expect("opens");
+        let copy = to.on_link_packet(pkt.0, &from.outer_seal(&plain), 0.0);
+        assert!(copy.opened, "{what}: the copy opens");
+        assert_eq!(
+            copy.duplicate_drops, 0,
+            "{what}: the copy is past the nonce"
+        );
+        assert!(!copy.upgrade_progressed, "{what}: the resealed copy");
+        r
+    };
+
+    let adv = a
+        .start_send_upgrade(&data, &[1; 4], &[2; 4])
+        .expect("upgrade message starts");
+    let r = step_and_copies(&a, &mut b, &adv, "advertisement");
+    let req = r
+        .sends
+        .into_iter()
+        .find(|s| s.0 == RESOURCE_REQ_CONTEXT)
+        .expect("the receiver requests");
+    let r = step_and_copies(&b, &mut a, &req, "request");
+    let parts: Vec<OutPacket> = r
+        .sends
+        .into_iter()
+        .filter(|s| s.0 == RESOURCE_CONTEXT)
+        .collect();
+    assert!(parts.len() > 1, "a window of parts, got {}", parts.len());
+    step_and_copies(&a, &mut b, &parts[0], "part");
+
+    // The rest of the transfer: assembly and proof are steps too.
+    let mut to_b: std::collections::VecDeque<OutPacket> = parts[1..].iter().cloned().collect();
+    let mut to_a = std::collections::VecDeque::new();
+    let (mut assembled, mut proved) = (false, false);
+    while let Some((from_a, (ctx, p))) = to_b
+        .pop_front()
+        .map(|x| (true, x))
+        .or_else(|| to_a.pop_front().map(|x| (false, x)))
+    {
+        if from_a {
+            let r = b.on_link_packet(ctx, &p, 0.0);
+            if r.upgrade_message.is_some() {
+                assert!(r.upgrade_progressed, "the assembly");
+                assembled = true;
+            }
+            to_a.extend(r.sends);
+        } else {
+            let r = a.on_link_packet(ctx, &p, 0.0);
+            if ctx == RESOURCE_PRF_CONTEXT {
+                assert!(r.upgrade_progressed, "the proof");
+                proved = true;
+            }
+            to_b.extend(r.sends);
+        }
+    }
+    assert!(
+        assembled && proved,
+        "assembled {assembled}, proved {proved}"
+    );
+}

@@ -919,6 +919,12 @@ impl ResourceReceiver {
     pub fn parts(&self) -> (usize, usize) {
         (self.received_count, self.total_parts)
     }
+
+    /// How many times the transfer moved on: a new part or a new hashmap
+    /// entry. A copy of either moves nothing; the tick's retry fuse reads it.
+    pub fn progress_marker(&self) -> u64 {
+        self.progress_marker
+    }
 }
 
 /// zstd decompression with a decompression-bomb guard (WIRE-CRYPTO-2 S7;

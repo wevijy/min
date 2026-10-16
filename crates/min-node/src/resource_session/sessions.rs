@@ -406,6 +406,18 @@ impl ResourceLinkState {
         self.incoming.contains_key(hash)
     }
 
+    /// TASK-375: the progress marker of the live receiver of `hash`.
+    pub(super) fn incoming_marker(&self, hash: &[u8]) -> Option<u64> {
+        self.incoming.get(hash).map(|rx| rx.progress_marker())
+    }
+
+    /// TASK-375: the progress marker of the live sender of `hash`. It also
+    /// moves on a re-request that shows the receiver stored a re-served part,
+    /// which is how a transfer resumes after a break.
+    pub(super) fn outgoing_marker(&self, hash: &[u8]) -> Option<u64> {
+        self.outgoing.get(hash).map(|tx| tx.progress_marker())
+    }
+
     /// `RES-INCOMING-UNCAPPED`: how many bytes in total are DECLARED by live
     /// incoming Resources.
     ///

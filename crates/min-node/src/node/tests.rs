@@ -8286,6 +8286,7 @@ mod pair_transfer_node_tests {
             link_id,
             crate::link::pq::Flight {
                 started: last_sent,
+                last_progress: last_sent,
                 m1_len: 0,
                 dest: None,
                 needs_bundle: false,
@@ -8340,6 +8341,7 @@ mod pair_transfer_node_tests {
                 quarantine_drops: 0,
                 message: None,
                 rx_failed: false,
+                progressed: false,
             },
             clock,
             &me,

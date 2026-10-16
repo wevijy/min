@@ -1583,6 +1583,28 @@ fn the_pending_ttl_restarts_on_the_proved_link_and_on_the_bundle() {
     );
 }
 
+/// TASK-375: an upgrade that keeps stepping forward runs until the hard cap,
+/// not until one silence window. The sweep has to sit out the whole of it —
+/// on the old window it removed the `PendingInitiator` 90 s after the proof,
+/// and an upgrade that succeeded later found no initiator to start the
+/// BUNDLE from. Past the cap and the TTL the backstop still fires.
+#[test]
+fn the_pending_ttl_sits_out_an_upgrade_up_to_its_hard_cap() {
+    let (alice_pid, alice_dest, _) = make("lxmf");
+    let (_, bob_dest, _) = make("lxmf");
+    let mut alice = RatchetRegistry::new(alice_dest);
+    alice.start_initiator(bob_dest, &alice_pid).expect("start");
+    let proved = Instant::now();
+    alice.note_link_proved(&bob_dest);
+    let cap = min_ratchet::link_upgrade::LINK_PQ_UPGRADE_HARD_CAP;
+    assert!(
+        alice.gc_expired(proved + cap).is_empty(),
+        "the sweep overtook an upgrade still within its hard cap"
+    );
+    let past = proved + cap + RATCHET_PENDING_TTL + Duration::from_secs(1);
+    assert_eq!(alice.gc_expired(past), vec![(bob_dest, ExpiredBy::Ttl)]);
+}
+
 /// `COLD-START-STALL-UNDER-LOSS`: a stage that exhausted its retransmits is dead —
 /// and is dropped at once, instead of sitting out `RATCHET_PENDING_TTL`.
 ///
