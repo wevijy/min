@@ -171,6 +171,12 @@ impl WireClock {
         self.last = stamp;
         stamp
     }
+
+    /// [`Self::next`] in milliseconds: the stamp of a group message
+    /// (`msg_ts_ms`), which a member's dedup keys with the body.
+    pub(super) fn next_ms(&mut self, clock: Clock) -> i64 {
+        (self.next(clock) * 1000.0).round() as i64
+    }
 }
 
 /// Device settings set by commands: background modes, power, profile status.

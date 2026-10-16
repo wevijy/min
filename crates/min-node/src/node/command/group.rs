@@ -145,8 +145,10 @@ pub(super) async fn send_message<T: Transport>(
         return;
     };
     // TASK-170 §5: stamped once, here; every copy carries it and the
-    // outgoing history row takes the same time.
-    let msg_ts_ms = clock.unix_ms_i64();
+    // outgoing history row takes the same time. TASK-379 class: a member
+    // drops a message whose stamp and body it has seen, so two posts of one
+    // text never share a stamp.
+    let msg_ts_ms = state.delivery.wire_clock.next_ms(clock);
     let encrypted = session.encrypt(&crate::group::app::frame_live(msg_ts_ms, &plaintext));
     if let Some(sink) = events_tx.as_ref() {
         sink.note_group_mls_encrypted();

@@ -52,3 +52,15 @@ fn wire_timestamps_never_repeat_within_a_millisecond() {
     let later = Clock::virtual_paused(1_700_000_001_000);
     assert_eq!(wire.next(later), later.unix_secs_f64());
 }
+
+/// TASK-379 class: group stamps share the wire clock, in milliseconds.
+#[test]
+fn group_stamps_never_repeat_within_a_millisecond() {
+    let clock = Clock::virtual_paused(1_700_000_000_000);
+    let mut wire = WireClock::default();
+    let burst: Vec<i64> = (0..3).map(|_| wire.next_ms(clock)).collect();
+    assert_eq!(
+        burst,
+        [1_700_000_000_000, 1_700_000_000_001, 1_700_000_000_002]
+    );
+}
