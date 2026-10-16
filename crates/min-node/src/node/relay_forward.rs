@@ -313,6 +313,15 @@ pub(super) async fn relay_packet<T: Transport>(
                         "relay: path-request burst from a neighbour, drop"
                     );
                 } else if let Some(r) = prepare_relayed_path_request(pr, relay.our_transport_id) {
+                    // TASK-376: with no card of the target to answer from, we
+                    // remember who asked; the card that comes back goes to it
+                    // (`recv_announce::answer_waiting_path_request`).
+                    if !path_table
+                        .get(&pr.target_hash)
+                        .is_some_and(|e| e.announce_wire.is_some())
+                    {
+                        relay.discovery.record(pr.target_hash, from, now);
+                    }
                     let n = transport.broadcast_except(from, r.to_bytes()).await;
                     tracing::debug!(
                         ?from, target = %hex::encode(pr.target_hash),

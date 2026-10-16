@@ -820,9 +820,92 @@ pub fn prepare_relayed_path_request(
 ///
 /// Our meaning is the same, plus one more on top: in a mesh the requested path is known to ALL
 /// neighbours at once, and without the pause they would all answer in one burst. The pause + cancel
-/// on an overheard announce (`pending_path_answers`) leave on the air, as
-/// a rule, a single answer.
+/// on an overheard relayed announce (`pending_path_answers`) leave on the
+/// air, as a rule, a single answer. The addressee's own card does not cancel
+/// (TASK-376): it reaches one hop only.
 pub const PATH_REQUEST_GRACE: Duration = Duration::from_millis(400);
+
+/// TASK-376: how long a relay keeps a path request it passed on without a
+/// path of its own. RNS `PATH_REQUEST_TIMEOUT = 15` (`Transport.py:79`),
+/// the same lifetime as its `discovery_path_requests` entry (`:3021`).
+pub const DISCOVERY_PATH_REQUEST_TTL: Duration = Duration::from_secs(15);
+
+/// TASK-376: cap on waiting path requests. The target is chosen by the
+/// request's unsigned sender, so a flood of requests for made-up targets
+/// must not grow the table: past the cap the oldest entry goes. The same
+/// ceiling as [`REVERSE_PATH_CAP`], and for the same reason.
+pub const DISCOVERY_PATH_REQUEST_CAP: usize = REVERSE_PATH_CAP;
+
+/// TASK-376: path requests a relay passed on while it knew no path, by
+/// target — the analogue of RNS `discovery_path_requests`
+/// (`Transport.py:2995-3022`).
+///
+/// **Why.** An answer to a path request is not relayed (arm 3 of
+/// [`relay_announce`]), so it reaches only the neighbours of whoever gave
+/// it. Once the knower stands two relays away from the requester, the
+/// relay between them hears the answer, learns the path and keeps it to
+/// itself. RNS closes this here: the relay remembers who asked, and the
+/// card that arrives for the target is sent on to that neighbour at once
+/// (`Transport.py:1969-1995`). Each relay on the way back does the same.
+pub struct DiscoveryPathRequests<A> {
+    /// `target → (the neighbour that asked, the deadline)`.
+    entries: HashMap<[u8; ADDRESS_LEN], (A, Instant)>,
+    cap: usize,
+}
+
+impl<A> DiscoveryPathRequests<A> {
+    /// Empty table, capped at [`DISCOVERY_PATH_REQUEST_CAP`].
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            cap: DISCOVERY_PATH_REQUEST_CAP,
+        }
+    }
+
+    /// Remember that `via` waits for a path to `target`. A live entry keeps
+    /// its first requester, as RNS does ("already a waiting path request").
+    pub fn record(&mut self, target: [u8; ADDRESS_LEN], via: A, now: Instant) {
+        if self
+            .entries
+            .get(&target)
+            .is_some_and(|(_, deadline)| now <= *deadline)
+        {
+            return;
+        }
+        // Both full passes only at the cap, not per request
+        // (`RELAY-DEDUP-FULL-SCAN-PER-PACKET`).
+        if !self.entries.contains_key(&target) && self.entries.len() >= self.cap {
+            self.entries.retain(|_, (_, deadline)| now <= *deadline);
+            if self.entries.len() >= self.cap {
+                evict_oldest(&mut self.entries, |(_, deadline)| *deadline);
+            }
+        }
+        self.entries
+            .insert(target, (via, now + DISCOVERY_PATH_REQUEST_TTL));
+    }
+
+    /// The neighbour waiting for `target`, once: the entry goes either way.
+    pub fn take(&mut self, target: &[u8; ADDRESS_LEN], now: Instant) -> Option<A> {
+        let (via, deadline) = self.entries.remove(target)?;
+        (now <= deadline).then_some(via)
+    }
+
+    /// Number of waiting requests, expired ones included until the cap clears them.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// `true` when no request waits.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl<A> Default for DiscoveryPathRequests<A> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// PKT-F15: outcome of [`path_answer_from_table`].
 #[derive(Debug)]
@@ -1462,6 +1545,8 @@ pub struct RelayState<A> {
     /// Reverse paths for Proofs: a single Data's `packet_hash` → neighbour and
     /// addressee (`PROOF-BURNS-REVERSE-PATH-UNVERIFIED`).
     pub reverse_table: ReversePathTable<ProofTransit<A>>,
+    /// Path requests passed on without a path of our own (TASK-376).
+    pub discovery: DiscoveryPathRequests<A>,
     /// This node's address, substituted as transport_id of the relayed packet.
     pub our_transport_id: [u8; ADDRESS_LEN],
 }
@@ -1479,6 +1564,7 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
             link_table: ReversePathTable::new(REVERSE_PATH_TTL),
             link_paths: LinkPathTable::new(LINK_PATH_TTL),
             reverse_table: ReversePathTable::new(REVERSE_PATH_TTL),
+            discovery: DiscoveryPathRequests::new(),
             our_transport_id,
         }
     }
