@@ -122,6 +122,9 @@ pub struct RunReport {
     /// this run created, read after the stop (index = `NodeId`); `None` for
     /// a node whose store lived in memory.
     pub group_rows: Vec<Option<usize>>,
+    /// TASK-363: delivery of the schedule's group posts; `None` when the
+    /// run posted nothing to a group.
+    pub group: Option<crate::GroupReport>,
 }
 
 #[cfg(test)]

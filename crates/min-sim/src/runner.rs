@@ -193,6 +193,7 @@ pub async fn run_once(args: RunOnceArgs<'_>) -> anyhow::Result<RunOnce> {
         e2e: report.e2e.clone(),
         node_metrics: report.node_metrics.clone(),
         medium: report.medium.clone(),
+        group: report.group.clone(),
     };
 
     Ok(RunOnce {

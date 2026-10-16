@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use crate::group_report::{GroupLedger, GROUP_MARKER_PREFIX};
 use crate::interface::SimInterface;
 use crate::link::LinkModel;
 use crate::net::{NodeId, SimNet};
@@ -112,6 +113,8 @@ pub struct SimRun {
     durable_dir: Option<std::path::PathBuf>,
     /// The groups this run created, by owner (`SIM-GROUP-SCENE`).
     groups: GroupIds,
+    /// TASK-363: group posts of the schedule and their arrivals.
+    group_ledger: GroupLedgerHandle,
 }
 
 /// Metronome of the virtual clock: a task whose timer always sits no further than
@@ -142,6 +145,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
     let (net, ifaces) = scenario.build()?;
     let (agg_tx, agg_rx) = mpsc::unbounded_channel();
     let groups: GroupIds = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let group_ledger = GroupLedgerHandle::default();
     // S1b: one virtual Clock for all nodes of the run: mono runs on the paused
     // tokio clock, wall = SIM_WALL_EPOCH_MS + virtual elapsed. Created
     // before spawning (inside the scenario runtime) ⇒ the zero point is shared.
@@ -252,6 +256,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         let agg = agg_tx.clone();
         let net_for_stamp = net.clone();
         let groups_for_collector = groups.clone();
+        let ledger_for_collector = group_ledger.clone();
         let cmd_for_collector = cmd_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = ev_rx.recv().await {
@@ -277,6 +282,17 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
                         .expect("groups mutex")
                         .insert(id.0, group_id.clone());
                 }
+                // TASK-363: a member decrypted a group post of the schedule.
+                if let NodeEvent::GroupMessageReceived { ref plaintext, .. } = ev {
+                    if let Some(marker) = parse_marker(plaintext) {
+                        if marker.starts_with(GROUP_MARKER_PREFIX) {
+                            ledger_for_collector
+                                .lock()
+                                .expect("group ledger mutex")
+                                .arrived(marker, id, net_for_stamp.now_ms());
+                        }
+                    }
+                }
                 if agg.send((id, net_for_stamp.now_ms(), ev)).is_err() {
                     break;
                 }
@@ -297,7 +313,13 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         });
     }
 
-    spawn_schedule_executor(&net, &scenario, &nodes, groups.clone())?;
+    spawn_schedule_executor(
+        &net,
+        &scenario,
+        &nodes,
+        groups.clone(),
+        group_ledger.clone(),
+    )?;
     let metronome = spawn_clock_metronome(scenario.clock_step_ms);
 
     Ok(SimRun {
@@ -310,6 +332,7 @@ pub fn spawn_scenario(args: SpawnArgs<'_>) -> anyhow::Result<SimRun> {
         metronome,
         durable_dir,
         groups,
+        group_ledger,
     })
 }
 
@@ -683,11 +706,16 @@ fn known_peer_pairs(scenario: &Scenario, cards: &[NodeCard]) -> Vec<PairRegistry
 /// the harness substitutes the identifier at the moment of sending.
 type GroupIds = std::sync::Arc<std::sync::Mutex<HashMap<u32, Vec<u8>>>>;
 
+/// TASK-363: the group ledger, shared by the schedule executor (posts) and
+/// the collectors (arrivals).
+type GroupLedgerHandle = std::sync::Arc<std::sync::Mutex<GroupLedger>>;
+
 fn spawn_schedule_executor(
     net: &SimNet,
     scenario: &Scenario,
     nodes: &[SimNodeHandle],
     groups: GroupIds,
+    group_ledger: GroupLedgerHandle,
 ) -> anyhow::Result<()> {
     if scenario.schedule.is_empty() {
         return Ok(());
@@ -733,6 +761,10 @@ fn spawn_schedule_executor(
                     ref members,
                     ref name,
                 } => {
+                    group_ledger
+                        .lock()
+                        .expect("group ledger mutex")
+                        .created(owner, members);
                     let initial_members = members
                         .iter()
                         .map(|m| dest[m.0 as usize])
@@ -746,10 +778,18 @@ fn spawn_schedule_executor(
                 }
                 ScheduledAction::GroupSend { who, payload_bytes } => {
                     // The group may not exist yet: the invite has not converged by
-                    // this point. We skip silently: see the action's doc block.
+                    // this point. The post is skipped, and the ledger counts it as
+                    // skipped (TASK-363): see the action's doc block.
                     let gid = groups.lock().expect("groups mutex").get(&who.0).cloned();
-                    if let Some(group_id) = gid {
-                        let send_id = format!("g-{}-{}", who.0, ev.at_ms);
+                    let send_id = gid
+                        .as_ref()
+                        .map(|_| format!("{GROUP_MARKER_PREFIX}{}-{}", who.0, ev.at_ms));
+                    group_ledger.lock().expect("group ledger mutex").posted(
+                        who,
+                        send_id.clone(),
+                        net.now_ms(),
+                    );
+                    if let (Some(group_id), Some(send_id)) = (gid, send_id) {
                         let plaintext = marker_payload(&send_id, payload_bytes);
                         let _ = cmd[who.0 as usize]
                             .send(NodeCommand::SendGroupMessage {
@@ -1284,6 +1324,11 @@ impl SimRun {
             node_metrics,
             medium: self.net.medium_report(),
             group_rows,
+            group: self
+                .group_ledger
+                .lock()
+                .expect("group ledger mutex")
+                .report(),
         }
     }
 

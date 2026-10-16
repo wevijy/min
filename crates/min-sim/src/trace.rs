@@ -40,7 +40,11 @@ use crate::report::{LatencyStats, SimReport, WorkloadReport};
 ///   transmissions, but "how much capacity key bundles eat" is a question of airtime:
 ///   one 1964-byte bundle part and one 128-byte keepalive are each one
 ///   transmission, and differ fifteen-fold in airtime.
-pub const SCHEMA_VERSION: u32 = 6;
+/// - `7` — TASK-363: `group` (delivery of the schedule's group posts, absent
+///   without them) and `transport.tx_bytes` (bytes put on the air, once per
+///   transmission). Additive: without them a scene could say neither whether
+///   the group got its posts nor what a delivered message cost.
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Channel for trace events (unbounded: the writer is a file/buffer, the event stream
 /// must not hit the backpressure of the simulation).
@@ -355,6 +359,10 @@ pub struct SummaryJson {
     /// infinite capacity; capacity figures from such a run are unreliable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub medium: Option<crate::medium::MediumReport>,
+    /// Schema 7: delivery of the schedule's group posts; `None` = the run
+    /// posted nothing to a group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::GroupReport>,
 }
 
 /// One node in `summary.json`.
@@ -399,6 +407,10 @@ pub struct TransportSummary {
     /// the mechanism" from "the scene exercises its RELAY" — these are different matrix cells
     /// (§1 vs §2 in `docs/packet-reliability-matrix.md`).
     pub tx_relayed_by_ctx: BTreeMap<PktCtx, u64>,
+    /// Schema 7: bytes of all transmissions, each counted once however many
+    /// neighbours heard it (sum of [`SimReport::tx_bytes_by_ctx`]). Unlike
+    /// `bytes_on_wire`, a broadcast to `k` neighbours adds its length once.
+    pub tx_bytes: u64,
 }
 
 impl TransportSummary {
@@ -411,6 +423,7 @@ impl TransportSummary {
             latency: report.latency_stats(),
             tx_by_ctx: report.tx_by_ctx.clone(),
             tx_relayed_by_ctx: report.tx_relayed_by_ctx.clone(),
+            tx_bytes: report.tx_bytes_by_ctx.values().sum(),
         }
     }
 }
@@ -521,14 +534,20 @@ mod tests {
                 latency: None,
                 tx_by_ctx: Default::default(),
                 tx_relayed_by_ctx: Default::default(),
+                tx_bytes: 0,
             },
             e2e: None,
             node_metrics: vec![],
             medium: None,
+            group: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
-        assert!(json.contains(r#""schema_version":6"#));
+        assert!(json.contains(r#""schema_version":7"#));
         assert!(!json.contains("pos"), "pos hidden when None");
+        assert!(
+            !json.contains("group"),
+            "no group posts — the field is hidden"
+        );
         assert!(
             !json.contains("medium"),
             "without [medium] the field is hidden — a run with the old channel model"
@@ -555,6 +574,7 @@ mod tests {
                 latency: None,
                 tx_by_ctx: Default::default(),
                 tx_relayed_by_ctx: Default::default(),
+                tx_bytes: 0,
             },
             e2e: None,
             node_metrics: vec![min_node::MetricsSnapshot {
@@ -563,6 +583,7 @@ mod tests {
                 ..Default::default()
             }],
             medium: None,
+            group: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
         assert!(json.contains(r#""node_metrics":[{"rx":7,"tx":3"#), "{json}");
@@ -588,6 +609,7 @@ mod tests {
                 latency: None,
                 tx_by_ctx: Default::default(),
                 tx_relayed_by_ctx: Default::default(),
+                tx_bytes: 0,
             },
             e2e: None,
             node_metrics: vec![],
@@ -607,6 +629,7 @@ mod tests {
                 airtime_share_by_ctx_pct: [(PktCtx::ResourcePart, 61.5)].into_iter().collect(),
                 queue_depth: None,
             }),
+            group: None,
         };
         let json = serde_json::to_string(&summary).unwrap();
         assert!(

@@ -125,6 +125,30 @@ pub fn metrics_of(summary: &SummaryJson) -> BTreeMap<String, f64> {
         }
     }
 
+    // TASK-363: the schedule's group posts, one (post, member) pair each.
+    if let Some(group) = &summary.group {
+        put("group.expected", group.expected as f64);
+        put("group.delivered", group.delivered as f64);
+        put("group.skipped", group.skipped as f64);
+        put("group.delivery_ratio", group.delivery_ratio);
+        if let Some(l) = group.latency {
+            put("group.p50_ms", l.p50_ms as f64);
+            put("group.p95_ms", l.p95_ms as f64);
+            put("group.max_ms", l.max_ms as f64);
+        }
+    }
+    // TASK-363: what a delivered message cost on the air — every transmitted
+    // byte of the run, announces included, over pair and group deliveries.
+    // No deliveries — no key: there is no price of nothing.
+    let delivered = summary.e2e.as_ref().map_or(0, |e| e.delivered)
+        + summary.group.as_ref().map_or(0, |g| g.delivered);
+    if delivered > 0 {
+        put(
+            "cost.bytes_per_delivered",
+            summary.transport.tx_bytes as f64 / delivered as f64,
+        );
+    }
+
     put("transport.delivered", summary.transport.delivered as f64);
     put("transport.lost", summary.transport.lost as f64);
     put(
@@ -750,6 +774,7 @@ mod tests {
                 latency: None,
                 tx_by_ctx: Default::default(),
                 tx_relayed_by_ctx: Default::default(),
+                tx_bytes: 0,
             },
             e2e: Some(crate::WorkloadReport {
                 sent: 100,
@@ -760,6 +785,7 @@ mod tests {
             }),
             node_metrics: vec![],
             medium: None,
+            group: None,
         };
         let m = metrics_of(&summary);
         assert_eq!(m["e2e.delivery_ratio"], 0.9);
@@ -802,6 +828,42 @@ mod tests {
         assert!(!m.contains_key("e2e.delivery_not_a_metric"));
     }
 
+    /// TASK-363: the group's delivery and the price of a delivered message
+    /// reach the campaign; a group post to a member is one delivery, as a
+    /// pair message is.
+    #[test]
+    fn metrics_of_extracts_group_and_cost_per_delivery() {
+        let mut summary = probe_summary();
+        summary.transport.tx_bytes = 19_000;
+        summary.group = Some(crate::GroupReport {
+            posts: 2,
+            skipped: 1,
+            expected: 14,
+            delivered: 5,
+            delivery_ratio: 5.0 / 14.0,
+            latency: crate::LatencyStats::from_samples(&[100, 200, 900]),
+        });
+        let m = metrics_of(&summary);
+        assert_eq!(m["group.delivered"], 5.0);
+        assert_eq!(m["group.expected"], 14.0);
+        assert_eq!(m["group.skipped"], 1.0);
+        assert_eq!(m["group.delivery_ratio"], 5.0 / 14.0);
+        assert_eq!(m["group.p95_ms"], 900.0);
+        assert_eq!(m["cost.bytes_per_delivered"], 200.0, "19 000 B / (90 + 5)");
+    }
+
+    /// Nothing delivered — no price: a division by zero must not print as a
+    /// number, and no group posts — no group keys.
+    #[test]
+    fn no_delivery_no_cost_and_no_group_keys() {
+        let mut summary = probe_summary();
+        summary.e2e = None;
+        summary.transport.tx_bytes = 500;
+        let m = metrics_of(&summary);
+        assert!(!m.contains_key("cost.bytes_per_delivered"));
+        assert!(!m.contains_key("group.delivery_ratio"));
+    }
+
     fn probe_summary() -> SummaryJson {
         SummaryJson {
             schema_version: crate::trace::SCHEMA_VERSION,
@@ -819,6 +881,7 @@ mod tests {
                 latency: None,
                 tx_by_ctx: Default::default(),
                 tx_relayed_by_ctx: Default::default(),
+                tx_bytes: 0,
             },
             e2e: Some(crate::WorkloadReport {
                 sent: 100,
@@ -829,6 +892,7 @@ mod tests {
             }),
             node_metrics: vec![],
             medium: None,
+            group: None,
         }
     }
 }

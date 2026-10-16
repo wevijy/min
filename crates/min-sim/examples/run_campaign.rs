@@ -37,6 +37,9 @@ const HEADLINE: &[(&str, &str)] = &[
     ("delivery", "e2e.delivery_ratio"),
     ("p50 ms", "e2e.p50_ms"),
     ("p95 ms", "e2e.p95_ms"),
+    ("group delivery", "group.delivery_ratio"),
+    ("group p50 ms", "group.p50_ms"),
+    ("B per delivered", "cost.bytes_per_delivered"),
     ("busy", "medium.busy_mean"),
     ("collisions", "medium.collision_rate"),
     ("announce airtime %", "medium.announce_share_pct"),
@@ -304,6 +307,8 @@ fn print_table(sweep_key: Option<&str>, points: &[CampaignPoint]) {
                             agg.min * 100.0,
                             agg.max * 100.0
                         )
+                    } else if key.starts_with("cost.") {
+                        format!("{:.0} [{:.0}..{:.0}]", agg.median, agg.min, agg.max)
                     } else if key.ends_with("_pct") {
                         format!("{:.1} [{:.1}..{:.1}]", agg.median, agg.min, agg.max)
                     } else {

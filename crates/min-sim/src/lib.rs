@@ -158,6 +158,7 @@
 pub mod campaign;
 mod clock;
 pub(crate) mod geo;
+mod group_report;
 pub(crate) mod harness;
 mod interface;
 mod link;
@@ -174,6 +175,7 @@ pub mod trace;
 pub use campaign::{Aggregate, CampaignJson, CampaignPoint, SeedRun, CAMPAIGN_SCHEMA_VERSION};
 pub use clock::{VirtualClock, VIRTUAL_CLOCK_TICK_US};
 pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioProfile};
+pub use group_report::GroupReport;
 pub use harness::{
     plain_send_lxmf, spawn_scenario, SimNodeHandle, SimRun, SpawnArgs, SIM_WALL_EPOCH_MS,
 };

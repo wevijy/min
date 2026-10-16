@@ -284,8 +284,10 @@ pub enum ScheduledAction {
     /// on the fly: the identifier is born inside the node, and from outside it is
     /// not otherwise knowable. If the group does not yet exist at the moment of the action (the
     /// invite
-    /// has not converged), the action is **skipped silently**: this is a state of the scene,
+    /// has not converged), the action is **skipped**: this is a state of the scene,
     /// not a schedule error, and it shows as zero in the counters, not as a panic.
+    /// Since TASK-363 the skip is counted (`GroupReport::skipped`), and the
+    /// post's recipients stay undelivered in `GroupReport::expected`.
     GroupSend {
         /// The sending member.
         who: NodeId,
