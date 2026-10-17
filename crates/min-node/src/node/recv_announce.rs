@@ -219,13 +219,18 @@ pub(super) async fn on_announce<T: Transport>(
         // ready immediately, without waiting for the
         // backoff (otherwise a message would sit for an hour
         // after its return a minute later).
-        redrive_delivery_queue(
-            &state.store,
-            outcome.destination_hash,
-            clock.unix_ms_i64(),
-            delivery_policy,
-            events_tx,
-        );
+        if peer_was_away(
+            outcome.silent_for,
+            super::state::self_announce_interval(config),
+        ) {
+            redrive_delivery_queue(
+                &state.store,
+                outcome.destination_hash,
+                clock.unix_ms_i64(),
+                delivery_policy,
+                events_tx,
+            );
+        }
         // SIM-FIND-9: the peer came back (its announce)
         // while an LR was in flight — we re-send the stored LR
         // at once, without waiting for the RATCHET_LINK_TTL-

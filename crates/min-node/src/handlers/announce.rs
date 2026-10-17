@@ -441,6 +441,9 @@ pub fn handle_incoming_announce(
             // while `PathTable::gc` compares it with `clock.now()` — that is, with the
             // virtual one. The `Clock` invariant ("under Virtual ALL the node's mono values
             // come from `clock.now()`") was violated here.
+            let silent_for = table
+                .get(&announce.destination_hash)
+                .map(|path| clock.now().saturating_duration_since(path.last_seen));
             if !repeat {
                 table.record_announce_at(announce, pub_id, clock.now(), emission_now_secs(clock));
             }
@@ -449,6 +452,7 @@ pub fn handle_incoming_announce(
                 identity_hash,
                 app_data: announce.app_data.clone(),
                 repeat,
+                silent_for,
             })
         }
         Err(e) => {

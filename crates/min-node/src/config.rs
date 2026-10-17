@@ -100,6 +100,18 @@ pub const DEFAULT_OUTBOX_OFFLINE_HANDOFF_AFTER_ATTEMPTS: u32 = 1;
 /// queue rows. The default is [`RedriveOnAnnounce::All`], that is, the behaviour
 /// that existed before this knob appeared.
 pub const DEFAULT_OUTBOX_REDRIVE_ON_ANNOUNCE: RedriveOnAnnounce = RedriveOnAnnounce::All;
+/// TASK-385: a peer counts as back, and its announce pulls the queue, only
+/// after it went this many of our own announce periods unheard. A peer that
+/// never left announces once a period (±10 % shift), so two periods are a
+/// missed announce, not jitter. The peer's own period is not on the wire;
+/// a peer slower than us reads as back on each announce, as before.
+///
+/// Measured on `reestablish_budget_sim` (B drops every ACK): an announce every
+/// 240 s pulled ten queued texts 3 627 times a day, against 300 for the
+/// backoff ladder alone. Pulling for a peer that never left buys no delivery
+/// at the production period: `lossy_sweep` at 240 s, 30 min, 40 seeds,
+/// delivery 1.000 (worst 0.983) with and without the pull.
+pub const PEER_AWAY_AFTER_ANNOUNCE_PERIODS: u32 = 2;
 /// Default `[pathfinder] retry_grace_secs`: 5s. Mirrors `pathfinder::PATHFINDER_G`.
 pub const DEFAULT_PATHFINDER_RETRY_GRACE_SECS: u64 = 5;
 /// Default `[pathfinder] retry_jitter_ms`: 500ms. Mirrors `pathfinder::PATHFINDER_RW_MS`.

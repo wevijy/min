@@ -892,6 +892,18 @@ pub(super) fn redrive_delivery_queue(
     }
 }
 
+/// TASK-385: whether a peer's announce says it is back, so its queue is worth
+/// pulling forward. An announce from a peer heard within
+/// [`PEER_AWAY_AFTER_ANNOUNCE_PERIODS`] of our own periods is no news: the
+/// peer never left, and if its rows are still unconfirmed, the loss is not
+/// its absence. Its rows stay on the backoff ladder.
+///
+/// [`PEER_AWAY_AFTER_ANNOUNCE_PERIODS`]: crate::config::PEER_AWAY_AFTER_ANNOUNCE_PERIODS
+pub(super) fn peer_was_away(silent_for: Option<Duration>, announce_interval: Duration) -> bool {
+    let away_after = announce_interval * crate::config::PEER_AWAY_AFTER_ANNOUNCE_PERIODS;
+    silent_for.is_none_or(|silent| silent > away_after)
+}
+
 /// PKT-F19: a session with the peer has appeared ⇒ lift the backoff from its rows, so that
 /// the nearest flush tick pushes them through rather than waiting for the next window
 /// (30 s → … → 1 h).

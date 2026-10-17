@@ -35,6 +35,9 @@ pub struct AnnounceOutcome {
     /// card heard over a second interface). Nothing was recorded for it; the
     /// receiver acts on it only where a copy carries news of its own.
     pub repeat: bool,
+    /// TASK-385: how long the path to this destination had gone without an
+    /// announce before this one; `None` when there was no path to it.
+    pub silent_for: Option<std::time::Duration>,
 }
 
 /// Result of `handle_incoming_data`. Contains the PROOF bytes to send back
