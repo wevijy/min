@@ -105,7 +105,7 @@ pub(crate) use group_meta_send::{note_group_meta_refused, MetaResourcePush};
 pub use group_meta_send::{GROUP_META_FRAG_CHUNK_BYTES, MAX_GROUP_META_FRAG_PARTS};
 pub(crate) use held_queues::SealRow;
 use held_queues::*;
-pub use metrics::{Metrics, MetricsSnapshot};
+pub use metrics::{CtxTx, Metrics, MetricsSnapshot, TxByCtx, TxByCtxSnapshot};
 use opportunistic::*;
 pub(crate) use outgoing_rows::generate_replay_send_id;
 use outgoing_rows::*;

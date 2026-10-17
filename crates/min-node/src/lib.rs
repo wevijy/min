@@ -70,6 +70,7 @@ pub(crate) mod spool;
 pub mod stamp;
 pub mod sync_debt;
 pub(crate) mod welcome_forwarders;
+pub mod wire_ctx;
 
 pub use clock::Clock;
 pub use events::{
@@ -77,9 +78,9 @@ pub use events::{
     NodeEvent, ProofOutcome, PropagationSyncStatus, RefusedCommand, SendStatus,
 };
 pub use node::{
-    handle_incoming_group_meta, node_loop, EventSink, Metrics, MetricsSnapshot, NodeContext,
-    GROUP_META_FRAG_CHUNK_BYTES, MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
-    MAX_GROUP_META_FRAG_PARTS,
+    handle_incoming_group_meta, node_loop, CtxTx, EventSink, Metrics, MetricsSnapshot, NodeContext,
+    TxByCtxSnapshot, GROUP_META_FRAG_CHUNK_BYTES, MAX_BLOCKED_SENDS_PER_PEER,
+    MAX_BLOCKED_SEND_PEERS, MAX_GROUP_META_FRAG_PARTS,
 };
 pub use sender::SenderError;
 /// The type of [`NodeContext::shutdown`], for callers without `tokio-util`.

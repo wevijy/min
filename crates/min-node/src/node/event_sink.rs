@@ -515,6 +515,12 @@ impl EventSink {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// TASK-387: the node handed a `ctx` frame of `bytes` to its transport,
+    /// which sent `copies`.
+    pub fn note_tx(&self, ctx: crate::wire_ctx::WireCtx, bytes: usize, copies: usize) {
+        self.metrics.tx_by_ctx.note(ctx, bytes, copies);
+    }
+
     /// TASK-345: a Link frame went to its peer alone.
     pub fn note_link_tx_unicast(&self) {
         self.metrics.link_tx_unicast.fetch_add(1, Ordering::Relaxed);

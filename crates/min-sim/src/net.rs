@@ -49,42 +49,20 @@ pub(crate) struct PktMeta {
 
 impl PktMeta {
     fn classify(bytes: &[u8]) -> Self {
-        use min_packet::ProofKind;
         use min_transport::tcp_client::IncomingPacket as P;
-        let (class, hops, ctx) = match min_transport::tcp_client::try_parse_packet(bytes) {
-            Some(P::Announce(p)) => {
-                let ctx = if p.is_path_response {
-                    PktCtx::PathResponse
-                } else {
-                    PktCtx::Announce
-                };
-                (PktClass::Announce, Some(p.hops), Some(ctx))
-            }
-            Some(P::Data(p)) => (
-                PktClass::Data,
-                Some(p.hops),
-                Some(PktCtx::from_data_context(p.context)),
-            ),
-            Some(P::PathRequest(p)) => (
-                PktClass::PathRequest,
-                Some(p.hops),
-                Some(PktCtx::PathRequest),
-            ),
-            Some(P::LinkRequest(p)) => (
-                PktClass::LinkRequest,
-                Some(p.hops),
-                Some(PktCtx::LinkRequest),
-            ),
-            Some(P::LinkProof(p)) => (PktClass::LinkProof, Some(p.hops), Some(PktCtx::LinkProof)),
-            Some(P::Proof(p)) => {
-                let ctx = match p.kind {
-                    ProofKind::Packet => PktCtx::ProofPacket,
-                    ProofKind::Lxmf => PktCtx::ProofLxmf,
-                };
-                (PktClass::Proof, Some(p.hops), Some(ctx))
-            }
-            Some(P::PreauthFragment(_)) => (PktClass::Preauth, None, Some(PktCtx::Preauth)),
-            None => (PktClass::Unparsed, None, Some(PktCtx::Unparsed)),
+        let parsed = min_transport::tcp_client::try_parse_packet(bytes);
+        // TASK-387: the node's own classifier, so a device's counters and a
+        // scene's share one markup.
+        let ctx = Some(PktCtx::of_parsed(parsed.as_ref()));
+        let (class, hops) = match parsed {
+            Some(P::Announce(p)) => (PktClass::Announce, Some(p.hops)),
+            Some(P::Data(p)) => (PktClass::Data, Some(p.hops)),
+            Some(P::PathRequest(p)) => (PktClass::PathRequest, Some(p.hops)),
+            Some(P::LinkRequest(p)) => (PktClass::LinkRequest, Some(p.hops)),
+            Some(P::LinkProof(p)) => (PktClass::LinkProof, Some(p.hops)),
+            Some(P::Proof(p)) => (PktClass::Proof, Some(p.hops)),
+            Some(P::PreauthFragment(_)) => (PktClass::Preauth, None),
+            None => (PktClass::Unparsed, None),
         };
         Self { class, hops, ctx }
     }

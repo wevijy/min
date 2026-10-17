@@ -159,6 +159,19 @@ object DiagJournal {
             "dropped=${m.droppedEvents} ble_dropped=${m.bleChunksDropped}"
 
     /**
+     * TASK-387: what the node sent, by mechanism, as `name=frames/bytes/copies`
+     * in the markup of min-sim's `tx_by_ctx`. Report header only: the counters
+     * move on every announce, so in the periodic line they would spend the
+     * journal's week on an idle phone.
+     */
+    fun txCtxLine(m: NodeMetrics): String =
+        if (m.txByCtx.isEmpty()) {
+            "tx_ctx none"
+        } else {
+            m.txByCtx.joinToString(" ", prefix = "tx_ctx ") { "${it.ctx}=${it.frames}/${it.bytes}/${it.copies}" }
+        }
+
+    /**
      * An uncaught exception: class names and frames, no messages (free
      * text), then the journal is stopped so the queue reaches the disk
      * before the process dies.

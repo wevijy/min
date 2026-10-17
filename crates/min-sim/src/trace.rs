@@ -112,104 +112,11 @@ pub enum PktClass {
     Unparsed,
 }
 
-/// `SIM-COVERAGE-MATRIX`: the purpose of a packet within its class.
-///
-/// Class [`PktClass`] answers "what type of packet", `PktCtx` — "which
-/// mechanism sent it". The difference matters exactly for `Data`: this class
-/// holds ALL intra-link traffic (Resource ARQ, MLS handshake, keepalive,
-/// LRRTT, LINKIDENTIFY, PQ-bundle request, Channel), and without the split the rows of
-/// `docs/packet-reliability-matrix.md` §2 are indistinguishable from each other in the trace.
-///
-/// Source — **the open `context` byte in the packet header**
-/// ([`min_packet::DataPacket::context`]); decryption is not needed, the wire does not
-/// change. For announce the same byte distinguishes a periodic announce from a reply
-/// to a path-request, for PROOF — packet confirmation and LXMF confirmation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PktCtx {
-    /// Announce: periodic / forced announce (`context = 0x00`).
-    Announce,
-    /// Announce: reply to a path-request (`context = 0x0B`).
-    PathResponse,
-    /// PROOF of a packet (`context = 0xFF`).
-    ProofPacket,
-    /// PROOF of LXMF delivery (`context = 0x00`).
-    ProofLxmf,
-    /// Data `0x00`: LXMF — opportunistic to the destination or a body over a Link.
-    Lxmf,
-    /// Data `0x01`: part of a Resource.
-    ResourcePart,
-    /// Data `0x02`: advertisement of a Resource.
-    ResourceAdv,
-    /// Data `0x03`: request for parts (ARQ).
-    ResourceReq,
-    /// Data `0x04`: hashmap update.
-    ResourceHmu,
-    /// Data `0x05`: proof of an assembled Resource.
-    ResourceProof,
-    /// Data `0x06`: cancel by the receiver.
-    ResourceIcl,
-    /// Data `0x07`: cancel by the sender.
-    ResourceRcl,
-    /// Data `0x0E`: Channel (not connected today — see `PKT-F13`).
-    Channel,
-    /// Data `0x10`: PQXDH→MLS handshake or an app message in MLS.
-    Ratchet,
-    /// Data `0x11`: request for the peer's PQ bundle.
-    PqBundleReq,
-    /// Data `0xFA`: Link keepalive.
-    Keepalive,
-    /// Data `0xFB`: LINKIDENTIFY.
-    LinkIdentify,
-    /// Data `0xFC`: LINKCLOSE.
-    LinkClose,
-    /// Data `0xFE`: LRRTT (measurement of the link RTT).
-    Lrrtt,
-    /// Data with a context outside those listed — everything not yet
-    /// in the matrix lands here. The cell "unknown mechanism on the air" is deliberately
-    /// visible: silently filing it under `Lxmf` would hide a new packet type.
-    DataOther,
-    /// PathRequest (the class has no context of its own).
-    PathRequest,
-    /// LinkRequest.
-    LinkRequest,
-    /// LinkProof.
-    LinkProof,
-    /// Fragment of the pre-Link PQ handshake.
-    Preauth,
-    /// Not parsed by any known parser.
-    Unparsed,
-}
-
-impl PktCtx {
-    /// Data-packet context from the open header byte.
-    pub fn from_data_context(context: u8) -> Self {
-        use min_packet::{
-            CHANNEL_CONTEXT, CONTEXT_KEEPALIVE, CONTEXT_LINKCLOSE, CONTEXT_NONE,
-            CONTEXT_PQ_BUNDLE_REQ, CONTEXT_RATCHET, LINKIDENTIFY_CONTEXT, LRRTT_CONTEXT,
-            RESOURCE_ADV_CONTEXT, RESOURCE_CONTEXT, RESOURCE_HMU_CONTEXT, RESOURCE_ICL_CONTEXT,
-            RESOURCE_PRF_CONTEXT, RESOURCE_RCL_CONTEXT, RESOURCE_REQ_CONTEXT,
-        };
-        match context {
-            CONTEXT_NONE => Self::Lxmf,
-            RESOURCE_CONTEXT => Self::ResourcePart,
-            RESOURCE_ADV_CONTEXT => Self::ResourceAdv,
-            RESOURCE_REQ_CONTEXT => Self::ResourceReq,
-            RESOURCE_HMU_CONTEXT => Self::ResourceHmu,
-            RESOURCE_PRF_CONTEXT => Self::ResourceProof,
-            RESOURCE_ICL_CONTEXT => Self::ResourceIcl,
-            RESOURCE_RCL_CONTEXT => Self::ResourceRcl,
-            CHANNEL_CONTEXT => Self::Channel,
-            CONTEXT_RATCHET => Self::Ratchet,
-            CONTEXT_PQ_BUNDLE_REQ => Self::PqBundleReq,
-            CONTEXT_KEEPALIVE => Self::Keepalive,
-            LINKIDENTIFY_CONTEXT => Self::LinkIdentify,
-            CONTEXT_LINKCLOSE => Self::LinkClose,
-            LRRTT_CONTEXT => Self::Lrrtt,
-            _ => Self::DataOther,
-        }
-    }
-}
+/// `SIM-COVERAGE-MATRIX`: the purpose of a packet within its class — which
+/// mechanism sent it, from the open header. TASK-387: the type lives in
+/// `min-node` ([`min_node::wire_ctx::WireCtx`]), because the node counts its
+/// own frames in the same markup; the simulator classifies with that function.
+pub use min_node::wire_ctx::WireCtx as PktCtx;
 
 /// TASK-384: a delivery-ACK frame — a ratchet data packet whose cleartext
 /// wrapper flag byte carries [`min_node::F_DELIVERY_ACK`]. `PktCtx` cannot tell

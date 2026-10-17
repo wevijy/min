@@ -670,6 +670,22 @@ pub struct NodeMetrics {
     pub spooled_messages: u64,
     /// Inbound BLE chunks lost because the core's inbound lane was full.
     pub ble_chunks_dropped: u64,
+    /// TASK-387: frames the node sent, by mechanism, in the markup of
+    /// `min-sim`'s `tx_by_ctx`; mechanisms that sent nothing are left out.
+    pub tx_by_ctx: Vec<CtxTxCount>,
+}
+
+/// TASK-387: one mechanism's send counters (see `min_node::CtxTx`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CtxTxCount {
+    /// The mechanism's name, as `min-sim` writes it into `summary.json`.
+    pub ctx: String,
+    /// Frames handed to the transport.
+    pub frames: u64,
+    /// Their bytes, each frame once.
+    pub bytes: u64,
+    /// Copies the transport reported sending (a frame over two arms is 2).
+    pub copies: u64,
 }
 
 #[uniffi::export]
@@ -780,6 +796,16 @@ impl NodeApi {
             dropped_events: m.dropped,
             spooled_messages: m.spooled,
             ble_chunks_dropped: m.ble_inbound_dropped,
+            tx_by_ctx: m
+                .tx_by_ctx
+                .sent()
+                .map(|(ctx, tx)| CtxTxCount {
+                    ctx: ctx.name().to_string(),
+                    frames: tx.frames,
+                    bytes: tx.bytes,
+                    copies: tx.copies,
+                })
+                .collect(),
         }
     }
 

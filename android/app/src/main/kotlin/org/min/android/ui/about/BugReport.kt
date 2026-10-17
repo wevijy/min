@@ -53,7 +53,8 @@ internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
 private fun load(app: MinApp, code: ByteArray?): Diagnostics {
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
     val journal = runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("")
-    val header = DiagJournal.header(app.prefs, metrics?.let(DiagJournal::metricsLine), code != null)
+    val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
+    val header = DiagJournal.header(app.prefs, counters, code != null)
     return Diagnostics(header = header, journal = journal)
 }
 

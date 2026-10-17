@@ -26,6 +26,7 @@ use min_transport::{Transport, TransportAddr, TransportEvent};
 
 use super::event_sink::EventSink;
 use crate::link::route::LinkRoutes;
+use crate::wire_ctx::WireCtx;
 
 /// The node's transport with a Link's traffic routed to its peer.
 pub(crate) struct LinkRouted<T> {
@@ -44,8 +45,23 @@ impl<T> LinkRouted<T> {
     }
 }
 
-impl<T: Transport> Transport for LinkRouted<T> {
-    async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+impl<T: Transport> LinkRouted<T> {
+    /// TASK-387: the mechanism and length of a frame about to be sent, taken
+    /// before the send consumes it; `None` when nothing counts.
+    fn tag(&self, wire: &[u8]) -> Option<(WireCtx, usize)> {
+        self.events
+            .as_ref()
+            .map(|_| (WireCtx::of(wire), wire.len()))
+    }
+
+    /// TASK-387: account a frame the node sent, once, whichever way it went.
+    fn note_tx(&self, tag: Option<(WireCtx, usize)>, copies: usize) {
+        if let (Some(sink), Some((ctx, bytes))) = (&self.events, tag) {
+            sink.note_tx(ctx, bytes, copies);
+        }
+    }
+
+    async fn route(&self, bytes: Vec<u8>) -> usize {
         let Some(link_id) = min_packet::link_target(&bytes) else {
             return self.inner.broadcast(bytes).await;
         };
@@ -87,17 +103,35 @@ impl<T: Transport> Transport for LinkRouted<T> {
             }
         }
     }
+}
+
+impl<T: Transport> Transport for LinkRouted<T> {
+    async fn broadcast(&self, bytes: Vec<u8>) -> usize {
+        let tag = self.tag(&bytes);
+        let copies = self.route(bytes).await;
+        self.note_tx(tag, copies);
+        copies
+    }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
-        self.inner.broadcast_except(except, bytes).await
+        let tag = self.tag(&bytes);
+        let copies = self.inner.broadcast_except(except, bytes).await;
+        self.note_tx(tag, copies);
+        copies
     }
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        self.inner.send_to(addr, bytes).await
+        let tag = self.tag(&bytes);
+        let sent = self.inner.send_to(addr, bytes).await;
+        self.note_tx(tag, usize::from(sent.is_ok()));
+        sent
     }
 
     async fn try_send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
-        self.inner.try_send_to(addr, bytes).await
+        let tag = self.tag(&bytes);
+        let sent = self.inner.try_send_to(addr, bytes).await;
+        self.note_tx(tag, usize::from(sent.is_ok()));
+        sent
     }
 
     fn owns(&self, addr: &TransportAddr) -> bool {

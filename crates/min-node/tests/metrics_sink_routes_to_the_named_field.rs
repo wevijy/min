@@ -135,9 +135,14 @@ fn moved_from_zero(snapshot: &MetricsSnapshot) -> Vec<(String, u64)> {
     );
     map.iter()
         .filter_map(|(name, value)| {
-            let n = value
-                .as_u64()
-                .unwrap_or_else(|| panic!("field `{name}` is not a u64: {value}"));
+            // TASK-387: `tx_by_ctx` serialises as a map of the mechanisms
+            // that sent anything, so an empty map is its zero.
+            let n = match value {
+                serde_json::Value::Object(sent) => sent.len() as u64,
+                _ => value
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("field `{name}` is not a u64: {value}")),
+            };
             (n != 0).then(|| (name.clone(), n))
         })
         .collect()

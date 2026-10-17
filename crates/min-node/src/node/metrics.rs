@@ -19,6 +19,7 @@
 //! by hand: the compiler stays silent if a new field is forgotten in `snapshot()`.
 
 use super::*;
+use crate::wire_ctx::WireCtx;
 
 /// PROD-OBS-CRASH Part 2: lifetime observability counters of the node (atomics,
 /// incremented from `node_loop` without locks). Counted at the single choke point
@@ -886,6 +887,10 @@ pub struct Metrics {
     /// the bounded inbound lane was full. Counted at the FFI hand-off; the
     /// chunk is lost and the app only sees an error it does not act on.
     pub ble_inbound_dropped: AtomicU64,
+    /// TASK-387: frames this node handed to its transport, by mechanism
+    /// ([`WireCtx`]), counted once per frame as `min-sim` counts `tx_by_ctx`.
+    /// The seam is `LinkRouted`, which every send of the node goes through.
+    pub tx_by_ctx: TxByCtx,
 }
 
 impl Metrics {
@@ -1197,6 +1202,7 @@ impl Metrics {
             link_pq_m1_len_conflict: self.link_pq_m1_len_conflict.load(Ordering::Relaxed),
             pq_link_responder_disabled: self.pq_link_responder_disabled.load(Ordering::Relaxed),
             ble_inbound_dropped: self.ble_inbound_dropped.load(Ordering::Relaxed),
+            tx_by_ctx: self.tx_by_ctx.load(Ordering::Relaxed),
         }
     }
 }
@@ -1685,6 +1691,8 @@ pub struct MetricsSnapshot {
     pub pq_link_responder_disabled: u64,
     /// TASK-274 (see [`Metrics`]).
     pub ble_inbound_dropped: u64,
+    /// TASK-387: frames handed to the transport, by mechanism.
+    pub tx_by_ctx: TxByCtxSnapshot,
 }
 
 /// `METRICS-MIRROR-HAS-NO-GATE`: the compiler holds ONE side of the mirror.
@@ -1704,3 +1712,74 @@ const _: () = assert!(
     std::mem::size_of::<Metrics>() == std::mem::size_of::<MetricsSnapshot>(),
     "METRICS-MIRROR-HAS-NO-GATE: Metrics and MetricsSnapshot have a different number of fields"
 );
+
+/// TASK-387: per-mechanism send counters — frames, their bytes, and the copies
+/// the transport reported sending (a broadcast over two arms to one peer each
+/// is 2 copies of 1 frame; a unicast is 1).
+#[derive(Debug, Default)]
+pub struct TxByCtx([[AtomicU64; 3]; WireCtx::COUNT]);
+
+impl TxByCtx {
+    /// Account one frame of `bytes` that went out as `copies` copies.
+    pub fn note(&self, ctx: WireCtx, bytes: usize, copies: usize) {
+        let [frames, total, sent] = &self.0[ctx as usize];
+        frames.fetch_add(1, Ordering::Relaxed);
+        total.fetch_add(bytes as u64, Ordering::Relaxed);
+        sent.fetch_add(copies as u64, Ordering::Relaxed);
+    }
+
+    /// Snapshot of the counters, named like an atomic's `load` so
+    /// [`Metrics::snapshot`] reads it the way it reads every other field.
+    pub fn load(&self, order: Ordering) -> TxByCtxSnapshot {
+        TxByCtxSnapshot(std::array::from_fn(|i| {
+            let [frames, bytes, copies] = &self.0[i];
+            CtxTx {
+                frames: frames.load(order),
+                bytes: bytes.load(order),
+                copies: copies.load(order),
+            }
+        }))
+    }
+}
+
+/// One mechanism's send counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CtxTx {
+    /// Frames handed to the transport.
+    pub frames: u64,
+    /// Their bytes, each frame once.
+    pub bytes: u64,
+    /// Copies the transport reported sending.
+    pub copies: u64,
+}
+
+/// Snapshot of [`TxByCtx`]. Serialized as a map from the mechanism's name to
+/// its counters, mechanisms that sent nothing left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TxByCtxSnapshot([CtxTx; WireCtx::COUNT]);
+
+impl TxByCtxSnapshot {
+    /// The counters of one mechanism.
+    pub fn get(&self, ctx: WireCtx) -> CtxTx {
+        self.0[ctx as usize]
+    }
+
+    /// Mechanisms that sent at least one frame, in declaration order.
+    pub fn sent(&self) -> impl Iterator<Item = (WireCtx, CtxTx)> + '_ {
+        WireCtx::ALL
+            .into_iter()
+            .map(|ctx| (ctx, self.get(ctx)))
+            .filter(|(_, tx)| tx.frames > 0)
+    }
+}
+
+impl serde::Serialize for TxByCtxSnapshot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        for (ctx, tx) in self.sent() {
+            map.serialize_entry(ctx.name(), &tx)?;
+        }
+        map.end()
+    }
+}
