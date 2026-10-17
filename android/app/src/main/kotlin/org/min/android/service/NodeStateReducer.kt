@@ -67,6 +67,9 @@ object NodeStateReducer {
                     securePending = state.securePending - event.destHex,
                 )
 
+            is NodeEvent.PqBundleBound ->
+                state.copy(pqBoundPeers = state.pqBoundPeers + event.destHex)
+
             is NodeEvent.SecureSessionFailed ->
                 state.copy(
                     securePending = state.securePending - event.destHex,

@@ -17,13 +17,11 @@ use super::*;
 pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
     let ev = match core {
         // ANNOUNCE-A3b: fetching the peer's PQ keys is an internal protocol matter.
-        // The UI need not know about it (the user does not choose whether to download
-        // the keys), so these are the first variants WITHOUT an FFI mirror — exactly the
-        // case `None` is reserved for here. The consumer is
-        // A4 (lazy fetch) inside `node_loop`.
-        CoreEvent::PqBundleBound { .. }
-        | CoreEvent::PqPrekeyBound { .. }
-        | CoreEvent::PqBundleFailed { .. } => return None,
+        // The user does not choose whether to download the keys, so these have no
+        // FFI mirror — exactly the case `None` is reserved for here. The consumer is
+        // A4 (lazy fetch) inside `node_loop`. `PqBundleBound` is the exception
+        // (TASK-386): the chat header shows the binding and must hear it change.
+        CoreEvent::PqPrekeyBound { .. } | CoreEvent::PqBundleFailed { .. } => return None,
         // `LINK-PQ-UPGRADE`: the upgrade of a Link is the protocol's business
         // in the first slice; its caller is inside `node_loop`, and the numbers
         // are counters of the metrics snapshot.
@@ -58,6 +56,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::SendReceipt { .. }
         | CoreEvent::SecureSessionEstablished { .. }
         | CoreEvent::SecureSessionFailed { .. }
+        | CoreEvent::PqBundleBound { .. }
         | CoreEvent::ResourceSendProgress { .. }
         | CoreEvent::ResourceReceiveProgress { .. }
         | CoreEvent::FileTransfer { .. }
@@ -347,6 +346,9 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
         CoreEvent::SecureSessionFailed { dest_hash, reason } => NodeEvent::SecureSessionFailed {
             dest_hex: hex::encode(dest_hash),
             reason,
+        },
+        CoreEvent::PqBundleBound { dest_hash } => NodeEvent::PqBundleBound {
+            dest_hex: hex::encode(dest_hash),
         },
         CoreEvent::ResourceSendProgress { send_id, progress } => {
             NodeEvent::ResourceSendProgress { send_id, progress }

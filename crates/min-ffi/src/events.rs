@@ -561,6 +561,13 @@ pub enum NodeEvent {
         /// Short diagnostic, for logs.
         reason: String,
     },
+    /// ANNOUNCE-A3b: the peer's PQ bundle was verified and bound — the peer is
+    /// no longer core-only. TASK-386: an open chat shows "key still arriving"
+    /// until then and re-reads the binding on this event.
+    PqBundleBound {
+        /// The peer's LXMF address, hex.
+        dest_hex: String,
+    },
     /// MSGR-ATTACH-progress: send progress of a large attachment
     /// (Resource-over-Link, sender-side). `progress ∈ [0.0..1.0]`. UI
     /// shows a LinearProgressIndicator in the sender's Bubble.

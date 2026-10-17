@@ -99,10 +99,13 @@ fun ChatScreen(
     // ONBOARD-PQ-BOUND-NOT-IN-UI: we re-read on every new announce —
     // the peer's key is fetched exactly by it, and without a re-read the "key still is being
     // fetched" label would linger after the key has already been fetched.
+    // TASK-386: the bundle is bound after the announce, so the announce alone re-reads
+    // too early; binding the peer (`pqBoundPeers`) re-reads once more.
     // TASK-213: read off the main thread (it is a store read through FFI);
     // the previous value stays on screen until the new one arrives.
     var pqBinding by remember(peerHashHex) { mutableStateOf<uniffi.min_ffi.PqBinding?>(null) }
-    LaunchedEffect(peerHashHex, ui.nearby, isSaved) {
+    val pqBound = peerHashHex in ui.pqBoundPeers
+    LaunchedEffect(peerHashHex, ui.nearby, isSaved, pqBound) {
         pqBinding = if (isSaved) null else nodeVm.contacts.pqBinding(peerHashHex)
     }
     // UI-REDESIGN M2: labels of the date-pill separators.

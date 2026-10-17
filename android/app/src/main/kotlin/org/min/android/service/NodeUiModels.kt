@@ -234,6 +234,12 @@ data class NodeUiState(
      */
     val typingPeers: Set<String> = emptySet(),
     /**
+     * TASK-386: dest_hex values of peers whose PQ bundle was bound during this run
+     * (`PqBundleBound`). ChatScreen keys its re-read of the binding on membership,
+     * so an open chat drops "key still arriving" without being reopened.
+     */
+    val pqBoundPeers: Set<String> = emptySet(),
+    /**
      * SCRSEC-2 A: peer_hash_hex values of counterparts who asked not to screenshot our
      * chat (their toggle A, `min:noss`). ChatScreen sets FLAG_SECURE on the screen of
      * the chat with a peer from this set. Hydrated from [ContactStore.peerNoScreenshot]

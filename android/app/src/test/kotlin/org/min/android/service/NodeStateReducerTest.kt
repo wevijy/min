@@ -73,6 +73,12 @@ class NodeStateReducerTest {
     }
 
     @Test
+    fun pq_bundle_bound_marks_the_peer() {
+        val next = NodeStateReducer.reduce(NodeUiState(), NodeEvent.PqBundleBound(PEER), NOW)
+        assertEquals(setOf(PEER), next.pqBoundPeers)
+    }
+
+    @Test
     fun resource_receive_progress_clears_entry_on_complete() {
         val start = NodeUiState(receiveProgress = mapOf("rh" to 0.4f))
         val mid = NodeStateReducer.reduce(start, NodeEvent.ResourceReceiveProgress("rh", 0.7f), NOW)
