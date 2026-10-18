@@ -1,80 +1,125 @@
 // SPDX-License-Identifier: Apache-2.0
-//! base-1 golden: BIP39 12-word vectors — byte-exact against EXTERNAL
-//! reference Trezor/BIP39-spec vectors (128-bit, passphrase-less encoding).
+//! base-1 golden: BIP39 24-word vectors — byte-exact against EXTERNAL
+//! reference Trezor/BIP39-spec vectors (256-bit, passphrase-less encoding).
 //! Non-circular: the input (entropy↔phrase) is pinned by an external source, not by our
 //! first run. HKDF derivation (our domain, not wire) is checked by
 //! property invariants (determinism, domain separation, distinctness) —
 //! the "transcribed-invariant" pattern, as with the project's other internal codecs.
+//!
+//! TASK-390: the recovery phrase is 24 words only. A valid 12-word BIP39
+//! phrase is refused with a word-count error, never decoded.
 
 use min_identity::mnemonic::{
-    derive_seeds, entropy_to_phrase, generate_entropy, phrase_to_entropy,
+    derive_seeds, entropy_to_phrase, generate_entropy, phrase_to_entropy, MnemonicError,
+    PHRASE_ENTROPY_LEN, PHRASE_WORDS,
 };
 use min_identity::PrivateIdentity;
 
-/// Reference BIP39 128-bit vectors (Trezor `vectors.json`, English wordlist).
+/// Reference BIP39 256-bit vectors (Trezor `vectors.json`, English wordlist).
 /// (entropy_hex, mnemonic) — widely reproduced spec vectors.
-const TREZOR_128: &[(&str, &str)] = &[
+const TREZOR_256: &[(&str, &str)] = &[
     (
-        "00000000000000000000000000000000",
-        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
     ),
     (
-        "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
-        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+        "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title",
     ),
     (
-        "80808080808080808080808080808080",
-        "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+        "8080808080808080808080808080808080808080808080808080808080808080",
+        "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless",
     ),
     (
-        "ffffffffffffffffffffffffffffffff",
-        "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
     ),
 ];
 
-fn entropy16(hex_str: &str) -> [u8; 16] {
+/// Valid 12-word (128-bit) Trezor vectors. They pass the BIP39 checksum,
+/// so a refusal of these is a refusal by length, not by garbage.
+const TREZOR_128: &[&str] = &[
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "legal winner thank year wave sausage worth useful legal winner thank yellow",
+];
+
+fn entropy32(hex_str: &str) -> [u8; PHRASE_ENTROPY_LEN] {
     let v = hex::decode(hex_str).expect("valid hex");
-    let mut a = [0u8; 16];
+    let mut a = [0u8; PHRASE_ENTROPY_LEN];
     a.copy_from_slice(&v);
     a
 }
 
 #[test]
+fn phrase_shape_is_24_words_of_256_bits() {
+    assert_eq!(PHRASE_ENTROPY_LEN, 32);
+    assert_eq!(PHRASE_WORDS, 24);
+}
+
+#[test]
 fn entropy_to_phrase_byte_exact_vs_trezor() {
-    for (hex_str, expected) in TREZOR_128 {
-        let got = entropy_to_phrase(&entropy16(hex_str));
+    for (hex_str, expected) in TREZOR_256 {
+        let got = entropy_to_phrase(&entropy32(hex_str));
         assert_eq!(&got, expected, "entropy {hex_str} → mnemonic mismatch");
     }
 }
 
 #[test]
 fn phrase_to_entropy_byte_exact_vs_trezor() {
-    for (hex_str, phrase) in TREZOR_128 {
+    for (hex_str, phrase) in TREZOR_256 {
         let got = phrase_to_entropy(phrase).expect("valid BIP39 phrase");
-        // SEC-17: phrase_to_entropy now returns a Vec (variable length).
-        assert_eq!(
-            &got[..],
-            &entropy16(hex_str)[..],
-            "phrase → entropy mismatch"
-        );
+        assert_eq!(*got, entropy32(hex_str), "phrase → entropy mismatch");
     }
 }
 
 #[test]
 fn roundtrip_entropy_phrase_entropy() {
-    for (hex_str, _) in TREZOR_128 {
-        let e = entropy16(hex_str);
+    for (hex_str, _) in TREZOR_256 {
+        let e = entropy32(hex_str);
         let got = phrase_to_entropy(&entropy_to_phrase(&e)).unwrap();
-        assert_eq!(&got[..], &e[..]);
+        assert_eq!(*got, e);
+    }
+}
+
+#[test]
+fn twelve_word_phrase_is_refused_by_word_count() {
+    for phrase in TREZOR_128 {
+        match phrase_to_entropy(phrase) {
+            Err(MnemonicError::WrongWordCount(12)) => {}
+            other => panic!("12-word phrase must be refused by count, got {other:?}"),
+        }
+        let Err(err) = PrivateIdentity::from_mnemonic(phrase) else {
+            panic!("12-word phrase must not restore an identity");
+        };
+        let text = err.to_string();
+        assert!(
+            text.contains("24") && text.contains("12"),
+            "error must name both lengths: {text}"
+        );
+    }
+}
+
+#[test]
+fn other_word_counts_are_refused_by_count() {
+    let words: Vec<&str> = TREZOR_256[0].1.split_whitespace().collect();
+    for n in [1usize, 18, 23, 25] {
+        let phrase = (0..n)
+            .map(|i| words[i % words.len()])
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            matches!(phrase_to_entropy(&phrase), Err(MnemonicError::WrongWordCount(c)) if c == n),
+            "{n} words must be refused by count"
+        );
     }
 }
 
 #[test]
 fn wrong_checksum_rejected() {
-    // Vector 1 with the last word substituted about→abandon → checksum fail.
-    let bad = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
+    // Vector 1 with the last word substituted art→abandon → checksum fail.
+    let bad = [["abandon"; 23].join(" "), "abandon".to_string()].join(" ");
     assert!(
-        phrase_to_entropy(bad).is_err(),
+        matches!(phrase_to_entropy(&bad), Err(MnemonicError::Invalid(_))),
         "bad checksum must be rejected"
     );
 }
@@ -83,12 +128,17 @@ fn wrong_checksum_rejected() {
 fn garbage_phrase_rejected() {
     assert!(phrase_to_entropy("not a real bip39 mnemonic at all here ok").is_err());
     assert!(phrase_to_entropy("").is_err());
+    let unknown_word = [["abandon"; 23].join(" "), "notaword".to_string()].join(" ");
+    assert!(matches!(
+        phrase_to_entropy(&unknown_word),
+        Err(MnemonicError::Invalid(_))
+    ));
 }
 
 #[test]
 fn derive_seeds_deterministic_and_domain_separated() {
-    for (hex_str, _) in TREZOR_128 {
-        let e = entropy16(hex_str);
+    for (hex_str, _) in TREZOR_256 {
+        let e = entropy32(hex_str);
         let (s1, n1) = derive_seeds(&e);
         let (s2, n2) = derive_seeds(&e);
         assert_eq!(s1, s2, "sign_seed must be deterministic");
@@ -100,8 +150,8 @@ fn derive_seeds_deterministic_and_domain_separated() {
 
 #[test]
 fn derive_seeds_distinct_across_entropy() {
-    let (sa, ea) = derive_seeds(&entropy16(TREZOR_128[0].0));
-    let (sb, eb) = derive_seeds(&entropy16(TREZOR_128[3].0));
+    let (sa, ea) = derive_seeds(&entropy32(TREZOR_256[0].0));
+    let (sb, eb) = derive_seeds(&entropy32(TREZOR_256[3].0));
     assert_ne!(sa, sb, "different entropy → different sign_seed");
     assert_ne!(ea, eb, "different entropy → different enc_seed");
 }
@@ -109,8 +159,8 @@ fn derive_seeds_distinct_across_entropy() {
 #[test]
 fn from_mnemonic_deterministic_identity() {
     // One phrase → a stable identity hash; different phrases → different ones.
-    let p0 = TREZOR_128[0].1;
-    let p1 = TREZOR_128[1].1;
+    let p0 = TREZOR_256[0].1;
+    let p1 = TREZOR_256[1].1;
     let a = PrivateIdentity::from_mnemonic(p0).unwrap();
     let b = PrivateIdentity::from_mnemonic(p0).unwrap();
     let c = PrivateIdentity::from_mnemonic(p1).unwrap();
@@ -120,16 +170,15 @@ fn from_mnemonic_deterministic_identity() {
 }
 
 #[test]
-fn generate_with_mnemonic_roundtrips() {
+fn generate_with_mnemonic_roundtrips_24_words() {
     let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
+    assert_eq!(phrase.split_whitespace().count(), PHRASE_WORDS);
     let restored = PrivateIdentity::from_mnemonic(&phrase).expect("freshly generated phrase valid");
     assert_eq!(
         id.hash(),
         restored.hash(),
         "generated identity must restore byte-identically from its mnemonic"
     );
-    // The phrase is exactly 12 words.
-    assert_eq!(phrase.split_whitespace().count(), 12);
 }
 
 #[test]
@@ -138,71 +187,5 @@ fn generate_entropy_is_fresh() {
         generate_entropy(),
         generate_entropy(),
         "OS CSPRNG must not repeat (probabilistically)"
-    );
-}
-
-// ---- SEC-17: 24-word (256-bit) high-security ----
-
-/// Trezor 256-bit vector (one is enough — the `bip39` lib itself is an implementation
-/// of the spec; a demonstration of byte-exact 24-word encoding is all that's needed.
-const TREZOR_256_ALL_ZERO: (&str, &str) = (
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
-);
-
-#[test]
-fn entropy_to_phrase_hs_byte_exact_vs_trezor_256() {
-    let (hex_str, expected) = TREZOR_256_ALL_ZERO;
-    let e = hex::decode(hex_str).unwrap();
-    assert_eq!(e.len(), 32);
-    let got = entropy_to_phrase(&e);
-    assert_eq!(got, expected);
-}
-
-#[test]
-fn phrase_to_entropy_hs_roundtrip_24_words() {
-    let (hex_str, phrase) = TREZOR_256_ALL_ZERO;
-    let got = phrase_to_entropy(phrase).expect("valid 24-word BIP39");
-    assert_eq!(got.len(), 32);
-    assert_eq!(hex::encode(&got[..]), hex_str);
-}
-
-#[test]
-fn generate_with_mnemonic_hs_roundtrips_24_words() {
-    let (id, phrase) = PrivateIdentity::generate_with_mnemonic_hs();
-    assert_eq!(phrase.split_whitespace().count(), 24);
-    let restored =
-        PrivateIdentity::from_mnemonic(&phrase).expect("freshly generated 24-word valid");
-    assert_eq!(id.hash(), restored.hash());
-}
-
-#[test]
-fn derive_seeds_v1_path_byte_identical_after_slice_api() {
-    // SEC-17 regression: the 12-word (16-byte entropy) path must give
-    // seeds byte-identical to what was there before the slice API. HKDF over 16-byte
-    // IKM is deterministic — the info strings were not changed.
-    let e16 = entropy16(TREZOR_128[0].0);
-    let (s, n) = derive_seeds(&e16[..]);
-    // Control values — pinned by this test (if they change,
-    // the backup arm arm-M' V1 bytes will not match → a real regression).
-    let s_hex = hex::encode(s);
-    let n_hex = hex::encode(n);
-    assert_eq!(s.len(), 32);
-    assert_eq!(n.len(), 32);
-    assert_ne!(s_hex, n_hex, "domain-sep INFO_SIGN/INFO_ENC");
-}
-
-#[test]
-fn derive_seeds_hs_distinct_from_v1() {
-    // 16-byte and 32-byte IKM give different HKDF outputs naturally (no
-    // domain-sep info string is needed — the length difference is sufficient).
-    let e16 = entropy16(TREZOR_128[0].0);
-    let mut e32 = [0u8; 32];
-    e32[..16].copy_from_slice(&e16);
-    let (s16, _) = derive_seeds(&e16[..]);
-    let (s32, _) = derive_seeds(&e32[..]);
-    assert_ne!(
-        s16, s32,
-        "different IKM length → different HKDF output (natural domain-sep)"
     );
 }

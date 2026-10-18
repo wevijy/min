@@ -36,7 +36,6 @@ class PlaintextUiStatePolicyTest {
     private val allowed = mapOf(
         "ui/onboarding/OnboardingScreen.kt::step" to "wizard step index",
         "ui/onboarding/OnboardingScreen.kt::name" to "profile name — the same one the announce carries",
-        "ui/onboarding/OnboardingScreen.kt::highSecurity" to "toggle",
         "ui/chats/ChatListScreen.kt::showNewChat" to "flag; must survive leaving for a third-party CaptureActivity",
         "ui/chats/ChatListScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
         "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",

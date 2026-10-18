@@ -36,8 +36,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn the_anchor_generation_round_trips() {
     let dir = temp_dir("trip");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     assert_eq!(api.rollback_anchor("alice".to_string()).unwrap(), 0);
     api.set_rollback_anchor("alice".to_string(), 3).unwrap();
@@ -48,8 +47,7 @@ fn the_anchor_generation_round_trips() {
 fn rolled_back_states_are_dropped_only_with_the_node_stopped() {
     let dir = temp_dir("forget");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
     {
         std::fs::create_dir_all(dir.join("alice")).unwrap();
         let mut store = Store::open(dir.join("alice").join("messages.db"), None).unwrap();

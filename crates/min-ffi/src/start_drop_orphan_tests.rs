@@ -29,7 +29,7 @@ fn stand() -> Stand {
     ));
     std::fs::create_dir_all(&dir).expect("stand config dir");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi::new");
-    api.identity_create("alice".into(), false, false)
+    api.identity_create("alice".into(), false)
         .expect("identity_create");
     Stand { api, dir }
 }

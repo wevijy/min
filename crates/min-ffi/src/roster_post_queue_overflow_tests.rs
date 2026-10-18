@@ -26,7 +26,7 @@ async fn channel_with_two_members(tag: &str) -> ChannelStand {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x5Au8; 32]))
         .expect("NodeApi::new");
     for name in ["alice", "bob", "carol"] {
-        api.identity_create(name.into(), false, false)
+        api.identity_create(name.into(), false)
             .expect("identity_create");
     }
     let roster_id_hex = api

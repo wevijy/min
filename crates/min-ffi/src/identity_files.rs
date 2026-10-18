@@ -239,7 +239,7 @@ impl NodeApi {
         let entropy =
             mnemonic::phrase_to_entropy(phrase).map_err(|e| FfiError::Identity(e.to_string()))?;
         let blob = at_rest::seal(
-            &entropy,
+            &entropy[..],
             &dek,
             MNEMONIC_AT_REST_DOMAIN,
             MNEMONIC_AT_REST_PLACE,

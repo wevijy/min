@@ -43,7 +43,7 @@ impl Source {
         let dir = temp_dir("src");
         let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).unwrap();
         let phrase = api
-            .identity_create(NAME.into(), false, false)
+            .identity_create(NAME.into(), false)
             .unwrap()
             .mnemonic
             .unwrap();

@@ -25,8 +25,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn api_with_identity(tag: &str) -> (std::sync::Arc<NodeApi>, PathBuf) {
     let dir = temp_dir(tag);
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
     (api, dir)
 }
 

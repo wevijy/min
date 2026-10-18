@@ -7,22 +7,12 @@ use super::*;
 
 #[uniffi::export]
 impl NodeApi {
-    /// Create an identity. SEC-17: `high_security=true` → 256-bit entropy
-    /// (24 words, BIP39). `false` = 128-bit default (12 words, byte-identical to
-    /// pre-SEC-17). Curve-bound seeds stay ≈128-bit — the gain in
-    /// the floor of the backup leg arm-M' under Grover (2⁶⁴ → 2¹²⁸).
-    pub fn identity_create(
-        &self,
-        name: String,
-        force: bool,
-        high_security: bool,
-    ) -> Result<IdentityInfo, FfiError> {
+    /// Create an identity with a 24-word (256-bit) recovery phrase — the
+    /// only length since TASK-390. Curve-bound seeds stay ≈128-bit; the
+    /// gain is the floor of the backup leg arm-M' under Grover (2⁶⁴ → 2¹²⁸).
+    pub fn identity_create(&self, name: String, force: bool) -> Result<IdentityInfo, FfiError> {
         let path = self.identity_path(&name)?;
-        let (id, phrase) = if high_security {
-            PrivateIdentity::generate_with_mnemonic_hs()
-        } else {
-            PrivateIdentity::generate_with_mnemonic()
-        };
+        let (id, phrase) = PrivateIdentity::generate_with_mnemonic();
         // TASK-273: what can refuse the seed is checked before the key is
         // written — a key on disk whose mnemonic was never shown has no backup.
         if self.dek_unlocked()?.is_some() && !force {
@@ -144,17 +134,16 @@ impl NodeApi {
         let buf = std::fs::read(&path).map_err(|e| FfiError::Io(e.to_string()))?;
         let entropy_bytes =
             at_rest::unseal(&buf, &dek, MNEMONIC_AT_REST_DOMAIN, MNEMONIC_AT_REST_PLACE)?;
-        // SEC-17: entropy of variable length (16 or 32). entropy_to_phrase
-        // takes a slice — yields 12 or 24 words respectively.
-        if entropy_bytes.len() != mnemonic::ENTROPY_LEN
-            && entropy_bytes.len() != mnemonic::ENTROPY_LEN_HS
-        {
-            return Err(FfiError::Identity(format!(
-                "sealed entropy bad len {} (expected 16 or 32)",
-                entropy_bytes.len()
-            )));
-        }
-        Ok(mnemonic::entropy_to_phrase(&entropy_bytes))
+        // TASK-390: 24 words only; a 12-word identity's 16-byte entropy is refused.
+        let entropy: &[u8; mnemonic::PHRASE_ENTROPY_LEN] =
+            entropy_bytes.as_slice().try_into().map_err(|_| {
+                FfiError::Identity(format!(
+                    "sealed entropy bad len {} (expected {})",
+                    entropy_bytes.len(),
+                    mnemonic::PHRASE_ENTROPY_LEN
+                ))
+            })?;
+        Ok(mnemonic::entropy_to_phrase(entropy))
     }
 
     /// SEC-BLE: get the identity's public keys, separately (Ed25519 + X25519).

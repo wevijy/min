@@ -70,7 +70,7 @@ enum Command {
         #[arg(long, default_value_t = false)]
         force: bool,
         /// Print the mnemonic even when stdout is not a terminal (CI/script:
-        /// the 12 words would go to the log together with the output).
+        /// the 24 words would go to the log together with the output).
         #[arg(long, default_value_t = false)]
         allow_non_tty: bool,
     },
@@ -543,7 +543,7 @@ fn create_private_dir(dir: &std::path::Path) -> Result<()> {
         .with_context(|| format!("mkdir {}", dir.display()))
 }
 
-/// Where it is allowed to print the 12-word mnemonic. Redirected stdout
+/// Where it is allowed to print the 24-word mnemonic. Redirected stdout
 /// is indistinguishable from a terminal for the printer, while in CI or under a supervisor it is
 /// a log file. The decision is made BEFORE generation: the phrase cannot be
 /// recovered after it (the sealed-entropy CLI does not persist it).
@@ -552,7 +552,7 @@ fn check_mnemonic_sink(stdout_is_terminal: bool, allow_non_tty: bool) -> Result<
         return Ok(());
     }
     Err(anyhow::anyhow!(
-        "stdout is not a terminal: the 12-word mnemonic would go to the log, \
+        "stdout is not a terminal: the 24-word mnemonic would go to the log, \
          and the identity cannot be restored without it. Run it in a terminal or \
          pass --allow-non-tty if the output is written deliberately."
     ))
@@ -570,7 +570,7 @@ fn identity_create(name: String, force: bool, allow_non_tty: bool) -> Result<()>
     // (plaintext entropy at rest is not allowed). The mnemonic is printed now —
     // the only moment to get it through the CLI.
     println!(
-        "\nBACKUP MNEMONIC (12 words) — write it down now, it is the ONLY way\nto recover this identity (not stored by the CLI):\n  {phrase}"
+        "\nBACKUP MNEMONIC (24 words) — write it down now, it is the ONLY way\nto recover this identity (not stored by the CLI):\n  {phrase}"
     );
     Ok(())
 }

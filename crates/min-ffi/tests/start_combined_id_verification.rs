@@ -57,14 +57,11 @@ fn start_combined_expect_id_matching_dest_connects() {
     let bob_dir = temp_dir("bob-match");
     write_slow_announce_config(&bob_dir);
     let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
 
     let alice_dir = temp_dir("alice-match");
     let alice = NodeApi::new(alice_dir.to_string_lossy().into_owned(), None).unwrap();
-    alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -132,14 +129,11 @@ fn start_combined_expect_id_unrelated_dest_fails_closed_without_half_open_loop()
     let bob_dir = temp_dir("bob-unrelated");
     write_slow_announce_config(&bob_dir);
     let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
 
     let alice_dir = temp_dir("alice-unrelated");
     let alice = NodeApi::new(alice_dir.to_string_lossy().into_owned(), None).unwrap();
-    alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -201,14 +195,11 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
     let bob_dir = temp_dir("bob-partial");
     write_slow_announce_config(&bob_dir);
     let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
 
     let alice_dir = temp_dir("alice-partial");
     let alice = NodeApi::new(alice_dir.to_string_lossy().into_owned(), None).unwrap();
-    alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

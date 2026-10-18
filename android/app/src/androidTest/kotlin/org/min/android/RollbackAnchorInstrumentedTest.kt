@@ -71,7 +71,7 @@ class RollbackAnchorInstrumentedTest {
     @Test
     fun the_file_half_through_ffi_moves_and_reads_a_rollback() = runBlocking {
         val api = NodeApi(dir.absolutePath, ByteArray(32) { (it * 3 + 7).toByte() })
-        api.identityCreate(identity, false, false)
+        api.identityCreate(identity, false)
         val file = NodeAnchorFile(api, identity)
 
         assertEquals(AnchorVerdict.UNANCHORED, RollbackAnchor.check(file, keys))

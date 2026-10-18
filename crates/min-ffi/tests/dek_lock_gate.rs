@@ -39,8 +39,8 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
     const NAME: &str = "LEAK-PLAINTEXT-ROSTER-NAME";
     let dir = temp_dir("write");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x11u8; 32])).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
     let bob_db = dir.join("bob").join("messages.db");
 
     let invite = api
@@ -86,7 +86,7 @@ async fn store_write_after_lock_dek_is_refused_not_passthrough() {
 async fn store_read_after_lock_dek_is_refused() {
     let dir = temp_dir("read");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x22u8; 32])).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
     api.saved_add("bob".into(), "заметка".into()).unwrap();
     // Control: under a live DEK the row reads back and the path is executed.
     assert_eq!(api.history("bob".into(), 10).unwrap().len(), 1);
@@ -108,7 +108,7 @@ async fn unlock_dek_restores_store_access() {
     let dir = temp_dir("unlock");
     let dek = vec![0x33u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
-    api.identity_create("carol".into(), false, false).unwrap();
+    api.identity_create("carol".into(), false).unwrap();
     api.roster_create("carol".into(), "ch".into(), FfiRosterPolicy::Group)
         .unwrap();
 
@@ -132,7 +132,7 @@ async fn absent_dek_is_not_locked_legacy_plaintext_still_works() {
     // must keep working, otherwise the fix breaks legacy mode.
     let dir = temp_dir("absent");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("dave".into(), false, false).unwrap();
+    api.identity_create("dave".into(), false).unwrap();
     api.roster_create("dave".into(), "legacy".into(), FfiRosterPolicy::Group)
         .unwrap();
     assert_eq!(api.roster_list("dave".into()).unwrap().len(), 1);

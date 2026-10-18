@@ -349,7 +349,7 @@ pub struct IdentityInfo {
     /// path-table seed. `public_key_hex` (64B core) remains for BLE-auth/Link (Ed25519/
     /// X25519 contexts; the address is not derived from them).
     pub hybrid_identity_hex: String,
-    /// IDEXPORT base-2: 12-word backup mnemonic. `Some` ONLY on
+    /// IDEXPORT base-2: 24-word backup mnemonic. `Some` ONLY on
     /// `identity_create` (model A) — the UI must show it immediately (M4).
     /// `None` on `identity_load` (again — via `identity_mnemonic`).
     pub mnemonic: Option<String>,

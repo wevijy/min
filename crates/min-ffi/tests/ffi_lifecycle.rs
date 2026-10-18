@@ -73,8 +73,7 @@ async fn send_announce_to(addr: &str, name: &str) {
 fn lifecycle_start_announce_recv_stop_restart() {
     let dir = temp_dir("happy");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -188,8 +187,7 @@ fn start_listen_unknown_identity_returns_not_found() {
 fn start_auto_blocked_when_listen_is_running() {
     let dir = temp_dir("auto-overlap");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -292,8 +290,7 @@ fn send_avatar_refuses_a_size_the_node_would_drop() {
 fn recv_event_returns_none_after_stop() {
     let dir = temp_dir("recv-after-stop");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -330,8 +327,7 @@ fn recv_event_returns_none_after_stop() {
 fn concurrent_start_listen_returns_already_running() {
     let dir = temp_dir("toctou");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -381,8 +377,7 @@ fn concurrent_start_listen_returns_already_running() {
 fn restart_does_not_replay_old_events() {
     let dir = temp_dir("restart-replay");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -449,11 +444,8 @@ fn start_client_connects_and_receives_announce_from_listener() {
     write_fast_announce_config(&dir_b);
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
-    alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -525,11 +517,8 @@ fn send_lxmf_to_known_peer_emits_receipts() {
     write_fast_announce_config(&dir_b);
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
-    let alice_info = alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    let alice_info = alice.identity_create("alice".to_string(), false).unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -702,8 +691,7 @@ retries = 1
     .unwrap();
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    api.identity_create("bob".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -797,8 +785,7 @@ retries = 1
     .unwrap();
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    api.identity_create("bob".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -912,8 +899,7 @@ tick_interval_secs = 1
     .unwrap();
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    api.identity_create("bob".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1025,8 +1011,7 @@ fn send_lxmf_when_idle_returns_not_running() {
 fn send_lxmf_rejects_bad_recipient_hash() {
     let dir = temp_dir("sendlxmf-badhex");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1122,8 +1107,7 @@ fn outbox_replay_after_restart_retires_a_classic_row() {
     write_fast_announce_config(&dir_b);
 
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
 
     let alice_dest = [0x3C; ADDRESS_LEN];
     let wire = min_packet::DataPacket::new(alice_dest, vec![0x5A; 64], min_packet::CONTEXT_NONE)
@@ -1185,8 +1169,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
     write_fast_announce_config(&dir);
 
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
 
     // We open the store directly, insert a legacy row (`outbox_insert` without send_id).
     let store_dir = dir.join("alice");
@@ -1264,8 +1247,7 @@ fn outbox_replay_generates_send_id_for_legacy_rows() {
 fn start_client_refused_returns_transport_error() {
     let dir = temp_dir("client-refused");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    api.identity_create("bob".to_string(), false).unwrap();
 
     let test_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

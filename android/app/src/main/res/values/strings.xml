@@ -16,8 +16,6 @@
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
     <string name="onb_backup_saved">I wrote it down</string>
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
-    <string name="onb_hs_label">High security (24 words)</string>
-    <string name="onb_hs_hint">24 words instead of 12: the phrase is even harder to guess, and a little longer to write down. Everything else works as in standard mode.</string>
 
     <!-- identity -->
     <string name="id_title">Account &amp; identity</string>
@@ -452,9 +450,10 @@
     <string name="backup_too_big">File is too large for a backup</string>
     <string name="backup_secret_title">Password and words</string>
     <string name="backup_secret_hint">The backup opens only with both factors at once.</string>
-    <string name="backup_mnem_label">Words separated by spaces (12 or 24)</string>
+    <string name="backup_mnem_label">24 words separated by spaces</string>
     <string name="backup_open">Open</string>
     <string name="backup_bad">Wrong password or words, or the file is damaged</string>
+    <string name="backup_phrase_24_only">The phrase must be 24 words. 12-word phrases are no longer supported.</string>
     <string name="backup_confirm_title">Is this your account?</string>
     <string name="backup_confirm_body">Account “%1$s”, fingerprint %2$s. Check the fingerprint against the one you saved when creating the backup.</string>
     <string name="backup_confirm_ok">Restore</string>

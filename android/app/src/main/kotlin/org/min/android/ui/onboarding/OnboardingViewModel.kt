@@ -21,7 +21,7 @@ data class OnboardingState(
     val done: Boolean = false,
     /** TASK-190: a string resource; the technical cause goes to the log. */
     @StringRes val error: Int? = null,
-    /** M4: 12-word backup phrase. Non-null ONLY on a fresh
+    /** M4: 24-word backup phrase. Non-null ONLY on a fresh
      * `identityCreate` (model A) — the UI must show it before leaving
      * onboarding. Null on re-entry (an existing identity is loaded). */
     val mnemonic: String? = null,
@@ -72,16 +72,16 @@ class OnboardingViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun complete(name: String, highSecurity: Boolean = false) {
+    fun complete(name: String) {
         if (_state.value.creating) return
         val app = getApplication<MinApp>()
         _state.update { it.copy(creating = true, error = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                // SEC-17 UI: highSecurity=true → 256-bit entropy (24 BIP39 words).
-                // If an identity with this name already exists, fall back to load
-                // (a repeated entry into onboarding); the flag is ignored.
-                runCatching { app.nodeRepository.identityCreate(name, false, highSecurity) }
+                // TASK-390: every identity gets a 24-word phrase. If an identity
+                // with this name already exists, fall back to load (a repeated
+                // entry into onboarding).
+                runCatching { app.nodeRepository.identityCreate(name, false) }
                     .recoverCatching { app.nodeRepository.identityLoad(name) }
             }
             result.fold(

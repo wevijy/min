@@ -58,7 +58,7 @@ fn seed_peer(dir: &Path, identity: &str, hybrid: bool) -> [u8; ADDRESS_LEN] {
 
 fn api_with_identity(dir: &Path) -> std::sync::Arc<NodeApi> {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
     api
 }
 

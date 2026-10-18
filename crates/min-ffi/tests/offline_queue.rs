@@ -69,8 +69,7 @@ impl Drop for ScratchDir {
 fn api_with_identity(tag: &str) -> (ScratchDir, Arc<NodeApi>) {
     let dir = temp_dir(tag);
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
     (ScratchDir(dir), api)
 }
 
@@ -254,11 +253,8 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
     }
     let alice = NodeApi::new(dir_a.to_string_lossy().into_owned(), None).unwrap();
     let bob = NodeApi::new(dir_b.to_string_lossy().into_owned(), None).unwrap();
-    alice
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
-    bob.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
     let alice_dest = alice
         .identity_load("alice".to_string())
         .unwrap()

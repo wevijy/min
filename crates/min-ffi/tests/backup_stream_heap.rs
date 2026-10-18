@@ -87,7 +87,7 @@ fn round(size: u64) -> (usize, usize, PathBuf) {
     let src = temp_dir("src");
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(DEK.to_vec())).unwrap();
     let phrase = api
-        .identity_create(NAME.into(), false, false)
+        .identity_create(NAME.into(), false)
         .unwrap()
         .mnemonic
         .unwrap();

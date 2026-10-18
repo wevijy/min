@@ -472,6 +472,10 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
             onSubmit = { pass, words ->
                 importSecret = false
                 val blob = importBlob ?: return@SecretDialog
+                phraseLengthRefusal(words)?.let {
+                    note = BackupNote(resources.getString(it), failed = true)
+                    return@SecretDialog
+                }
                 busy = true
                 scope.launch {
                     val res = withContext(Dispatchers.IO) {
@@ -823,4 +827,18 @@ internal fun BackupNoteText(note: BackupNote) {
             .padding(16.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/** Words in a recovery phrase; mirrors `min_identity::mnemonic::PHRASE_WORDS`. */
+internal const val RECOVERY_PHRASE_WORDS = 24
+
+/**
+ * TASK-390: the message for a phrase that is not 24 words, or null when the
+ * count is right. Checked before the backup is opened, so a 12-word phrase
+ * is not reported as a wrong password.
+ */
+@androidx.annotation.StringRes
+internal fun phraseLengthRefusal(words: String): Int? {
+    val count = words.split(Regex("\\s+")).count { it.isNotEmpty() }
+    return if (count == RECOVERY_PHRASE_WORDS) null else R.string.backup_phrase_24_only
 }

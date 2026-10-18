@@ -118,10 +118,8 @@ fn the_journal_of_a_real_exchange_holds_nothing_personal() {
     }
     let alice = NodeApi::new(dir_a.path(), None).unwrap();
     let bob = NodeApi::new(dir_b.path(), None).unwrap();
-    alice
-        .identity_create("Liddell".into(), false, false)
-        .unwrap();
-    bob.identity_create("Tolkien".into(), false, false).unwrap();
+    alice.identity_create("Liddell".into(), false).unwrap();
+    bob.identity_create("Tolkien".into(), false).unwrap();
     let alice_dest = alice
         .identity_load("Liddell".into())
         .unwrap()

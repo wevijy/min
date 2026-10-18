@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.onboarding
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
@@ -22,7 +25,10 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * TASK-190: the onboarding step area scrolls when its content is taller than
  * the space above the buttons — here step 0 on a landscape phone, whose
- * high-security switch would otherwise be cut off.
+ * name field would otherwise be cut off.
+ *
+ * TASK-390: step 0 offers no choice of phrase length; every identity gets
+ * 24 words.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -32,20 +38,34 @@ class OnboardingScrollTest {
     @get:Rule
     val compose = createComposeRule()
 
-    @Test
-    fun step0_switch_is_reachable_in_landscape() {
+    private fun showStep0(): android.app.Application {
         val app = RuntimeEnvironment.getApplication()
-        val label = app.getString(R.string.onb_hs_label)
         val vm = OnboardingViewModel(app)
         compose.setContent {
             MinTheme { OnboardingScreen(onComplete = {}, vm = vm) }
         }
+        return app
+    }
+
+    @Test
+    fun step0_name_field_is_reachable_in_landscape() {
+        val app = showStep0()
+        val label = app.getString(R.string.onb_name_label)
         val screen = compose.onRoot().getUnclippedBoundsInRoot()
         compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         val shown = compose.onNodeWithText(label).getUnclippedBoundsInRoot()
         val start = compose.onNodeWithText(app.getString(R.string.onb_start)).getUnclippedBoundsInRoot()
-        assertTrue("switch squeezed: $shown", shown.bottom - shown.top >= 10.dp)
-        assertTrue("switch under the buttons: $shown, start $start", shown.bottom <= start.top)
-        assertTrue("switch off screen: $shown in $screen", shown.top >= screen.top)
+        assertTrue("field squeezed: $shown", shown.bottom - shown.top >= 10.dp)
+        assertTrue("field under the buttons: $shown, start $start", shown.bottom <= start.top)
+        assertTrue("field off screen: $shown in $screen", shown.top >= screen.top)
+    }
+
+    @Test
+    fun step0_offers_no_phrase_length_choice() {
+        val app = showStep0()
+        // Control: step 0 is on screen, so a zero below is not an empty tree.
+        compose.onAllNodesWithText(app.getString(R.string.onb_start)).assertCountEquals(1)
+        compose.onAllNodes(isToggleable()).assertCountEquals(0)
+        compose.onAllNodesWithText("24", substring = true).assertCountEquals(0)
     }
 }

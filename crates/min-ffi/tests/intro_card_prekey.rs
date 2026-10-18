@@ -48,7 +48,7 @@ fn prekey_of(card: &[u8]) -> min_store::known_dest::PeerPrekey {
 fn intro_card_carries_the_persisted_slot_not_the_identity_key() {
     let dir = temp_dir("slot");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
 
     let first = prekey_of(&api.intro_card_export("alice".into(), "A".into()).unwrap());
 

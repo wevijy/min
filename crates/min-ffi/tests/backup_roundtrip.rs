@@ -32,7 +32,7 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
     let src = temp_dir("src");
     let dek = vec![0x33u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
-    let created = api.identity_create("alice".into(), false, false).unwrap();
+    let created = api.identity_create("alice".into(), false).unwrap();
     let phrase = created.mnemonic.clone().expect("create returns mnemonic");
 
     // A real Tier-2 row under the device DEK: proves that the backup DEK
@@ -118,19 +118,19 @@ fn and_gate_opens_by_both_factors_and_by_neither_alone() {
 }
 
 #[test]
-fn sec17_high_security_24word_backup_roundtrips() {
-    // SEC-17: end-to-end 24-word identity via FFI. Bundle = V2 (by
-    // entropy.len()==32). identity_hash is invariant after restore;
-    // the sealed entropy is kept as 32 bytes under the backup DEK.
+fn created_identity_backup_roundtrips_with_24_words() {
+    // SEC-17 / TASK-390: end-to-end 24-word identity via FFI, the only
+    // length. identity_hash is invariant after restore; the sealed entropy
+    // is kept as 32 bytes under the backup DEK.
     let src = temp_dir("hs-src");
     let dek = vec![0xAAu8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
-    let created = api.identity_create("hs_user".into(), false, true).unwrap();
+    let created = api.identity_create("hs_user".into(), false).unwrap();
     let phrase = created.mnemonic.clone().expect("create returns mnemonic");
     assert_eq!(
         phrase.split_whitespace().count(),
         24,
-        "high_security=true → 24-word mnemonic"
+        "identity_create → 24-word mnemonic"
     );
 
     let blob = backup_export(
@@ -167,7 +167,7 @@ fn wrong_secret_rejected_as_invalid_argument() {
     let src = temp_dir("wrong");
     let dek = vec![5u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
-    api.identity_create("z".into(), false, false).unwrap();
+    api.identity_create("z".into(), false).unwrap();
     let blob = backup_export(
         src.to_string_lossy().into_owned(),
         "z".into(),
@@ -208,7 +208,7 @@ fn passphrase_policy_floor_is_twelve_chars_two_classes() {
     let src = temp_dir("weak");
     let dek = vec![2u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
-    api.identity_create("w".into(), false, false).unwrap();
+    api.identity_create("w".into(), false).unwrap();
 
     let export = |pw: &str| {
         backup_export(
@@ -248,7 +248,7 @@ fn apply_refuses_existing_then_force_overwrites() {
     let src = temp_dir("ov-src");
     let dek = vec![8u8; 32];
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
-    let created = api.identity_create("dup".into(), false, false).unwrap();
+    let created = api.identity_create("dup".into(), false).unwrap();
     let blob = backup_export(
         src.to_string_lossy().into_owned(),
         "dup".into(),
@@ -285,7 +285,7 @@ fn apply_refuses_existing_then_force_overwrites() {
 fn exported(name: &str, dek: &[u8], with_db: bool) -> (min_ffi::BackupContent, String) {
     let src = temp_dir("exp-src");
     let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.to_vec())).unwrap();
-    let created = api.identity_create(name.into(), false, false).unwrap();
+    let created = api.identity_create(name.into(), false).unwrap();
     if with_db {
         let db_path = src.join(name).join("messages.db");
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
@@ -377,7 +377,7 @@ fn export_refuses_name_that_import_would_reject() {
     // Exactly at the ceiling — a scene control: the export→parse path IS executed.
     let at_cap = "n".repeat(MAX_IDENTITY_NAME_BYTES);
     let phrase = api
-        .identity_create(at_cap.clone(), false, false)
+        .identity_create(at_cap.clone(), false)
         .unwrap()
         .mnemonic
         .expect("create returns mnemonic");

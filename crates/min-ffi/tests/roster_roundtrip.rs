@@ -22,7 +22,7 @@ fn create_channel_returns_invite_blob_owner_role() {
     let dir = temp_dir("create");
     let dek = vec![0x42u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
 
     let created = api
         .roster_create("alice".into(), "общий-канал".into(), FfiRosterPolicy::Group)
@@ -57,8 +57,8 @@ async fn accept_invite_cross_identity_makes_subscriber_member_role() {
     let dek = vec![0x55u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     // Create two identities: alice (the channel owner) and bob (a subscriber).
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
 
     let created = api
         .roster_create("alice".into(), "news".into(), FfiRosterPolicy::Group)
@@ -90,8 +90,8 @@ async fn accept_tampered_invite_rejected() {
     let dir = temp_dir("tamper");
     let dek = vec![0x66u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
 
     let created = api
         .roster_create("alice".into(), "test".into(), FfiRosterPolicy::Group)
@@ -110,9 +110,8 @@ fn add_remove_member_by_hex_idempotent() {
     let dir = temp_dir("member");
     let dek = vec![0x77u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("owner".into(), false, false).unwrap();
-    api.identity_create("subscriber".into(), false, false)
-        .unwrap();
+    api.identity_create("owner".into(), false).unwrap();
+    api.identity_create("subscriber".into(), false).unwrap();
 
     let created = api
         .roster_create("owner".into(), "ch".into(), FfiRosterPolicy::Group)
@@ -166,8 +165,8 @@ async fn share_by_owner_succeeds_and_by_member_fails() {
     let dir = temp_dir("share");
     let dek = vec![0x88u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
 
     let created = api
         .roster_create("alice".into(), "club".into(), FfiRosterPolicy::Group)
@@ -200,8 +199,8 @@ fn delete_cascades_members() {
     let dir = temp_dir("delete");
     let dek = vec![0x99u8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
 
     let created = api
         .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Group)
@@ -237,7 +236,7 @@ fn delete_cascades_members() {
 async fn post_on_unknown_roster_returns_not_found() {
     let dir = temp_dir("post-404");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xDDu8; 32])).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
     let err = api
         .roster_post("alice".into(), "00".repeat(16), "x".into())
         .await
@@ -253,7 +252,7 @@ async fn post_by_owner_with_no_members_returns_empty_send_ids() {
     let dir = temp_dir("post-empty");
     let dek = vec![0xEEu8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
     let created = api
         .roster_create("alice".into(), "solo".into(), FfiRosterPolicy::Group)
         .unwrap();
@@ -281,8 +280,8 @@ async fn post_by_owner_with_members_but_node_off_returns_not_running() {
     let dir = temp_dir("post-notrun");
     let dek = vec![0xFFu8; 32];
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
-    api.identity_create("bob".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+    api.identity_create("bob".into(), false).unwrap();
 
     let created = api
         .roster_create("alice".into(), "x".into(), FfiRosterPolicy::Group)
@@ -309,7 +308,7 @@ async fn post_by_owner_with_members_but_node_off_returns_not_running() {
 fn bad_roster_id_hex_returns_invalid_argument() {
     let dir = temp_dir("badhex");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0xAA; 32])).unwrap();
-    api.identity_create("a".into(), false, false).unwrap();
+    api.identity_create("a".into(), false).unwrap();
 
     let err = api
         .roster_members("a".into(), "not-hex!".into())

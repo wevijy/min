@@ -37,7 +37,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn api_with_identity(tag: &str, name: &str) -> (Arc<NodeApi>, PathBuf) {
     let dir = temp_dir(tag);
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create(name.to_string(), false, false).unwrap();
+    api.identity_create(name.to_string(), false).unwrap();
     (api, dir)
 }
 
@@ -58,7 +58,7 @@ fn rt() -> tokio::runtime::Runtime {
 fn channel_post_without_a_running_node_is_lost() {
     let (api, dir) = api_with_identity("channel", "alice");
     let bob_hybrid = api
-        .identity_create("bob".to_string(), false, false)
+        .identity_create("bob".to_string(), false)
         .unwrap()
         .hybrid_identity_hex;
 

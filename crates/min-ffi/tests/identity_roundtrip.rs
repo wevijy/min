@@ -24,9 +24,7 @@ fn identity_create_then_load_roundtrips_hash() {
     let dir = temp_dir("roundtrip");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
-    let created = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    let created = api.identity_create("alice".to_string(), false).unwrap();
     assert_eq!(created.name, "alice");
     assert_eq!(
         created.identity_hash_hex.len(),
@@ -53,11 +51,8 @@ fn identity_create_refuses_overwrite_without_force() {
     let dir = temp_dir("overwrite");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
-    let err = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap_err();
+    api.identity_create("alice".to_string(), false).unwrap();
+    let err = api.identity_create("alice".to_string(), false).unwrap_err();
     assert!(
         matches!(err, FfiError::AlreadyExists(_)),
         "expected AlreadyExists, got: {err:?}"
@@ -71,12 +66,8 @@ fn identity_create_with_force_overwrites() {
     let dir = temp_dir("force");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
-    let first = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
-    let second = api
-        .identity_create("alice".to_string(), true, false)
-        .unwrap();
+    let first = api.identity_create("alice".to_string(), false).unwrap();
+    let second = api.identity_create("alice".to_string(), true).unwrap();
     assert_ne!(
         first.identity_hash_hex, second.identity_hash_hex,
         "force-overwrite must generate a new identity"
@@ -110,7 +101,7 @@ fn legacy_named_identity_is_not_read() {
     std::fs::create_dir_all(&dir).unwrap();
     let name = "alice".to_string();
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create(name.clone(), false, false).unwrap();
+    api.identity_create(name.clone(), false).unwrap();
     assert!(
         api.identity_load(name.clone()).is_ok(),
         "control: an identity under the hashed stem loads"
@@ -137,7 +128,7 @@ fn plaintext_identity_is_refused_under_a_dek() {
     std::fs::create_dir_all(&dir).unwrap();
     let name = "alice".to_string();
     let plain = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    plain.identity_create(name.clone(), false, false).unwrap();
+    plain.identity_create(name.clone(), false).unwrap();
     assert!(
         plain.identity_load(name.clone()).is_ok(),
         "control: without a DEK the plaintext identity loads"
@@ -166,11 +157,11 @@ fn install_salt_file_is_created_and_stable() {
     // and the identity could not be found).
     let dir = temp_dir("salt-stable");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("a".to_string(), false, false).unwrap();
+    api.identity_create("a".to_string(), false).unwrap();
     let salt1 = std::fs::read(dir.join(".identity_salt")).unwrap();
     assert_eq!(salt1.len(), 16);
 
-    api.identity_create("b".to_string(), false, false).unwrap();
+    api.identity_create("b".to_string(), false).unwrap();
     let salt2 = std::fs::read(dir.join(".identity_salt")).unwrap();
     assert_eq!(salt1, salt2, "salt must be stable across creates");
 
@@ -194,7 +185,7 @@ fn an_unreadable_salt_is_an_error_and_stays() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("salt-unreadable");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("a".to_string(), false, false).unwrap();
+    api.identity_create("a".to_string(), false).unwrap();
     let salt_path = dir.join(".identity_salt");
     let before = std::fs::read(&salt_path).unwrap();
 
@@ -203,7 +194,7 @@ fn an_unreadable_salt_is_an_error_and_stays() {
         std::fs::read(&salt_path).is_err(),
         "the scene did not assemble: the salt is still readable"
     );
-    let res = api.identity_create("b".to_string(), false, false);
+    let res = api.identity_create("b".to_string(), false);
     std::fs::set_permissions(&salt_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     assert!(res.is_err(), "an unreadable salt was replaced: {res:?}");
@@ -223,7 +214,7 @@ fn a_salt_of_the_wrong_length_is_an_error_and_stays() {
     let salt_path = dir.join(".identity_salt");
     std::fs::write(&salt_path, [1u8, 2, 3]).unwrap();
 
-    let res = api.identity_create("a".to_string(), false, false);
+    let res = api.identity_create("a".to_string(), false);
     assert!(res.is_err(), "a short salt was replaced: {res:?}");
     assert_eq!(std::fs::read(&salt_path).unwrap(), vec![1u8, 2, 3]);
     std::fs::remove_dir_all(&dir).ok();
@@ -247,7 +238,7 @@ fn first_creates_racing_on_an_empty_directory_share_one_salt() {
                 std::thread::spawn(move || {
                     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
                     barrier.wait();
-                    api.identity_create(format!("id{t}"), false, false)
+                    api.identity_create(format!("id{t}"), false)
                 })
             })
             .collect();
@@ -289,9 +280,7 @@ fn identity_rename_moves_identity_seed_and_db() {
     let dir = temp_dir("rename-move");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![3u8; 32])).unwrap();
 
-    let created = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    let created = api.identity_create("alice".to_string(), false).unwrap();
     let db_dir = dir.join("alice");
     std::fs::create_dir_all(&db_dir).unwrap();
     std::fs::write(db_dir.join("messages.db"), b"sqlite-bytes").unwrap();
@@ -344,10 +333,8 @@ fn identity_rename_missing_source_is_not_found() {
 fn identity_rename_onto_existing_is_already_exists() {
     let dir = temp_dir("rename-collide");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
+    api.identity_create("bob".to_string(), false).unwrap();
     let err = api
         .identity_rename("alice".to_string(), "bob".to_string())
         .unwrap_err();
@@ -361,9 +348,7 @@ fn identity_rename_onto_existing_is_already_exists() {
 fn identity_rename_same_name_is_noop_load() {
     let dir = temp_dir("rename-noop");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    let created = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    let created = api.identity_create("alice".to_string(), false).unwrap();
     let same = api
         .identity_rename("alice".to_string(), "alice".to_string())
         .unwrap();
@@ -375,8 +360,7 @@ fn identity_rename_same_name_is_noop_load() {
 fn identity_rename_rejects_bad_target_name() {
     let dir = temp_dir("rename-badname");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
     let err = api
         .identity_rename("alice".to_string(), "../escape".to_string())
         .unwrap_err();
@@ -391,14 +375,12 @@ fn identity_create_returns_mnemonic_load_does_not() {
     let dir = temp_dir("mnem-surface");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
-    let created = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap();
+    let created = api.identity_create("alice".to_string(), false).unwrap();
     let phrase = created
         .mnemonic
         .clone()
         .expect("create must return mnemonic");
-    assert_eq!(phrase.split_whitespace().count(), 12, "12-word BIP39");
+    assert_eq!(phrase.split_whitespace().count(), 24, "24-word BIP39");
 
     let loaded = api.identity_load("alice".to_string()).unwrap();
     assert!(loaded.mnemonic.is_none(), "load must NOT leak mnemonic");
@@ -413,8 +395,7 @@ fn no_dek_means_no_recoverable_mnemonic() {
     // (plaintext entropy at rest is not allowed).
     let dir = temp_dir("mnem-nodek");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create("bob".to_string(), false, false)
-        .unwrap();
+    api.identity_create("bob".to_string(), false).unwrap();
     let err = api.identity_mnemonic("bob".to_string()).unwrap_err();
     assert!(matches!(err, FfiError::NotFound(_)), "got {err:?}");
     std::fs::remove_dir_all(&dir).ok();
@@ -425,9 +406,7 @@ fn sealed_entropy_roundtrips_with_dek() {
     let dir = temp_dir("mnem-dek");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![7u8; 32])).unwrap();
 
-    let created = api
-        .identity_create("carol".to_string(), false, false)
-        .unwrap();
+    let created = api.identity_create("carol".to_string(), false).unwrap();
     let phrase = created.mnemonic.clone().expect("mnemonic on create");
 
     // Re-showing from the sealed `.seed` gives a byte-identical phrase.
@@ -459,16 +438,14 @@ fn identity_create_rejects_path_separator_in_name() {
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
 
     let err = api
-        .identity_create("../escape".to_string(), false, false)
+        .identity_create("../escape".to_string(), false)
         .unwrap_err();
     assert!(
         matches!(err, FfiError::InvalidArgument(_)),
         "expected InvalidArgument, got: {err:?}"
     );
 
-    let err = api
-        .identity_create("".to_string(), false, false)
-        .unwrap_err();
+    let err = api.identity_create("".to_string(), false).unwrap_err();
     assert!(matches!(err, FfiError::InvalidArgument(_)));
 
     std::fs::remove_dir_all(&dir).ok();
@@ -525,8 +502,7 @@ fn files_with_ext(dir: &std::path::Path, ext: &str) -> usize {
 fn identity_create_refused_by_a_leftover_seed_leaves_no_key() {
     let dir = temp_dir("leftover-seed");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x47u8; 32])).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
     assert_eq!(
         (
             files_with_ext(&dir, "identity"),
@@ -542,9 +518,7 @@ fn identity_create_refused_by_a_leftover_seed_leaves_no_key() {
         }
     }
 
-    let err = api
-        .identity_create("alice".to_string(), false, false)
-        .unwrap_err();
+    let err = api.identity_create("alice".to_string(), false).unwrap_err();
     assert!(matches!(err, FfiError::AlreadyExists(_)), "got {err:?}");
     assert_eq!(
         files_with_ext(&dir, "identity"),
@@ -560,8 +534,7 @@ fn identity_create_refused_by_a_leftover_seed_leaves_no_key() {
 fn identity_create_failing_to_write_the_seed_takes_the_key_back() {
     let dir = temp_dir("seed-write-fails");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x48u8; 32])).unwrap();
-    api.identity_create("alice".to_string(), false, false)
-        .unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
     for e in std::fs::read_dir(&dir).unwrap() {
         let path = e.unwrap().path();
         if path.extension().is_some_and(|x| x == "seed") {
@@ -570,7 +543,7 @@ fn identity_create_failing_to_write_the_seed_takes_the_key_back() {
         }
     }
 
-    let err = api.identity_create("alice".to_string(), true, false);
+    let err = api.identity_create("alice".to_string(), true);
     assert!(err.is_err(), "the seed write must fail on the scene");
     assert_eq!(
         files_with_ext(&dir, "identity"),

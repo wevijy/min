@@ -3,8 +3,8 @@
 //! The FFI flow (export→parse→apply) is covered by `tests/backup_roundtrip.rs`.
 use super::*;
 
-fn ent() -> [u8; mnemonic::ENTROPY_LEN] {
-    let mut e = [0u8; mnemonic::ENTROPY_LEN];
+fn ent() -> [u8; mnemonic::PHRASE_ENTROPY_LEN] {
+    let mut e = [0u8; mnemonic::PHRASE_ENTROPY_LEN];
     for (i, b) in e.iter_mut().enumerate() {
         *b = (i as u8).wrapping_mul(7).wrapping_add(3);
     }
@@ -76,42 +76,42 @@ fn bundle_roundtrips_with_and_without_db() {
     }
 }
 
-#[test]
-fn bundle_v2_roundtrips_with_32byte_entropy() {
-    // SEC-17: V2 layout — `ver(2) || entropy_len(1) || entropy(N)
-    // || dek(32) || name_len(u16) || name || db`. Decode is invariant
-    // to length; encode is determined by entropy.len().
-    let mut e32 = [0u8; mnemonic::ENTROPY_LEN_HS];
-    for (i, b) in e32.iter_mut().enumerate() {
-        *b = (i as u8).wrapping_mul(11).wrapping_add(5);
-    }
-    let dek = [0x77u8; 32];
-    let blob = backup_bundle_encode(&e32, &dek, "carol", b"db-bytes").unwrap();
-    assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V2);
-    assert_eq!(blob[1] as usize, mnemonic::ENTROPY_LEN_HS);
-    let p = backup_bundle_decode(&blob).unwrap();
-    assert_eq!(&p.entropy[..], &e32[..]);
-    assert_eq!(p.dek, dek);
-    assert_eq!(p.name, "carol");
-    assert_eq!(p.db, b"db-bytes");
-}
-
-/// A 12-word identity is written as V2 too, and a V1 bundle (the
+/// The bundle is V2 with a 32-byte entropy; a 16-byte one (a 12-word
+/// phrase) is refused both ways since TASK-390, and a V1 bundle (the
 /// pre-SEC-17 layout, no `entropy_len`) is refused (TASK-174).
 #[test]
-fn a_12_word_bundle_is_v2_and_v1_is_refused() {
+fn a_24_word_bundle_is_v2_and_12_word_and_v1_are_refused() {
     let e = ent();
     let dek = [0x42u8; 32];
     let blob = backup_bundle_encode(&e, &dek, "alice", b"x").unwrap();
     assert_eq!(blob[0], super::BACKUP_BUNDLE_VER_V2);
-    assert_eq!(blob[1] as usize, mnemonic::ENTROPY_LEN);
+    assert_eq!(blob[1] as usize, mnemonic::PHRASE_ENTROPY_LEN);
     assert_eq!(backup_bundle_decode(&blob).unwrap().entropy, e, "control");
 
-    const RETIRED_V1: u8 = 1;
+    let e16 = [0x5Au8; 16];
+    assert!(matches!(
+        backup_bundle_encode(&e16, &dek, "alice", b"x").unwrap_err(),
+        FfiError::InvalidArgument(_)
+    ));
     let name = b"alice";
+    let v2_16 = [
+        &[super::BACKUP_BUNDLE_VER_V2, 16][..],
+        &e16,
+        &dek,
+        &(name.len() as u16).to_be_bytes(),
+        name,
+        b"x",
+    ]
+    .concat();
+    assert!(matches!(
+        backup_bundle_decode(&v2_16).unwrap_err(),
+        FfiError::InvalidArgument(m) if m.contains("unsupported entropy_len 16")
+    ));
+
+    const RETIRED_V1: u8 = 1;
     let v1 = [
         &[RETIRED_V1][..],
-        &e,
+        &e16,
         &dek,
         &(name.len() as u16).to_be_bytes(),
         name,
@@ -124,12 +124,26 @@ fn a_12_word_bundle_is_v2_and_v1_is_refused() {
     ));
 }
 
+/// TASK-390: a valid 12-word phrase is refused with an error naming the
+/// length, before any decryption is attempted.
+#[test]
+fn phrase_entropy_refuses_a_12_word_phrase_by_length() {
+    let twelve = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let err = phrase_entropy(twelve).unwrap_err();
+    assert!(
+        matches!(&err, FfiError::InvalidArgument(m) if m.contains("must be 24 words, got 12")),
+        "{err:?}"
+    );
+    let phrase = mnemonic::entropy_to_phrase(&ent());
+    assert_eq!(phrase_entropy(&phrase).unwrap(), ent().to_vec(), "control");
+}
+
 #[test]
 fn bundle_encode_rejects_bad_entropy_len() {
     // PROD-FFI-PANIC: an unsupported entropy length → `Err`, not `panic!`
     // (a panic at the boundary is caught, but arrives as an `InternalException`).
     let dek = [0x42u8; 32];
-    let bad = [0u8; 24]; // neither 16 nor 32
+    let bad = [0u8; 24]; // not 32
     assert!(matches!(
         backup_bundle_encode(&bad, &dek, "alice", b"x").unwrap_err(),
         FfiError::InvalidArgument(_)
@@ -156,7 +170,7 @@ fn bundle_decode_rejects_bad_inputs() {
     ));
     // name_len > BACKUP_NAME_MAX (anti-DoS)
     let mut huge = good.clone();
-    let nl_off = 2 + mnemonic::ENTROPY_LEN + 32;
+    let nl_off = 2 + mnemonic::PHRASE_ENTROPY_LEN + 32;
     huge[nl_off..nl_off + 2].copy_from_slice(&((BACKUP_NAME_MAX as u16) + 1).to_be_bytes());
     assert!(matches!(
         backup_bundle_decode(&huge).unwrap_err(),

@@ -73,7 +73,7 @@ class BleRuntimeIntegrationInstrumentedTest {
         //     width from AddressWidth; WIDTH-DRIFT S1 — the literal 32/16 here mirrored
         //     exactly the assumption that made the parse in MinService
         //     always return null).
-        api.identityCreate("alice", false, false)
+        api.identityCreate("alice", false)
         val url = api.startBle("alice", "delivery")
         assertTrue("startBle → ble://<hex${AddressWidth.HEX_CHARS}>, got: $url",
             url.startsWith("ble://") &&

@@ -44,8 +44,6 @@ import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
 import org.min.android.ui.components.SecretOnScreen
-import org.min.android.ui.components.Toggle
-import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -66,8 +64,6 @@ fun OnboardingScreen(
     val ui by vm.state.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
     var name by rememberSaveable { mutableStateOf("") }
-    // SEC-17 UI: opt-in toggle for the 24-word backup phrase.
-    var highSecurity by rememberSaveable { mutableStateOf(false) }
 
     // A freshly created identity (a mnemonic exists) → the mandatory backup step (1).
     // A repeated entry without a mnemonic → onboarding is not needed, we finish at once.
@@ -106,12 +102,7 @@ fun OnboardingScreen(
             contentAlignment = Alignment.Center,
         ) {
             when (step) {
-                0 -> Step0(
-                    name = name,
-                    onName = { name = it },
-                    highSecurity = highSecurity,
-                    onHighSecurity = { highSecurity = it },
-                )
+                0 -> Step0(name = name, onName = { name = it })
                 else -> ui.mnemonic?.let { StepBackup(phrase = it) }
                     ?: CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
@@ -143,7 +134,7 @@ fun OnboardingScreen(
                     } else {
                         PillButton(
                             text = stringResource(R.string.onb_start),
-                            onClick = { vm.complete(name.trim(), highSecurity) },
+                            onClick = { vm.complete(name.trim()) },
                             modifier = Modifier.fillMaxWidth(),
                             primary = true,
                             enabled = name.isNotBlank(),
@@ -187,12 +178,7 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun Step0(
-    name: String,
-    onName: (String) -> Unit,
-    highSecurity: Boolean,
-    onHighSecurity: (Boolean) -> Unit,
-) {
+private fun Step0(name: String, onName: (String) -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -221,35 +207,10 @@ private fun Step0(
             label = { Text(stringResource(R.string.onb_name_label)) },
             placeholder = { Text(stringResource(R.string.onb_name_hint)) },
         )
-        Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(MinShapes.card)
-                .background(MaterialTheme.colorScheme.surface)
-                .switchRow(on = highSecurity, onChange = onHighSecurity)
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.onb_hs_label),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = stringResource(R.string.onb_hs_hint),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Spacer(Modifier.size(12.dp))
-            Toggle(on = highSecurity)
-        }
     }
 }
 
-/** M4 / SEC-17 UI: showing the backup phrase (12 or 24 words) after creation. */
+/** M4: showing the 24-word backup phrase after creation (TASK-390). */
 @Composable
 private fun StepBackup(phrase: String) {
     SecretOnScreen() // TASK-194

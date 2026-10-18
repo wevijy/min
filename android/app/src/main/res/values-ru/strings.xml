@@ -16,8 +16,6 @@
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
     <string name="onb_backup_saved">Я записал</string>
     <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
-    <string name="onb_hs_label">Повышенная безопасность (24 слова)</string>
-    <string name="onb_hs_hint">24 слова вместо 12: фразу ещё труднее подобрать, а записывать чуть дольше. В остальном всё как в обычном режиме.</string>
 
     <!-- identity -->
     <string name="id_title">Аккаунт и идентификатор</string>
@@ -454,9 +452,10 @@
     <string name="backup_too_big">Файл слишком большой для резервной копии</string>
     <string name="backup_secret_title">Пароль и слова</string>
     <string name="backup_secret_hint">Копия открывается только двумя факторами сразу.</string>
-    <string name="backup_mnem_label">Слова через пробел (12 или 24)</string>
+    <string name="backup_mnem_label">24 слова через пробел</string>
     <string name="backup_open">Открыть</string>
     <string name="backup_bad">Неверный пароль или слова, либо файл повреждён</string>
+    <string name="backup_phrase_24_only">Во фразе должно быть 24 слова. Фразы из 12 слов больше не поддерживаются.</string>
     <string name="backup_confirm_title">Это ваш аккаунт?</string>
     <string name="backup_confirm_body">Аккаунт «%1$s», отпечаток %2$s. Сверьте отпечаток с записанным при создании копии.</string>
     <string name="backup_confirm_ok">Восстановить</string>

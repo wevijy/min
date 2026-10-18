@@ -35,7 +35,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn api_with_identity(name: &str) -> (Arc<NodeApi>, PathBuf) {
     let dir = temp_dir(name);
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
-    api.identity_create(name.to_string(), false, false).unwrap();
+    api.identity_create(name.to_string(), false).unwrap();
     (api, dir)
 }
 

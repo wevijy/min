@@ -13,9 +13,9 @@ use super::*;
 ///
 /// **V2**, the only version written and read: `ver(2) || entropy_len(u8) ||
 /// entropy(N) || dek(32) || name_len(u16 BE) || name || db`. `entropy_len` is
-/// 16 (12 words) or 32 (24 words, SEC-17) and is validated on decode. V1 (no
-/// `entropy_len`, 16 bytes only) is refused as an unsupported version
-/// (TASK-174).
+/// 32 (24 words) and is validated on decode; 16 (a 12-word phrase) is refused
+/// since TASK-390. V1 (no `entropy_len`, 16 bytes only) is refused as an
+/// unsupported version (TASK-174).
 pub(super) const BACKUP_BUNDLE_VER_V2: u8 = 2;
 /// Floor of the backup-passphrase policy (see `ensure_strong_backup_passphrase`).
 /// Mirrored by Kotlin (`BackupPasswordPolicy`) — defense in depth.
@@ -203,7 +203,7 @@ pub(super) fn ensure_strong_backup_passphrase(p: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
-/// Encode a V2 bundle; the entropy is 16 bytes (12 words) or 32 (24 words).
+/// Encode a V2 bundle; the entropy is 32 bytes (24 words).
 pub(super) fn backup_bundle_encode(
     entropy: &[u8],
     dek: &[u8; 32],
@@ -227,10 +227,11 @@ pub(super) fn backup_bundle_encode(
     // but surfaces it as an untyped `InternalException`, not as `FfiError`)
     // we return an error to the caller. The real path (`backup_export`)
     // already validates the length, so this is defense in depth.
-    if entropy.len() != mnemonic::ENTROPY_LEN && entropy.len() != mnemonic::ENTROPY_LEN_HS {
+    if entropy.len() != mnemonic::PHRASE_ENTROPY_LEN {
         return Err(FfiError::InvalidArgument(format!(
-            "backup_bundle_encode: unsupported entropy length {} (expected 16 or 32)",
-            entropy.len()
+            "backup_bundle_encode: unsupported entropy length {} (expected {})",
+            entropy.len(),
+            mnemonic::PHRASE_ENTROPY_LEN
         )));
     }
     let mut out =
@@ -246,7 +247,7 @@ pub(super) fn backup_bundle_encode(
 }
 
 pub(super) struct BundleParts {
-    /// SEC-17: 16 or 32 bytes.
+    /// TASK-390: 32 bytes, checked on decode.
     pub(super) entropy: Vec<u8>,
     pub(super) dek: [u8; 32],
     pub(super) name: String,
@@ -283,9 +284,10 @@ pub(super) fn backup_bundle_decode_v2(buf: &[u8]) -> Result<BundleParts, FfiErro
         return Err(FfiError::InvalidArgument("backup bundle truncated".into()));
     }
     let entropy_len = buf[1] as usize;
-    if entropy_len != mnemonic::ENTROPY_LEN && entropy_len != mnemonic::ENTROPY_LEN_HS {
+    if entropy_len != mnemonic::PHRASE_ENTROPY_LEN {
         return Err(FfiError::InvalidArgument(format!(
-            "backup bundle V2: unsupported entropy_len {entropy_len} (expected 16 or 32)"
+            "backup bundle V2: unsupported entropy_len {entropy_len} (expected {})",
+            mnemonic::PHRASE_ENTROPY_LEN
         )));
     }
     let head_full = BACKUP_BUNDLE_HEAD_V2_MIN + entropy_len;
@@ -374,12 +376,13 @@ pub(super) fn backup_head(
         MNEMONIC_AT_REST_DOMAIN,
         MNEMONIC_AT_REST_PLACE,
     )?;
-    // SEC-17: variable-length entropy (16 for 12 words, 32 for the
-    // high-security 24 words).
-    if entropy_v.len() != mnemonic::ENTROPY_LEN && entropy_v.len() != mnemonic::ENTROPY_LEN_HS {
+    // TASK-390: 24-word phrases only, so the sealed entropy is 32 bytes;
+    // an identity made with a 12-word phrase has no backup.
+    if entropy_v.len() != mnemonic::PHRASE_ENTROPY_LEN {
         return Err(FfiError::Identity(format!(
-            "sealed entropy bad len {} (expected 16 or 32)",
-            entropy_v.len()
+            "sealed entropy bad len {} (expected {})",
+            entropy_v.len(),
+            mnemonic::PHRASE_ENTROPY_LEN
         )));
     }
 
@@ -396,6 +399,19 @@ pub(super) fn backup_head(
 
     let bundle = backup_bundle_encode(&entropy_v, &dek, name, &db)?;
     backup::wrap(&bundle, passphrase, &entropy_v).map_err(FfiError::from)
+}
+
+/// TASK-390: entropy of a 24-word phrase, or a refusal naming the length.
+pub(super) fn phrase_entropy_array(
+    entropy: &[u8],
+) -> Result<&[u8; mnemonic::PHRASE_ENTROPY_LEN], FfiError> {
+    entropy.try_into().map_err(|_| {
+        FfiError::InvalidArgument(format!(
+            "backup entropy must be {} bytes (got {})",
+            mnemonic::PHRASE_ENTROPY_LEN,
+            entropy.len()
+        ))
+    })
 }
 
 pub(super) fn phrase_entropy(phrase: &str) -> Result<Vec<u8>, FfiError> {
@@ -417,9 +433,7 @@ pub fn backup_import_parse(
     let entropy = phrase_entropy(&mnemonic)?;
     let bundle = backup::unwrap(&blob, &passphrase, &entropy)?;
     let parts = backup_bundle_decode(&bundle)?;
-    // SEC-17: derive_seeds accepts a slice (16 or 32) — HKDF naturally
-    // yields different seeds for different IKM lengths (natural domain separation).
-    let (sign_seed, enc_seed) = mnemonic::derive_seeds(&parts.entropy);
+    let (sign_seed, enc_seed) = mnemonic::derive_seeds(phrase_entropy_array(&parts.entropy)?);
     let id = PrivateIdentity::from_seeds(sign_seed, enc_seed);
     Ok(BackupContent {
         identity: build_identity_info(&parts.name, &id, None)?,
@@ -477,14 +491,7 @@ pub(super) fn apply_restore(
     validate_identity_name(&content.name)?;
     let dek = <[u8; 32]>::try_from(content.dek.as_slice())
         .map_err(|_| FfiError::InvalidArgument("backup DEK must be exactly 32 bytes".into()))?;
-    // SEC-17: variable-length entropy (16 for 12 words, 32 for 24).
-    let entropy_len = content.entropy.len();
-    if entropy_len != mnemonic::ENTROPY_LEN && entropy_len != mnemonic::ENTROPY_LEN_HS {
-        return Err(FfiError::InvalidArgument(format!(
-            "backup entropy must be 16 or 32 bytes (got {entropy_len})"
-        )));
-    }
-    let entropy: &[u8] = &content.entropy;
+    let entropy = phrase_entropy_array(&content.entropy)?;
     let base = PathBuf::from(config_dir);
 
     // SEC-13: hashed-stem paths. Here — a direct helper (no &self).
@@ -531,7 +538,7 @@ pub(super) fn apply_restore(
     // 2) seed = entropy under the backup DEK (MNEMONIC_AT_REST_DOMAIN).
     let seed_path = seed_file_path(&base, &content.name)?;
     let seed_blob = at_rest::seal(
-        entropy,
+        &entropy[..],
         &dek,
         MNEMONIC_AT_REST_DOMAIN,
         MNEMONIC_AT_REST_PLACE,

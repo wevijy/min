@@ -26,7 +26,7 @@ fn read_path_validates_identity_name_before_touching_the_filesystem() {
     let cfg = root.join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
     let api = NodeApi::new(cfg.to_string_lossy().into_owned(), Some(vec![0x45u8; 32])).unwrap();
-    api.identity_create("alice".into(), false, false).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
 
     // Scene control: the real path IS executed and the store is created for it.
     assert!(api.history("alice".into(), 10).unwrap().is_empty());
@@ -61,12 +61,12 @@ fn an_overlong_identity_name_is_refused() {
     let root = temp_dir("overlong");
     let api = NodeApi::new(root.to_string_lossy().into_owned(), Some(vec![0x46u8; 32])).unwrap();
     let at_bound = "a".repeat(MAX_IDENTITY_NAME_BYTES);
-    api.identity_create(at_bound.clone(), false, false).unwrap();
+    api.identity_create(at_bound.clone(), false).unwrap();
     assert!(api.history(at_bound, 10).unwrap().is_empty());
 
     let over = "я".repeat(MAX_IDENTITY_NAME_BYTES / 2 + 1);
     assert!(over.len() > MAX_IDENTITY_NAME_BYTES);
-    let err = api.identity_create(over.clone(), false, false).unwrap_err();
+    let err = api.identity_create(over.clone(), false).unwrap_err();
     assert!(matches!(err, FfiError::InvalidArgument(_)), "got {err:?}");
     assert!(!root.join(&over).exists());
 

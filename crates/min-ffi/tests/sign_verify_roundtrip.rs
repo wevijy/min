@@ -45,7 +45,7 @@ fn fresh_api_with_identity(tag: &str) -> (Arc<NodeApi>, String, Vec<u8>, Vec<u8>
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(dek)).unwrap();
     let name = "sec_ble_test".to_string();
     let _info = api
-        .identity_create(name.clone(), false, false)
+        .identity_create(name.clone(), false)
         .expect("identity_create");
     let keys = api.identity_public_keys(name.clone()).expect("public_keys");
     (api, name, keys.x25519_pub, keys.ed25519_pub, dir)
@@ -206,7 +206,7 @@ fn remember_peer(dir: &std::path::Path, identity: &str, hybrid: &[u8], hash: [u8
 /// Create a second identity in the same `NodeApi` and return everything the peer
 /// presents itself with over BLE: (address, hybrid bytes, x25519, ed25519).
 fn peer_material(api: &NodeApi, name: &str) -> ([u8; ADDRESS_LEN], Vec<u8>, Vec<u8>, Vec<u8>) {
-    api.identity_create(name.to_string(), false, false)
+    api.identity_create(name.to_string(), false)
         .expect("peer identity");
     let info = api.identity_load(name.to_string()).unwrap();
     let keys = api.identity_public_keys(name.to_string()).unwrap();
