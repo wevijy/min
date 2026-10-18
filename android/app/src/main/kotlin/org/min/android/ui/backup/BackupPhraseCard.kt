@@ -50,11 +50,11 @@ import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.MinApp
 import org.min.android.R
-import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.SecretCopyButton
 import org.min.android.ui.identity.IdentityViewModel
 import org.min.android.ui.identity.MnemonicUi
 import org.min.android.ui.theme.MinShapes
@@ -90,7 +90,6 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
     if (shown is MnemonicUi.Shown) {
         MnemonicDialog(
             phrase = shown.phrase,
-            onCopy = { SensitiveClipboard.copy(ctx, it) },
             onDismiss = { vm.hideMnemonic() },
         )
     }
@@ -173,7 +172,6 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
 @Composable
 private fun MnemonicDialog(
     phrase: String,
-    onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val words = phrase.split(" ").filter { it.isNotBlank() }
@@ -223,12 +221,7 @@ private fun MnemonicDialog(
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { onCopy(phrase) }) {
-                        Text(
-                            stringResource(R.string.id_copy),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                    SecretCopyButton(secret = phrase)
                     TextButton(onClick = onDismiss) {
                         Text(
                             stringResource(R.string.close),

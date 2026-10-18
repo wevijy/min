@@ -24,6 +24,7 @@
     <string name="id_backup_phrase">Секретная фраза</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
+    <string name="copied">Скопировано</string>
     <string name="id_backup_warn">Не показывайте секретную фразу никому. У кого она есть, тот может выдать себя за вас.</string>
     <string name="id_change_name">Изменить имя</string>
     <string name="id_name_hint">Имя профиля</string>
@@ -661,6 +662,7 @@
     <string name="intro_link_hint">Ссылка везёт визитку целиком, поэтому её можно передать любым способом и не встречаясь. Материал в ней публичный — тот же, что ваш телефон и так рассылает вокруг.</string>
     <string name="intro_link_copy">Собрать мою ссылку</string>
     <string name="intro_link_copied">Ссылка готова — скопировать</string>
+    <string name="intro_link_done">Ссылка скопирована</string>
     <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
     <string name="intro_link_add">Добавить по ссылке</string>
     <!-- Визитка серией QR-кодов: третий носитель, без сети. -->

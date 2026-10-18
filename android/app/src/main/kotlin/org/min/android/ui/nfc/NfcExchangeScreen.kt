@@ -47,6 +47,7 @@ import org.min.android.R
 import org.min.android.nfc.NfcState
 import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.rememberCopyFeedback
 import org.min.android.ui.theme.minColors
 
 /**
@@ -334,7 +335,7 @@ private fun IntroQrSection(vm: NfcExchangeViewModel, frames: List<String>?) {
 
 /** The outcome of the last tap. The strings are resolved here, not in the VM. */
 @Composable
-private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit) {
+internal fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit) {
     when (notice) {
         is NfcNotice.Added -> {
             val label = notice.name.ifBlank { notice.hashHex.take(8) }
@@ -356,12 +357,24 @@ private fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit
 
         is NfcNotice.LinkReady -> {
             val clipboard = LocalClipboardManager.current
-            val copied = stringResource(R.string.intro_link_copied)
+            // TASK-391: confirmed on the button; the link is public, so it
+            // stays on the clipboard (decision 2026-10-18).
+            val feedback = rememberCopyFeedback()
             Button(
-                onClick = { clipboard.setText(AnnotatedString(notice.link)) },
+                onClick = {
+                    clipboard.setText(AnnotatedString(notice.link))
+                    feedback.copied()
+                },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(copied)
+                Text(
+                    if (feedback.shown) {
+                        stringResource(R.string.intro_link_done)
+                    } else {
+                        stringResource(R.string.intro_link_copied)
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
         }
     }

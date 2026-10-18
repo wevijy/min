@@ -24,6 +24,7 @@
     <string name="id_backup_phrase">Backup phrase</string>
     <string name="id_show">Show</string>
     <string name="id_copy">Copy</string>
+    <string name="copied">Copied</string>
     <string name="id_backup_warn">Never share the backup phrase. Whoever has it is you, on the network.</string>
     <string name="id_change_name">Change name</string>
     <string name="id_name_hint">Profile name</string>
@@ -655,6 +656,7 @@
     <string name="intro_link_hint">The link carries the whole card, so you can hand it over any way you like, without meeting. What is inside is public — the same material your phone already broadcasts around it.</string>
     <string name="intro_link_copy">Build my link</string>
     <string name="intro_link_copied">Link ready — copy</string>
+    <string name="intro_link_done">Link copied</string>
     <string name="intro_link_paste_hint">Paste a min://intro… link</string>
     <string name="intro_link_add">Add from link</string>
     <!-- The card as a loop of QR codes: a third carrier, without a network. -->

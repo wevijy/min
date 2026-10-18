@@ -21,7 +21,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,16 +32,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
-import org.min.android.security.SensitiveClipboard
 import org.min.android.ui.components.MinLogo
 import org.min.android.ui.components.PillButton
+import org.min.android.ui.components.SecretCopyButton
 import org.min.android.ui.components.SecretOnScreen
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
@@ -72,7 +70,6 @@ fun OnboardingScreen(
             if (ui.mnemonic != null) step = 1 else onComplete()
         }
     }
-    val ctx = LocalContext.current
     // TASK-190: the phrase step is mandatory. The account is already marked
     // onboarded, so Back here would leave without ever showing the phrase.
     BackHandler(enabled = step == 1) {}
@@ -149,21 +146,13 @@ fun OnboardingScreen(
                     }
                 }
                 else -> {
-                    TextButton(
-                        onClick = {
-                            // TASK-193: marked sensitive on every API level and
-                            // cleared after a timeout.
-                            SensitiveClipboard.copy(ctx, ui.mnemonic.orEmpty())
-                        },
+                    // TASK-193: marked sensitive on every API level and cleared
+                    // after a timeout; TASK-391: the copy is confirmed in place.
+                    SecretCopyButton(
+                        secret = ui.mnemonic.orEmpty(),
                         enabled = ui.mnemonic != null,
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            stringResource(R.string.id_copy),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                    )
                     PillButton(
                         text = stringResource(R.string.onb_backup_saved),
                         onClick = onComplete,
