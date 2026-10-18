@@ -194,12 +194,15 @@ fun MinNavGraph(
                 },
             ),
         ) { entry ->
+            val activity = LocalActivity.current as ComponentActivity
+            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             NfcExchangeScreen(
                 onBack = { navController.popBackStack() },
                 onOpenChat = { hash, name ->
                     navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
                 },
                 introLink = entry.arguments?.getString("link"),
+                onCardImported = nodeVm.contacts::addIntroducedChat,
             )
         }
         composable(Routes.APPLOCK) {

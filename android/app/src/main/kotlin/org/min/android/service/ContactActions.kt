@@ -46,6 +46,18 @@ class ContactActions internal constructor(
     /** `CHANNEL-S4`: a channel owner the user has as a contact. */
     fun isContact(lxmfHex: String): Boolean = contactStore.nameFor(lxmfHex) != null
 
+    /**
+     * TASK-392: an intro card was imported (QR, NFC or a `min://intro` link);
+     * the contact gets its chat row now. The name goes through [nameFor], so
+     * an alias the user already set wins over the card's label. Like an
+     * announce row, it lives in memory until history or a message backs it.
+     */
+    fun addIntroducedChat(hash: String) {
+        if (seedIntroducedChat(chatMap, hash, nameFor(hash), contactStore.isBlocked(hash))) {
+            publish()
+        }
+    }
+
     /** UX-B: the saved alias of the contact (for the NewChatDialog confirm). */
     fun contactName(hash: String): String? = contactStore.nameFor(hash)
 
@@ -203,4 +215,21 @@ class ContactActions internal constructor(
         state.update { it.copy(blocked = it.blocked - hash) }
         publish()
     }
+}
+
+/**
+ * TASK-392: put the chat row of a freshly imported intro card into [chats],
+ * the way an announce does: an empty preview, so the contact is in the feed
+ * before the peer ever announces or writes. A row already there keeps its
+ * last message; a blocked peer gets none. Returns whether a row was added.
+ */
+internal fun seedIntroducedChat(
+    chats: MutableMap<String, ChatPreview>,
+    hash: String,
+    name: String,
+    blocked: Boolean,
+): Boolean {
+    if (blocked || chats.containsKey(hash)) return false
+    chats[hash] = ChatPreview(hash, name, "", 0L, 0)
+    return true
 }

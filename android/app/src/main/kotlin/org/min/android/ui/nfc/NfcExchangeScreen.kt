@@ -68,9 +68,17 @@ fun NfcExchangeScreen(
     onBack: () -> Unit,
     onOpenChat: (hash: String, name: String) -> Unit,
     introLink: String? = null,
+    onCardImported: (hash: String) -> Unit = {},
     vm: NfcExchangeViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
+    // TASK-392: every import path (NFC tap, scanned QR, pasted or deep link)
+    // ends in this notice; the chat row is made from it. A repeat after a
+    // recreate is harmless: the row is only added when absent.
+    val added = ui.notice as? NfcNotice.Added
+    LaunchedEffect(added) {
+        added?.let { onCardImported(it.hashHex) }
+    }
     val activity = checkNotNull(LocalActivity.current)
 
     // NFC availability changes from the system settings while we are open ⇒
