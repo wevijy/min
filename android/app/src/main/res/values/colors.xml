@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TASK-389: launcher icon in the brand-kit colours (site/brand-kit.html, "Знак").
+         The same values as the dark palette tokens in ui/theme/Color.kt;
+         LauncherIconPaletteTest ties the two together. -->
+    <color name="ic_launcher_ground">#0A0E16</color> <!-- PalADarkBg (brand-kit ground) -->
+    <color name="ic_launcher_stroke_left">#E8EBF2</color> <!-- PalADarkText (brand-kit text) -->
+    <color name="ic_launcher_stroke_right">#E8944A</color> <!-- PalADarkPrimary (brand-kit signal) -->
+</resources>
