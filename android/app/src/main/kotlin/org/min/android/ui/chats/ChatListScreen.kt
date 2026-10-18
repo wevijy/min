@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chats
 
+import org.min.android.ui.contacts.CardSheetMode
+import org.min.android.ui.contacts.ContactCardSheet
 import org.min.android.ui.components.searchKeys
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +102,7 @@ fun ChatListScreen(
     onOpenChannel: (String, String) -> Unit,
     onOpenRosters: () -> Unit,
     onOpenGroups: () -> Unit,
+    onOpenNfc: () -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
@@ -113,6 +116,8 @@ fun ChatListScreen(
     var showNewConv by remember { mutableStateOf(false) }
     // F10 S4b: pending invite, requires user confirmation before accept.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
+    // TASK-396: the new-chat scanner saw a contact-card frame.
+    var scanCard by remember { mutableStateOf(false) }
     // MSGR-SEARCH: global search over messages. An empty query ⇒ the normal
     // feed; otherwise the results.
     // `CHAT-DRAFT-AND-SEARCH-IN-SAVED-INSTANCE-STATE`: the query string is user text, and
@@ -156,7 +161,14 @@ fun ChatListScreen(
                 showNewChat = false
                 pendingInvite = invite
             },
+            onScanCard = {
+                showNewChat = false
+                scanCard = true
+            },
         )
+    }
+    if (scanCard) {
+        ScanCardSheet(nodeVm = nodeVm, onClose = { scanCard = false }, onOpenChat = onOpenChat, onOpenNfc = onOpenNfc)
     }
     if (showNewConv) {
         NewConversationSheet(
@@ -913,3 +925,26 @@ internal fun unreadBadge(count: Int): String =
     if (count > UNREAD_BADGE_CAP) "$UNREAD_BADGE_CAP+" else count.toString()
 
 private const val UNREAD_BADGE_CAP = 99
+
+/** TASK-396: the card sheet in scan mode, opened from the new-chat scanner. */
+@Composable
+private fun ScanCardSheet(
+    nodeVm: NodeViewModel,
+    onClose: () -> Unit,
+    onOpenChat: (String, String) -> Unit,
+    onOpenNfc: () -> Unit,
+) {
+    ContactCardSheet(
+        initialMode = CardSheetMode.SCAN,
+        onDismiss = onClose,
+        onOpenChat = { hash, name ->
+            onClose()
+            onOpenChat(hash, name)
+        },
+        onOpenNfc = {
+            onClose()
+            onOpenNfc()
+        },
+        onCardImported = { hash, inPerson -> nodeVm.contacts.addIntroducedChat(hash, inPerson) },
+    )
+}

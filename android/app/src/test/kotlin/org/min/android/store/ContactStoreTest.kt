@@ -392,4 +392,64 @@ class ContactStoreTest {
         val h = "fedcba9876543210fedcba9876543210fedcba9876543210"
         assertEquals("Eve", introAddedName(h, "Eve", s))
     }
+
+    // TASK-396: the contact list is durable. Before, a contact was only an
+    // alias or a chat row in memory, and an imported card was gone after a
+    // restart until the peer announced or wrote.
+
+    @Test
+    fun an_added_contact_survives_a_new_store_over_the_same_prefs() {
+        val prefs = FakePrefs()
+        val bob = "b0b0".repeat(8)
+        ContactStore(prefs).addContact(bob)
+
+        val reopened = ContactStore(prefs)
+        assertEquals(setOf(bob), reopened.contacts())
+        assertTrue(reopened.isContact(bob))
+    }
+
+    @Test
+    fun adding_twice_writes_once() {
+        val prefs = FakePrefs()
+        val s = ContactStore(prefs)
+        val bob = "b0b0".repeat(8)
+        s.addContact(bob)
+        s.addContact(bob)
+        assertEquals(1, prefs.puts.size)
+    }
+
+    @Test
+    fun an_alias_makes_a_contact() {
+        val s = ContactStore(FakePrefs())
+        val bob = "b0b0".repeat(8)
+        s.setName(bob, "Bob")
+        assertEquals(setOf(bob), s.contacts())
+    }
+
+    @Test
+    fun an_aliased_peer_from_before_the_list_is_adopted() {
+        val prefs = FakePrefs()
+        val bob = "b0b0".repeat(8)
+        val eve = "e0e0".repeat(8)
+        // An alias written before the list existed: no list entry.
+        prefs.map["contact.$bob"] = "Bob"
+        val s = ContactStore(prefs)
+        assertTrue("an alias reads as a contact", s.isContact(bob))
+
+        s.adoptAliased(listOf(bob, eve))
+
+        assertEquals(setOf(bob), s.contacts())
+    }
+
+    @Test
+    fun forget_takes_the_contact_off_the_list() {
+        val s = ContactStore(FakePrefs())
+        val bob = "b0b0".repeat(8)
+        val eve = "e0e0".repeat(8)
+        s.addContact(bob)
+        s.addContact(eve)
+        s.forget(bob)
+        assertEquals(setOf(eve), s.contacts())
+        assertFalse(s.isContact(bob))
+    }
 }

@@ -40,7 +40,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import org.min.android.ui.components.QrImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -70,7 +69,6 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun IdentityScreen(
     onBack: () -> Unit,
-    onOpenNfc: () -> Unit,
     vm: IdentityViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
@@ -101,7 +99,6 @@ fun IdentityScreen(
                     renameState = renameState,
                     onRename = { vm.renameProfile(it) },
                     onDismissRename = { vm.dismissRename() },
-                    onOpenNfc = onOpenNfc,
                 )
             }
         }
@@ -115,13 +112,7 @@ private fun IdentityBody(
     renameState: RenameUi,
     onRename: (String) -> Unit,
     onDismissRename: () -> Unit,
-    onOpenNfc: () -> Unit,
 ) {
-    // FT-2(a): scan-QR hands off to the external CaptureActivity → MainActivity can
-    // be recreated ("Don't keep activities"/memory pressure), and the plain
-    // remember reset showQr → one's own QR disappeared after returning. saveable
-    // survives recreate.
-    var showQr by rememberSaveable { mutableStateOf(false) }
     var showEditName by rememberSaveable { mutableStateOf(false) }
 
     // MSGR-PROFILE: the local profile (status/accent/photo) of the active identity.
@@ -170,13 +161,6 @@ private fun IdentityBody(
             .verticalScroll(rememberScrollState())
             .padding(vertical = 20.dp),
     ) {
-        if (showQr) {
-            QrContactDialog(
-                name = name,
-                rawHash = hash.replace(" ", ""),
-                onDismiss = { showQr = false },
-            )
-        }
         if (showEditName) {
             // FT-4: successful rename → close the dialog and reset the state.
             androidx.compose.runtime.LaunchedEffect(renameState) {
@@ -306,7 +290,7 @@ private fun IdentityBody(
         Spacer(Modifier.height(12.dp))
 
         // card: identifier
-        IdCard(hash = hash, onShowQr = { showQr = true }, onOpenNfc = onOpenNfc)
+        IdCard(hash = hash)
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -353,9 +337,12 @@ private fun ProfileHeader(
     }
 }
 
-/** The card with this identity's address, its QR and the NFC exchange. */
+/**
+ * The card with this identity's address. TASK-396: the QR and the tap moved
+ * to the contact card on Nearby ("Add contact"); the address stays here.
+ */
 @Composable
-private fun IdCard(hash: String, onShowQr: () -> Unit, onOpenNfc: () -> Unit) {
+private fun IdCard(hash: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -373,49 +360,6 @@ private fun IdCard(hash: String, onShowQr: () -> Unit, onOpenNfc: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 17.sp,
             fontFamily = FontFamily.Monospace,
-        )
-        TextButton(
-            onClick = onShowQr,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-        ) {
-            Icon(
-                MinIcons.Qr,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.height(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                stringResource(R.string.id_show_qr),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        // ONBOARD-1-NFC: its own composable, like this card (TASK-190: split
-        // out of `IdentityBody`, 163 registers before the split).
-        NfcEntryButton(onClick = onOpenNfc)
-    }
-}
-
-/**
- * ONBOARD-1-NFC: entry to the tap exchange. It sits next to QR on purpose — this is the same
- * gesture of acquaintance, only carrying the whole card (QR's capacity ceiling does not
- * allow it: the card is 7058 B + up to 64 B of name against 2953 B for QR v40 in binary/L).
- * 7058 is `INTRO_CARD_FIXED_LEN` (`crates/min-node/src/pq_bundle_session.rs:622`);
- * 6915 B, which stood here before, was the size of the MONOLITHIC PQ bundle BEFORE its
- * split into parts A/B (`crates/min-ratchet/src/pq_bundle.rs:168`), that is,
- * not what the card carries.
- */
-@Composable
-private fun NfcEntryButton(onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-    ) {
-        Text(
-            stringResource(R.string.nfc_title),
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.bodyMedium,
         )
     }
 }
@@ -530,50 +474,5 @@ private fun AvatarColorRow(name: String, hueOverride: Int?, color: AvatarColor?,
             tint = MaterialTheme.minColors.text3,
             modifier = Modifier.size(18.dp),
         )
-    }
-}
-
-@Composable
-private fun QrContactDialog(name: String, rawHash: String, onDismiss: () -> Unit) {
-    val content = "min://contact?hash=$rawHash&name=${Uri.encode(name)}"
-    Dialog(onDismissRequest = onDismiss) {
-        androidx.compose.material3.Surface(
-            shape = MinShapes.dialog,
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    stringResource(R.string.qr_title),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.height(14.dp))
-                QrImage(content = content, modifier = Modifier.size(240.dp))
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    rawHash,
-                    color = MaterialTheme.minColors.text2,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    stringResource(R.string.qr_hint),
-                    color = MaterialTheme.minColors.text2,
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = onDismiss) {
-                    Text(
-                        stringResource(R.string.close),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
     }
 }

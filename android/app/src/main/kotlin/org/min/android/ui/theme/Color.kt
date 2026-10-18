@@ -99,3 +99,16 @@ val AccentInksDark = listOf(PalADarkPrimaryFg, PalADarkPrimaryFg, PalADarkPrimar
 // of the message feed, not a photo — privacy-first, no resources in the APK.
 val ChatWallpaperLight = listOf(PalALightBubbleMe, PalALightSurface2)
 val ChatWallpaperDark = listOf(PalADarkBubbleMe, PalADarkSurface2)
+
+// TASK-396/397: the contact-card QR (artboard `Card`). The same in both
+// themes on purpose: the reader's camera needs this contrast whatever theme
+// the shower runs, and the card is a brand mark rather than a surface.
+val QrPaper = PalADarkBubbleMeInk // #F6E4D2
+val QrInk = PalADarkPrimaryFg // #17110A
+val QrFinder = Color(0xFF7A3F12)
+val QrLogoGround = PalADarkBg // #0A0E16
+val QrLogoMark = PalADarkText // #E8EBF2
+val QrLogoAccent = PalADarkPrimary // #E8944A, the brand tone, not the picked accent
+
+// TASK-396: the scanner viewfinder before the camera starts (artboard `Scan`).
+val ViewfinderGround = Color(0xFF05070C)

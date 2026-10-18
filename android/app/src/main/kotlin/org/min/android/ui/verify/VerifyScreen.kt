@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.verify
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -34,11 +35,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.identity.SafetyNumber
 import org.min.android.service.NodeViewModel
-import org.min.android.ui.components.QrImage
+import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
+import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.theme.MinShapes
+import org.min.android.ui.theme.QrPaper
 import org.min.android.ui.theme.minColors
 
 /**
@@ -118,11 +121,7 @@ fun VerifyScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        QrImage(
-                            content = "min://contact?hash=${s.ownDestHashHex}" +
-                                "&name=${Uri.encode(s.ownName)}",
-                            modifier = Modifier.size(220.dp),
-                        )
+                        VerifyCardQr()
                     }
                     Spacer(Modifier.height(20.dp))
                     Row(
@@ -170,3 +169,29 @@ private fun Centered(text: String) {
         Text(text, color = MaterialTheme.minColors.text2)
     }
 }
+
+/**
+ * TASK-396 AC#4: my contact card as the QR to film in person. It replaced the
+ * `min://contact` QR, which carried only the address; the card carries the
+ * keys, and a card filmed by the other phone marks this contact verified
+ * there (the trust the old scan had, MSGR-VERIFY).
+ */
+@Composable
+private fun VerifyCardQr(cardVm: NfcExchangeViewModel = viewModel()) {
+    val card by cardVm.state.collectAsState()
+    DisposableEffect(cardVm) {
+        cardVm.showQr()
+        onDispose { cardVm.stopQr() }
+    }
+    Box(
+        modifier = Modifier
+            .size(VERIFY_QR)
+            .clip(MinShapes.qrCard)
+            .background(QrPaper)
+            .padding(14.dp),
+    ) {
+        card.qrFrames?.let { AnimatedQr(frames = it, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
+private val VERIFY_QR = 240.dp

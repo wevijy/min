@@ -20,7 +20,6 @@
     <!-- identity -->
     <string name="id_title">Аккаунт и идентификатор</string>
     <string name="id_your_id">Ваш идентификатор</string>
-    <string name="id_show_qr">Показать QR-код</string>
     <string name="id_backup_phrase">Секретная фраза</string>
     <string name="id_show">Показать</string>
     <string name="id_copy">Скопировать</string>
@@ -85,23 +84,13 @@
 
     <!-- nearby -->
     <string name="nearby_title">Поблизости</string>
-    <string name="nearby_hint">Имена устройств — то, как они себя называют. Идентификатор виден в подробностях.</string>
-    <string name="nearby_wifi">Через Wi-Fi</string>
-    <string name="nearby_ble">Через Bluetooth</string>
-    <string name="nearby_empty">Пока никого. Подключитесь к узлу в «Сеть».</string>
-    <string name="nearby_hero_count">Рядом с вами: %1$d</string>
-    <string name="nearby_hero_none">Пока никого рядом</string>
-    <string name="nearby_hero_invisible">В интернете вас не видно</string>
-    <string name="nearby_toggle_on">Ищет рядом</string>
-    <string name="nearby_toggle_off">Выключен</string>
-    <string name="nearby_my_qr">Мой QR</string>
     <string name="btn_write">Написать</string>
     <string name="btn_add">Добавить</string>
 
     <!-- settings index -->
     <string name="settings_title">Настройки</string>
     <string name="s_account">Аккаунт и идентификатор</string>
-    <string name="s_account_sub">Ваш ID, QR-код, имя профиля</string>
+    <string name="s_account_sub">Ваш ID, имя профиля</string>
     <string name="s_net">Сеть</string>
     <string name="s_net_sub">Транспорты, адрес узла, ретранслятор</string>
     <string name="s_data">Данные и память</string>
@@ -192,7 +181,6 @@
     <string name="net_peer_hint">127.0.0.1:4242 или 192.168.1.5:4242</string>
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
-    <string name="net_nearby_label">Рядом</string>
     <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
 
     <string name="net_relay_label">Помощь сети</string>
@@ -270,9 +258,7 @@
     <string name="chat_date_yesterday">Вчера</string>
     <!-- MSGR-BLOCK (mute-only): тоггл в header-меню чата -->
     <string name="chat_mute_notifs">Без уведомлений</string>
-    <string name="qr_title">Ваш QR-код</string>
     <string name="qr_image_cd">QR-код</string>
-    <string name="qr_hint">Покажите другу рядом, чтобы он вас добавил.</string>
     <string name="close">Закрыть</string>
 
     <!-- MSGR-EPHEMERAL E1b-UI: исчезающие сообщения (honest copy — не
@@ -666,11 +652,6 @@
     <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
     <string name="intro_link_add">Добавить по ссылке</string>
     <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
-    <string name="intro_qr_title">QR-визитка</string>
-    <string name="intro_qr_hint">Сеть не нужна: один телефон показывает серию кодов, другой держит на них камеру несколько секунд, пока не соберёт визитку целиком.</string>
-    <string name="intro_qr_show">Показать мою QR-визитку</string>
-    <string name="intro_qr_stop">Перестать показывать</string>
-    <string name="intro_qr_scan">Сканировать QR-визитку</string>
     <string name="intro_qr_aim">Держите камеру на кодах другого телефона</string>
     <string name="intro_qr_progress">Собрано %1$d из %2$d</string>
     <string name="intro_qr_corrupt">Считалось с ошибкой — собираю заново</string>
@@ -696,7 +677,7 @@
     <string name="verify_loading">Загрузка…</string>
     <string name="verify_instruction">Сверьте это число с собеседником по доверенному каналу (личная встреча или звонок). Совпало — сквозное шифрование подтверждено, подмены ключа нет.</string>
     <string name="verify_bad_hash">— не удалось получить число —</string>
-    <string name="verify_qr_hint">Ваш QR — пусть собеседник отсканирует при личной встрече (это подтвердит контакт автоматически):</string>
+    <string name="verify_qr_hint">Ваша карточка — при встрече пусть собеседник откроет «Рядом» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (это подтвердит контакт автоматически):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
@@ -850,4 +831,41 @@
     <string name="backup_with_files_sub">Добавит %1$s. Без них после восстановления файлы будут удалены с устройства</string>
     <string name="backup_with_files_sub_unknown">Без них после восстановления файлы будут удалены с устройства</string>
     <string name="backup_restored_missing">Восстановлено. Файлов не было в копии: %1$d</string>
+    <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
+    <string name="nearby_pane_nearby">Рядом · %1$d</string>
+    <string name="nearby_pane_contacts">Контакты · %1$d</string>
+    <string name="nearby_hero_title">Ищем людей рядом</string>
+    <string name="nearby_hero_both">Wi-Fi и Bluetooth включены. Новый человек появится здесь сам.</string>
+    <string name="nearby_hero_wifi">Wi-Fi включён, Bluetooth выключен. Новый человек появится здесь сам.</string>
+    <string name="nearby_hero_ble">Bluetooth включён, Wi-Fi выключен. Новый человек появится здесь сам.</string>
+    <string name="nearby_hero_off_title">Поиск выключен</string>
+    <string name="nearby_hero_off_hint">Wi-Fi и Bluetooth выключены. Нажмите, чтобы открыть настройки сети.</string>
+    <string name="nearby_not_in_contacts">Не в контактах</string>
+    <string name="nearby_add">Добавить</string>
+    <string name="nearby_contacts_search">Поиск по имени</string>
+    <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>
+    <string name="nearby_contacts_none_found">Никого с таким именем</string>
+    <string name="nearby_presence_near">рядом</string>
+    <string name="nearby_presence_away">не видно</string>
+    <string name="nearby_presence_away_since">не видно · %1$s</string>
+    <string name="nearby_add_contact">Добавить контакт</string>
+    <string name="nearby_menu_close">Закрыть меню</string>
+    <string name="nearby_menu_my_qr">Мой QR</string>
+    <string name="nearby_menu_scan">Сканировать</string>
+    <string name="nearby_menu_tap">Касание</string>
+    <string name="card_tab_show">Показать</string>
+    <string name="card_tab_scan">Сканировать</string>
+    <string name="card_show_hint">Пусть друг наведёт камеру и подержит, пока не соберутся все кадры. После этого вы появитесь у него в контактах.</string>
+    <string name="card_tap">Касание</string>
+    <string name="card_link">Ссылка</string>
+    <string name="card_link_copied">Ссылка скопирована</string>
+    <string name="card_frames_cd">Кадр %1$d из %2$d</string>
+    <string name="card_scan_hint">Держите камеру на QR друга, пока не соберутся все кадры. Порядок не важен.</string>
+    <string name="card_scan_checking">Проверяем карточку…</string>
+    <string name="card_scan_done_cd">Карточка собрана</string>
+    <string name="card_scan_in_contacts">%1$s · в контактах</string>
+    <string name="card_scan_another">Ещё один</string>
+    <string name="card_scan_camera_needed">Чтобы прочитать QR друга, Min нужна камера.</string>
+    <string name="card_scan_camera_allow">Разрешить камеру</string>
+    <string name="card_scan_viewfinder_cd">Видоискатель камеры</string>
 </resources>

@@ -13,8 +13,8 @@ interface ContactPrefs {
 }
 
 /**
- * Persistent address book: an alias (a human-readable name) per LXMF
- * dest-hash. The name is a **device-local UI label** (not a network artifact;
+ * Persistent address book: the list of contacts ([contacts]) and an alias
+ * (a human-readable name) per LXMF dest-hash. The name is a **device-local UI label** (not a network artifact;
  * advisor) — it survives a restart, so that chats are not shown as a hex
  * placeholder. An empty/`null` name deletes the record.
  */
@@ -108,13 +108,55 @@ class ContactStore(private val prefs: ContactPrefs) {
         }
     }
 
-    /** Set/update the alias. `null`/blank (after trim) — delete the record. */
+    /**
+     * Set/update the alias. `null`/blank (after trim) — delete the record.
+     * A name the user gives makes the address a contact (TASK-396); clearing
+     * the name does not take it off the list.
+     */
     fun setName(hash: String, name: String?) {
         val trimmed = name?.trim()
         if (trimmed.isNullOrEmpty()) {
             prefs.remove(key(hash))
         } else {
             prefs.putString(key(hash), trimmed)
+            addContact(hash)
+        }
+    }
+
+    /**
+     * TASK-396: the people the user added — by card (QR, tap, link), by
+     * "Add" on Nearby, or by naming them. One sealed csv under
+     * [CONTACTS_KEY], the same layout as `ChatPinStore` and for the same
+     * reason: key names are not sealed, and a flag per hash would add a
+     * readable "these are my contacts" list to `min_prefs.xml`.
+     */
+    fun contacts(): Set<String> =
+        prefs.getString(CONTACTS_KEY)
+            ?.split(CONTACTS_SEP)
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
+
+    /** On the list, or named by the user before the list existed. */
+    fun isContact(hash: String): Boolean = hash in contacts() || nameFor(hash) != null
+
+    /** Put [hash] on the list. Idempotent: an address already there writes nothing. */
+    fun addContact(hash: String) = writeContacts(contacts() + hash)
+
+    /**
+     * An alias set before the list existed made a contact then (`isContact`
+     * read the alias); put those of [hashes] on the list, one write at most.
+     */
+    fun adoptAliased(hashes: Iterable<String>) =
+        writeContacts(contacts() + hashes.filter { nameFor(it) != null })
+
+    private fun writeContacts(next: Set<String>) {
+        if (next == contacts()) return
+        if (next.isEmpty()) {
+            prefs.remove(CONTACTS_KEY)
+        } else {
+            // The separator is safe: a dest-hash is hex.
+            prefs.putString(CONTACTS_KEY, next.joinToString(CONTACTS_SEP))
         }
     }
 
@@ -272,5 +314,11 @@ class ContactStore(private val prefs: ContactPrefs) {
         prefs.remove(avatarKey(hash))
         prefs.remove(cachedStatusKey(hash))
         prefs.remove(unverifiedAckKey(hash))
+        writeContacts(contacts() - hash)
+    }
+
+    private companion object {
+        const val CONTACTS_KEY = "contacts.list"
+        const val CONTACTS_SEP = ","
     }
 }

@@ -52,6 +52,7 @@ fun NewChatDialog(
     onDismiss: () -> Unit,
     onConfirm: (hash: String, name: String, verified: Boolean) -> Unit,
     onAcceptInvite: (InviteUri) -> Unit = {},
+    onScanCard: () -> Unit = {},
 ) {
     var hashInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
@@ -69,34 +70,40 @@ fun NewChatDialog(
     val scanPrompt = stringResource(R.string.newchat_scan_prompt)
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val scanned = result.contents ?: return@rememberLauncherForActivityResult
-        // F10 S4b: an invite QR takes priority — if the scanner read an invite to a group
-        // (not a contact), pass it to the host without substituting
-        // hashInput (a new chat ≠ accept-invite-to-group). The host closes the dialog.
-        val invite = InviteUri.parse(scanned)
-        if (invite != null) {
-            staleInvite = false
-            onAcceptInvite(invite)
-            return@rememberLauncherForActivityResult
-        }
-        if (InviteUri.looksLikeInvite(scanned)) {
+        when (val code = classifyScanned(scanned)) {
+            // F10 S4b: an invite QR takes priority — if the scanner read an invite to a group
+            // (not a contact), pass it to the host without substituting
+            // hashInput (a new chat ≠ accept-invite-to-group). The host closes the dialog.
+            is ScannedCode.Invite -> {
+                staleInvite = false
+                onAcceptInvite(code.invite)
+            }
             // This is an invite, but of the wrong format: there is nothing to parse it with,
             // and the signing key must not be guessed — this check is why the field exists.
-            staleInvite = true
-            hashInput = ""
-            return@rememberLauncherForActivityResult
-        }
-        staleInvite = false
-        val parsed = ContactUri.parse(scanned)
-        if (parsed != null) {
-            hashInput = parsed.hash
-            scannedHash = parsed.hash // QR scan = trusted source
-            // An empty/absent name in the QR does NOT overwrite the name the user
-            // already typed (ContactUri.parse → "" for name= or no name).
-            if (parsed.name.isNotEmpty()) nameInput = parsed.name
-        } else {
+            ScannedCode.StaleInvite -> {
+                staleInvite = true
+                hashInput = ""
+            }
+            // TASK-396: one frame of a contact card; the card scanner on the
+            // host collects the rest. The host closes the dialog.
+            ScannedCode.CardFrame -> {
+                staleInvite = false
+                onScanCard()
+            }
+            is ScannedCode.Contact -> {
+                staleInvite = false
+                hashInput = code.uri.hash
+                scannedHash = code.uri.hash // QR scan = trusted source
+                // An empty/absent name in the QR does NOT overwrite the name the user
+                // already typed (ContactUri.parse → "" for name= or no name).
+                if (code.uri.name.isNotEmpty()) nameInput = code.uri.name
+            }
             // Not a contact QR → raw text into the field: the existing
             // showInvalid path fires (newchat_invalid), with no new toast/string.
-            hashInput = scanned
+            is ScannedCode.Raw -> {
+                staleInvite = false
+                hashInput = code.text
+            }
         }
     }
 

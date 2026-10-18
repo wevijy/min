@@ -45,4 +45,33 @@ class IntroducedChatTest {
 
         assertTrue(chats.isEmpty())
     }
+
+    // TASK-396: after a restart the contacts come back as chat rows, not
+    // only once the peer announces or writes.
+
+    @Test
+    fun every_stored_contact_gets_its_row_back_after_a_restart() {
+        val eve = "e0e0".repeat(8)
+        val mallory = "dead".repeat(8)
+        val talked = ChatPreview(eve, "Eve", "hi", 1_700_000_000_000L, 0)
+        val chats = mutableMapOf(eve to talked)
+
+        val added = seedContactChats(
+            chats,
+            contacts = setOf(bob, eve, mallory),
+            blocked = setOf(mallory),
+            nameFor = { if (it == bob) "Bob" else it.take(8) },
+        )
+
+        assertTrue(added)
+        assertEquals(setOf(bob, eve), chats.keys)
+        assertEquals(ChatPreview(bob, "Bob", "", 0L, 0), chats[bob])
+        assertEquals(talked, chats[eve])
+    }
+
+    @Test
+    fun no_new_row_reports_nothing_added() {
+        val chats = mutableMapOf(bob to ChatPreview(bob, "Bob", "", 0L, 0))
+        assertFalse(seedContactChats(chats, setOf(bob), emptySet()) { "Bob" })
+    }
 }

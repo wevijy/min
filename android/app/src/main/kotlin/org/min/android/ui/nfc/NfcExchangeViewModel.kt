@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.store.ContactStore
 import org.min.android.qr.IntroQr
+import org.min.android.qr.IntroQrAssembler
 import org.min.android.uri.IntroUri
 import org.min.android.MinApp
 import org.min.android.security.sealedContactPrefs
@@ -37,8 +38,13 @@ enum class NfcRole { IDLE, SHOWING, READING }
  * resources, so that it can be moved together with the UI (branch `ui-redesign`).
  */
 sealed interface NfcNotice {
-    /** The contact was added; [name] is empty if the card had no label. */
-    class Added(val name: String, val hashHex: String) : NfcNotice
+    /**
+     * The contact was added; [name] is empty if the card had no label.
+     * [inPerson] — the card was filmed off the other phone's screen, the
+     * out-of-band channel the old `min://contact` QR scan was trusted as
+     * (MSGR-VERIFY): the host marks the contact verified.
+     */
+    class Added(val name: String, val hashHex: String, val inPerson: Boolean = false) : NfcNotice
 
     /** The neighbour has not yet pressed "show". */
     data object NotArmed : NfcNotice
@@ -84,7 +90,14 @@ data class NfcExchangeUi(
     val notice: NfcNotice? = null,
     /** Our card as QR frames while it is being shown; `null` — not shown. */
     val qrFrames: List<String>? = null,
+    /** TASK-396: frames of a card being filmed; `null` — none read yet. */
+    val scan: CardScan? = null,
 )
+
+/** TASK-396: how far the camera got with a card: [received] of [total] frames. */
+data class CardScan(val received: Int, val total: Int, val corrupt: Boolean = false) {
+    val complete: Boolean get() = received == total
+}
 
 /**
  * ONBOARD-1-NFC: the whole card-exchange logic. The screen stays thin
@@ -103,6 +116,9 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             ),
         )
     }
+
+    /** TASK-396: the frames of the card the camera is collecting. */
+    private var assembler = IntroQrAssembler()
 
     private val reader = MinCardReader(
         onProgress = { received, total ->
@@ -240,9 +256,31 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(qrFrames = null)
     }
 
-    /** A card collected from QR frames: the same [importCard] as for the tap and the link. */
-    fun importScanned(card: ByteArray) {
-        viewModelScope.launch { importCard(card) }
+    /**
+     * TASK-396: one decoded QR from the in-sheet camera. Frames are collected
+     * in any order; the whole card goes to the same [importCard] as the tap
+     * and the link, marked as filmed in person.
+     */
+    fun offerFrame(text: String) {
+        if (_state.value.scan?.complete == true) return
+        when (val offer = assembler.offer(text)) {
+            IntroQrAssembler.Offer.Ignored -> Unit
+            is IntroQrAssembler.Offer.Progress ->
+                _state.value = _state.value.copy(scan = CardScan(offer.received, offer.total))
+            IntroQrAssembler.Offer.Corrupt ->
+                _state.value = _state.value.copy(scan = _state.value.scan?.copy(received = 0, corrupt = true))
+            is IntroQrAssembler.Offer.Complete -> {
+                val total = _state.value.scan?.total ?: 1
+                _state.value = _state.value.copy(scan = CardScan(total, total))
+                viewModelScope.launch { importCard(offer.card, inPerson = true) }
+            }
+        }
+    }
+
+    /** Start collecting from scratch ("Another one", or leaving the scanner). */
+    fun resetScan() {
+        assembler = IntroQrAssembler()
+        _state.value = _state.value.copy(scan = null, notice = null)
     }
 
     fun stopShowing() {
@@ -286,7 +324,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun importCard(card: ByteArray) {
+    private suspend fun importCard(card: ByteArray, inPerson: Boolean = false) {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (identity == null) {
@@ -307,6 +345,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                     notice = NfcNotice.Added(
                         introAddedName(p.destHashHex, p.displayName, contacts),
                         p.destHashHex,
+                        inPerson,
                     ),
                     progress = null,
                 )

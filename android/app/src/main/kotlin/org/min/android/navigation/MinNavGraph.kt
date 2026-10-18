@@ -157,13 +157,15 @@ fun MinNavGraph(
                     onOpenChannel = openChannel,
                     onOpenRosters = { navController.navigate(Routes.ROSTERS) },
                     onOpenGroups = { navController.navigate(Routes.GROUPS) },
+                    onOpenNfc = { navController.navigate(Routes.NFC) },
                 )
                 "nearby" -> NearbyScreen(
                     nodeVm = nodeVm,
                     current = tab,
                     onTab = { tab = it },
                     onOpenChat = openChat,
-                    onOpenIdentity = { navController.navigate(Routes.IDENTITY) },
+                    onOpenNfc = { navController.navigate(Routes.NFC) },
+                    onOpenNet = { navController.navigate(Routes.NET) },
                 )
                 else -> SettingsScreen(
                     current = tab,
@@ -179,10 +181,7 @@ fun MinNavGraph(
             }
         }
         composable(Routes.IDENTITY) {
-            IdentityScreen(
-                onBack = { navController.popBackStack() },
-                onOpenNfc = { navController.navigate(Routes.NFC) },
-            )
+            IdentityScreen(onBack = { navController.popBackStack() })
         }
         composable(
             "${Routes.NFC}?link={link}",
@@ -202,7 +201,7 @@ fun MinNavGraph(
                     navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
                 },
                 introLink = entry.arguments?.getString("link"),
-                onCardImported = nodeVm.contacts::addIntroducedChat,
+                onCardImported = { nodeVm.contacts.addIntroducedChat(it) },
             )
         }
         composable(Routes.APPLOCK) {

@@ -220,6 +220,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(pinnedChats = pins) }
         }
         _state.update { it.copy(hiddenChannels = channelHideStore.hidden()) }
+        contacts.refreshContacts()
         // RESTORE-HISTORY-NOT-LOADED-UNTIL-RESTART: we remember whether an
         // identity was present at init. If it was not, ALL guarded
         // loaders came back empty, and the chat history restored from a backup would
@@ -600,8 +601,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             // in nameFor) must run on Main — otherwise a race with reduce(), which
             // lives on Main (viewModelScope default). The FFI history() stays on
             // IO above; we arrive here already with the ready `items`.
+            // TASK-396: an alias set before the contact list existed made a
+            // contact; carry those onto the list (one write at most).
+            if (only == null) contactStore.adoptAliased(items.asSequence().map { it.peerHashHex }.distinct().asIterable())
+            val stored = contactStore.contacts()
+            val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
             withContext(Dispatchers.Main) {
             mergeHistory(items, msgMap, chatMap, blockedPeers, ::nameFor, only)
+            // TASK-396: a contact who never wrote still has a row after a restart.
+            if (only == null) seedContactChats(chatMap, stored, blockedContacts, ::nameFor)
+            contacts.refreshContacts()
             publish()
             }
         }

@@ -204,6 +204,12 @@ data class NodeUiState(
      */
     val blocked: Set<String> = emptySet(),
     /**
+     * TASK-396: dest_hex values of the user's contacts — the durable list of
+     * [org.min.android.store.ContactStore.contacts]. The "Contacts" pane on
+     * Nearby and its "Not in contacts" split read it.
+     */
+    val contacts: Set<String> = emptySet(),
+    /**
      * Unit 11: `FeedItem.stableKey` values of pinned chats — kept
      * as a block at the top of the feed. Lives in state (not read from prefs directly
      * in the aggregator), because `unifiedFeed` is recomputed ONLY on a change to

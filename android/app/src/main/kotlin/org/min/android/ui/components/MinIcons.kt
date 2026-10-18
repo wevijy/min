@@ -400,4 +400,31 @@ object MinIcons {
         moveTo(8f, 5f); verticalLineTo(19f)
         moveTo(16f, 5f); verticalLineTo(19f)
     }
+
+    /** TASK-396: a viewfinder with a scan line (artboard `Segmented`, "Сканировать"). */
+    val Scan: ImageVector = stroke("scan") {
+        moveTo(4f, 8f); verticalLineTo(5f); arcToRelative(1f, 1f, 0f, false, true, 1f, -1f); horizontalLineToRelative(3f)
+        moveTo(16f, 4f); horizontalLineToRelative(3f); arcToRelative(1f, 1f, 0f, false, true, 1f, 1f); verticalLineToRelative(3f)
+        moveTo(20f, 16f); verticalLineToRelative(3f); arcToRelative(1f, 1f, 0f, false, true, -1f, 1f); horizontalLineToRelative(-3f)
+        moveTo(8f, 20f); horizontalLineTo(5f); arcToRelative(1f, 1f, 0f, false, true, -1f, -1f); verticalLineToRelative(-3f)
+        moveTo(4f, 12f); horizontalLineToRelative(16f)
+    }
+
+    /** TASK-396: a phone with waves on both sides — the tap exchange ("Касание"). */
+    val Tap: ImageVector = stroke("tap") {
+        moveTo(9.5f, 2f); horizontalLineToRelative(5f); arcToRelative(2.5f, 2.5f, 0f, false, true, 2.5f, 2.5f)
+        verticalLineToRelative(15f); arcToRelative(2.5f, 2.5f, 0f, false, true, -2.5f, 2.5f); horizontalLineToRelative(-5f)
+        arcToRelative(2.5f, 2.5f, 0f, false, true, -2.5f, -2.5f); verticalLineToRelative(-15f)
+        arcToRelative(2.5f, 2.5f, 0f, false, true, 2.5f, -2.5f); close()
+        moveTo(2.5f, 9.5f); arcToRelative(6f, 6f, 0f, false, true, 0f, 5f)
+        moveTo(20.5f, 9.5f); arcToRelative(6f, 6f, 0f, false, true, 0f, 5f)
+    }
+
+    /** TASK-396: two chain links ("Ссылка"). */
+    val Link: ImageVector = stroke("link") {
+        moveTo(10f, 14f); arcToRelative(4f, 4f, 0f, false, false, 5.7f, 0f); lineToRelative(3f, -3f)
+        arcToRelative(4f, 4f, 0f, false, false, -5.7f, -5.7f); lineToRelative(-1f, 1f)
+        moveTo(14f, 10f); arcToRelative(4f, 4f, 0f, false, false, -5.7f, 0f); lineToRelative(-3f, 3f)
+        arcToRelative(4f, 4f, 0f, false, false, 5.7f, 5.7f); lineToRelative(1f, -1f)
+    }
 }

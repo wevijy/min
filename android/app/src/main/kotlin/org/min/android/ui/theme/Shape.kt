@@ -81,6 +81,12 @@ object MinShapes {
     /** Floating action button (`.fab`). */
     val fab = RoundedCornerShape(18.dp)
 
+    /** Menu that opens over the FAB (TASK-396, artboard `Segmented`: 18 px). */
+    val popupMenu = RoundedCornerShape(18.dp)
+
+    /** Contact card QR and the scanner viewfinder (TASK-396/397, artboards `Card`, `Scan`: 28 px). */
+    val qrCard = RoundedCornerShape(28.dp)
+
     /** Status strip at the top of Nearby (`.hero-strip`). */
     val heroStrip = RoundedCornerShape(18.dp)
 

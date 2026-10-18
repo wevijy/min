@@ -40,7 +40,6 @@ class PlaintextUiStatePolicyTest {
         "ui/chats/ChatListScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
         "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",
         "ui/chat/ChatScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
-        "ui/identity/IdentityScreen.kt::showQr" to "dialog flag",
         "ui/identity/IdentityScreen.kt::showEditName" to "dialog flag",
         "ui/identity/IdentityScreen.kt::draft" to "profile name edit — public material",
         "ui/verify/VerifyScreen.kt::verified" to "verification result flag",
@@ -50,6 +49,7 @@ class PlaintextUiStatePolicyTest {
             "flag \"card from min://intro already imported\", ONBOARD-1 — " +
                 "survives recreate/rotation, else the deep link would import the card again",
         "navigation/MinNavGraph.kt::tab" to "selected tab name",
+        "ui/nearby/NearbyScreen.kt::pane" to "selected pane index (Nearby / Contacts)",
         "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "toggle \"show strangers' channels\"",
         "ui/licenses/LicensesScreen.kt::openIndex" to "index of the open entry in the public license list",
     )

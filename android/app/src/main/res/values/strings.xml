@@ -20,7 +20,6 @@
     <!-- identity -->
     <string name="id_title">Account &amp; identity</string>
     <string name="id_your_id">Your identifier</string>
-    <string name="id_show_qr">Show QR</string>
     <string name="id_backup_phrase">Backup phrase</string>
     <string name="id_show">Show</string>
     <string name="id_copy">Copy</string>
@@ -85,23 +84,13 @@
 
     <!-- nearby -->
     <string name="nearby_title">Nearby</string>
-    <string name="nearby_hint">Device names are how they introduce themselves. The identifier is in the details.</string>
-    <string name="nearby_wifi">Over Wi-Fi</string>
-    <string name="nearby_ble">Over Bluetooth</string>
-    <string name="nearby_empty">No one yet. Connect to a node in “Network”.</string>
-    <string name="nearby_hero_count">%1$d near you</string>
-    <string name="nearby_hero_none">No one nearby yet</string>
-    <string name="nearby_hero_invisible">You are not visible on the internet</string>
-    <string name="nearby_toggle_on">Searching nearby</string>
-    <string name="nearby_toggle_off">Off</string>
-    <string name="nearby_my_qr">My QR</string>
     <string name="btn_write">Message</string>
     <string name="btn_add">Add</string>
 
     <!-- settings index -->
     <string name="settings_title">Settings</string>
     <string name="s_account">Account &amp; identity</string>
-    <string name="s_account_sub">Your ID, QR, profile name</string>
+    <string name="s_account_sub">Your ID, profile name</string>
     <string name="s_net">Network</string>
     <string name="s_net_sub">Transports, node address, relay</string>
     <string name="s_data">Data and storage</string>
@@ -192,7 +181,6 @@
     <string name="net_peer_hint">127.0.0.1:4242 or 192.168.1.5:4242</string>
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
-    <string name="net_nearby_label">Nearby</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
 
     <string name="net_relay_label">Help the network</string>
@@ -268,9 +256,7 @@
     <string name="chat_date_yesterday">Yesterday</string>
     <!-- MSGR-BLOCK (mute-only): toggle in chat header menu -->
     <string name="chat_mute_notifs">Mute notifications</string>
-    <string name="qr_title">Your QR code</string>
     <string name="qr_image_cd">QR code</string>
-    <string name="qr_hint">Show it to a friend nearby so they can add you.</string>
     <string name="close">Close</string>
 
     <!-- MSGR-EPHEMERAL E1b-UI: disappearing messages (honest copy — not
@@ -335,7 +321,6 @@
     <!-- A-S1-S4b: desync prompt (reset a desynchronized MLS session). -->
     <string name="desync_title">Secure connection out of sync</string>
     <string name="desync_body">The secure connection with this contact got out of sync. Reset it to keep messaging securely — your old messages stay intact.</string>
-    <string name="nearby_section_count" translatable="false">· %1$d</string>
     <string name="desync_reset">Reset</string>
     <string name="desync_dismiss">Later</string>
     <string name="chat_image_attachment">Image attachment</string>
@@ -660,11 +645,6 @@
     <string name="intro_link_paste_hint">Paste a min://intro… link</string>
     <string name="intro_link_add">Add from link</string>
     <!-- The card as a loop of QR codes: a third carrier, without a network. -->
-    <string name="intro_qr_title">QR card</string>
-    <string name="intro_qr_hint">No network needed: one phone shows a run of codes, the other holds its camera on them for a few seconds until the whole card is collected.</string>
-    <string name="intro_qr_show">Show my QR card</string>
-    <string name="intro_qr_stop">Stop showing</string>
-    <string name="intro_qr_scan">Scan a QR card</string>
     <string name="intro_qr_aim">Hold the camera on the codes of the other phone</string>
     <string name="intro_qr_progress">Collected %1$d of %2$d</string>
     <string name="intro_qr_corrupt">Read wrong — collecting again</string>
@@ -688,7 +668,7 @@
     <string name="verify_loading">Loading…</string>
     <string name="verify_instruction">Compare this number with the other person over a trusted channel (in person or by call). If it matches, end-to-end encryption is confirmed and no key has been substituted.</string>
     <string name="verify_bad_hash">— couldn\'t get the number —</string>
-    <string name="verify_qr_hint">Your QR — have the other person scan it when you meet in person (this confirms the contact automatically):</string>
+    <string name="verify_qr_hint">Your contact card — when you meet, have the other person film it from Nearby → Add contact → Scan and hold until all frames are collected (this confirms the contact automatically):</string>
     <string name="verify_mark_verified">Mark as verified</string>
     <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
@@ -841,4 +821,41 @@
     <string name="backup_with_files_sub">Adds %1$s. Without them, files show as freed after a restore</string>
     <string name="backup_with_files_sub_unknown">Without them, files show as freed after a restore</string>
     <string name="backup_restored_missing">Restored. Files not in the backup: %1$d</string>
+    <!-- TASK-396: Nearby with contacts, the add-contact menu, the card sheet. -->
+    <string name="nearby_pane_nearby">Nearby · %1$d</string>
+    <string name="nearby_pane_contacts">Contacts · %1$d</string>
+    <string name="nearby_hero_title">Looking for people nearby</string>
+    <string name="nearby_hero_both">Wi-Fi and Bluetooth are on. Someone new shows up here on their own.</string>
+    <string name="nearby_hero_wifi">Wi-Fi is on, Bluetooth is off. Someone new shows up here on their own.</string>
+    <string name="nearby_hero_ble">Bluetooth is on, Wi-Fi is off. Someone new shows up here on their own.</string>
+    <string name="nearby_hero_off_title">Search is off</string>
+    <string name="nearby_hero_off_hint">Wi-Fi and Bluetooth are off. Tap to open network settings.</string>
+    <string name="nearby_not_in_contacts">Not in contacts</string>
+    <string name="nearby_add">Add</string>
+    <string name="nearby_contacts_search">Search by name</string>
+    <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>
+    <string name="nearby_contacts_none_found">No one by that name</string>
+    <string name="nearby_presence_near">nearby</string>
+    <string name="nearby_presence_away">not visible</string>
+    <string name="nearby_presence_away_since">not visible · %1$s</string>
+    <string name="nearby_add_contact">Add contact</string>
+    <string name="nearby_menu_close">Close menu</string>
+    <string name="nearby_menu_my_qr">My QR</string>
+    <string name="nearby_menu_scan">Scan</string>
+    <string name="nearby_menu_tap">Tap</string>
+    <string name="card_tab_show">Show</string>
+    <string name="card_tab_scan">Scan</string>
+    <string name="card_show_hint">Let your friend point the camera and hold it until all frames are collected. Then you appear in their contacts.</string>
+    <string name="card_tap">Tap</string>
+    <string name="card_link">Link</string>
+    <string name="card_link_copied">Link copied</string>
+    <string name="card_frames_cd">Frame %1$d of %2$d</string>
+    <string name="card_scan_hint">Hold the camera on your friend\'s QR until all frames are collected. The order does not matter.</string>
+    <string name="card_scan_checking">Checking the card…</string>
+    <string name="card_scan_done_cd">Card collected</string>
+    <string name="card_scan_in_contacts">%1$s · in contacts</string>
+    <string name="card_scan_another">Another one</string>
+    <string name="card_scan_camera_needed">Min needs the camera to read your friend\'s QR.</string>
+    <string name="card_scan_camera_allow">Allow camera</string>
+    <string name="card_scan_viewfinder_cd">Camera viewfinder</string>
 </resources>

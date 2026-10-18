@@ -44,18 +44,34 @@ class ContactActions internal constructor(
     val verifyRev: StateFlow<Int> = _verifyRev.asStateFlow()
 
     /** `CHANNEL-S4`: a channel owner the user has as a contact. */
-    fun isContact(lxmfHex: String): Boolean = contactStore.nameFor(lxmfHex) != null
+    fun isContact(lxmfHex: String): Boolean = contactStore.isContact(lxmfHex)
 
     /**
      * TASK-392: an intro card was imported (QR, NFC or a `min://intro` link);
      * the contact gets its chat row now. The name goes through [nameFor], so
-     * an alias the user already set wins over the card's label. Like an
-     * announce row, it lives in memory until history or a message backs it.
+     * an alias the user already set wins over the card's label. TASK-396:
+     * the card also puts the address on the durable contact list, from
+     * which the row comes back after a restart. [inPerson]: the card was
+     * filmed off the other phone's screen, the out-of-band channel the
+     * replaced `min://contact` QR scan was trusted as (MSGR-VERIFY).
      */
-    fun addIntroducedChat(hash: String) {
+    fun addIntroducedChat(hash: String, inPerson: Boolean = false) {
+        if (inPerson) setContactVerified(hash, true)
+        addContact(hash)
         if (seedIntroducedChat(chatMap, hash, nameFor(hash), contactStore.isBlocked(hash))) {
             publish()
         }
+    }
+
+    /** TASK-396: "Add" on Nearby — a peer heard by announce joins the contacts. */
+    fun addContact(hash: String) {
+        contactStore.addContact(hash)
+        refreshContacts()
+    }
+
+    /** Republish the durable contact list into the state. */
+    internal fun refreshContacts() {
+        state.update { it.copy(contacts = contactStore.contacts()) }
     }
 
     /** UX-B: the saved alias of the contact (for the NewChatDialog confirm). */
@@ -68,6 +84,7 @@ class ContactActions internal constructor(
     fun setContactName(hash: String, name: String?) {
         contactStore.setName(hash, name)
         chatMap[hash]?.let { chatMap[hash] = it.copy(name = nameFor(hash)) }
+        refreshContacts()
         publish()
     }
 
@@ -212,7 +229,7 @@ class ContactActions internal constructor(
         msgMap.remove(hash)
         chatMap.remove(hash)
         nearbyMap.remove(hash)
-        state.update { it.copy(blocked = it.blocked - hash) }
+        state.update { it.copy(blocked = it.blocked - hash, contacts = contactStore.contacts()) }
         publish()
     }
 }
@@ -232,4 +249,19 @@ internal fun seedIntroducedChat(
     if (blocked || chats.containsKey(hash)) return false
     chats[hash] = ChatPreview(hash, name, "", 0L, 0)
     return true
+}
+
+/**
+ * TASK-396: on start the contacts come back as chat rows, the way an
+ * imported card seeds one ([seedIntroducedChat]); without this a contact
+ * who never wrote was gone from the feed after a restart. Returns whether
+ * any row was added.
+ */
+internal fun seedContactChats(
+    chats: MutableMap<String, ChatPreview>,
+    contacts: Set<String>,
+    blocked: Set<String>,
+    nameFor: (String) -> String,
+): Boolean = contacts.fold(false) { added, hash ->
+    seedIntroducedChat(chats, hash, nameFor(hash), hash in blocked) || added
 }

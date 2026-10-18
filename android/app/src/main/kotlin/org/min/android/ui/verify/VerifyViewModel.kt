@@ -17,7 +17,7 @@ import timber.log.Timber
 
 sealed interface VerifyUi {
     data object Loading : VerifyUi
-    data class Ready(val ownName: String, val ownDestHashHex: String) : VerifyUi
+    data class Ready(val ownDestHashHex: String) : VerifyUi
     /** TASK-190: a string resource; the technical cause goes to the log. */
     data class Error(@StringRes val message: Int) : VerifyUi
 }
@@ -43,7 +43,7 @@ class VerifyViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { a.nodeRepository.identityLoad(name) }
                 }
                 info.fold(
-                    onSuccess = { _state.value = VerifyUi.Ready(it.name, it.destinationHashHex) },
+                    onSuccess = { _state.value = VerifyUi.Ready(it.destinationHashHex) },
                     onFailure = { e ->
                         Timber.w(e, "verify: identity load failed")
                         _state.value = VerifyUi.Error(R.string.id_err_load)

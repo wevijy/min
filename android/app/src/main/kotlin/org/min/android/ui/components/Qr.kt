@@ -50,10 +50,16 @@ const val QR_FRAME_INTERVAL_MS = 200L
 
 /**
  * A loop of QR frames (a contact card split by `IntroQr`). All frames are
- * rasterized once, off the main thread, and then only swapped.
+ * rasterized once, off the main thread, and then only swapped. [onShown]
+ * hears the index of the frame on screen (TASK-396: the frame dots).
  */
 @Composable
-fun AnimatedQr(frames: List<String>, modifier: Modifier = Modifier, sizePx: Int = 640) {
+fun AnimatedQr(
+    frames: List<String>,
+    modifier: Modifier = Modifier,
+    sizePx: Int = 640,
+    onShown: (Int) -> Unit = {},
+) {
     var bitmaps by remember(frames, sizePx) { mutableStateOf<List<Bitmap>>(emptyList()) }
     LaunchedEffect(frames, sizePx) {
         bitmaps = withContext(Dispatchers.Default) {
@@ -67,6 +73,7 @@ fun AnimatedQr(frames: List<String>, modifier: Modifier = Modifier, sizePx: Int 
             shown = (shown + 1) % bitmaps.size
         }
     }
+    LaunchedEffect(shown, bitmaps) { if (bitmaps.isNotEmpty()) onShown(shown) }
     bitmaps.getOrNull(shown)?.let {
         Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier)
     }
