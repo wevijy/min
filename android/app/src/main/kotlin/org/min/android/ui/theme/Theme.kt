@@ -18,7 +18,12 @@ import androidx.compose.ui.graphics.Color
  * [MaterialTheme.minColors].
  */
 data class MinColors(
+    // TASK-394: follows the accent picked in "Interface" (same tone as
+    // colorScheme.primary once a swatch other than the brand one is chosen).
     val accent: Color,
+    // TASK-394: the brand accent that never follows the pick — the logo mark
+    // and the "Local" network chip, whose tone is a status, not decoration.
+    val brand: Color,
     val ok: Color,
     val warn: Color,
     val surface2: Color,
@@ -43,6 +48,7 @@ data class MinColors(
 
 private val LightMinColors = MinColors(
     accent = PalALightAccent,
+    brand = PalALightAccent,
     ok = PalALightOk,
     warn = PalALightWarn,
     surface2 = PalALightSurface2,
@@ -60,6 +66,7 @@ private val LightMinColors = MinColors(
 
 private val DarkMinColors = MinColors(
     accent = PalADarkAccent,
+    brand = PalADarkAccent,
     ok = PalADarkOk,
     warn = PalADarkWarn,
     surface2 = PalADarkSurface2,
@@ -195,8 +202,13 @@ internal fun minColorScheme(dark: Boolean, accentIndex: Int): ColorScheme {
     )
 }
 
-/** Min's extra roles for a mode. */
-internal fun minPalette(dark: Boolean): MinColors = if (dark) DarkMinColors else LightMinColors
+/** Min's extra roles for a mode and an accent swatch (index 0 = brand). */
+internal fun minPalette(dark: Boolean, accentIndex: Int = 0): MinColors {
+    val base = if (dark) DarkMinColors else LightMinColors
+    val accents = if (dark) AccentChoicesDark else AccentChoicesLight
+    val accent = accents.getOrNull(accentIndex)?.takeIf { accentIndex != 0 } ?: return base
+    return base.copy(accent = accent)
+}
 
 /**
  * Min theme. Dynamic color is deliberately OFF — the brand color is fixed.
@@ -220,7 +232,7 @@ fun MinTheme(
     // accent) → an extra deep recomposition of MaterialTheme.
     val typography = remember(textScale) { scaledTypography(textScale) }
     CompositionLocalProvider(
-        LocalMinColors provides minPalette(useDarkTheme),
+        LocalMinColors provides minPalette(useDarkTheme, accentIndex),
         LocalIsDarkTheme provides useDarkTheme,
     ) {
         MaterialTheme(

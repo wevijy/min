@@ -21,7 +21,8 @@ import org.min.android.ui.theme.minColors
 @Composable
 fun MinLogo(modifier: Modifier = Modifier, size: Dp = 72.dp) {
     val stroke1 = MaterialTheme.colorScheme.onBackground
-    val stroke2 = MaterialTheme.minColors.accent
+    // TASK-394: the mark keeps the brand tone whatever accent is picked.
+    val stroke2 = MaterialTheme.minColors.brand
     Canvas(modifier = modifier.size(size)) {
         val s = this.size.minDimension / 32f
         fun seg(vararg pts: Float): Path = Path().apply {

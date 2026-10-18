@@ -25,10 +25,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.store.OwnAvatarLook
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinIcons
@@ -51,12 +53,12 @@ fun SettingsScreen(
 ) {
     val ctx = LocalContext.current
     val name = MinApp.from(ctx).activeIdentity ?: "—"
-    // Unit 16: my own photo — the same bytes that go to the peer. It is read on
-    // every recomposition: they come back from the profile screen already with the new one.
-    // TASK-213: the photo lives in sealed prefs — unsealing is a Keystore
-    // call, so it is read off the main thread.
-    val myPhoto by produceState<ByteArray?>(null, name) {
-        value = withContext(Dispatchers.IO) { MinApp.from(ctx).myAvatarBytes() }
+    // Unit 16 / TASK-394: my own avatar — photo, hue and colour, read whenever the
+    // screen enters composition, so it comes back from Account already changed.
+    // TASK-213: it lives in sealed prefs — unsealing is a Keystore call, so it is
+    // read off the main thread.
+    val myAvatar by produceState<OwnAvatarLook?>(null, name) {
+        value = withContext(Dispatchers.IO) { MinApp.from(ctx).myAvatar() }
     }
     Column(
         modifier = Modifier
@@ -70,24 +72,7 @@ fun SettingsScreen(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .clickable(onClick = onOpenIdentity)
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Avatar(name = name, size = 56.dp, photo = myPhoto)
-                Text(
-                    name,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3)
-            }
+            SettingsProfileHeader(name = name, own = myAvatar, onClick = onOpenIdentity)
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
                 SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
@@ -105,6 +90,34 @@ fun SettingsScreen(
             }
         }
         BottomTabBar(current = current, onTab = onTab)
+    }
+}
+
+/** Test tag of the own avatar in [SettingsProfileHeader]. */
+internal const val OWN_AVATAR_TAG = "settings-own-avatar"
+
+/** The profile row on top of Settings: own avatar, name, chevron to Account. */
+@Composable
+internal fun SettingsProfileHeader(name: String, own: OwnAvatarLook?, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(modifier = Modifier.testTag(OWN_AVATAR_TAG)) {
+            Avatar(name = name, size = 56.dp, hueOverride = own?.hueOverride, photo = own?.photo, color = own?.color)
+        }
+        Text(
+            name,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(MinIcons.Chevron, null, tint = MaterialTheme.minColors.text3)
     }
 }
 

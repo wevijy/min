@@ -520,6 +520,12 @@ class MinApp : Application() {
     fun myAvatarBytes(): ByteArray? = activeIdentity?.let { profileStore.avatarPhoto(it) }
 
     /**
+     * TASK-394: the own avatar as the profile screen draws it — photo, hue override
+     * and the colour picked in Account. `null` — no identity selected.
+     */
+    fun myAvatar(): org.min.android.store.OwnAvatarLook? = activeIdentity?.let { profileStore.ownAvatar(it) }
+
+    /**
      * FT-net4 bug-3: the target set of transports (Wi-Fi/BLE toggles) is persisted,
      * so that a START_STICKY service restart (null-intent) and a cold process start
      * can re-arm the transport without a manual tap. The source of truth is

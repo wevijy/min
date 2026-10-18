@@ -23,6 +23,13 @@ import org.min.android.ui.components.AvatarColor
  * access picker uri`), and the photo silently turns back into the initial. The same
  * bytes go to the peer (`min:avatar`), so the photo has one source.
  */
+/**
+ * TASK-394: everything that paints the own avatar, read together. A screen that
+ * took the photo alone drew the name-derived colour and ignored the pick from
+ * Account (field report 2026-10-18, Settings header).
+ */
+class OwnAvatarLook(val photo: ByteArray?, val hueOverride: Int?, val color: AvatarColor?)
+
 class ProfileStore(private val prefs: ContactPrefs) {
 
     private fun statusKey(id: String) = "profile.$id.status"
@@ -100,6 +107,9 @@ class ProfileStore(private val prefs: ContactPrefs) {
             prefs.putString(avatarPhotoKey(id), java.util.Base64.getEncoder().encodeToString(bytes))
         }
     }
+
+    /** The own avatar of [id] as every screen must draw it: photo, hue override and colour. */
+    fun ownAvatar(id: String): OwnAvatarLook = OwnAvatarLook(avatarPhoto(id), avatarHueOverride(id), avatarColor(id))
 
     /** Wipe the whole profile of the active identity (status, accent, photo). */
     fun clear(id: String) {

@@ -106,4 +106,21 @@ class ProfileStoreTest {
         s.clear("new")
         assertNull(s.avatarColor("new"))
     }
+    /**
+     * TASK-394 (A): every place that draws the own avatar reads one spec — the photo,
+     * the hue override and the free colour together. The Settings header used to read
+     * the photo alone, so a colour picked in Account never reached it.
+     */
+    @Test
+    fun own_avatar_carries_colour_hue_and_photo() {
+        val s = ProfileStore(FakeProfilePrefs())
+        assertNull(s.ownAvatar("id").color)
+        s.setAvatarColor("id", AvatarColor(0, 90, 50))
+        s.setAvatarHueOverride("id", 33)
+        s.setAvatarPhoto("id", byteArrayOf(7))
+        val own = s.ownAvatar("id")
+        assertEquals(AvatarColor(0, 90, 50), own.color)
+        assertEquals(33, own.hueOverride)
+        assertArrayEquals(byteArrayOf(7), own.photo)
+    }
 }

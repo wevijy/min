@@ -52,7 +52,9 @@ enum class NetState { Online, Local, Offline }
 @Composable
 internal fun netStateColor(state: NetState): Color = when (state) {
     NetState.Online -> MaterialTheme.minColors.ok
-    NetState.Local -> MaterialTheme.minColors.accent
+    // TASK-394: a status tone, so it stays the brand amber under any accent
+    // (its contrast is measured for that tone, StatusChipAccessTest).
+    NetState.Local -> MaterialTheme.minColors.brand
     NetState.Offline -> MaterialTheme.minColors.text2
 }
 
