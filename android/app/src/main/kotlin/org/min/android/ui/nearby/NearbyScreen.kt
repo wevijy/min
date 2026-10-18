@@ -133,7 +133,7 @@ fun NearbyScreen(
                 sheet = null
                 onOpenNfc()
             },
-            onCardImported = { hash, inPerson -> nodeVm.contacts.addIntroducedChat(hash, inPerson) },
+            onCardImported = nodeVm.contacts::addIntroducedChat,
         )
     }
 }

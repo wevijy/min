@@ -201,7 +201,8 @@ fun MinNavGraph(
                     navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
                 },
                 introLink = entry.arguments?.getString("link"),
-                onCardImported = { nodeVm.contacts.addIntroducedChat(it) },
+                onCardImported = nodeVm.contacts::addIntroducedChat,
+                onAddContact = nodeVm.contacts::addContact,
             )
         }
         composable(Routes.APPLOCK) {

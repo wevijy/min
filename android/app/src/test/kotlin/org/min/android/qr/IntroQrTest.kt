@@ -92,6 +92,39 @@ class IntroQrTest {
         assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
     }
 
+    /**
+     * TASK-396 follow-up (security review): one "in person" scan must not
+     * verify a card spliced from two. Frames of another card carry its own
+     * digest and never fill this one; a frame that claims this card's digest
+     * but carries another card's chunk fails the digest and is refused.
+     */
+    @Test
+    fun a_card_spliced_from_two_cards_in_one_session_is_refused() {
+        val mine = card(10)
+        val theirs = card(11)
+        val mineFrames = IntroQr.frames(mine)
+        val theirFrames = IntroQr.frames(theirs)
+        assertEquals(mineFrames.size, theirFrames.size)
+
+        // Half of each card, as two phones shown in turn.
+        val assembler = IntroQrAssembler()
+        val half = mineFrames.size / 2
+        val mixed = mineFrames.take(half) + theirFrames.drop(half)
+        val last = collect(assembler, mixed)
+        assertTrue("a mix completed: $last", last is IntroQrAssembler.Offer.Progress)
+
+        // A forged frame: this card's digest, the other card's chunk.
+        val forged = mineFrames.indices.map { i ->
+            if (i < half) {
+                mineFrames[i]
+            } else {
+                val f = IntroQr.parse(theirFrames[i])!!
+                IntroQr.encode(f.copy(digest = IntroQr.digestOf(mine)))
+            }
+        }
+        assertEquals(IntroQrAssembler.Offer.Corrupt, collect(IntroQrAssembler(), forged))
+    }
+
     @Test
     fun a_frame_uses_only_the_qr_alphanumeric_alphabet() {
         val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ \$%*+-./:"

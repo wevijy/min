@@ -43,6 +43,7 @@ import org.min.android.R
 import org.min.android.nfc.NfcState
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.rememberCopyFeedback
+import org.min.android.ui.nearby.shortId
 import org.min.android.ui.theme.minColors
 
 /**
@@ -63,16 +64,18 @@ fun NfcExchangeScreen(
     onBack: () -> Unit,
     onOpenChat: (hash: String, name: String) -> Unit,
     introLink: String? = null,
-    onCardImported: (hash: String) -> Unit = {},
+    onCardImported: (hash: String, source: CardSource) -> Unit = { _, _ -> },
+    onAddContact: (hash: String) -> Unit = {},
     vm: NfcExchangeViewModel = viewModel(),
 ) {
     val ui by vm.state.collectAsState()
     // TASK-392: every import path (NFC tap, scanned QR, pasted or deep link)
     // ends in this notice; the chat row is made from it. A repeat after a
-    // recreate is harmless: the row is only added when absent.
+    // recreate is harmless: the row is only added when absent. TASK-396: a
+    // link reaches the contact list only through the confirm below.
     val added = ui.notice as? NfcNotice.Added
     LaunchedEffect(added) {
-        added?.let { onCardImported(it.hashHex) }
+        added?.let { onCardImported(it.hashHex, it.source) }
     }
     val activity = checkNotNull(LocalActivity.current)
 
@@ -138,7 +141,7 @@ fun NfcExchangeScreen(
             // sheet on Nearby (TASK-396).
             IntroLinkSection(vm = vm)
 
-            ui.notice?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat) }
+            ui.notice?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat, onAddContact = onAddContact) }
         }
     }
 }
@@ -286,15 +289,17 @@ private fun IntroLinkSection(vm: NfcExchangeViewModel) {
 
 /** The outcome of the last tap. The strings are resolved here, not in the VM. */
 @Composable
-internal fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit) {
+internal fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Unit, onAddContact: (String) -> Unit) {
     when (notice) {
         is NfcNotice.Added -> {
             val label = notice.name.ifBlank { notice.hashHex.take(8) }
+            val fromLink = notice.source == CardSource.LINK
+            if (fromLink) LinkContactConfirm(notice.hashHex, label, onAddContact)
             Button(
                 onClick = { onOpenChat(notice.hashHex, label) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(stringResource(R.string.nfc_added, label))
+                Text(if (fromLink) stringResource(R.string.btn_write) else stringResource(R.string.nfc_added, label))
             }
         }
 
@@ -327,6 +332,46 @@ internal fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Uni
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
+        }
+    }
+}
+
+/**
+ * TASK-396 follow-up: a card from a link (pasted or opened) can come from
+ * anyone, so it gets a chat row only; the contact list waits for this
+ * explicit "Add to contacts", which shows the name and the ID it adds.
+ */
+@Composable
+private fun LinkContactConfirm(hash: String, label: String, onAdd: (String) -> Unit) {
+    var added by remember(hash) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            if (added) {
+                stringResource(R.string.intro_link_confirmed, label)
+            } else {
+                stringResource(R.string.intro_link_confirm, label)
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            stringResource(R.string.intro_link_confirm_id, shortId(hash)),
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    if (!added) {
+        OutlinedButton(
+            onClick = {
+                onAdd(hash)
+                added = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.intro_link_confirm_add))
         }
     }
 }

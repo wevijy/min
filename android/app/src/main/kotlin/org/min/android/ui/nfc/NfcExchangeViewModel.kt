@@ -34,17 +34,25 @@ import uniffi.min_ffi.FfiException
 enum class NfcRole { IDLE, SHOWING, READING }
 
 /**
+ * How an imported card reached us; it decides what the import may write
+ * (`recordIntroducedContact`). [CAMERA] — filmed off the other phone's
+ * screen in a scan the user started, the out-of-band channel the old
+ * `min://contact` QR scan was trusted as (MSGR-VERIFY). [NFC] — a tap, in
+ * person too. [LINK] — pasted or opened as `min://intro`: it can come from
+ * anyone, so it waits for the user's "Add to contacts".
+ */
+enum class CardSource { CAMERA, NFC, LINK }
+
+/**
  * How the last tap ended. The screen resolves the strings — the VM does not know about
  * resources, so that it can be moved together with the UI (branch `ui-redesign`).
  */
 sealed interface NfcNotice {
     /**
-     * The contact was added; [name] is empty if the card had no label.
-     * [inPerson] — the card was filmed off the other phone's screen, the
-     * out-of-band channel the old `min://contact` QR scan was trusted as
-     * (MSGR-VERIFY): the host marks the contact verified.
+     * The card was imported; [name] is empty if the card had no label.
+     * [source] decides what the host writes (see [CardSource]).
      */
-    class Added(val name: String, val hashHex: String, val inPerson: Boolean = false) : NfcNotice
+    class Added(val name: String, val hashHex: String, val source: CardSource) : NfcNotice
 
     /** The neighbour has not yet pressed "show". */
     data object NotArmed : NfcNotice
@@ -241,7 +249,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(notice = NfcNotice.NotOurCard)
             return
         }
-        viewModelScope.launch { importCard(card) }
+        viewModelScope.launch { importCard(card, CardSource.LINK) }
     }
 
     /** Show our card as a loop of QR frames: the carrier that needs no network and no NFC. */
@@ -272,7 +280,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             is IntroQrAssembler.Offer.Complete -> {
                 val total = _state.value.scan?.total ?: 1
                 _state.value = _state.value.copy(scan = CardScan(total, total))
-                viewModelScope.launch { importCard(offer.card, inPerson = true) }
+                viewModelScope.launch { importCard(offer.card, CardSource.CAMERA) }
             }
         }
     }
@@ -320,11 +328,11 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
             is NfcReadOutcome.Interrupted ->
                 _state.value = _state.value.copy(notice = NfcNotice.Interrupted, progress = null)
 
-            is NfcReadOutcome.Success -> importCard(outcome.card)
+            is NfcReadOutcome.Success -> importCard(outcome.card, CardSource.NFC)
         }
     }
 
-    private suspend fun importCard(card: ByteArray, inPerson: Boolean = false) {
+    private suspend fun importCard(card: ByteArray, source: CardSource) {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (identity == null) {
@@ -345,7 +353,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
                     notice = NfcNotice.Added(
                         introAddedName(p.destHashHex, p.displayName, contacts),
                         p.destHashHex,
-                        inPerson,
+                        source,
                     ),
                     progress = null,
                 )

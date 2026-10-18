@@ -644,6 +644,10 @@
     <string name="intro_link_done">Link copied</string>
     <string name="intro_link_paste_hint">Paste a min://intro… link</string>
     <string name="intro_link_add">Add from link</string>
+    <string name="intro_link_confirm">Add %1$s to contacts?</string>
+    <string name="intro_link_confirm_id">ID %1$s</string>
+    <string name="intro_link_confirm_add">Add to contacts</string>
+    <string name="intro_link_confirmed">%1$s is in your contacts</string>
     <!-- The card as a loop of QR codes: a third carrier, without a network. -->
     <string name="intro_qr_aim">Hold the camera on the codes of the other phone</string>
     <string name="intro_qr_progress">Collected %1$d of %2$d</string>

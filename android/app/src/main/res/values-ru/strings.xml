@@ -651,6 +651,10 @@
     <string name="intro_link_done">Ссылка скопирована</string>
     <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
     <string name="intro_link_add">Добавить по ссылке</string>
+    <string name="intro_link_confirm">Добавить %1$s в контакты?</string>
+    <string name="intro_link_confirm_id">ID %1$s</string>
+    <string name="intro_link_confirm_add">Добавить в контакты</string>
+    <string name="intro_link_confirmed">%1$s в контактах</string>
     <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
     <string name="intro_qr_aim">Держите камеру на кодах другого телефона</string>
     <string name="intro_qr_progress">Собрано %1$d из %2$d</string>

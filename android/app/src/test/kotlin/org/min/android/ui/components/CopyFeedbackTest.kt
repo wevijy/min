@@ -73,7 +73,7 @@ class CopyFeedbackTest {
     fun link_copy_is_confirmed_on_the_button_and_reverts() {
         val link = "min://intro/abc"
         compose.setContent {
-            MinTheme { NfcNoticeRow(NfcNotice.LinkReady(link), onOpenChat = { _, _ -> }) }
+            MinTheme { NfcNoticeRow(NfcNotice.LinkReady(link), onOpenChat = { _, _ -> }, onAddContact = {}) }
         }
         assertConfirmsThenReverts(
             app.getString(R.string.intro_link_copied),

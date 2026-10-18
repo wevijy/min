@@ -34,6 +34,7 @@ import org.min.android.ui.components.MinSegmented
 import org.min.android.ui.components.MinSheet
 import org.min.android.ui.identity.IdentityUi
 import org.min.android.ui.identity.IdentityViewModel
+import org.min.android.ui.nfc.CardSource
 import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.nfc.NfcNotice
 import org.min.android.ui.theme.minColors
@@ -50,8 +51,8 @@ enum class CardSheetMode { SHOW, SCAN }
  * never captured (the rule of the scanner activities, TASK-213). The show
  * half carries public material — the same keys the announce sends.
  *
- * [onCardImported] gets the address and whether the card was filmed in
- * person (the host marks such a contact verified).
+ * [onCardImported] gets the address and how the card came
+ * ([CardSource.CAMERA] here; the host decides what that may write).
  */
 @Composable
 fun ContactCardSheet(
@@ -59,7 +60,7 @@ fun ContactCardSheet(
     onDismiss: () -> Unit,
     onOpenChat: (hash: String, name: String) -> Unit,
     onOpenNfc: () -> Unit,
-    onCardImported: (hash: String, inPerson: Boolean) -> Unit,
+    onCardImported: (hash: String, source: CardSource) -> Unit,
     vm: NfcExchangeViewModel = viewModel(),
     identityVm: IdentityViewModel = viewModel(),
 ) {
@@ -68,7 +69,7 @@ fun ContactCardSheet(
     val me by identityVm.state.collectAsState()
     val added = ui.notice as? NfcNotice.Added
     LaunchedEffect(added) {
-        added?.let { onCardImported(it.hashHex, it.inPerson) }
+        added?.let { onCardImported(it.hashHex, it.source) }
     }
     LaunchedEffect(mode) {
         when (mode) {

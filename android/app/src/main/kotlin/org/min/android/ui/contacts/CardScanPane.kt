@@ -49,6 +49,7 @@ import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.nearby.shortId
 import org.min.android.ui.nfc.CardScan
+import org.min.android.ui.nfc.CardSource
 import org.min.android.ui.nfc.NfcNotice
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -288,7 +289,7 @@ private fun CardScanPaneDonePreview() {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             CardScanPane(
                 scan = CardScan(received = 15, total = 15),
-                notice = NfcNotice.Added("Екатерина Константинопольская", "7c02e91a44d5bb0211223344", inPerson = true),
+                notice = NfcNotice.Added("Екатерина Константинопольская", "7c02e91a44d5bb0211223344", CardSource.CAMERA),
                 onFrame = {},
                 onWrite = { _, _ -> },
                 onAnother = {},

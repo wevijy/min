@@ -16,6 +16,7 @@ import org.min.android.store.ContactStore
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chats.FeedItem
+import org.min.android.ui.nfc.CardSource
 
 /**
  * Contact actions of [NodeViewModel] (TASK-323, the row-K pattern): the
@@ -50,14 +51,13 @@ class ContactActions internal constructor(
      * TASK-392: an intro card was imported (QR, NFC or a `min://intro` link);
      * the contact gets its chat row now. The name goes through [nameFor], so
      * an alias the user already set wins over the card's label. TASK-396:
-     * the card also puts the address on the durable contact list, from
-     * which the row comes back after a restart. [inPerson]: the card was
-     * filmed off the other phone's screen, the out-of-band channel the
-     * replaced `min://contact` QR scan was trusted as (MSGR-VERIFY).
+     * what else the import writes depends on [source]
+     * ([recordIntroducedContact]); a link gets the row only, until the user
+     * confirms with [addContact].
      */
-    fun addIntroducedChat(hash: String, inPerson: Boolean = false) {
-        if (inPerson) setContactVerified(hash, true)
-        addContact(hash)
+    fun addIntroducedChat(hash: String, source: CardSource) {
+        if (recordIntroducedContact(contactStore, hash, source)) _verifyRev.value++
+        refreshContacts()
         if (seedIntroducedChat(chatMap, hash, nameFor(hash), contactStore.isBlocked(hash))) {
             publish()
         }
@@ -232,6 +232,23 @@ class ContactActions internal constructor(
         state.update { it.copy(blocked = it.blocked - hash, contacts = contactStore.contacts()) }
         publish()
     }
+}
+
+/**
+ * TASK-396 follow-up (security review of `4168b265`): the store half of a
+ * card import. The contact list feeds trust elsewhere (channel discovery
+ * shows a contact's channels without "strangers"), so only an in-person
+ * import puts the address there: a camera scan the user started
+ * ([CardSource.CAMERA], also verified, as the old `min://contact` scan was)
+ * or an NFC tap. A link writes nothing; the user's "Add to contacts" does.
+ * Returns whether the verified flag was set.
+ */
+internal fun recordIntroducedContact(store: ContactStore, hash: String, source: CardSource): Boolean {
+    if (source == CardSource.LINK) return false
+    store.addContact(hash)
+    if (source != CardSource.CAMERA) return false
+    store.setVerified(hash, true)
+    return true
 }
 
 /**
