@@ -93,13 +93,6 @@
             android:stateNotNeeded="true"
             android:theme="@style/Theme.Min" />
 
-        <activity
-            android:name=".qr.IntroQrScanActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:stateNotNeeded="true"
-            android:theme="@style/Theme.Min" />
-
         <service
             android:name=".service.MinService"
             android:exported="false"

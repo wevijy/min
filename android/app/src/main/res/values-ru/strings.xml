@@ -682,7 +682,6 @@
     <string name="intro_link_confirm_add">Добавить в контакты</string>
     <string name="intro_link_confirmed">%1$s в контактах</string>
     <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
-    <string name="intro_qr_aim">Держите камеру на кодах другого телефона</string>
     <string name="intro_qr_progress">Собрано %1$d из %2$d</string>
     <string name="intro_qr_corrupt">Считалось с ошибкой — собираю заново</string>
     <string name="image_send_title">Отправить фото</string>

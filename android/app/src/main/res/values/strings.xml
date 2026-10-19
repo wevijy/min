@@ -673,7 +673,6 @@
     <string name="intro_link_confirm_add">Add to contacts</string>
     <string name="intro_link_confirmed">%1$s is in your contacts</string>
     <!-- The card as a loop of QR codes: a third carrier, without a network. -->
-    <string name="intro_qr_aim">Hold the camera on the codes of the other phone</string>
     <string name="intro_qr_progress">Collected %1$d of %2$d</string>
     <string name="intro_qr_corrupt">Read wrong — collecting again</string>
     <string name="image_send_title">Send photo</string>
