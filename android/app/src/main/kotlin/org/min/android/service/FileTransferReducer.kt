@@ -35,7 +35,8 @@ enum class FilePhase {
  * TASK-334: one file's download as the bubble draws it. [received] is kept
  * across a pause, so "continue" shows how much is already here. [dropped]
  * (TASK-338): a peer's file whose content was freed here, so the download
- * is a second one and needs the sender online.
+ * is a second one and needs the sender online. [retryInSecs] (TASK-420):
+ * the last try failed and the node tries again by itself in that many seconds.
  */
 @Immutable
 data class FileLive(
@@ -44,6 +45,7 @@ data class FileLive(
     val etaSecs: Long? = null,
     val refusal: FileRefusal? = null,
     val dropped: Boolean = false,
+    val retryInSecs: Long? = null,
 )
 
 /**
@@ -93,6 +95,11 @@ object FileTransferReducer {
                 FilePhase.DOWNLOADING,
                 maxOf(held, status.received.toLong()),
                 status.etaSecs?.toLong(),
+            )
+            is FileTransferStatus.Waiting -> FileLive(
+                FilePhase.DOWNLOADING,
+                held,
+                retryInSecs = status.retryInSecs.toLong(),
             )
             FileTransferStatus.AskToDownload -> FileLive(FilePhase.ASK, held)
             is FileTransferStatus.AskSlow -> FileLive(FilePhase.ASK_SLOW, held, status.etaSecs.toLong())

@@ -765,6 +765,7 @@
     <string name="file_progress">%1$d%% · %2$s left</string>
     <string name="file_progress_no_eta">%1$d%%</string>
     <string name="file_starting">Connecting to the sender…</string>
+    <string name="file_waiting_sender">The sender is out of reach. Next try in %1$d s</string>
     <string name="file_ask_slow">Slow: about %1$s left. Continue?</string>
     <string name="file_ask_slow_no_eta">The download is slow. Continue?</string>
     <string name="file_continue_anyway">Continue</string>

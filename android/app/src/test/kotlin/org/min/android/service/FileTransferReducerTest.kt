@@ -43,6 +43,16 @@ class FileTransferReducerTest {
         assertEquals(FileLive(FilePhase.DONE, 1000), FileTransferReducer.onStatus(live, FileTransferStatus.Done))
     }
 
+    /** TASK-420: a failed try keeps the download going and says when the next one is. */
+    @Test
+    fun a_failed_try_waits_with_the_bytes_kept_and_the_next_progress_clears_it() {
+        val before = FileLive(FilePhase.DOWNLOADING, 1000, 60)
+        var live = FileTransferReducer.onStatus(before, FileTransferStatus.Waiting(30uL))
+        assertEquals(FileLive(FilePhase.DOWNLOADING, 1000, retryInSecs = 30), live)
+        live = FileTransferReducer.onStatus(live, FileTransferStatus.Progress(2000uL, 9000uL, 40uL))
+        assertEquals("a try that goes through drops the wait", FileLive(FilePhase.DOWNLOADING, 2000, 40), live)
+    }
+
     /** TASK-338: a dropped file's bubble, from history. */
     @Test
     fun a_dropped_file_is_gone_when_mine_and_downloadable_again_when_a_peers() {
