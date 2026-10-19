@@ -867,6 +867,7 @@
     <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>
     <string name="nearby_contacts_none_found">No one by that name</string>
     <string name="nearby_presence_near">nearby</string>
+    <string name="nearby_presence_far">online · via a node</string>
     <string name="nearby_presence_away">not visible</string>
     <string name="nearby_presence_away_since">not visible · %1$s</string>
     <string name="nearby_presence_near_via">nearby · %1$s</string>

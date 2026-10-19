@@ -25,6 +25,7 @@ class NearbyRosterTest {
         /** AutoInterface reports a departed peer with scope 0 (`transport.rs`). */
         const val WIFI_GONE = "udp://[fe80::1%0]"
         const val NODE = "tcp://192.0.2.1:4242"
+        const val NODE_2 = "tcp://192.0.2.2:4242"
     }
 
     private fun announce(hash: String, hops: Int, from: String, link: PeerLink) =
@@ -128,5 +129,101 @@ class NearbyRosterTest {
         assertTrue(roster.onDisconnected(BLE))
         assertEquals(listOf(MISHA), roster.peers().map { it.hashHex })
         assertEquals("an unknown link changes nothing", false, roster.onDisconnected(NODE))
+    }
+
+    // --- TASK-410: contacts heard through the network --------------------
+
+    private fun NearbyRoster.hearContact(ev: NodeEvent.AnnounceReceived, at: Long) =
+        onAnnounce(ev, ev.appData, at, isContact = true)
+
+    @Test
+    fun a_contact_heard_only_through_a_node_is_online_far_not_nearby() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(ANYA, 2, NODE, PeerLink.TCP), T0)
+        assertEquals("listed as nearby", 0, roster.listed(ANYA))
+        assertEquals(setOf(ANYA), roster.farKeys)
+        assertTrue("heard: the chat list may hold its row", roster.isHeard(ANYA))
+    }
+
+    @Test
+    fun a_contact_relayed_by_a_neighbour_is_far_too() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(ANYA, 1, BLE, PeerLink.BLE), T0)
+        assertEquals(setOf(ANYA), roster.farKeys)
+    }
+
+    @Test
+    fun a_stranger_heard_only_through_a_node_is_in_no_list() {
+        val roster = NearbyRoster()
+        val heard = listOf(
+            announce(MISHA, 1, NODE, PeerLink.TCP),
+            announce(MISHA, 3, NODE, PeerLink.TCP),
+            announce(MISHA, 0, NODE, PeerLink.TCP),
+            announce(MISHA, 1, BLE, PeerLink.BLE),
+        )
+        heard.forEachIndexed { i, ev -> roster.hear(ev, T0 + i) }
+        assertEquals("nearby rows, of ${heard.size} announces heard", 0, roster.peers().size)
+        assertEquals("far rows, of ${heard.size} announces heard", 0, roster.farKeys.size)
+        assertEquals("heard for the chat list", false, roster.isHeard(MISHA))
+        // Positive control on the same roster: the same copy of a contact is far.
+        roster.hearContact(announce(ANYA, 1, NODE, PeerLink.TCP), T0)
+        assertEquals("execution proof: a far contact is kept", setOf(ANYA), roster.farKeys)
+    }
+
+    @Test
+    fun a_direct_neighbour_is_nearby_not_far() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(ANYA, 2, NODE, PeerLink.TCP), T0)
+        roster.hearContact(announce(ANYA, 0, BLE, PeerLink.BLE), T0 + 1)
+        assertEquals(1, roster.listed(ANYA))
+        assertEquals("far while nearby", emptySet<String>(), roster.farKeys)
+        roster.onDisconnected(BLE)
+        assertEquals("far again once the neighbour walked away", setOf(ANYA), roster.farKeys)
+    }
+
+    @Test
+    fun a_far_contact_leaves_with_its_node_link_or_its_lifetime() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(ANYA, 2, NODE, PeerLink.TCP), T0)
+        roster.hearContact(announce(MISHA, 2, NODE_2, PeerLink.TCP), T0)
+        assertTrue("the node link going down changed the list", roster.onDisconnected(NODE))
+        assertEquals(setOf(MISHA), roster.farKeys)
+        roster.expire(T0 + NEARBY_LIFETIME_MS - 1)
+        assertEquals("execution proof: kept inside its lifetime", setOf(MISHA), roster.farKeys)
+        assertTrue(roster.expire(T0 + NEARBY_LIFETIME_MS))
+        assertEquals(emptySet<String>(), roster.farKeys)
+    }
+
+    @Test
+    fun a_removed_contact_is_no_longer_far() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(ANYA, 2, NODE, PeerLink.TCP), T0)
+        roster.remove(ANYA)
+        assertEquals(emptySet<String>(), roster.farKeys)
+        roster.hearContact(announce(MISHA, 2, NODE, PeerLink.TCP), T0)
+        roster.clear()
+        assertEquals(emptySet<String>(), roster.farKeys)
+    }
+
+    /**
+     * The core passes one copy of an announce and drops the rest
+     * (`an_announce_heard_twice_is_received_once`). When the copy through a
+     * node wins twice in a row, the neighbour's own card never reaches the
+     * roster, and he used to leave Nearby a lifetime later while his link was
+     * still up.
+     */
+    @Test
+    fun a_neighbour_whose_relayed_copies_win_stays_while_its_link_is_up() {
+        val roster = NearbyRoster()
+        roster.hear(announce(ANYA, 0, BLE, PeerLink.BLE), T0)
+        roster.hear(announce(ANYA, 2, NODE, PeerLink.TCP), T0 + NEARBY_LIFETIME_MS / 2)
+        roster.hear(announce(ANYA, 2, NODE, PeerLink.TCP), T0 + NEARBY_LIFETIME_MS - 1)
+        roster.expire(T0 + NEARBY_LIFETIME_MS + NEARBY_LIFETIME_MS / 4)
+        assertEquals("listed while its BLE link is up and it still announces", 1, roster.listed(ANYA))
+        assertEquals(listOf(PeerLink.BLE), roster.peers().single().links)
+        // Control: once its link is down, a relayed copy does not bring it back.
+        roster.onDisconnected(BLE)
+        roster.hear(announce(ANYA, 2, NODE, PeerLink.TCP), T0 + NEARBY_LIFETIME_MS * 2)
+        assertEquals("listed after its link went down", 0, roster.listed(ANYA))
     }
 }

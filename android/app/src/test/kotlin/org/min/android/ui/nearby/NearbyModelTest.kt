@@ -36,6 +36,7 @@ class NearbyModelTest {
             contacts = setOf(vera, misha, anna, blockedPeer),
             blocked = setOf(blockedPeer),
             nearby = listOf(NearbyPeer(misha, "Миша", listOf(PeerLink.BLE))),
+            far = emptySet(),
             chats = listOf(
                 ChatPreview(vera, "Вера, работа", "", 1_700_000_000_000L, 0),
                 ChatPreview(anna, "Аня", "", 0L, 0),
@@ -50,9 +51,34 @@ class NearbyModelTest {
         )
     }
 
+    /** TASK-410: a contact heard only through the network is online, not nearby. */
+    @Test
+    fun a_contact_heard_through_a_node_is_far_and_a_neighbour_stays_near() {
+        val rows = contactRows(
+            contacts = setOf(anna, misha, vera),
+            blocked = emptySet(),
+            nearby = listOf(NearbyPeer(misha, "Миша", listOf(PeerLink.WIFI))),
+            far = setOf(anna, misha),
+            chats = listOf(ChatPreview(anna, "Аня", "", 0L, 0), ChatPreview(vera, "Вера", "", 5L, 0)),
+            query = "",
+        )
+        assertEquals(
+            listOf(Presence.Far, Presence.Away(5L), Presence.Near(listOf(PeerLink.WIFI))),
+            rows.map { it.presence },
+        )
+    }
+
+    @Test
+    fun the_chat_header_reads_the_same_presence_as_the_contacts_pane() {
+        val nearby = listOf(NearbyPeer(misha, "Миша", listOf(PeerLink.BLE)))
+        assertEquals(Presence.Far, presenceOf(anna, nearby, far = setOf(anna), lastMs = 0L))
+        assertEquals(Presence.Near(listOf(PeerLink.BLE)), presenceOf(misha, nearby, far = setOf(misha), lastMs = 0L))
+        assertEquals(Presence.Away(7L), presenceOf(vera, nearby, far = setOf(anna), lastMs = 7L))
+    }
+
     @Test
     fun a_contact_with_no_row_and_no_announce_shows_its_address_prefix() {
-        val rows = contactRows(setOf(vera), emptySet(), emptyList(), emptyList(), query = "")
+        val rows = contactRows(setOf(vera), emptySet(), emptyList(), emptySet(), emptyList(), query = "")
         assertEquals(listOf(vera.take(8)), rows.map { it.name })
     }
 
@@ -62,6 +88,7 @@ class NearbyModelTest {
             contacts = setOf(anna, vera),
             blocked = emptySet(),
             nearby = emptyList(),
+            far = emptySet(),
             chats = listOf(ChatPreview(anna, "Аня", "", 0L, 0), ChatPreview(vera, "Вера, работа", "", 0L, 0)),
             query = "  РАБ ",
         )

@@ -38,8 +38,24 @@ import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.MenuCheck
 import org.min.android.ui.components.MenuIcon
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.nearby.Presence
 import org.min.android.ui.theme.minColors
 import kotlinx.coroutines.launch
+
+/**
+ * TASK-410: the status line under the peer's name. A peer heard nearby or a
+ * contact heard through the network says where it is; otherwise the line
+ * says how this phone is connected.
+ */
+internal fun chatStatusRes(conn: ConnStatus, presence: Presence): Int = when (presence) {
+    is Presence.Near -> R.string.nearby_presence_near
+    Presence.Far -> R.string.nearby_presence_far
+    is Presence.Away -> when (conn) {
+        ConnStatus.CONNECTED -> R.string.chat_conn_online
+        ConnStatus.CONNECTING -> R.string.chat_conn_connecting
+        ConnStatus.OFFLINE -> R.string.chat_conn_offline
+    }
+}
 
 /**
  * FT-QR-STARTCHAT-CRASH: chat header extracted from [ChatScreen]. State
@@ -58,6 +74,8 @@ internal fun ChatHeader(
     peerStatus: String?,
     verified: Boolean,
     conn: ConnStatus,
+    /** TASK-410: where the peer is heard; [Presence.Away] shows the link status. */
+    presence: Presence,
     isPeerTyping: Boolean,
     /// ONBOARD-PQ-BOUND-NOT-IN-UI: the peer acquaintance state.
     /// `null` — not read yet (first frame), or this is the Saved chat.
@@ -177,7 +195,7 @@ internal fun ChatHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
-                val statusColor = when (conn) {
+                val statusColor = when (if (presence is Presence.Away) conn else ConnStatus.CONNECTED) {
                     ConnStatus.CONNECTED -> MaterialTheme.minColors.okInk
                     ConnStatus.CONNECTING -> MaterialTheme.minColors.text2
                     ConnStatus.OFFLINE -> MaterialTheme.colorScheme.error
@@ -193,13 +211,7 @@ internal fun ChatHeader(
                             .background(statusColor),
                     )
                     Text(
-                        stringResource(
-                            when (conn) {
-                                ConnStatus.CONNECTED -> R.string.chat_conn_online
-                                ConnStatus.CONNECTING -> R.string.chat_conn_connecting
-                                ConnStatus.OFFLINE -> R.string.chat_conn_offline
-                            },
-                        ),
+                        stringResource(chatStatusRes(conn, presence)),
                         color = statusColor,
                         style = MaterialTheme.typography.labelMedium,
                     )

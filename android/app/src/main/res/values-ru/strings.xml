@@ -879,6 +879,7 @@
     <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>
     <string name="nearby_contacts_none_found">Никого с таким именем</string>
     <string name="nearby_presence_near">рядом</string>
+    <string name="nearby_presence_far">в сети · через узел</string>
     <string name="nearby_presence_away">не видно</string>
     <string name="nearby_presence_away_since">не видно · %1$s</string>
     <string name="nearby_presence_near_via">рядом · %1$s</string>

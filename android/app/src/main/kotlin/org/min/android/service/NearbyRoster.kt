@@ -47,6 +47,15 @@ const val NEARBY_SWEEP_MS: Long = 30_000L
  * when every link it was heard on went down or fell silent for
  * [NEARBY_LIFETIME_MS]. Nothing here goes on the wire.
  *
+ * TASK-410: a relayed copy does two things more. It refreshes the links a
+ * listed neighbour still has: the core passes one copy of an announce and
+ * drops the rest, so when the copy through a node wins, the neighbour's own
+ * card never arrives, and his link being up is what says he is still here.
+ * And it keeps a *contact* as heard through the network ([farKeys]): online,
+ * not nearby, until the link it came over goes down or its lifetime passes.
+ * A stranger heard that way is kept nowhere (decision 2026-10-19,
+ * option "a"): the list grows with the contacts, not with the network.
+ *
  * Not thread-safe: the owner calls it from one thread (Main in [NodeViewModel]).
  */
 class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
@@ -57,20 +66,38 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
 
     private val heard = linkedMapOf<String, Heard>()
 
+    /** TASK-410: contacts heard through the network, by the links they came over. */
+    private val far = linkedMapOf<String, Heard>()
+
     /** The hashes listed now. */
     val keys: Set<String> get() = heard.keys
 
     /** The name a listed peer announced, `null` if it is not listed. */
     fun nameOf(hash: String): String? = heard[hash]?.name
 
-    /** Lists or refreshes the announcer when this copy came straight from it. */
-    fun onAnnounce(ev: NodeEvent.AnnounceReceived, name: String, nowMs: Long) {
-        if (ev.hops.toInt() != 0 || ev.link == PeerLink.TCP) return
-        val links = heard[ev.destinationHashHex]?.links.orEmpty()
-        heard[ev.destinationHashHex] = Heard(name, links + (linkKey(ev.heardFrom) to Link(ev.link, nowMs)))
+    /** TASK-410: contacts online through the network and not nearby now. */
+    val farKeys: Set<String> get() = far.keys - heard.keys
+
+    /** Whether [hash] is nearby or a contact online through the network. */
+    fun isHeard(hash: String): Boolean = hash in heard || hash in far
+
+    /**
+     * Lists or refreshes the announcer when this copy came straight from it;
+     * otherwise refreshes the links it is listed on and, for a contact
+     * ([isContact]), keeps it as heard through the network.
+     */
+    fun onAnnounce(ev: NodeEvent.AnnounceReceived, name: String, nowMs: Long, isContact: Boolean = false) {
+        val hash = ev.destinationHashHex
+        val link = linkKey(ev.heardFrom) to Link(ev.link, nowMs)
+        if (ev.hops.toInt() == 0 && ev.link != PeerLink.TCP) {
+            heard[hash] = Heard(name, heard[hash]?.links.orEmpty() + link)
+            return
+        }
+        heard[hash]?.let { h -> heard[hash] = Heard(h.name, h.links.mapValues { (_, l) -> Link(l.kind, nowMs) }) }
+        if (isContact) far[hash] = Heard(name, far[hash]?.links.orEmpty() + link)
     }
 
-    /** A transport link went down; `true` if a listed peer lost it. */
+    /** A transport link went down; `true` if a listed or far peer lost it. */
     fun onDisconnected(addr: String): Boolean = dropLinks { key, _ -> key == linkKey(addr) }
 
     /** Drops links not heard for the lifetime; `true` if the list changed. */
@@ -78,18 +105,25 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
 
     fun remove(hash: String) {
         heard.remove(hash)
+        far.remove(hash)
     }
 
-    fun clear() = heard.clear()
+    fun clear() {
+        heard.clear()
+        far.clear()
+    }
 
     /** The listed peers, each with its links, Wi-Fi first. */
     fun peers(): List<NearbyPeer> = heard.map { (hash, h) ->
         NearbyPeer(hash, h.name, h.links.values.map { it.kind }.distinct().sortedBy { LINK_ORDER.indexOf(it) })
     }
 
-    private fun dropLinks(gone: (String, Link) -> Boolean): Boolean {
+    private fun dropLinks(gone: (String, Link) -> Boolean): Boolean =
+        dropLinks(heard, gone) or dropLinks(far, gone)
+
+    private fun dropLinks(from: MutableMap<String, Heard>, gone: (String, Link) -> Boolean): Boolean {
         var changed = false
-        val each = heard.entries.iterator()
+        val each = from.entries.iterator()
         while (each.hasNext()) {
             val entry = each.next()
             val kept = entry.value.links.filterNot { (key, link) -> gone(key, link) }
@@ -103,12 +137,7 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
     private companion object {
         val LINK_ORDER = listOf(PeerLink.WIFI, PeerLink.BLE)
 
-        /**
-         * AutoInterface names a departed peer with scope 0 (the peer has left
-         * its table, `min_transport::transport`), so a Wi-Fi link is matched
-         * by its address without the scope.
-         */
-        fun linkKey(addr: String): String =
-            if (addr.startsWith("udp://")) addr.substringBefore('%') else addr
+        /** A Wi-Fi link is matched by its address without the scope: [peerLinkKey]. */
+        fun linkKey(addr: String): String = peerLinkKey(addr)
     }
 }

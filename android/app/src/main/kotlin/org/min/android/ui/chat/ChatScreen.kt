@@ -65,6 +65,7 @@ import org.min.android.policy.saveOutOfChatAllowed
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
+import org.min.android.ui.nearby.presenceOf
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
@@ -322,6 +323,7 @@ fun ChatScreen(
             peerStatus = peerStatus,
             verified = verified,
             conn = connStatusOf(ui.peers.size, ui.nodeRunning),
+            presence = presenceOf(peerHashHex, ui.nearby, ui.farContacts, lastMs = 0L),
             // Unit 14: the "no-typing" toggle is mutual — when it is switched off,
             // the person does not see the other side's indicator either. It is read on every
             // recomposition: the setting lives on a neighbouring screen, and by the time

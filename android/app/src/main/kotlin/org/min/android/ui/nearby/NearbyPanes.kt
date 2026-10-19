@@ -122,12 +122,13 @@ internal fun ContactsPane(
     contacts: Set<String>,
     blocked: Set<String>,
     nearby: List<NearbyPeer>,
+    far: Set<String>,
     chats: List<ChatPreview>,
     onOpenChat: (String, String) -> Unit,
 ) {
     // Not saveable: a query is content (PlaintextUiStatePolicyTest).
     var query by remember { mutableStateOf("") }
-    val rows = contactRows(contacts, blocked, nearby, chats, query)
+    val rows = contactRows(contacts, blocked, nearby, far, chats, query)
     Column(modifier = Modifier.fillMaxSize()) {
         SearchField(query = query, onQuery = { query = it })
         LazyColumn(modifier = Modifier.weight(1f)) {
@@ -161,6 +162,7 @@ private fun presenceLabel(presence: Presence): String = when (presence) {
     is Presence.Near -> linkLabel(presence.links)
         ?.let { stringResource(R.string.nearby_presence_near_via, it) }
         ?: stringResource(R.string.nearby_presence_near)
+    Presence.Far -> stringResource(R.string.nearby_presence_far)
     is Presence.Away -> if (presence.lastMs > 0L) {
         val stamp = rowStamp(LocalContext.current, rememberClockFormat(), presence.lastMs, System.currentTimeMillis())
         stringResource(R.string.nearby_presence_away_since, stamp)
@@ -424,6 +426,7 @@ private fun ContactsPanePreview() {
             contacts = setOf("a3f91c278e40aa01", "c1d2e3f4a5b6c7d8", "e9f8a7b6c5d4e3f2"),
             blocked = emptySet(),
             nearby = listOf(NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.BLE))),
+            far = setOf("e9f8a7b6c5d4e3f2"),
             chats = listOf(
                 ChatPreview("c1d2e3f4a5b6c7d8", "Екатерина Константинопольская", "", 1_700_000_000_000L, 0),
             ),
