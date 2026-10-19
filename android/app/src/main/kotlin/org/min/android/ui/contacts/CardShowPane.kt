@@ -44,6 +44,7 @@ import org.min.android.R
 import org.min.android.qr.IntroQr
 import org.min.android.ui.components.AnimatedQr
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.copyPulse
 import org.min.android.ui.components.rememberCopyFeedback
 import org.min.android.ui.identity.IdentityUi
 import org.min.android.ui.nfc.NfcNotice
@@ -140,7 +141,7 @@ internal fun CardShowPane(
             MinIcons.Link,
             if (feedback.shown) stringResource(R.string.card_link_copied) else stringResource(R.string.card_link),
             onLink,
-            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            Modifier.weight(1f).copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 }

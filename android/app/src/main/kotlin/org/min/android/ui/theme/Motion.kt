@@ -22,6 +22,12 @@ object MinMotion {
     /** One expansion of the Nearby radar ring (`.radar::before`, 1400 ms). */
     const val RADAR_MS = 1400
 
+    /** One half of a tap acknowledgement pulse (TASK-416): rise, then fall. */
+    const val TAP_MS = 120
+
     /** Easing-standard tween of [STATE_MS]; no overshoot. */
     fun <T> state(): FiniteAnimationSpec<T> = tween(STATE_MS)
+
+    /** Easing-standard tween of [TAP_MS]; no overshoot. */
+    fun <T> tap(): FiniteAnimationSpec<T> = tween(TAP_MS)
 }

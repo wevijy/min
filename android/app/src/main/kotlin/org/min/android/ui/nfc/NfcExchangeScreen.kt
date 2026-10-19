@@ -42,6 +42,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.nfc.NfcState
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.copyPulse
 import org.min.android.ui.components.rememberCopyFeedback
 import org.min.android.ui.nearby.shortId
 import org.min.android.ui.theme.minColors
@@ -268,7 +269,7 @@ internal fun NfcNoticeRow(notice: NfcNotice, onOpenChat: (String, String) -> Uni
                     } else {
                         stringResource(R.string.intro_link_copied)
                     },
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    modifier = Modifier.copyPulse(feedback).semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
         }
