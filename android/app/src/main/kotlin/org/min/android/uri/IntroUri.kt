@@ -14,14 +14,12 @@ import java.util.Base64
  * `java.net.URI` + `java.util.Base64`, NOT `android.net.Uri` and NOT
  * `android.util.Base64` — both Android classes answer "stub!" in unit tests.
  *
- * **Why it exists when there is already a QR.** A QR carries only the address and name
- * ([ContactUri]),
- * so "showed the QR, walked off, writing" works only while the peer is nearby.
- * A contact card carries the key material in full, and it does not fit into a QR:
+ * **Why it exists when there is already a QR.** The QR card ([org.min.android.qr.IntroQr])
+ * carries the same card, but as a sequence of frames for a camera nearby. A card is
  * 7058 B + up to 64 B of name (`INTRO_CARD_FIXED_LEN`,
- * `crates/min-node/src/pq_bundle_session.rs:622`) against the 2953 B ceiling of
- * a QR v40 in binary/L. Base64url inflates this to ~9.5k characters — too many
- * for a picture, fine for "copy and send".
+ * `crates/min-node/src/pq_bundle_session.rs:622`), over the 2953 B ceiling of one
+ * QR v40 in binary/L. Base64url inflates it to ~9.5k characters, which is fine for
+ * "copy and send" to someone who is not nearby.
  *
  * ⚠️ **The card is not verified by this class.** Here there is only transport: URI → bytes
  * and back. The magic, the version, the lengths, both signatures, and the fact that the

@@ -326,9 +326,8 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
      * ONBOARD-1: the same card, but the carrier is a text link.
      *
      * A link is needed where a tap is unavailable: one of the two has no NFC,
-     * or the introduction happens not nearby at all. A QR does not fit here — the card
-     * (7058 B + up to 64 B of name) does not fit into it: the v40 ceiling in binary/L is
-     * 2953 B.
+     * or the introduction happens not nearby at all. The animated QR card ([IntroQr])
+     * also carries the whole card, but only to a camera that is nearby.
      *
      * The material in the link is public: the same as what goes out in the announce. So the
      * clipboard here is not the same as the recovery phrase.
