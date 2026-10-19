@@ -869,6 +869,10 @@
     <string name="nearby_presence_near">nearby</string>
     <string name="nearby_presence_away">not visible</string>
     <string name="nearby_presence_away_since">not visible · %1$s</string>
+    <string name="nearby_presence_near_via">nearby · %1$s</string>
+    <string name="nearby_link_wifi" translatable="false">Wi-Fi</string>
+    <string name="nearby_link_ble" translatable="false">Bluetooth</string>
+    <string name="nearby_label_separator" translatable="false">" · "</string>
     <string name="nearby_add_contact">Add contact</string>
     <string name="nearby_menu_close">Close menu</string>
     <string name="nearby_menu_my_qr">My QR</string>

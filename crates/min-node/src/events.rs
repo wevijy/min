@@ -101,6 +101,15 @@ pub enum NodeEvent {
         identity_hash: Option<[u8; ADDRESS_LEN]>,
         /// Reference RNS app_data — usually the node name in UTF-8.
         app_data: Vec<u8>,
+        /// TASK-406: relays this copy passed through, as it arrived; `0` =
+        /// heard from the announcer itself. Every relay and every path answer
+        /// from a table adds one (`relay::prepare_relayed_announce`). Not
+        /// signed, so it says how the copy came, not who may be trusted.
+        hops: u8,
+        /// TASK-406: the neighbour the copy came from. With `hops == 0` it
+        /// is the announcer's own link, so its `PeerDisconnected` ends the
+        /// peer's presence on Nearby.
+        from: PeerAddr,
     },
     /// A received LXMF message (for us). `verified=true` means the sender's Ed25519
     /// signature was confirmed via the known PathTable.

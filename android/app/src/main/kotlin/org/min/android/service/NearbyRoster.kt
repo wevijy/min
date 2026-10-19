@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.PeerLink
+
+/** A Min node's announce interval: `DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`. */
+private const val ANNOUNCE_INTERVAL_MS = 240_000L
+
+/** Its widest slide either way: `SELF_ANNOUNCE_JITTER_PERCENT`. */
+private const val ANNOUNCE_JITTER_PERCENT = 10L
+
+/** Widest announce gaps a neighbour still there may leave in a row. */
+private const val ANNOUNCE_GAPS_TOLERATED = 2L
+
+/**
+ * TASK-406: how long a neighbour stays on Nearby after its last card, when no
+ * disconnect took it off sooner.
+ *
+ * A Min node announces itself every 240 s ± 10 %
+ * (`DEFAULT_SELF_ANNOUNCE_INTERVAL_SECS`, `SELF_ANNOUNCE_JITTER_PERCENT`), so a
+ * neighbour still there is heard again within 264 s. Two such gaps let one
+ * card lost on a busy radio pass without the neighbour blinking out. A
+ * neighbour that walks away leaves sooner, by its link: an AutoInterface
+ * peer is dropped 22 s after its last beacon, a BLE peer when its connection
+ * goes. The lifetime is the backstop for a link that stays up while its
+ * owner no longer announces on it.
+ */
+const val NEARBY_LIFETIME_MS: Long =
+    ANNOUNCE_GAPS_TOLERATED * ANNOUNCE_INTERVAL_MS * (100 + ANNOUNCE_JITTER_PERCENT) / 100
+
+/**
+ * How often the owner runs [NearbyRoster.expire]: a silent neighbour leaves
+ * at most this late past its lifetime, a small slice of it.
+ */
+const val NEARBY_SWEEP_MS: Long = 30_000L
+
+/**
+ * TASK-406: who Nearby lists. Before it every verified announce heard in the
+ * session was listed and stayed until the last transport stopped, so a
+ * network behind a TCP node flooded the list and a neighbour who left never
+ * did.
+ *
+ * Listed: a peer whose own card came straight over a Wi-Fi (AutoInterface)
+ * or BLE link — `hops == 0`, not TCP. A relayed copy or a TCP node is not a
+ * person nearby; it neither adds a peer nor takes one away. A peer leaves
+ * when every link it was heard on went down or fell silent for
+ * [NEARBY_LIFETIME_MS]. Nothing here goes on the wire.
+ *
+ * Not thread-safe: the owner calls it from one thread (Main in [NodeViewModel]).
+ */
+class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
+
+    private class Link(val kind: PeerLink, val heardAtMs: Long)
+
+    private class Heard(val name: String, val links: Map<String, Link>)
+
+    private val heard = linkedMapOf<String, Heard>()
+
+    /** The hashes listed now. */
+    val keys: Set<String> get() = heard.keys
+
+    /** The name a listed peer announced, `null` if it is not listed. */
+    fun nameOf(hash: String): String? = heard[hash]?.name
+
+    /** Lists or refreshes the announcer when this copy came straight from it. */
+    fun onAnnounce(ev: NodeEvent.AnnounceReceived, name: String, nowMs: Long) {
+        if (ev.hops.toInt() != 0 || ev.link == PeerLink.TCP) return
+        val links = heard[ev.destinationHashHex]?.links.orEmpty()
+        heard[ev.destinationHashHex] = Heard(name, links + (linkKey(ev.heardFrom) to Link(ev.link, nowMs)))
+    }
+
+    /** A transport link went down; `true` if a listed peer lost it. */
+    fun onDisconnected(addr: String): Boolean = dropLinks { key, _ -> key == linkKey(addr) }
+
+    /** Drops links not heard for the lifetime; `true` if the list changed. */
+    fun expire(nowMs: Long): Boolean = dropLinks { _, link -> nowMs - link.heardAtMs >= lifetimeMs }
+
+    fun remove(hash: String) {
+        heard.remove(hash)
+    }
+
+    fun clear() = heard.clear()
+
+    /** The listed peers, each with its links, Wi-Fi first. */
+    fun peers(): List<NearbyPeer> = heard.map { (hash, h) ->
+        NearbyPeer(hash, h.name, h.links.values.map { it.kind }.distinct().sortedBy { LINK_ORDER.indexOf(it) })
+    }
+
+    private fun dropLinks(gone: (String, Link) -> Boolean): Boolean {
+        var changed = false
+        val each = heard.entries.iterator()
+        while (each.hasNext()) {
+            val entry = each.next()
+            val kept = entry.value.links.filterNot { (key, link) -> gone(key, link) }
+            if (kept.size == entry.value.links.size) continue
+            changed = true
+            if (kept.isEmpty()) each.remove() else entry.setValue(Heard(entry.value.name, kept))
+        }
+        return changed
+    }
+
+    private companion object {
+        val LINK_ORDER = listOf(PeerLink.WIFI, PeerLink.BLE)
+
+        /**
+         * AutoInterface names a departed peer with scope 0 (the peer has left
+         * its table, `min_transport::transport`), so a Wi-Fi link is matched
+         * by its address without the scope.
+         */
+        fun linkKey(addr: String): String =
+            if (addr.startsWith("udp://")) addr.substringBefore('%') else addr
+    }
+}

@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.min.android.service.NearbyPeer
 import org.min.android.ui.chat.ChatPreview
+import uniffi.min_ffi.PeerLink
 
 /**
  * TASK-396: the Nearby tab splits the heard peers into contacts ("Message")
@@ -34,7 +35,7 @@ class NearbyModelTest {
         val rows = contactRows(
             contacts = setOf(vera, misha, anna, blockedPeer),
             blocked = setOf(blockedPeer),
-            nearby = listOf(NearbyPeer(misha, "Миша")),
+            nearby = listOf(NearbyPeer(misha, "Миша", listOf(PeerLink.BLE))),
             chats = listOf(
                 ChatPreview(vera, "Вера, работа", "", 1_700_000_000_000L, 0),
                 ChatPreview(anna, "Аня", "", 0L, 0),
@@ -44,7 +45,7 @@ class NearbyModelTest {
 
         assertEquals(listOf("Аня", "Вера, работа", "Миша"), rows.map { it.name })
         assertEquals(
-            listOf(Presence.Away(0L), Presence.Away(1_700_000_000_000L), Presence.Near),
+            listOf(Presence.Away(0L), Presence.Away(1_700_000_000_000L), Presence.Near(listOf(PeerLink.BLE))),
             rows.map { it.presence },
         )
     }

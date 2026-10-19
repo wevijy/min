@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +60,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(NodeUiState())
     val state: StateFlow<NodeUiState> = _state.asStateFlow()
 
-    private val nearbyMap = linkedMapOf<String, NearbyPeer>()
+    private val nearbyRoster = NearbyRoster()
     private val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
     private val chatMap = linkedMapOf<String, ChatPreview>()
     // `PROP-ACK-MVP`: in-memory mirror of `propagationNodeStore`, hydrated at
@@ -107,12 +108,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Transports: the Wi-Fi, BLE and TCP node set, endpoint hints (TASK-323). */
-    val transport = TransportActions(getApplication(), viewModelScope, _state, nearbyMap)
+    val transport = TransportActions(getApplication(), viewModelScope, _state, nearbyRoster)
 
     /** Contact labels, pins, mutes, blocks and forgetting (TASK-323). */
     val contacts = ContactActions(
         getApplication(), viewModelScope, _state, contactStore, chatPinStore, chatMuteStore,
-        nearbyMap, msgMap, chatMap, ::publish, ::nameFor, { loadHistory(only = it) },
+        nearbyRoster, msgMap, chatMap, ::publish, ::nameFor, { loadHistory(only = it) },
     )
 
     /** 1:1 sends, edits, notes, read marks, search and attachments (TASK-323). */
@@ -267,6 +268,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // file edit.
                 refreshConfigFallback()
                 binder.events.collect { ev -> reduce(ev) }
+            }
+        }
+        // TASK-406: a neighbour whose link stays up but who went silent
+        // leaves Nearby a lifetime after its last card. Main, as `reduce`.
+        viewModelScope.launch {
+            while (true) {
+                delay(NEARBY_SWEEP_MS)
+                if (nearbyRoster.expire(System.currentTimeMillis())) publish()
             }
         }
         // NET-RENDEZVOUS item 3: a separate coroutine — `binder.events.collect`
@@ -597,7 +606,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(peerAvatars = it.peerAvatars + avatars) }
             }
             // items are already sorted by timestamp ASC (FFI).
-            // PROD-ANDROID-CONC: mutations of msgMap/chatMap/nearbyMap (and reads of them
+            // PROD-ANDROID-CONC: mutations of msgMap/chatMap/nearbyRoster (and reads of them
             // in nameFor) must run on Main — otherwise a race with reduce(), which
             // lives on Main (viewModelScope default). The FFI history() stays on
             // IO above; we arrive here already with the ready `items`.
@@ -629,7 +638,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (hash.equals(myDestHashHex, ignoreCase = true)) {
             getApplication<Application>().getString(R.string.saved_title)
         } else {
-            nearbyMap[hash]?.name
+            nearbyRoster.nameOf(hash)
                 ?: contactStore.nameFor(hash)
                 ?: contactStore.cachedName(hash) // FT-net3 bug-3a: survives a restart
                 ?: chatMap[hash]?.name
@@ -639,7 +648,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun publish() {
         _state.update {
             it.copy(
-                nearby = nearbyMap.values.toList(),
+                nearby = nearbyRoster.peers(),
                 chats = chatMap.values.sortedByDescending { c -> c.lastMs },
                 messages = msgMap.mapValues { e -> e.value.toList() },
             )
@@ -650,8 +659,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         when (ev) {
             is NodeEvent.PeerConnected ->
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
-            is NodeEvent.PeerDisconnected ->
+            is NodeEvent.PeerDisconnected -> {
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
+                // TASK-406: a neighbour whose link went leaves Nearby at once.
+                if (nearbyRoster.onDisconnected(ev.addr)) publish()
+            }
             is NodeEvent.AnnounceReceived -> {
                 val name = ev.appData.ifBlank { ev.destinationHashHex.take(8) }
                 // FT-net3 bug-3a: persist the real announce name (not the hex
@@ -663,7 +675,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Blank (the peer set none / legacy announce) → setCachedStatus clears the
                 // key. It is read to show under the peer's name.
                 contactStore.setCachedStatus(ev.destinationHashHex, ev.statusText)
-                nearbyMap[ev.destinationHashHex] = NearbyPeer(ev.destinationHashHex, name)
+                nearbyRoster.onAnnounce(ev, name, System.currentTimeMillis())
                 chatMap.putIfAbsent(
                     ev.destinationHashHex,
                     ChatPreview(ev.destinationHashHex, name, "", 0L, 0),

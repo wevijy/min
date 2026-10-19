@@ -111,7 +111,7 @@ use event_convert::*;
 pub use events::{
     Attachment, BleOutboundChunk, ChannelPostInfo, DiscoveredChannelInfo, FfiProofKind,
     FfiRosterPolicy, FfiRosterRole, FileRefusal, FileTransferStatus, FileUploadStatus,
-    GroupMemberRole, LinkRole, NodeEvent, ReactionSide, RosterCreatedInfo, RosterInfo,
+    GroupMemberRole, LinkRole, NodeEvent, PeerLink, ReactionSide, RosterCreatedInfo, RosterInfo,
     RosterMemberInfo, RosterPostOutcome, SendStatus,
 };
 use history::*;

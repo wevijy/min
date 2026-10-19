@@ -65,6 +65,8 @@ fn announce_received_still_converts_to_its_own_variant() {
         destination_hash,
         identity_hash: None,
         app_data: Vec::new(),
+        hops: 0,
+        from: TransportAddr::Ble([0x33; ADDRESS_LEN]),
     };
     let ev = convert_core_event(core).expect("AnnounceReceived has an FFI mirror");
     assert!(
@@ -85,6 +87,8 @@ fn endpoint_hint_reaches_the_announce_event() {
         destination_hash: [0x22u8; ADDRESS_LEN],
         identity_hash: None,
         app_data: min_node::profile::encode_with_endpoint("node", "", None, Some(&hint)),
+        hops: 0,
+        from: TransportAddr::Tcp("192.0.2.1:4242".parse().unwrap()),
     };
     match convert_core_event(core) {
         Some(NodeEvent::AnnounceReceived { endpoint, .. }) => assert_eq!(
@@ -95,5 +99,77 @@ fn endpoint_hint_reaches_the_announce_event() {
             })
         ),
         other => panic!("expected AnnounceReceived, got {other:?}"),
+    }
+}
+
+/// TASK-406: the announce event names how its copy came — the hop count as
+/// it arrived, the neighbour in the `PeerConnected` format, and the kind of
+/// that neighbour's link — and the link's `PeerDisconnected` names the same
+/// neighbour. AutoInterface reports a departed peer with scope 0
+/// (`min_transport::transport`, the peer is gone from `live_peers`), so the
+/// two Wi-Fi strings differ in the scope alone; Android matches without it.
+#[test]
+fn announce_event_carries_hops_and_the_link_it_came_over() {
+    let ble = [0x44u8; ADDRESS_LEN];
+    let wifi: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+    let tcp: std::net::SocketAddr = "192.0.2.1:4242".parse().unwrap();
+    let ble_url = format!("ble://{}", hex::encode(ble));
+    let arms = [
+        (
+            0,
+            TransportAddr::Ble(ble),
+            TransportAddr::Ble(ble),
+            PeerLink::Ble,
+            ble_url.clone(),
+            ble_url,
+        ),
+        (
+            0,
+            TransportAddr::Udp {
+                addr: wifi,
+                scope_id: 3,
+            },
+            TransportAddr::Udp {
+                addr: wifi,
+                scope_id: 0,
+            },
+            PeerLink::Wifi,
+            "udp://[fe80::1%3]".to_string(),
+            "udp://[fe80::1%0]".to_string(),
+        ),
+        (
+            2,
+            TransportAddr::Tcp(tcp),
+            TransportAddr::Tcp(tcp),
+            PeerLink::Tcp,
+            "tcp://192.0.2.1:4242".to_string(),
+            "tcp://192.0.2.1:4242".to_string(),
+        ),
+    ];
+    for (hops, from, gone, want_link, want_from, want_gone) in arms {
+        let core = CoreEvent::AnnounceReceived {
+            destination_hash: [0x22u8; ADDRESS_LEN],
+            identity_hash: None,
+            app_data: Vec::new(),
+            hops,
+            from,
+        };
+        match convert_core_event(core) {
+            Some(NodeEvent::AnnounceReceived {
+                hops: got_hops,
+                heard_from,
+                link,
+                ..
+            }) => {
+                assert_eq!(got_hops, hops);
+                assert_eq!(link, want_link);
+                assert_eq!(heard_from, want_from);
+            }
+            other => panic!("expected AnnounceReceived, got {other:?}"),
+        }
+        match convert_core_event(CoreEvent::PeerDisconnected { addr: gone }) {
+            Some(NodeEvent::PeerDisconnected { addr }) => assert_eq!(addr, want_gone),
+            other => panic!("expected PeerDisconnected, got {other:?}"),
+        }
     }
 }

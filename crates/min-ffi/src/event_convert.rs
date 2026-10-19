@@ -274,6 +274,8 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             destination_hash,
             identity_hash,
             app_data,
+            hops,
+            from,
         } => {
             // MSGR-PROFILE: app_data — profile-v1 (name+status) or legacy
             // plain-name; decode tells them apart by tag and falls back.
@@ -287,6 +289,9 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
                     node_key_hex: hex::encode(hint.node_key),
                     addr: hint.addr.to_string(),
                 }),
+                hops,
+                heard_from: fmt_transport_addr(&from),
+                link: PeerLink::from(&from),
             }
         }
         CoreEvent::LxmfReceived {

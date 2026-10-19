@@ -516,6 +516,8 @@ pub(super) async fn on_announce<T: Transport>(
                 destination_hash: outcome.destination_hash,
                 identity_hash: outcome.identity_hash,
                 app_data: outcome.app_data,
+                hops: announce.hops,
+                from,
             },
         );
     }
