@@ -29,7 +29,11 @@ import java.io.ByteArrayOutputStream
  * pick another picture. After the truecolour rungs come 16-colour palette rungs
  * ([IndexedPng]), the last of which is sized from the cap so that its worst case fits:
  * at 208 B that is 11×11, ≤ 205 B for ANY pixels (arithmetic in [IndexedPng]). The first
- * rung that fits wins, so a frame that fitted before keeps the same bytes.
+ * rung that fits wins: truecolour over palette, the larger side over the smaller.
+ *
+ * Device measurement (emulator `min_test`, API 35, 2026-10-19): three camera photos
+ * (3300×4598, 4640×3472 ×2) miss every truecolour rung (12×12 → 252–301 B) and land on
+ * the 12×12 palette rung (194–207 B); 512×512 noise lands there too (188 B).
  */
 private val TRUECOLOR_SIDES = intArrayOf(24, 20, 16, 12)
 
@@ -85,7 +89,13 @@ fun encodeAvatar(source: ByteArray, capBytes: Int): AvatarEncoding {
 
 /** [square] scaled to [side] and flattened onto an opaque RGB_565 frame. */
 private fun opaqueScaled(square: Bitmap, side: Int): Bitmap {
-    val scaled = Bitmap.createScaledBitmap(square, side, side, true)
+    // Halve first: one bilinear step from ~1000 px to 12 px samples a handful of source
+    // pixels and keeps their noise, which deflate cannot squeeze.
+    var current = square
+    while (current.width / 2 >= side) {
+        current = Bitmap.createScaledBitmap(current, current.width / 2, current.height / 2, true)
+    }
+    val scaled = Bitmap.createScaledBitmap(current, side, side, true)
     val opaque = Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565)
     Canvas(opaque).drawBitmap(scaled, 0f, 0f, null)
     return opaque
