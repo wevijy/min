@@ -631,7 +631,7 @@
     <string name="nfc_running_title">Держите телефоны рядом</string>
     <string name="nfc_running_body">Контакты идут в обе стороны за одно касание. Экраны включены и разблокированы.</string>
     <string name="nfc_done_title">Вы в контактах друг у друга</string>
-    <string name="nfc_done_body">Обе визитки проверены, телефоны можно убрать. Напишите сразу или добавьте ещё кого-нибудь.</string>
+    <string name="nfc_done_body">Ключи сверены, телефоны можно убрать. Напишите сразу или добавьте ещё кого-нибудь.</string>
     <string name="nfc_ring_percent">%1$d%%</string>
     <string name="nfc_ring_stage">этап %1$d из %2$d</string>
     <string name="nfc_ring_done">готово</string>
@@ -651,7 +651,7 @@
     <string name="nfc_stage_state_next">впереди</string>
     <string name="nfc_cancel">Отменить</string>
     <string name="nfc_another">Ещё один</string>
-    <string name="nfc_peer_in_contacts">в контактах</string>
+    <string name="nfc_peer_verified">в контактах · ключи проверены</string>
     <string name="nfc_result_theirs_title">%1$s у вас в контактах</string>
     <string name="nfc_result_theirs_retry">Ваш контакт не успел уйти. Приложите телефоны ещё раз, чтобы вас тоже добавили.</string>
     <string name="nfc_result_theirs_old">На том телефоне старая версия Min: она только отдаёт контакт. Пусть там нажмут «Считать», и приложите телефоны ещё раз.</string>

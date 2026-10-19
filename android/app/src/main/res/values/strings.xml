@@ -624,7 +624,7 @@
     <string name="nfc_running_title">Keep the phones together</string>
     <string name="nfc_running_body">Contacts go both ways in one tap. Keep both screens on and unlocked.</string>
     <string name="nfc_done_title">You are in each other\'s contacts</string>
-    <string name="nfc_done_body">Both cards are checked, you can put the phones away. Write now or add someone else.</string>
+    <string name="nfc_done_body">Keys verified, you can put the phones away. Write now or add someone else.</string>
     <string name="nfc_ring_percent">%1$d%%</string>
     <string name="nfc_ring_stage">stage %1$d of %2$d</string>
     <string name="nfc_ring_done">done</string>
@@ -642,7 +642,7 @@
     <string name="nfc_stage_state_next">waiting</string>
     <string name="nfc_cancel">Cancel</string>
     <string name="nfc_another">Another one</string>
-    <string name="nfc_peer_in_contacts">in contacts</string>
+    <string name="nfc_peer_verified">in contacts · keys verified</string>
     <string name="nfc_result_theirs_title">%1$s is in your contacts</string>
     <string name="nfc_result_theirs_retry">Your contact did not get through. Touch the phones again so they get it too.</string>
     <string name="nfc_result_theirs_old">Their Min is an older version that only gives its contact. Have them tap “Read”, then touch the phones again.</string>

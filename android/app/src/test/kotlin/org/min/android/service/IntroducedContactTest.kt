@@ -18,8 +18,8 @@ import org.min.android.ui.nfc.CardSource
  * elsewhere (the strangers filter of channel discovery), and a link —
  * pasted or opened as `min://intro` — can come from anyone, so it lands
  * on the list only after the user's explicit "Add to contacts". A camera
- * scan the user started and an NFC tap are in person and add directly;
- * only the camera scan marks the contact verified.
+ * scan the user started and an NFC tap are in person: they add directly
+ * and mark the contact verified (NFC since the decision 2026-10-19).
  */
 class IntroducedContactTest {
 
@@ -62,13 +62,22 @@ class IntroducedContactTest {
         assertTrue(store.isVerified(bob))
     }
 
+    /** Decision 2026-10-19: a tap is in person, so it verifies like the camera. */
     @Test
-    fun an_nfc_tap_adds_without_verifying() {
+    fun an_nfc_tap_adds_and_verifies() {
         val store = ContactStore(Prefs())
 
-        assertFalse(recordIntroducedContact(store, bob, CardSource.NFC))
+        assertTrue("verified flag changed", recordIntroducedContact(store, bob, CardSource.NFC))
 
         assertEquals(setOf(bob), store.contacts())
+        assertTrue(store.isVerified(bob))
+    }
+
+    @Test
+    fun a_link_import_reports_no_verified_change() {
+        val store = ContactStore(Prefs())
+
+        assertFalse(recordIntroducedContact(store, bob, CardSource.LINK))
         assertFalse(store.isVerified(bob))
     }
 
