@@ -46,6 +46,7 @@
     <string name="profile_set_photo">Set photo</string>
     <string name="profile_clear_photo">Remove photo</string>
     <string name="profile_photo_too_big">Could not shrink this photo to fit a single packet over the mesh. Try another image</string>
+    <string name="profile_photo_unreadable">Could not open this image: its format cannot be read. Choose another photo</string>
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Chats</string>
