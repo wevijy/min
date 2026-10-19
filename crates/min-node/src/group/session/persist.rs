@@ -127,19 +127,37 @@ impl GroupRegistry {
         saved
     }
 
-    /// TASK-409: writes one group after its sender generation moved. A sent
-    /// message spends a generation, and a state on disk behind it would seal
-    /// the next message after a restart under a message key the members have
-    /// already used. A locked store is not an error (see [`GroupEntry::save`]).
+    /// TASK-409: writes one group after its sender generation moved, before
+    /// the ciphertext leaves. A sent message spends a generation, and a state
+    /// on disk behind it would seal the next message after a restart under a
+    /// message key the members have already used.
+    ///
+    /// A locked store refuses the write; the state then goes to the spool at
+    /// once rather than at the end of the turn, and with «background
+    /// delivery» off, where nothing may go to the spool, the send is refused:
+    /// a state that lives in memory only is lost with the process. That is
+    /// how a 1:1 send under a locked store behaves too.
     pub fn persist_group(
         &mut self,
         group_id: &[u8],
         store: &mut min_store::Store,
+        me: &PrivateIdentity,
+        background_delivery: bool,
+        now_ms: i64,
     ) -> Result<(), GroupRegistryError> {
         let entry = self.groups.get_mut(group_id).ok_or_else(|| {
             GroupRegistryError::Registry(format!("unknown group_id={}", hex::encode(group_id)))
         })?;
-        persist_entry(entry, group_id, store)
+        persist_entry(entry, group_id, store)?;
+        if !entry.unsaved {
+            return Ok(());
+        }
+        if !background_delivery {
+            return Err(GroupRegistryError::Store(
+                "store locked and background delivery off: the group state cannot be kept".into(),
+            ));
+        }
+        entry.journal(group_id, store, me, now_ms)
     }
 
     /// TASK-409: a self-update of our leaf in every group that has other

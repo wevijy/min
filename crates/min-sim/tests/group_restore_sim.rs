@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::Config;
+use min_node::events::SendStatus;
 use min_node::{
     node_loop, Clock, EventSink, Metrics, MetricsSnapshot, NodeCommand, NodeContext, NodeEvent,
 };
@@ -48,6 +49,9 @@ const A: usize = 0;
 const B: usize = 1;
 const C: usize = 2;
 
+/// Every node's store key, so that A can be locked (`DekLock`).
+const DEK: [u8; 32] = [0x49; 32];
+
 type Log = mpsc::UnboundedSender<(usize, NodeEvent)>;
 
 /// How A comes back.
@@ -57,6 +61,9 @@ enum Restart {
     /// On the snapshot written in place of its database, the sidecars
     /// (`-pair-secrets`, own prekeys) kept: a restore on the same device.
     SameDevice(Vec<u8>),
+    /// As `SameDevice`, and the node starts with its store locked, as an
+    /// app started in the background under its lock.
+    SameDeviceLocked(Vec<u8>),
     /// On the snapshot written at a new path, no sidecars: a new device.
     NewDevice(Vec<u8>, PathBuf),
 }
@@ -75,8 +82,13 @@ fn spawn_node(
     db: &Path,
     wall_ms: u64,
     log: &Log,
+    locked: bool,
 ) -> Node {
     let me = PrivateIdentity::from_private_bytes(&me.private_bytes());
+    let mut store = Store::open(db, Some(DEK)).unwrap();
+    if locked {
+        store.lock();
+    }
     let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     let mut config = Config::default();
     config.announce.self_interval_secs = 2;
@@ -90,7 +102,7 @@ fn spawn_node(
         me,
         my_lxmf_dest,
         my_propagation_dest: None,
-        store: Store::open(db, None).unwrap(),
+        store,
         seconds: 0,
         config,
         events_tx: Some(EventSink::test(ev_tx).with_metrics(metrics.clone())),
@@ -180,6 +192,7 @@ impl Scene {
                     &dbs[i],
                     min_sim::SIM_WALL_EPOCH_MS,
                     &log_tx,
+                    false,
                 )
             })
             .collect();
@@ -270,6 +283,33 @@ impl Scene {
         .await;
     }
 
+    /// A sends `body` and A's node refuses it, so no member gets it.
+    async fn send_refused(&mut self, gid: &[u8], body: &[u8]) {
+        let send_id = String::from_utf8_lossy(body).into_owned();
+        self.command(
+            A,
+            NodeCommand::SendGroupMessage {
+                send_id: send_id.clone(),
+                group_id: gid.to_vec(),
+                plaintext: body.to_vec(),
+            },
+        )
+        .await;
+        self.until("the refusal of the send", move |log| {
+            log.iter().any(|(w, ev)| {
+                *w == A
+                    && matches!(ev, NodeEvent::SendReceipt { send_id: id, status: SendStatus::Failed { .. } }
+                        if *id == send_id)
+            })
+        })
+        .await;
+        self.pump(Duration::from_secs(10)).await;
+        assert!(
+            !Self::got(&self.log, B, body) && !Self::got(&self.log, C, body),
+            "a refused send reached a member"
+        );
+    }
+
     /// Stop A and start it again on the same identity and the same place in
     /// the mesh, as `how` says. Returns how many rows of the group's history
     /// A's file holds when it stops and when it starts again.
@@ -281,9 +321,10 @@ impl Scene {
         let at_stop = history_of(&self.dbs[A], gid);
         self.pump(RESTORE_GAP).await;
         let from_backup = !matches!(how, Restart::Plain);
+        let locked = matches!(how, Restart::SameDeviceLocked(_));
         let db = match how {
             Restart::Plain => self.dbs[A].clone(),
-            Restart::SameDevice(bytes) => {
+            Restart::SameDevice(bytes) | Restart::SameDeviceLocked(bytes) => {
                 // What `apply_restore` does: the database and its WAL go,
                 // the snapshot takes their place; the sidecars stay.
                 for suffix in ["", "-wal", "-shm"] {
@@ -301,7 +342,7 @@ impl Scene {
         };
         if from_backup {
             // What `apply_restore` does next, on the store it opens.
-            Store::open(&db, None)
+            Store::open(&db, Some(DEK))
                 .unwrap()
                 .forget_restored_states()
                 .unwrap();
@@ -309,7 +350,7 @@ impl Scene {
         let at_start = history_of(&db, gid);
         let wall_ms = min_sim::SIM_WALL_EPOCH_MS + self.started.elapsed().as_millis() as u64;
         let iface = self.net.reattach(NodeId(A as u32));
-        let restored = spawn_node(iface, A, &self.ids[A], &db, wall_ms, &self.log_tx);
+        let restored = spawn_node(iface, A, &self.ids[A], &db, wall_ms, &self.log_tx, locked);
         self.nodes.insert(A, restored);
         (at_stop, at_start)
     }
@@ -338,7 +379,7 @@ fn db_paths(arm: &str) -> ([PathBuf; 3], PathBuf) {
 
 /// Rows of the group's history in the file at `db`.
 fn history_of(db: &Path, gid: &[u8]) -> usize {
-    let store = Store::open(db, None).unwrap();
+    let store = Store::open(db, Some(DEK)).unwrap();
     assert!(
         store.mls_group_load(gid).unwrap().is_some(),
         "the file holds the group"
@@ -429,7 +470,11 @@ async fn after_restart(
 }
 
 /// Four messages, the snapshot after the first; A comes back as `how` says.
-async fn generation_arm(arm: &str, how: impl FnOnce(Vec<u8>, PathBuf) -> Restart) {
+async fn generation_arm(
+    arm: &str,
+    locked: Option<bool>,
+    how: impl FnOnce(Vec<u8>, PathBuf) -> Restart,
+) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_ansi(false)
@@ -455,19 +500,45 @@ async fn generation_arm(arm: &str, how: impl FnOnce(Vec<u8>, PathBuf) -> Restart
         .await;
     let gid = scene.group_id();
     scene.send_and_wait(&gid, b"m1", &[B, C]).await;
-    let snapshot = min_store::db_snapshot_bytes(&dbs[A], None).unwrap();
-    for body in [b"m2", b"m3", b"m4"] {
+    let snapshot = min_store::db_snapshot_bytes(&dbs[A], Some(&DEK)).unwrap();
+    for body in [b"m2", b"m3"] {
         scene.send_and_wait(&gid, body, &[B, C]).await;
+    }
+    if let Some(background) = locked {
+        // The app locks: the store refuses every write under its key, and
+        // with «background delivery» off nothing goes to the spool either.
+        scene
+            .command(
+                A,
+                NodeCommand::SetBackgroundDelivery {
+                    enabled: background,
+                },
+            )
+            .await;
+        scene.command(A, NodeCommand::DekLock).await;
+    }
+    if locked == Some(false) {
+        // Nowhere to keep the spent generation: the send is refused.
+        scene.send_refused(&gid, b"m4").await;
+    } else {
+        scene.send_and_wait(&gid, b"m4", &[B, C]).await;
     }
     let how = how(snapshot, db_restored);
     let rotations = usize::from(!matches!(how, Restart::Plain));
+    let locked_start = matches!(how, Restart::SameDeviceLocked(_));
     let history = scene.restart_a(how, &gid).await;
+    if locked_start {
+        // A node started locked holds no group; the rotation the restore
+        // owes has to survive that run and be made by the next one.
+        scene.pump(Duration::from_secs(10)).await;
+        scene.restart_a(Restart::Plain, &gid).await;
+    }
     after_restart(scene, &gid, arm, history, rotations).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_message_after_a_restore_behind_the_sender_generation_reaches_the_members() {
-    generation_arm("generation", |s, _| Restart::SameDevice(s)).await;
+    generation_arm("generation", None, |s, _| Restart::SameDevice(s)).await;
 }
 
 /// The control: the same scene with a plain restart on the file A stopped
@@ -475,7 +546,28 @@ async fn a_message_after_a_restore_behind_the_sender_generation_reaches_the_memb
 /// arm measures that, not the backup.
 #[tokio::test(start_paused = true)]
 async fn a_message_after_a_plain_restart_reaches_the_members() {
-    generation_arm("restart", |_, _| Restart::Plain).await;
+    generation_arm("restart", None, |_, _| Restart::Plain).await;
+}
+
+/// The restart arm with the last message sent under a locked store: its
+/// spent generation reaches no disk before the stop, or only the spool.
+/// The restarted A opens the store with its key.
+#[tokio::test(start_paused = true)]
+async fn a_message_after_a_restart_from_a_locked_send_reaches_the_members() {
+    generation_arm("locked", Some(false), |_, _| Restart::Plain).await;
+}
+
+/// The generation arm with A started once under its lock before an unlocked
+/// start: the rotation is made by the unlocked one.
+#[tokio::test(start_paused = true)]
+async fn a_message_after_a_restore_and_a_locked_start_reaches_the_members() {
+    generation_arm("locked-start", None, |s, _| Restart::SameDeviceLocked(s)).await;
+}
+
+/// The same with «background delivery» on: the spool holds the state.
+#[tokio::test(start_paused = true)]
+async fn a_message_after_a_restart_from_a_locked_spooled_send_reaches_the_members() {
+    generation_arm("locked-spool", Some(true), |_, _| Restart::Plain).await;
 }
 
 /// Open: the self-update is a commit at the snapshot's epoch, which the
@@ -503,7 +595,7 @@ async fn a_message_after_a_restore_behind_the_group_epoch_reaches_the_members() 
         .await;
     let gid = scene.group_id();
     scene.send_and_wait(&gid, b"m1", &[B]).await;
-    let snapshot = min_store::db_snapshot_bytes(&dbs[A], None).unwrap();
+    let snapshot = min_store::db_snapshot_bytes(&dbs[A], Some(&DEK)).unwrap();
     let c = scene.dest(C);
     scene
         .command(
@@ -527,5 +619,5 @@ async fn a_message_after_a_restore_behind_the_group_epoch_reaches_the_members() 
 /// new device lacks does to the same message.
 #[tokio::test(start_paused = true)]
 async fn a_message_after_a_restore_on_a_new_device_reaches_the_members() {
-    generation_arm("new-device", Restart::NewDevice).await;
+    generation_arm("new-device", None, Restart::NewDevice).await;
 }

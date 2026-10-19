@@ -590,8 +590,9 @@ async fn dispatch_member_block<T: Transport>(
     }
 }
 
-/// TASK-409: at start, a file restored or rolled back owes each group a
-/// self-update, made and fanned out before anything else is sealed: its
+/// TASK-409: at an unlocked start, a file restored or rolled back owes each
+/// group a self-update, made and fanned out before anything else is sealed:
+/// its
 /// sender generations may be spent, and the update moves every group onto an
 /// epoch whose message keys no ciphertext has used. The mark goes once the
 /// updates are made; a group whose update failed is logged by
@@ -610,6 +611,13 @@ pub(in crate::node) async fn rotate_after_restore<T: Transport>(
             warn!(error = %e, "group rotation after restore: the mark was not read");
             return;
         }
+    }
+    // A node started locked holds no group (`restore_from_store` cannot read
+    // a sealed row), so there is nothing to rotate yet: the mark waits for a
+    // start that can read them. Clearing it here would lose the rotation.
+    if state.store.is_locked() {
+        tracing::info!("group rotation after restore: waits for an unlocked start");
+        return;
     }
     let rotated = state.group_registry.rotate_all(&mut state.store);
     tracing::info!(
