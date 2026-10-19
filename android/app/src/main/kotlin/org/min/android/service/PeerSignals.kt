@@ -185,18 +185,30 @@ class PeerSignals internal constructor(
         }
     }
 
+    // TASK-418: when a receipt goes; the setting is its gate.
+    private val readReceipts = ReadReceiptTrigger(enabled = { app.sendReadReceipts }, send = ::sendReadReceipt)
+
+    /** TASK-418: the chat with [peerHashHex] is on screen (opened, or the app resumed on it). */
+    fun onChatVisible(peerHashHex: String) = readReceipts.onChatVisible(peerHashHex)
+
+    /** TASK-418: the chat with [peerHashHex] left the screen. */
+    fun onChatHidden(peerHashHex: String) = readReceipts.onChatHidden(peerHashHex)
+
+    /** TASK-418: a message from [peerHashHex] arrived; acknowledged if its chat is on screen. */
+    internal fun onMessageReceived(peerHashHex: String) = readReceipts.onMessageReceived(peerHashHex)
+
     /**
-     * MSGR-READ: the user opened a chat with a peer → send a read receipt.
+     * MSGR-READ: send a read receipt to the peer ([readReceipts] decides when).
      * The FFI fetches the cursor itself (MAX lxmf_timestamp_f64 from the inbox for the peer)
      * and sends an opportunistic empty-content LXMF. NotRunning / empty inbox
      * ⇒ silent no-op (the UX does not lose anything).
      */
-    fun markChatRead(peerHashHex: String) {
+    private fun sendReadReceipt(peerHashHex: String) {
         val binder = AppContainer.binder.value ?: return
         val identity = app.activeIdentity ?: return
-        // MSGR-DELIVERY: the "Read receipts" toggle (default ON). The gate sits
-        // here, not in core: not sending is more reliable than sending and asking
-        // the recipient not to show it.
+        // MSGR-DELIVERY: the "Read receipts" toggle (default ON) is the gate of
+        // [readReceipts]. It sits here, not in core: not sending is more reliable
+        // than sending and asking the recipient not to show it.
         //
         // Incoming receipts are still ALWAYS accepted — only their display is suppressed, in
         // `ChatScreen` (READ-RECEIPTS-OFF-STILL-SHOWS-THEIRS). The difference is
@@ -204,7 +216,6 @@ class PeerSignals internal constructor(
         // it if the person turns the toggle back on; refusing to accept would lose it
         // irrevocably. The toggle's label promises "you won't see", not "we won't
         // save", and exactly what is promised is what is done.
-        if (!app.sendReadReceipts) return
         // PROD-ANDROID-CONC: metadata fire-and-forget UniFFI call → IO.
         scope.launchFfi("markChatRead") {
             binder.nodeRepository.markChatRead(identity, peerHashHex)

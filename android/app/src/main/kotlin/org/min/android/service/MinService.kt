@@ -467,7 +467,7 @@ class MinService : Service() {
             }
             when (ev) {
                 is NodeEvent.PeerConnected -> peers.add(ev.addr)
-                is NodeEvent.PeerDisconnected -> peers.remove(ev.addr)
+                is NodeEvent.PeerDisconnected -> peers.removeAll { peerLinkKey(it) == peerLinkKey(ev.addr) }
                 else -> {}
             }
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK

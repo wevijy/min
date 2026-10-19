@@ -60,6 +60,23 @@ class NodeStateReducerTest {
         assertEquals(setOf("other"), next.peers)
     }
 
+    /**
+     * TASK-410: AutoInterface connects a peer with its scope id and reports
+     * it gone with scope 0 (`min_transport::transport`), so the exact
+     * address never matched and a Wi-Fi peer stayed counted forever.
+     */
+    @Test
+    fun a_wifi_peer_leaves_although_its_disconnect_carries_scope_zero() {
+        val wifi = "udp://[fe80::1%3]"
+        val other = "udp://[fe80::2%3]"
+        val connected = listOf(wifi, other).fold(NodeUiState()) { s, a ->
+            NodeStateReducer.reduce(s, NodeEvent.PeerConnected(a), NOW)
+        }
+        assertEquals("execution proof: both peers counted", 2, connected.peers.size)
+        val next = NodeStateReducer.reduce(connected, NodeEvent.PeerDisconnected("udp://[fe80::1%0]"), NOW)
+        assertEquals(setOf(other), next.peers)
+    }
+
     @Test
     fun secure_session_established_moves_pending_to_established() {
         val start = NodeUiState(securePending = setOf(PEER))

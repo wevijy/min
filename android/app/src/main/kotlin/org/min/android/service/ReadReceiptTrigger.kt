@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+/**
+ * TASK-418: when a read receipt goes to a 1:1 peer.
+ *
+ * It used to go only when a chat was opened, so a message read in a chat
+ * already on screen was acknowledged the next time the chat was opened. Now
+ * it goes when the chat comes on screen (opened, or the app back in the
+ * foreground on it) and when a message lands in the chat on screen. A chat
+ * left open behind the home screen is not on screen: what arrives there
+ * waits for the return. [enabled] is the "Read receipts" setting; with it
+ * off nothing goes. Each receipt names the newest message of the peer
+ * (`mark_chat_read` reads the cursor), so a later one covers an earlier.
+ *
+ * Not thread-safe: the owner calls it from Main.
+ */
+class ReadReceiptTrigger(private val enabled: () -> Boolean, private val send: (String) -> Unit) {
+
+    private var onScreen: String? = null
+
+    /** The chat with [peerHashHex] is on screen now. */
+    fun onChatVisible(peerHashHex: String) {
+        onScreen = peerHashHex
+        fire(peerHashHex)
+    }
+
+    /** The chat with [peerHashHex] left the screen (closed, or the app went to the background). */
+    fun onChatHidden(peerHashHex: String) {
+        if (onScreen == peerHashHex) onScreen = null
+    }
+
+    /** A message from [peerHashHex] was received. */
+    fun onMessageReceived(peerHashHex: String) {
+        if (peerHashHex == onScreen) fire(peerHashHex)
+    }
+
+    private fun fire(peerHashHex: String) {
+        if (enabled()) send(peerHashHex)
+    }
+}

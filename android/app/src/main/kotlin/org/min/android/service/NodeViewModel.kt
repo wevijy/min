@@ -649,6 +649,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 nearby = nearbyRoster.peers(),
+                farContacts = nearbyRoster.farKeys,
                 chats = chatMap.values.sortedByDescending { c -> c.lastMs },
                 messages = msgMap.mapValues { e -> e.value.toList() },
             )
@@ -675,11 +676,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // Blank (the peer set none / legacy announce) → setCachedStatus clears the
                 // key. It is read to show under the peer's name.
                 contactStore.setCachedStatus(ev.destinationHashHex, ev.statusText)
-                nearbyRoster.onAnnounce(ev, name, System.currentTimeMillis())
-                chatMap.putIfAbsent(
-                    ev.destinationHashHex,
-                    ChatPreview(ev.destinationHashHex, name, "", 0L, 0),
-                )
+                val isContact = ev.destinationHashHex in _state.value.contacts
+                nearbyRoster.onAnnounce(ev, name, System.currentTimeMillis(), isContact)
+                // TASK-410: a stranger heard only through the network gets no
+                // row anywhere, the chat list included (decision, "a").
+                if (nearbyRoster.isHeard(ev.destinationHashHex)) {
+                    chatMap.putIfAbsent(
+                        ev.destinationHashHex,
+                        ChatPreview(ev.destinationHashHex, name, "", 0L, 0),
+                    )
+                }
                 publish()
                 // SCRSEC-2 A (robustness, advisor#4): policy = persistent intent,
                 // not a volatile typing state — a single send on chat open could be dropped
@@ -751,6 +757,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     },
                 )
                 publish()
+                // TASK-418: read in the chat on screen ⇒ acknowledged now, not on the next open.
+                signals.onMessageReceived(ev.sourceHashHex)
             }
             is NodeEvent.SendReceipt -> {
                 val st = when (ev.status) {

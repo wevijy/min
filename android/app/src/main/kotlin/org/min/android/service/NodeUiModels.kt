@@ -116,6 +116,8 @@ data class NodeUiState(
     val running: Boolean = false,
     val peers: Set<String> = emptySet(),
     val nearby: List<NearbyPeer> = emptyList(),
+    /** TASK-410: contacts heard only through the network ([NearbyRoster.farKeys]). */
+    val farContacts: Set<String> = emptySet(),
     val chats: List<ChatPreview> = emptyList(),
     val messages: Map<String, List<ChatMsg>> = emptyMap(),
     // FT-net bug-2: independent transport toggles. Any combination

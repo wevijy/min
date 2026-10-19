@@ -18,7 +18,18 @@ sealed interface Presence {
 
     /** Not heard; [lastMs] is the last chat activity, `0` for none. */
     data class Away(val lastMs: Long) : Presence
+
+    /** TASK-410: online, heard only through a node or over several hops. */
+    data object Far : Presence
 }
+
+/**
+ * Where contact [hash] is: nearby beats online through the network, which
+ * beats away since [lastMs]. The Contacts pane and the chat header both read it.
+ */
+fun presenceOf(hash: String, nearby: List<NearbyPeer>, far: Set<String>, lastMs: Long): Presence =
+    nearby.firstOrNull { it.hashHex == hash }?.let { Presence.Near(it.links) }
+        ?: if (hash in far) Presence.Far else Presence.Away(lastMs)
 
 /** One row of the Contacts pane. */
 data class ContactRow(val hash: String, val name: String, val presence: Presence)
@@ -40,11 +51,13 @@ fun splitNearby(nearby: List<NearbyPeer>, contacts: Set<String>): NearbySplit {
  * name comes from the chat row (alias, card or announce name), then from a
  * live announce, then the address prefix — the same order the feed uses.
  * [query] matches any part of the name, case and surrounding blanks ignored.
+ * [far] are the contacts heard only through the network (TASK-410).
  */
 fun contactRows(
     contacts: Set<String>,
     blocked: Set<String>,
     nearby: List<NearbyPeer>,
+    far: Set<String>,
     chats: List<ChatPreview>,
     query: String,
 ): List<ContactRow> {
@@ -57,7 +70,7 @@ fun contactRows(
             ContactRow(
                 hash = hash,
                 name = row?.name ?: heard[hash]?.name ?: hash.take(8),
-                presence = heard[hash]?.let { Presence.Near(it.links) } ?: Presence.Away(row?.lastMs ?: 0L),
+                presence = presenceOf(hash, nearby, far, row?.lastMs ?: 0L),
             )
         }
         .filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }

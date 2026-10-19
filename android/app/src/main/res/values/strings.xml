@@ -860,6 +860,7 @@
     <string name="ble_blocker_no_permission">Bluetooth is not running: Min has no permission. Tap to allow.</string>
     <string name="ble_blocker_off">Bluetooth is not running: it is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>
+    <string name="ble_blocker_location_off">Bluetooth cannot find anyone: location is off on this phone. Tap to turn it on.</string>
     <string name="nearby_hero_off_title">Search is off</string>
     <string name="nearby_hero_off_hint">Wi-Fi and Bluetooth are off. Tap to open network settings.</string>
     <string name="nearby_not_in_contacts">Not in contacts</string>
@@ -868,6 +869,7 @@
     <string name="nearby_contacts_empty">No contacts yet. Add someone with the button below.</string>
     <string name="nearby_contacts_none_found">No one by that name</string>
     <string name="nearby_presence_near">nearby</string>
+    <string name="nearby_presence_far">online · via a node</string>
     <string name="nearby_presence_away">not visible</string>
     <string name="nearby_presence_away_since">not visible · %1$s</string>
     <string name="nearby_presence_near_via">nearby · %1$s</string>

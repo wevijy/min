@@ -872,6 +872,7 @@
     <string name="ble_blocker_no_permission">Bluetooth не работает: нет разрешения. Нажмите, чтобы разрешить.</string>
     <string name="ble_blocker_off">Bluetooth не работает: он выключен на телефоне. Нажмите, чтобы включить.</string>
     <string name="ble_blocker_no_adapter">На этом телефоне нет Bluetooth.</string>
+    <string name="ble_blocker_location_off">Bluetooth никого не найдёт: на телефоне выключено местоположение. Нажмите, чтобы включить.</string>
     <string name="nearby_hero_off_title">Поиск выключен</string>
     <string name="nearby_hero_off_hint">Wi-Fi и Bluetooth выключены. Нажмите, чтобы открыть настройки сети.</string>
     <string name="nearby_not_in_contacts">Не в контактах</string>
@@ -880,6 +881,7 @@
     <string name="nearby_contacts_empty">Контактов пока нет. Добавьте человека кнопкой внизу.</string>
     <string name="nearby_contacts_none_found">Никого с таким именем</string>
     <string name="nearby_presence_near">рядом</string>
+    <string name="nearby_presence_far">в сети · через узел</string>
     <string name="nearby_presence_away">не видно</string>
     <string name="nearby_presence_away_since">не видно · %1$s</string>
     <string name="nearby_presence_near_via">рядом · %1$s</string>

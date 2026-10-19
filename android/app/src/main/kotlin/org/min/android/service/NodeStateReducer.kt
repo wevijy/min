@@ -44,7 +44,7 @@ object NodeStateReducer {
                 state.copy(running = true, peers = state.peers + event.addr)
 
             is NodeEvent.PeerDisconnected ->
-                state.copy(peers = state.peers - event.addr)
+                state.copy(peers = state.peers.withoutLink(event.addr))
 
             is NodeEvent.ResourceSendProgress ->
                 state.copy(sendProgress = state.sendProgress + (event.sendId to event.progress))

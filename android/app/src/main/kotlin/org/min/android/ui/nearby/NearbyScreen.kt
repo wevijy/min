@@ -94,6 +94,7 @@ fun NearbyScreen(
                         contacts = ui.contacts,
                         blocked = ui.blocked,
                         nearby = ui.nearby,
+                        far = ui.farContacts,
                         chats = ui.chats,
                         onOpenChat = onOpenChat,
                     )

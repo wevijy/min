@@ -3,6 +3,12 @@ package org.min.android.ui.components
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.provider.Settings
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -80,5 +86,81 @@ class CopyFeedbackTest {
             app.getString(R.string.intro_link_done),
         )
         assertEquals(link, cm.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    // --- TASK-416: a repeated tap is confirmed too -------------------------
+
+    private class CountingHaptics : HapticFeedback {
+        val performed = mutableListOf<HapticFeedbackType>()
+        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+            performed += hapticFeedbackType
+        }
+    }
+
+    private lateinit var feedback: CopyFeedback
+
+    private fun setCopyButton(haptics: HapticFeedback) {
+        compose.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides haptics) {
+                MinTheme {
+                    feedback = rememberCopyFeedback()
+                    TextButton(onClick = feedback::copied) {
+                        CopyLabel(feedback, idle = IDLE, done = DONE)
+                    }
+                }
+            }
+        }
+        compose.mainClock.autoAdvance = false
+    }
+
+    @Test
+    fun every_tap_vibrates_although_the_label_already_reads_copied() {
+        val haptics = CountingHaptics()
+        setCopyButton(haptics)
+        compose.onNodeWithText(IDLE).performClick()
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithText(DONE).performClick()
+        compose.mainClock.advanceTimeBy(100)
+        assertEquals(
+            "the label reads copied all along",
+            1,
+            compose.onAllNodesWithText(DONE).fetchSemanticsNodes().size,
+        )
+        assertEquals(listOf(HapticFeedbackType.Confirm, HapticFeedbackType.Confirm), haptics.performed)
+    }
+
+    @Test
+    fun every_tap_pulses_the_label_and_the_pulse_settles() {
+        setCopyButton(CountingHaptics())
+        compose.onNodeWithText(IDLE).performClick()
+        compose.mainClock.advanceTimeBy(PULSE_PROBE_MS)
+        assertTrue("first tap: scale ${feedback.pulse}", feedback.pulse > 1f)
+        compose.mainClock.advanceTimeBy(PULSE_SETTLED_MS)
+        assertEquals("settled after the first tap", 1f, feedback.pulse)
+        compose.onNodeWithText(DONE).performClick()
+        compose.mainClock.advanceTimeBy(PULSE_PROBE_MS)
+        assertTrue("second tap, label already copied: scale ${feedback.pulse}", feedback.pulse > 1f)
+    }
+
+    @Test
+    fun with_animations_removed_a_tap_vibrates_and_does_not_pulse() {
+        Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        val haptics = CountingHaptics()
+        setCopyButton(haptics)
+        compose.onNodeWithText(IDLE).performClick()
+        compose.mainClock.advanceTimeBy(PULSE_PROBE_MS)
+        assertEquals(1f, feedback.pulse)
+        assertEquals("execution proof: the tap was taken", listOf(HapticFeedbackType.Confirm), haptics.performed)
+    }
+
+    private companion object {
+        const val IDLE = "Copy"
+        const val DONE = "Copied"
+
+        /** Inside the rise of the pulse. */
+        const val PULSE_PROBE_MS = 48L
+
+        /** Past rise and fall, inside the "copied" countdown. */
+        const val PULSE_SETTLED_MS = 600L
     }
 }

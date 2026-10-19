@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import android.provider.Settings
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -19,6 +20,7 @@ import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 
 /**
  * TASK-395 AC#3: with the Bluetooth toggle on and the radio down, the screen
@@ -53,6 +55,28 @@ class BleBlockerRowTest {
         }
         compose.onNodeWithText(str(R.string.ble_blocker_off)).performClick()
         assertEquals(listOf(BleBlocker.ADAPTER_OFF), fixed)
+    }
+
+    /** TASK-395 item b: up to Android 11 BLE finds nobody with location off. */
+    @Test
+    fun location_off_is_named_and_a_tap_opens_the_location_settings() {
+        var fix: ((BleBlocker) -> Unit)? = null
+        val fixed = mutableListOf<BleBlocker>()
+        compose.setContent {
+            MinTheme {
+                fix = rememberBleFix()
+                BleBlockerRow(blocker = BleBlocker.LOCATION_OFF, onFix = { fixed += it })
+            }
+        }
+        compose.onNodeWithText(str(R.string.ble_blocker_location_off))
+            .assertHasClickAction()
+            .performClick()
+        assertEquals(listOf(BleBlocker.LOCATION_OFF), fixed)
+        compose.runOnIdle { fix!!(BleBlocker.LOCATION_OFF) }
+        assertEquals(
+            Settings.ACTION_LOCATION_SOURCE_SETTINGS,
+            shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity?.action,
+        )
     }
 
     @Test

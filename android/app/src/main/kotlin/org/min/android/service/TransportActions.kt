@@ -182,7 +182,7 @@ class TransportActions internal constructor(
         if (!s.wifiOn && !s.bleOn && left.isEmpty()) {
             nearbyRoster.clear()
             state.update {
-                it.copy(running = false, peers = emptySet(), nearby = emptyList())
+                it.copy(running = false, peers = emptySet(), nearby = emptyList(), farContacts = emptySet())
             }
         }
     }
