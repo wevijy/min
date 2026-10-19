@@ -24,6 +24,22 @@ package org.min.android.nfc
  * 2. `READ` — `80 B0 <idx_hi> <idx_lo> 00`, the chunk index in P1‖P2.
  *    Response: chunk bytes ‖ [SW_OK]. An index out of range — [SW_BAD_INDEX].
  *
+ * TASK-398 — the answer in the same tap (decision 2026-10-19). After
+ * reading, the reader writes its own card back, mirroring the read:
+ *
+ * 3. `BEGIN` — `80 E2 00 00 04 <total_len u32 BE>`: the card side makes room
+ *    for a card of that length (bounded by [MAX_CARD_BYTES], else
+ *    [SW_WRONG_DATA]).
+ * 4. `UPDATE` — `80 D6 <idx_hi> <idx_lo> Lc <chunk>`, chunks of [CHUNK_SIZE]
+ *    by index, in any order. A wrong index or length — [SW_BAD_INDEX].
+ * 5. `END` — `80 E4 00 00`: [SW_OK] when every chunk arrived and the card
+ *    was handed on, [SW_WRITE_INCOMPLETE] otherwise.
+ *
+ * The SELECT header stays version 1, so a reader of an older build still
+ * reads the card. The reader learns whether the card side takes a write
+ * from the answer to `BEGIN`: an older card side says [SW_INS_NOT_SUPPORTED],
+ * and the exchange ends one way instead of failing.
+ *
  * ## Why the read is INDEXED rather than streaming
  *
  * The only state on the giving side is the immutable snapshot of the card.
@@ -90,6 +106,15 @@ object MinCardApdu {
     /** `6F 00` — the giving side broke; to the reader this means "retry later". */
     const val SW_FAILED: Int = 0x6F00
 
+    /** `6A 80` — `BEGIN` announced a card length outside 1..[MAX_CARD_BYTES]. */
+    const val SW_WRONG_DATA: Int = 0x6A80
+
+    /** `69 86` — `UPDATE` or `END` without a `BEGIN` in this session. */
+    const val SW_NO_WRITE: Int = 0x6986
+
+    /** `63 00` — `END` while chunks are still missing; nothing was handed on. */
+    const val SW_WRITE_INCOMPLETE: Int = 0x6300
+
     // -- Command APDUs ------------------------------------------------------
 
     private const val CLA_ISO: Byte = 0x00
@@ -99,6 +124,9 @@ object MinCardApdu {
 
     private const val CLA_PROPRIETARY: Byte = 0x80.toByte()
     private const val INS_READ: Byte = 0xB0.toByte()
+    private const val INS_WRITE_BEGIN: Byte = 0xE2.toByte()
+    private const val INS_UPDATE: Byte = 0xD6.toByte()
+    private const val INS_WRITE_END: Byte = 0xE4.toByte()
 
     /** `SELECT AID` — the reader's first command. */
     fun selectApdu(): ByteArray =
@@ -141,6 +169,53 @@ object MinCardApdu {
         if (apdu[0] != CLA_PROPRIETARY || apdu[1] != INS_READ) return null
         return ((apdu[2].toInt() and 0xFF) shl 8) or (apdu[3].toInt() and 0xFF)
     }
+
+    /** TASK-398: `BEGIN` of the write-back of a card of [totalLength] bytes. */
+    fun writeBeginApdu(totalLength: Int): ByteArray =
+        byteArrayOf(CLA_PROPRIETARY, INS_WRITE_BEGIN, 0x00, 0x00, 0x04) + u32(totalLength)
+
+    /** The announced length if [apdu] is our `BEGIN`; otherwise `null`. */
+    fun writeBeginLength(apdu: ByteArray): Int? {
+        if (apdu.size < 9 || apdu[0] != CLA_PROPRIETARY || apdu[1] != INS_WRITE_BEGIN) return null
+        if (apdu[4].toInt() and 0xFF != 4) return null
+        return ((apdu[5].toInt() and 0xFF) shl 24) or ((apdu[6].toInt() and 0xFF) shl 16) or
+            ((apdu[7].toInt() and 0xFF) shl 8) or (apdu[8].toInt() and 0xFF)
+    }
+
+    /** TASK-398: `UPDATE` of chunk [index] of the written card. */
+    fun updateApdu(index: Int, chunk: ByteArray): ByteArray {
+        require(index in 0..0xFFFF) { "chunk index out of APDU range: $index" }
+        require(chunk.size in 1..255) { "chunk out of short APDU range: ${chunk.size}" }
+        return byteArrayOf(
+            CLA_PROPRIETARY,
+            INS_UPDATE,
+            ((index shr 8) and 0xFF).toByte(),
+            (index and 0xFF).toByte(),
+            chunk.size.toByte(),
+        ) + chunk
+    }
+
+    /** Index and chunk if [apdu] is our `UPDATE` with a consistent Lc; otherwise `null`. */
+    fun update(apdu: ByteArray): Pair<Int, ByteArray>? {
+        if (apdu.size < 6 || apdu[0] != CLA_PROPRIETARY || apdu[1] != INS_UPDATE) return null
+        val lc = apdu[4].toInt() and 0xFF
+        if (lc == 0 || apdu.size < 5 + lc) return null
+        val index = ((apdu[2].toInt() and 0xFF) shl 8) or (apdu[3].toInt() and 0xFF)
+        return index to apdu.copyOfRange(5, 5 + lc)
+    }
+
+    /** TASK-398: `END` of the write-back. */
+    fun writeEndApdu(): ByteArray = byteArrayOf(CLA_PROPRIETARY, INS_WRITE_END, 0x00, 0x00)
+
+    fun isWriteEnd(apdu: ByteArray): Boolean =
+        apdu.size >= 4 && apdu[0] == CLA_PROPRIETARY && apdu[1] == INS_WRITE_END
+
+    private fun u32(value: Int): ByteArray = byteArrayOf(
+        ((value shr 24) and 0xFF).toByte(),
+        ((value shr 16) and 0xFF).toByte(),
+        ((value shr 8) and 0xFF).toByte(),
+        (value and 0xFF).toByte(),
+    )
 
     /** The command's CLA — to tell "a foreign CLA" from "our CLA, a foreign INS". */
     fun isOurCla(apdu: ByteArray): Boolean =

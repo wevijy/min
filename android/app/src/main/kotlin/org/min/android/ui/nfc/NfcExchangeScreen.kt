@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.nfc
 
-import android.app.Activity
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +20,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +35,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.nfc.NfcState
@@ -47,10 +47,11 @@ import org.min.android.ui.nearby.shortId
 import org.min.android.ui.theme.minColors
 
 /**
- * ONBOARD-1-NFC: the tap-to-exchange screen for contact cards.
+ * ONBOARD-1-NFC: the tap-to-exchange screen for contact cards. TASK-398:
+ * one tap moves both cards, nobody picks a role ([ExchangePanel]).
  *
- * The screen is deliberately thin: all logic is in [NfcExchangeViewModel], here are only
- * the roles and the text. The UI is migrating in a separate branch (`ui-redesign`), and NFC state,
+ * The screen is deliberately thin: all logic is in [NfcExchangeViewModel], here is only
+ * the text. The UI is migrating in a separate branch (`ui-redesign`), and NFC state,
  * smeared across composables, would have to be rewritten after the move.
  *
  * It is split into sub-composables not for beauty: a big `@Composable` runs past the dex
@@ -79,12 +80,16 @@ fun NfcExchangeScreen(
     }
     val activity = checkNotNull(LocalActivity.current)
 
-    // NFC availability changes from the system settings while we are open ⇒
-    // recompute on entry, not once at VM creation. Leaving the screen
-    // must drop BOTH roles: otherwise the phone would keep handing out the card.
-    DisposableEffect(Unit) {
-        vm.refreshAvailability()
-        onDispose { vm.releaseAll(activity) }
+    // NFC availability changes from the system settings (the user comes back
+    // from them) ⇒ recompute on every resume. TASK-398: the exchange runs
+    // exactly while the screen is resumed; leaving it, or pausing, cancels
+    // the run, which turns reader mode off and stops handing out the card.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.refreshAvailability()
+            if (vm.state.value.nfc == NfcState.READY) vm.exchange(activity)
+        }
     }
 
     // ONBOARD-1: the `min://intro` deep link (MinNavGraph) also leads here. The same
@@ -113,12 +118,6 @@ fun NfcExchangeScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                stringResource(R.string.nfc_intro),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-
             when (ui.nfc) {
                 NfcState.NO_HARDWARE -> NfcUnavailable(
                     message = stringResource(R.string.nfc_no_hardware),
@@ -132,86 +131,26 @@ fun NfcExchangeScreen(
                     },
                 )
 
-                NfcState.READY -> NfcRoles(ui = ui, vm = vm, activity = activity)
+                NfcState.READY -> ExchangePanel(
+                    progress = ui.exchange,
+                    result = ui.result,
+                    peer = (ui.notice as? NfcNotice.Added)?.takeIf { it.source == CardSource.NFC },
+                    onCancel = onBack,
+                    onOpenChat = onOpenChat,
+                    onAnother = vm::another,
+                )
             }
+
+            // A tap's own contact is on the panel's card; every other outcome is told here.
+            ui.notice?.takeUnless { ui.nfc == NfcState.READY && it is NfcNotice.Added && it.source == CardSource.NFC }
+                ?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat, onAddContact = onAddContact) }
 
             // ONBOARD-1: the link sits OUTSIDE `when (ui.nfc)` on purpose — it is needed exactly
             // where the tap is unavailable. Gating it by NFC would make the only full carrier
             // unreachable on a device without a radio. The QR card moved to the card
-            // sheet on Nearby (TASK-396).
-            IntroLinkSection(vm = vm)
-
-            ui.notice?.let { NfcNoticeRow(notice = it, onOpenChat = onOpenChat, onAddContact = onAddContact) }
+            // sheet on Nearby (TASK-396). TASK-398: hidden while a tap runs or has a result.
+            if (ui.exchange == null && ui.result == null) IntroLinkSection(vm = vm)
         }
-    }
-}
-
-/** The role buttons and the gesture hint. */
-@Composable
-private fun NfcRoles(
-    ui: NfcExchangeUi,
-    vm: NfcExchangeViewModel,
-    activity: Activity,
-) {
-    Text(
-        stringResource(R.string.nfc_role_hint),
-        color = MaterialTheme.minColors.text2,
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Spacer(Modifier.height(4.dp))
-
-    when (ui.role) {
-        NfcRole.IDLE -> Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Button(
-                onClick = {
-                    vm.dismissNotice()
-                    vm.startShowing()
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.nfc_show))
-            }
-            Button(
-                onClick = {
-                    vm.dismissNotice()
-                    vm.startReading(activity)
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.nfc_read))
-            }
-        }
-
-        NfcRole.SHOWING -> NfcActiveRole(
-            status = stringResource(R.string.nfc_showing),
-            onStop = { vm.stopShowing() },
-        )
-
-        NfcRole.READING -> NfcActiveRole(
-            status = ui.progress?.let { (received, total) ->
-                stringResource(R.string.nfc_reading_progress, received, total)
-            } ?: stringResource(R.string.nfc_reading),
-            onStop = { vm.stopReading(activity) },
-        )
-    }
-}
-
-/** The active role: what to do by hand + exit from the mode. */
-@Composable
-private fun NfcActiveRole(status: String, onStop: () -> Unit) {
-    // TASK-190: "showing", "reading", progress — announced as they change.
-    Text(
-        status,
-        color = MaterialTheme.colorScheme.onBackground,
-        style = MaterialTheme.typography.bodyLarge,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.nfc_stop))
     }
 }
 

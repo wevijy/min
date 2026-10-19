@@ -9,8 +9,11 @@ import timber.log.Timber
 
 /** How the touch ended on the READING side. */
 sealed interface NfcReadOutcome {
-    /** The card was read in full — the bytes go to Rust for verification. */
-    class Success(val card: ByteArray) : NfcReadOutcome
+    /**
+     * The card was read in full — the bytes go to Rust for verification.
+     * [writeBack] — what became of our own card in the same tap (TASK-398).
+     */
+    class Success(val card: ByteArray, val writeBack: WriteBack) : NfcReadOutcome
 
     /** The peer is not in "show" mode (`6985`) — the most common slip of the gesture. */
     data object NotArmed : NfcReadOutcome
@@ -31,19 +34,15 @@ sealed interface NfcReadOutcome {
  * removed in API 34, and we have our own APDUs on top of ISO-DEP.
  *
  * [onTagDiscovered] is called by the NFC stack on ITS OWN thread (not the main one), and
- * the blocking exchange runs right there — that is the reader-mode contract.
+ * the blocking exchange runs right there — that is the reader-mode contract. The
+ * sequence itself is [MinCardExchange]; TASK-398 adds the write-back of
+ * [ownCard] in the same session.
  */
 class MinCardReader(
-    private val onProgress: (received: Int, total: Int) -> Unit,
+    private val ownCard: () -> ByteArray?,
+    private val onStep: (NfcStep) -> Unit,
     private val onOutcome: (NfcReadOutcome) -> Unit,
 ) : NfcAdapter.ReaderCallback {
-
-    /**
-     * How many times we fetch the missing chunks. A field drop on NFC is normal,
-     * so one pass is not enough; but repeating a pass WITHOUT PROGRESS is
-     * pointless, and this condition is stronger than the counter — it is what breaks the loop.
-     */
-    private val maxPasses = 8
 
     fun enable(activity: Activity) {
         val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
@@ -68,58 +67,19 @@ class MinCardReader(
             return
         }
         val outcome = try {
-            iso.use { readCard(it) }
+            iso.use {
+                // The default timeout on some controllers is hundreds of milliseconds, and on the
+                // giving side the scheduler manages to intrude between SELECT and the first chunk.
+                // 2 s — with a margin, and still a "touch", not a wait.
+                it.timeout = TRANSCEIVE_TIMEOUT_MS
+                it.connect()
+                MinCardExchange.run(it::transceive, ownCard(), onStep)
+            }
         } catch (e: Exception) {
-            // The field vanished between transceives — the most ordinary outcome if the
-            // phones drifted apart. Not an application error.
             Timber.d(e, "nfc: exchange interrupted")
             NfcReadOutcome.Interrupted(e.message ?: "NFC")
         }
         onOutcome(outcome)
-    }
-
-    private fun readCard(iso: IsoDep): NfcReadOutcome {
-        // The default timeout on some controllers is hundreds of milliseconds, and on the
-        // giving side the scheduler manages to intrude between SELECT and the first chunk.
-        // 2 s — with a margin, and still a "touch", not a wait.
-        iso.timeout = TRANSCEIVE_TIMEOUT_MS
-        iso.connect()
-
-        val selectResponse = iso.transceive(MinCardApdu.selectApdu())
-        when (MinCardApdu.statusOf(selectResponse)) {
-            MinCardApdu.SW_OK -> Unit
-            MinCardApdu.SW_NOT_ARMED -> return NfcReadOutcome.NotArmed
-            null -> return NfcReadOutcome.Interrupted("SELECT")
-            else -> return NfcReadOutcome.NotOurCard
-        }
-
-        val body = MinCardApdu.bodyOf(selectResponse) ?: return NfcReadOutcome.NotOurCard
-        val assembler = MinCardAssembler.fromSelectResponse(body)
-            ?: return NfcReadOutcome.NotOurCard
-        onProgress(0, assembler.chunkCount)
-
-        var passes = 0
-        while (!assembler.isComplete) {
-            val before = assembler.receivedCount
-            for (index in assembler.missing()) {
-                val response = iso.transceive(MinCardApdu.readApdu(index))
-                if (MinCardApdu.statusOf(response) != MinCardApdu.SW_OK) continue
-                val chunk = MinCardApdu.bodyOf(response) ?: continue
-                assembler.accept(index, chunk)
-                onProgress(assembler.receivedCount, assembler.chunkCount)
-            }
-            // A pass without a single new chunk means that it will not get
-            // better: the giving side has either changed its card or dropped out.
-            if (assembler.receivedCount == before) {
-                return NfcReadOutcome.Interrupted("no progress")
-            }
-            if (++passes >= maxPasses) {
-                return NfcReadOutcome.Interrupted("too many attempts")
-            }
-        }
-
-        val card = assembler.payload() ?: return NfcReadOutcome.Interrupted("assembly")
-        return NfcReadOutcome.Success(card)
     }
 
     private companion object {

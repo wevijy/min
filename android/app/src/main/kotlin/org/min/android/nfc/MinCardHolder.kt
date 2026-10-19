@@ -52,4 +52,30 @@ object MinCardHolder {
 
     /** Whether "show" mode is on — for the UI indicator. */
     val isArmed: Boolean get() = card != null
+
+    /** TASK-398: what the exchange screen hears from the card side. */
+    interface Listener {
+        fun onStep(step: NfcStep)
+        fun onReceived(card: ByteArray)
+        fun onEnded(end: SessionEnd)
+    }
+
+    /** The exchange screen while it is open; `null` — nobody listens. */
+    @Volatile
+    var listener: Listener? = null
+
+    /**
+     * TASK-398: the card side of the tap. The system calls the HCE service on
+     * the main thread only, so one session object is enough.
+     */
+    val session = MinCardSession(
+        card = ::armedCard,
+        onStep = { listener?.onStep(it) },
+        onReceived = { listener?.onReceived(it) },
+    )
+
+    /** The field is gone ([MinCardApduService.onDeactivated]). */
+    fun deactivated() {
+        session.deactivated()?.let { end -> listener?.onEnded(end) }
+    }
 }

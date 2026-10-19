@@ -11,9 +11,12 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.store.ContactStore
@@ -27,11 +30,10 @@ import org.min.android.nfc.MinCardReader
 import org.min.android.nfc.MinNfc
 import org.min.android.nfc.NfcReadOutcome
 import org.min.android.nfc.NfcState
+import org.min.android.nfc.NfcStep
+import org.min.android.nfc.SessionEnd
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
-
-/** Which role is enabled now. The roles are asymmetric — as with QR. */
-enum class NfcRole { IDLE, SHOWING, READING }
 
 /**
  * How an imported card reached us; it decides what the import may write
@@ -54,7 +56,7 @@ sealed interface NfcNotice {
      */
     class Added(val name: String, val hashHex: String, val source: CardSource) : NfcNotice
 
-    /** The neighbour has not yet pressed "show". */
+    /** The other phone is not on the exchange screen (or, on an older build, has not pressed "Show"). */
     data object NotArmed : NfcNotice
 
     /** A non-min card was touched. */
@@ -92,9 +94,10 @@ sealed interface NfcNotice {
 
 data class NfcExchangeUi(
     val nfc: NfcState = NfcState.NO_HARDWARE,
-    val role: NfcRole = NfcRole.IDLE,
-    /** Read progress: chunks received out of how many. `null` — not reading. */
-    val progress: Pair<Int, Int>? = null,
+    /** TASK-398: the tap under way or just over; `null` — the phones have not met. */
+    val exchange: ExchangeProgress? = null,
+    /** How the last tap ended; `null` — none has ended since the screen was reset. */
+    val result: ExchangeResult? = null,
     val notice: NfcNotice? = null,
     /** Our card as QR frames while it is being shown; `null` — not shown. */
     val qrFrames: List<String>? = null,
@@ -128,12 +131,57 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     /** TASK-396: the frames of the card the camera is collecting. */
     private var assembler = IntroQrAssembler()
 
+    /**
+     * TASK-398: a tap is under way on this side; the role must not flip
+     * under it ([nextReading]). The reader flag is written on the NFC thread,
+     * the card flag on the main one, and the role loop reads both.
+     */
+    @Volatile
+    private var readerBusy = false
+
+    @Volatile
+    private var cardBusy = false
+
     private val reader = MinCardReader(
-        onProgress = { received, total ->
-            _state.value = _state.value.copy(progress = received to total)
+        // The same bytes the card side hands out: armed for the screen's life.
+        ownCard = MinCardHolder::armedCard,
+        onStep = { step ->
+            if (step == NfcStep.Found) readerBusy = true
+            onTapStep(step.progress(ExchangeRole.READER))
         },
-        onOutcome = { outcome -> viewModelScope.launch { handle(outcome) } },
+        onOutcome = { outcome ->
+            readerBusy = false
+            viewModelScope.launch { handle(outcome) }
+        },
     )
+
+    /** TASK-398: the card side of the same tap, heard through [MinCardHolder]. */
+    private val cardListener = object : MinCardHolder.Listener {
+        override fun onStep(step: NfcStep) {
+            if (step == NfcStep.Found) cardBusy = true
+            onTapStep(step.progress(ExchangeRole.CARD))
+        }
+
+        override fun onReceived(card: ByteArray) {
+            setProgress(ExchangeProgress(ExchangeRole.CARD, ExchangeStage.CHECKING))
+            viewModelScope.launch {
+                if (importCard(card, CardSource.NFC)) finish(ExchangeResult.MUTUAL, ExchangeRole.CARD)
+            }
+        }
+
+        override fun onEnded(end: SessionEnd) {
+            cardBusy = false
+            // A card that arrived whole is finished by its import, above.
+            if (end.received) return
+            val result = cardSideResult(end)
+            if (result == null) {
+                _state.update { it.copy(exchange = null, notice = NfcNotice.Interrupted) }
+            } else {
+                Timber.i("nfc exchange: ended %s (card)", result)
+                _state.update { it.copy(result = result) }
+            }
+        }
+    }
 
     /**
      * `NFC-CARD-ARMED-SURVIVES-BACKGROUNDING-AND-APPLOCK`: the only way to clear
@@ -147,7 +195,7 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
      * the VM is already gone; here the role is additionally brought into line with the UI.
      */
     private val backgroundObserver = object : DefaultLifecycleObserver {
-        override fun onStop(owner: LifecycleOwner) = stopShowing()
+        override fun onStop(owner: LifecycleOwner) = stopExchange()
     }
 
     init {
@@ -199,22 +247,79 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * "Show" mode: assemble our card and hand it to the HCE service.
-     * Until this point the service answers with a refusal — the card is not handed out silently.
+     * TASK-398: the exchange in one tap, for as long as the screen is resumed
+     * (the caller cancels it). Nobody picks a role: our card is handed to the
+     * HCE service for the whole run, and reader mode goes on and off in
+     * windows of random length ([roleWindowMs]) — reader mode switches card
+     * emulation off, so two phones on this screen meet when one is reading
+     * and the other is not. Whichever reads, reads first and writes its own
+     * card back in the same session ([MinCardExchange]).
+     *
+     * Until the card is armed the service refuses — nothing is handed out
+     * silently. Call on the main thread.
      */
-    fun startShowing() {
-        viewModelScope.launch {
-            // TASK-213: the card is built on IO; an ON_STOP that lands meanwhile
-            // must win, so arming re-checks the process state on this (main)
-            // thread, the one that delivers ON_STOP.
-            val armed = MinCardHolder.armAfter(
-                build = { ownCard() },
-                inForeground = {
-                    ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                },
-            )
-            if (armed) _state.value = _state.value.copy(role = NfcRole.SHOWING, progress = null)
+    suspend fun exchange(activity: Activity) {
+        var built: ByteArray? = null
+        // TASK-213: the card is built on IO; an ON_STOP that lands meanwhile
+        // must win, so arming re-checks the process state on this (main)
+        // thread, the one that delivers ON_STOP.
+        suspend fun arm(): Boolean = MinCardHolder.armAfter(
+            build = { built ?: ownCard().also { built = it } },
+            inForeground = {
+                ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            },
+        )
+        if (!arm()) return
+        MinCardHolder.listener = cardListener
+        var reading = false
+        try {
+            while (true) {
+                delay(roleWindowMs())
+                if (_state.value.result?.final == true) {
+                    // Done: nothing more to move until "Another one".
+                    if (reading) reader.disable(activity)
+                    reading = false
+                    stopExchange()
+                    continue
+                }
+                if (!MinCardHolder.isArmed && !arm()) return
+                val next = nextReading(reading, busy = readerBusy || cardBusy)
+                if (next == reading) continue
+                if (next) reader.enable(activity) else reader.disable(activity)
+                reading = next
+            }
+        } finally {
+            reader.disable(activity)
+            MinCardHolder.listener = null
+            stopExchange()
+            readerBusy = false
+            cardBusy = false
         }
+    }
+
+    /** "Another one": the screen is ready for the next tap. */
+    fun another() {
+        _state.update { it.copy(exchange = null, result = null, notice = null) }
+    }
+
+    /** A step of a tap on either side; a new tap clears what the last one left. */
+    private fun onTapStep(progress: ExchangeProgress) {
+        if (progress.stage == ExchangeStage.FOUND) {
+            _state.update { it.copy(result = null, notice = null) }
+        }
+        setProgress(progress)
+    }
+
+    /** Move the ring; each change of stage is logged at INFO, for debugging a tap. */
+    private fun setProgress(progress: ExchangeProgress) {
+        val before = _state.getAndUpdate { it.copy(exchange = progress) }.exchange
+        if (before?.stage != progress.stage || before.role != progress.role) Timber.i(progress.logLine())
+    }
+
+    private fun finish(result: ExchangeResult, role: ExchangeRole) {
+        if (result == ExchangeResult.MUTUAL) setProgress(ExchangeProgress(role, ExchangeStage.DONE))
+        Timber.i("nfc exchange: ended %s (%s)", result, role.name.lowercase())
+        _state.update { it.copy(result = result) }
     }
 
     /**
@@ -291,76 +396,55 @@ class NfcExchangeViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(scan = null, notice = null)
     }
 
-    fun stopShowing() {
+    /** Stop handing our card out (leaving the screen, the process going to the background). */
+    fun stopExchange() {
         MinCardHolder.disarm()
-        if (_state.value.role == NfcRole.SHOWING) {
-            _state.value = _state.value.copy(role = NfcRole.IDLE)
-        }
-    }
-
-    fun startReading(activity: Activity) {
-        reader.enable(activity)
-        _state.value = _state.value.copy(role = NfcRole.READING, progress = null)
-    }
-
-    fun stopReading(activity: Activity) {
-        reader.disable(activity)
-        if (_state.value.role == NfcRole.READING) {
-            _state.value = _state.value.copy(role = NfcRole.IDLE, progress = null)
-        }
-    }
-
-    /** Leaving the screen must clear BOTH roles — otherwise the phone keeps handing out. */
-    fun releaseAll(activity: Activity) {
-        MinCardHolder.disarm()
-        reader.disable(activity)
-        _state.value = _state.value.copy(role = NfcRole.IDLE, progress = null)
     }
 
     private suspend fun handle(outcome: NfcReadOutcome) {
-        when (outcome) {
-            is NfcReadOutcome.NotArmed ->
-                _state.value = _state.value.copy(notice = NfcNotice.NotArmed, progress = null)
-
-            is NfcReadOutcome.NotOurCard ->
-                _state.value = _state.value.copy(notice = NfcNotice.NotOurCard, progress = null)
-
-            is NfcReadOutcome.Interrupted ->
-                _state.value = _state.value.copy(notice = NfcNotice.Interrupted, progress = null)
-
-            is NfcReadOutcome.Success -> importCard(outcome.card, CardSource.NFC)
+        val failed = when (outcome) {
+            is NfcReadOutcome.NotArmed -> NfcNotice.NotArmed
+            is NfcReadOutcome.NotOurCard -> NfcNotice.NotOurCard
+            is NfcReadOutcome.Interrupted -> NfcNotice.Interrupted
+            is NfcReadOutcome.Success -> {
+                setProgress(
+                    (_state.value.exchange ?: ExchangeProgress.IDLE).copy(stage = ExchangeStage.CHECKING, done = 0, total = 0),
+                )
+                if (importCard(outcome.card, CardSource.NFC)) {
+                    finish(readerResult(outcome.writeBack), ExchangeRole.READER)
+                }
+                return
+            }
         }
+        _state.update { it.copy(exchange = null, notice = failed) }
     }
 
-    private suspend fun importCard(card: ByteArray, source: CardSource) {
+    /** `true` — the card is in; otherwise the notice says why not. */
+    private suspend fun importCard(card: ByteArray, source: CardSource): Boolean {
         val app = getApplication<MinApp>()
         val identity = app.activeIdentity
         if (identity == null) {
-            _state.value = _state.value.copy(notice = NfcNotice.ExportFailed("no identity"))
-            return
+            _state.update { it.copy(exchange = null, notice = NfcNotice.ExportFailed("no identity")) }
+            return false
         }
         val peer = withContext(Dispatchers.IO) {
             runCatching { app.nodeRepository.introCardImport(identity, card) }
         }
-        peer.fold(
+        return peer.fold(
             onSuccess = { p ->
                 // A label from the card is unverifiable ⇒ it goes on the same shelf as
                 // the name from the announce, not into the user's alias.
                 if (p.displayName.isNotBlank()) {
                     contacts.setCachedName(p.destHashHex, p.displayName)
                 }
-                _state.value = _state.value.copy(
-                    notice = NfcNotice.Added(
-                        introAddedName(p.destHashHex, p.displayName, contacts),
-                        p.destHashHex,
-                        source,
-                    ),
-                    progress = null,
-                )
+                val added = NfcNotice.Added(introAddedName(p.destHashHex, p.displayName, contacts), p.destHashHex, source)
+                _state.update { it.copy(notice = added) }
+                true
             },
             onFailure = { e ->
                 Timber.w(e, "nfc: card rejected")
-                _state.value = _state.value.copy(notice = importFailureNotice(e), progress = null)
+                _state.update { it.copy(exchange = null, notice = importFailureNotice(e)) }
+                false
             },
         )
     }
