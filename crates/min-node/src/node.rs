@@ -1516,6 +1516,7 @@ pub async fn node_loop<T: Transport>(
                     if state.announce.neighbour_announces.on_connected(addr) {
                         neighbour_announce::announce_to_neighbour(
                             addr,
+                            neighbour_announce::Why::Met,
                             neighbour_announce::Me::of(&env),
                             &transport,
                             &mut state,

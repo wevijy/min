@@ -33,13 +33,18 @@
 //!   card per side on one edge, not a flood;
 //! - one card per neighbour per [`NEIGHBOUR_ANNOUNCE_WINDOW`], which also stops
 //!   the two triggers from answering each other;
-//! - the shared `announce_limiter` caps it with every other card.
+//! - a budget of its own, so a peer faking neighbours or hellos from many
+//!   addresses cannot drain `announce_limiter` for our periodic announce and
+//!   path answers: [`NEIGHBOUR_CARDS_MAX`] cards a minute, of which at most
+//!   [`HELLO_ANSWERS_MAX`] answer hellos, one per destination however many
+//!   addresses its hello came from.
 //!
 //! python-rns has no such step: `AutoInterface.add_peer` spawns the peer
 //! interface and announces nothing, so a Reticulum app that wants to be found
 //! at once announces on its own schedule.
 
 use super::*;
+use std::collections::VecDeque;
 use std::time::Instant;
 
 /// How long a neighbour that got our card is not sent another one by these
@@ -62,9 +67,27 @@ const ASKED_PATH_MEMORY: Duration =
     Duration::from_secs(crate::config::DEFAULT_PATHFINDER_REQUEST_TIMEOUT_SECS);
 
 /// How many asked destinations are kept. A flood of requests for random
-/// destinations stops growing the map here; an answer it then forgets costs
-/// one card back.
+/// destinations stops growing the map here and pushes the oldest out: the
+/// newest request is always kept, and an answer the flood made us forget
+/// counts as a hello, which [`HELLO_ANSWERS_MAX`] bounds.
 const ASKED_PATHS_MAX: usize = 256;
+
+/// The window the card budgets below count over; RNS's announce window.
+const CARD_BUDGET_WINDOW: Duration = Duration::from_secs(60);
+
+/// Most neighbour cards, both triggers together, per [`CARD_BUDGET_WINDOW`].
+/// Their own budget, not `announce_limiter`: a peer that fakes neighbours
+/// from many addresses must not drain the budget of our periodic announce
+/// and of path answers. 32 cards of ~193 B are ~6.2 KB a minute, 0.08 % of
+/// 1 Mbps. A node meeting more neighbours than that in a minute leaves the
+/// rest to its next announce tick.
+const NEIGHBOUR_CARDS_MAX: usize = 32;
+
+/// Most of those cards that answer a hello, per [`CARD_BUDGET_WINDOW`]: a
+/// hello is a packet anyone can send from any address, so a flood of them
+/// gets 8 cards (~1.5 KB) a minute and leaves 24 for neighbours the
+/// transport finds.
+const HELLO_ANSWERS_MAX: usize = 8;
 
 /// The node's start phase, when each neighbour last got our card, and the
 /// path requests that make a path response an answer.
@@ -75,6 +98,11 @@ pub(super) struct NeighbourAnnounces {
     /// did not ask; one that did ask, or relayed the question, must not take
     /// the answer for a hello and send its card back.
     asked: HashMap<[u8; ADDRESS_LEN], tokio::time::Instant>,
+    /// When each neighbour card in the budget window went.
+    cards: VecDeque<Instant>,
+    /// When each hello answer in the budget window went, and to whom: one
+    /// answer per destination, however many addresses its hello came from.
+    hello_answers: VecDeque<(Instant, [u8; ADDRESS_LEN])>,
     /// Whether our first broadcast went: it reached every neighbour then
     /// connected, and one found later is owed a card of its own.
     broadcast_went: bool,
@@ -88,6 +116,8 @@ impl Default for NeighbourAnnounces {
         Self {
             sent_at: HashMap::new(),
             asked: HashMap::new(),
+            cards: VecDeque::new(),
+            hello_answers: VecDeque::new(),
             broadcast_went: false,
             unheard: Some(HashSet::new()),
         }
@@ -99,9 +129,17 @@ impl NeighbourAnnounces {
     pub(super) fn note_path_request(&mut self, dest: [u8; ADDRESS_LEN], now: tokio::time::Instant) {
         self.asked
             .retain(|_, at| now.saturating_duration_since(*at) < ASKED_PATH_MEMORY);
-        if self.asked.len() < ASKED_PATHS_MAX || self.asked.contains_key(&dest) {
-            self.asked.insert(dest, now);
+        if self.asked.len() >= ASKED_PATHS_MAX && !self.asked.contains_key(&dest) {
+            let oldest = self
+                .asked
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(d, _)| *d);
+            if let Some(oldest) = oldest {
+                self.asked.remove(&oldest);
+            }
         }
+        self.asked.insert(dest, now);
     }
 
     /// Whether a path response for `dest` at `now` answers a request.
@@ -169,10 +207,46 @@ impl NeighbourAnnounces {
         owed
     }
 
-    /// Whether `addr` may get our card at `now`; a `true` books the send.
+    /// Whether `addr` may get our card at `now` for `why`; `Ok` books the
+    /// send against the neighbour's window and the card budgets.
+    pub(super) fn admit(
+        &mut self,
+        addr: TransportAddr,
+        why: Why,
+        now: Instant,
+    ) -> Result<(), Refused> {
+        let fresh = |at: &Instant| now.saturating_duration_since(*at) < CARD_BUDGET_WINDOW;
+        while self.cards.front().is_some_and(|at| !fresh(at)) {
+            self.cards.pop_front();
+        }
+        while self.hello_answers.front().is_some_and(|(at, _)| !fresh(at)) {
+            self.hello_answers.pop_front();
+        }
+        if self.cards.len() >= NEIGHBOUR_CARDS_MAX {
+            return Err(Refused::Budget);
+        }
+        if let Why::Hello(dest) = why {
+            if self.hello_answers.iter().any(|(_, d)| *d == dest) {
+                return Err(Refused::Window);
+            }
+            if self.hello_answers.len() >= HELLO_ANSWERS_MAX {
+                return Err(Refused::Budget);
+            }
+        }
+        if !self.claim(addr, now) {
+            return Err(Refused::Window);
+        }
+        self.cards.push_back(now);
+        if let Why::Hello(dest) = why {
+            self.hello_answers.push_back((now, dest));
+        }
+        Ok(())
+    }
+
+    /// Whether `addr` is out of its window at `now`; a `true` books it.
     /// Entries past the window are dropped, so the map holds only the
     /// neighbours met within it.
-    pub(super) fn claim(&mut self, addr: TransportAddr, now: Instant) -> bool {
+    fn claim(&mut self, addr: TransportAddr, now: Instant) -> bool {
         let fresh = |at: &Instant| now.saturating_duration_since(*at) < NEIGHBOUR_ANNOUNCE_WINDOW;
         self.sent_at.retain(|_, at| fresh(at));
         if self.sent_at.contains_key(&addr) {
@@ -181,6 +255,25 @@ impl NeighbourAnnounces {
         self.sent_at.insert(addr, now);
         true
     }
+}
+
+/// Why a neighbour gets our card.
+#[derive(Clone, Copy)]
+pub(super) enum Why {
+    /// The transport found it, or it was met before our first broadcast and
+    /// never heard from.
+    Met,
+    /// It sent a hello for this destination.
+    Hello([u8; ADDRESS_LEN]),
+}
+
+/// Why a neighbour does not get our card now.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Refused {
+    /// It, or its destination, got one within its window.
+    Window,
+    /// The card budget of this minute is spent.
+    Budget,
 }
 
 /// Who we are, for the card: the parts of [`LoopEnv`] it needs, which
@@ -203,9 +296,11 @@ impl<'a> Me<'a> {
     }
 }
 
-/// Send our card to the neighbour at `addr`, once per window.
+/// Send our card to the neighbour at `addr`, once per window and within
+/// the card budgets.
 pub(super) async fn announce_to_neighbour<T: Transport>(
     addr: TransportAddr,
+    why: Why,
     who: Me<'_>,
     transport: &T,
     state: &mut NodeLoopState,
@@ -217,26 +312,23 @@ pub(super) async fn announce_to_neighbour<T: Transport>(
         events_tx,
     } = who;
     let now = clock.now();
-    if !state.announce.neighbour_announces.claim(addr, now) {
-        return;
+    match state.announce.neighbour_announces.admit(addr, why, now) {
+        Ok(()) => {}
+        Err(Refused::Window) => return,
+        Err(Refused::Budget) => {
+            if let Some(sink) = events_tx {
+                sink.note_announce_tx_capped();
+            }
+            tracing::debug!(?addr, "TASK-395: neighbour card budget spent");
+            return;
+        }
     }
     let raw = crate::handlers::announce_wire_observed(
         &build_path_response_announce(me, &state.announce.announce_app_data, my_lxmf_dest, clock),
         "neighbour",
     );
-    let bytes = raw.len() as u64;
-    if !state.announce.announce_limiter.can_send(now, bytes) {
-        if let Some(sink) = events_tx {
-            sink.note_announce_tx_capped();
-        }
-        tracing::debug!(?addr, "TASK-395: neighbour card eaten by the rate cap");
-        return;
-    }
     match transport.try_send_to(addr, raw).await {
-        Ok(()) => {
-            state.announce.announce_limiter.record_sent(now, bytes);
-            tracing::debug!(?addr, "TASK-395: card sent to a new neighbour");
-        }
+        Ok(()) => tracing::debug!(?addr, "TASK-395: card sent to a new neighbour"),
         Err(e) => tracing::debug!(?addr, error = %e, "TASK-395: neighbour card send failed"),
     }
 }
@@ -256,7 +348,7 @@ pub(super) async fn start_hellos<T: Transport>(
         );
     }
     for addr in owed {
-        announce_to_neighbour(addr, Me::of(env), transport, state).await;
+        announce_to_neighbour(addr, Why::Met, Me::of(env), transport, state).await;
     }
 }
 
@@ -360,5 +452,76 @@ mod tests {
         assert_eq!(asked.asked.len(), ASKED_PATHS_MAX);
         asked.note_path_request([0xff; ADDRESS_LEN], t0 + ASKED_PATH_MEMORY);
         assert_eq!(asked.asked.len(), 1, "the expired entries went");
+    }
+
+    fn dest(i: u16) -> [u8; ADDRESS_LEN] {
+        let mut dest = [0; ADDRESS_LEN];
+        dest[..2].copy_from_slice(&i.to_be_bytes());
+        dest
+    }
+
+    #[test]
+    fn hello_answers_are_capped_and_once_per_destination() {
+        let mut budget = NeighbourAnnounces::default();
+        let t0 = Instant::now();
+        assert_eq!(budget.admit(udp(1), Why::Hello(dest(1)), t0), Ok(()));
+        assert_eq!(
+            budget.admit(udp(2), Why::Hello(dest(1)), t0),
+            Err(Refused::Window),
+            "the same hello from another address"
+        );
+        for i in 2..=HELLO_ANSWERS_MAX as u16 {
+            assert_eq!(budget.admit(udp(i + 10), Why::Hello(dest(i)), t0), Ok(()));
+        }
+        assert_eq!(
+            budget.admit(udp(100), Why::Hello(dest(100)), t0),
+            Err(Refused::Budget),
+            "the hello budget is spent"
+        );
+        assert_eq!(
+            budget.admit(udp(101), Why::Met, t0),
+            Ok(()),
+            "a neighbour the transport found still gets its card"
+        );
+        let next = t0 + CARD_BUDGET_WINDOW;
+        assert_eq!(budget.admit(udp(1), Why::Hello(dest(1)), next), Ok(()));
+    }
+
+    #[test]
+    fn all_neighbour_cards_share_one_cap() {
+        let mut budget = NeighbourAnnounces::default();
+        let t0 = Instant::now();
+        for i in 0..NEIGHBOUR_CARDS_MAX as u16 {
+            assert_eq!(budget.admit(udp(i), Why::Met, t0), Ok(()));
+        }
+        assert_eq!(budget.admit(udp(500), Why::Met, t0), Err(Refused::Budget));
+        assert_eq!(
+            budget.admit(udp(501), Why::Hello(dest(1)), t0),
+            Err(Refused::Budget)
+        );
+        assert_eq!(
+            budget.admit(udp(500), Why::Met, t0 + CARD_BUDGET_WINDOW),
+            Ok(())
+        );
+    }
+
+    /// Security review: a full memory refused every new request, so one peer
+    /// that filled it with junk made every real answer look like a hello.
+    #[test]
+    fn a_full_memory_still_takes_the_newest_request() {
+        let mut asked = NeighbourAnnounces::default();
+        let t0 = tokio::time::Instant::now();
+        for i in 0..ASKED_PATHS_MAX as u32 {
+            let mut junk = [0; ADDRESS_LEN];
+            junk[..4].copy_from_slice(&i.to_be_bytes());
+            asked.note_path_request(junk, t0);
+        }
+        let later = t0 + Duration::from_millis(1);
+        asked.note_path_request([0xee; ADDRESS_LEN], later);
+        assert!(
+            asked.was_asked(&[0xee; ADDRESS_LEN], later),
+            "the real request was refused by a memory full of junk"
+        );
+        assert_eq!(asked.asked.len(), ASKED_PATHS_MAX, "still bounded");
     }
 }

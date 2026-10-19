@@ -109,7 +109,9 @@ pub(super) async fn on_announce<T: Transport>(
                 my_lxmf_dest,
                 events_tx,
             };
-            super::neighbour_announce::announce_to_neighbour(from, who, transport, state).await;
+            let why = super::neighbour_announce::Why::Hello(announce.destination_hash);
+            super::neighbour_announce::announce_to_neighbour(from, why, who, transport, state)
+                .await;
         }
         // PKT-F15: this addressee's card is already on the air
         // — a neighbour answered, or it announced itself. Our
