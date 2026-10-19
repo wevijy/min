@@ -1422,7 +1422,7 @@ pub async fn node_loop<T: Transport>(
 
         _ = resource_watchdog_tick.tick() => {
             on_resource_watchdog(&env, &transport, &mut state).await;
-            file_pull::drive(clock, &transport, &mut state).await;
+            file_pull::drive(clock, &transport, &events_tx, &mut state).await;
             file_put::drive(clock, &transport, &mut state).await;
         }
 

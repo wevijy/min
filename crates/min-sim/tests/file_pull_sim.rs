@@ -130,8 +130,10 @@ async fn pull_until_done(
                         .await
                         .expect("recipient alive");
                 }
-                // TASK-420: a tap's own answer; no segment was written.
-                FileTransferStatus::Progress { eta_secs: None, .. } => {}
+                // TASK-420: a tap's own answer, or a failed try the pull
+                // retries by itself; no segment was written.
+                FileTransferStatus::Progress { eta_secs: None, .. }
+                | FileTransferStatus::Waiting { .. } => {}
                 FileTransferStatus::Progress { received, .. } => {
                     pulled.progress.push(received);
                     pulled.progress_ms.push(at_ms);

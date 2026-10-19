@@ -274,6 +274,28 @@ fn note(events_tx: &Option<EventSink>, file_id: FileId, status: FileTransferStat
     emit(events_tx, NodeEvent::FileTransfer { file_id, status });
 }
 
+/// TASK-420: a try of `file_id` failed and the next waits [`fp::PULL_RETRY`];
+/// the bubble is told, or it reads "connecting" while nothing is under way.
+fn note_waiting(events_tx: &Option<EventSink>, file_id: FileId) {
+    let status = FileTransferStatus::Waiting {
+        retry_in_secs: fp::PULL_RETRY.as_secs(),
+    };
+    note(events_tx, file_id, status);
+}
+
+/// The pull on `link_id` failed: it ends, its file waits [`fp::PULL_RETRY`],
+/// and the bubble is told so.
+pub(super) fn end_for_retry(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    now: tokio::time::Instant,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> Option<fp::Pull> {
+    let pull = state.file_pulls.end(link_id, Some(now))?;
+    note_waiting(events_tx, pull.file_id);
+    Some(pull)
+}
+
 /// The download policy over a pull that is about to run. `true` when it
 /// may download now; otherwise the row and the UI are told why not.
 fn may_download(
@@ -389,7 +411,10 @@ pub(super) async fn start_pulls<T: Transport>(
                     "TASK-333: pull starts"
                 );
             }
-            Err(_) => state.file_pulls.note_failed(t.file_id, from_holder, now),
+            Err(_) => {
+                state.file_pulls.note_failed(t.file_id, from_holder, now);
+                note_waiting(events_tx, t.file_id);
+            }
         }
     }
 }
@@ -603,7 +628,7 @@ pub(super) async fn on_answer<T: Transport>(
                 "TASK-333: partial file shorter than its progress — the pull starts over"
             );
             let _ = state.store.file_transfer_restart(&file_id, now_ms);
-            state.file_pulls.end(&link_id, Some(now));
+            end_for_retry(&link_id, now, events_tx, state);
         }
         Ok(Written::Corrupt) => {
             warn!(
@@ -625,7 +650,7 @@ pub(super) async fn on_answer<T: Transport>(
         }
         Err(e) => {
             warn!(error = %e, "TASK-333: segment not written — resumes later");
-            state.file_pulls.end(&link_id, Some(now));
+            end_for_retry(&link_id, now, events_tx, state);
         }
     }
 }
@@ -730,13 +755,19 @@ pub(super) fn on_response(
 
 /// The 1 s tick: pulls whose Link died or stalled end and resume at a later
 /// [`start_pulls`]; a busy answer is asked again.
-pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut NodeLoopState) {
+pub(super) async fn drive<T: Transport>(
+    clock: Clock,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
     let now = tokio::time::Instant::now();
     for pull in state.file_pulls.take_stalled(now) {
         info!(
             file_id = %hex::encode(pull.file_id),
             "TASK-333: pull stalled — resumes later"
         );
+        note_waiting(events_tx, pull.file_id);
     }
     let dead: Vec<_> = state
         .file_pulls
@@ -747,7 +778,7 @@ pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut
         })
         .collect();
     for link in dead {
-        if let Some(pull) = state.file_pulls.end(&link, Some(now)) {
+        if let Some(pull) = end_for_retry(&link, now, events_tx, state) {
             info!(
                 file_id = %hex::encode(pull.file_id),
                 "TASK-333: pull's Link gone — resumes later"

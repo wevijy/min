@@ -217,7 +217,7 @@ async fn run_scene(mode: UploadMode, bytes: u64, uploads: bool) -> Outcome {
                         .await
                         .expect("recipient alive");
                 }
-                FileTransferStatus::Progress { .. } => {}
+                FileTransferStatus::Progress { .. } | FileTransferStatus::Waiting { .. } => {}
                 FileTransferStatus::Done => {
                     done = true;
                     break;

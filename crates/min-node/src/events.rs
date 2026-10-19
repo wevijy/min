@@ -1182,6 +1182,13 @@ pub enum FileTransferStatus {
         /// Seconds to the end at the measured rate.
         eta_secs: u64,
     },
+    /// TASK-420: this try did not reach the source, or its Link broke or
+    /// went silent; the pull tries again by itself. Still downloading: no
+    /// tap is needed, and the bytes held stay.
+    Waiting {
+        /// Seconds until the next try.
+        retry_in_secs: u64,
+    },
     /// The pull will not go on.
     Refused {
         /// Why.

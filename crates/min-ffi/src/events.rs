@@ -138,6 +138,12 @@ pub enum FileTransferStatus {
         /// Seconds to the end at the measured rate.
         eta_secs: u64,
     },
+    /// TASK-420: this try did not reach the source, or its Link broke; the
+    /// pull tries again by itself. Still downloading: no tap is needed.
+    Waiting {
+        /// Seconds until the next try.
+        retry_in_secs: u64,
+    },
     /// The download will not go on.
     Refused {
         /// Why.
@@ -205,6 +211,7 @@ impl From<min_node::events::FileTransferStatus> for FileTransferStatus {
             },
             S::AskToDownload => Self::AskToDownload,
             S::AskSlow { eta_secs } => Self::AskSlow { eta_secs },
+            S::Waiting { retry_in_secs } => Self::Waiting { retry_in_secs },
             S::Refused { reason } => Self::Refused {
                 reason: reason.into(),
             },

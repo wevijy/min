@@ -1194,6 +1194,11 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
             status: crate::events::FileTransferStatus::Progress { .. },
             ..
         } => (Band::Droppable, "FileTransfer"),
+        // TASK-420: told again at every failed try, so the next one redraws it.
+        NodeEvent::FileTransfer {
+            status: crate::events::FileTransferStatus::Waiting { .. },
+            ..
+        } => (Band::Droppable, "FileTransfer"),
         NodeEvent::FileTransfer { .. } => (Band::Reliable, "FileTransfer"),
         // TASK-334: redrawn by the next segment's request, like progress.
         NodeEvent::FilePeerProgress { .. } => (Band::Droppable, "FilePeerProgress"),

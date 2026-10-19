@@ -245,7 +245,10 @@ async fn a_file_held_by_the_node_reaches_its_recipient_after_the_sender_left() {
             match evb_rx.recv().await {
                 Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent_id => {
                     match status {
-                        FileTransferStatus::Progress { .. } => continue,
+                        // TASK-420: the try to the sender who left fails,
+                        // and the next turns to C.
+                        FileTransferStatus::Progress { .. }
+                        | FileTransferStatus::Waiting { .. } => continue,
                         FileTransferStatus::Done => break,
                         other => panic!("the pull from C must finish, got {other:?}"),
                     }

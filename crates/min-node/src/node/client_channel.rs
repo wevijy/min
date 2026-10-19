@@ -347,9 +347,12 @@ pub(super) fn note_failure(
                 "TASK-333: file-pull leg closed without a post-quantum session"
             );
             // The row stays downloading; the tick tries again after a pause.
-            state
-                .file_pulls
-                .end(&link_id, Some(tokio::time::Instant::now()));
+            super::file_pull::end_for_retry(
+                &link_id,
+                tokio::time::Instant::now(),
+                events_tx,
+                state,
+            );
         }
         ClientLeg::FilePut { node, file_id } => {
             warn!(
