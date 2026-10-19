@@ -32,7 +32,7 @@ class TransportActions internal constructor(
     private val app: MinApp,
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<NodeUiState>,
-    private val nearbyMap: MutableMap<String, NearbyPeer>,
+    private val nearbyRoster: NearbyRoster,
 ) {
     // Endpoint hints already probed, as `key@host:port`.
     private val triedHints = mutableSetOf<String>()
@@ -180,7 +180,7 @@ class TransportActions internal constructor(
         // announce list becomes stale: we clear it (as the former full teardown did).
         // chatMap/msgMap are NOT touched — the conversation is persistent.
         if (!s.wifiOn && !s.bleOn && left.isEmpty()) {
-            nearbyMap.clear()
+            nearbyRoster.clear()
             state.update {
                 it.copy(running = false, peers = emptySet(), nearby = emptyList())
             }

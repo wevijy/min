@@ -57,6 +57,7 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import uniffi.min_ffi.PeerLink
 
 /** Room at the end of a list so the last row clears the FAB. */
 private val FAB_CLEARANCE = 88.dp
@@ -77,7 +78,7 @@ internal fun NearbyPane(
         items(split.contacts, key = { "c" + it.hashHex }) { p ->
             PeerRow(
                 name = p.name,
-                subtitle = null,
+                subtitle = linkLabel(p.links),
                 avatar = { Avatar(name = p.name, size = AVATAR) },
                 action = {
                     PillAction(
@@ -101,7 +102,8 @@ internal fun NearbyPane(
 private fun StrangerRow(p: NearbyPeer, onAdd: (String) -> Unit) {
     PeerRow(
         name = p.name,
-        subtitle = shortId(p.hashHex),
+        subtitle = listOfNotNull(linkLabel(p.links), shortId(p.hashHex))
+            .joinToString(stringResource(R.string.nearby_label_separator)),
         avatar = { DashedAvatar() },
         action = {
             PillAction(
@@ -156,13 +158,31 @@ internal fun ContactsPane(
 
 @Composable
 private fun presenceLabel(presence: Presence): String = when (presence) {
-    Presence.Near -> stringResource(R.string.nearby_presence_near)
+    is Presence.Near -> linkLabel(presence.links)
+        ?.let { stringResource(R.string.nearby_presence_near_via, it) }
+        ?: stringResource(R.string.nearby_presence_near)
     is Presence.Away -> if (presence.lastMs > 0L) {
         val stamp = rowStamp(LocalContext.current, rememberClockFormat(), presence.lastMs, System.currentTimeMillis())
         stringResource(R.string.nearby_presence_away_since, stamp)
     } else {
         stringResource(R.string.nearby_presence_away)
     }
+}
+
+/**
+ * TASK-406: the links a neighbour is heard on, "Wi-Fi · Bluetooth"; `null`
+ * when none is known. TCP is never listed, so it has no name here.
+ */
+@Composable
+private fun linkLabel(links: List<PeerLink>): String? {
+    val names = links.mapNotNull { link ->
+        when (link) {
+            PeerLink.WIFI -> stringResource(R.string.nearby_link_wifi)
+            PeerLink.BLE -> stringResource(R.string.nearby_link_ble)
+            PeerLink.TCP -> null
+        }
+    }
+    return names.takeIf { it.isNotEmpty() }?.joinToString(stringResource(R.string.nearby_label_separator))
 }
 
 @Composable
@@ -364,8 +384,11 @@ private fun NearbyPanePreview() {
     MinPreviewSurface {
         NearbyPane(
             split = NearbySplit(
-                contacts = listOf(NearbyPeer("a3f91c278e40aa01", "Аня"), NearbyPeer("b7c2d1e0f9a8b7c6", "Миша")),
-                strangers = listOf(NearbyPeer("7c02e91a44d5bb02", "Pixel 7")),
+                contacts = listOf(
+                    NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.WIFI, PeerLink.BLE)),
+                    NearbyPeer("b7c2d1e0f9a8b7c6", "Миша", listOf(PeerLink.BLE)),
+                ),
+                strangers = listOf(NearbyPeer("7c02e91a44d5bb02", "Pixel 7", listOf(PeerLink.WIFI))),
             ),
             wifiOn = true,
             bleOn = true,
@@ -400,7 +423,7 @@ private fun ContactsPanePreview() {
         ContactsPane(
             contacts = setOf("a3f91c278e40aa01", "c1d2e3f4a5b6c7d8", "e9f8a7b6c5d4e3f2"),
             blocked = emptySet(),
-            nearby = listOf(NearbyPeer("a3f91c278e40aa01", "Аня")),
+            nearby = listOf(NearbyPeer("a3f91c278e40aa01", "Аня", listOf(PeerLink.BLE))),
             chats = listOf(
                 ChatPreview("c1d2e3f4a5b6c7d8", "Екатерина Константинопольская", "", 1_700_000_000_000L, 0),
             ),

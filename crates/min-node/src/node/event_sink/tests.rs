@@ -340,6 +340,8 @@ fn announce(tag: u8) -> NodeEvent {
         destination_hash: [tag; ADDRESS_LEN],
         identity_hash: None,
         app_data: Vec::new(),
+        hops: 0,
+        from: min_transport::TransportAddr::Ble([tag; ADDRESS_LEN]),
     }
 }
 

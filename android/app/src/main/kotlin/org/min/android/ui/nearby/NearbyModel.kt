@@ -4,6 +4,7 @@ package org.min.android.ui.nearby
 import java.text.Collator
 import org.min.android.service.NearbyPeer
 import org.min.android.ui.chat.ChatPreview
+import uniffi.min_ffi.PeerLink
 
 /**
  * TASK-396: the pure logic of the Nearby tab, kept off the composables so
@@ -12,8 +13,8 @@ import org.min.android.ui.chat.ChatPreview
 
 /** Where a contact is right now, as far as this phone knows. */
 sealed interface Presence {
-    /** Heard by announce in this session. */
-    data object Near : Presence
+    /** A direct neighbour now (TASK-406), over these [links]. */
+    data class Near(val links: List<PeerLink>) : Presence
 
     /** Not heard; [lastMs] is the last chat activity, `0` for none. */
     data class Away(val lastMs: Long) : Presence
@@ -56,7 +57,7 @@ fun contactRows(
             ContactRow(
                 hash = hash,
                 name = row?.name ?: heard[hash]?.name ?: hash.take(8),
-                presence = if (hash in heard) Presence.Near else Presence.Away(row?.lastMs ?: 0L),
+                presence = heard[hash]?.let { Presence.Near(it.links) } ?: Presence.Away(row?.lastMs ?: 0L),
             )
         }
         .filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }

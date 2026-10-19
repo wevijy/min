@@ -32,7 +32,7 @@ class ContactActions internal constructor(
     private val contactStore: ContactStore,
     private val chatPinStore: ChatPinStore,
     private val chatMuteStore: ChatMuteStore,
-    private val nearbyMap: MutableMap<String, NearbyPeer>,
+    private val nearbyRoster: NearbyRoster,
     private val msgMap: MutableMap<String, MutableList<ChatMsg>>,
     private val chatMap: MutableMap<String, ChatPreview>,
     private val publish: () -> Unit,
@@ -136,7 +136,7 @@ class ContactActions internal constructor(
     fun nameCollision(hash: String): Boolean {
         val target = nameFor(hash)
         if (target == hash.take(8)) return false // unnamed contact
-        val others = (chatMap.keys + nearbyMap.keys + msgMap.keys).toSet() - hash
+        val others = (chatMap.keys + nearbyRoster.keys + msgMap.keys).toSet() - hash
         return others.any { nameFor(it).equals(target, ignoreCase = true) }
     }
 
@@ -214,7 +214,7 @@ class ContactActions internal constructor(
      * ([NodeApi.forgetContact]) wipes inbox/outbox/known_destinations/
      * path_table/ratchet by dest-hash; the Android side ([ContactStore.forget])
      * — all device-local labels (alias/verified/ttl/mute/block/noss).
-     * The chat disappears from the feed immediately (msgMap/chatMap/nearbyMap + blocked set).
+     * The chat disappears from the feed immediately (msgMap/chatMap/nearbyRoster + blocked set).
      * Idempotent; FFI fire-and-forget (log-only) — the UI is not blocked.
      */
     fun forgetContact(hash: String) {
@@ -228,7 +228,7 @@ class ContactActions internal constructor(
         setChatPinned(FeedItem.directKey(hash), false)
         msgMap.remove(hash)
         chatMap.remove(hash)
-        nearbyMap.remove(hash)
+        nearbyRoster.remove(hash)
         state.update { it.copy(blocked = it.blocked - hash, contacts = contactStore.contacts()) }
         publish()
     }

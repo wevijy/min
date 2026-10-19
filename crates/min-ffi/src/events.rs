@@ -25,6 +25,29 @@ impl From<CoreLinkRole> for LinkRole {
     }
 }
 
+/// TASK-406: the kind of link an announce arrived over — Nearby lists only
+/// peers heard straight over [`PeerLink::Wifi`] or [`PeerLink::Ble`] and
+/// labels them with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PeerLink {
+    /// A TCP connection: a node, however near, is not a person nearby.
+    Tcp,
+    /// AutoInterface over the local network (link-local IPv6 multicast).
+    Wifi,
+    /// Bluetooth LE.
+    Ble,
+}
+
+impl From<&TransportAddr> for PeerLink {
+    fn from(addr: &TransportAddr) -> Self {
+        match addr {
+            TransportAddr::Tcp(_) => Self::Tcp,
+            TransportAddr::Udp { .. } => Self::Wifi,
+            TransportAddr::Ble(_) => Self::Ble,
+        }
+    }
+}
+
 /// FFI mirror of `min_packet::ProofKind`. `Packet` — Layer-3 receipt (the node received
 /// and decrypted), `Lxmf` — application level (the LXMF parser + verify passed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -477,6 +500,14 @@ pub enum NodeEvent {
         /// named one. Android probes it ([`probe_node`]) before rewriting the
         /// saved link of the node with that key.
         endpoint: Option<EndpointHint>,
+        /// TASK-406: relays this copy passed through; `0` = heard from the
+        /// announcer itself. Nearby lists only `0`.
+        hops: u8,
+        /// TASK-406: the neighbour the copy came from, in the `PeerConnected`
+        /// format; its `PeerDisconnected` takes the peer off Nearby.
+        heard_from: String,
+        /// TASK-406: the kind of link `heard_from` names.
+        link: PeerLink,
     },
     /// A direct message for this identity arrived.
     LxmfReceived {

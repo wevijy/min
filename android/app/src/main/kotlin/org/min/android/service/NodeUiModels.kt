@@ -16,10 +16,11 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.ConfigFallback
 import uniffi.min_ffi.FfiRosterPolicy
+import uniffi.min_ffi.PeerLink
 import uniffi.min_ffi.RosterInfo
 
 @Immutable
-data class NearbyPeer(val hashHex: String, val name: String)
+data class NearbyPeer(val hashHex: String, val name: String, val links: List<PeerLink> = emptyList())
 
 /**
  * MSGR-SEARCH: one match of the global search over message bodies of 1:1 chats.
