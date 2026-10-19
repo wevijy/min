@@ -152,6 +152,16 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
             return (store, registry);
         }
     };
+    // TASK-419: the UI keys reactions and deletion on this timestamp, and its own
+    // clock does not know it. Told here, once per row, because `wire_ts` is fixed
+    // for every attempt, so the immediate send and the queued flush share it.
+    emit(
+        events_tx,
+        NodeEvent::OutboxLxmfTimestampSet {
+            send_id: send_id.clone(),
+            ts_f64: wire_ts,
+        },
+    );
     // MSGR-DELIVERY: in_flight with an ACK deadline. The `payload` stays empty (the
     // opportunistic replay will not send such a row: the fail-closed anchor of P1b
     // stays intact), but the bytes for a REPEAT are put into `retry_frame` by

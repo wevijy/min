@@ -412,9 +412,9 @@ pub enum NodeEvent {
     /// timestamp of a freshly sent outbox row (the UI itself does not know it; its
     /// System.currentTimeMillis() ≠ Rust SystemTime::now() by milliseconds). The UI patches
     /// `ChatMsg.lxmfTimestampF64` by send_id — after this React (my own self-react and
-    /// peer→mine) works live without a restart. Emitted from 4 sites:
-    /// the HIT send path (2), MISS-
-    /// resume (2); send_id is always in scope.
+    /// peer→mine) works live without a restart. Emitted where the outbox row
+    /// is laid down: a channel post (HIT and MISS) and every secure 1:1 send
+    /// (TASK-419), queued or immediate; send_id is always in scope.
     OutboxLxmfTimestampSet {
         /// The `send_id` of the outbox row.
         send_id: String,

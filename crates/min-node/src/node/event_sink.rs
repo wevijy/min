@@ -1207,7 +1207,10 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         } => (Band::Droppable, "FileUpload"),
         NodeEvent::FileUpload { .. } => (Band::Reliable, "FileUpload"),
         NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
-        NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Droppable, "OutboxLxmfTimestampSet"),
+        // Reliable (TASK-419): the only carrier of the key the UI matches
+        // reactions and deletion on for a fresh own message; nothing asks for
+        // it again until the history reloads. One per own send.
+        NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Reliable, "OutboxLxmfTimestampSet"),
         NodeEvent::ReactionApplied { .. } => (Band::Droppable, "ReactionApplied"),
         NodeEvent::TypingReceived { .. } => (Band::Droppable, "TypingReceived"),
         NodeEvent::ScreenshotTaken { .. } => (Band::Droppable, "ScreenshotTaken"),

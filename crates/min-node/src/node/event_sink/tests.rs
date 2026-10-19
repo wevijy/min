@@ -570,3 +570,17 @@ fn every_group_mirror_delta_is_reliable() {
         );
     }
 }
+
+/// TASK-419: the timestamp of a fresh own message is the only carrier of the
+/// key the UI matches reactions and deletion on; nothing asks for it again
+/// until the history is reloaded. One per own send, so no third party can fill
+/// the reliable lane with it.
+#[test]
+fn own_message_timestamp_rides_the_reliable_lane() {
+    let ev = NodeEvent::OutboxLxmfTimestampSet {
+        send_id: "s".into(),
+        ts_f64: 1.5,
+    };
+    let (band, kind) = event_band(&ev);
+    assert_eq!(band, Band::Reliable, "{kind}");
+}
