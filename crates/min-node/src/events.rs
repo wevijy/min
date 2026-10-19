@@ -1161,8 +1161,10 @@ pub enum FileUploadStatus {
 /// TASK-333: the states of a pull the UI shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileTransferStatus {
-    /// A segment was written: `received` of `size` plaintext bytes are on
-    /// disk, verified; `eta_secs` from the rate measured on this Link.
+    /// The pull runs: `received` of `size` plaintext bytes are on disk,
+    /// verified; `eta_secs` from the rate measured on this Link. Told after
+    /// each segment written, and at the tap that starts or resumes the pull
+    /// (TASK-420), there with `eta_secs: None`.
     Progress {
         /// Plaintext bytes covered by the verified segments.
         received: u64,

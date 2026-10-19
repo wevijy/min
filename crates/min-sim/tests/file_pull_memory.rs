@@ -123,6 +123,8 @@ async fn pull(bytes: u64) {
                         .await
                         .expect("recipient alive");
                 }
+                // TASK-420: `eta_secs: None` is a tap's answer, not a segment.
+                FileTransferStatus::Progress { eta_secs: None, .. } => {}
                 FileTransferStatus::Progress { .. } => segments += 1,
                 FileTransferStatus::Done => break,
                 FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),

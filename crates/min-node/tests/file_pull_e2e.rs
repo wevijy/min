@@ -210,6 +210,11 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     let mut refused = Vec::new();
     while refused.len() < 2 {
         match tokio::time::timeout(Duration::from_secs(60), evb_rx.recv()).await {
+            // TASK-420: the tap's own answer, before anything is asked.
+            Ok(Some(NodeEvent::FileTransfer {
+                status: FileTransferStatus::Progress { eta_secs: None, .. },
+                ..
+            })) => continue,
             Ok(Some(NodeEvent::FileTransfer { file_id, status })) => {
                 assert_eq!(
                     status,
@@ -265,6 +270,8 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         .await
         .unwrap();
     let mut progress = Vec::new();
+    // TASK-420: what each tap is answered with at once, before a segment.
+    let mut tap_answers = Vec::new();
     // TASK-334: after the first segment Bob taps the cross. The pull waits
     // for the tap again, with nothing more written, and the next tap goes on
     // from where it stopped.
@@ -273,6 +280,11 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
             match evb_rx.recv().await {
                 Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent.file_id => {
                     match status {
+                        FileTransferStatus::Progress {
+                            received,
+                            eta_secs: None,
+                            ..
+                        } => tap_answers.push(received),
                         FileTransferStatus::Progress { received, .. } => {
                             if progress.is_empty() {
                                 cmdb_tx
@@ -323,6 +335,11 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
             match evb_rx.recv().await {
                 Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent.file_id => {
                     match status {
+                        FileTransferStatus::Progress {
+                            received,
+                            eta_secs: None,
+                            ..
+                        } => tap_answers.push(received),
                         FileTransferStatus::Progress { received, .. } => progress.push(received),
                         FileTransferStatus::Done => break,
                         other => panic!("the resumed pull must finish, got {other:?}"),
@@ -343,6 +360,13 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
     // 3 MiB in 15-chunk segments: four segments, three progress reports.
     assert_eq!(progress.len(), 3, "{progress:?}");
     assert!(progress.windows(2).all(|w| w[0] < w[1]), "{progress:?}");
+    // TASK-420: the first tap starts from nothing, the resume from what the
+    // pause left on disk.
+    assert_eq!(
+        tap_answers,
+        vec![0, progress[at_pause - 1]],
+        "{tap_answers:?} vs {progress:?}"
+    );
     let downloaded = tokio::time::timeout(Duration::from_secs(30), got_rx)
         .await
         .expect("alice hears \"downloaded\"")

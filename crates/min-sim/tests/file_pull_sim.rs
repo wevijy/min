@@ -130,6 +130,8 @@ async fn pull_until_done(
                         .await
                         .expect("recipient alive");
                 }
+                // TASK-420: a tap's own answer; no segment was written.
+                FileTransferStatus::Progress { eta_secs: None, .. } => {}
                 FileTransferStatus::Progress { received, .. } => {
                     pulled.progress.push(received);
                     pulled.progress_ms.push(at_ms);
@@ -590,7 +592,12 @@ async fn an_auto_download_starts_when_the_reference_arrives() {
                     file_id: Some(_), ..
                 } => referenced_ms = Some(at_ms),
                 NodeEvent::FileTransfer {
-                    status: FileTransferStatus::Progress { .. } | FileTransferStatus::Done,
+                    // TASK-420: `eta_secs: None` is a tap's answer, not a segment.
+                    status:
+                        FileTransferStatus::Progress {
+                            eta_secs: Some(_), ..
+                        }
+                        | FileTransferStatus::Done,
                     ..
                 } => break at_ms,
                 _ => {}

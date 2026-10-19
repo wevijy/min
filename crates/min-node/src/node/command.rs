@@ -187,7 +187,7 @@ pub(super) async fn on_command<T: Transport>(
             file_id,
             accept_slow,
         } => {
-            if super::file_pull::accept(file_id, accept_slow, clock, state) {
+            if super::file_pull::accept(file_id, accept_slow, clock, events_tx, state) {
                 super::file_pull::start_pulls(clock, my_lxmf_dest, transport, events_tx, state)
                     .await;
             }

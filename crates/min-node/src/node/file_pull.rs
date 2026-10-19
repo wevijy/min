@@ -760,17 +760,34 @@ pub(super) async fn drive<T: Transport>(clock: Clock, transport: &T, state: &mut
 }
 
 /// The user asked for `file_id`: a tap, or "continue" when `accept_slow`.
+///
+/// TASK-420: the bubble is told at once that the pull runs, from what is
+/// held. Otherwise nothing reaches it before a whole segment is written, and
+/// its "continue" reads as dead through the Link, the upgrade and the first
+/// segment, or for good when one of them fails.
 pub(super) fn accept(
     file_id: FileId,
     accept_slow: bool,
     clock: Clock,
+    events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) -> bool {
     match state
         .store
         .file_transfer_accept(&file_id, accept_slow, clock.unix_ms_i64())
     {
-        Ok(accepted) => accepted,
+        Ok(true) => {
+            if let Ok(Some(t)) = state.store.file_transfer(&file_id) {
+                let status = FileTransferStatus::Progress {
+                    received: received_of(&t, t.next_segment),
+                    size: t.size,
+                    eta_secs: None,
+                };
+                note(events_tx, file_id, status);
+            }
+            true
+        }
+        Ok(false) => false,
         Err(e) => {
             warn!(error = %e, "TASK-333: download not accepted");
             false
