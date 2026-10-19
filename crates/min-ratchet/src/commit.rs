@@ -358,4 +358,32 @@ impl Session {
             .map_err(lib_err)?;
         serialize_out(&commit_out)
     }
+
+    /// TASK-409: an update commit of our own leaf, merged at once: a fresh
+    /// path secret, so the next epoch's key schedule shares nothing with
+    /// any message key this state, or an older copy of it, ever used.
+    /// A state brought back from a backup has spent generations it cannot
+    /// see; past this commit it no longer encrypts under them. Members take
+    /// it as a self-action, which no role gates.
+    pub fn self_update(&mut self) -> Result<Vec<u8>, RatchetError> {
+        let bundle = self
+            .group
+            .self_update(
+                &self.identity.provider,
+                &self.identity.signer,
+                openmls::prelude::LeafNodeParameters::default(),
+            )
+            .map_err(lib_err)?;
+        if let Err(why) = self.validate_own_pending_commit() {
+            self.group
+                .clear_pending_commit(self.identity.provider.storage())
+                .map_err(lib_err)?;
+            return Err(why);
+        }
+        self.group
+            .merge_pending_commit(&self.identity.provider)
+            .map_err(lib_err)?;
+        let (commit_out, _welcome, _group_info) = bundle.into_contents();
+        serialize_out(&commit_out)
+    }
 }

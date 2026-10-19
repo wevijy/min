@@ -320,7 +320,8 @@ impl From<backup::BackupError> for FfiError {
 pub struct RolledBackStates {
     /// 1:1 sessions dropped.
     pub pair_sessions: u32,
-    /// Group states kept and only counted.
+    /// Group states kept; the node rotates each onto a fresh epoch at its
+    /// next start (TASK-409).
     pub groups: u32,
 }
 

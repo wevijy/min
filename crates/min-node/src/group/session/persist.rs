@@ -127,6 +127,48 @@ impl GroupRegistry {
         saved
     }
 
+    /// TASK-409: writes one group after its sender generation moved. A sent
+    /// message spends a generation, and a state on disk behind it would seal
+    /// the next message after a restart under a message key the members have
+    /// already used. A locked store is not an error (see [`GroupEntry::save`]).
+    pub fn persist_group(
+        &mut self,
+        group_id: &[u8],
+        store: &mut min_store::Store,
+    ) -> Result<(), GroupRegistryError> {
+        let entry = self.groups.get_mut(group_id).ok_or_else(|| {
+            GroupRegistryError::Registry(format!("unknown group_id={}", hex::encode(group_id)))
+        })?;
+        persist_entry(entry, group_id, store)
+    }
+
+    /// TASK-409: a self-update of our leaf in every group that has other
+    /// members, for a file restored or rolled back
+    /// ([`min_store::Store::group_rotation_pending`]). Its sender generations
+    /// may be spent; the update moves the group to an epoch whose message
+    /// keys no ciphertext has used. A group whose update fails is logged and
+    /// left as it was.
+    pub fn rotate_all(&mut self, store: &mut min_store::Store) -> Vec<RotationOutcome> {
+        let mut rotated = Vec::new();
+        for (group_id, entry) in self.groups.iter_mut() {
+            let fanout_targets = entry.session.other_members_credentials();
+            if fanout_targets.is_empty() {
+                continue;
+            }
+            match rotate_entry(entry, group_id, store) {
+                Ok((commit_bytes, new_epoch)) => rotated.push(RotationOutcome {
+                    group_id: group_id.clone(),
+                    commit_bytes,
+                    fanout_targets,
+                    new_epoch,
+                }),
+                Err(e) => tracing::warn!(group_id = %hex::encode(group_id), error = %e,
+                    "GROUP rotation after restore: self-update not made"),
+            }
+        }
+        rotated
+    }
+
     /// TASK-252: seal every group whose unsaved state changed to the spool,
     /// so a process death before unlock does not lose it. With «background
     /// delivery» off nothing is written while locked, and the state lives in
@@ -520,4 +562,18 @@ impl GroupRegistry {
         );
         Ok(())
     }
+}
+
+/// TASK-409: one self-update, saved before it leaves; a store error puts the
+/// entry back, so RAM never sits on an epoch whose commit was not sent.
+fn rotate_entry(
+    entry: &mut GroupEntry,
+    group_id: &[u8],
+    store: &mut min_store::Store,
+) -> Result<(Vec<u8>, u64), GroupRegistryError> {
+    let pre = entry.checkpoint()?;
+    let commit_bytes = entry.session.self_update()?;
+    let new_epoch = entry.session.current_epoch();
+    entry.save_or_rollback(group_id, store, new_epoch, pre)?;
+    Ok((commit_bytes, new_epoch))
 }

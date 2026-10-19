@@ -782,6 +782,20 @@ pub struct LeaveOutcome {
     pub held_catchups: usize,
 }
 
+/// One group's self-update from [`GroupRegistry::rotate_all`]. The caller
+/// fans out `commit_bytes` to each of `fanout_targets`, as for any commit.
+#[derive(Debug, Clone)]
+pub struct RotationOutcome {
+    /// The group the update belongs to.
+    pub group_id: Vec<u8>,
+    /// The update commit of our own leaf.
+    pub commit_bytes: Vec<u8>,
+    /// Credentials of the other members (excluding self).
+    pub fanout_targets: Vec<Vec<u8>>,
+    /// The group's epoch after the commit.
+    pub new_epoch: u64,
+}
+
 /// The result of [`GroupRegistry::change_role`]. The caller fans out
 /// `commit_bytes` to each of `fanout_targets`, as for a removal Commit.
 #[derive(Debug, Clone)]

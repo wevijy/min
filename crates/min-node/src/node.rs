@@ -1265,6 +1265,9 @@ pub async fn node_loop<T: Transport>(
         propagation_gate: &propagation_gate,
         events_tx: &events_tx,
     };
+    // TASK-409: before the drain, which seals the group posts written with
+    // the transport off.
+    command::rotate_after_restore(clock, &me, &transport, &events_tx, &mut state).await;
     drain_awaiting_transport_at_startup(&env, &transport, &mut state).await;
 
     loop {

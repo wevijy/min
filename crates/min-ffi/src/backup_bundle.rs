@@ -522,7 +522,12 @@ pub(super) fn apply_restore(
     let mut missing = 0;
     if !content.db.is_empty() {
         NodeApi::atomic_write_0600(&db_path, &content.db)?;
-        let store = min_store::Store::open(&db_path, Some(dek))
+        let mut store = min_store::Store::open(&db_path, Some(dek))
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        // TASK-409: the copy's MLS states may sit behind generations
+        // already sent; the 1:1 ones go, the groups owe a rotation.
+        store
+            .forget_restored_states()
             .map_err(|e| FfiError::Store(e.to_string()))?;
         let held = store
             .files_held()
