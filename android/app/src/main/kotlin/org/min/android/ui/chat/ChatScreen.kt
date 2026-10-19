@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -264,11 +265,15 @@ fun ChatScreen(
         nodeVm.messaging.searchInChat(peerHashHex, q, cursor)
     }
 
-    LaunchedEffect(peerHashHex) {
+    // TASK-418: on screen = resumed, so the receipt also goes when the app comes
+    // back to the foreground on this chat, and a message landing while it is on
+    // screen is acknowledged at once (`NodeViewModel`, `LxmfReceived`).
+    LifecycleResumeEffect(peerHashHex) {
         nodeVm.messaging.markRead(peerHashHex)
         // MSGR-READ: notify the peer that we have read its messages.
         // FFI silently drops if NotRunning / no-path / empty inbox.
-        nodeVm.signals.markChatRead(peerHashHex)
+        nodeVm.signals.onChatVisible(peerHashHex)
+        onPauseOrDispose { nodeVm.signals.onChatHidden(peerHashHex) }
     }
     // SCRSEC-2 A: chat opened/closed — the VM sends the peer our toggle A (min:noss) and
     // remembers the active peer for announce-resend (robustness).

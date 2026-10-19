@@ -757,6 +757,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     },
                 )
                 publish()
+                // TASK-418: read in the chat on screen ⇒ acknowledged now, not on the next open.
+                signals.onMessageReceived(ev.sourceHashHex)
             }
             is NodeEvent.SendReceipt -> {
                 val st = when (ev.status) {
