@@ -49,9 +49,13 @@ fun QrImage(content: String, modifier: Modifier = Modifier, sizePx: Int = 640) {
 const val QR_FRAME_INTERVAL_MS = 200L
 
 /**
- * A loop of QR frames (a contact card split by `IntroQr`). All frames are
- * rasterized once, off the main thread, and then only swapped. [onShown]
- * hears the index of the frame on screen (TASK-396: the frame dots).
+ * A loop of QR frames (a contact card split by `IntroQr`), in the branded
+ * look of TASK-397 ([brandedQrPixels], level H). Each frame is rasterized
+ * once, off the main thread, and joins the loop as soon as it is ready, so
+ * the first frame shows without waiting for all 15. RGB_565: the raster has
+ * no alpha, and 15 frames at 640 px cost half of ARGB_8888 (~12 MB, what 8
+ * plain frames cost before). [onShown] hears the index of the frame on
+ * screen (TASK-396: the frame dots).
  */
 @Composable
 fun AnimatedQr(
@@ -62,8 +66,11 @@ fun AnimatedQr(
 ) {
     var bitmaps by remember(frames, sizePx) { mutableStateOf<List<Bitmap>>(emptyList()) }
     LaunchedEffect(frames, sizePx) {
-        bitmaps = withContext(Dispatchers.Default) {
-            runCatching { frames.map { encodeQr(it, sizePx) } }.getOrDefault(emptyList())
+        for (frame in frames) {
+            val bitmap = withContext(Dispatchers.Default) {
+                runCatching { brandedQrBitmap(frame, sizePx) }.getOrNull()
+            } ?: return@LaunchedEffect
+            bitmaps = bitmaps + bitmap
         }
     }
     var shown by remember(frames) { mutableIntStateOf(0) }
@@ -93,3 +100,8 @@ private fun encodeQr(content: String, sizePx: Int): Bitmap {
         setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
     }
 }
+
+private fun brandedQrBitmap(content: String, sizePx: Int): Bitmap =
+    Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565).apply {
+        setPixels(brandedQrPixels(content, sizePx), 0, sizePx, 0, 0, sizePx, sizePx)
+    }

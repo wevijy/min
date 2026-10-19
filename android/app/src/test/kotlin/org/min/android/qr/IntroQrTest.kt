@@ -92,6 +92,18 @@ class IntroQrTest {
         assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
     }
 
+    /** TASK-397 shrank the chunk to 500 B; a phone on an older build still shows 900 B frames. */
+    @Test
+    fun frames_of_an_older_build_with_900_byte_chunks_still_assemble() {
+        val card = card(9)
+        val chunks = card.toList().chunked(IntroQr.MAX_CHUNK_BYTES).map { it.toByteArray() }
+        val digest = IntroQr.digestOf(card)
+        val frames = chunks.mapIndexed { i, c -> IntroQr.encode(IntroQr.Frame(chunks.size, i, digest, c)) }
+        val done = collect(IntroQrAssembler(), frames)
+        assertTrue("not complete: $done", done is IntroQrAssembler.Offer.Complete)
+        assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
+    }
+
     /**
      * TASK-396 follow-up (security review): one "in person" scan must not
      * verify a card spliced from two. Frames of another card carry its own
@@ -150,16 +162,16 @@ class IntroQrTest {
      * The instrument the screen depends on: the encoder picks the
      * alphanumeric mode, the frame decodes back to itself through zxing, and
      * its version is read off the encoder. The ceiling is pre-registered:
-     * version 22 at level L (105 modules), about 5 px per module on a
-     * 640 px image.
+     * version 25 at level H (117 modules, TASK-397: the logo needs H),
+     * 5 px per module on a 640 px image.
      */
     @Test
-    fun a_frame_survives_zxing_and_stays_within_version_22() {
+    fun a_frame_survives_zxing_and_stays_within_version_25_at_level_h() {
         val frames = IntroQr.frames(card(8))
         for (f in frames) {
-            val code = Encoder.encode(f, ErrorCorrectionLevel.L)
+            val code = Encoder.encode(f, ErrorCorrectionLevel.H)
             assertEquals(Mode.ALPHANUMERIC, code.mode)
-            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 22)
+            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 25)
         }
         val size = 640
         val matrix = QRCodeWriter().encode(frames[0], BarcodeFormat.QR_CODE, size, size)

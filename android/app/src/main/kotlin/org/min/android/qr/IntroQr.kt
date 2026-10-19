@@ -22,13 +22,20 @@ object IntroQr {
     /** Prefix and format version; uppercase, so the frame stays alphanumeric. */
     const val PREFIX = "MINC1:"
 
-    /** Card bytes per frame: keeps a frame within QR version 22 at level L. */
-    const val CHUNK_BYTES = 900
+    /**
+     * Card bytes per frame: keeps a frame within QR version 25 at level H,
+     * which the logo in the middle needs (TASK-397). The largest card is 15
+     * frames; at 900 B and level L it was 8.
+     */
+    const val CHUNK_BYTES = 500
+
+    /** The largest chunk [parse] accepts: frames of builds before TASK-397 carried 900 B. */
+    const val MAX_CHUNK_BYTES = 900
 
     /** Bytes of SHA-256 that name a card. */
     const val DIGEST_LEN = 8
 
-    /** Frames per card at most; a card is ~8, the rest is headroom. */
+    /** Frames per card at most; the largest card is 15. */
     const val MAX_FRAMES = 16
 
     private const val HEADER_LEN = 2 + DIGEST_LEN
@@ -52,7 +59,7 @@ object IntroQr {
     fun parse(text: String): Frame? {
         if (!text.startsWith(PREFIX)) return null
         val raw = Base45.decode(text.substring(PREFIX.length)) ?: return null
-        if (raw.size <= HEADER_LEN || raw.size > HEADER_LEN + CHUNK_BYTES) return null
+        if (raw.size <= HEADER_LEN || raw.size > HEADER_LEN + MAX_CHUNK_BYTES) return null
         val total = raw[0].toInt() and 0xFF
         val index = raw[1].toInt() and 0xFF
         if (total !in 1..MAX_FRAMES || index >= total) return null
