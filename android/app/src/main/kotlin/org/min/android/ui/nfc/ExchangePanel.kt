@@ -257,7 +257,7 @@ private fun StageMark(state: StageState, modifier: Modifier) {
     }
 }
 
-/** The contact the tap brought: avatar, name, "in contacts". */
+/** The contact the tap brought: avatar, name, "in contacts · keys verified" (an NFC import verifies). */
 @Composable
 private fun PeerCard(label: String) {
     Row(
@@ -280,7 +280,7 @@ private fun PeerCard(label: String) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                stringResource(R.string.nfc_peer_in_contacts),
+                stringResource(R.string.nfc_peer_verified),
                 color = MaterialTheme.minColors.text2,
                 style = MaterialTheme.typography.bodySmall,
             )

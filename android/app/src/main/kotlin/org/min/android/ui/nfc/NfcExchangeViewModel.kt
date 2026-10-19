@@ -40,8 +40,9 @@ import uniffi.min_ffi.FfiException
  * (`recordIntroducedContact`). [CAMERA] — filmed off the other phone's
  * screen in a scan the user started, the out-of-band channel the old
  * `min://contact` QR scan was trusted as (MSGR-VERIFY). [NFC] — a tap, in
- * person too. [LINK] — pasted or opened as `min://intro`: it can come from
- * anyone, so it waits for the user's "Add to contacts".
+ * person too, so it verifies as well (decision 2026-10-19).
+ * [LINK] — pasted or opened as `min://intro`: it can come from anyone, so
+ * it waits for the user's "Add to contacts" and never verifies.
  */
 enum class CardSource { CAMERA, NFC, LINK }
 

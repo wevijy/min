@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.min.android.media.AvatarEncoding
 import org.min.android.media.encodeAvatar
 import org.min.android.MinApp
 import org.min.android.store.ProfileStore
@@ -129,7 +130,9 @@ private fun IdentityBody(
     // was measured and refuted: the photo-picker grant disappears together with the
     // process, and after a restart the photo silently became an initial.
     var avatarPhoto by remember(name) { mutableStateOf(profileStore.avatarPhoto(name)) }
-    var avatarTooBig by remember(name) { mutableStateOf(false) }
+    // TASK-400: a string resource for the refusal, or null. "Too big" and "cannot read"
+    // are different troubles and get different words.
+    var avatarError by remember(name) { mutableStateOf<Int?>(null) }
     val photoScope = rememberCoroutineScope()
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
@@ -143,15 +146,17 @@ private fun IdentityBody(
                 val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
                 runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }.getOrNull()?.let { encodeAvatar(it, avatarCap) }
+                }.getOrNull()?.let { encodeAvatar(it, avatarCap) } ?: AvatarEncoding.Unreadable
             }
-            if (encoded != null) {
-                avatarPhoto = encoded
-                avatarTooBig = false
-                profileStore.setAvatarPhoto(name, encoded)
-            } else {
-                // An honest refusal instead of a silent "nothing happened".
-                avatarTooBig = true
+            // An honest refusal instead of a silent "nothing happened".
+            avatarError = when (encoded) {
+                is AvatarEncoding.Fits -> {
+                    avatarPhoto = encoded.bytes
+                    profileStore.setAvatarPhoto(name, encoded.bytes)
+                    null
+                }
+                AvatarEncoding.Unreadable -> R.string.profile_photo_unreadable
+                AvatarEncoding.TooBig -> R.string.profile_photo_too_big
             }
         }
     }
@@ -275,12 +280,11 @@ private fun IdentityBody(
                     }
                 }
             }
-            // Unit 16: an honest refusal. The avatar must go out in ONE packet,
-            // and if even 24×24 did not fit, we must not stay silent, otherwise "pressed, and
-            // nothing happened".
-            if (avatarTooBig) {
+            // Unit 16: an honest refusal, otherwise "pressed, and nothing happened".
+            // TASK-400: any readable picture fits now, so this is almost always "cannot read".
+            avatarError?.let { message ->
                 Text(
-                    stringResource(R.string.profile_photo_too_big),
+                    stringResource(message),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 6.dp),

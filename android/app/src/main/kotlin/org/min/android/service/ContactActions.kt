@@ -238,15 +238,15 @@ class ContactActions internal constructor(
  * TASK-396 follow-up (security review of `4168b265`): the store half of a
  * card import. The contact list feeds trust elsewhere (channel discovery
  * shows a contact's channels without "strangers"), so only an in-person
- * import puts the address there: a camera scan the user started
- * ([CardSource.CAMERA], also verified, as the old `min://contact` scan was)
- * or an NFC tap. A link writes nothing; the user's "Add to contacts" does.
+ * import puts the address there and marks it verified: a camera scan the
+ * user started ([CardSource.CAMERA], as the old `min://contact` scan was) or
+ * an NFC tap (decision 2026-10-19, TASK-398). A link writes nothing;
+ * the user's "Add to contacts" does, and it never verifies.
  * Returns whether the verified flag was set.
  */
 internal fun recordIntroducedContact(store: ContactStore, hash: String, source: CardSource): Boolean {
     if (source == CardSource.LINK) return false
     store.addContact(hash)
-    if (source != CardSource.CAMERA) return false
     store.setVerified(hash, true)
     return true
 }

@@ -46,6 +46,7 @@
     <string name="profile_set_photo">Выбрать фото</string>
     <string name="profile_clear_photo">Убрать фото</string>
     <string name="profile_photo_too_big">Не удалось сжать фото до размера, который уходит по сети одним пакетом. Попробуйте другое изображение</string>
+    <string name="profile_photo_unreadable">Не удалось открыть это изображение: его формат не читается. Выберите другое фото</string>
 
     <!-- chats placeholder + temp nav -->
     <string name="chats_title">Чаты</string>
@@ -630,7 +631,7 @@
     <string name="nfc_running_title">Держите телефоны рядом</string>
     <string name="nfc_running_body">Контакты идут в обе стороны за одно касание. Экраны включены и разблокированы.</string>
     <string name="nfc_done_title">Вы в контактах друг у друга</string>
-    <string name="nfc_done_body">Обе визитки проверены, телефоны можно убрать. Напишите сразу или добавьте ещё кого-нибудь.</string>
+    <string name="nfc_done_body">Ключи сверены, телефоны можно убрать. Напишите сразу или добавьте ещё кого-нибудь.</string>
     <string name="nfc_ring_percent">%1$d%%</string>
     <string name="nfc_ring_stage">этап %1$d из %2$d</string>
     <string name="nfc_ring_done">готово</string>
@@ -650,7 +651,7 @@
     <string name="nfc_stage_state_next">впереди</string>
     <string name="nfc_cancel">Отменить</string>
     <string name="nfc_another">Ещё один</string>
-    <string name="nfc_peer_in_contacts">в контактах</string>
+    <string name="nfc_peer_verified">в контактах · ключи проверены</string>
     <string name="nfc_result_theirs_title">%1$s у вас в контактах</string>
     <string name="nfc_result_theirs_retry">Ваш контакт не успел уйти. Приложите телефоны ещё раз, чтобы вас тоже добавили.</string>
     <string name="nfc_result_theirs_old">На том телефоне старая версия Min: она только отдаёт контакт. Пусть там нажмут «Считать», и приложите телефоны ещё раз.</string>
@@ -681,7 +682,6 @@
     <string name="intro_link_confirm_add">Добавить в контакты</string>
     <string name="intro_link_confirmed">%1$s в контактах</string>
     <!-- Визитка серией QR-кодов: третий носитель, без сети. -->
-    <string name="intro_qr_aim">Держите камеру на кодах другого телефона</string>
     <string name="intro_qr_progress">Собрано %1$d из %2$d</string>
     <string name="intro_qr_corrupt">Считалось с ошибкой — собираю заново</string>
     <string name="image_send_title">Отправить фото</string>
