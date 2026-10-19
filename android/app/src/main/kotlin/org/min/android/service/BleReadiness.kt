@@ -5,8 +5,10 @@ import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 
 /**
  * TASK-395: why the BLE radio would not come up, so the screen can say so.
@@ -22,6 +24,12 @@ enum class BleBlocker {
 
     /** A runtime permission from [blePermissions] is not granted. */
     NO_PERMISSION,
+
+    /**
+     * TASK-395 item b: the system location switch is off, and up to
+     * Android 11 a BLE scan returns nothing then, every grant in place.
+     */
+    LOCATION_OFF,
 }
 
 /**
@@ -54,5 +62,15 @@ fun bleBlocker(context: Context): BleBlocker? {
     // isEnabled needs no permission on API 31+, and BLUETOOTH (install-time)
     // before; asked after the permission check so a missing grant is named first.
     if (!adapter.isEnabled) return BleBlocker.ADAPTER_OFF
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !locationEnabled(context)) return BleBlocker.LOCATION_OFF
     return null
+}
+
+/**
+ * The system location switch. From Android 12 the manifest declares
+ * BLUETOOTH_SCAN `neverForLocation` and a scan does not depend on it.
+ */
+private fun locationEnabled(context: Context): Boolean {
+    val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return true
+    return LocationManagerCompat.isLocationEnabled(manager)
 }

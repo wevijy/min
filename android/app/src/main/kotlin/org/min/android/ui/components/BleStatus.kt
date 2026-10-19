@@ -2,6 +2,7 @@
 package org.min.android.ui.components
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -58,11 +59,13 @@ fun bleBlockerText(blocker: BleBlocker): Int = when (blocker) {
     BleBlocker.NO_ADAPTER -> R.string.ble_blocker_no_adapter
     BleBlocker.ADAPTER_OFF -> R.string.ble_blocker_off
     BleBlocker.NO_PERMISSION -> R.string.ble_blocker_no_permission
+    BleBlocker.LOCATION_OFF -> R.string.ble_blocker_location_off
 }
 
 /**
- * The action that removes a blocker: the permission dialog, or the system
- * Bluetooth settings. Nothing to do about a missing adapter.
+ * The action that removes a blocker: the permission dialog, the system
+ * Bluetooth settings, or the location settings. Nothing to do about a
+ * missing adapter.
  */
 @Composable
 fun rememberBleFix(): (BleBlocker) -> Unit {
@@ -72,13 +75,18 @@ fun rememberBleFix(): (BleBlocker) -> Unit {
     return { blocker ->
         when (blocker) {
             BleBlocker.NO_PERMISSION -> ask.launch(missingBlePermissions(context).toTypedArray())
-            BleBlocker.ADAPTER_OFF -> try {
-                context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-            } catch (e: ActivityNotFoundException) {
-                Timber.w(e, "no Bluetooth settings screen")
-            }
+            BleBlocker.ADAPTER_OFF -> openSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS)
+            BleBlocker.LOCATION_OFF -> openSettings(context, Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             BleBlocker.NO_ADAPTER -> Unit
         }
+    }
+}
+
+private fun openSettings(context: Context, action: String) {
+    try {
+        context.startActivity(Intent(action))
+    } catch (e: ActivityNotFoundException) {
+        Timber.w(e, "no settings screen for %s", action)
     }
 }
 

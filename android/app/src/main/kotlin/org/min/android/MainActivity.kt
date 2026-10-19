@@ -66,8 +66,10 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    // Silent if denied. TASK-395 item a: the BLE request waits for this answer —
+    // Android keeps one permission request at a time and cancels a second one.
     private val notifPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* silent if denied */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { maybeRequestBlePermissions() }
 
     // Step 6 S4: BLE permissions ([blePermissions]). The result needs no
     // handling: the activity resumes and [restartBleOnceUnblocked] reads the
@@ -151,8 +153,7 @@ class MainActivity : FragmentActivity() {
         // setScreenSecure(true). Applied before setContent, so that the window is created
         // in the correct state.
         setScreenSecure(false)
-        maybeRequestNotifications()
-        maybeRequestBlePermissions()
+        if (!maybeRequestNotifications()) maybeRequestBlePermissions()
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
         consumeIntroLink()
@@ -455,13 +456,18 @@ class MainActivity : FragmentActivity() {
         screenCaptureCb = null
     }
 
-    private fun maybeRequestNotifications() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    /**
+     * Asks for the notification permission when it is missing; `true` when a
+     * question is on screen, and then the BLE request follows its answer
+     * (TASK-395 item a).
+     */
+    private fun maybeRequestNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val granted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) return
+        if (granted) return false
         // A repeated prompt (the user had declined) → we explain WHY it is needed: an FGS node
         // cannot work in the background without its own notification.
         if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
@@ -470,11 +476,13 @@ class MainActivity : FragmentActivity() {
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(android.R.string.cancel) { _, _ -> maybeRequestBlePermissions() }
+                .setOnCancelListener { maybeRequestBlePermissions() }
                 .show()
         } else {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        return true
     }
 
     /**
