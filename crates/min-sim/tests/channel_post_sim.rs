@@ -317,6 +317,6 @@ async fn a_second_pull_brings_only_the_new_post() {
         .map(|p| p.post.body.as_slice())
         .collect();
     assert_eq!(bodies, [b"two".as_slice()]);
-    assert_eq!(second.posts[0].post.seq, 2);
+    assert!(second.posts[0].post.seq > seen.seq);
     shutdown(nodes).await;
 }

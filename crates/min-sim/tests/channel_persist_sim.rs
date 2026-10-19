@@ -302,20 +302,19 @@ async fn a_channel_and_its_member_survive_a_restart() {
         _ => None,
     })
     .await;
-    assert_eq!(
-        publish(&mut nodes[0], channel, &key, b"post 1").await,
-        Ok(1)
-    );
+    let first = publish(&mut nodes[0], channel, &key, b"post 1")
+        .await
+        .unwrap();
     shutdown(nodes).await;
     drop(net);
 
     let (_net, mut nodes) = spawn_pair(&ids, &dbs);
     // The announce tick carries the restored channel to B.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(
-        publish(&mut nodes[0], channel, &key, b"post 2").await,
-        Ok(2),
-        "the restarted host kept the channel and its seq"
+    let second = publish(&mut nodes[0], channel, &key, b"post 2").await;
+    assert!(
+        second.as_ref().is_ok_and(|&seq| seq > first),
+        "the restarted host kept the channel and its seq: {second:?} after {first}"
     );
     let (read, rejected) = pull(&mut nodes[1], channel, &card).await;
     assert_eq!(read, [b"post 1".to_vec(), b"post 2".to_vec()]);

@@ -954,7 +954,8 @@ pub enum NodeEvent {
         destination_hash: [u8; ADDRESS_LEN],
         /// Identity hash of the publisher.
         publisher: [u8; ADDRESS_LEN],
-        /// The publisher's post number in this channel, counted from 1.
+        /// The publisher's post number in this channel: rises with every
+        /// post, never below the wall clock in ms (TASK-405).
         seq: u64,
         /// The sealed post envelope.
         post: Vec<u8>,

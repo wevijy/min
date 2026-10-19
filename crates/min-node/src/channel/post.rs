@@ -14,7 +14,8 @@
 //! "MCP1"         magic, 4
 //! channel        min.channel address, ADDRESS_LEN
 //! publisher      identity hash of the publisher, ADDRESS_LEN
-//! seq            u64, the publisher's counter in this channel, from 1
+//! seq            u64, the publisher's counter in this channel: rises with
+//!                every post, never below the wall clock in ms (TASK-405)
 //! created_at     u64, unix seconds
 //! body           u32 length + `aead::seal` wire under K_ch, suite 0x02,
 //!                AAD context = every byte above
@@ -91,7 +92,7 @@ pub enum PostError {
 pub struct ChannelPost {
     /// Identity hash of the publisher whose signature verified.
     pub publisher: [u8; ADDRESS_LEN],
-    /// The publisher's counter in this channel, from 1.
+    /// The publisher's counter in this channel: rises with every post.
     pub seq: u64,
     /// Creation time the publisher signed, unix seconds.
     pub created_at: u64,
@@ -252,7 +253,7 @@ pub fn post_position(bytes: &[u8]) -> Option<([u8; ADDRESS_LEN], u64)> {
 }
 
 /// Last seq a reader saw, per publisher. A publisher missing from it has
-/// nothing seen: seqs start at 1.
+/// nothing seen: seqs start above 0.
 pub type Cursor = Vec<([u8; ADDRESS_LEN], u64)>;
 
 /// `true` when the cursor has seen `seq` of `publisher`.

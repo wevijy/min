@@ -428,7 +428,10 @@ pub(super) fn publish(
         return refuse("the channel is not hosted here".into());
     };
     let publisher_hash = publisher.hash();
-    let seq = hosted.last_seq.get(&publisher_hash).copied().unwrap_or(0) + 1;
+    let seq = next_seq(
+        hosted.last_seq.get(&publisher_hash).copied(),
+        clock.unix_ms(),
+    );
     let created_at = clock.unix_secs();
     let sealed = match &hosted.membership {
         Some(membership) => crate::channel::post::seal_post_with_key(
@@ -466,6 +469,21 @@ pub(super) fn publish(
             post,
         },
     );
+}
+
+/// The seq of a publisher's next post: past `last`, and no lower than the
+/// wall clock in milliseconds (TASK-405).
+///
+/// `last` lives in the store, and a store restored from an older backup
+/// brings back an older `last`. Counting on from it would hand out seqs the
+/// publisher used already: an archive keeps the first post of a seq and
+/// readers' cursors are past it, so the new post would reach no one. The
+/// clock is not restored with the store, so a post published after the
+/// restore is numbered past every post published before it, with no
+/// round-trip to an archive first. Not covered: a clock set back past the
+/// lost posts.
+fn next_seq(last: Option<u64>, now_ms: u64) -> u64 {
+    last.map_or(1, |last| last + 1).max(now_ms)
 }
 
 /// `NodeCommand::FetchChannelCard`: open a Link to `channel` and ask for the

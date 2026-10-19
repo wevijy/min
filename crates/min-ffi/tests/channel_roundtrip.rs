@@ -120,6 +120,10 @@ fn a_channel_created_on_one_node_is_read_on_another() {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "news");
 
+        let before_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
         alice
             .channel_publish("alice".to_string(), channel.clone(), BODY.to_string())
             .await
@@ -132,7 +136,11 @@ fn a_channel_created_on_one_node_is_read_on_another() {
             _ => None,
         })
         .await;
-        assert_eq!(seq, Some(1));
+        // TASK-405: the seq is no lower than the wall clock in ms.
+        assert!(
+            seq.is_some_and(|seq| seq >= before_ms),
+            "seq {seq:?}, published after {before_ms} ms"
+        );
 
         // The host cannot pull from itself; it reads its posts from its store.
         let own = alice
