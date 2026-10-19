@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import org.min.android.di.AppContainer
 import org.min.android.navigation.MinNavGraph
 import org.min.android.security.AppLockVault
@@ -38,6 +39,9 @@ import org.min.android.security.ScreenSecurityPolicy
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.MinBinder
 import org.min.android.service.MinService
+import org.min.android.service.NodeViewModel
+import org.min.android.service.bleBlocker
+import org.min.android.service.missingBlePermissions
 import org.min.android.store.ContactStore
 import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
@@ -65,10 +69,11 @@ class MainActivity : FragmentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* silent if denied */ }
 
-    // Step 6 S4: BLE permissions (API31+ SCAN/ADVERTISE/CONNECT). Silent deny —
-    // the node works over Wi-Fi/TCP without BLE (graceful degrade in BleRadioManager).
+    // Step 6 S4: BLE permissions ([blePermissions]). The result needs no
+    // handling: the activity resumes and [restartBleOnceUnblocked] reads the
+    // grant itself.
     private val blePermission =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { /* silent */ }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     // MSGR-APPLOCK A4: vault + reactive "lock enabled". `isEnabled()`
     // is not reactive by itself → we hold a snapshot-state field,
@@ -394,6 +399,30 @@ class MainActivity : FragmentActivity() {
         setScreenSecure(lastExtraSecure)
     }
 
+    // TASK-395: whether a [bleBlocker] stopped the radio at the last resume.
+    private var bleBlockedAtResume = false
+
+    override fun onResume() {
+        super.onResume()
+        restartBleOnceUnblocked()
+    }
+
+    /**
+     * TASK-395: [BleRadioManager.start] gives up without a grant or with
+     * Bluetooth off, and nothing started it again, so the toggle showed "on"
+     * over a dead radio. Back from the permission dialog or the system
+     * Bluetooth settings with the blocker gone, the transport starts again.
+     */
+    private fun restartBleOnceUnblocked() {
+        val app = MinApp.from(this)
+        val blocked = app.bleOn && bleBlocker(this) != null
+        if (bleBlockedAtResume && !blocked && app.bleOn) {
+            ViewModelProvider(this)[NodeViewModel::class.java]
+                .transport.setTransport(wifi = app.wifiOn, ble = true)
+        }
+        bleBlockedAtResume = blocked
+    }
+
     override fun onPause() {
         super.onPause()
         // The system takes the snapshot for "Recents" when the app goes to the background:
@@ -449,23 +478,15 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Step 6 S4: request the BLE permissions (API31+: SCAN/ADVERTISE/CONNECT).
-     * A pre-12 BLE scan goes through FINE_LOCATION (legacy) — there we do not
-     * build a separate flow (Wi-Fi/TCP covers the MVP). Silent deny:
-     * [BleRadioManager] gracefully no-ops without the permissions.
+     * Step 6 S4: request the BLE permissions ([blePermissions]: SCAN/ADVERTISE/
+     * CONNECT on API 31+, FINE_LOCATION before). TASK-395: the request used to
+     * return early below API 31, so on Android 10–11 BLE never came up. A
+     * deny leaves [BleRadioManager] off; the Bluetooth row and the Nearby
+     * hero say so ([bleBlocker]).
      */
     private fun maybeRequestBlePermissions() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val perms = arrayOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_CONNECT,
-        )
-        val allGranted = perms.all {
-            ContextCompat.checkSelfPermission(this, it) ==
-                PackageManager.PERMISSION_GRANTED
-        }
-        if (allGranted) return
+        val perms = missingBlePermissions(this).toTypedArray()
+        if (perms.isEmpty()) return
         if (perms.any { shouldShowRequestPermissionRationale(it) }) {
             AlertDialog.Builder(this)
                 .setMessage(R.string.perm_ble_rationale)

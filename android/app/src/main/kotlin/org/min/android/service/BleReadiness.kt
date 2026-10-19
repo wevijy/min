@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+
+/**
+ * TASK-395: why the BLE radio would not come up, so the screen can say so.
+ * [BleRadioManager.start] gave up silently on each of these while the toggle
+ * kept showing "on".
+ */
+enum class BleBlocker {
+    /** The device has no Bluetooth adapter. */
+    NO_ADAPTER,
+
+    /** Bluetooth is switched off in the system. */
+    ADAPTER_OFF,
+
+    /** A runtime permission from [blePermissions] is not granted. */
+    NO_PERMISSION,
+}
+
+/**
+ * The runtime permissions BLE needs on [sdk]: SCAN, ADVERTISE and CONNECT on
+ * Android 12+, FINE_LOCATION before it (a pre-12 scan goes through location;
+ * the manifest caps that permission at API 30).
+ */
+fun blePermissions(sdk: Int = Build.VERSION.SDK_INT): Array<String> =
+    if (sdk >= Build.VERSION_CODES.S) {
+        arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        )
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+/** The [blePermissions] this app does not hold yet. */
+fun missingBlePermissions(context: Context, sdk: Int = Build.VERSION.SDK_INT): List<String> =
+    blePermissions(sdk).filter {
+        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+    }
+
+/** What stops the radio now, or `null` when nothing does. */
+fun bleBlocker(context: Context): BleBlocker? {
+    val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        ?: return BleBlocker.NO_ADAPTER
+    if (missingBlePermissions(context).isNotEmpty()) return BleBlocker.NO_PERMISSION
+    // isEnabled needs no permission on API 31+, and BLUETOOTH (install-time)
+    // before; asked after the permission check so a missing grant is named first.
+    if (!adapter.isEnabled) return BleBlocker.ADAPTER_OFF
+    return null
+}

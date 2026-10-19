@@ -70,9 +70,10 @@ internal fun NearbyPane(
     onOpenChat: (String, String) -> Unit,
     onAdd: (String) -> Unit,
     onOpenNet: () -> Unit,
+    bleDown: Boolean = false,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { SearchHero(wifiOn = wifiOn, bleOn = bleOn, onOpenNet = onOpenNet) }
+        item { SearchHero(wifiOn = wifiOn, bleOn = bleOn, bleDown = bleDown, onOpenNet = onOpenNet) }
         items(split.contacts, key = { "c" + it.hashHex }) { p ->
             PeerRow(
                 name = p.name,
@@ -195,17 +196,22 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
     }
 }
 
-/** "Searching nearby": a still radar (artboard `Segmented`) and what the radios do. */
+/**
+ * "Searching nearby": a still radar (artboard `Segmented`) and what the radios do.
+ * TASK-395: [bleDown] — BLE is on but its radio did not come up; the hero says
+ * so and opens the network settings, where the reason is named.
+ */
 @Composable
-private fun SearchHero(wifiOn: Boolean, bleOn: Boolean, onOpenNet: () -> Unit) {
+private fun SearchHero(wifiOn: Boolean, bleOn: Boolean, bleDown: Boolean, onOpenNet: () -> Unit) {
     val off = !wifiOn && !bleOn
+    val tappable = off || (bleOn && bleDown)
     Row(
         modifier = Modifier
             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
             .fillMaxWidth()
             .clip(MinShapes.transportCard)
             .background(MaterialTheme.colorScheme.surface)
-            .then(if (off) Modifier.clickable(role = Role.Button, onClick = onOpenNet) else Modifier)
+            .then(if (tappable) Modifier.clickable(role = Role.Button, onClick = onOpenNet) else Modifier)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -221,6 +227,7 @@ private fun SearchHero(wifiOn: Boolean, bleOn: Boolean, onOpenNet: () -> Unit) {
                 stringResource(
                     when {
                         off -> R.string.nearby_hero_off_hint
+                        bleOn && bleDown -> R.string.nearby_hero_ble_down
                         wifiOn && bleOn -> R.string.nearby_hero_both
                         wifiOn -> R.string.nearby_hero_wifi
                         else -> R.string.nearby_hero_ble
@@ -365,6 +372,23 @@ private fun NearbyPanePreview() {
             onOpenChat = { _, _ -> },
             onAdd = {},
             onOpenNet = {},
+        )
+    }
+}
+
+/** TASK-395: BLE is on, its radio is not running. */
+@MinPreviews
+@Composable
+private fun NearbyPaneBleDownPreview() {
+    MinPreviewSurface {
+        NearbyPane(
+            split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
+            wifiOn = true,
+            bleOn = true,
+            onOpenChat = { _, _ -> },
+            onAdd = {},
+            onOpenNet = {},
+            bleDown = true,
         )
     }
 }

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.components
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import org.min.android.R
+import org.min.android.service.BleBlocker
+import org.min.android.service.bleBlocker
+import org.min.android.service.missingBlePermissions
+import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.minColors
+import timber.log.Timber
+
+/**
+ * TASK-395: what stops the BLE radio while the toggle is on, re-read every
+ * time the screen resumes (back from the permission dialog or the system
+ * Bluetooth settings). Restarting the radio once the blocker is gone is
+ * `MainActivity`'s job, not the screen's.
+ */
+@Composable
+fun rememberBleBlocker(bleOn: Boolean): BleBlocker? {
+    val context = LocalContext.current
+    var blocker by remember { mutableStateOf(if (bleOn) bleBlocker(context) else null) }
+    LifecycleResumeEffect(bleOn) {
+        blocker = if (bleOn) bleBlocker(context) else null
+        onPauseOrDispose {}
+    }
+    return blocker
+}
+
+/** The text that names [blocker] and what a tap does about it. */
+@StringRes
+fun bleBlockerText(blocker: BleBlocker): Int = when (blocker) {
+    BleBlocker.NO_ADAPTER -> R.string.ble_blocker_no_adapter
+    BleBlocker.ADAPTER_OFF -> R.string.ble_blocker_off
+    BleBlocker.NO_PERMISSION -> R.string.ble_blocker_no_permission
+}
+
+/**
+ * The action that removes a blocker: the permission dialog, or the system
+ * Bluetooth settings. Nothing to do about a missing adapter.
+ */
+@Composable
+fun rememberBleFix(): (BleBlocker) -> Unit {
+    val context = LocalContext.current
+    // The result needs no handling: the screen resumes and re-reads the blocker.
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    return { blocker ->
+        when (blocker) {
+            BleBlocker.NO_PERMISSION -> ask.launch(missingBlePermissions(context).toTypedArray())
+            BleBlocker.ADAPTER_OFF -> try {
+                context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            } catch (e: ActivityNotFoundException) {
+                Timber.w(e, "no Bluetooth settings screen")
+            }
+            BleBlocker.NO_ADAPTER -> Unit
+        }
+    }
+}
+
+/** One line under the Bluetooth toggle: why it is not running, tap to fix. */
+@Composable
+fun BleBlockerRow(blocker: BleBlocker, onFix: (BleBlocker) -> Unit, modifier: Modifier = Modifier) {
+    val fixable = blocker != BleBlocker.NO_ADAPTER
+    Text(
+        stringResource(bleBlockerText(blocker)),
+        color = MaterialTheme.minColors.warn,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = MinDimens.touchTarget)
+            .then(if (fixable) Modifier.clickable(role = Role.Button) { onFix(blocker) } else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+}
+
+@MinPreviews
+@Composable
+private fun BleBlockerRowPreview() {
+    MinPreviewSurface {
+        Column {
+            BleBlocker.entries.forEach { BleBlockerRow(blocker = it, onFix = {}) }
+        }
+    }
+}

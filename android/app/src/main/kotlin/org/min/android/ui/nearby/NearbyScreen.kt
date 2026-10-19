@@ -26,6 +26,7 @@ import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
+import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.contacts.CardSheetMode
 import org.min.android.ui.contacts.ContactCardSheet
 
@@ -53,6 +54,7 @@ fun NearbyScreen(
     var tabBarPx by remember { mutableIntStateOf(0) }
     BackHandler(enabled = menuOpen) { menuOpen = false }
 
+    val bleBlocker = rememberBleBlocker(ui.bleOn)
     val split = splitNearby(ui.nearby, ui.contacts)
     val contactCount = (ui.contacts - ui.blocked).size
     Box(
@@ -85,6 +87,7 @@ fun NearbyScreen(
                         onOpenChat = onOpenChat,
                         onAdd = nodeVm.contacts::addContact,
                         onOpenNet = onOpenNet,
+                        bleDown = bleBlocker != null,
                     )
                 } else {
                     ContactsPane(

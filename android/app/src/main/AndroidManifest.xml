@@ -33,6 +33,15 @@
         android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="30"
         tools:ignore="CoarseFineLocation" />
+    <!-- TASK-395: before API 31 a scan, an advert and a GATT server also need
+         these install-time permissions; API 31+ replaced them with the three
+         above. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
     <!-- API34+ FGS type for holding BLE connections. -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />

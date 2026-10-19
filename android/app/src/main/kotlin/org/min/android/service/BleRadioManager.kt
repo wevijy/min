@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -23,10 +22,8 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
-import androidx.core.content.ContextCompat
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -121,24 +118,8 @@ class BleRadioManager(
     @Volatile
     private var started = false
 
-    /** `true` if the runtime permissions for scan/advertise/connect are held (API31+). */
-    private fun hasBlePerms(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            // pre-12: BLE goes through ACCESS_FINE_LOCATION (legacy).
-            return ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        return listOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_CONNECT,
-        ).all {
-            ContextCompat.checkSelfPermission(context, it) ==
-                PackageManager.PERMISSION_GRANTED
-        }
-    }
+    /** `true` if the runtime permissions BLE needs are held ([blePermissions]). */
+    private fun hasBlePerms(): Boolean = missingBlePermissions(context).isEmpty()
 
     /**
      * Bring up the radio. Idempotent. `BLE-IDENTITY-CHAR-WORLD-READABLE`: the radio

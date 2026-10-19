@@ -61,11 +61,14 @@ import org.min.android.uri.nodeIsVerified
 import org.min.android.uri.endpointHostPort
 import org.min.android.uri.tcpPeerIs
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.BleBlockerRow
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.rememberBleBlocker
+import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.MinDimens
@@ -113,6 +116,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { nodeVm.clearError() }
+    val bleBlocker = rememberBleBlocker(ui.bleOn)
+    val bleFix = rememberBleFix()
 
     Column(
         modifier = Modifier
@@ -136,6 +141,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     on = ui.bleOn,
                     onToggle = { nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = it) },
                 )
+                // TASK-395: the toggle alone said "on" while the radio gave up.
+                bleBlocker?.let { BleBlockerRow(blocker = it, onFix = bleFix) }
             }
 
             // ── NETWORK HELP ─────────────────────────────────────────────
