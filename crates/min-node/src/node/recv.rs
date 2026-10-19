@@ -61,6 +61,11 @@ pub(super) async fn on_path_request<T: Transport>(
     // relay.tag_cache here — the relay block above may already have
     // consumed the same (target,tag) when mode≠Off).
     let now_pr = clock.now();
+    // TASK-395: the target's answer to this is not a hello.
+    state
+        .announce
+        .neighbour_announces
+        .note_path_request(pr.target_hash, tokio::time::Instant::now());
     let for_delivery = pr.target_hash == my_lxmf_dest.hash;
     let for_propagation = my_propagation_dest
         .as_ref()

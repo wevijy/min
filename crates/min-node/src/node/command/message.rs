@@ -215,7 +215,12 @@ pub(super) async fn send_channel_post<T: Transport>(
             e.get_mut().waiters.push(waiter);
         }
         std::collections::hash_map::Entry::Vacant(e) => {
-            broadcast_path_request(recipient_hash, transport).await;
+            broadcast_path_request(
+                recipient_hash,
+                transport,
+                &mut state.announce.neighbour_announces,
+            )
+            .await;
             let deadline = tokio::time::Instant::now()
                 + Duration::from_secs(pathfinder_cfg.request_timeout_secs);
             e.insert(PendingResolve {

@@ -231,18 +231,22 @@ fn uncapped_arm_fans_out_one_link_per_envelope() {
 
 /// `PROP-FANOUT-CAP-FLAKE` (TASK-189): a send that reaches C after the
 /// delivery pass rides the next pass — the shape of the flake, made
-/// deterministic. The pass fans out a Link for each of the 49 it found, the
-/// late one goes with the next announce, and all 50 arrive.
+/// deterministic. Each pass fans out a Link for each envelope it found, the
+/// late one is not among them, and all 50 arrive.
+///
+/// TASK-395: B's card now reaches C when B comes back at 90 s rather than
+/// with B's announce at 240 s, so the widest pass found 40, not 49 (seed 1;
+/// 49 on `c91f6645`): the rest of A's uploads were still on their way.
 #[test]
 fn a_late_upload_rides_the_next_pass() {
     const N: usize = 50;
     let mut sends = vec![SEND_AT_MS; N - 1];
     sends.push(LATE_SEND_AT_MS);
     let r = run_sends_at(&sends, 1, 960_000, 0, Some(240));
-    assert_eq!(
-        (r.links_max, r.eligible),
-        (N as u64 - 1, N as u64 - 1),
-        "{r:?}"
+    assert_eq!(r.links_max, r.eligible, "{r:?}");
+    assert!(
+        r.eligible < N as u64,
+        "the late upload rode the first pass\n{r:?}"
     );
     assert_eq!(r.delivered, N as u64, "{r:?}");
 }

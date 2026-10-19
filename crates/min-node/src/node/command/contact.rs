@@ -220,7 +220,12 @@ pub(super) async fn resolve<T: Transport>(
     };
     let had_path = state.paths.path_table.get(&dest_hash).is_some();
     if !had_path {
-        broadcast_path_request(dest_hash, transport).await;
+        broadcast_path_request(
+            dest_hash,
+            transport,
+            &mut state.announce.neighbour_announces,
+        )
+        .await;
     }
     // `BUNDLE-B-LAZY-PULL`: adding to contacts is exactly the conscious
     // action for which the offline pre-key is needed. The intent is noted here;

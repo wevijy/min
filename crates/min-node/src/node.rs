@@ -64,6 +64,7 @@ mod group_meta_send;
 mod held_queues;
 mod link_route;
 mod metrics;
+mod neighbour_announce;
 mod opportunistic;
 mod outgoing_rows;
 mod path_retry;
@@ -837,6 +838,8 @@ pub async fn node_loop<T: Transport>(
         mut path_retry_tick,
         mut secure_flush_tick,
     } = LoopTimers::start(&config).await;
+    // TASK-395: the start check of `neighbour_announce`.
+    let start_hello_at = tokio::time::Instant::now() + neighbour_announce::START_HELLO_AFTER;
 
     // `PKT-F10b`: the policy for accepting into the propagation queue (payment + caps)
     // and the parsed allow-list. Computed once at start: the config does not change
@@ -1199,6 +1202,7 @@ pub async fn node_loop<T: Transport>(
             held_announces: crate::announce_hold::HeldAnnounces::default(),
             path_answer_rl,
             announce_app_data,
+            neighbour_announces: neighbour_announce::NeighbourAnnounces::default(),
         },
         nonce_tracker,
         bundles: BundleState {
@@ -1325,6 +1329,11 @@ pub async fn node_loop<T: Transport>(
         };
 
         tokio::select! {
+        _ = tokio::time::sleep_until(start_hello_at),
+            if state.announce.neighbour_announces.start_check_due() => {
+            neighbour_announce::start_hellos(&env, &transport, &mut state).await;
+        }
+
         _ = tokio::time::sleep_until(announce_at) => {
             announce_at =
                 state::next_self_announce_at(state::self_announce_interval(&config), &mut announce_rng);
@@ -1504,6 +1513,15 @@ pub async fn node_loop<T: Transport>(
                     info!(?addr, "peer connected");
                     state.file_uploads.note_peer(addr, true);
                     emit(&events_tx, NodeEvent::PeerConnected { addr });
+                    if state.announce.neighbour_announces.on_connected(addr) {
+                        neighbour_announce::announce_to_neighbour(
+                            addr,
+                            neighbour_announce::Me::of(&env),
+                            &transport,
+                            &mut state,
+                        )
+                        .await;
+                    }
                     request_node_path_at_start(&env, &transport, &mut state).await;
                 }
                 TransportEvent::PeerDisconnected(addr) => {
@@ -1578,8 +1596,14 @@ fn group_recv_ts_ms(msg_ts_ms: i64, now_ms: i64) -> i64 {
     msg_ts_ms.min(now_ms)
 }
 
-/// Send one PathRequest to `dest_hash` with a fresh random_tag.
-async fn broadcast_path_request<T: Transport>(dest_hash: [u8; ADDRESS_LEN], transport: &T) {
+/// Send one PathRequest to `dest_hash` with a fresh random_tag, and note it
+/// in `asked`, so the target's answer is not taken for a hello (TASK-395).
+async fn broadcast_path_request<T: Transport>(
+    dest_hash: [u8; ADDRESS_LEN],
+    transport: &T,
+    asked: &mut neighbour_announce::NeighbourAnnounces,
+) {
+    asked.note_path_request(dest_hash, tokio::time::Instant::now());
     let tag = random_tag();
     let pr = PathRequest::new(dest_hash, tag);
     let n = transport.broadcast(pr.to_bytes()).await;

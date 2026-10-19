@@ -761,6 +761,8 @@ pub(super) async fn on_announce_tick<T: Transport>(
         );
     } else {
         let n = transport.broadcast(raw).await;
+        // TASK-395: a neighbour found from now on gets a card of its own.
+        state.announce.neighbour_announces.note_broadcast();
         if n > 0 {
             state.announce.announce_limiter.record_sent(now, bytes);
             tracing::debug!(receivers = n, "self-announce broadcast");

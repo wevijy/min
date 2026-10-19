@@ -39,7 +39,12 @@ pub(super) async fn request_node_path_at_start<T: Transport>(
         node = %hex::encode(node_dest),
         "PKT-F10d G1: start — path request to the propagation node"
     );
-    broadcast_path_request(node_dest, transport).await;
+    broadcast_path_request(
+        node_dest,
+        transport,
+        &mut state.announce.neighbour_announces,
+    )
+    .await;
 }
 
 /// `IncomingPacket::Announce`: records the path, resumes the sends and secure sessions that waited
@@ -90,6 +95,22 @@ pub(super) async fn on_announce<T: Transport>(
             state.paths.path_table.emitted(&outcome.destination_hash),
             tokio::time::Instant::now(),
         );
+        // TASK-395: a neighbour's own card ends its wait for a start hello.
+        // One it sent as a hello gets one card back, so a side our transport
+        // saw no new connection from (it restarted) hears us too.
+        let neighbours = &mut state.announce.neighbour_announces;
+        let answers = announce.transport_id.is_none()
+            && neighbours.on_neighbour_card(from)
+            && neighbours.is_hello(&announce, tokio::time::Instant::now());
+        if answers {
+            let who = super::neighbour_announce::Me {
+                clock,
+                me,
+                my_lxmf_dest,
+                events_tx,
+            };
+            super::neighbour_announce::announce_to_neighbour(from, who, transport, state).await;
+        }
         // PKT-F15: this addressee's card is already on the air
         // — a neighbour answered, or it announced itself. Our
         // deferred reply is now superfluous.

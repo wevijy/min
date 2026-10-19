@@ -302,7 +302,12 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         )
         .await;
         if started == SecureEstablishStart::Unknown {
-            broadcast_path_request(recipient_hash, transport).await;
+            broadcast_path_request(
+                recipient_hash,
+                transport,
+                &mut state.announce.neighbour_announces,
+            )
+            .await;
             pending_secure_establish.insert(recipient_hash, tokio::time::Instant::now());
             info!(
                 dest = %hex::encode(recipient_hash),

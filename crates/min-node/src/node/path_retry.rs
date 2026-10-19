@@ -587,7 +587,7 @@ async fn drive_pending_path<T: Transport>(
     }
 
     for dest in to_broadcast {
-        broadcast_path_request(dest, transport).await;
+        broadcast_path_request(dest, transport, &mut state.announce.neighbour_announces).await;
     }
 
     for dest in to_fail {

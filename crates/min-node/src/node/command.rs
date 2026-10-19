@@ -67,7 +67,12 @@ pub(super) async fn request_secure_session<T: Transport>(
     .await;
     match started {
         SecureEstablishStart::Unknown => {
-            broadcast_path_request(dest_hash, transport).await;
+            broadcast_path_request(
+                dest_hash,
+                transport,
+                &mut state.announce.neighbour_announces,
+            )
+            .await;
             state
                 .delivery
                 .pending_secure_establish
