@@ -212,6 +212,29 @@ pub(super) async fn send_message<T: Transport>(
         );
         return;
     }
+    // TASK-409: the generation the ciphertext spent reaches the disk before
+    // the ciphertext leaves; otherwise a restart seals the next message
+    // under the same message key, and the members refuse it as reused.
+    if let Err(e) = state.group_registry.persist_group(
+        &group_id,
+        &mut state.store,
+        me,
+        state.device.background_delivery,
+        clock.unix_ms_i64(),
+    ) {
+        warn!(group = %hex::encode(&group_id), error = %e,
+            "group send: the spent generation was not saved, send cancelled");
+        emit(
+            events_tx,
+            NodeEvent::SendReceipt {
+                send_id,
+                status: SendStatus::Failed {
+                    reason: format!("group state not saved: {e}"),
+                },
+            },
+        );
+        return;
+    }
     let now_f64 = clock.unix_secs_f64();
     // Resolve the member credential (32B Ed25519 sign-pub from MLS) →
     // (lxmf_dest_hash, full_public_identity). The credential does NOT

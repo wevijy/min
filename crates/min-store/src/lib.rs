@@ -269,7 +269,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 55;
+pub const LATEST_SCHEMA_VERSION: i64 = 56;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -398,6 +398,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         55,
         include_str!("migrations/0055_roster_posts_rel_from.sql"),
+    ),
+    (
+        56,
+        include_str!("migrations/0056_group_rotation_pending.sql"),
     ),
 ];
 

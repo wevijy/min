@@ -406,6 +406,39 @@ fn a_redeemed_invite_survives_the_snapshot() {
     );
 }
 
+/// TASK-409, open: the host's state rides in `messages.db`, so a restore
+/// from a backup taken before a removal brings the removed member back. He
+/// is listed again, the keys are granted to him again, and the posts that
+/// follow are sealed under the key he already held.
+#[test]
+#[ignore = "TASK-409 open: a restore undoes a removal; the cure is the user's choice"]
+fn a_removed_member_stays_out_after_a_restore_from_before_the_removal() {
+    let key = PrivateIdentity::generate();
+    let bob = PrivateIdentity::generate();
+    let card = private_card(&key, &[]);
+    let mut membership = Membership::new(NOW);
+    let bob_keys = join(
+        &mut membership,
+        &card,
+        &bob,
+        Some(&invite(&key, &card, &bob)),
+    )
+    .unwrap();
+    let backup = membership.encode();
+    assert!(membership.remove(&lxmf(&bob), NOW));
+
+    let mut restored = Membership::decode(&backup).unwrap();
+    let after = seal_post_with_key(&card, restored.current_key(), &key, 2, NOW, b"2").unwrap();
+    let readable = open_post_with_keys(&after, &card, &bob_keys).is_ok();
+    let listed = restored.is_member(&lxmf(&bob));
+    let regranted = join(&mut restored, &card, &bob, None).is_ok();
+    assert_eq!(
+        (readable, listed, regranted),
+        (false, false, false),
+        "the removed member reads the next post, is listed, gets the keys"
+    );
+}
+
 #[test]
 fn a_corrupt_membership_snapshot_is_refused() {
     let key = PrivateIdentity::generate();

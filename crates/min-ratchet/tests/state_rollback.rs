@@ -97,3 +97,23 @@ fn rolled_back_sender_across_a_commit_is_not_read() {
         "a message under a past epoch does not open"
     );
 }
+
+/// TASK-409: the cure for a rolled-back sender. A self-update moves the group
+/// to a fresh epoch, whose message keys no ciphertext has used yet, so the
+/// next message opens at a receiver that had consumed the old generations.
+#[test]
+fn rolled_back_sender_after_a_self_update_is_read() {
+    let (mut alice, mut bob, before) = pair();
+    let first = alice.encrypt(b"first").expect("encrypt first");
+    assert_eq!(bob.decrypt(&first).expect("bob opens first"), b"first");
+
+    let mut rolled = Session::from_snapshot(&before).expect("roll back");
+    let epoch_before = rolled.current_epoch();
+    let commit = rolled.self_update().expect("self-update");
+    assert!(rolled.current_epoch() > epoch_before, "a new epoch");
+    bob.apply_commit(&commit).expect("bob applies the update");
+    assert_eq!(bob.current_epoch(), rolled.current_epoch());
+
+    let second = rolled.encrypt(b"second").expect("encrypt after the update");
+    assert_eq!(bob.decrypt(&second).expect("the message opens"), b"second");
+}

@@ -411,3 +411,61 @@ fn export_refuses_name_that_import_would_reject() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// TASK-409: a restored file is a copy of the moment the backup was taken.
+/// Its 1:1 MLS states may have spent sender generations behind them, so the
+/// restore drops them, as for a rolled-back file; its groups are kept and
+/// owe a self-update onto a fresh epoch, which the node makes at start.
+#[test]
+fn a_restore_drops_pair_sessions_and_owes_the_groups_a_rotation() {
+    let src = temp_dir("rot-src");
+    let dek = vec![0x44u8; 32];
+    let api = NodeApi::new(src.to_string_lossy().into_owned(), Some(dek.clone())).unwrap();
+    let phrase = api
+        .identity_create("alice".into(), false)
+        .unwrap()
+        .mnemonic
+        .expect("create returns mnemonic");
+    {
+        let db_path = src.join("alice").join("messages.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let mut store = min_store::Store::open(&db_path, Some([0x44u8; 32])).unwrap();
+        store.mls_state_save(b"bob", b"spent state", None).unwrap();
+        store
+            .mls_group_save(b"group", b"me", b"group state", 1, false)
+            .unwrap();
+        assert!(
+            !store.group_rotation_pending().unwrap(),
+            "the scene: nothing owed before"
+        );
+    }
+    let blob = backup_export(
+        src.to_string_lossy().into_owned(),
+        "alice".into(),
+        dek,
+        PASS.into(),
+    )
+    .unwrap();
+
+    let dst = temp_dir("rot-dst");
+    let parsed = backup_import_parse(blob, PASS.into(), phrase).unwrap();
+    backup_import_apply(dst.to_string_lossy().into_owned(), parsed, false).unwrap();
+
+    let store =
+        min_store::Store::open(dst.join("alice").join("messages.db"), Some([0x44u8; 32])).unwrap();
+    assert!(
+        store.mls_state_load(b"bob").unwrap().is_none(),
+        "the restored 1:1 state is dropped"
+    );
+    assert!(
+        store.mls_group_load(b"group").unwrap().is_some(),
+        "the group is kept"
+    );
+    assert!(
+        store.group_rotation_pending().unwrap(),
+        "the group owes a rotation"
+    );
+
+    std::fs::remove_dir_all(&src).ok();
+    std::fs::remove_dir_all(&dst).ok();
+}

@@ -590,6 +590,59 @@ async fn dispatch_member_block<T: Transport>(
     }
 }
 
+/// TASK-409: at an unlocked start, a file restored or rolled back owes each
+/// group a self-update, made and fanned out before anything else is sealed:
+/// its
+/// sender generations may be spent, and the update moves every group onto an
+/// epoch whose message keys no ciphertext has used. The mark goes once the
+/// updates are made; a group whose update failed is logged by
+/// [`crate::group::session::GroupRegistry::rotate_all`] and stays as it was.
+pub(in crate::node) async fn rotate_after_restore<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
+    match state.store.group_rotation_pending() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            warn!(error = %e, "group rotation after restore: the mark was not read");
+            return;
+        }
+    }
+    // A node started locked holds no group (`restore_from_store` cannot read
+    // a sealed row), so there is nothing to rotate yet: the mark waits for a
+    // start that can read them. Clearing it here would lose the rotation.
+    if state.store.is_locked() {
+        tracing::info!("group rotation after restore: waits for an unlocked start");
+        return;
+    }
+    let rotated = state.group_registry.rotate_all(&mut state.store);
+    tracing::info!(
+        groups = rotated.len(),
+        "group rotation after restore: self-updates made"
+    );
+    for outcome in &rotated {
+        fan_out_group_commit(
+            clock,
+            &outcome.group_id,
+            &outcome.commit_bytes,
+            outcome.new_epoch,
+            &outcome.fanout_targets,
+            me,
+            transport,
+            events_tx,
+            state,
+        )
+        .await;
+    }
+    if let Err(e) = state.store.clear_group_rotation_pending() {
+        warn!(error = %e, "group rotation after restore: the mark was not cleared");
+    }
+}
+
 /// Sends a group commit to each of `targets` and queues it for retry up to
 /// `new_epoch` — recorded before the send, since a lost opportunistic send
 /// and a missing path look the same to the sender.

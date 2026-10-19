@@ -14,7 +14,9 @@ pub struct RolledBackStates {
     /// 1:1 sessions dropped; each peer rotates onto a new handshake.
     pub pair_sessions: usize,
     /// Group states kept: dropping one leaves the group with no way back
-    /// short of a new invite, so they are only counted.
+    /// short of a new invite. Their sender generations are spent, so the
+    /// node owes each a self-update onto a fresh epoch (TASK-409,
+    /// [`Store::group_rotation_pending`]).
     pub groups: usize,
 }
 
@@ -43,21 +45,58 @@ impl Store {
     }
 
     /// Drop every 1:1 MLS state and the pair secrets of a file found rolled
-    /// back, and count its group states. The node must not be running: it holds live sessions
+    /// back, and owe its groups a rotation. The node must not be running: it holds live sessions
     /// whose next save would expect the dropped rows.
     pub fn forget_rolled_back_states(&mut self) -> Result<RolledBackStates> {
         if self.locked {
             return Err(StoreError::Locked);
         }
         self.pair_secrets_forget()?;
+        self.forget_restored_states()
+    }
+
+    /// TASK-409: what a file restored from a backup owes. Its 1:1 MLS states
+    /// and its group states are copies of the moment the backup was taken,
+    /// so their sender generations may be spent: the 1:1 states are dropped,
+    /// as for a rolled-back file, and every group is owed a self-update.
+    /// The pair secrets live beside the file, outside the backup, and are
+    /// not touched. The node must not be running.
+    pub fn forget_restored_states(&mut self) -> Result<RolledBackStates> {
+        if self.locked {
+            return Err(StoreError::Locked);
+        }
         let pair_sessions = self.conn.execute("DELETE FROM mls_state", [])?;
         let groups: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM mls_groups", [], |row| row.get(0))?;
+        if groups > 0 {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO group_rotation_pending (pending) VALUES (1)",
+                [],
+            )?;
+        }
         Ok(RolledBackStates {
             pair_sessions,
             groups: groups as usize,
         })
+    }
+
+    /// TASK-409: whether the node owes its groups a self-update.
+    pub fn group_rotation_pending(&self) -> Result<bool> {
+        let row: Option<i64> = self
+            .conn
+            .query_row("SELECT pending FROM group_rotation_pending", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(row.is_some())
+    }
+
+    /// TASK-409: the rotation is made; nothing is owed.
+    pub fn clear_group_rotation_pending(&self) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM group_rotation_pending", [])?;
+        Ok(())
     }
 }
 
@@ -103,5 +142,48 @@ mod tests {
         assert!(store.mls_state_load(b"bob").unwrap().is_none());
         assert!(store.mls_group_load(b"group").unwrap().is_some());
         assert_eq!(store.pair_secrets_load().unwrap(), None);
+        assert!(
+            store.group_rotation_pending().unwrap(),
+            "the groups owe a rotation"
+        );
+    }
+
+    #[test]
+    fn a_restored_file_drops_pair_sessions_keeps_secrets_and_owes_a_rotation() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.mls_state_save(b"alice", b"state a", None).unwrap();
+        store
+            .mls_group_save(b"group", b"me", b"group state", 1, false)
+            .unwrap();
+        store.pair_secrets_save(b"pair registry").unwrap();
+        assert!(
+            !store.group_rotation_pending().unwrap(),
+            "a fresh file owes nothing"
+        );
+
+        let found = store.forget_restored_states().unwrap();
+
+        assert_eq!(
+            found,
+            RolledBackStates {
+                pair_sessions: 1,
+                groups: 1
+            }
+        );
+        assert!(store.mls_state_load(b"alice").unwrap().is_none());
+        assert_eq!(
+            store.pair_secrets_load().unwrap().as_deref(),
+            Some(&b"pair registry"[..])
+        );
+        assert!(store.group_rotation_pending().unwrap());
+        store.clear_group_rotation_pending().unwrap();
+        assert!(!store.group_rotation_pending().unwrap());
+    }
+
+    #[test]
+    fn a_restored_file_without_groups_owes_no_rotation() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.forget_restored_states().unwrap();
+        assert!(!store.group_rotation_pending().unwrap());
     }
 }

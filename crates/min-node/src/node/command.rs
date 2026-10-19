@@ -15,6 +15,8 @@ mod group_member;
 mod message;
 mod roster;
 
+pub(super) use group_member::rotate_after_restore;
+
 /// What a handler of [`handle_command`] reads besides `NodeLoopState`.
 pub(super) struct CommandCtx<'a, T> {
     clock: Clock,
