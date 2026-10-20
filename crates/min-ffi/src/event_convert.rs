@@ -444,11 +444,13 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             target_ts_f64,
             deleted_at_ms,
             count,
+            mine,
         } => NodeEvent::DeleteApplied {
             peer_hash_hex: hex::encode(peer_hash),
             target_ts_f64,
             deleted_at_ms,
             count,
+            mine,
         },
         CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
             peer_hash_hex: hex::encode(peer_hash),

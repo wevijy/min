@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! MSGR-EDITDEL (Batch A / B1): Edit + Delete of messages with LWW semantics.
+//! MSGR-EDITDEL (Batch A / B1): Edit of messages with LWW semantics. Delete
+//! erases the row (TASK-417, `crate::erase`).
 //!
-//! The author edits/deletes its own message → meta-msg to the recipient → the recipient
+//! The author edits its own message → meta-msg to the recipient → the recipient
 //! applies it to its copy in the inbox; the author in parallel applies it to its own
 //! outbox row (mirror). Direction-relative: the same logic applies to inbox and outbox.
 //!
 //! Column purpose (schema v12):
 //!   - `edit_at_ms`   wallclock when applied: LWW tie-breaker; NULL ⇒ original
 //!   - `edit_content` UTF-8 after edit (sealed Tier-2); NULL ⇒ original
-//!   - `deleted_at_ms` NOT NULL ⇒ deleted (placeholder in UI)
+//!   - `deleted_at_ms` no longer written: v57 turned the soft deletes into
+//!     tombstones (`0057_message_tombstones.sql`)
 //!
 //! Invariants:
 //!   - LWW: the setter accepts only a new ts >= the existing one (a late
 //!     retransmission = no-op).
-//!   - Delete is final: an edit on a deleted row = no-op (deleted_at_ms IS NULL guard).
+//!   - Delete is final: the row is gone, so an edit of it finds nothing.
 //!   - The target row is resolved by (peer, lxmf_timestamp_f64): the same primary
 //!     primitive as MSGR-REACT/READ.
 
@@ -48,27 +50,6 @@ impl Store {
         Ok(n as u64)
     }
 
-    /// Apply a delete to our inbox row. Final: any later edit is a no-op.
-    /// `content` is NOT wiped (the carry allows a tombstone-wipe later).
-    pub fn inbox_set_deleted(
-        &self,
-        peer_hash: [u8; ADDRESS_LEN],
-        target_ts_f64: f64,
-        deleted_at_ms: i64,
-    ) -> Result<u64> {
-        if self.locked {
-            return Err(StoreError::Locked);
-        }
-        let n = self.conn.execute(
-            "UPDATE inbox SET deleted_at_ms = ?3 \
-             WHERE from_hash = ?1 \
-               AND lxmf_timestamp_f64 = ?2 \
-               AND (deleted_at_ms IS NULL OR deleted_at_ms < ?3)",
-            params![&peer_hash[..], target_ts_f64, deleted_at_ms],
-        )?;
-        Ok(n as u64)
-    }
-
     /// Apply an edit to our outbox row (our own message, our own self-apply
     /// or a relay from another device). Mirror of `inbox_set_edit`.
     pub fn outbox_set_edit(
@@ -89,26 +70,6 @@ impl Store {
                AND deleted_at_ms IS NULL \
                AND (edit_at_ms IS NULL OR edit_at_ms < ?4)",
             params![&dest_hash[..], target_ts_f64, &sealed, edit_at_ms],
-        )?;
-        Ok(n as u64)
-    }
-
-    /// Apply a delete to an outbox row.
-    pub fn outbox_set_deleted(
-        &self,
-        dest_hash: [u8; ADDRESS_LEN],
-        target_ts_f64: f64,
-        deleted_at_ms: i64,
-    ) -> Result<u64> {
-        if self.locked {
-            return Err(StoreError::Locked);
-        }
-        let n = self.conn.execute(
-            "UPDATE outbox SET deleted_at_ms = ?3 \
-             WHERE dest_hash = ?1 \
-               AND lxmf_timestamp_f64 = ?2 \
-               AND (deleted_at_ms IS NULL OR deleted_at_ms < ?3)",
-            params![&dest_hash[..], target_ts_f64, deleted_at_ms],
         )?;
         Ok(n as u64)
     }
@@ -176,44 +137,6 @@ mod tests {
     }
 
     #[test]
-    fn inbox_delete_sets_deleted_at_and_edit_no_op_after() {
-        let s = Store::open_in_memory().unwrap();
-        let peer = [0x22u8; ADDRESS_LEN];
-        let ts = 50.0;
-        seed_inbox(&s, peer, ts);
-
-        let n = s.inbox_set_deleted(peer, ts, 500).unwrap();
-        assert_eq!(n, 1);
-        let (_, _, dat) = read_edit(&s, "inbox");
-        assert_eq!(dat, Some(500));
-
-        // Edit after delete = no-op (deleted is final).
-        let n2 = s.inbox_set_edit(peer, ts, b"too late", 600).unwrap();
-        assert_eq!(n2, 0, "edit on a deleted row must be a no-op");
-        let (ec, _, _) = read_edit(&s, "inbox");
-        assert!(ec.is_none(), "edit_content must remain NULL");
-    }
-
-    #[test]
-    fn delete_lww_later_ts_overrides() {
-        let s = Store::open_in_memory().unwrap();
-        let peer = [0x33u8; ADDRESS_LEN];
-        let ts = 10.0;
-        seed_inbox(&s, peer, ts);
-
-        s.inbox_set_deleted(peer, ts, 100).unwrap();
-        let (_, _, dat1) = read_edit(&s, "inbox");
-        assert_eq!(dat1, Some(100));
-
-        // Older → no-op.
-        assert_eq!(s.inbox_set_deleted(peer, ts, 50).unwrap(), 0);
-        // Newer → overwrites (idempotent for the same target).
-        assert_eq!(s.inbox_set_deleted(peer, ts, 200).unwrap(), 1);
-        let (_, _, dat3) = read_edit(&s, "inbox");
-        assert_eq!(dat3, Some(200));
-    }
-
-    #[test]
     fn outbox_edit_mirror_inbox_semantics() {
         let s = Store::open_in_memory().unwrap();
         let dest = [0x44u8; ADDRESS_LEN];
@@ -221,11 +144,10 @@ mod tests {
         seed_outbox(&s, dest, ts);
 
         assert_eq!(s.outbox_set_edit(dest, ts, b"my-edit", 100).unwrap(), 1);
-        assert_eq!(s.outbox_set_deleted(dest, ts, 200).unwrap(), 1);
         assert_eq!(
-            s.outbox_set_edit(dest, ts, b"after-del", 300).unwrap(),
+            s.outbox_set_edit(dest, ts, b"older", 50).unwrap(),
             0,
-            "edit on a deleted outbox row is also a no-op"
+            "earlier edit_at_ms is cut off on the outbox too"
         );
     }
 
@@ -235,13 +157,11 @@ mod tests {
         let peer = [0x55u8; ADDRESS_LEN];
         // No rows seeded.
         assert_eq!(s.inbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);
-        assert_eq!(s.inbox_set_deleted(peer, 1.0, 1).unwrap(), 0);
         assert_eq!(s.outbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);
-        assert_eq!(s.outbox_set_deleted(peer, 1.0, 1).unwrap(), 0);
     }
 
     #[test]
-    fn locked_store_refuses_edit_delete() {
+    fn locked_store_refuses_edit() {
         let path = std::env::temp_dir().join(format!(
             "min-store-editdel-lock-{}-{}.db",
             std::process::id(),
@@ -253,10 +173,6 @@ mod tests {
         s.lock();
         assert!(matches!(
             s.inbox_set_edit(peer, 1.0, b"x", 1).unwrap_err(),
-            StoreError::Locked
-        ));
-        assert!(matches!(
-            s.inbox_set_deleted(peer, 1.0, 1).unwrap_err(),
             StoreError::Locked
         ));
         drop(s);

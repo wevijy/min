@@ -744,18 +744,21 @@ pub enum NodeEvent {
         /// Rows updated; 0 = target not found or the edit was not applied.
         count: u64,
     },
-    /// MSGR-EDITDEL B3: the peer deletes its message to us. The UI replaces the
-    /// Bubble with a placeholder "(deleted)"; the original content is still in the
-    /// store (carry — a tombstone wipe is possible later).
+    /// TASK-417: the peer asked to delete a message of its chat with us, and
+    /// it is erased from this device (no trace stays in the store). The UI
+    /// drops the bubble. `mine` says whose message it was.
     DeleteApplied {
-        /// The peer that deleted its message, LXMF address hex.
+        /// The peer that asked, LXMF address hex.
         peer_hash_hex: String,
         /// LXMF timestamp of the deleted message.
         target_ts_f64: f64,
         /// When this device applied the delete, Unix milliseconds.
         deleted_at_ms: i64,
-        /// Rows updated; 0 = target not found or the delete was not applied.
+        /// Rows erased; 0 = the message is not here (it is kept out if it
+        /// comes), or a locked store erases it at the unlock.
         count: u64,
+        /// The message was ours (sent to the peer), not the peer's.
+        mine: bool,
     },
     /// MSGR-TYPING: the peer sent a typing marker. The UI shows "X is typing…"
     /// for 8 seconds; each new event extends the timer. Verified-only.

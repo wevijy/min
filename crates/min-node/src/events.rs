@@ -194,17 +194,21 @@ pub enum NodeEvent {
         /// Number of inbox rows updated.
         count: u64,
     },
-    /// MSGR-EDITDEL B3: an incoming delete was applied to an inbox row. The UI replaces the
-    /// Bubble with a placeholder '(deleted)'. `count` 0 = LWW/missing.
+    /// TASK-417: the peer asked to delete a message of its chat and it is
+    /// erased here; the UI drops the bubble, leaving no trace. `count` 0 =
+    /// the message is not here (yet): its tombstone keeps it out, or the
+    /// store is locked and erases it at the unlock.
     DeleteApplied {
-        /// The peer that sent the delete.
+        /// The peer that sent the request.
         peer_hash: [u8; ADDRESS_LEN],
         /// LXMF wire timestamp of the deleted message, Unix seconds.
         target_ts_f64: f64,
         /// Local time the delete was applied, Unix milliseconds.
         deleted_at_ms: i64,
-        /// Number of inbox rows marked deleted.
+        /// Number of rows erased.
         count: u64,
+        /// The message was ours (sent to the peer), not the peer's.
+        mine: bool,
     },
     /// A peer connected to the transport.
     PeerConnected {

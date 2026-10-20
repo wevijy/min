@@ -85,15 +85,18 @@ pub enum NodeCommand {
         /// The replacement text.
         new_content: String,
     },
-    /// MSGR-EDITDEL B4: send a delete-meta-msg to the peer. In parallel
-    /// we set deleted_at_ms on our outbox row.
-    SendDelete {
-        /// Id that correlates `SendReceipt` events with this send.
-        send_id: String,
-        /// The peer to send the delete to.
-        recipient_hash: [u8; ADDRESS_LEN],
-        /// LXMF wire timestamp of our message being deleted, Unix seconds.
-        target_ts_f64: f64,
+    /// TASK-417: delete one message of the chat with `peer_hash`, ours or
+    /// the peer's. It is erased here at once (`Store::erase_direct`; a send
+    /// still queued is dropped). `for_everyone` also asks the peer to erase
+    /// its copy: a signed meta LXMF under the pair, kept in the outbox until
+    /// delivered. A message that never left the device needs no request.
+    DeleteMessage {
+        /// The peer of the chat.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// Which message.
+        target: min_store::erase::ChatMessage,
+        /// Ask the peer to delete it too.
+        for_everyone: bool,
     },
     /// SEC-9: APPLOCK lock → zero `Store.dek` in the live `node_loop`.
     /// The reactive path (`handle_incoming_data → inbox_insert`) afterwards

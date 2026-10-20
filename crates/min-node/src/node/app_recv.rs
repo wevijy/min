@@ -66,20 +66,17 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             }
             return;
         }
+        // TASK-417: the peer deletes a message of this chat: its own
+        // (`del_t`) or ours (`del_r`). Erased only in the chat with the
+        // source, so nobody else's request reaches another chat.
         if let Some(target_ts) = lxmf.delete_target_ts {
-            let now = clock.unix_ms_i64();
-            match store.inbox_set_deleted(lxmf.source_hash, target_ts, now) {
-                Ok(count) => emit(
-                    tx,
-                    NodeEvent::DeleteApplied {
-                        peer_hash: lxmf.source_hash,
-                        target_ts_f64: target_ts,
-                        deleted_at_ms: now,
-                        count,
-                    },
-                ),
-                Err(err) => warn!(error = %err, "inbox_set_deleted failed (delete drop)"),
-            }
+            let target = min_store::erase::ChatMessage::ReceivedAt(target_ts);
+            super::delete::apply_incoming(clock, tx, store, lxmf.source_hash, target);
+            return;
+        }
+        if let Some(target_ts) = lxmf.delete_received_ts {
+            let target = min_store::erase::ChatMessage::SentAt(target_ts);
+            super::delete::apply_incoming(clock, tx, store, lxmf.source_hash, target);
             return;
         }
         // MSGR-TYPING: a meta marker — fire the event, do not write to the store. SEC-5

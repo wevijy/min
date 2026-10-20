@@ -315,9 +315,31 @@ impl NodeApi {
                 text: String::from_utf8_lossy(&e.plaintext).into_owned(),
                 ts_ms: e.ts_ms,
                 pending: e.pending_send_id.is_some(),
+                row_id: e.id,
             })
             .collect();
         Ok(items)
+    }
+
+    /// TASK-417: delete one message of a group on this device: its row is
+    /// erased, and a copy that arrives later (a catch-up) is not stored
+    /// again. Any message, ours or another member's; deleting for everyone
+    /// in a group needs a wire format the groups do not have yet. The node
+    /// loop does not have to run. `false` = the group holds no such row.
+    /// Not for a `pending` row: its send is queued in the node and still
+    /// goes out.
+    pub fn delete_group_message_for_me(
+        &self,
+        identity: String,
+        group_id_hex: String,
+        row_id: i64,
+    ) -> Result<bool, FfiError> {
+        let group_id = hex::decode(&group_id_hex)
+            .map_err(|e| FfiError::InvalidArgument(format!("group_id hex: {e}")))?;
+        let store = self.open_store(&identity)?;
+        store
+            .group_erase(&group_id, row_id, min_store::now_ms())
+            .map_err(|e| FfiError::Store(e.to_string()))
     }
 
     // ---- Lifecycle (async, Phase 2) ----

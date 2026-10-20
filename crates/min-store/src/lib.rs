@@ -36,6 +36,7 @@ mod cipher;
 pub(crate) mod contact;
 pub(crate) mod editdel;
 pub(crate) mod ephemeral;
+pub mod erase;
 pub mod files;
 pub(crate) mod group_inbox;
 pub(crate) mod group_prejoin;
@@ -269,7 +270,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 56;
+pub const LATEST_SCHEMA_VERSION: i64 = 57;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -403,6 +404,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         56,
         include_str!("migrations/0056_group_rotation_pending.sql"),
     ),
+    (57, include_str!("migrations/0057_message_tombstones.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies
@@ -570,17 +572,21 @@ impl Store {
         // parallel read-only connection holds the lock (`db_snapshot_bytes`
         // under `VACUUM INTO` during `backup_export`). A 5s retry window
         // turns the rare backup↔write race from an error into a short wait.
+        // TASK-417: secure_delete zeroes what a DELETE or an UPDATE frees, in
+        // the page and in the free list. Without it an erased message stays
+        // readable in the file until SQLite happens to reuse the space.
         conn.execute_batch(
             "PRAGMA journal_mode = DELETE;\n\
              PRAGMA synchronous = NORMAL;\n\
              PRAGMA busy_timeout = 5000;\n\
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;\n\
+             PRAGMA secure_delete = ON;",
         )?;
         Ok(())
     }
 
     fn configure_in_memory(conn: &Connection) -> Result<()> {
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;\nPRAGMA secure_delete = ON;")?;
         Ok(())
     }
 

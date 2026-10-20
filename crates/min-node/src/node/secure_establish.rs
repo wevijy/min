@@ -500,6 +500,11 @@ pub(super) async fn handle_dek_unlock(
     info!("SEC-9: Store unlocked — at-rest operations resumed");
     let (store, events) = crate::blocking::join(tokio::task::spawn_blocking(move || {
         let evs = drain_inbound_spool_sync(&store, &me);
+        // TASK-417: what a locked store could only tombstone is erased now,
+        // after the spool: a spooled copy of an erased message stays out.
+        if let Err(e) = store.erase_pending() {
+            warn!(error = %e, "TASK-417: erasing the pending tombstones failed");
+        }
         (store, evs)
     }))
     .await;

@@ -102,6 +102,13 @@ pub(crate) const MIN_EDIT_CONTENT_KEY: &str = "min:edit_c";
 /// key (not a pair) — there is no content; deleting the body by target_ts is enough.
 pub(crate) const MIN_DELETE_TS_KEY: &str = "min:del_t";
 
+/// TASK-417: the target lxmf_timestamp (f64) of a message the RECIPIENT sent
+/// to the sender, which the sender asks it to delete ("delete for everyone"
+/// of a message the sender received). A key of its own, apart from
+/// [`MIN_DELETE_TS_KEY`]: the two name messages of opposite directions,
+/// which may share a stamp.
+pub(crate) const MIN_DELETE_RECEIVED_TS_KEY: &str = "min:del_r";
+
 /// Cap on edit content on the decode side (DoS resistance + UI sanity). 8 KiB —
 /// more than a normal chat bubble (~1 KiB of UTF-8 Cyrillic), less than the full LXMF body cap.
 pub const MAX_EDIT_CONTENT_BYTES: u64 = 8192;

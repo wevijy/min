@@ -116,8 +116,8 @@ pub use events::{
 };
 use history::*;
 pub use history::{
-    AttachmentBlob, GroupHistoryItem, HistoryItem, MsgStatus, SearchCursor, SearchHit, SearchPage,
-    SearchScanPosition,
+    AttachmentBlob, ChatMessageRef, GroupHistoryItem, HistoryItem, MsgStatus, SearchCursor,
+    SearchHit, SearchPage, SearchScanPosition,
 };
 use identity_files::*;
 use pending_drain::*;
@@ -484,6 +484,18 @@ struct RunState {
     /// Command channel → `node_loop`. `send_lxmf` pushes `NodeCommand::SendLxmf`
     /// via `try_send`.
     commands_tx: mpsc::Sender<CoreCommand>,
+}
+
+impl RunState {
+    /// Hand `cmd` to the running loop without waiting for room.
+    fn send_command(&self, cmd: CoreCommand) -> Result<(), FfiError> {
+        self.commands_tx.try_send(cmd).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => {
+                FfiError::Transport("command buffer full".to_string())
+            }
+            mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
+        })
+    }
 }
 
 /// SEC-9 state of the device-DEK. Not an FFI type (internal): outwardly the difference
@@ -964,13 +976,7 @@ impl NodeApi {
     async fn dispatch_command(&self, cmd: CoreCommand) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
         let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state.commands_tx.try_send(cmd).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => {
-                FfiError::Transport("command buffer full".to_string())
-            }
-            mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-        })?;
-        Ok(())
+        state.send_command(cmd)
     }
 
     /// Step 6 S3: Kotlin radio → core. One inbound `BleInbound`

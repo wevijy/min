@@ -347,18 +347,18 @@ pub(super) async fn send_sealed_row<T: Transport>(
     .await;
 }
 
-/// MSGR-EDITDEL B4: the common handler of SendEdit/SendDelete. `new_content=Some` ⇒ edit,
-/// `None` ⇒ delete. HIT-only first cut: on a path miss we emit SendStatus::Failed(reason="no
-/// path").
-/// In parallel it is applied to our outbox row via `outbox_set_edit`/`outbox_set_deleted` — the
+/// MSGR-EDITDEL B4: the handler of SendEdit. HIT-only first cut: on a path
+/// miss we emit SendStatus::Failed(reason="no path").
+/// In parallel it is applied to our outbox row via `outbox_set_edit` — the
 /// owner-side mirror of what the recipient will get through the B3 dispatcher.
+/// A delete has its own path (TASK-417, `delete.rs`).
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn handle_send_edit_or_delete<T: Transport>(
+pub(super) async fn handle_send_edit<T: Transport>(
     clock: Clock,
     send_id: String,
     recipient_hash: [u8; ADDRESS_LEN],
     target_ts_f64: f64,
-    new_content: Option<String>,
+    new_content: String,
     me: &PrivateIdentity,
     transport: &T,
     events_tx: &Option<EventSink>,
@@ -369,21 +369,20 @@ pub(super) async fn handle_send_edit_or_delete<T: Transport>(
     let now_ms = clock.unix_ms_i64();
     // Self-apply to our outbox first (UX: the user sees "(edited)" instantly, even if it is a
     // path miss, since that is his own intention).
-    if let Some(text) = new_content.as_deref() {
-        if let Err(e) =
-            store.outbox_set_edit(recipient_hash, target_ts_f64, text.as_bytes(), now_ms)
-        {
-            warn!(error = %e, "outbox_set_edit self-apply failed");
-        }
-    } else if let Err(e) = store.outbox_set_deleted(recipient_hash, target_ts_f64, now_ms) {
-        warn!(error = %e, "outbox_set_deleted self-apply failed");
+    if let Err(e) = store.outbox_set_edit(
+        recipient_hash,
+        target_ts_f64,
+        new_content.as_bytes(),
+        now_ms,
+    ) {
+        warn!(error = %e, "outbox_set_edit self-apply failed");
     }
 
     let Some(path_entry) = path_table.get(&recipient_hash) else {
         warn!(
             send_id = %send_id,
             dest = %hex::encode(recipient_hash),
-            "edit/delete: no path — MISS resume = carry"
+            "edit: no path — MISS resume = carry"
         );
         emit(
             events_tx,
@@ -399,11 +398,8 @@ pub(super) async fn handle_send_edit_or_delete<T: Transport>(
     let recipient_pub = path_entry.public_identity.clone();
     let timestamp = state.delivery.wire_clock.next(clock);
 
-    let signed_lxmf = if let Some(text) = new_content.as_deref() {
-        min_lxmf::build_edit_message(me, recipient_hash, timestamp, target_ts_f64, text)
-    } else {
-        min_lxmf::build_delete_message(me, recipient_hash, timestamp, target_ts_f64)
-    };
+    let signed_lxmf =
+        min_lxmf::build_edit_message(me, recipient_hash, timestamp, target_ts_f64, &new_content);
     let outcome = send_kept(
         transport,
         me,
@@ -425,8 +421,7 @@ pub(super) async fn handle_send_edit_or_delete<T: Transport>(
     tracing::info!(
         send_id = %send_id,
         ?outcome,
-        kind = if new_content.is_some() { "edit" } else { "delete" },
-        "edit/delete sent"
+        "edit sent"
     );
     if outcome == OpportunisticSend::Dropped {
         emit(

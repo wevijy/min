@@ -41,6 +41,7 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) channel_id_hex: Option<&'a str>,
     pub(crate) edit_meta: Option<(f64, &'a str)>,
     pub(crate) delete_target_ts: Option<f64>,
+    pub(crate) delete_received_ts: Option<f64>,
     pub(crate) relayed_from_hex: Option<&'a str>,
     pub(crate) typing: bool,
     pub(crate) roster_leave_hex: Option<&'a str>,
@@ -148,6 +149,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         channel_id_hex,
         edit_meta,
         delete_target_ts,
+        delete_received_ts,
         relayed_from_hex,
         typing,
         roster_leave_hex,
@@ -215,6 +217,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         Some((t, c))
     });
     let delete: Option<f64> = delete_target_ts.filter(|t| t.is_finite());
+    let delete_received: Option<f64> = delete_received_ts.filter(|t| t.is_finite());
     // MSGR-GROUP G-S1: rel_from is capped to REL_FROM_HEX_LEN ASCII hex.
     let rel_from: Option<&str> = relayed_from_hex
         .filter(|s| s.len() == REL_FROM_HEX_LEN && s.chars().all(|c| c.is_ascii_hexdigit()));
@@ -330,6 +333,9 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(t) = delete {
         meta.push((MIN_DELETE_TS_KEY, MetaVal::F64(t)));
+    }
+    if let Some(t) = delete_received {
+        meta.push((MIN_DELETE_RECEIVED_TS_KEY, MetaVal::F64(t)));
     }
     if let Some(r) = rel_from {
         meta.push((MIN_REL_FROM_KEY, MetaVal::Str(r)));

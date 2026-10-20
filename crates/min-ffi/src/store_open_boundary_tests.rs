@@ -97,7 +97,18 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// ones dropped. `backup_export_fd` reads the held-file list beside a
 /// running node; a file the loop drops after the list is skipped when its
 /// sealed file is gone, and the restore marks it dropped.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 46;
+///
+/// 2026-10-20, TASK-417: +2. `delete_message` opens the store only when
+/// no node runs, and holds the `state` lock a start takes through the
+/// write, so a start cannot load the outbox the erase is changing; with a
+/// node it is a command. `delete_group_message_for_me` erases a
+/// `group_inbox` row beside a running node. The loop mirrors no group row:
+/// it inserts, GCs and names authors straight through, and its insert
+/// checks the tombstone in the same statement, so an erase between a
+/// check and an insert cannot let a copy back. A pending row of our own
+/// send is the one crossing: the send queued in the loop still goes out,
+/// so the app does not offer the delete on a pending row.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 48;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

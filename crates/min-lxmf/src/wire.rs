@@ -162,6 +162,7 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         channel_id: p.fields.channel_id,
         edit_ref: p.fields.edit_ref,
         delete_target_ts: p.fields.delete_target_ts,
+        delete_received_ts: p.fields.delete_received_ts,
         relayed_from: p.fields.relayed_from,
         typing: p.fields.typing,
         roster_leave: p.fields.roster_leave,

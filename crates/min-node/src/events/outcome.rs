@@ -170,9 +170,13 @@ pub struct LxmfOutcome {
     /// SEC-5: an attacker cannot replace the peer's text in our inbox).
     pub edit_ref: Option<EditRef>,
     /// MSGR-EDITDEL B3: delete-meta-msg (target_ts). `Some(ts)` + empty
-    /// content+title ⇒ the author deletes their own target. node.rs applies
-    /// `inbox_set_deleted` and emits `DeleteApplied`. Unverified is rejected.
+    /// content+title ⇒ the author deletes their own target. node.rs erases
+    /// our copy (TASK-417) and emits `DeleteApplied`. Unverified is rejected.
     pub delete_target_ts: Option<f64>,
+    /// TASK-417: the source asks us to delete OUR message with that stamp,
+    /// one we sent to it. Erased only in the chat with the source. SEC-5:
+    /// zeroed when !verified.
+    pub delete_received_ts: Option<f64>,
     /// MSGR-GROUP G-S1: the original author of a group post (if it was an
     /// owner-relay). SEC-5: zeroed when !verified.
     pub relayed_from: Option<String>,
@@ -379,6 +383,7 @@ impl LxmfOutcome {
                 channel_id: lxmf.channel_id,
                 edit_ref: lxmf.edit_ref,
                 delete_target_ts: lxmf.delete_target_ts,
+                delete_received_ts: lxmf.delete_received_ts,
                 relayed_from: lxmf.relayed_from,
                 typing: lxmf.typing,
                 roster_leave: lxmf.roster_leave,
@@ -431,6 +436,7 @@ impl LxmfOutcome {
                 channel_id: None,
                 edit_ref: None,
                 delete_target_ts: None,
+                delete_received_ts: None,
                 relayed_from: None,
                 typing: false,
                 roster_leave: None,

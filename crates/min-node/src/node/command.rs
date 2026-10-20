@@ -553,6 +553,9 @@ pub(super) async fn on_command<T: Transport>(
             state.group_registry.persist_prejoin(me, &mut state.store);
             // TASK-261: so does a 1:1 session reached while locked.
             state.ratchet_registry.persist_unsaved(&mut state.store);
+            // TASK-417: the unlock erased the pending tombstones; the
+            // requests a locked store could not queue go now.
+            super::delete::send_delete_requests(clock, me, transport, events_tx, state).await;
         }
         // PQ-BODY-1 P1b: flip of the default — a 1-1 body is routed through secure MLS
         // (fail-closed, WITHOUT opportunistic fallback); what counts as a 1-1 body is
@@ -688,12 +691,12 @@ pub(super) async fn handle_command<T: Transport>(
             target_ts_f64,
             new_content,
         } => {
-            handle_send_edit_or_delete(
+            handle_send_edit(
                 clock,
                 send_id,
                 recipient_hash,
                 target_ts_f64,
-                Some(new_content),
+                new_content,
                 me,
                 transport,
                 events_tx,
@@ -701,17 +704,16 @@ pub(super) async fn handle_command<T: Transport>(
             )
             .await;
         }
-        NodeCommand::SendDelete {
-            send_id,
-            recipient_hash,
-            target_ts_f64,
+        NodeCommand::DeleteMessage {
+            peer_hash,
+            target,
+            for_everyone,
         } => {
-            handle_send_edit_or_delete(
+            super::delete::handle_delete_message(
                 clock,
-                send_id,
-                recipient_hash,
-                target_ts_f64,
-                None,
+                peer_hash,
+                target,
+                for_everyone,
                 me,
                 transport,
                 events_tx,

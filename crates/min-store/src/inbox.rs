@@ -255,7 +255,8 @@ impl Store {
     ///
     /// `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `ON CONFLICT DO NOTHING` on the partial
     /// UNIQUE index on `msg_hash` ⇒ `Ok(None)` = this message is already in the
-    /// inbox, no second row appeared. The type is `Option`, not "id = 0" as in
+    /// inbox, no second row appeared. A message erased here (TASK-417, a
+    /// tombstone of `from_hash` and its stamp) is `Ok(None)` too. The type is `Option`, not "id = 0" as in
     /// `roster_post_insert`: a zero sentinel makes it too easy to forget the check and
     /// slip into a setter on a nonexistent row. **`Ok(None)` does not mean
     /// "loss"** — the caller must still acknowledge receipt (otherwise
@@ -263,6 +264,15 @@ impl Store {
     pub fn inbox_insert_full(&self, a: InboxInsertFull) -> Result<Option<i64>> {
         crate::check_attach_size(a.image_bytes)?;
         crate::check_attach_size(a.file_bytes)?;
+        // TASK-417: a message erased here stays erased, whenever a copy of
+        // it arrives (a resend, a propagation copy, or the message itself
+        // after the peer's request to delete it). A read, so a locked store
+        // answers it too and the copy is acknowledged, not spooled.
+        if let Some(ts) = a.lxmf_timestamp_f64 {
+            if self.direct_tombstoned(a.from_hash, false, ts)? {
+                return Ok(None);
+            }
+        }
         let sealed_content = self.seal_col(cells::INBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
             Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),

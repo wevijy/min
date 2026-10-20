@@ -341,6 +341,58 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
         item.reply_quote,
         item.attach.wire(),
     );
+    upload_offline_wire(
+        OfflineWire {
+            send_id: item.send_id,
+            outbox_id: item.outbox_id,
+            lxmf_wire: &lxmf_wire,
+            keep_payload: false,
+        },
+        recipient,
+        node_dest,
+        recipient_prekey,
+        clock,
+        my_lxmf_dest,
+        store,
+        transport,
+        events_tx,
+        state,
+        propagation_cfg,
+        node_stamp_cost,
+    )
+    .await
+}
+
+/// A signed LXMF wire of an outbox row, ready for the offline leg.
+pub(super) struct OfflineWire<'a> {
+    pub(super) send_id: &'a str,
+    pub(super) outbox_id: i64,
+    pub(super) lxmf_wire: &'a [u8],
+    /// TASK-417: the row's payload stays the signed wire instead of becoming
+    /// the envelope: a `SignedLxmf` row is replayed from it under the pair.
+    pub(super) keep_payload: bool,
+}
+
+/// Seal `item` in the PQ offline envelope to the recipient's prekey and
+/// upload it to `node_dest`: the half of [`try_pq_offline_propagation`]
+/// after the wire is built, shared with the signed rows that carry their
+/// own wire (TASK-417, a delete request).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn upload_offline_wire<T: Transport>(
+    item: OfflineWire<'_>,
+    recipient: [u8; ADDRESS_LEN],
+    node_dest: [u8; ADDRESS_LEN],
+    recipient_prekey: &min_ratchet::pq_bundle::SignedPrekey,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    propagation_cfg: &crate::config::PropagationConfig,
+    node_stamp_cost: Option<u32>,
+) -> bool {
+    let lxmf_wire = item.lxmf_wire;
 
     // PQ offline envelope: hybrid X25519∧ML-KEM to the recipient's static prekey.
     // The node sees only dest_hash (routing), the token is opaque.
@@ -360,14 +412,14 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
             &recipient,
             recipient_x25519_pub,
             recipient_mlkem_ek,
-            &lxmf_wire,
+            lxmf_wire,
         )
     } else {
         min_ratchet::offline_envelope::seal_offline_envelope(
             &recipient,
             recipient_x25519_pub,
             recipient_mlkem_ek,
-            &lxmf_wire,
+            lxmf_wire,
         )
     };
     let envelope = match sealed {
@@ -384,6 +436,7 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
         outbox_id: item.outbox_id,
         recipient,
         node_dest,
+        keep_payload: item.keep_payload,
     };
     if !stamped_upload {
         return upload_envelope(
@@ -444,6 +497,8 @@ pub(super) struct StampedUpload {
     pub(super) outbox_id: i64,
     recipient: [u8; ADDRESS_LEN],
     node_dest: [u8; ADDRESS_LEN],
+    /// See [`OfflineWire::keep_payload`].
+    keep_payload: bool,
 }
 
 /// The upload leg of P3-C.2 once the envelope is final (stamped when the node
@@ -463,6 +518,7 @@ pub(super) async fn upload_envelope<T: Transport>(
         outbox_id,
         recipient,
         node_dest,
+        keep_payload,
     } = upload;
     if envelope.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
         warn!(send_id = %send_id, len = envelope.len(),
@@ -474,7 +530,9 @@ pub(super) async fn upload_envelope<T: Transport>(
     // in_flight, a direct Link to node_dest; the `client_legs` leg sends the Resource ADV after
     // the upgrade. TTL RESOURCE_LINK_TTL: no LP → an honest Failed (GC tick), NOT a
     // classic-opportunistic leak.
-    if let Err(e) = store.outbox_update_payload(
+    if keep_payload {
+        // The leg holds the envelope itself; the row keeps its wire.
+    } else if let Err(e) = store.outbox_update_payload(
         outbox_id,
         &envelope,
         min_store::outbox::PayloadKind::PropagationEnvelope,

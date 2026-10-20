@@ -293,6 +293,7 @@ fn matches(body: &[u8], title: Option<&[u8]>, needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::SCAN_CAP;
+    use crate::erase::ChatMessage;
     use crate::{Store, StoreError};
     use min_identity::ADDRESS_LEN;
 
@@ -367,7 +368,9 @@ mod tests {
     fn deleted_message_excluded() {
         let store = Store::open_in_memory().unwrap();
         add_inbox(&store, peer(1), "secret content", 1000, 5.0);
-        store.inbox_set_deleted(peer(1), 5.0, 9999).unwrap();
+        store
+            .erase_direct(peer(1), &ChatMessage::ReceivedAt(5.0), false, 9999)
+            .unwrap();
         let hits = store.search_messages("secret", 50, None).unwrap().hits;
         assert!(hits.is_empty(), "deleted one does not surface in search");
     }
@@ -495,7 +498,9 @@ mod tests {
     fn in_chat_search_keeps_the_rest_of_the_rules() {
         let store = Store::open_in_memory().unwrap();
         add_inbox(&store, peer(1), "секрет", 1_000, 5.0);
-        store.inbox_set_deleted(peer(1), 5.0, 9_999).unwrap();
+        store
+            .erase_direct(peer(1), &ChatMessage::ReceivedAt(5.0), false, 9_999)
+            .unwrap();
         assert!(
             store
                 .search_messages_in_chat(peer(1), "секрет", 50, None)
