@@ -36,9 +36,19 @@ pub(crate) const FIELD_IMAGE: u8 = 0x06;
 pub(crate) const MIN_TTL_KEY: &str = "min:ttl_s";
 
 /// MSGR-REPLY R1: the quote-snippet key inside `fields[0xFD]` (the same
-/// 0xFD meta-map as `min:ttl_s`). Self-contained snippet (NOT
-/// a reply-to-id, which is fragile on a mesh without a history guarantee).
+/// 0xFD meta-map as `min:ttl_s`). A snippet of text, sent for receivers that
+/// do not read [`MIN_REPLY_SENT_TS_KEY`] / [`MIN_REPLY_RECEIVED_TS_KEY`]; a
+/// receiver that does shows its own copy of the target instead (TASK-433).
 pub(crate) const MIN_REPLY_KEY: &str = "min:reply";
+
+/// TASK-433: the reply answers a message its SENDER sent, the one with this
+/// LXMF timestamp (f64). A key of its own per side, as
+/// `min:del_t`/`min:del_r`: the two directions of a chat may share a stamp.
+pub(crate) const MIN_REPLY_SENT_TS_KEY: &str = "min:reply_t";
+
+/// TASK-433: the reply answers a message its sender RECEIVED from the
+/// recipient, the one with this LXMF timestamp (f64).
+pub(crate) const MIN_REPLY_RECEIVED_TS_KEY: &str = "min:reply_r";
 
 /// MSGR-READ: the read-receipt cursor key inside `fields[0xFD]` —
 /// f64 seconds (the LXMF wire timestamp of the last message read from the

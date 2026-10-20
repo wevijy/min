@@ -102,6 +102,7 @@ fn plain_send_without_a_running_node_persists_nothing() {
             None,
             None,
             None,
+            None,
             Vec::new(),
         ))
         .expect_err("node not running — command path must refuse");
@@ -130,6 +131,7 @@ fn queued_message_survives_with_the_node_never_started() {
             peer.clone(),
             String::new(),
             "напишу, включу сеть позже".to_string(),
+            None,
             None,
             None,
             None,
@@ -168,6 +170,7 @@ fn queued_message_survives_a_process_restart() {
             None,
             None,
             None,
+            None,
             Vec::new(),
         )
         .unwrap();
@@ -195,6 +198,7 @@ fn queued_message_keeps_the_quote_and_the_attachment() {
             "смотри".to_string(),
             Some(3600),
             Some("процитированное".to_string()),
+            None,
             Some(min_ffi::Attachment {
                 name: "png".to_string(),
                 bytes: vec![0x89, 0x50, 0x4E, 0x47],
@@ -311,6 +315,7 @@ fn queued_message_is_delivered_after_the_transport_comes_back() {
                 alice_dest.clone(),
                 String::new(),
                 "догонит, когда включу".to_string(),
+                None,
                 None,
                 None,
                 None,

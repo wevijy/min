@@ -149,6 +149,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
             title: Vec::new(),
             content: payload.clone(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

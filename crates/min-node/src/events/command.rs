@@ -51,6 +51,9 @@ pub enum NodeCommand {
         /// MSGR-REPLY R2: quote snippet → LXMF wire `fields[0xFD]
         /// ["min:reply"]` (capped in the codec). `None` = an ordinary message.
         reply_quote: Option<String>,
+        /// TASK-433: the 1:1 message this one replies to → `min:reply_t` /
+        /// `min:reply_r`. `None` for a channel or group post.
+        reply_to: Option<min_lxmf::ReplyTarget>,
         /// MSGR-ATTACH R4b: image `(type, bytes)` →
         /// `fields[0x06]`. A small one (fits in the MDU) goes as
         /// opportunistic; a large one → Resource-over-Link (R4b-integ).
@@ -362,6 +365,8 @@ pub enum NodeCommand {
         ttl_secs: Option<u32>,
         /// MSGR-REPLY: quote snippet → LXMF `fields[0xFD]["min:reply"]`.
         reply_quote: Option<String>,
+        /// TASK-433: the message this one replies to.
+        reply_to: Option<min_lxmf::ReplyTarget>,
         /// MSGR-ATTACH: image `(type, bytes)`. A small one → single
         /// Link packet; a large one → `Failed` (carry).
         image: Option<(String, Vec<u8>)>,
@@ -384,6 +389,8 @@ pub enum NodeCommand {
         ttl_secs: Option<u32>,
         /// MSGR-REPLY: quote snippet.
         reply_quote: Option<String>,
+        /// TASK-433: the message this one replies to.
+        reply_to: Option<min_lxmf::ReplyTarget>,
         /// The imported file.
         file_id: [u8; min_lxmf::FILE_REF_ID_LEN],
     },
@@ -399,6 +406,8 @@ pub enum NodeCommand {
         ttl_secs: Option<u32>,
         /// MSGR-REPLY: quote snippet.
         reply_quote: Option<String>,
+        /// TASK-433: the message this one replies to.
+        reply_to: Option<min_lxmf::ReplyTarget>,
         /// File name of the note.
         name: String,
         /// The encoded note.

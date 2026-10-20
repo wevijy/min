@@ -134,9 +134,8 @@ impl NodeApi {
                 send_id: None,
                 verified: true,
                 read: e.read,
-                reply_quote: e
-                    .reply_quote
-                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                reply_quote: reply_quote_of(&store, e.from_hash, e.reply_to, e.reply_quote),
+                reply_to: e.reply_to.map(ReplyRef::from),
                 read_at_ms: None,
                 lxmf_timestamp_f64: e.lxmf_timestamp_f64,
                 reaction_mine_emoji: e.reaction_mine_emoji,
@@ -174,9 +173,8 @@ impl NodeApi {
                 send_id: e.send_id,
                 verified: true,
                 read: true,
-                reply_quote: e
-                    .reply_quote
-                    .map(|q| String::from_utf8_lossy(&q).into_owned()),
+                reply_quote: reply_quote_of(&store, e.dest_hash, e.reply_to, e.reply_quote),
+                reply_to: e.reply_to.map(ReplyRef::from),
                 read_at_ms: e.read_at_ms,
                 lxmf_timestamp_f64: e.lxmf_timestamp_f64,
                 reaction_mine_emoji: e.reaction_mine_emoji,
@@ -343,4 +341,22 @@ impl NodeApi {
     }
 
     // ---- Lifecycle (async, Phase 2) ----
+}
+
+/// TASK-433: the quote a history row shows. A reply that names its target
+/// quotes this device's copy of it, and nothing once that copy is gone; a
+/// reply in the old format keeps the snippet it was stored with.
+fn reply_quote_of(
+    store: &min_store::Store,
+    peer: [u8; ADDRESS_LEN],
+    reply_to: Option<min_store::reply::ReplyTo>,
+    snippet: Option<Vec<u8>>,
+) -> Option<String> {
+    let Some(target) = reply_to else {
+        return snippet.map(|q| String::from_utf8_lossy(&q).into_owned());
+    };
+    store.reply_target_text(peer, target).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "TASK-433: reply target unreadable");
+        None
+    })
 }

@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 content: b"attachment",
                 received_at_ms: 1_700_000_000_000 + i as i64,
                 expires_at_ms: None,
+                reply_to: None,
                 reply_quote: None,
                 lxmf_timestamp_f64: Some(1_700_000_000.0),
                 image_bytes: None,

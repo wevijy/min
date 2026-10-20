@@ -129,6 +129,11 @@ pub enum NodeEvent {
         /// `reply_quote` column in `inbox` (sealed at rest), written on receipt
         /// (`handlers.rs`) ⇒ the quote survives a restart.
         reply_quote: Option<String>,
+        /// TASK-433: the message this one replies to, keyed as this device
+        /// keys it. When set, `reply_quote` is this device's copy of the
+        /// target, and `None` there means the target is gone (erased or
+        /// never received), not that this is no reply.
+        reply_to: Option<min_store::reply::ReplyTo>,
         /// MSGR-ATTACH R4b: image from `fields[0x06]`
         /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` if absent.
         image: Option<(String, Vec<u8>)>,

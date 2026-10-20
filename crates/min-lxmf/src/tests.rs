@@ -272,6 +272,79 @@ fn reply_roundtrip_cap_and_combo() {
     assert_eq!(parse(&plain).unwrap().reply_quote, None);
 }
 
+// --- TASK-433: a reply names its target by side and stamp ---
+
+fn reply_wire(
+    a: &PrivateIdentity,
+    d: [u8; DESTINATION_LEN],
+    reply_to: Option<ReplyTarget>,
+) -> Vec<u8> {
+    build_with_attach(
+        a,
+        d,
+        1.0,
+        b"ok",
+        None,
+        Some("snippet"),
+        reply_to,
+        Attach::Inline {
+            image: None,
+            files: &[],
+        },
+    )
+}
+
+#[test]
+fn a_reply_target_roundtrips_under_the_key_of_its_side() {
+    let a = PrivateIdentity::generate();
+    let d = make_dest(&PrivateIdentity::generate().public());
+    for target in [ReplyTarget::Sent(10.5), ReplyTarget::Received(10.5)] {
+        let w = reply_wire(&a, d, Some(target));
+        let m = parse(&w).unwrap();
+        verify(&m, &a.public(), &w).unwrap();
+        assert_eq!(m.reply_to, Some(target));
+        assert_eq!(m.reply_quote.as_deref(), Some("snippet"), "old receivers");
+    }
+    let plain = reply_wire(&a, d, None);
+    assert_eq!(parse(&plain).unwrap().reply_to, None);
+    assert!(!plain
+        .windows(11)
+        .any(|w| w == b"min:reply_t" || w == b"min:reply_r"));
+    let sent = reply_wire(&a, d, Some(ReplyTarget::Sent(10.5)));
+    assert_eq!(sent.len() - plain.len(), 21, "fixstr key + f64");
+}
+
+#[test]
+fn a_reply_with_both_sides_or_a_bad_stamp_names_no_target() {
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 2).unwrap();
+    rmp::encode::write_str(&mut f, "min:reply_t").unwrap();
+    rmp::encode::write_f64(&mut f, 1.0).unwrap();
+    rmp::encode::write_str(&mut f, "min:reply_r").unwrap();
+    rmp::encode::write_f64(&mut f, 1.0).unwrap();
+    assert_eq!(parse(&wire_with_fields(b"x", &f)).unwrap().reply_to, None);
+
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut g = Vec::new();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_uint(&mut g, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_str(&mut g, "min:reply_r").unwrap();
+        rmp::encode::write_f64(&mut g, bad).unwrap();
+        assert_eq!(parse(&wire_with_fields(b"x", &g)).unwrap().reply_to, None);
+
+        let a = PrivateIdentity::generate();
+        let d = make_dest(&PrivateIdentity::generate().public());
+        assert_eq!(
+            reply_wire(&a, d, Some(ReplyTarget::Sent(bad))),
+            reply_wire(&a, d, None),
+            "a non-finite stamp is not written"
+        );
+    }
+}
+
 #[test]
 fn decode_reply_oversized_ignored_keeps_ttl() {
     // 0xFD = { "min:ttl_s": 7, "min:reply": <600-byte string> }.

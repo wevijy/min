@@ -310,6 +310,8 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         }
         return;
     }
+    let (reply_to, reply_quote) =
+        crate::reply_ref::incoming_quote(store, lxmf.source_hash, lxmf.reply_to, lxmf.reply_quote);
     emit(
         tx,
         NodeEvent::LxmfReceived {
@@ -318,7 +320,8 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             title: lxmf.title,
             content: lxmf.content,
             verified: lxmf.verified,
-            reply_quote: lxmf.reply_quote,
+            reply_quote,
+            reply_to,
             image: lxmf.image,
             files: lxmf.files,
             file_id: lxmf.file_id,

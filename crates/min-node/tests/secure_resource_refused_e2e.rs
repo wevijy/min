@@ -214,6 +214,7 @@ async fn scene(refusal: Refusal, len: usize) -> Seen {
             title: Vec::new(),
             content: content.clone(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

@@ -122,6 +122,8 @@ pub struct LxmfOutcome {
     pub not_stored: bool,
     /// MSGR-REPLY R2: the decoded quote (`lxmf.reply_quote`).
     pub reply_quote: Option<String>,
+    /// TASK-433: the message this one replies to (`lxmf.reply_to`).
+    pub reply_to: Option<min_lxmf::ReplyTarget>,
     /// MSGR-ATTACH R4b: `lxmf.image` (`fields[0x06]`).
     pub image: Option<(String, Vec<u8>)>,
     /// MSGR-FILE R4b: `lxmf.files` (`fields[0x05]`).
@@ -372,6 +374,7 @@ impl LxmfOutcome {
                 needs_bundle: false,
                 not_stored: false,
                 reply_quote: lxmf.reply_quote,
+                reply_to: lxmf.reply_to,
                 image: lxmf.image,
                 files: lxmf.files,
                 file_id: None,
@@ -425,6 +428,7 @@ impl LxmfOutcome {
                 needs_bundle: false,
                 not_stored: false,
                 reply_quote: None,
+                reply_to: None,
                 image: None,
                 files: Vec::new(),
                 file_id: None,

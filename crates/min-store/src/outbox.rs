@@ -24,11 +24,12 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
+use crate::reply::ReplyTo;
 use crate::{cells, ReactionSide, Result, Store};
 mod retry;
 
 /// Full list of outbox columns, in the order expected by [`row_to_raw`]
-/// (indices 0..=29). Single source for all five full-read SELECTs
+/// (indices 0..=31). Single source for all five full-read SELECTs
 /// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`). Previously
 /// the string was copied verbatim; adding a column meant editing 5 places
 /// in sync with `row_to_raw`. The lite path (`row_to_raw_lite`) selects
@@ -38,7 +39,7 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, \
     deleted_at_ms, image_bytes, CAST(image_type AS BLOB), file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind, \
-    file_id, voice";
+    file_id, voice, reply_to_ts, reply_to_mine";
 
 /// Delivery state of an outbox row; the module header lists the transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,8 +252,12 @@ pub struct OutboxEntry {
     /// (< v3).
     pub title: Option<Vec<u8>>,
     /// MSGR-REPLY-persist (v7): snapshot of the quote for history rehydrate.
-    /// Sealed under device DEK (Tier-2), like content/title.
+    /// Sealed under device DEK (Tier-2), like content/title. A reply that
+    /// names its target keeps it too: a resend rebuilds the same wire.
     pub reply_quote: Option<Vec<u8>>,
+    /// TASK-433 (v58): the message this one replies to. Its quote is shown
+    /// from this device's copy ([`Store::reply_target_text`]).
+    pub reply_to: Option<ReplyTo>,
     /// MSGR-READ (v8): sender-set LXMF wire timestamp (seconds, f64):
     /// the same as in `min_lxmf::build_*(timestamp=…)`. Identical on both
     /// sides ⇒ the key for comparison with the read-receipt cursor
@@ -343,6 +348,8 @@ pub struct OutboxInsertFull<'a> {
     pub expires_at_ms: Option<i64>,
     /// Snapshot of the quote this message replies to; `None` = not a reply.
     pub reply_quote: Option<&'a [u8]>,
+    /// TASK-433: the message this one replies to, as this device keys it.
+    pub reply_to: Option<ReplyTo>,
     /// LXMF wire timestamp (seconds, f64): cursor for receipts.
     pub lxmf_timestamp_f64: Option<f64>,
     /// Bytes of the attached picture; `None` = no picture.
@@ -489,9 +496,9 @@ impl Store {
             "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
              next_attempt_at_ms, send_id, content, title, expires_at_ms, reply_quote, \
              lxmf_timestamp_f64, image_bytes, image_type, file_name, file_bytes, payload_kind, \
-             file_id, voice) \
+             file_id, voice, reply_to_ts, reply_to_mine) \
              VALUES (?1, ?2, ?14, 0, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16, \
-             ?17)",
+             ?17, ?18, ?19)",
             params![
                 &a.dest_hash[..],
                 sealed_payload,
@@ -510,6 +517,8 @@ impl Store {
                 a.payload_kind.as_i64(),
                 a.file_id.map(|id| &id[..]),
                 a.voice,
+                a.reply_to.map(|r| r.lxmf_ts),
+                a.reply_to.map(|r| r.mine),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -977,7 +986,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice, reply_to_ts, reply_to_mine \
                  FROM outbox \
                  WHERE content IS NOT NULL AND (created_at_ms, id) < (?2, ?3) \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1116,6 +1125,7 @@ impl Store {
             content,
             title,
             reply_quote,
+            reply_to: raw.reply_to,
             lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
             read_at_ms: raw.read_at_ms,
             reaction_mine_emoji: self
@@ -1165,6 +1175,7 @@ struct RawOutbox {
     content: Option<Vec<u8>>,
     title: Option<Vec<u8>>,
     reply_quote: Option<Vec<u8>>,
+    reply_to: Option<ReplyTo>,
     lxmf_timestamp_f64: Option<f64>,
     read_at_ms: Option<i64>,
     reaction_mine_emoji: Option<Vec<u8>>,
@@ -1244,6 +1255,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         payload_kind: payload_kind_at(row, 27)?,
         file_id: crate::files::file_id_at(row, 28)?,
         voice: row.get(29)?,
+        reply_to: ReplyTo::from_columns(row.get(30)?, row.get(31)?),
     })
 }
 
@@ -1267,7 +1279,7 @@ fn payload_kind_at(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<PayloadK
 /// `payload`/`content` remain (small, or required for decrypt/migrate).
 /// Columns 0..20 are identical to `row_to_raw`; 21=image_type, 22=file_name,
 /// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms,
-/// 26=payload_kind, 27=file_id, 28=voice.
+/// 26=payload_kind, 27=file_id, 28=voice, 29=reply_to_ts, 30=reply_to_mine.
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
     let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
@@ -1322,6 +1334,7 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         payload_kind: payload_kind_at(row, 26)?,
         file_id: crate::files::file_id_at(row, 27)?,
         voice: row.get(28)?,
+        reply_to: ReplyTo::from_columns(row.get(29)?, row.get(30)?),
     })
 }
 

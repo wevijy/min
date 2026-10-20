@@ -156,6 +156,7 @@ fn the_journal_of_a_real_exchange_holds_nothing_personal() {
             None,
             None,
             None,
+            None,
             Vec::new(),
         )
         .await

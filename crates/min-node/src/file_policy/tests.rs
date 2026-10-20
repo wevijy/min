@@ -41,6 +41,7 @@ fn the_inline_cap_is_what_a_receiver_returns() {
             b"",
             None,
             None,
+            None,
             min_lxmf::Attach::Voice(&note),
         );
         let parsed = min_lxmf::parse(&wire).unwrap();

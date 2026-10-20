@@ -201,7 +201,16 @@ fn debug_does_not_print_the_preview_image() {
 fn a_preview_goes_through_a_signed_message_and_back() {
     let alice = PrivateIdentity::generate();
     let sent = with_preview();
-    let wire = build_with_attach(&alice, DEST, 1.0, b"", None, None, Attach::Reference(&sent));
+    let wire = build_with_attach(
+        &alice,
+        DEST,
+        1.0,
+        b"",
+        None,
+        None,
+        None,
+        Attach::Reference(&sent),
+    );
     let parsed = parse(&wire).unwrap();
     verify(&parsed, &alice.public(), &wire).unwrap();
     assert_eq!(parsed.file_ref, Some(sent));
@@ -225,6 +234,7 @@ fn a_reference_goes_through_a_signed_message_and_back() {
         b"see attached",
         None,
         None,
+        None,
         Attach::Reference(&sent),
     );
     let parsed = parse(&wire).unwrap();
@@ -243,6 +253,7 @@ fn the_reference_is_under_the_signature() {
         DEST,
         1.0,
         b"",
+        None,
         None,
         None,
         Attach::Reference(&sample()),
@@ -267,7 +278,16 @@ fn the_reference_is_under_the_signature() {
 fn a_voice_note_goes_through_with_its_marker() {
     let alice = PrivateIdentity::generate();
     let note = ("voice_1.m4a".to_string(), vec![9u8; 300]);
-    let wire = build_with_attach(&alice, DEST, 1.0, b"", None, None, Attach::Voice(&note));
+    let wire = build_with_attach(
+        &alice,
+        DEST,
+        1.0,
+        b"",
+        None,
+        None,
+        None,
+        Attach::Voice(&note),
+    );
     let parsed = parse(&wire).unwrap();
     verify(&parsed, &alice.public(), &wire).unwrap();
     assert!(parsed.voice);
@@ -285,6 +305,7 @@ fn an_m4a_sent_as_a_file_is_not_voice() {
         DEST,
         1.0,
         b"",
+        None,
         None,
         None,
         Attach::Inline {
@@ -307,6 +328,7 @@ fn a_text_message_is_byte_identical_to_the_plain_builder() {
         b"hi",
         Some(60),
         Some("q"),
+        None,
         Attach::Inline {
             image: None,
             files: &[],
@@ -488,7 +510,16 @@ fn version_3_flags_without_a_holder_or_with_a_stray_bit_are_refused() {
 fn a_holder_goes_through_a_signed_message_and_back() {
     let alice = PrivateIdentity::generate();
     let sent = with_preview().with_holder(Some(NODE));
-    let wire = build_with_attach(&alice, DEST, 1.0, b"", None, None, Attach::Reference(&sent));
+    let wire = build_with_attach(
+        &alice,
+        DEST,
+        1.0,
+        b"",
+        None,
+        None,
+        None,
+        Attach::Reference(&sent),
+    );
     let parsed = parse(&wire).unwrap();
     verify(&parsed, &alice.public(), &wire).unwrap();
     assert_eq!(parsed.file_ref, Some(sent));

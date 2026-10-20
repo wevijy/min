@@ -153,6 +153,7 @@ fn parse_with_caps(buf: &[u8], caps: GroupMetaCaps) -> Result<LxmfMessage, LxmfE
         content: p.content,
         ttl_secs: p.fields.ttl_secs,
         reply_quote: p.fields.reply_quote,
+        reply_to: p.fields.reply_to,
         image: p.fields.image,
         files: p.fields.files,
         attachments_dropped: p.fields.attachments_dropped,

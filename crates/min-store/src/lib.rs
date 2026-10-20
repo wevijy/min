@@ -53,6 +53,7 @@ pub(crate) mod pair_seen;
 pub mod pn_files;
 pub(crate) mod proof;
 pub mod propagation;
+pub mod reply;
 pub mod retry;
 pub mod rollback_anchor;
 pub mod roster;
@@ -270,7 +271,7 @@ pub(crate) struct MemorySidecars {
 
 /// Last migration number. Tests check against it rather than a literal —
 /// otherwise every new migration would edit a dozen `assert_eq!(v, N)`.
-pub const LATEST_SCHEMA_VERSION: i64 = 57;
+pub const LATEST_SCHEMA_VERSION: i64 = 58;
 
 /// Address width that `0021_address_width_cutover.sql` was written for.
 ///
@@ -405,6 +406,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("migrations/0056_group_rotation_pending.sql"),
     ),
     (57, include_str!("migrations/0057_message_tombstones.sql")),
+    (58, include_str!("migrations/0058_reply_reference.sql")),
 ];
 
 /// DB file permissions. `messages.db` without a DEK keeps message bodies

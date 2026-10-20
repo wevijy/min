@@ -242,6 +242,7 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
             recipient_hash: bob_dest_hash,
             content: b"the big one".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             file_id: sent.file_id,
         })

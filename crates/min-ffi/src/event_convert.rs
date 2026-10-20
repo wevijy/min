@@ -301,6 +301,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             content,
             verified,
             reply_quote,
+            reply_to,
             image,
             files,
             file_id,
@@ -314,6 +315,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             content: String::from_utf8_lossy(&content).into_owned(),
             verified,
             reply_quote,
+            reply_to: reply_to.map(ReplyRef::from),
             image: image.map(|(name, bytes)| Attachment { name, bytes }),
             files: files
                 .into_iter()

@@ -175,6 +175,7 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
             title: Vec::new(),
             content: b"hello".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

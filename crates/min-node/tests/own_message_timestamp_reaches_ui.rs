@@ -89,6 +89,7 @@ fn send(send_id: &str, to: [u8; min_identity::ADDRESS_LEN], body: &[u8]) -> Node
         title: Vec::new(),
         content: body.to_vec(),
         ttl_secs: None,
+        reply_to: None,
         reply_quote: None,
         image: None,
         files: Vec::new(),

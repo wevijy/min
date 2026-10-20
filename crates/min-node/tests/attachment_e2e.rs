@@ -190,6 +190,7 @@ async fn large_1to1_attachment_rides_secure_resource() {
             title: Vec::new(),
             content: b"big photo".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: Some(("png".to_string(), img.clone())),
             files: Vec::new(),
@@ -277,6 +278,7 @@ async fn large_1to1_attachment_rides_secure_resource() {
                 title: Vec::new(),
                 content: b"too big even for Resource".to_vec(),
                 ttl_secs: None,
+                reply_to: None,
                 reply_quote: None,
                 image: Some(("png".to_string(), make_image(0x0BADF00D, image_len))),
                 files: file_len

@@ -115,6 +115,7 @@ impl Scene {
                 content: b"",
                 now_ms: 1,
                 expires_at_ms: None,
+                reply_to: None,
                 reply_quote: None,
                 lxmf_timestamp_f64: Some(1.5),
                 image_bytes: None,

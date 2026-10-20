@@ -369,6 +369,7 @@ async fn restart_then_restore_lr_resumes_session_no_bundle() {
             title: Vec::new(),
             content: secure_content.to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

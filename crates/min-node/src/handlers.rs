@@ -163,6 +163,8 @@ mod group_catchup_meta_tests;
 
 #[cfg(test)]
 mod channel_post_tests;
+#[cfg(test)]
+mod reply_ref_tests;
 
 #[cfg(test)]
 mod link_context_tests;

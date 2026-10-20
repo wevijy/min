@@ -40,6 +40,8 @@ pub(super) struct SendRequest {
     pub(super) content: Vec<u8>,
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<String>,
+    /// TASK-433: the message this one replies to, seen from this node.
+    pub(super) reply_to: Option<min_lxmf::ReplyTarget>,
     pub(super) attach: OutAttach,
 }
 
@@ -150,6 +152,8 @@ pub(super) struct PendingSecureSend {
     pub(super) content: Vec<u8>,
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<String>,
+    /// TASK-433: the message this one replies to.
+    pub(super) reply_to: Option<min_lxmf::ReplyTarget>,
     pub(super) attach: OutAttach,
     pub(super) enqueued_at: tokio::time::Instant,
     /// MSGR-DELIVERY: the LXMF wire timestamp fixed when enqueued. The same one is used

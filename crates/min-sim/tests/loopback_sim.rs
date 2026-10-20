@@ -164,6 +164,7 @@ fn send_lxmf_cmd(
         title: Vec::new(),
         content,
         ttl_secs: None,
+        reply_to: None,
         reply_quote: None,
         image: None,
         files: Vec::new(),

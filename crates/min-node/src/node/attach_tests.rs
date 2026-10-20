@@ -135,6 +135,7 @@ impl DiskStore {
                 content: b"caption",
                 now_ms: NOW_MS,
                 expires_at_ms: None,
+                reply_to: None,
                 reply_quote: None,
                 lxmf_timestamp_f64: Some(1.5),
                 image_bytes: image.map(|(_, b)| b.as_slice()),
@@ -165,6 +166,7 @@ fn wire(me: &PrivateIdentity, attach: &OutAttach) -> Vec<u8> {
         [9; ADDRESS_LEN],
         1.5,
         b"caption",
+        None,
         None,
         None,
         attach.wire(),
@@ -297,6 +299,7 @@ fn an_unverified_message_carries_no_voice_mark() {
         b"",
         None,
         None,
+        None,
         min_lxmf::Attach::Voice(&note),
     );
     let parsed = min_lxmf::parse(&wire).unwrap();
@@ -321,6 +324,7 @@ fn the_spool_drain_records_the_reference_and_keeps_the_voice_mark() {
         content: content.to_vec(),
         received_at: NOW_MS,
         ttl_secs: None,
+        reply_to: None,
         reply_quote: None,
         lxmf_timestamp: 1.0,
         image: None,

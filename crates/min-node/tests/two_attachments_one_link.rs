@@ -257,6 +257,7 @@ async fn a_proof_of_the_first_attachment_does_not_kill_the_second_one() {
                 title: Vec::new(),
                 content: format!("photo {send_id}").into_bytes(),
                 ttl_secs: None,
+                reply_to: None,
                 reply_quote: None,
                 image: Some(("png".to_string(), img.clone())),
                 files: Vec::new(),

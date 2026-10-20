@@ -1405,6 +1405,7 @@ async fn send_via_node(
             title: Vec::new(),
             content: text.into_bytes(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

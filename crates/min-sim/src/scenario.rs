@@ -349,6 +349,29 @@ pub enum ScheduledAction {
         /// Ask the peer to delete it too.
         for_everyone: bool,
     },
+    /// TASK-433: `who` replies to the last message its `Send` sent to `to`,
+    /// quoting that message's marker as an old client would, and with
+    /// `with_reference` naming it by its LXMF timestamp as well. Skipped
+    /// when `who` has sent `to` nothing yet or the stamp is not on its
+    /// row. Both stores are files.
+    ReplyToLastSent {
+        /// The node that replies.
+        who: NodeId,
+        /// The peer of the chat.
+        to: NodeId,
+        /// Name the target (`min:reply_t`), not only quote it.
+        with_reference: bool,
+    },
+    /// TASK-432: `who` edits the last message its `Send` sent to `to`
+    /// (`NodeCommand::SendEdit`, by its LXMF timestamp) to
+    /// [`EDITED_PREFIX`](crate::EDITED_PREFIX) and its marker. Skipped as
+    /// [`Self::ReplyToLastSent`] is. Both stores are files.
+    EditLastSent {
+        /// The node that edits.
+        who: NodeId,
+        /// The peer of the chat.
+        to: NodeId,
+    },
     /// TASK-170 acceptance: the node's store locks (`NodeCommand::DekLock`),
     /// as the app locks it in the background. What the node takes while
     /// locked lives only in its memory.
@@ -734,7 +757,9 @@ impl Scenario {
                 | ScheduledAction::NodeUnlock { id }
                 | ScheduledAction::NodeRestart { id, .. } => vec![id],
                 ScheduledAction::SendFile { who, to, .. } => vec![who, to],
-                ScheduledAction::DeleteLastSent { who, to, .. } => vec![who, to],
+                ScheduledAction::DeleteLastSent { who, to, .. }
+                | ScheduledAction::ReplyToLastSent { who, to, .. }
+                | ScheduledAction::EditLastSent { who, to } => vec![who, to],
                 _ => Vec::new(),
             })
             .collect();
@@ -855,7 +880,9 @@ impl Scenario {
                     }
                 }
                 ScheduledAction::Send { who, to, .. }
-                | ScheduledAction::DeleteLastSent { who, to, .. } => {
+                | ScheduledAction::DeleteLastSent { who, to, .. }
+                | ScheduledAction::ReplyToLastSent { who, to, .. }
+                | ScheduledAction::EditLastSent { who, to } => {
                     check(*who)?;
                     check(*to)?;
                     if who == to {

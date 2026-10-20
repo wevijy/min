@@ -26,12 +26,17 @@
 //!   | msg_hash: opt_blob   (16 bytes)
 //!   | voice: flag(1)
 //!   | file_ref: opt_blob   (the `min:file` value)
+//!   | reply_to: tag(1) [+ f64 BE]   (v5; 0 none, 1 sent, 2 received)
 //!   | content: u32 BE len + bytes   (always last)
 //! ```
 //! `opt_blob` = flag(1) [+ u32 BE len + bytes]; `opt_attach` = flag(1)
 //! [+ u32 BE name_len + name + u32 BE bytes_len + bytes].
 //!
-//! **Version:** v4 is the only one written and read; it adds the voice mark
+//! **Version:** v5 is written; it adds the target of a reply (TASK-433), so
+//! a reply that arrives while the DEK is locked keeps its reference and is
+//! quoted from this device's copy on drain. v4, without it, is still read,
+//! as a message that names no target: a row spooled before the upgrade
+//! stays deliverable. v4 adds the voice mark
 //! and the file reference (TASK-332), so a note or a referenced file that
 //! arrives while the DEK is locked keeps its kind and its link on drain. The inline attachment
 //! keeps a photo/file arriving while the DEK is locked from being lost on
@@ -75,8 +80,14 @@ use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
 use min_ratchet::RatchetError;
 use thiserror::Error;
 
-/// The record version, the only one written and read.
-const SPOOL_VER: u8 = 4;
+/// The record version written.
+const SPOOL_VER: u8 = 5;
+/// TASK-433: the version before the reply target; still read.
+const SPOOL_VER_NO_REPLY_TO: u8 = 4;
+/// TASK-433: the tags of the reply target field.
+const REPLY_TO_NONE: u8 = 0;
+const REPLY_TO_SENT: u8 = 1;
+const REPLY_TO_RECEIVED: u8 = 2;
 /// TASK-219: the tag of a group message row ('G'), apart from the LXMF
 /// versions.
 const SPOOL_GROUP_VER: u8 = 0x47;
@@ -124,10 +135,12 @@ pub struct SpoolRecord {
     /// TASK-332: the file the message refers to (`lxmf.file_ref`). Boxed:
     /// inline it would make every `SpoolEntry` the size of this variant.
     pub file_ref: Option<Box<min_lxmf::FileRef>>,
+    /// TASK-433: the message this one replies to (`lxmf.reply_to`).
+    pub reply_to: Option<min_lxmf::ReplyTarget>,
 }
 
 impl SpoolRecord {
-    /// Serialize to length-prefixed bytes v4 (see the module format).
+    /// Serialize to length-prefixed bytes v5 (see the module format).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(34 + self.content.len());
         out.push(SPOOL_VER);
@@ -151,6 +164,17 @@ impl SpoolRecord {
             &mut out,
             self.file_ref.as_ref().map(|r| r.encode()).as_deref(),
         );
+        match self.reply_to {
+            None => out.push(REPLY_TO_NONE),
+            Some(min_lxmf::ReplyTarget::Sent(ts)) => {
+                out.push(REPLY_TO_SENT);
+                out.extend_from_slice(&ts.to_be_bytes());
+            }
+            Some(min_lxmf::ReplyTarget::Received(ts)) => {
+                out.push(REPLY_TO_RECEIVED);
+                out.extend_from_slice(&ts.to_be_bytes());
+            }
+        }
         // content — always, last.
         out.extend_from_slice(&(self.content.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.content);
@@ -161,7 +185,7 @@ impl SpoolRecord {
     pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
         let mut c = Cursor { buf, pos: 0 };
         let ver = c.u8()?;
-        if ver != SPOOL_VER {
+        if ver != SPOOL_VER && ver != SPOOL_VER_NO_REPLY_TO {
             return Err(SpoolError::BadVersion(ver));
         }
         let source_hash = c.address()?;
@@ -193,6 +217,16 @@ impl SpoolRecord {
             )),
             None => None,
         };
+        let reply_to = if ver == SPOOL_VER_NO_REPLY_TO {
+            None
+        } else {
+            match c.u8()? {
+                REPLY_TO_NONE => None,
+                REPLY_TO_SENT => Some(min_lxmf::ReplyTarget::Sent(c.f64()?)),
+                REPLY_TO_RECEIVED => Some(min_lxmf::ReplyTarget::Received(c.f64()?)),
+                _ => return Err(SpoolError::BadRecord("reply target tag")),
+            }
+        };
         let clen = u32::from_be_bytes(c.take(4)?.try_into().unwrap()) as usize;
         let content = c.take(clen)?.to_vec();
         Ok(SpoolRecord {
@@ -208,6 +242,7 @@ impl SpoolRecord {
             msg_hash,
             voice,
             file_ref,
+            reply_to,
         })
     }
 }
@@ -521,6 +556,9 @@ impl<'a> Cursor<'a> {
             Ok(None)
         }
     }
+    fn f64(&mut self) -> Result<f64, SpoolError> {
+        Ok(f64::from_be_bytes(self.take(8)?.try_into().unwrap()))
+    }
     fn opt_attach(&mut self) -> Result<Option<(String, Vec<u8>)>, SpoolError> {
         if self.u8()? == 1 {
             let nlen = self.u32_len()?;
@@ -558,7 +596,28 @@ mod tests {
             msg_hash: None,
             file_ref: None,
             voice: false,
+            reply_to: None,
         }
+    }
+
+    /// TASK-433: a reply spooled while locked keeps its target, and a v4
+    /// row, spooled before the field, still reads as naming none.
+    #[test]
+    fn a_spooled_reply_keeps_its_target_and_v4_still_reads() {
+        for target in [
+            min_lxmf::ReplyTarget::Sent(7.25),
+            min_lxmf::ReplyTarget::Received(7.25),
+        ] {
+            let mut rec = sample(b"ok", None, None, Some(b"q"));
+            rec.reply_to = Some(target);
+            assert_eq!(SpoolRecord::decode(&rec.encode()).unwrap(), rec);
+        }
+        let rec = sample(b"before the upgrade", None, None, None);
+        let mut v4 = rec.encode();
+        v4[0] = SPOOL_VER_NO_REPLY_TO;
+        let tag_at = v4.len() - 4 - rec.content.len() - 1;
+        assert_eq!(v4.remove(tag_at), REPLY_TO_NONE);
+        assert_eq!(SpoolRecord::decode(&v4).unwrap(), rec);
     }
 
     #[test]

@@ -4589,6 +4589,7 @@ async fn restored_bob(a: &ChatEnd, b: &ChatEnd) -> (Node, Frames, min_ratchet::S
             title: Vec::new(),
             content: b"waits for a session".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

@@ -225,6 +225,7 @@ fn store_verified_carried(
                     content: &lxmf.content,
                     received_at_ms: received_at,
                     expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
+                    reply_to: lxmf.reply_to.map(crate::reply_ref::of_incoming),
                     reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
                     lxmf_timestamp_f64: Some(lxmf.timestamp),
                     image_bytes: img.map(|(_, b)| b.as_slice()),

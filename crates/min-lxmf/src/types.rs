@@ -33,6 +33,27 @@ pub struct ReactionRef {
     pub emoji: String,
 }
 
+/// TASK-433: the message a 1:1 reply answers, named the way the wire names
+/// a message of a chat: whose it is, seen from the reply's sender, and its
+/// LXMF timestamp (finite by construction).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReplyTarget {
+    /// A message the reply's sender sent (`min:reply_t`).
+    Sent(f64),
+    /// A message the reply's sender received from the reply's recipient
+    /// (`min:reply_r`).
+    Received(f64),
+}
+
+impl ReplyTarget {
+    /// The target's LXMF timestamp.
+    pub fn lxmf_ts(self) -> f64 {
+        match self {
+            Self::Sent(ts) | Self::Received(ts) => ts,
+        }
+    }
+}
+
 /// A parsed LXMF message: the wire header, the payload and the Min
 /// extension fields decoded from it.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +80,9 @@ pub struct LxmfMessage {
     /// (Min extension, the same tolerant forward-compat contract).
     /// `None` if absent / not Min / malformed / too long (capped).
     pub reply_quote: Option<String>,
+    /// TASK-433: the message this one replies to (`min:reply_t` or
+    /// `min:reply_r`). `None` if absent, malformed, or both keys present.
+    pub reply_to: Option<ReplyTarget>,
     /// MSGR-ATTACH (R4b): the image from `fields[0x06]` =
     /// `(type, bytes)` (LXMF reserved FIELD_IMAGE). `None` if absent /
     /// malformed — forward-compat (parse does NOT fail).

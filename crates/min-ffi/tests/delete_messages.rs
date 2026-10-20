@@ -58,6 +58,7 @@ fn receive(dir: &Path, text: &[u8]) -> Option<i64> {
             content: text,
             received_at_ms: 1_000,
             expires_at_ms: None,
+            reply_to: None,
             reply_quote: None,
             lxmf_timestamp_f64: Some(TS),
             image_bytes: None,

@@ -242,6 +242,45 @@ pub struct Attachment {
     pub bytes: Vec<u8>,
 }
 
+/// TASK-433: the 1:1 message a reply answers, as this device keys it: its
+/// LXMF timestamp (the `lxmf_timestamp_f64` of its history row) and whose
+/// it is. The quote of such a reply is this device's copy of the target.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct ReplyRef {
+    /// The target's LXMF timestamp, Unix seconds.
+    pub lxmf_timestamp_f64: f64,
+    /// The target is a message this device sent.
+    pub mine: bool,
+}
+
+impl From<min_store::reply::ReplyTo> for ReplyRef {
+    fn from(r: min_store::reply::ReplyTo) -> Self {
+        Self {
+            lxmf_timestamp_f64: r.lxmf_ts,
+            mine: r.mine,
+        }
+    }
+}
+
+impl From<ReplyRef> for min_store::reply::ReplyTo {
+    fn from(r: ReplyRef) -> Self {
+        Self {
+            lxmf_ts: r.lxmf_timestamp_f64,
+            mine: r.mine,
+        }
+    }
+}
+
+impl ReplyRef {
+    /// The wire form of the target of a reply this device sends; a
+    /// non-finite stamp names no message.
+    pub(crate) fn outgoing(reply_to: Option<Self>) -> Option<min_node::reply_ref::ReplyTarget> {
+        reply_to
+            .filter(|r| r.lxmf_timestamp_f64.is_finite())
+            .map(|r| min_node::reply_ref::to_outgoing(r.into()))
+    }
+}
+
 /// Step 6 S3: outbound BLE chunk FROM the core TO the Kotlin radio. Kotlin
 /// long-polls `recv_ble_outbound` and writes `chunk` to the peer `to`
 /// (identity hash of width `ADDRESS_LEN` = 24 bytes, D2) over GATT.
@@ -529,7 +568,12 @@ pub enum NodeEvent {
         /// `true` = the sender's Ed25519 signature was verified against its known identity.
         verified: bool,
         /// MSGR-REPLY R2: quote snippet (`None` = an ordinary message).
+        /// With `reply_to` set it is this device's copy of the target, and
+        /// `None` means the target is gone (TASK-433).
         reply_quote: Option<String>,
+        /// TASK-433: the message this one replies to; `None` for an
+        /// ordinary message or a reply in the old format.
+        reply_to: Option<ReplyRef>,
         /// MSGR-ATTACH R4b: image (`name`=type). `None` means none.
         image: Option<Attachment>,
         /// MSGR-FILE R4b: file attachments (`name`=file name).

@@ -178,7 +178,7 @@ pub use geo::{derive_link, topology_from_positions, DeriveLink, Position, RadioP
 pub use group_report::GroupReport;
 pub use harness::{
     plain_send_lxmf, spawn_scenario, spawn_scenario_staggered, start_offset_ms, SimNodeHandle,
-    SimRun, SpawnArgs, SIM_WALL_EPOCH_MS,
+    SimRun, SpawnArgs, EDITED_PREFIX, SIM_WALL_EPOCH_MS,
 };
 pub use interface::SimInterface;
 pub use link::{LinkModel, LossModel, MtuPolicy};

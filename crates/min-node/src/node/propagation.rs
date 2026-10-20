@@ -195,6 +195,7 @@ pub(super) struct OfflineBody<'a> {
     pub(super) content: &'a [u8],
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<&'a str>,
+    pub(super) reply_to: Option<min_lxmf::ReplyTarget>,
     pub(super) attach: &'a OutAttach,
 }
 
@@ -207,6 +208,7 @@ impl PendingSecureSend {
             content: &self.content,
             ttl_secs: self.ttl_secs,
             reply_quote: self.reply_quote.as_deref(),
+            reply_to: self.reply_to,
             attach: &self.attach,
         }
     }
@@ -221,6 +223,7 @@ impl QueuedMessage {
             content: &self.content,
             ttl_secs: self.ttl_secs,
             reply_quote: self.reply_quote.as_deref(),
+            reply_to: self.reply_to,
             attach: &self.attach,
         }
     }
@@ -339,6 +342,7 @@ pub(super) async fn try_pq_offline_propagation<T: Transport>(
         item.content,
         item.ttl_secs,
         item.reply_quote,
+        item.reply_to,
         item.attach.wire(),
     );
     upload_offline_wire(

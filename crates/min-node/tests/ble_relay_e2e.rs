@@ -161,6 +161,7 @@ async fn relay_forwards_secure_1to1_body_across_dual_transport() {
             title: Vec::new(),
             content: payload.clone(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

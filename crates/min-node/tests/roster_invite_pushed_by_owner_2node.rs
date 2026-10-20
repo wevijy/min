@@ -229,6 +229,7 @@ async fn owner_pushed_invite_round_trips_into_membership_without_qr() {
             title: Vec::new(),
             content: PING.to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

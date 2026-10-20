@@ -476,6 +476,7 @@ pub(super) async fn reencrypt_and_send_queued<T: Transport>(
             title: msg.title,
             content: msg.content,
             ttl_secs: msg.ttl_secs,
+            reply_to: msg.reply_to,
             reply_quote: msg.reply_quote,
             attach: msg.attach,
         },
@@ -580,6 +581,8 @@ pub(super) struct QueuedMessage {
     pub(super) content: Vec<u8>,
     pub(super) ttl_secs: Option<u32>,
     pub(super) reply_quote: Option<String>,
+    /// TASK-433: the message this one replies to, from the row.
+    pub(super) reply_to: Option<min_lxmf::ReplyTarget>,
     pub(super) attach: OutAttach,
 }
 
@@ -631,6 +634,7 @@ pub(super) fn load_queued_message(
             .reply_quote
             .as_deref()
             .map(|q| String::from_utf8_lossy(q).into_owned()),
+        reply_to: row.reply_to.map(crate::reply_ref::to_outgoing),
         attach,
     })
 }

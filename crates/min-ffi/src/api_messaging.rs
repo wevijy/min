@@ -30,6 +30,7 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         // MSGR-ATTACH R4b: image (`name`=type png/jpg/webp); files
         // (`name`=name). Small → opportunistic; large → an honest
         // Failed (Resource-over-Link = R4b-integ carry).
@@ -46,6 +47,7 @@ impl NodeApi {
             content: content.into_bytes(),
             ttl_secs,
             reply_quote,
+            reply_to: ReplyRef::outgoing(reply_to),
             image: image.map(|a| (a.name, a.bytes)),
             files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
             channel_id_hex: None,
@@ -59,6 +61,7 @@ impl NodeApi {
     /// reference (`min:file`); the recipient pulls the sealed content. An id
     /// this device never imported ends `Failed`, before any queue row.
     /// Returns the `send_id`, as [`Self::send_lxmf`] does.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_file(
         &self,
         send_id_hint: Option<String>,
@@ -66,6 +69,7 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         file_id_hex: String,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
@@ -76,6 +80,7 @@ impl NodeApi {
             recipient_hash,
             content: content.into_bytes(),
             ttl_secs,
+            reply_to: ReplyRef::outgoing(reply_to),
             reply_quote,
             file_id,
         })
@@ -92,6 +97,7 @@ impl NodeApi {
         recipient_hash_hex: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         note: Attachment,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&recipient_hash_hex)?;
@@ -100,6 +106,7 @@ impl NodeApi {
             send_id: send_id.clone(),
             recipient_hash,
             ttl_secs,
+            reply_to: ReplyRef::outgoing(reply_to),
             reply_quote,
             name: note.name,
             bytes: note.bytes,
@@ -139,6 +146,7 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         image: Option<Attachment>,
         files: Vec<Attachment>,
     ) -> Result<String, FfiError> {
@@ -155,6 +163,7 @@ impl NodeApi {
             content,
             ttl_secs,
             reply_quote,
+            reply_to,
             OfflineAttach {
                 image: image.as_ref(),
                 file: files.first(),
@@ -177,6 +186,7 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         file_id_hex: String,
     ) -> Result<String, FfiError> {
         let file_id = parse_file_id(&file_id_hex)?;
@@ -188,6 +198,7 @@ impl NodeApi {
             content,
             ttl_secs,
             reply_quote,
+            reply_to,
             OfflineAttach {
                 image: None,
                 file: None,
@@ -199,6 +210,7 @@ impl NodeApi {
 
     /// TASK-332: [`Self::send_voice`] for when it refused with `NotRunning`.
     /// The row keeps the voice mark, so the drain sends it marked.
+    #[allow(clippy::too_many_arguments)]
     pub fn queue_voice_offline(
         &self,
         identity: String,
@@ -206,6 +218,7 @@ impl NodeApi {
         recipient_hash_hex: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         note: Attachment,
     ) -> Result<String, FfiError> {
         self.queue_offline(
@@ -216,6 +229,7 @@ impl NodeApi {
             String::new(),
             ttl_secs,
             reply_quote,
+            reply_to,
             OfflineAttach {
                 image: None,
                 file: Some(&note),
@@ -652,6 +666,7 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         image: Option<Attachment>,
         files: Vec<Attachment>,
     ) -> Result<String, FfiError> {
@@ -663,6 +678,7 @@ impl NodeApi {
             title: title.into_bytes(),
             content: content.into_bytes(),
             ttl_secs,
+            reply_to: ReplyRef::outgoing(reply_to),
             reply_quote,
             image: image.map(|a| (a.name, a.bytes)),
             files: files.into_iter().map(|a| (a.name, a.bytes)).collect(),
@@ -694,6 +710,7 @@ impl NodeApi {
         content: String,
         ttl_secs: Option<u32>,
         reply_quote: Option<String>,
+        reply_to: Option<ReplyRef>,
         attach: OfflineAttach<'_>,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(recipient_hash_hex)?;
@@ -730,6 +747,9 @@ impl NodeApi {
                 // message that lay in the queue for a week would get a fresh lifetime at
                 // the recipient.
                 expires_at_ms: ttl_secs.map(|s| now_ms + (s as i64) * 1000),
+                reply_to: reply_to
+                    .filter(|r| r.lxmf_timestamp_f64.is_finite())
+                    .map(Into::into),
                 reply_quote: quote_bytes.as_deref(),
                 // The wire timestamp will appear once the frame is really assembled.
                 lxmf_timestamp_f64: None,

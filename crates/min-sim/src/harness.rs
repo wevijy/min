@@ -887,6 +887,47 @@ fn spawn_schedule_executor(
                         })
                         .await;
                 }
+                ScheduledAction::ReplyToLastSent {
+                    who,
+                    to,
+                    with_reference,
+                } => {
+                    let Some((target_id, target_ts)) =
+                        last_sent_stamp(&db, &last_sent, who, to).await
+                    else {
+                        continue;
+                    };
+                    let send_id = format!("r-{}-{}-{}-{seq}", who.0, to.0, ev.at_ms);
+                    let mut reply = plain_send_lxmf(&send_id, dest[to.0 as usize], {
+                        marker_payload(&send_id, 0)
+                    });
+                    if let NodeCommand::SendLxmf {
+                        reply_quote,
+                        reply_to,
+                        ..
+                    } = &mut reply
+                    {
+                        *reply_quote = Some(target_id);
+                        *reply_to = with_reference
+                            .then_some(min_node::reply_ref::ReplyTarget::Sent(target_ts));
+                    }
+                    let _ = cmd[who.0 as usize].send(reply).await;
+                }
+                ScheduledAction::EditLastSent { who, to } => {
+                    let Some((target_id, target_ts)) =
+                        last_sent_stamp(&db, &last_sent, who, to).await
+                    else {
+                        continue;
+                    };
+                    let _ = cmd[who.0 as usize]
+                        .send(NodeCommand::SendEdit {
+                            send_id: format!("e-{}-{}-{}-{seq}", who.0, to.0, ev.at_ms),
+                            recipient_hash: dest[to.0 as usize],
+                            target_ts_f64: target_ts,
+                            new_content: format!("{EDITED_PREFIX}{target_id}"),
+                        })
+                        .await;
+                }
                 ScheduledAction::MeetOverAir { who, peer } => {
                     // The range is already checked by `Scenario::validate`.
                     let _ = cmd[who.0 as usize]
@@ -920,6 +961,7 @@ fn spawn_schedule_executor(
                             recipient_hash: dest[to.0 as usize],
                             content: Vec::new(),
                             ttl_secs: None,
+                            reply_to: None,
                             reply_quote: None,
                             file_id,
                         })
@@ -977,12 +1019,38 @@ pub fn plain_send_lxmf(
         title: Vec::new(),
         content,
         ttl_secs: None,
+        reply_to: None,
         reply_quote: None,
         image: None,
         files: Vec::new(),
         channel_id_hex: None,
         rel_from_hex: None,
     }
+}
+
+/// TASK-432: what [`ScheduledAction::EditLastSent`] puts before the marker
+/// of the message it edits.
+pub const EDITED_PREFIX: &str = "edited:";
+
+/// The send id and the LXMF timestamp of the last message `who` sent `to`,
+/// read from `who`'s store; `None` before the first send, or while its row
+/// has no stamp yet.
+async fn last_sent_stamp(
+    db: &[Option<std::path::PathBuf>],
+    last_sent: &HashMap<(NodeId, NodeId), String>,
+    who: NodeId,
+    to: NodeId,
+) -> Option<(String, f64)> {
+    let send_id = last_sent.get(&(who, to))?.clone();
+    let path = db[who.0 as usize].clone()?;
+    let id = send_id.clone();
+    let ts = tokio::task::spawn_blocking(move || {
+        let store = Store::open(&path, Some(SIM_DEK)).ok()?;
+        store.outbox_get_by_send_id(&id).ok()??.lxmf_timestamp_f64
+    })
+    .await
+    .ok()??;
+    Some((send_id, ts))
 }
 
 /// Workload message payload: `send_id` marker + zero-padding up to

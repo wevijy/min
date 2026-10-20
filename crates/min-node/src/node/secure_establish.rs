@@ -385,6 +385,7 @@ pub(super) fn drain_inbound_spool_sync(
             content: &rec.content,
             received_at_ms: rec.received_at,
             expires_at_ms: ttl_deadline(rec.received_at, rec.ttl_secs),
+            reply_to: rec.reply_to.map(crate::reply_ref::of_incoming),
             reply_quote: rec.reply_quote.as_deref(),
             lxmf_timestamp_f64: Some(rec.lxmf_timestamp),
             image_bytes: rec.image.as_ref().map(|(_, b)| b.as_slice()),
@@ -416,11 +417,14 @@ pub(super) fn drain_inbound_spool_sync(
                 }
                 // reply_quote round trip Vec<u8> → Option<String> for the UI event
                 // (persisted above via &[u8], lossless; invalid UTF-8 → None).
-                let reply_quote = rec
+                // TASK-433: a reply that names its target quotes this device's copy.
+                let snippet = rec
                     .reply_quote
                     .as_deref()
                     .and_then(|b| std::str::from_utf8(b).ok())
                     .map(|s| s.to_string());
+                let (reply_to, reply_quote) =
+                    crate::reply_ref::incoming_quote(store, rec.source_hash, rec.reply_to, snippet);
                 events.push(NodeEvent::LxmfReceived {
                     source_hash: rec.source_hash,
                     timestamp: rec.lxmf_timestamp,
@@ -433,6 +437,7 @@ pub(super) fn drain_inbound_spool_sync(
                     // become a field of SpoolRecord.
                     verified: true,
                     reply_quote,
+                    reply_to,
                     // FT-net4 follow-up: inline image/file restored from SpoolRecord v2
                     // (the drain yields the same content as the live receive).
                     image: rec.image,

@@ -51,6 +51,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         content,
         ttl_secs,
         reply_quote,
+        reply_to,
         attach,
     } = req;
     // Every refusal comes BEFORE the queue row: a row laid down for a message
@@ -90,6 +91,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
             &content,
             ttl_secs,
             reply_quote.as_deref(),
+            reply_to,
             attach.wire(),
         );
         if probe.len() > min_resource::consts::MAX_EFFICIENT_SIZE {
@@ -125,6 +127,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         content: &content,
         now_ms,
         expires_at_ms: ttl_deadline(now_ms, ttl_secs),
+        reply_to: reply_to.map(crate::reply_ref::of_outgoing),
         reply_quote: reply_quote.as_deref().map(|q| q.as_bytes()),
         // MSGR-DELIVERY: this used to be `None`, which meant the secure rows were not
         // matched by the read-marks cursor (`outbox_mark_read_to` skips rows without a
@@ -215,6 +218,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
                 title,
                 content,
                 ttl_secs,
+                reply_to,
                 reply_quote,
                 attach,
             },
@@ -252,6 +256,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
             &content,
             ttl_secs,
             reply_quote.as_deref(),
+            reply_to,
             attach.wire(),
         );
         let msg_hash = min_identity::truncated_hash(&queued_wire);
@@ -273,6 +278,7 @@ pub(super) async fn handle_send_lxmf_secure_routed<T: Transport>(
         title,
         content,
         ttl_secs,
+        reply_to,
         reply_quote,
         attach,
         enqueued_at: tokio::time::Instant::now(),
@@ -401,6 +407,7 @@ pub(super) async fn handle_send_secure<T: Transport>(
         content,
         ttl_secs,
         reply_quote,
+        reply_to,
         attach,
     } = req;
     if !registry.is_established(&recipient_hash) {
@@ -428,6 +435,7 @@ pub(super) async fn handle_send_secure<T: Transport>(
         &content,
         ttl_secs,
         reply_quote.as_deref(),
+        reply_to,
         attach.wire(),
     );
     transmit_secure_lxmf(

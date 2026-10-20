@@ -85,6 +85,7 @@ pub fn build_with_attachments(
         content,
         ttl_secs,
         reply_quote,
+        None,
         Attach::Inline { image, files },
     )
 }
@@ -111,7 +112,9 @@ pub enum Attach<'a> {
 
 /// The signed wire of a 1-1 message with `attach`. `Attach::Inline` with
 /// no image and no files is byte-identical to [`build`] with the same
-/// ttl and quote.
+/// ttl and quote. `reply_to` names the message a reply answers (TASK-433);
+/// `None` leaves the wire as before.
+#[allow(clippy::too_many_arguments)]
 pub fn build_with_attach(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -119,6 +122,7 @@ pub fn build_with_attach(
     content: &[u8],
     ttl_secs: Option<u32>,
     reply_quote: Option<&str>,
+    reply_to: Option<ReplyTarget>,
     attach: Attach<'_>,
 ) -> Vec<u8> {
     let file_ref = match attach {
@@ -136,6 +140,7 @@ pub fn build_with_attach(
         content,
         ttl_secs,
         reply_quote,
+        reply_to,
         image,
         files,
         file_ref: file_ref.as_deref(),

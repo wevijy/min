@@ -19,6 +19,7 @@ fn the_seal_overhead_is_what_a_sealed_row_costs() {
         content,
         received_at: 1_700_000_000_000,
         ttl_secs: None,
+        reply_to: None,
         reply_quote: None,
         lxmf_timestamp: 1_700_000_000.0,
         image: None,

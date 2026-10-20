@@ -179,6 +179,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
             recipient_hash: bob_dest_hash,
             content: Vec::new(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             file_id: [0x77; 32],
         })
@@ -211,6 +212,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
             recipient_hash: bob_dest_hash,
             content: b"the report".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             file_id,
         })
@@ -231,6 +233,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
             send_id: "voice-1".into(),
             recipient_hash: bob_dest_hash,
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             name: note.0.clone(),
             bytes: note.1.clone(),

@@ -34,6 +34,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) content: &'a [u8],
     pub(crate) ttl_secs: Option<u32>,
     pub(crate) reply_quote: Option<&'a str>,
+    /// TASK-433: the message this one replies to.
+    pub(crate) reply_to: Option<ReplyTarget>,
     pub(crate) image: Option<(&'a str, &'a [u8])>,
     pub(crate) files: &'a [(String, Vec<u8>)],
     pub(crate) read_to: Option<f64>,
@@ -142,6 +144,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         content,
         ttl_secs,
         reply_quote,
+        reply_to,
         image,
         files,
         read_to,
@@ -458,6 +461,16 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(file_id) = file_got {
         meta.push((MIN_FILE_GOT_KEY, MetaVal::Bin(file_id)));
+    }
+    // TASK-433: a non-finite stamp names no message; the key is not written.
+    match reply_to {
+        Some(ReplyTarget::Sent(ts)) if ts.is_finite() => {
+            meta.push((MIN_REPLY_SENT_TS_KEY, MetaVal::F64(ts)));
+        }
+        Some(ReplyTarget::Received(ts)) if ts.is_finite() => {
+            meta.push((MIN_REPLY_RECEIVED_TS_KEY, MetaVal::F64(ts)));
+        }
+        _ => {}
     }
     // `META-PADDING-POLICY`: padding is the LAST key. Then a message without
     // padding is byte-identical to the former one, and no golden shifts.

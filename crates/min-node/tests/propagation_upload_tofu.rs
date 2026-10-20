@@ -252,6 +252,7 @@ async fn upload_scene(point_at_delivery: bool) -> Verdict {
             title: Vec::new(),
             content: b"to an absent recipient".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

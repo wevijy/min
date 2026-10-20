@@ -6,6 +6,7 @@ use rusqlite::{params, Connection};
 use super::*;
 use crate::inbox::InboxInsertFull;
 use crate::outbox::{OutboxInsertFull, PayloadKind};
+use crate::reply::ReplyTo;
 use crate::MIGRATIONS;
 
 const PEER: [u8; ADDRESS_LEN] = [0x11; ADDRESS_LEN];
@@ -50,6 +51,7 @@ fn received_args<'a>(
         content: text,
         received_at_ms: 1_000,
         expires_at_ms: None,
+        reply_to: None,
         reply_quote: quote.map(str::as_bytes),
         lxmf_timestamp_f64: Some(ts),
         image_bytes: None,
@@ -79,6 +81,7 @@ fn sent(
         content: text.as_bytes(),
         now_ms: 1_000,
         expires_at_ms: None,
+        reply_to: None,
         reply_quote: quote.map(str::as_bytes),
         lxmf_timestamp_f64: ts,
         image_bytes: None,
@@ -248,9 +251,10 @@ fn quotes_of_the_erased_text_go_others_stay() {
     cleanup(&db);
 }
 
-/// The behaviour as it stands, pinned: a reply names no message on the
-/// wire (`min:reply` is a snippet of text, by design), so the quote is
-/// matched by its text. Two messages of one chat with the same text are
+/// A reply in the old format names no message on the wire (`min:reply` is
+/// a snippet of text), so its quote is matched by its text; a reply that
+/// names its target goes by reference
+/// (`a_quote_by_reference_goes_with_its_own_target_only`). Two messages of one chat with the same text are
 /// one text: erasing either takes the quote, even one that replied to the
 /// message that stays.
 #[test]
@@ -487,6 +491,147 @@ fn migration_turns_soft_deletes_into_pending_tombstones() {
     assert_eq!(s.erase_pending().unwrap(), 2);
     assert_eq!(rows(&s, "inbox"), 1, "only the live row stays");
     assert_eq!(rows(&s, "outbox"), 0);
+    drop(s);
+    cleanup(&db);
+}
+
+/// A peer's reply that names its target (TASK-433).
+fn received_reply(
+    s: &Store,
+    peer: [u8; ADDRESS_LEN],
+    text: &str,
+    ts: f64,
+    quote: Option<&str>,
+    reply_to: ReplyTo,
+) -> Option<i64> {
+    let mut args = received_args(peer, text.as_bytes(), ts, quote, None);
+    args.reply_to = Some(reply_to);
+    s.inbox_insert_full(args).unwrap()
+}
+
+/// Our reply that names its target (TASK-433).
+fn sent_reply(
+    s: &Store,
+    peer: [u8; ADDRESS_LEN],
+    send_id: &str,
+    ts: f64,
+    quote: &str,
+    reply_to: ReplyTo,
+) -> i64 {
+    s.outbox_insert_full(OutboxInsertFull {
+        send_id,
+        dest_hash: peer,
+        payload: b"wire",
+        payload_kind: PayloadKind::SignedLxmf,
+        title: None,
+        content: b"re",
+        now_ms: 1_000,
+        expires_at_ms: None,
+        reply_to: Some(reply_to),
+        reply_quote: Some(quote.as_bytes()),
+        lxmf_timestamp_f64: Some(ts),
+        image_bytes: None,
+        image_type: None,
+        file_name: None,
+        file_bytes: None,
+        file_id: None,
+        voice: false,
+    })
+    .unwrap()
+}
+
+/// We delete our message for everyone, then the peer's reply to it arrives
+/// (`with_reference`: the reply names it; otherwise the old format, a bare
+/// snippet). Returns how often the deleted text's marker is in the
+/// database file, the reply's stored quote, and the quote shown for it.
+fn late_reply(with_reference: bool) -> (usize, Option<Vec<u8>>, Option<String>) {
+    let db = temp_db("late-reply");
+    let marker = b"LATE-REPLY-MARKER-4e1d";
+    let text = format!("{}: the code is 0412", std::str::from_utf8(marker).unwrap());
+    let target = ReplyTo {
+        lxmf_ts: 10.0,
+        mine: true,
+    };
+    let out = {
+        let s = Store::open(&db, None).unwrap();
+        sent(&s, PEER, "m", &text, Some(10.0), None);
+        s.erase_direct(PEER, &ChatMessage::SentAt(10.0), true, 2_000)
+            .unwrap();
+        let reply = if with_reference {
+            received_reply(&s, PEER, "what code?", 12.0, Some(&text), target)
+        } else {
+            received(&s, PEER, "what code?", 12.0, Some(&text))
+        }
+        .unwrap();
+        let shown = s.reply_target_text(PEER, target).unwrap();
+        (
+            occurrences(&db, marker),
+            quote_of(&s, "inbox", reply),
+            shown,
+        )
+    };
+    cleanup(&db);
+    out
+}
+
+/// TASK-433 AC#1: the peer was offline when we deleted our message for
+/// everyone, and its reply to it arrives later, through the storage node.
+/// The tombstone keeps no text; the reply names the message, and the store
+/// keeps no copy of the text the peer quoted.
+#[test]
+fn a_reply_after_the_tombstone_brings_no_deleted_text() {
+    let (in_file, stored_quote, shown) = late_reply(true);
+    assert_eq!(
+        stored_quote, None,
+        "the reply keeps the deleted text as its quote"
+    );
+    assert_eq!(in_file, 0, "the deleted text is back in the database file");
+    assert_eq!(shown, None, "a deleted target shows as missing");
+}
+
+/// Counterfactual arm: a reply in the old format names no target, and its
+/// snippet is all the store has, so it keeps it (the behaviour as before).
+/// The reference is what keeps the deleted text out.
+#[test]
+fn an_old_format_reply_after_the_tombstone_keeps_its_snippet() {
+    let (in_file, stored_quote, _) = late_reply(false);
+    assert!(stored_quote.is_some(), "the old format lost its snippet");
+    assert!(in_file >= 1, "the arm did not reproduce the old behaviour");
+}
+
+/// A reply that names its target keeps its quote when another message of
+/// the same text goes, and loses it when its own target does.
+#[test]
+fn a_quote_by_reference_goes_with_its_own_target_only() {
+    let db = temp_db("same-text-ref");
+    let s = Store::open(&db, Some(DEK)).unwrap();
+    received(&s, PEER, "ok", 10.0, None).unwrap();
+    received(&s, PEER, "ok", 20.0, None).unwrap();
+    let target = ReplyTo {
+        lxmf_ts: 20.0,
+        mine: false,
+    };
+    let ours = sent_reply(&s, PEER, "a", 21.0, "ok", target);
+
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(10.0), false, 2_000)
+        .unwrap();
+    assert!(
+        quote_of(&s, "outbox", ours).is_some(),
+        "the quote went with another message of its text"
+    );
+    assert_eq!(
+        s.reply_target_text(PEER, target).unwrap().as_deref(),
+        Some("ok")
+    );
+
+    s.erase_direct(PEER, &ChatMessage::ReceivedAt(20.0), false, 2_000)
+        .unwrap();
+    assert_eq!(
+        quote_of(&s, "outbox", ours),
+        None,
+        "the quote outlived its target"
+    );
+    assert_eq!(s.reply_target_text(PEER, target).unwrap(), None);
     drop(s);
     cleanup(&db);
 }

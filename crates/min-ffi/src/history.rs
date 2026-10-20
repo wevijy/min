@@ -142,6 +142,11 @@ pub struct HistoryItem {
     /// `NodeEvent::LxmfReceived.reply_quote` (live-rx) — Android maps it
     /// uniformly into `ChatMsg.replyQuote`.
     pub reply_quote: Option<String>,
+    /// TASK-433: the message this one replies to. When set, `reply_quote`
+    /// is this device's copy of the target, and `None` there means the
+    /// target is gone (erased, or never received): the UI says so instead
+    /// of quoting. `None` = not a reply, or a reply in the old format.
+    pub reply_to: Option<crate::ReplyRef>,
     /// MSGR-READ (v8): wall-clock moment the incoming read receipt was applied
     /// (`outbox.read_at_ms`). `Some` ⇒ the UI draws ✓✓ blue. `None` ⇒
     /// unread. Inbox rows are always `None` (Min treats incoming messages

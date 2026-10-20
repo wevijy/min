@@ -5,6 +5,7 @@ use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::cells::{self, AttachCells};
+use crate::reply::ReplyTo;
 use crate::{ReactionSide, Result, Store};
 
 /// A `(timestamp, id)` bound past every row: a list that starts here starts
@@ -31,8 +32,12 @@ pub struct InboxEntry {
     pub read: bool,
     /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
     /// It already travels over the LXMF wire as `fields[0xFD]={"min:reply": …}`
-    /// (R1 codec, cap 120 chars / 512 bytes). `None` = not a reply.
+    /// (R1 codec, cap 120 chars / 512 bytes). `None` = not a reply, or a
+    /// reply that names its target ([`Self::reply_to`]).
     pub reply_quote: Option<Vec<u8>>,
+    /// TASK-433 (v58): the message this one replies to. Its quote is read
+    /// from this device's copy ([`Store::reply_target_text`]).
+    pub reply_to: Option<ReplyTo>,
     /// MSGR-READ (v8): sender-set LXMF wire timestamp (seconds, f64) from
     /// `LxmfMessage.timestamp`. Identical on both sides. The receiver
     /// uses MAX per peer to build the read-receipt cursor
@@ -149,6 +154,7 @@ struct RawInbox {
     received_at_ms: i64,
     read: bool,
     reply_quote: Option<Vec<u8>>,
+    reply_to: Option<ReplyTo>,
     lxmf_timestamp_f64: Option<f64>,
     reaction_mine_emoji: Option<Vec<u8>>,
     reaction_mine_at_ms: Option<i64>,
@@ -185,7 +191,11 @@ pub struct InboxInsertFull<'a> {
     /// TTL); `None` = kept.
     pub expires_at_ms: Option<i64>,
     /// Snapshot of the quote this message replies to; `None` = not a reply.
+    /// Not kept when [`Self::reply_to`] names the target: the quote is then
+    /// read from this device's copy of it.
     pub reply_quote: Option<&'a [u8]>,
+    /// TASK-433: the message this one replies to, as this device keys it.
+    pub reply_to: Option<ReplyTo>,
     /// LXMF wire timestamp (seconds, f64) — identical on both sides.
     pub lxmf_timestamp_f64: Option<f64>,
     /// Bytes of the attached picture; `None` = no picture.
@@ -278,7 +288,10 @@ impl Store {
             Some(t) => Some(self.seal_col(cells::INBOX_TITLE, t)?),
             None => None,
         };
-        let sealed_quote: Option<Vec<u8>> = match a.reply_quote {
+        // TASK-433: the sender's text of a quote that names its target is
+        // never kept. It may be a message erased here, or words the peer
+        // never wrote.
+        let sealed_quote: Option<Vec<u8>> = match a.reply_quote.filter(|_| a.reply_to.is_none()) {
             Some(q) => Some(self.seal_col(cells::INBOX_REPLY_QUOTE, q)?),
             None => None,
         };
@@ -300,8 +313,9 @@ impl Store {
             // here". `OR IGNORE` read every constraint violation as a dupe.
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
-             image_bytes, image_type, file_name, file_bytes, msg_hash, file_id, voice) \
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
+             image_bytes, image_type, file_name, file_bytes, msg_hash, file_id, voice, \
+             reply_to_ts, reply_to_mine) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
              ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
@@ -318,6 +332,8 @@ impl Store {
                 a.msg_hash.map(|h| &h[..]),
                 a.file_id.map(|id| &id[..]),
                 a.voice,
+                a.reply_to.map(|r| r.lxmf_ts),
+                a.reply_to.map(|r| r.mine),
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
@@ -371,7 +387,7 @@ impl Store {
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice, image_bytes, file_bytes \
+                    file_id, voice, reply_to_ts, reply_to_mine, image_bytes, file_bytes \
              FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         } else {
@@ -380,7 +396,7 @@ impl Store {
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice \
+                    file_id, voice, reply_to_ts, reply_to_mine \
              FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         };
@@ -420,8 +436,9 @@ impl Store {
                         file_size: row.get(18)?,
                         file_id: crate::files::file_id_at(row, 19)?,
                         voice: row.get(20)?,
-                        image_bytes: if load_bytes { row.get(21)? } else { None },
-                        file_bytes: if load_bytes { row.get(22)? } else { None },
+                        reply_to: ReplyTo::from_columns(row.get(21)?, row.get(22)?),
+                        image_bytes: if load_bytes { row.get(23)? } else { None },
+                        file_bytes: if load_bytes { row.get(24)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -465,6 +482,7 @@ impl Store {
                 received_at_ms: r.received_at_ms,
                 read: r.read,
                 reply_quote,
+                reply_to: r.reply_to,
                 lxmf_timestamp_f64: r.lxmf_timestamp_f64,
                 reaction_mine_emoji: self
                     .open_text(cells::INBOX_REACTION_MINE, r.reaction_mine_emoji)?,

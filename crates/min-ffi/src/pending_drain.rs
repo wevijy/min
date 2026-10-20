@@ -257,6 +257,7 @@ pub(super) fn build_roster_post_commands(
                     title: Vec::new(),
                     content: content.as_bytes().to_vec(),
                     ttl_secs: None,
+                    reply_to: None,
                     reply_quote: None,
                     image: None,
                     files: Vec::new(),

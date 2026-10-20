@@ -39,6 +39,8 @@ impl GroupMetaCaps {
 pub(crate) struct MinFields {
     pub(crate) ttl_secs: Option<u32>,
     pub(crate) reply_quote: Option<String>,
+    /// TASK-433: `min:reply_t` / `min:reply_r`.
+    pub(crate) reply_to: Option<ReplyTarget>,
     pub(crate) image: Option<(String, Vec<u8>)>,
     pub(crate) files: Vec<(String, Vec<u8>)>,
     /// How many attachments the sender attached but the parser did not return.
@@ -290,6 +292,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
     let mut edit_content: Option<String> = None;
     let mut rost_rem_r: Option<String> = None;
     let mut rost_rem_m: Option<String> = None;
+    let mut reply_sent_ts: Option<f64> = None;
+    let mut reply_received_ts: Option<f64> = None;
     let mut c = Cursor::new(bytes);
     let Ok(n) = rmp::decode::read_map_len(&mut c) else {
         return out;
@@ -321,6 +325,10 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
                 .filter(|&t| t > 0);
         } else if key == MIN_REPLY_KEY.as_bytes() {
             out.reply_quote = parse_capped_reply(val);
+        } else if key == MIN_REPLY_SENT_TS_KEY.as_bytes() {
+            reply_sent_ts = parse_f64_slice(val).filter(|f| f.is_finite());
+        } else if key == MIN_REPLY_RECEIVED_TS_KEY.as_bytes() {
+            reply_received_ts = parse_f64_slice(val).filter(|f| f.is_finite());
         } else if key == MIN_READ_TO_KEY.as_bytes() {
             out.read_to = parse_f64_slice(val);
         } else if key == MIN_ACK_KEY.as_bytes() {
@@ -414,6 +422,12 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.file_got = parse_file_got_slice(val);
         }
     }
+    // TASK-433: a reply names one target; both keys at once name none.
+    out.reply_to = match (reply_sent_ts, reply_received_ts) {
+        (Some(ts), None) => Some(ReplyTarget::Sent(ts)),
+        (None, Some(ts)) => Some(ReplyTarget::Received(ts)),
+        _ => None,
+    };
     // Atomic assembly: both keys are mandatory (forward-compat —
     // a single key ⇒ malformed ⇒ silently ignored).
     if let (Some(t), Some(e)) = (react_ts, react_emoji) {

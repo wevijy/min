@@ -263,6 +263,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
         "the report".into(),
         None,
         None,
+        None,
         imported.file_id_hex.clone(),
     );
     let refused = api.queue_file_offline(
@@ -270,6 +271,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
         Some("file-unknown".into()),
         peer.clone(),
         String::new(),
+        None,
         None,
         None,
         unknown.clone(),
@@ -284,6 +286,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
         peer.clone(),
         None,
         None,
+        None,
         note.clone(),
     );
     let live_file = rt.block_on(api.send_file(
@@ -292,9 +295,10 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
         String::new(),
         None,
         None,
+        None,
         imported.file_id_hex.clone(),
     ));
-    let live_voice = rt.block_on(api.send_voice(None, peer, None, None, note));
+    let live_voice = rt.block_on(api.send_voice(None, peer, None, None, None, note));
     let history = api.history("alice".into(), 10);
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -475,6 +479,7 @@ fn storage_counts_a_chats_files_and_clears_them() {
             content: b"",
             received_at_ms: now,
             expires_at_ms: None,
+            reply_to: None,
             reply_quote: None,
             lxmf_timestamp_f64: Some(1.0),
             image_bytes: None,

@@ -31,6 +31,7 @@ fn receive(api: &NodeApi, from: [u8; min_identity::ADDRESS_LEN], n: usize, ts0: 
                 content: b"hi",
                 received_at_ms: 1_000 + i as i64,
                 expires_at_ms: None,
+                reply_to: None,
                 reply_quote: None,
                 lxmf_timestamp_f64: Some(ts0 + i as f64),
                 image_bytes: None,

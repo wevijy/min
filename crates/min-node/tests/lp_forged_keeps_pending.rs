@@ -239,6 +239,7 @@ async fn forged_lp_does_not_burn_pending_ratchet_link() {
             title: Vec::new(),
             content: b"hello".to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

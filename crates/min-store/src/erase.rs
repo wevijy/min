@@ -5,8 +5,9 @@
 //! edit, inline attachments, reactions (columns of the row), a large file it
 //! carried by reference (its `files` row with the per-file key and preview,
 //! and the sealed file on disk), and the quotes other rows of the same chat
-//! keep of it. `PRAGMA secure_delete` (see `Store::configure`) zeroes the
-//! freed bytes in the database file.
+//! keep of it: by reference for a reply that names it (TASK-433), by text
+//! for a reply in the old format. `PRAGMA secure_delete` (see
+//! `Store::configure`) zeroes the freed bytes in the database file.
 //!
 //! What stays is a tombstone (`0057_message_tombstones.sql`): the key the
 //! wire names the message by, nothing of its content. It keeps a later copy
@@ -461,6 +462,18 @@ impl Store {
             )?;
         }
         if let Some(ts) = ts {
+            // TASK-433: a reply that names the message keeps no copy of it,
+            // whatever text it quoted.
+            for s in [&INBOX_SIDE, &OUTBOX_SIDE] {
+                tx.execute(
+                    &format!(
+                        "UPDATE {} SET reply_quote = NULL \
+                         WHERE {} = ?1 AND reply_to_mine = ?2 AND reply_to_ts = ?3",
+                        s.table, s.peer_col
+                    ),
+                    params![&peer[..], mine, ts],
+                )?;
+            }
             tx.execute(
                 "UPDATE direct_tombstones SET pending = 0 \
                  WHERE peer = ?1 AND mine = ?2 AND lxmf_ts = ?3",
@@ -482,7 +495,8 @@ impl Store {
     }
 
     /// Rows of the chat with `peer` whose reply quote is a copy of one of
-    /// `texts`: the whole text, or its head as the wire caps it.
+    /// `texts`: the whole text, or its head as the wire caps it. Only replies
+    /// in the old format, which name no target; the others go by reference.
     fn quotes_of(
         &self,
         peer: [u8; ADDRESS_LEN],
@@ -492,7 +506,8 @@ impl Store {
         for s in [&INBOX_SIDE, &OUTBOX_SIDE] {
             let raw: Vec<(i64, Vec<u8>)> = {
                 let mut stmt = self.conn.prepare(&format!(
-                    "SELECT id, reply_quote FROM {} WHERE {} = ?1 AND reply_quote IS NOT NULL",
+                    "SELECT id, reply_quote FROM {} \
+                     WHERE {} = ?1 AND reply_quote IS NOT NULL AND reply_to_ts IS NULL",
                     s.table, s.peer_col
                 ))?;
                 let rows = stmt.query_map(params![&peer[..]], |r| Ok((r.get(0)?, r.get(1)?)))?;

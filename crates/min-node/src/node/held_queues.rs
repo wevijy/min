@@ -274,6 +274,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
             let reply_quote = entry
                 .reply_quote
                 .map(|q| String::from_utf8_lossy(&q).into_owned());
+            let reply_to = entry.reply_to.map(crate::reply_ref::to_outgoing);
             // TASK-332: a reference or a voice note has no `SendLxmf` shape;
             // it is a 1-1 body, so it takes the secure route directly.
             let OutAttach::Inline { image, files } = attach else {
@@ -285,6 +286,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
                         title,
                         content,
                         ttl_secs,
+                        reply_to,
                         reply_quote,
                         attach,
                     },
@@ -309,6 +311,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
                 content,
                 ttl_secs,
                 reply_quote,
+                reply_to,
                 image,
                 files,
                 channel_id_hex: None,
@@ -325,6 +328,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
                     content,
                     ttl_secs,
                     reply_quote,
+                    reply_to,
                     image,
                     files,
                     ..
@@ -340,6 +344,7 @@ pub(super) async fn drain_awaiting_transport_at_startup<T: Transport>(
                         title,
                         content,
                         ttl_secs,
+                        reply_to,
                         reply_quote,
                         attach: OutAttach::Inline { image, files },
                     },

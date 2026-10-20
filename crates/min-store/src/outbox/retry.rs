@@ -507,6 +507,7 @@ fn claimed_entry(dek: Option<&[u8; 32]>, raw: RawOutbox) -> Result<OutboxEntry> 
         content,
         title,
         reply_quote,
+        reply_to: raw.reply_to,
         lxmf_timestamp_f64: raw.lxmf_timestamp_f64,
         read_at_ms: raw.read_at_ms,
         reaction_mine_emoji: crate::open_text_with(

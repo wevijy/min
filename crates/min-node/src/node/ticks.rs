@@ -597,6 +597,7 @@ pub(super) async fn on_secure_flush<T: Transport>(
                         title: item.title,
                         content: item.content,
                         ttl_secs: item.ttl_secs,
+                        reply_to: item.reply_to,
                         reply_quote: item.reply_quote,
                         attach: item.attach,
                     },

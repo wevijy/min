@@ -577,6 +577,7 @@ fn send_lxmf_to_known_peer_emits_receipts() {
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
             )
             .await
@@ -719,6 +720,7 @@ retries = 1
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
             )
             .await
@@ -813,6 +815,7 @@ retries = 1
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
             )
             .await
@@ -823,6 +826,7 @@ retries = 1
                 dest.clone(),
                 "".to_string(),
                 "msg-B".to_string(),
+                None,
                 None,
                 None,
                 None,
@@ -926,6 +930,7 @@ tick_interval_secs = 1
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
             )
             .await
@@ -996,6 +1001,7 @@ fn send_lxmf_when_idle_returns_not_running() {
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
             )
             .await
@@ -1038,6 +1044,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
                 None,
                 None,
                 None,
+                None,
                 Vec::new(),
             )
             .await
@@ -1051,6 +1058,7 @@ fn send_lxmf_rejects_bad_recipient_hash() {
                 "00112233445566778899aabbccddeefz".to_string(),
                 "".to_string(),
                 "x".to_string(),
+                None,
                 None,
                 None,
                 None,

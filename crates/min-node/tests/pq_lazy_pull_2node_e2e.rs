@@ -219,6 +219,7 @@ async fn run_lazy_pull_scene(
             title: Vec::new(),
             content: body.clone(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),

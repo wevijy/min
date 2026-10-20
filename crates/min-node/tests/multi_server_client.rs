@@ -75,6 +75,7 @@ async fn send(from: &Peer, to: [u8; ADDRESS_LEN], id: &str, body: &[u8]) {
             title: Vec::new(),
             content: body.to_vec(),
             ttl_secs: None,
+            reply_to: None,
             reply_quote: None,
             image: None,
             files: Vec::new(),
