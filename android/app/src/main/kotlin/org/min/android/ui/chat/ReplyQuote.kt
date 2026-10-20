@@ -37,9 +37,10 @@ fun indexOfReplyTarget(chat: List<ChatMsg>, target: ReplyTarget): Int =
 
 /**
  * The quote of [msg]. A reply that names its target quotes the target as
- * this chat holds it now (edited text, or its file name), says it is gone
- * once it is deleted, and otherwise keeps what the core resolved from the
- * store, which is `null` when the store no longer holds the target. A reply
+ * this chat holds it now (edited text, or its file name), and otherwise
+ * keeps what the core resolved from the store, which is `null` (gone) when
+ * the store no longer holds the target; deleting the target clears it too
+ * ([org.min.android.service.NodeStateReducer.withoutMessage]). A reply
  * in the old format shows the snippet it came with. `null` = not a reply.
  */
 fun quoteView(msg: ChatMsg, chat: List<ChatMsg>): QuoteView? {
@@ -47,18 +48,17 @@ fun quoteView(msg: ChatMsg, chat: List<ChatMsg>): QuoteView? {
     val i = indexOfReplyTarget(chat, target)
     if (i < 0) return msg.replyQuote?.let(QuoteView::Text) ?: QuoteView.Gone
     val t = chat[i]
-    if (t.deletedAtMs != null) return QuoteView.Gone
     val text = (t.editContent ?: t.text).ifBlank { t.fileName.orEmpty() }
     return QuoteView.Text(text)
 }
 
 /**
  * The tap on [msg]'s quote: scroll to the target's index in [chat], or
- * `null` when the target is not loaded or was deleted.
+ * `null` when the target is not loaded (or was deleted).
  */
 fun replyScroll(msg: ChatMsg, chat: List<ChatMsg>, scrollTo: (Int) -> Unit): (() -> Unit)? {
     val target = msg.replyTo ?: return null
     val i = indexOfReplyTarget(chat, target)
-    if (i < 0 || chat[i].deletedAtMs != null) return null
+    if (i < 0) return null
     return { scrollTo(i) }
 }

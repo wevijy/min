@@ -566,7 +566,11 @@
     <string name="chat_edit_title">Изменить сообщение</string>
     <string name="chat_edit_save">Сохранить</string>
     <string name="chat_msg_edited">(ред.)</string>
-    <string name="chat_msg_deleted">Сообщение удалено</string>
+    <!-- TASK-417: удаление сообщения у себя или у всех -->
+    <string name="chat_msg_delete_title">Удалить сообщение?</string>
+    <string name="chat_msg_delete_warning">«Удалить у всех» попросит приложение собеседника тоже стереть сообщение. Удаление не гарантировано: у собеседника могла остаться копия в его бэкапе, и восстановление из бэкапа вернёт сообщение.</string>
+    <string name="chat_msg_delete_for_me">Удалить у себя</string>
+    <string name="chat_msg_delete_for_everyone">Удалить у всех</string>
     <!-- MSGR-BLOCK-unblock-ui: Settings entry-point для разблокировки контактов -->
     <string name="s_blocked">Заблокированные контакты</string>
     <string name="s_blocked_sub">Снять блокировку</string>
@@ -811,6 +815,7 @@
     <string name="err_file_unreadable">Не удалось прочитать файл. Ничего не отправлено.</string>
     <string name="err_file_over_send_limit">Файл больше лимита отправки (Настройки → Данные и память). Ничего не отправлено.</string>
     <string name="err_saved_failed">Не удалось сохранить в Избранное.</string>
+    <string name="err_delete_failed">Не удалось удалить сообщение.</string>
     <string name="err_secure_session">Не удалось установить защищённую связь с контактом. Попробуйте позже.</string>
     <!-- TASK-334: файлы ссылкой -->
     <string name="file_download">Скачать · %1$s</string>

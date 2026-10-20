@@ -28,6 +28,9 @@ internal fun mergeHistory(
     items.forEach { h ->
         if (h.peerHashHex in blockedPeers) return@forEach
         if (only != null && h.peerHashHex != only) return@forEach
+        // TASK-417: a row soft-deleted before store v57 waits to be erased at
+        // the next unlocked pass; a deleted message shows no bubble.
+        if (h.deletedAtMs != null) return@forEach
         val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
         // TASK-291: a live event got here before the history did.
         if (!h.mine && NodeStateReducer.holdsReceived(list, h.lxmfTimestampF64)) return@forEach
@@ -54,10 +57,9 @@ internal fun mergeHistory(
                 lxmfTimestampF64 = h.lxmfTimestampF64,
                 reactionMineEmoji = h.reactionMineEmoji,
                 reactionTheirsEmoji = h.reactionTheirsEmoji,
-                // MSGR-EDITDEL (v12): edit/delete survive a restart.
+                // MSGR-EDITDEL (v12): an edit survives a restart.
                 editContent = h.editContent,
                 editAtMs = h.editAtMs,
-                deletedAtMs = h.deletedAtMs,
                 // PROD-ANDROID-ATTACH-RAM: history() gives ONLY
                 // metadata + size; the picture/file bytes are loaded
                 // lazily in the Bubble via loadAttachment (OOM fix —

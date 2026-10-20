@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Test
+import org.min.android.service.NodeStateReducer
 
 /**
  * TASK-433: a reply quotes its target as this device holds it, says the
@@ -41,10 +42,21 @@ class ReplyQuoteTest {
 
     @Test
     fun a_reply_to_a_deleted_target_says_it_is_gone() {
-        val deleted = target.copy(deletedAtMs = 1_500)
-        val chat = listOf(deleted, reply("the code is 0412", ref))
-        assertEquals(QuoteView.Gone, quoteView(chat[1], chat))
-        assertNull("no scroll to a deleted target", replyScroll(chat[1], chat) {})
+        val before = listOf(target, reply("the code is 0412", ref))
+        val chat = NodeStateReducer.applyDelete(before, targetTsF64 = 10.0, mine = false)
+        assertEquals(1, chat.size)
+        assertEquals(QuoteView.Gone, quoteView(chat[0], chat))
+        assertNull("no scroll to a deleted target", replyScroll(chat[0], chat) {})
+    }
+
+    /** TASK-417: an old-format reply loses the snippet of the erased message, as the core's. */
+    @Test
+    fun an_old_format_reply_loses_the_snippet_of_a_deleted_message() {
+        val other = reply("unrelated", null).copy(id = "u", lxmfTimestampF64 = 13.0)
+        val before = listOf(target, reply("the code", null), other)
+        val chat = NodeStateReducer.applyDelete(before, targetTsF64 = 10.0, mine = false)
+        assertNull(quoteView(chat[0], chat))
+        assertEquals(QuoteView.Text("unrelated"), quoteView(chat[1], chat))
     }
 
     @Test

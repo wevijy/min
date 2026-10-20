@@ -28,6 +28,18 @@ pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
         Ok(_) => {}
         Err(e) => warn!(error = %e, "ephemeral purge failed"),
     }
+    held_edits_gc(clock, state);
+}
+
+/// TASK-436: edits held for messages that did not come, past their time or
+/// over the cap. Runs with the ephemeral and the retention sweeps, on the
+/// clock the edits were held by.
+fn held_edits_gc(clock: Clock, state: &mut NodeLoopState) {
+    match state.store.held_edits_gc(clock.unix_ms_i64()) {
+        Ok(n) if n > 0 => tracing::debug!(removed = n, "held edits GC"),
+        Ok(_) => {}
+        Err(e) => warn!(error = %e, "held_edits_gc failed"),
+    }
 }
 
 /// `prekey_rotation_tick`: `PREKEY-ROTATION` S3 — drives
@@ -373,6 +385,7 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
             Err(e) => warn!(error = %e, table, "retention GC failed"),
         }
     }
+    held_edits_gc(clock, state);
 }
 
 /// `proof_gc_tick`, second half (TASK-331): a sealed file goes once no live

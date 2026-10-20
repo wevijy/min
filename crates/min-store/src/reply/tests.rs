@@ -97,7 +97,8 @@ fn a_reply_quotes_this_devices_copy_of_its_target() {
 fn an_edited_target_is_quoted_as_edited() {
     let s = Store::open_in_memory().unwrap();
     received(&s, PEER, "meet at noon", 10.0, None, None);
-    s.inbox_set_edit(PEER, 10.0, b"meet at one", 2_000).unwrap();
+    s.inbox_set_edit(PEER, 10.0, b"meet at one", 12.0, 2_000)
+        .unwrap();
     assert_eq!(
         s.reply_target_text(PEER, THEIRS_AT_10).unwrap().as_deref(),
         Some("meet at one")

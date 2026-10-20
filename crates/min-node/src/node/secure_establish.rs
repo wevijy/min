@@ -448,6 +448,12 @@ pub(super) fn drain_inbound_spool_sync(
                     // via_relay was not saved in the spool (cosmetic UX-D-3).
                     via_relay: false,
                 });
+                // TASK-436: an edit that came before the message, as live.
+                events.extend(super::app_recv::applied_edit_event(
+                    store,
+                    rec.source_hash,
+                    rec.lxmf_timestamp,
+                ));
             }
             Err(e) => {
                 warn!(error = %e, spool_id = id,

@@ -710,6 +710,10 @@ impl PropagationThrottle {
 /// `MESSAGE_EXPIRY`, 30 days. The TTL-GC of the queue uses it.
 pub const PROP_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
+// TASK-436: an edit waits for its message no longer than a storage node
+// keeps the message.
+const _: () = assert!(min_store::held_edits::HELD_EDIT_TTL_MS <= PROP_TTL_MS);
+
 /// `PROP-SEEN-TABLE`: how long the node remembers an envelope that left its
 /// queue (delivered or expired). 60 days, `2 × PROP_TTL_MS` — decided
 /// 2026-09-19 (design `PROP-PEER-SYNC`).

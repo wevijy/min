@@ -7,7 +7,9 @@
 //! outbox row (mirror). Direction-relative: the same logic applies to inbox and outbox.
 //!
 //! Column purpose (schema v12):
-//!   - `edit_at_ms`   wallclock when applied: LWW tie-breaker; NULL ⇒ original
+//!   - `edit_at_ms`   wallclock when applied; NULL ⇒ original
+//!   - `edit_ts`      inbox only (v59, TASK-436): the LXMF stamp of the applied
+//!     edit, the LWW key; the outbox keeps `edit_at_ms` (our own clock)
 //!   - `edit_content` UTF-8 after edit (sealed Tier-2); NULL ⇒ original
 //!   - `deleted_at_ms` no longer written: v57 turned the soft deletes into
 //!     tombstones (`0057_message_tombstones.sql`)
@@ -24,7 +26,7 @@
 //! survives a restart and goes to the storage node for a peer who is away.
 
 use min_identity::ADDRESS_LEN;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::outbox::PayloadKind;
 use crate::{cells, seal_with, Result, Store, StoreError};
@@ -80,13 +82,22 @@ impl Store {
     }
 
     /// Apply an edit to our inbox row (the peer-author edits its message and we
-    /// received the meta-msg). Returns the number of updated rows
-    /// (0 = target not found / cut by LWW / deleted state).
+    /// received the meta-msg). Returns the number of updated rows: 0 = the
+    /// target is erased, or a later edit by its stamp is already applied, or
+    /// the message is not here yet.
+    ///
+    /// TASK-436: `edit_ts` is the edit's own LXMF stamp, and the later edit
+    /// by it wins, not the later to arrive: the pair channel and the storage
+    /// node bring edits in any order. An edit whose message is not here yet
+    /// is held (one per message, the latest; bounded, `crate::held_edits`)
+    /// and applied by [`Store::inbox_insert_full`] when the message comes.
+    /// `edit_at_ms` is this device's time of applying.
     pub fn inbox_set_edit(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
         target_ts_f64: f64,
         new_content: &[u8],
+        edit_ts: f64,
         edit_at_ms: i64,
     ) -> Result<u64> {
         if self.locked {
@@ -94,14 +105,56 @@ impl Store {
         }
         let sealed = seal_with(self.dek.as_deref(), cells::INBOX_EDIT_CONTENT, new_content);
         let n = self.conn.execute(
-            "UPDATE inbox SET edit_content = ?3, edit_at_ms = ?4 \
+            "UPDATE inbox SET edit_content = ?3, edit_at_ms = ?4, edit_ts = ?5 \
              WHERE from_hash = ?1 \
                AND lxmf_timestamp_f64 = ?2 \
                AND deleted_at_ms IS NULL \
-               AND (edit_at_ms IS NULL OR edit_at_ms < ?4)",
-            params![&peer_hash[..], target_ts_f64, &sealed, edit_at_ms],
+               AND (edit_ts IS NULL OR edit_ts < ?5)",
+            params![&peer_hash[..], target_ts_f64, &sealed, edit_at_ms, edit_ts],
         )?;
-        Ok(n as u64)
+        if n > 0 || self.inbox_has(peer_hash, target_ts_f64)? {
+            return Ok(n as u64);
+        }
+        if self.direct_tombstoned(peer_hash, false, target_ts_f64)? {
+            return Ok(0);
+        }
+        self.hold_edit(peer_hash, target_ts_f64, edit_ts, new_content, edit_at_ms)?;
+        Ok(0)
+    }
+
+    /// Whether the inbox holds the peer's message stamped `lxmf_ts`.
+    fn inbox_has(&self, peer: [u8; ADDRESS_LEN], lxmf_ts: f64) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM inbox WHERE from_hash = ?1 AND lxmf_timestamp_f64 = ?2 LIMIT 1",
+                params![&peer[..], lxmf_ts],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// TASK-436: the edit applied to the peer's message stamped `lxmf_ts`:
+    /// its text and this device's time of applying. `None` = not edited, or
+    /// not here.
+    pub fn inbox_edit_of(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        lxmf_ts: f64,
+    ) -> Result<Option<(Vec<u8>, i64)>> {
+        let row: Option<(Vec<u8>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT edit_content, edit_at_ms FROM inbox \
+                 WHERE from_hash = ?1 AND lxmf_timestamp_f64 = ?2 \
+                   AND edit_content IS NOT NULL AND edit_at_ms IS NOT NULL LIMIT 1",
+                params![&peer[..], lxmf_ts],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(sealed, at)| Ok((self.open_col(cells::INBOX_EDIT_CONTENT, &sealed)?, at)))
+            .transpose()
     }
 
     /// Apply an edit to our outbox row (our own message, our own self-apply
@@ -197,22 +250,105 @@ mod tests {
         let ts = 1000.5;
         seed_inbox(&s, peer, ts);
 
-        let n = s.inbox_set_edit(peer, ts, b"edited", 200).unwrap();
+        let n = s.inbox_set_edit(peer, ts, b"edited", 1020.0, 200).unwrap();
         assert_eq!(n, 1);
         let (ec, eat, _) = read_edit(&s, "inbox");
         assert_eq!(ec.as_deref(), Some(b"edited".as_ref()));
         assert_eq!(eat, Some(200));
 
-        // Earlier ts → LWW cuts it off, no-op.
-        let n2 = s.inbox_set_edit(peer, ts, b"older", 150).unwrap();
-        assert_eq!(n2, 0, "earlier edit_at_ms must be cut off");
+        // TASK-436: an earlier edit by its stamp, arriving later, is cut off.
+        let n2 = s.inbox_set_edit(peer, ts, b"older", 1015.0, 300).unwrap();
+        assert_eq!(n2, 0, "an earlier stamp must be cut off");
+        let n2 = s.inbox_set_edit(peer, ts, b"again", 1020.0, 350).unwrap();
+        assert_eq!(n2, 0, "a repeat of the applied edit changes nothing");
 
-        // Later ts → updates.
-        let n3 = s.inbox_set_edit(peer, ts, b"newest", 300).unwrap();
+        // A later stamp → updates.
+        let n3 = s.inbox_set_edit(peer, ts, b"newest", 1030.0, 400).unwrap();
         assert_eq!(n3, 1);
         let (ec3, eat3, _) = read_edit(&s, "inbox");
         assert_eq!(ec3.as_deref(), Some(b"newest".as_ref()));
-        assert_eq!(eat3, Some(300));
+        assert_eq!(eat3, Some(400));
+        assert_eq!(
+            s.inbox_edit_of(peer, ts).unwrap(),
+            Some((b"newest".to_vec(), 400))
+        );
+    }
+
+    fn arrives(s: &Store, peer: [u8; ADDRESS_LEN], ts: f64) -> Option<i64> {
+        s.inbox_insert_full(crate::inbox::InboxInsertFull {
+            from_hash: peer,
+            title: None,
+            content: b"original",
+            received_at_ms: 900,
+            expires_at_ms: None,
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(ts),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            msg_hash: None,
+            file_id: None,
+            voice: false,
+        })
+        .unwrap()
+    }
+
+    fn held(s: &Store) -> i64 {
+        s.conn
+            .query_row("SELECT COUNT(*) FROM direct_held_edits", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// TASK-436: edits that came before their message, out of order, are
+    /// held as the latest by stamp and stored with the message.
+    #[test]
+    fn an_edit_before_its_message_is_held_and_stored_with_it() {
+        let s = Store::open_in_memory().unwrap();
+        let peer = [0x12u8; ADDRESS_LEN];
+        assert_eq!(
+            s.inbox_set_edit(peer, 5.0, b"second", 11.0, 100).unwrap(),
+            0
+        );
+        assert_eq!(s.inbox_set_edit(peer, 5.0, b"first", 10.0, 200).unwrap(), 0);
+        assert_eq!(held(&s), 1, "one held edit per message");
+        assert_eq!(s.inbox_edit_of(peer, 5.0).unwrap(), None, "not here yet");
+
+        arrives(&s, peer, 5.0).expect("stored");
+        assert_eq!(
+            s.inbox_edit_of(peer, 5.0).unwrap(),
+            Some((b"second".to_vec(), 900))
+        );
+        assert_eq!(held(&s), 0, "the held edit is used up");
+        assert_eq!(
+            s.inbox_set_edit(peer, 5.0, b"first", 10.0, 300).unwrap(),
+            0,
+            "the stamp of the held edit keeps its order"
+        );
+    }
+
+    /// TASK-436: an edit of a message erased here is not held, and erasing
+    /// a message, or forgetting its peer, erases its held edit.
+    #[test]
+    fn a_held_edit_goes_with_its_message() {
+        use crate::erase::ChatMessage;
+        let mut s = Store::open_in_memory().unwrap();
+        let peer = [0x13u8; ADDRESS_LEN];
+        s.erase_direct(peer, &ChatMessage::ReceivedAt(5.0), false, 100)
+            .unwrap();
+        s.inbox_set_edit(peer, 5.0, b"edited", 11.0, 200).unwrap();
+        assert_eq!(held(&s), 0, "an erased message keeps no edit");
+
+        s.inbox_set_edit(peer, 6.0, b"edited", 11.0, 200).unwrap();
+        assert_eq!(held(&s), 1);
+        s.erase_direct(peer, &ChatMessage::ReceivedAt(6.0), false, 300)
+            .unwrap();
+        assert_eq!(held(&s), 0, "erasing the message erases its held edit");
+
+        s.inbox_set_edit(peer, 7.0, b"edited", 11.0, 400).unwrap();
+        s.forget_contact(&peer).unwrap();
+        assert_eq!(held(&s), 0, "forgetting the peer erases its held edits");
     }
 
     #[test]
@@ -235,7 +371,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let peer = [0x55u8; ADDRESS_LEN];
         // No rows seeded.
-        assert_eq!(s.inbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);
+        assert_eq!(s.inbox_set_edit(peer, 1.0, b"x", 2.0, 1).unwrap(), 0);
         assert_eq!(s.outbox_set_edit(peer, 1.0, b"x", 1).unwrap(), 0);
     }
 
@@ -251,7 +387,7 @@ mod tests {
         seed_inbox(&s, peer, 1.0);
         s.lock();
         assert!(matches!(
-            s.inbox_set_edit(peer, 1.0, b"x", 1).unwrap_err(),
+            s.inbox_set_edit(peer, 1.0, b"x", 2.0, 1).unwrap_err(),
             StoreError::Locked
         ));
         drop(s);
@@ -268,7 +404,7 @@ mod tests {
         let s = Store::open(&path, Some([0x88u8; 32])).unwrap();
         let peer = [0x99u8; ADDRESS_LEN];
         seed_inbox(&s, peer, 1.0);
-        s.inbox_set_edit(peer, 1.0, "новое".as_bytes(), 100)
+        s.inbox_set_edit(peer, 1.0, "новое".as_bytes(), 2.0, 100)
             .unwrap();
         let raw: Vec<u8> = s
             .conn
@@ -277,6 +413,21 @@ mod tests {
         assert!(
             min_crypto::at_rest::is_sealed(&raw),
             "edit_content must be sealed under DEK"
+        );
+        // TASK-436: a held edit is sealed too, and opens on its inbox row.
+        s.inbox_set_edit(peer, 9.0, "позже".as_bytes(), 10.0, 200)
+            .unwrap();
+        let raw: Vec<u8> = s
+            .conn
+            .query_row("SELECT edit_content FROM direct_held_edits", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(min_crypto::at_rest::is_sealed(&raw), "held edit sealed");
+        arrives(&s, peer, 9.0).expect("stored");
+        assert_eq!(
+            s.inbox_edit_of(peer, 9.0).unwrap(),
+            Some(("позже".as_bytes().to_vec(), 900))
         );
         drop(s);
         let _ = std::fs::remove_file(&path);

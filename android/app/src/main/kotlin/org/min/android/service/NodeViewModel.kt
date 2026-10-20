@@ -812,10 +812,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // on a fresh outbox (peer→mine AND self-react) works
                 // live, without an app restart + loadHistory.
                 var patched = false
-                msgMap.values.forEach { list ->
-                    val i = list.indexOfFirst { it.sendId == ev.sendId }
-                    if (i >= 0) {
-                        list[i] = list[i].copy(lxmfTimestampF64 = ev.tsF64)
+                msgMap.entries.forEach { entry ->
+                    val updated = NodeStateReducer.applyOutboxTimestamp(entry.value, ev.sendId, ev.tsF64)
+                    if (updated !== entry.value) {
+                        entry.setValue(updated.toMutableList())
                         patched = true
                     }
                 }
@@ -864,6 +864,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // MSGR-EDITDEL: the peer edits a message it sent earlier → we find the
                 // ChatMsg by lxmf_timestamp_f64 == target_ts (the same primitive
                 // as REACT), and copy editContent + editAtMs.
+                // TASK-436: count 0 = not applied (an earlier edit by its stamp,
+                // or held until its message comes): the chat keeps its text.
+                if (ev.count == 0uL) return
                 val list = msgMap[ev.peerHashHex] ?: return
                 val updated = NodeStateReducer.applyEdit(list, ev.targetTsF64, ev.newContent, ev.editAtMs)
                 if (updated === list) return
@@ -871,11 +874,12 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 publish()
             }
             is NodeEvent.DeleteApplied -> {
+                // TASK-417: the peer erased a message of this chat; its bubble goes.
                 val list = msgMap[ev.peerHashHex] ?: return
-                val updated = NodeStateReducer.applyDelete(list, ev.targetTsF64, ev.deletedAtMs)
-                if (updated === list) return
-                msgMap[ev.peerHashHex] = updated.toMutableList()
-                publish()
+                messaging.dropFromChat(
+                    ev.peerHashHex,
+                    NodeStateReducer.applyDelete(list, ev.targetTsF64, ev.mine),
+                )
             }
             is NodeEvent.TypingReceived -> {
                 // MSGR-TYPING: show "X is typing…" for 8 seconds; a new

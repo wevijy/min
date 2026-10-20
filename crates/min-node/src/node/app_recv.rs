@@ -51,7 +51,9 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         if let Some(e) = lxmf.edit_ref {
             let now = clock.unix_ms_i64();
             let bytes = e.new_content.as_bytes().to_vec();
-            match store.inbox_set_edit(lxmf.source_hash, e.target_ts, &bytes, now) {
+            // TASK-436: the later edit by its own stamp wins; one that
+            // came before its message is held for it.
+            match store.inbox_set_edit(lxmf.source_hash, e.target_ts, &bytes, lxmf.timestamp, now) {
                 Ok(count) => emit(
                     tx,
                     NodeEvent::EditApplied {
@@ -312,6 +314,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     }
     let (reply_to, reply_quote) =
         crate::reply_ref::incoming_quote(store, lxmf.source_hash, lxmf.reply_to, lxmf.reply_quote);
+    let held_edit = applied_edit_event(store, lxmf.source_hash, lxmf.timestamp);
     emit(
         tx,
         NodeEvent::LxmfReceived {
@@ -330,6 +333,33 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             via_relay: lxmf.via_relay,
         },
     );
+    if let Some(ev) = held_edit {
+        emit(tx, ev);
+    }
+}
+
+/// TASK-436: the edit a just-stored message of `peer` carries, as the event
+/// the chat applies an edit by. Only an edit held for the message (it came
+/// first) is there at this point: a message is announced once.
+pub(super) fn applied_edit_event(
+    store: &min_store::Store,
+    peer: [u8; ADDRESS_LEN],
+    lxmf_ts: f64,
+) -> Option<NodeEvent> {
+    match store.inbox_edit_of(peer, lxmf_ts) {
+        Ok(Some((new_content, edit_at_ms))) => Some(NodeEvent::EditApplied {
+            peer_hash: peer,
+            target_ts_f64: lxmf_ts,
+            new_content,
+            edit_at_ms,
+            count: 1,
+        }),
+        Ok(None) => None,
+        Err(e) => {
+            warn!(error = %e, "inbox_edit_of failed (held edit not announced)");
+            None
+        }
+    }
 }
 
 /// MSGR-CHANNEL C-S2 helper: hex → 16B roster_id. Return `None` =
