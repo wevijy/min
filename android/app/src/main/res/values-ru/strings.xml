@@ -239,7 +239,7 @@
     <!-- TASK-428: «Приватность» → содержимое уведомлений -->
     <string name="notif_content_label">Содержимое уведомлений</string>
     <string name="notif_content_text">Имя и текст</string>
-    <string name="notif_content_text_sub">Аня: привет</string>
+    <string name="notif_content_text_sub">Аня: привет. В личных чатах, пока Min в фоне, — только имя: сообщение до открытия Min остаётся зашифрованным</string>
     <string name="notif_content_name">Только имя</string>
     <string name="notif_content_name_sub">Аня · Новое сообщение</string>
     <string name="notif_content_none">Ничего</string>

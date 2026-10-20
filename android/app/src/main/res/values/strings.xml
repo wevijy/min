@@ -237,7 +237,7 @@
     <!-- TASK-428: "Privacy" → notification content -->
     <string name="notif_content_label">Notification content</string>
     <string name="notif_content_text">Name and text</string>
-    <string name="notif_content_text_sub">Anna: hi</string>
+    <string name="notif_content_text_sub">Anna: hi. In 1:1 chats, while Min is in the background, the name only: the message stays encrypted until Min is opened</string>
     <string name="notif_content_name">Name only</string>
     <string name="notif_content_name_sub">Anna · New message</string>
     <string name="notif_content_none">Nothing</string>
