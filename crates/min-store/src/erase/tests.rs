@@ -248,6 +248,37 @@ fn quotes_of_the_erased_text_go_others_stay() {
     cleanup(&db);
 }
 
+/// The behaviour as it stands, pinned: a reply names no message on the
+/// wire (`min:reply` is a snippet of text, by design), so the quote is
+/// matched by its text. Two messages of one chat with the same text are
+/// one text: erasing either takes the quote, even one that replied to the
+/// message that stays.
+#[test]
+fn a_quote_goes_with_any_message_of_the_same_text() {
+    let db = temp_db("same-text");
+    let s = Store::open(&db, Some(DEK)).unwrap();
+    received(&s, PEER, "ok", 10.0, None).unwrap();
+    let kept = received(&s, PEER, "ok", 20.0, None).unwrap();
+    let reply_to_kept = sent(&s, PEER, "a", "re", Some(21.0), Some("ok"));
+
+    let out = s
+        .erase_direct(PEER, &ChatMessage::ReceivedAt(10.0), false, 2_000)
+        .unwrap();
+
+    assert_eq!(out.rows, 1);
+    assert!(
+        s.inbox_list(10).unwrap().iter().any(|row| row.id == kept),
+        "control: the other message stays"
+    );
+    assert_eq!(
+        quote_of(&s, "outbox", reply_to_kept),
+        None,
+        "the quote of the message that stays went too"
+    );
+    drop(s);
+    cleanup(&db);
+}
+
 /// The peer's request may outrun its message across the mesh: the
 /// tombstone keeps the message from appearing when it arrives.
 #[test]
