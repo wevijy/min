@@ -4,12 +4,16 @@ package org.min.android.ui.privacy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,15 +25,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.min.android.MainActivity
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.security.AppLockVault
+import org.min.android.service.NotificationContent
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
+import org.min.android.ui.settings.SectionLabel
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
@@ -68,103 +76,158 @@ fun PrivacySettingsScreen(
     ) {
         ScreenHeader(title = stringResource(R.string.privacy_title), onBack = onBack)
         // TASK-190: nine rows with subtitles outgrow a landscape phone.
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
-            // TASK-190: error red only for failures; the prototype gives this row the muted tone.
-            NavRow(MinIcons.Shield, MaterialTheme.minColors.text2, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
-            ToggleRow(
-                MinIcons.Shield,
-                MaterialTheme.minColors.accent,
-                R.string.s_ask_noss,
-                R.string.s_ask_noss_sub,
-                askNoss,
-            ) { on ->
-                // A: persist only; the policy will reach the peer at the next
-                // opening of the chat (ChatScreen → onChatOpened → sendScreenPolicy).
-                MinApp.from(ctx).askNoScreenshot = on
-                askNoss = on
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                NavRow(MinIcons.Lock, MaterialTheme.colorScheme.primary, R.string.s_applock, R.string.s_applock_sub, onOpenAppLock)
+                // TASK-190: error red only for failures; the prototype gives this row the muted tone.
+                NavRow(MinIcons.Shield, MaterialTheme.minColors.text2, R.string.s_blocked, R.string.s_blocked_sub, onOpenBlocked)
+                ToggleRow(
+                    MinIcons.Shield,
+                    MaterialTheme.minColors.accent,
+                    R.string.s_ask_noss,
+                    R.string.s_ask_noss_sub,
+                    askNoss,
+                ) { on ->
+                    // A: persist only; the policy will reach the peer at the next
+                    // opening of the chat (ChatScreen → onChatOpened → sendScreenPolicy).
+                    MinApp.from(ctx).askNoScreenshot = on
+                    askNoss = on
+                }
+                ToggleRow(
+                    MinIcons.Eye,
+                    MaterialTheme.minColors.ok,
+                    R.string.s_scrsec,
+                    R.string.s_scrsec_sub,
+                    selfScr,
+                ) { on ->
+                    // B: the local FLAG_SECURE — applied at once (the window base).
+                    MinApp.from(ctx).selfScreenSecurity = on
+                    (ctx as? MainActivity)?.setScreenSecure(false)
+                    selfScr = on
+                }
+                ToggleRow(
+                    MinIcons.Shield,
+                    MaterialTheme.colorScheme.primary,
+                    R.string.s_bg_delivery,
+                    R.string.s_bg_delivery_sub,
+                    bgDelivery,
+                ) { on ->
+                    // FT-net4 bug-2/7: persist + push it into the live node at once.
+                    MinApp.from(ctx).backgroundDelivery = on
+                    MinApp.from(ctx).setBackgroundDeliveryAsync(on)
+                    bgDelivery = on
+                }
+                ToggleRow(
+                    MinIcons.Send,
+                    MaterialTheme.colorScheme.primary,
+                    R.string.s_bg_resend,
+                    R.string.s_bg_resend_sub,
+                    bgResend,
+                ) { on ->
+                    // MSGR-DELIVERY: a mirror of "Delivery in background" for outgoing.
+                    MinApp.from(ctx).backgroundResend = on
+                    MinApp.from(ctx).setBackgroundResendAsync(on)
+                    bgResend = on
+                }
+                ToggleRow(
+                    MinIcons.Check2,
+                    MaterialTheme.minColors.accent,
+                    R.string.s_read_receipts,
+                    R.string.s_read_receipts_sub,
+                    readReceipts,
+                ) { on ->
+                    // MSGR-DELIVERY: the gate sits on sending (NodeViewModel), the live
+                    // node does not need notifying — we simply will not send the command.
+                    MinApp.from(ctx).sendReadReceipts = on
+                    readReceipts = on
+                }
+                ToggleRow(
+                    MinIcons.Chat,
+                    MaterialTheme.minColors.accent,
+                    R.string.s_typing,
+                    R.string.s_typing_sub,
+                    typingMarkers,
+                ) { on ->
+                    // MSGR-TYPING: the send gate sits in NodeViewModel, and the display of
+                    // someone else's indicator sits in ChatScreen; there is nothing to notify the node
+                    // about,
+                    // so we simply will not send the command.
+                    MinApp.from(ctx).sendTypingMarkers = on
+                    typingMarkers = on
+                }
+                ToggleRow(
+                    MinIcons.Bookmark,
+                    MaterialTheme.minColors.accent,
+                    R.string.s_ask_nofwd,
+                    R.string.s_ask_nofwd_sub,
+                    askNoFwd,
+                ) { on ->
+                    // Persist only: the policy will reach the peer at the next opening of a
+                    // chat, in the same package as the screenshot request (mirror of A).
+                    MinApp.from(ctx).askNoForward = on
+                    askNoFwd = on
+                }
             }
-            ToggleRow(
-                MinIcons.Eye,
-                MaterialTheme.minColors.ok,
-                R.string.s_scrsec,
-                R.string.s_scrsec_sub,
-                selfScr,
-            ) { on ->
-                // B: the local FLAG_SECURE — applied at once (the window base).
-                MinApp.from(ctx).selfScreenSecurity = on
-                (ctx as? MainActivity)?.setScreenSecure(false)
-                selfScr = on
-            }
-            ToggleRow(
-                MinIcons.Shield,
-                MaterialTheme.colorScheme.primary,
-                R.string.s_bg_delivery,
-                R.string.s_bg_delivery_sub,
-                bgDelivery,
-            ) { on ->
-                // FT-net4 bug-2/7: persist + push it into the live node at once.
-                MinApp.from(ctx).backgroundDelivery = on
-                MinApp.from(ctx).setBackgroundDeliveryAsync(on)
-                bgDelivery = on
-            }
-            ToggleRow(
-                MinIcons.Send,
-                MaterialTheme.colorScheme.primary,
-                R.string.s_bg_resend,
-                R.string.s_bg_resend_sub,
-                bgResend,
-            ) { on ->
-                // MSGR-DELIVERY: a mirror of "Delivery in background" for outgoing.
-                MinApp.from(ctx).backgroundResend = on
-                MinApp.from(ctx).setBackgroundResendAsync(on)
-                bgResend = on
-            }
-            ToggleRow(
-                MinIcons.Check2,
-                MaterialTheme.minColors.accent,
-                R.string.s_read_receipts,
-                R.string.s_read_receipts_sub,
-                readReceipts,
-            ) { on ->
-                // MSGR-DELIVERY: the gate sits on sending (NodeViewModel), the live
-                // node does not need notifying — we simply will not send the command.
-                MinApp.from(ctx).sendReadReceipts = on
-                readReceipts = on
-            }
-            ToggleRow(
-                MinIcons.Chat,
-                MaterialTheme.minColors.accent,
-                R.string.s_typing,
-                R.string.s_typing_sub,
-                typingMarkers,
-            ) { on ->
-                // MSGR-TYPING: the send gate sits in NodeViewModel, and the display of
-                // someone else's indicator sits in ChatScreen; there is nothing to notify the node
-                // about,
-                // so we simply will not send the command.
-                MinApp.from(ctx).sendTypingMarkers = on
-                typingMarkers = on
-            }
-            ToggleRow(
-                MinIcons.Bookmark,
-                MaterialTheme.minColors.accent,
-                R.string.s_ask_nofwd,
-                R.string.s_ask_nofwd_sub,
-                askNoFwd,
-            ) { on ->
-                // Persist only: the policy will reach the peer at the next opening of a
-                // chat, in the same package as the screenshot request (mirror of A).
-                MinApp.from(ctx).askNoForward = on
-                askNoFwd = on
-            }
+            // TASK-428: what a missed-messages notification says.
+            NotificationContentSection()
         }
     }
 }
+
+/**
+ * TASK-428 (decision 2026-10-20): how much a missed-messages
+ * notification says, as in Signal. Default "Nothing"; the app lock overrides
+ * the choice, and the note says so.
+ */
+@Composable
+private fun NotificationContentSection() {
+    val ctx = LocalContext.current
+    val app = remember { MinApp.from(ctx) }
+    var level by remember { mutableStateOf(app.notificationContent) }
+    val lockOn = remember { AppLockVault.real(app.prefs).isEnabled() }
+    NotificationContentChoices(selected = level, lockOn = lockOn) {
+        app.notificationContent = it
+        level = it
+    }
+}
+
+/** The three levels as one radio group; stateless, so a test drives it. */
+@Composable
+internal fun NotificationContentChoices(
+    selected: NotificationContent,
+    lockOn: Boolean,
+    onSelect: (NotificationContent) -> Unit,
+) {
+    SectionLabel(stringResource(R.string.notif_content_label))
+    Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface).selectableGroup()) {
+        for ((option, title, sub) in NOTIFICATION_CONTENT_OPTIONS) {
+            val active = option == selected
+            MinRow(
+                title = stringResource(title),
+                modifier = Modifier.selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(option) }),
+                subtitle = stringResource(sub),
+                right = {
+                    if (active) Icon(MinIcons.Check1, null, tint = MaterialTheme.colorScheme.primary)
+                },
+            )
+        }
+        if (lockOn) {
+            Text(
+                stringResource(R.string.notif_content_lock_note),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+/** The levels from the most open, with their title and example. */
+private val NOTIFICATION_CONTENT_OPTIONS = listOf(
+    Triple(NotificationContent.NAME_AND_TEXT, R.string.notif_content_text, R.string.notif_content_text_sub),
+    Triple(NotificationContent.NAME, R.string.notif_content_name, R.string.notif_content_name_sub),
+    Triple(NotificationContent.NOTHING, R.string.notif_content_none, R.string.notif_content_none_sub),
+)
 
 /** The navigation row (the same style as in [SettingsScreen]). */
 @Composable

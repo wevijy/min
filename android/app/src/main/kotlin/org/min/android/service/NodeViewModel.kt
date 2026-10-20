@@ -284,6 +284,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         // fail-closed refusal of `start_combined` through `NodeEvent` (the event channel is
         // created only once the node has ALREADY started — and here it has not started),
         // so it has a separate transport error channel.
+        // TASK-428: the links the service has up now — never a set the UI
+        // keeps from events, which a stopped node leaves standing.
+        viewModelScope.launch {
+            AppContainer.binder.collectLatest { binder ->
+                if (binder == null) return@collectLatest
+                binder.peers.collect { live -> _state.update { it.copy(peers = live) } }
+            }
+        }
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
@@ -661,7 +669,6 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             is NodeEvent.PeerConnected ->
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             is NodeEvent.PeerDisconnected -> {
-                _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
                 // TASK-406: a neighbour whose link went leaves Nearby at once.
                 if (nearbyRoster.onDisconnected(ev.addr)) publish()
             }

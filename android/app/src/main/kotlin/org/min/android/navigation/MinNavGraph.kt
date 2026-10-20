@@ -3,6 +3,7 @@ package org.min.android.navigation
 
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import org.min.android.ui.channels.ChannelDiscoveryScreen
 import org.min.android.ui.channels.ChannelScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.components.MinTab
 import org.min.android.ui.components.NowPlayingBar
 import org.min.android.ui.desync.DesyncDialog
 import org.min.android.ui.groups.GroupChatScreen
@@ -74,6 +76,19 @@ object Routes {
     const val NFC = "nfc" // ONBOARD-1-NFC: exchanging cards by touch
     const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: channel search
     const val CHANNEL = "channel" // channel/{channel hex}
+}
+
+/**
+ * TASK-399 (decision 2026-10-20): Back on the root of a tab other than
+ * "Chats" goes to "Chats"; on the root of "Chats" the system takes it (Min
+ * goes to the background). Inside a tab the nav graph pops as before: this
+ * handler lives in the tabs' destination, so it is gone while another screen
+ * is on top, and a tab's own handler (the open menu of "Nearby") registers
+ * after it and wins.
+ */
+@Composable
+internal fun TabRootBackHandler(tab: String, onTab: (String) -> Unit) {
+    BackHandler(enabled = tab != MinTab.Chats.route) { onTab(MinTab.Chats.route) }
 }
 
 /**
@@ -151,7 +166,8 @@ fun MinNavGraph(
         composable(Routes.MAIN) {
             val activity = LocalActivity.current as ComponentActivity
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
-            var tab by rememberSaveable { mutableStateOf("chats") }
+            var tab by rememberSaveable { mutableStateOf(MinTab.Chats.route) }
+            TabRootBackHandler(tab = tab, onTab = { tab = it })
             val openChat: (String, String) -> Unit = { hash, name ->
                 navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
             }

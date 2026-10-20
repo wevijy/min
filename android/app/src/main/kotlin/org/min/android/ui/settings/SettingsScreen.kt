@@ -16,7 +16,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -30,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.MinApp
 import org.min.android.R
+import org.min.android.service.MinNotifications
 import org.min.android.store.OwnAvatarLook
 import org.min.android.ui.components.Avatar
 import org.min.android.ui.components.BottomTabBar
@@ -73,6 +78,7 @@ fun SettingsScreen(
         )
         Column(modifier = Modifier.weight(1f)) {
             SettingsProfileHeader(name = name, own = myAvatar, onClick = onOpenIdentity)
+            NotificationsOffRow()
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
                 SettingsRow(MinIcons.User, MaterialTheme.colorScheme.primary, R.string.s_account, R.string.s_account_sub, onOpenIdentity)
                 SettingsRow(MinIcons.Sliders, MaterialTheme.minColors.ok, R.string.s_net, R.string.s_net_sub, onOpenNet)
@@ -90,6 +96,28 @@ fun SettingsScreen(
             }
         }
         BottomTabBar(current = current, onTab = onTab)
+    }
+}
+
+/**
+ * TASK-428: while Min may not post notifications (permission refused, app or
+ * messages channel switched off) new messages arrive unseen, and nothing in
+ * the app said so. The row leads to the system screen that turns them on;
+ * it is re-read on every resume, so it goes once they are back.
+ */
+@Composable
+private fun NotificationsOffRow() {
+    val ctx = LocalContext.current
+    var blocked by remember { mutableStateOf(MinNotifications.messagesBlocked(ctx)) }
+    LifecycleResumeEffect(Unit) {
+        blocked = MinNotifications.messagesBlocked(ctx)
+        onPauseOrDispose {}
+    }
+    if (!blocked) return
+    Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
+        SettingsRow(MinIcons.BellOff, MaterialTheme.minColors.warn, R.string.s_notif_off, R.string.s_notif_off_sub) {
+            ctx.startActivity(MinNotifications.settingsIntent(ctx))
+        }
     }
 }
 

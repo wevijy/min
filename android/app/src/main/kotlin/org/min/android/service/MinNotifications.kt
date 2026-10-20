@@ -4,7 +4,10 @@ package org.min.android.service
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import org.min.android.R
 import timber.log.Timber
 
@@ -65,6 +68,33 @@ internal object MinNotifications {
             runCatching { nm.deleteNotificationChannel(id) }
                 .onFailure { Timber.w(it, "retired channel %s not deleted", id) }
         }
+    }
+
+    /**
+     * TASK-428: a missed-messages notification would not show — Min may not
+     * post notifications at all (on Android 13+ also: `POST_NOTIFICATIONS`
+     * not granted), or the user turned the messages channel off.
+     */
+    fun messagesBlocked(context: Context): Boolean {
+        val nm = NotificationManagerCompat.from(context)
+        if (!nm.areNotificationsEnabled()) return true
+        val channel = nm.getNotificationChannel(MESSAGES_CHANNEL) ?: return false
+        return channel.importance == NotificationManager.IMPORTANCE_NONE
+    }
+
+    /**
+     * TASK-428: the system screen that turns them back on: the messages
+     * channel when only it is off, Min's notification settings otherwise.
+     */
+    fun settingsIntent(context: Context): Intent {
+        val appEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val intent = if (appEnabled) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, MESSAGES_CHANNEL)
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        }
+        return intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
     }
 
     /** The ongoing service notification, before its texts and action. */

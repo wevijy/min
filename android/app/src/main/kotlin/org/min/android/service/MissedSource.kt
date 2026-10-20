@@ -14,10 +14,16 @@ import uniffi.min_ffi.NodeEvent
  */
 object MissedSource {
 
-    /** Key to record, or `null` when the event raises nothing or is muted. */
+    /**
+     * Key to record, or `null` when the event raises nothing, is muted, or
+     * is a direct message from a blocked contact. TASK-428: the block lives
+     * only in Android (the core still delivers such messages), so this is
+     * where it keeps them out of the shade.
+     */
     fun keyFor(
         ev: NodeEvent,
         isContactMuted: (String) -> Boolean,
+        isContactBlocked: (String) -> Boolean,
         isChatMuted: (String) -> Boolean,
     ): String? {
         val direct = when (ev) {
@@ -25,7 +31,7 @@ object MissedSource {
             is NodeEvent.BackgroundMessageSpooled -> ev.sourceHashHex
             else -> null
         }
-        if (direct != null) return direct.takeUnless(isContactMuted)
+        if (direct != null) return direct.takeUnless { isContactMuted(it) || isContactBlocked(it) }
         val chat = when (ev) {
             is NodeEvent.GroupMessageReceived -> FeedItem.groupKey(ev.groupIdHex.lowercase())
             is NodeEvent.ChannelPostReceived -> FeedItem.channelKey(ev.rosterIdHex.lowercase())

@@ -30,6 +30,7 @@ import org.min.android.service.ApkInstall
 import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
+import org.min.android.service.NotificationContent
 import org.min.android.service.PlatformInstallSessions
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
@@ -121,7 +122,9 @@ class MinApp : Application() {
         // FGS only when there is something to run: before onboarding / without an identity the node
         // does not exist — we do not show an idle notification or create a Service for nothing.
         // After onboarding the Service is started by MainActivity.onOnboardingComplete().
-        if (canRunNode()) startNodeService()
+        // TASK-428: "Stop" in the notification holds until Min is opened
+        // ([MainActivity.onStart] starts the node, whatever started the process).
+        if (canRunNode() && !nodeStoppedByUser) startNodeService()
     }
 
     /** META-1: sealing view of [prefs] for the [SEALED_PREF_KEYS] scalars. */
@@ -147,8 +150,17 @@ class MinApp : Application() {
      * UI is closed (blueprint decision 8). Idempotent. The Service calls startForeground itself.
      */
     fun startNodeService() {
+        if (nodeStoppedByUser) nodeStoppedByUser = false
         ContextCompat.startForegroundService(this, Intent(this, MinService::class.java))
     }
+
+    /**
+     * TASK-428: the user pressed "Stop" in the service notification and has
+     * not opened Min since. Set by [MinService], cleared by [startNodeService].
+     */
+    var nodeStoppedByUser: Boolean
+        get() = prefs.getBoolean(KEY_NODE_STOPPED, false)
+        set(value) = prefs.edit().putBoolean(KEY_NODE_STOPPED, value).apply()
 
     // SEC-1 (Slice 3): device DEK from an AndroidKeyStore-wrapped key →
     // Rust seals <name>.identity at rest; a plaintext file is refused
@@ -555,6 +567,17 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_SEND_READ_RECEIPTS, value).apply()
 
     /**
+     * TASK-428: what a missed-messages notification says ("Privacy"). Default
+     * [NotificationContent.NOTHING] (decision 2026-10-20); an unknown
+     * stored value reads as the default.
+     */
+    var notificationContent: NotificationContent
+        get() = prefs.getString(KEY_NOTIF_CONTENT, null)
+            ?.let { stored -> NotificationContent.entries.firstOrNull { it.name == stored } }
+            ?: NotificationContent.NOTHING
+        set(value) = prefs.edit().putString(KEY_NOTIF_CONTENT, value.name).apply()
+
+    /**
      * MSGR-TYPING: the "no-typing" toggle (unit 14). Default ON — parity with
      * read receipts. OFF ⇒ we send no "typing" marker AND
      * do not show the other side's: the toggle is mutual, and this is stated in its label.
@@ -701,6 +724,8 @@ class MinApp : Application() {
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
         const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)
+        const val KEY_NODE_STOPPED = "node_stopped_by_user" // TASK-428 (default OFF)
+        const val KEY_NOTIF_CONTENT = "notif_content" // TASK-428 (default NOTHING)
 
         /**
          * META-1: string prefs sealed at rest by [PrefSealer] — node

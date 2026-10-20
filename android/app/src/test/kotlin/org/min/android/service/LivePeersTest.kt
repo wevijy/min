@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import uniffi.min_ffi.NodeEvent
+
+/**
+ * TASK-428: the service's set of live links — the one the "Network" screen
+ * shows. Field: after "Stop" it said "Connected" over a closed socket.
+ */
+class LivePeersTest {
+
+    private companion object {
+        const val TCP = "tcp://10.0.2.2:4242"
+    }
+
+    @Test
+    fun a_connect_adds_and_a_disconnect_removes() {
+        val peers = LivePeers()
+        peers.onEvent(NodeEvent.PeerConnected(TCP))
+        peers.onEvent(NodeEvent.PeerConnected("ble://ab"))
+        assertEquals(setOf(TCP, "ble://ab"), peers.flow.value)
+        peers.onEvent(NodeEvent.PeerDisconnected(TCP))
+        assertEquals(setOf("ble://ab"), peers.flow.value)
+    }
+
+    /**
+     * A stopped node emits no disconnect. Control: without [LivePeers.clear]
+     * the link stays — what the UI used to show.
+     */
+    @Test
+    fun stop_leaves_no_link_although_no_disconnect_came() {
+        val control = LivePeers()
+        control.onEvent(NodeEvent.PeerConnected(TCP))
+        assertEquals("control: no disconnect, the link stays", setOf(TCP), control.flow.value)
+
+        val peers = LivePeers()
+        peers.onEvent(NodeEvent.PeerConnected(TCP))
+        peers.clear()
+        assertEquals(emptySet<String>(), peers.flow.value)
+        assertEquals(0, peers.size)
+    }
+
+    /**
+     * TASK-410: AutoInterface connects a peer with its scope id and reports
+     * it gone with scope 0 (`min_transport::transport`).
+     */
+    @Test
+    fun a_wifi_peer_leaves_although_its_disconnect_carries_scope_zero() {
+        val peers = LivePeers()
+        val wifi = "udp://[fe80::1%3]"
+        val other = "udp://[fe80::2%3]"
+        peers.onEvent(NodeEvent.PeerConnected(wifi))
+        peers.onEvent(NodeEvent.PeerConnected(other))
+        assertEquals("execution proof: both peers counted", 2, peers.size)
+        peers.onEvent(NodeEvent.PeerDisconnected("udp://[fe80::1%0]"))
+        assertEquals(setOf(other), peers.flow.value)
+    }
+}
