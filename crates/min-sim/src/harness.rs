@@ -775,6 +775,7 @@ fn spawn_schedule_executor(
     tokio::spawn(async move {
         let start = tokio::time::Instant::now();
         let mut offline: HashSet<NodeId> = HashSet::new();
+        let mut last_sent: HashMap<(NodeId, NodeId), String> = HashMap::new();
         for (seq, ev) in schedule.into_iter().enumerate() {
             tokio::time::sleep_until(start + Duration::from_millis(ev.at_ms)).await;
             match ev.action {
@@ -867,6 +868,23 @@ fn spawn_schedule_executor(
                     let payload = marker_payload(&send_id, payload_bytes);
                     let _ = cmd[who.0 as usize]
                         .send(plain_send_lxmf(&send_id, dest[to.0 as usize], payload))
+                        .await;
+                    last_sent.insert((who, to), send_id);
+                }
+                ScheduledAction::DeleteLastSent {
+                    who,
+                    to,
+                    for_everyone,
+                } => {
+                    let Some(send_id) = last_sent.get(&(who, to)).cloned() else {
+                        continue;
+                    };
+                    let _ = cmd[who.0 as usize]
+                        .send(NodeCommand::DeleteMessage {
+                            peer_hash: dest[to.0 as usize],
+                            target: min_store::erase::ChatMessage::SentId(send_id),
+                            for_everyone,
+                        })
                         .await;
                 }
                 ScheduledAction::MeetOverAir { who, peer } => {

@@ -337,6 +337,18 @@ pub enum ScheduledAction {
         /// Plaintext size of the file.
         bytes: u64,
     },
+    /// TASK-417: `who` deletes the last message its `Send` sent to `to`
+    /// (`NodeCommand::DeleteMessage`, by send id), and with `for_everyone`
+    /// asks `to` to delete its copy. Skipped when `who` has sent `to`
+    /// nothing yet. Both stores are files, so a test can read what is left.
+    DeleteLastSent {
+        /// The node that deletes.
+        who: NodeId,
+        /// The peer of the chat.
+        to: NodeId,
+        /// Ask the peer to delete it too.
+        for_everyone: bool,
+    },
     /// TASK-170 acceptance: the node's store locks (`NodeCommand::DekLock`),
     /// as the app locks it in the background. What the node takes while
     /// locked lives only in its memory.
@@ -722,6 +734,7 @@ impl Scenario {
                 | ScheduledAction::NodeUnlock { id }
                 | ScheduledAction::NodeRestart { id, .. } => vec![id],
                 ScheduledAction::SendFile { who, to, .. } => vec![who, to],
+                ScheduledAction::DeleteLastSent { who, to, .. } => vec![who, to],
                 _ => Vec::new(),
             })
             .collect();
@@ -841,7 +854,8 @@ impl Scenario {
                         return Err(ScenarioError::SelfLoop { node: *who });
                     }
                 }
-                ScheduledAction::Send { who, to, .. } => {
+                ScheduledAction::Send { who, to, .. }
+                | ScheduledAction::DeleteLastSent { who, to, .. } => {
                     check(*who)?;
                     check(*to)?;
                     if who == to {

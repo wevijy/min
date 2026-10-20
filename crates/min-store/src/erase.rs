@@ -53,6 +53,14 @@ pub struct Erasure {
     pub notify: bool,
 }
 
+/// The head of a delete request's send id ([`DeleteRequestDue::send_id`]).
+const DELETE_REQUEST_ID_PREFIX: &str = "delete:";
+
+/// The outbox row with this send id is a request to delete a message.
+pub fn is_delete_request(send_id: &str) -> bool {
+    send_id.starts_with(DELETE_REQUEST_ID_PREFIX)
+}
+
 /// A request to delete a message that still has to go to the peer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteRequestDue {
@@ -70,7 +78,7 @@ impl DeleteRequestDue {
     pub fn send_id(&self) -> String {
         let peer: String = self.peer.iter().map(|b| format!("{b:02x}")).collect();
         format!(
-            "delete:{peer}:{}:{:016x}",
+            "{DELETE_REQUEST_ID_PREFIX}{peer}:{}:{:016x}",
             u8::from(self.mine),
             self.lxmf_ts.to_bits()
         )

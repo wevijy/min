@@ -112,6 +112,30 @@ pub(super) async fn delivery_tick<T: Transport>(
         // the offline leg would send it as a 1-1 body and lose its channel
         // (TASK-188), and a session to B is not what the post waits for.
         if row.payload_kind == min_store::outbox::PayloadKind::SignedLxmf {
+            // TASK-417: a request to delete a message goes where the message
+            // went: unproven after the same number of attempts, onto the
+            // storage node, so an offline peer takes both from it.
+            let delete_request = row
+                .send_id
+                .as_deref()
+                .is_some_and(min_store::erase::is_delete_request);
+            if delete_request
+                && row.attempts >= delivery.offline_handoff_after_attempts
+                && !offline_upload_in_flight(state, row.id)
+                && !store.is_locked()
+            {
+                hand_off_signed_row(
+                    &row,
+                    clock,
+                    my_lxmf_dest,
+                    &mut store,
+                    transport,
+                    events_tx,
+                    state,
+                    propagation_cfg,
+                )
+                .await;
+            }
             let next_at = now_ms.saturating_add(delivery_backoff_ms(row.attempts));
             if let Err(e) = store.outbox_reschedule_unacked(row.id, next_at) {
                 warn!(error = %e, outbox_id = row.id, "TASK-170: post reschedule failed");
@@ -466,6 +490,72 @@ pub(super) async fn reencrypt_and_send_queued<T: Transport>(
         state,
     )
     .await
+}
+
+/// TASK-417: hand a signed row to the storage node as it is: its stored wire
+/// in the PQ offline envelope to the peer's prekey, the leg an ordinary
+/// row's body takes ([`upload_offline_wire`]).
+#[allow(clippy::too_many_arguments)]
+async fn hand_off_signed_row<T: Transport>(
+    row: &min_store::outbox::UnackedRow,
+    clock: Clock,
+    my_lxmf_dest: &Destination,
+    store: &mut min_store::Store,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    propagation_cfg: &crate::config::PropagationConfig,
+) {
+    let target = offline_target(
+        row.dest_hash,
+        &state.paths.path_table,
+        store,
+        propagation_cfg,
+        events_tx,
+        clock.unix_secs(),
+    );
+    let target = match target {
+        Ok(target) => target,
+        Err(why) => {
+            debug!(
+                outbox_id = row.id,
+                reason = why.as_str(),
+                "TASK-417: no storage node leg for the request — it stays queued"
+            );
+            return;
+        }
+    };
+    let (Some(send_id), Ok(Some(entry))) = (row.send_id.as_deref(), store.outbox_get(row.id))
+    else {
+        return;
+    };
+    let pushed = upload_offline_wire(
+        OfflineWire {
+            send_id,
+            outbox_id: row.id,
+            lxmf_wire: &entry.payload,
+            keep_payload: true,
+        },
+        row.dest_hash,
+        target.node_hash,
+        &target.recipient_prekey,
+        clock,
+        my_lxmf_dest,
+        store,
+        transport,
+        events_tx,
+        state,
+        propagation_cfg,
+        target.node_stamp_cost,
+    )
+    .await;
+    if pushed {
+        info!(
+            outbox_id = row.id,
+            peer = %hex::encode(row.dest_hash),
+            "TASK-417: delete request ⇒ envelope to the propagation node"
+        );
+    }
 }
 
 /// MSGR-DELIVERY: the message restored from a row of the long-term queue, exactly the
