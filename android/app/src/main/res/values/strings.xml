@@ -276,6 +276,7 @@
     <string name="chat_retry">Send again</string>
     <string name="chat_reply">Reply</string>
     <string name="chat_reply_cancel">Cancel reply</string>
+    <string name="chat_reply_target_gone">Message deleted or unavailable</string>
     <string name="chat_reply_quoted">Quoted message</string>
     <string name="chat_msg_actions">Message actions</string>
     <string name="chat_row_actions">Chat actions</string>

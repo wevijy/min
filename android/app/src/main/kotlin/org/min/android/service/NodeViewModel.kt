@@ -715,6 +715,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         // R3: quote from wire fields[0xFD]["min:reply"]
                         // (R2 decode → FFI). Already ≤120 chars (Rust cap).
                         replyQuote = ev.replyQuote,
+                        // TASK-433: the target, quoted from this device's copy.
+                        replyTo = ev.replyTo?.let {
+                            org.min.android.ui.chat.ReplyTarget(it.lxmfTimestampF64, it.mine)
+                        },
                         // R4c: image from wire fields[0x06]
                         // (R4b decode → FFI Attachment). name = type.
                         imageBytes = ev.image?.bytes,

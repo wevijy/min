@@ -5,6 +5,7 @@ import org.min.android.ui.components.rememberClockTime
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -118,6 +119,12 @@ fun Bubble(
     voiceChat: org.min.android.media.VoiceChat? = null,
     // TASK-415: a tap on the picture opens it full screen with these bytes.
     onOpenImage: ((ByteArray) -> Unit)? = null,
+    // TASK-433: the quote strip, taken from the target in this chat
+    // (`quoteView`); by default the snippet the row carries.
+    quote: QuoteView? = msg.replyQuote?.let(QuoteView::Text),
+    // TASK-433: a tap on the quote scrolls to its target; `null` = the
+    // target is not in the loaded window, the quote is not clickable.
+    onQuoteClick: (() -> Unit)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
@@ -162,32 +169,7 @@ fun Bubble(
                 .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
             Column {
-                msg.replyQuote?.let { quote ->
-                    Row(
-                        modifier = Modifier
-                            .padding(bottom = 4.dp)
-                            .height(IntrinsicSize.Min),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .background(
-                                    MaterialTheme.colorScheme.primary,
-                                    MinShapes.bar,
-                                )
-                                .semantics { contentDescription = quotedDesc },
-                        )
-                        Text(
-                            text = quote,
-                            color = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
-                }
+                quote?.let { BubbleQuote(it, meta, quotedDesc, onQuoteClick) }
                 // MSGR-ATTACH R4c (P1) + PROD-ANDROID-ATTACH-RAM: image.
                 // Bytes come from live rx/send (msg.imageBytes) OR lazily from history
                 // (msg.imageType set, no bytes → produceState loads off-Main;
@@ -509,6 +491,49 @@ private fun BubbleStatus(
  * The text of a message; a channel invite (TASK-246) shows as a label and a
  * join button instead of a few kilobytes of hex.
  */
+/**
+ * TASK-433: the quote strip of a reply. A gone target is said so in
+ * italics, never with the sender's text; [onClick] scrolls to the target.
+ */
+@Composable
+private fun BubbleQuote(
+    quote: QuoteView,
+    color: androidx.compose.ui.graphics.Color,
+    quotedDesc: String,
+    onClick: (() -> Unit)?,
+) {
+    val gone = quote is QuoteView.Gone
+    Row(
+        modifier = Modifier
+            .padding(bottom = 4.dp)
+            .height(IntrinsicSize.Min)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(
+                    MaterialTheme.colorScheme.primary,
+                    MinShapes.bar,
+                )
+                .semantics { contentDescription = quotedDesc },
+        )
+        Text(
+            text = when (quote) {
+                is QuoteView.Text -> quote.text
+                QuoteView.Gone -> stringResource(R.string.chat_reply_target_gone)
+            },
+            color = color,
+            style = MaterialTheme.typography.bodySmall,
+            fontStyle = if (gone) androidx.compose.ui.text.font.FontStyle.Italic else null,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
+}
+
 @Composable
 private fun BubbleText(
     text: String,

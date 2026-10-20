@@ -16,11 +16,14 @@ import org.min.android.store.ContactStore
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
+import org.min.android.ui.chat.PendingReply
+import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.components.PagedHits
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
 import uniffi.min_ffi.AttachmentBlob
 import uniffi.min_ffi.FfiException
+import uniffi.min_ffi.ReplyRef
 import uniffi.min_ffi.SearchCursor
 import uniffi.min_ffi.SearchPage
 
@@ -172,7 +175,7 @@ class MessageActions internal constructor(
     fun send(
         peerHashHex: String,
         content: String,
-        reply: String? = null,
+        reply: PendingReply? = null,
         // MSGR-ATTACH R4c (P1): image `(type, bytes)`. A small one
         // goes opportunistically (R4b); a large one → an honest FAILED
         // (Resource-over-Link = R4b-integ carry). Sending with an empty
@@ -189,7 +192,11 @@ class MessageActions internal constructor(
         // == the recipient's decode. Truncation by code points (NOT UTF-16
         // Char) — otherwise a mid-surrogate split → UniFFI replaces the unpaired
         // surrogate with U+FFFD → a sender↔wire mismatch of 1 character.
-        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        val quote = reply?.quote?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        // TASK-433: the target travels with the quote; a receiver that reads it
+        // quotes its own copy instead.
+        val target = reply?.target
+        val replyRef = target?.let { ReplyRef(it.lxmfTimestampF64, it.mine) }
         val now = System.currentTimeMillis()
         // The local send_id is passed to the FFI as sendIdHint: Rust takes it
         // canonically (lib.rs: send_id = send_id_hint.unwrap_or_else(...)),
@@ -207,6 +214,7 @@ class MessageActions internal constructor(
                 sendId = sendId,
                 status = MsgStatus.SENDING,
                 replyQuote = quote,
+                replyTo = target,
                 imageBytes = image?.second,
                 imageType = image?.first,
                 fileName = file?.first,
@@ -251,10 +259,10 @@ class MessageActions internal constructor(
                 withContext(Dispatchers.IO) {
                     val note = fls.singleOrNull()
                     if (voice && note != null) {
-                        binder.nodeRepository.sendVoice(sendId, peerHashHex, ttlSecs, quote, note)
+                        binder.nodeRepository.sendVoice(sendId, peerHashHex, ttlSecs, quote, replyRef, note)
                     } else {
                         binder.nodeRepository.sendLxmf(
-                            sendId, peerHashHex, "", content, ttlSecs, quote, img, fls,
+                            sendId, peerHashHex, "", content, ttlSecs, quote, replyRef, img, fls,
                         )
                     }
                 }
@@ -267,7 +275,7 @@ class MessageActions internal constructor(
                     // We put it into the wait queue for store-direct with the same `sendId`
                     // and say so honestly — the bubble is not "in transit".
                     if (e is FfiException.NotRunning) {
-                        queueOffline(peerHashHex, sendId, content, ttlSecs, quote, img, fls, voice)
+                        queueOffline(peerHashHex, sendId, content, ttlSecs, quote, replyRef, img, fls, voice)
                     } else {
                         Timber.w(e, "sendLxmf failed")
                         markFailed(peerHashHex, sendId)
@@ -285,9 +293,10 @@ class MessageActions internal constructor(
      * recipient pulls the content. Over this device's send limit the file
      * is refused before it is sealed.
      */
-    fun sendFile(peerHashHex: String, uri: android.net.Uri, content: String, reply: String? = null) {
+    fun sendFile(peerHashHex: String, uri: android.net.Uri, content: String, reply: PendingReply? = null) {
         val identity = app.activeIdentity ?: return
-        val quote = reply?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        val quote = reply?.quote?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
+        val target = reply?.target
         val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
         scope.launch {
             val imported = runCatching { withContext(Dispatchers.IO) { importPicked(identity, uri) } }
@@ -296,7 +305,8 @@ class MessageActions internal constructor(
             when (imported) {
                 null -> app.toast(R.string.err_file_unreadable)
                 PickedFile.OverLimit -> app.toast(R.string.err_file_over_send_limit)
-                is PickedFile.Sealed -> sendSealed(peerHashHex, identity, imported, content, quote, ttlSecs)
+                is PickedFile.Sealed ->
+                    sendSealed(peerHashHex, identity, imported, content, quote, target, ttlSecs)
             }
         }
     }
@@ -339,8 +349,10 @@ class MessageActions internal constructor(
         file: PickedFile.Sealed,
         content: String,
         quote: String?,
+        target: ReplyTarget?,
         ttlSecs: UInt?,
     ) {
+        val replyRef = target?.let { ReplyRef(it.lxmfTimestampF64, it.mine) }
         val now = System.currentTimeMillis()
         val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
         msgMap.getOrPut(peerHashHex) { mutableListOf() }.add(
@@ -352,6 +364,7 @@ class MessageActions internal constructor(
                 sendId = sendId,
                 status = MsgStatus.SENDING,
                 replyQuote = quote,
+                replyTo = target,
                 fileName = file.name,
                 fileIdHex = file.fileIdHex,
             ),
@@ -364,10 +377,12 @@ class MessageActions internal constructor(
         runCatching {
             withContext(Dispatchers.IO) {
                 try {
-                    app.nodeRepository.sendFile(sendId, peerHashHex, content, ttlSecs, quote, file.fileIdHex)
+                    app.nodeRepository.sendFile(
+                        sendId, peerHashHex, content, ttlSecs, quote, replyRef, file.fileIdHex,
+                    )
                 } catch (_: FfiException.NotRunning) {
                     app.nodeRepository.queueFileOffline(
-                        identity, sendId, peerHashHex, content, ttlSecs, quote, file.fileIdHex,
+                        identity, sendId, peerHashHex, content, ttlSecs, quote, replyRef, file.fileIdHex,
                     )
                     null
                 }
@@ -396,6 +411,7 @@ class MessageActions internal constructor(
         content: String,
         ttlSecs: UInt?,
         quote: String?,
+        replyRef: ReplyRef?,
         image: Attachment?,
         files: List<Attachment>,
         voice: Boolean,
@@ -409,10 +425,12 @@ class MessageActions internal constructor(
             withContext(Dispatchers.IO) {
                 val note = files.singleOrNull()
                 if (voice && note != null) {
-                    app.nodeRepository.queueVoiceOffline(identity, sendId, peerHashHex, ttlSecs, quote, note)
+                    app.nodeRepository.queueVoiceOffline(
+                        identity, sendId, peerHashHex, ttlSecs, quote, replyRef, note,
+                    )
                 } else {
                     app.nodeRepository.queueLxmfOffline(
-                        identity, sendId, peerHashHex, "", content, ttlSecs, quote, image, files,
+                        identity, sendId, peerHashHex, "", content, ttlSecs, quote, replyRef, image, files,
                     )
                 }
             }
@@ -556,7 +574,7 @@ class MessageActions internal constructor(
             runCatching {
                 withContext(Dispatchers.IO) {
                     binder.nodeRepository.sendLxmfSecure(
-                        sendId, peerHashHex, "", content, ttlSecs, quote, null, emptyList(),
+                        sendId, peerHashHex, "", content, ttlSecs, quote, null, null, emptyList(),
                     )
                 }
             }

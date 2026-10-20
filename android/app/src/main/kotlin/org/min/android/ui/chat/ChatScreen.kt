@@ -143,7 +143,7 @@ fun ChatScreen(
     }
     // MSGR-REPLY R3: the quoted message (transient, per-chat —
     // like ttlSel; reset when the chat changes, keyed by peerHashHex).
-    var pendingReply by remember(peerHashHex) { mutableStateOf<String?>(null) }
+    var pendingReply by remember(peerHashHex) { mutableStateOf<PendingReply?>(null) }
     // MSGR-EDITDEL B5: state for EditDialog (opened by tapping Edit
     // in the Bubble menu; closed after save/cancel).
     var editingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
@@ -500,8 +500,16 @@ fun ChatScreen(
                             }
                         },
                         onReply = {
-                            pendingReply =
-                                if (msg.deletedAtMs != null) deletedLabel else msg.text
+                            pendingReply = PendingReply(
+                                if (msg.deletedAtMs != null) deletedLabel else msg.text,
+                                msg.asReplyTarget(),
+                            )
+                        },
+                        // TASK-433: the quote comes from the target in this
+                        // chat; a tap scrolls to it when it is loaded.
+                        quote = quoteView(msg, messages),
+                        onQuoteClick = replyScroll(msg, messages) { i ->
+                            pickScope.launch { listState.animateScrollToItem(i) }
                         },
                         // MSGR-REACT (v9): the React menu is available if the
                         // row has a wire-ts (legacy/pre-v8 ⇒ null ⇒
@@ -561,7 +569,7 @@ fun ChatScreen(
         if (!searchOpen) {
             // MSGR-REPLY R3: quote strip above the composer. pendingReply
             // is truncated in send() (single-cap) — here it is ellipsized to 1 line.
-            pendingReply?.let { quote ->
+            pendingReply?.quote?.let { quote ->
                 val cancelDesc = stringResource(R.string.chat_reply_cancel)
                 Row(
                     modifier = Modifier

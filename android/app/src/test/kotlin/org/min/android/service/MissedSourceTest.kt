@@ -85,6 +85,7 @@ class MissedSourceTest {
         content = "hi",
         verified = true,
         replyQuote = null,
+        replyTo = null,
         image = null,
         files = emptyList(),
         resourceRhashHex = null,

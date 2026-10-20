@@ -57,6 +57,10 @@ data class ChatMsg(
     // Persisted: history backfill restores it from messages.db v7
     // (HistoryItem.reply_quote → ChatMsg.replyQuote).
     val replyQuote: String? = null,
+    // TASK-433: the message this one replies to. When set, `replyQuote` is
+    // this device's copy of the target as the core read it (`null` = gone),
+    // and the bubble quotes the target from the chat when it is loaded.
+    val replyTo: ReplyTarget? = null,
     // MSGR-ATTACH R4c: image attachment (P1). `imageType` —
     // "png"/"jpg"/"webp" (LXMF FIELD_IMAGE). Persisted (messages.db v17):
     // history() returns `imageType`/`imageSize`; the bytes themselves are lazy.

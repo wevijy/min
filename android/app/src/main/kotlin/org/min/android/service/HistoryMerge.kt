@@ -3,6 +3,7 @@ package org.min.android.service
 
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.chat.ReplyTarget
 import uniffi.min_ffi.HistoryItem
 
 /**
@@ -44,6 +45,8 @@ internal fun mergeHistory(
                 verified = h.verified,
                 // MSGR-REPLY-persist (v7): the quote survives a UI restart.
                 replyQuote = h.replyQuote,
+                // TASK-433: the reply's target, quoted from this device's copy.
+                replyTo = h.replyTo?.let { ReplyTarget(it.lxmfTimestampF64, it.mine) },
                 // MSGR-READ (v8): "read" survives a restart.
                 readAtMs = h.readAtMs,
                 // MSGR-REACT (v9): identifier for the wire react +
