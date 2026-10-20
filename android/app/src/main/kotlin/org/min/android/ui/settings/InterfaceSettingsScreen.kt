@@ -62,9 +62,10 @@ import org.min.android.ui.theme.minColors
 /**
  * UI-REDESIGN M4 "Interface" + IFACE-BACKING: appearance controls
  * connected to the persistent [InterfaceStore] (theme/accent/text size/
- * wallpaper/read-receipt/delivery-detail/autoplay). A write through the store setter
+ * wallpaper/read-receipt). A write through the store setter
  * survives a restart at once, and (for theme/accent/size) recomposes the whole
- * UI through MainActivity. Autoplay is a stub for now (there is no auto-play trigger).
+ * UI through MainActivity. The delivery-detail and autoplay rows were removed
+ * (TASK-434, decided 2026-10-20): one changed only a tick's colour, the other had no trigger.
  */
 @Composable
 fun InterfaceSettingsScreen(onBack: () -> Unit) {
@@ -112,25 +113,11 @@ fun InterfaceSettingsScreen(onBack: () -> Unit) {
 
             SectionLabel(stringResource(R.string.iface_messages))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                SegmentRow(
-                    title = stringResource(R.string.iface_delivery),
-                    options = listOf(
-                        stringResource(R.string.iface_delivery_min),
-                        stringResource(R.string.iface_delivery_full),
-                    ),
-                    selected = if (store.deliveryDetailed) 1 else 0,
-                    onSelect = { store.setDeliveryDetailed(it == 1) },
-                )
                 ToggleRow(
                     title = stringResource(R.string.iface_show_read),
                     subtitle = stringResource(R.string.iface_show_read_sub),
                     on = store.showRead,
                     onChange = { store.setShowRead(it) },
-                )
-                ToggleRow(
-                    title = stringResource(R.string.iface_autoplay),
-                    on = store.autoplayNotes,
-                    onChange = { store.setAutoplayNotes(it) },
                 )
             }
             Spacer(modifier = Modifier.height(24.dp))

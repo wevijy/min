@@ -48,8 +48,6 @@ internal fun MediaViewerHost(viewer: MediaViewer, files: FileRefActions) {
     image?.let { ImageViewerDialog(it, onClose = viewer::closeImage) }
     video?.let { open ->
         val id = open.video.fileIdHex
-        // TASK-429: no way out for a peer's video the peer asked to keep.
-        val leaves = files.mayLeaveChat(id)
         VideoPlayerDialog(
             open = open,
             onClose = viewer::closeVideo,
@@ -57,8 +55,8 @@ internal fun MediaViewerHost(viewer: MediaViewer, files: FileRefActions) {
                 viewer.closeVideo()
                 files.open(id)
             },
-            onShare = if (leaves) { { files.share(id) } } else null,
-            onSave = if (leaves) { { files.save(id) } } else null,
+            onShare = { files.share(id) },
+            onSave = { files.save(id) },
         )
     }
 }

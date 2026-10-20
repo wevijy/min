@@ -3,6 +3,7 @@ package org.min.android.service
 
 import android.os.Binder
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import uniffi.min_ffi.NodeApi
 import uniffi.min_ffi.NodeEvent
 
@@ -16,11 +17,15 @@ import uniffi.min_ffi.NodeEvent
  * so `events`/`NodeEvent` does not carry this case — a separate stream of strings is
  * dedicated to synchronous errors of applying the transport
  * in [MinService].
+ *
+ * `peers` — TASK-428: the transport links up now, owned by the service
+ * ([LivePeers]); the UI shows this set instead of keeping its own.
  */
 class MinBinder(
     val nodeApi: NodeApi,
     val events: SharedFlow<NodeEvent>,
     val transportError: SharedFlow<String>,
+    val peers: StateFlow<Set<String>>,
     private val service: MinService,
 ) : Binder() {
     fun service(): MinService = service

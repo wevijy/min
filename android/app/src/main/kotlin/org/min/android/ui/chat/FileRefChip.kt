@@ -62,31 +62,15 @@ class FileRefActions(
     val open: (fileIdHex: String) -> Unit,
     /** TASK-335: a video in the in-app player; anything else as [open]. */
     val play: (fileIdHex: String) -> Unit,
-    private val shareFile: (fileIdHex: String) -> Unit,
-    private val saveFile: (fileIdHex: String) -> Unit,
-    /**
-     * TASK-429: whether the file may leave the chat (`fileLeavesChatAllowed`).
-     * The screens hide share and save when it may not, and [share] and [save]
-     * refuse it; read in composition, it is expected to read snapshot state.
-     */
-    val mayLeaveChat: (fileIdHex: String) -> Boolean,
+    val share: (fileIdHex: String) -> Unit,
+    val save: (fileIdHex: String) -> Unit,
     /** TASK-336: upload a sent file to the node its message names. */
     val upload: (fileIdHex: String) -> Unit,
     /** TASK-336: stop that upload. */
     val cancelUpload: (fileIdHex: String) -> Unit,
     /** TASK-336: uploads go only by the bubble's button. */
     val uploadByHand: () -> Boolean,
-) {
-    /** Hand the file to another app, unless it must stay in the chat. */
-    fun share(fileIdHex: String) {
-        if (mayLeaveChat(fileIdHex)) shareFile(fileIdHex)
-    }
-
-    /** Copy the file into Downloads, unless it must stay in the chat. */
-    fun save(fileIdHex: String) {
-        if (mayLeaveChat(fileIdHex)) saveFile(fileIdHex)
-    }
-}
+)
 
 /**
  * TASK-334: a file sent by reference, inside its bubble. The name, size and
@@ -165,17 +149,14 @@ fun FileRefChip(
                         if (isVideo) actions.play(fileIdHex) else actions.open(fileIdHex)
                     },
                 )
-                // TASK-429: a peer's file stays when the peer asked (`min:nofwd`).
-                if (actions.mayLeaveChat(fileIdHex)) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.file_share)) },
-                        onClick = { menuOpen = false; actions.share(fileIdHex) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.file_save)) },
-                        onClick = { menuOpen = false; actions.save(fileIdHex) },
-                    )
-                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.file_share)) },
+                    onClick = { menuOpen = false; actions.share(fileIdHex) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.file_save)) },
+                    onClick = { menuOpen = false; actions.save(fileIdHex) },
+                )
             }
         }
         if (shown != null) {

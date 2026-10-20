@@ -15,7 +15,7 @@ import uniffi.min_ffi.SendStatus
  *
  * Boundary (deliberately partial — behaviour is preserved 1:1):
  *  - ONLY events whose effect is a transition of the fields of
- *    [NodeUiState] (peers/secureSessions/sendProgress/receiveProgress/
+ *    [NodeUiState] (running/secureSessions/sendProgress/receiveProgress/
  *    channelPosts/groupBlocked/…). For unhandled events [reduce]
  *    returns `state` unchanged — their inline branches stay in
  *    [NodeViewModel.reduce] (FFI/store/notifications/coroutines).
@@ -40,11 +40,9 @@ object NodeStateReducer {
      */
     fun reduce(state: NodeUiState, event: NodeEvent, nowMs: Long): NodeUiState =
         when (event) {
-            is NodeEvent.PeerConnected ->
-                state.copy(running = true, peers = state.peers + event.addr)
-
-            is NodeEvent.PeerDisconnected ->
-                state.copy(peers = state.peers.withoutLink(event.addr))
+            // TASK-428: the set of links lives in the service ([LivePeers]); a
+            // set kept here from events alone outlived a stopped node.
+            is NodeEvent.PeerConnected -> state.copy(running = true)
 
             is NodeEvent.ResourceSendProgress ->
                 state.copy(sendProgress = state.sendProgress + (event.sendId to event.progress))

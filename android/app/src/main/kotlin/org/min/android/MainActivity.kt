@@ -280,7 +280,14 @@ class MainActivity : FragmentActivity() {
         }
         // Before onboarding / without a node identity there is nothing to bind to (the Service
         // is not created, no idle FGS). The same predicate as the FGS start in MinApp.
-        if (MinApp.from(this).canRunNode()) bindNode()
+        // TASK-428: opening Min starts the node, as a cold start does — after "Stop"
+        // in the notification a bind alone brought back "Min is running" over a
+        // node that never started. A start that finds the node up changes nothing.
+        val app = MinApp.from(this)
+        if (app.canRunNode()) {
+            app.startNodeService()
+            bindNode()
+        }
     }
 
     private fun bindNode() {

@@ -29,33 +29,4 @@ class ForwardPolicyTest {
         assertTrue(saveOutOfChatAllowed(mine = true, peerAskedNoForward = true))
         assertTrue(saveOutOfChatAllowed(mine = true, peerAskedNoForward = false))
     }
-
-    /**
-     * TASK-429: "Share" and "Save to Downloads" of a file ask the same rule,
-     * of the message that carries the file. ARM "AFTER": the peer asked.
-     */
-    @Test
-    fun peer_file_stays_in_the_chat_when_the_peer_asked() {
-        assertFalse(fileLeavesChatAllowed(mine = false, peerAskedNoForward = true))
-    }
-
-    /** CONTROL: without the request the peer's file leaves as before. */
-    @Test
-    fun control_peer_file_leaves_without_the_request() {
-        assertTrue(fileLeavesChatAllowed(mine = false, peerAskedNoForward = false))
-    }
-
-    /** CONTROL: the user's own file always leaves. */
-    @Test
-    fun control_my_own_file_always_leaves() {
-        assertTrue(fileLeavesChatAllowed(mine = true, peerAskedNoForward = true))
-        assertTrue(fileLeavesChatAllowed(mine = true, peerAskedNoForward = false))
-    }
-
-    /** A file whose message this chat does not know (another chat's video) stays. */
-    @Test
-    fun file_of_an_unknown_message_stays() {
-        assertFalse(fileLeavesChatAllowed(mine = null, peerAskedNoForward = false))
-        assertFalse(fileLeavesChatAllowed(mine = null, peerAskedNoForward = true))
-    }
 }

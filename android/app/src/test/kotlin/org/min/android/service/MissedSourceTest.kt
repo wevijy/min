@@ -19,56 +19,72 @@ class MissedSourceTest {
     @Test
     fun direct_message_keys_by_sender_hash() {
         val ev = direct()
-        assertEquals(SRC, MissedSource.keyFor(ev, none, none))
+        assertEquals(SRC, MissedSource.keyFor(ev, none, none, none))
     }
 
     @Test
     fun spooled_message_keys_by_sender_hash() {
         val ev = NodeEvent.BackgroundMessageSpooled(SRC)
-        assertEquals(SRC, MissedSource.keyFor(ev, none, none))
+        assertEquals(SRC, MissedSource.keyFor(ev, none, none, none))
     }
 
     @Test
     fun group_message_keys_by_group() {
         val ev = NodeEvent.GroupMessageReceived(GID, SRC, SRC, "hi".toByteArray(), 0L)
-        assertEquals("g:$GID", MissedSource.keyFor(ev, none, none))
+        assertEquals("g:$GID", MissedSource.keyFor(ev, none, none, none))
     }
 
     @Test
     fun channel_post_keys_by_channel() {
         val ev = NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null)
-        assertEquals("c:$RID", MissedSource.keyFor(ev, none, none))
+        assertEquals("c:$RID", MissedSource.keyFor(ev, none, none, none))
     }
 
     @Test
     fun muted_contact_silences_direct_only() {
         val mutedSrc: (String) -> Boolean = { it == SRC }
-        assertNull(MissedSource.keyFor(direct(), mutedSrc, none))
+        assertNull(MissedSource.keyFor(direct(), mutedSrc, none, none))
         // Muting a person does not mute the group they write in.
         assertEquals(
             "g:$GID",
-            MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, SRC, byteArrayOf(), 0L), mutedSrc, none),
+            MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, SRC, byteArrayOf(), 0L), mutedSrc, none, none),
         )
+    }
+
+    /** TASK-428: the block lives only in Android, so the shade must not show a blocked sender. */
+    @Test
+    fun blocked_contact_raises_nothing_for_a_direct_message() {
+        val blocked: (String) -> Boolean = { it == SRC }
+        assertNull(MissedSource.keyFor(direct(), none, blocked, none))
+        assertNull(MissedSource.keyFor(NodeEvent.BackgroundMessageSpooled(SRC), none, blocked, none))
+    }
+
+    /** Control: the same events from a contact neither blocked nor muted raise their key. */
+    @Test
+    fun control_unblocked_unmuted_contact_raises_its_key() {
+        val blockedOther: (String) -> Boolean = { it == "ff" + SRC.drop(2) }
+        assertEquals(SRC, MissedSource.keyFor(direct(), none, blockedOther, none))
+        assertEquals(SRC, MissedSource.keyFor(NodeEvent.BackgroundMessageSpooled(SRC), none, blockedOther, none))
     }
 
     @Test
     fun muted_group_and_channel_are_silenced() {
         val mutedChats: (String) -> Boolean = { it == "g:$GID" || it == "c:$RID" }
-        assertNull(MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, SRC, byteArrayOf(), 0L), none, mutedChats))
-        assertNull(MissedSource.keyFor(NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null), none, mutedChats))
+        assertNull(MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, SRC, byteArrayOf(), 0L), none, none, mutedChats))
+        assertNull(MissedSource.keyFor(NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null), none, none, mutedChats))
         // A direct chat is not silenced by a chat-mute of some group.
-        assertEquals(SRC, MissedSource.keyFor(NodeEvent.BackgroundMessageSpooled(SRC), none, mutedChats))
+        assertEquals(SRC, MissedSource.keyFor(NodeEvent.BackgroundMessageSpooled(SRC), none, none, mutedChats))
     }
 
     @Test
     fun ids_are_lowercased_like_ui_keys() {
         val ev = NodeEvent.GroupMessageReceived(GID.uppercase(), SRC, SRC, byteArrayOf(), 0L)
-        assertEquals("g:$GID", MissedSource.keyFor(ev, none, none))
+        assertEquals("g:$GID", MissedSource.keyFor(ev, none, none, none))
     }
 
     @Test
     fun other_events_raise_nothing() {
-        assertNull(MissedSource.keyFor(NodeEvent.PeerConnected("x"), none, none))
+        assertNull(MissedSource.keyFor(NodeEvent.PeerConnected("x"), none, none, none))
     }
 
     @Test

@@ -111,12 +111,8 @@
     <string name="iface_wallpaper_sub">Фон ленты сообщений</string>
     <string name="iface_text_size">Размер текста</string>
     <string name="iface_messages">Сообщения</string>
-    <string name="iface_delivery">Статусы доставки</string>
-    <string name="iface_delivery_min">Минимально</string>
-    <string name="iface_delivery_full">Подробно</string>
     <string name="iface_show_read">Показывать прочитано</string>
     <string name="iface_show_read_sub">Галочки прочтения в чатах</string>
-    <string name="iface_autoplay">Автовоспроизведение кружков</string>
     <!-- IFACE-BACKING: режим темы + пресеты обоев -->
     <string name="iface_theme_system">Система</string>
     <string name="iface_theme_light">Светлая</string>
@@ -172,8 +168,8 @@
     <string name="s_read_receipts_sub">Показывать собеседникам, что вы прочитали их сообщения. Если выключить, вы тоже не будете видеть отметки на своих</string>
     <string name="s_typing">Индикатор «печатает»</string>
     <string name="s_typing_sub">Показывать собеседникам, что вы набираете сообщение. Если выключить, вы тоже не будете видеть, когда печатают вам</string>
-    <string name="s_ask_nofwd">Не выносить мои сообщения из чата</string>
-    <string name="s_ask_nofwd_sub">Просить собеседников (в Min) не сохранять и не пересылать ваши сообщения. Их Min спрячет такие действия; камеру, скриншот и сторонние клиенты это не остановит</string>
+    <string name="s_ask_nofwd">Просить не пересылать мои сообщения</string>
+    <string name="s_ask_nofwd_sub">Min собеседника спрячет пересылку ваших сообщений, в том числе в «Избранное». Файлы сохранить можно; камеру, скриншот и сторонние клиенты просьба не остановит</string>
 
     <!-- net settings -->
     <string name="net_title">Сеть</string>
@@ -226,11 +222,28 @@
 
     <!-- MSGR-NOTIFY: пропущенные сообщения (отдельный канал, heads-up) -->
     <string name="msgs_channel">Новые сообщения</string>
-    <string name="msgs_notif_text">Пропущено сообщений: %1$d</string>
     <!-- MSGR-NOTIFY N3: строка InboxStyle на отправителя — «имя (кол-во)» -->
     <string name="msgs_notif_line">%1$s (%2$d)</string>
-    <!-- MSGR-NOTIFY lock-redaction: generic-текст при заблокированном app-lock -->
-    <string name="msgs_notif_locked">Получены новые сообщения</string>
+    <!-- TASK-428: тексты уведомления по уровню «Приватности»; по умолчанию ничего из сообщения -->
+    <string name="notif_new_message">Новое сообщение</string>
+    <string name="notif_new_messages">Новые сообщения: %1$d</string>
+    <!-- TASK-428: строка «имя: последнее сообщение» уровня «Имя и текст» -->
+    <string name="notif_line_text">%1$s: %2$s</string>
+    <string name="notif_preview_voice">Голосовое сообщение</string>
+    <string name="notif_preview_photo">Фото</string>
+    <string name="notif_preview_file">Файл</string>
+    <!-- TASK-428: «Приватность» → содержимое уведомлений -->
+    <string name="notif_content_label">Содержимое уведомлений</string>
+    <string name="notif_content_text">Имя и текст</string>
+    <string name="notif_content_text_sub">Аня: привет. В личных чатах, пока Min в фоне, — только имя: сообщение до открытия Min остаётся зашифрованным</string>
+    <string name="notif_content_name">Только имя</string>
+    <string name="notif_content_name_sub">Аня · Новое сообщение</string>
+    <string name="notif_content_none">Ничего</string>
+    <string name="notif_content_none_sub">Новое сообщение</string>
+    <string name="notif_content_lock_note">Включена блокировка приложения: уведомления ничего не показывают, что бы ни было выбрано.</string>
+    <!-- TASK-428: строка «Настроек», пока Min не может показывать уведомления -->
+    <string name="s_notif_off">Уведомления выключены</string>
+    <string name="s_notif_off_sub">Новые сообщения не будут видны. Нажмите, чтобы включить.</string>
 
     <!-- chat -->
     <string name="chat_input">Сообщение</string>

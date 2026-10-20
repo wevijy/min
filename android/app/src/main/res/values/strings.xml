@@ -111,12 +111,8 @@
     <string name="iface_wallpaper_sub">Message feed background</string>
     <string name="iface_text_size">Text size</string>
     <string name="iface_messages">Messages</string>
-    <string name="iface_delivery">Delivery status</string>
-    <string name="iface_delivery_min">Minimal</string>
-    <string name="iface_delivery_full">Detailed</string>
     <string name="iface_show_read">Show read receipts</string>
     <string name="iface_show_read_sub">Read marks in chats</string>
-    <string name="iface_autoplay">Autoplay video notes</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
     <string name="iface_theme_system">System</string>
     <string name="iface_theme_light">Light</string>
@@ -172,8 +168,8 @@
     <string name="s_read_receipts_sub">Let others see that you read their messages. If off, you will not see receipts on yours either</string>
     <string name="s_typing">Typing indicator</string>
     <string name="s_typing_sub">Let others see that you are typing. If off, you will not see when others are typing either</string>
-    <string name="s_ask_nofwd">Keep my messages in this chat</string>
-    <string name="s_ask_nofwd_sub">Ask peers (on Min) not to save or forward your messages. Their Min hides such actions; a camera, a screenshot or third-party clients still can</string>
+    <string name="s_ask_nofwd">Ask not to forward my messages</string>
+    <string name="s_ask_nofwd_sub">A peer\'s Min hides forwarding of your messages, Saved included. Files can still be saved; a camera, a screenshot or third-party clients ignore the request</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>
@@ -224,11 +220,28 @@
 
     <!-- MSGR-NOTIFY: missed messages (separate channel, heads-up) -->
     <string name="msgs_channel">New messages</string>
-    <string name="msgs_notif_text">Missed messages: %1$d</string>
     <!-- MSGR-NOTIFY N3: InboxStyle per-sender line — "name (count)" -->
     <string name="msgs_notif_line">%1$s (%2$d)</string>
-    <!-- MSGR-NOTIFY lock-redaction: generic text while app-lock is locked -->
-    <string name="msgs_notif_locked">You have new messages</string>
+    <!-- TASK-428: notification texts by the "Privacy" level; nothing of the message by default -->
+    <string name="notif_new_message">New message</string>
+    <string name="notif_new_messages">New messages: %1$d</string>
+    <!-- TASK-428: "name: last message" line of the name-and-text level -->
+    <string name="notif_line_text">%1$s: %2$s</string>
+    <string name="notif_preview_voice">Voice message</string>
+    <string name="notif_preview_photo">Photo</string>
+    <string name="notif_preview_file">File</string>
+    <!-- TASK-428: "Privacy" → notification content -->
+    <string name="notif_content_label">Notification content</string>
+    <string name="notif_content_text">Name and text</string>
+    <string name="notif_content_text_sub">Anna: hi. In 1:1 chats, while Min is in the background, the name only: the message stays encrypted until Min is opened</string>
+    <string name="notif_content_name">Name only</string>
+    <string name="notif_content_name_sub">Anna · New message</string>
+    <string name="notif_content_none">Nothing</string>
+    <string name="notif_content_none_sub">New message</string>
+    <string name="notif_content_lock_note">The app lock is on: notifications show nothing, whatever is chosen.</string>
+    <!-- TASK-428: Settings row while Min may not post notifications -->
+    <string name="s_notif_off">Notifications are off</string>
+    <string name="s_notif_off_sub">New messages will not show. Tap to turn them on.</string>
     <string name="perm_notif_rationale">Min runs as a background mesh node. The notification is required so message delivery isn\'t interrupted in the background.</string>
     <string name="perm_ble_rationale">Bluetooth lets Min relay messages to nearby devices without internet. Min does not use Bluetooth to derive location.</string>
 
