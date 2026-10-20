@@ -10,10 +10,16 @@
 //! # Counterfactual built into the scene, not attached to it
 //!
 //! B **is never announced**: `announce.rate_cap_percent = 0` — the ceiling on
-//! bandwidth for announces is zero, and `AnnounceRateLimiter::can_send`
-//! rejects every one. Consequences:
-//! - `path_table` of node C about B is empty ⇒ the push branch (`deliver_propagation_queue`
-//!   on `AnnounceReceived`) **cannot run in principle**;
+//! bandwidth for announces is zero, `AnnounceRateLimiter::can_send`
+//! rejects every one, and the neighbour cards (TASK-395), which keep a budget
+//! of their own, ask `AnnounceRateLimiter::is_silent` first. Before TASK-413
+//! they did not: B answered C's start hello whenever it handled it after its
+//! own start check, and C pushed. Consequences:
+//! - C never hears B's card ⇒ the push branch (`deliver_propagation_queue`
+//!   on B's announce, and the backlog tick that only an announce or a failed
+//!   push fills) **cannot run**. C's `path_table` does hold B — the warm-up
+//!   seeds it from the pre-seeded `known_dest` — so what keeps the push off is
+//!   the missing card, not a missing path;
 //! - so everything that reaches B arrived via the client's sync, and by nothing else.
 //!
 //! This is checked not only indirectly: the test asserts that C **never** raised a Link
