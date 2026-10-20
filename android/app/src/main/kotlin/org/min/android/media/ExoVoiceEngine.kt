@@ -30,13 +30,19 @@ class ExoVoiceEngine(context: Context) : VoiceEngine {
     private var listener: VoiceEngine.Listener? = null
     private var player: ExoPlayer? = null
 
+    /** The decrypted clip; dropped on [stop], so a released engine holds no voice. */
+    @Volatile
+    private var clip: ByteArray? = null
+
     override fun listen(listener: VoiceEngine.Listener) {
         this.listener = listener
     }
 
     override fun start(bytes: ByteArray, fromMs: Long) {
         val p = player ?: build().also { player = it }
-        val source = ProgressiveMediaSource.Factory(DataSource.Factory { ByteArrayDataSource(bytes) })
+        clip = bytes
+        val factory = DataSource.Factory { ByteArrayDataSource(checkNotNull(clip) { "voice clip released" }) }
+        val source = ProgressiveMediaSource.Factory(factory)
             .createMediaSource(MediaItem.fromUri(VOICE_URI))
         p.setMediaSource(source, fromMs)
         p.playWhenReady = true
@@ -58,6 +64,7 @@ class ExoVoiceEngine(context: Context) : VoiceEngine {
     override fun stop() {
         player?.release()
         player = null
+        clip = null
     }
 
     override fun positionMs(): Long = player?.currentPosition ?: 0

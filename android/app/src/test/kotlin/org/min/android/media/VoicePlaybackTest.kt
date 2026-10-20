@@ -130,6 +130,20 @@ class VoicePlaybackTest {
     }
 
     @Test
+    fun purge_drops_the_voice_its_bytes_and_every_mark() = runTest {
+        // TASK-415 security review: logout, restore and the DEK lock leave
+        // nothing of a voice in the app-scoped player.
+        val p = playback()
+        p.toggle(voice("a"))
+        engine.listener!!.onError(IllegalStateException("decoder"))
+        p.toggle(voice("b"))
+        p.purge()
+        assertNull("purge keeps the current voice", p.now.value)
+        assertNull("purge keeps the clip bytes in the engine", engine.loaded)
+        assertEquals("purge keeps the failure marks", emptySet<String>(), p.failed.value)
+    }
+
+    @Test
     fun stop_clears_now() = runTest {
         val p = playback()
         p.toggle(voice("a"))

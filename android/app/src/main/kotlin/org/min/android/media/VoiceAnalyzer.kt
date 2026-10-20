@@ -7,6 +7,10 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
@@ -83,9 +87,36 @@ object VoiceInfos {
         cache[info.key] = info
     }
 
-    /** The measures of [bytes] named [key]; decodes on a miss. Blocking — not on Main. */
-    fun measure(key: String, bytes: ByteArray): VoiceInfo =
-        cached(key) ?: VoiceAnalyzer.analyze(key, bytes).also(::remember)
+    internal var analyzer: (String, ByteArray) -> VoiceInfo = VoiceAnalyzer::analyze
+
+    /** One decode at a time: every bubble on screen asks at once, zero-click. */
+    private val gate = Mutex()
+
+    /** Bumped by [clear]: a decode that started before it is not kept. */
+    private var generation = 0L
+
+    /** Forgets every measure — on logout, restore and the DEK lock. */
+    @Synchronized
+    fun clear() {
+        cache.clear()
+        generation++
+    }
+
+    @Synchronized
+    private fun rememberIf(started: Long, info: VoiceInfo) {
+        if (started == generation) cache[info.key] = info
+    }
+
+    /** The cached measure of [key], or one decode of [bytes] off the main thread. */
+    suspend fun measure(key: String, bytes: ByteArray): VoiceInfo =
+        withContext(Dispatchers.Default) {
+            gate.withLock {
+                cached(key) ?: run {
+                    val started = synchronized(this@VoiceInfos) { generation }
+                    analyzer(key, bytes).also { rememberIf(started, it) }
+                }
+            }
+        }
 }
 
 /**
@@ -100,6 +131,18 @@ internal object VoiceAnalyzer {
 
     /** Empty polls after the last input before the decoder is given up on (~0.5 s). */
     private const val MAX_IDLE_POLLS = 50
+
+    /** The longest voice in 10 ms blocks — the peak buffer's ceiling. */
+    private const val MAX_BLOCKS = (VOICE_MAX_DURATION_MS * BLOCKS_PER_SECOND / 1000).toInt()
+
+    private const val NANOS_PER_MS = 1_000_000L
+
+    private val PLAUSIBLE_RATES = 8_000..192_000
+    private val PLAUSIBLE_CHANNELS = 1..8
+
+    /** A format a voice note can have; anything else is not decoded at all. */
+    fun plausible(rate: Int, channels: Int): Boolean =
+        rate in PLAUSIBLE_RATES && channels in PLAUSIBLE_CHANNELS
 
     fun analyze(key: String, bytes: ByteArray): VoiceInfo =
         runCatching { decode(key, bytes) }
@@ -129,14 +172,21 @@ internal object VoiceAnalyzer {
     }
 
     private fun drain(key: String, extractor: MediaExtractor, dec: MediaCodec, input: MediaFormat): VoiceInfo {
+        val none = VoiceInfo(key, 0, null)
         var rate = input.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var channels = input.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        if (!plausible(rate, channels)) return none
+        val budget = DecodeBudget(DecodeBudget.maxFramesAt(rate), VOICE_ANALYSIS_DEADLINE_MS) {
+            System.nanoTime() / NANOS_PER_MS
+        }
         var collector: PeakCollector? = null
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var pcm = ShortArray(0)
         var idle = 0
         while (idle < MAX_IDLE_POLLS) {
+            // A clip that claims hours of audio or decodes forever ends without a wave.
+            if (budget.exhausted(collector?.frames ?: 0)) return none
             if (!inputDone) {
                 val inIx = dec.dequeueInputBuffer(TIMEOUT_US)
                 if (inIx >= 0) {
@@ -156,6 +206,7 @@ internal object VoiceAnalyzer {
                 val out = dec.outputFormat
                 rate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 channels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                if (!plausible(rate, channels)) return none
                 continue
             }
             if (outIx < 0) {
@@ -171,12 +222,18 @@ internal object VoiceAnalyzer {
             val count = shorts.remaining()
             if (pcm.size < count) pcm = ShortArray(count)
             shorts.get(pcm, 0, count)
-            val sink = collector ?: PeakCollector((rate / BLOCKS_PER_SECOND).coerceAtLeast(1), channels).also { collector = it }
+            val sink = collector ?: PeakCollector(
+                blockFrames = (rate / BLOCKS_PER_SECOND).coerceAtLeast(1),
+                channels = channels,
+                maxBlocks = MAX_BLOCKS,
+            ).also { collector = it }
             sink.add(pcm, count)
             dec.releaseOutputBuffer(outIx, false)
+            if (sink.overflowed) return none
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
         }
-        val sink = collector ?: return VoiceInfo(key, 0, null)
-        return VoiceInfo(key, sink.frames * 1000 / rate, sink.wave(VOICE_WAVE_POINTS))
+        val sink = collector ?: return none
+        val wave = sink.wave(VOICE_WAVE_POINTS) ?: return none
+        return VoiceInfo(key, sink.frames * 1000 / rate, wave)
     }
 }

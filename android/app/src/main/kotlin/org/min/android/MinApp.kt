@@ -21,6 +21,7 @@ import org.min.android.diag.DiagJournal
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
 import org.min.android.recovery.RecoverySession
+import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.ConscryptTlsConnector
@@ -88,6 +89,10 @@ class MinApp : Application() {
                     // FFI errors are silenced here — the zeroing has already happened (or no-op
                     // if nodeApi was never instantiated).
                     lockNodeDekAsync()
+                    // TASK-415 security review: behind the app lock nothing of a
+                    // voice stays decrypted in the process while the DEK is locked.
+                    // Without the lock a clip keeps playing in the background.
+                    if (AppLockVault.real(prefs).isEnabled()) purgeVoice()
                 }
             },
         )
@@ -197,6 +202,9 @@ class MinApp : Application() {
     /** Reset the holder (logout). The next access creates a fresh NodeApi. */
     fun resetNode() {
         synchronized(nodeApiLock) { _nodeApi = null }
+        // Logout, restore and its rollback all pass here: the voice of the
+        // account that is gone must not keep playing or stay measured.
+        purgeVoice()
     }
 
     /**
@@ -267,11 +275,27 @@ class MinApp : Application() {
      * every screen, so a clip keeps playing outside its chat. Nothing is
      * decoded until the first clip ([org.min.android.media.ExoVoiceEngine]).
      */
-    val voicePlayback: org.min.android.media.VoicePlayback by lazy {
+    private val voicePlaybackLazy = lazy {
         org.min.android.media.VoicePlayback(
             engineFactory = { org.min.android.media.ExoVoiceEngine(this) },
             scope = kotlinx.coroutines.MainScope(),
         )
+    }
+    val voicePlayback: org.min.android.media.VoicePlayback by voicePlaybackLazy
+
+    /**
+     * TASK-415 security review: stop the voice, release the engine with its
+     * clip bytes and forget every measure. The player lives on the main
+     * thread, so a call from elsewhere is posted there.
+     */
+    private fun purgeVoice() {
+        org.min.android.media.VoiceInfos.clear()
+        if (!voicePlaybackLazy.isInitialized()) return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            voicePlayback.purge()
+        } else {
+            ContextCompat.getMainExecutor(this).execute { voicePlayback.purge() }
+        }
     }
 
     /** TASK-334: the device's file limits; defaults are the node's own. */

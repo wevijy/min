@@ -11,10 +11,19 @@ const val VOICE_WAVE_POINTS = 64
  * the receiver decodes itself — nothing about the wave travels on the wire.
  *
  * It keeps the peak of every block of [blockFrames] frames of interleaved
- * PCM-16 with [channels] channels, so a clip of any length costs one float
- * per block, not the samples.
+ * PCM-16 with [channels] channels, so a clip costs one float per block, not
+ * the samples — and at most [maxBlocks] of them: the clip arrived from the
+ * network and is decoded with no tap (TASK-415 security review), so a clip
+ * past the ceiling stops being collected and ends without a wave.
  */
-class PeakCollector(private val blockFrames: Int, private val channels: Int) {
+class PeakCollector(
+    private val blockFrames: Int,
+    private val channels: Int,
+    private val maxBlocks: Int = Int.MAX_VALUE,
+) {
+    /** More blocks came than [maxBlocks]: the clip gets no wave. */
+    var overflowed: Boolean = false
+        private set
     private var peaks = FloatArray(256)
     private var blocks = 0
     private var blockPeak = 0
@@ -27,6 +36,7 @@ class PeakCollector(private val blockFrames: Int, private val channels: Int) {
 
     /** Takes the first [count] samples of [pcm]. */
     fun add(pcm: ShortArray, count: Int = pcm.size) {
+        if (overflowed) return
         for (i in 0 until count.coerceAtMost(pcm.size)) {
             val level = abs(pcm[i].toInt())
             if (level > blockPeak) blockPeak = level
@@ -41,7 +51,7 @@ class PeakCollector(private val blockFrames: Int, private val channels: Int) {
      */
     fun wave(points: Int): FloatArray? {
         if (samplesInBlock > 0) closeBlock()
-        if (blocks == 0) return null
+        if (overflowed || blocks == 0) return null
         val pooled = poolMax(peaks.copyOf(blocks), points)
         val top = pooled.maxOrNull() ?: 0f
         if (top <= 0f) return FloatArray(points)
@@ -49,6 +59,10 @@ class PeakCollector(private val blockFrames: Int, private val channels: Int) {
     }
 
     private fun closeBlock() {
+        if (blocks >= maxBlocks) {
+            overflowed = true
+            return
+        }
         if (blocks == peaks.size) peaks = peaks.copyOf(peaks.size * 2)
         peaks[blocks++] = blockPeak.toFloat()
         blockPeak = 0
@@ -68,5 +82,36 @@ fun poolMax(src: FloatArray, count: Int): FloatArray {
         var top = src[from]
         for (j in from + 1 until to) if (src[j] > top) top = src[j]
         top
+    }
+}
+
+/**
+ * The longest voice the receiver measures. The recorder has no cap of its
+ * own; this bounds only the zero-click analysis of a received clip — a
+ * longer one plays, but shows the flat fallback bar instead of its wave.
+ */
+const val VOICE_MAX_DURATION_MS = 15 * 60 * 1000L
+
+/** How long one clip's analysis may run before it ends without a wave. */
+const val VOICE_ANALYSIS_DEADLINE_MS = 5_000L
+
+/**
+ * When the decode of a received clip stops: past [maxFrames] (the longest
+ * voice) or past [deadlineMs] from its creation by [nowMs]. A malformed clip
+ * that decodes forever or claims hours of audio ends as "no wave".
+ */
+class DecodeBudget(
+    private val maxFrames: Long,
+    private val deadlineMs: Long,
+    private val nowMs: () -> Long,
+) {
+    private val startMs = nowMs()
+
+    fun exhausted(frames: Long): Boolean =
+        frames > maxFrames || nowMs() - startMs > deadlineMs
+
+    companion object {
+        /** [VOICE_MAX_DURATION_MS] in frames at [rate] Hz. */
+        fun maxFramesAt(rate: Int): Long = VOICE_MAX_DURATION_MS * rate / 1000
     }
 }

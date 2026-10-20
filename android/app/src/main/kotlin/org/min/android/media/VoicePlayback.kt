@@ -90,9 +90,8 @@ class VoicePlayback(
 
     private var ticker: Job? = null
 
-    private val engine: VoiceEngine by lazy {
-        engineFactory().also { it.listen(EngineEvents()) }
-    }
+    private val engineLazy = lazy { engineFactory().also { it.listen(EngineEvents()) } }
+    private val engine: VoiceEngine by engineLazy
 
     /** Play [voice], or pause / resume it when it is the current one. */
     fun toggle(voice: VoiceSource) {
@@ -135,6 +134,17 @@ class VoicePlayback(
         if (_now.value == null) return
         _now.value = null
         engine.stop()
+    }
+
+    /**
+     * Logout, restore and the DEK lock: drop the current voice, release the
+     * engine with its clip bytes and forget which clips failed.
+     */
+    fun purge() {
+        stop()
+        // stop() skips the engine when no voice is current: a failed start may still hold its clip.
+        if (engineLazy.isInitialized()) engine.stop()
+        _failed.value = emptySet()
     }
 
     fun resume() {

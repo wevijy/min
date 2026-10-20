@@ -120,7 +120,7 @@ fun VoicePlayerChip(
         val key = withContext(Dispatchers.Default) { voiceKey(clip) }
         value = VoiceInfos.cached(key) ?: VoiceInfo(key, 0, null)
         if (value?.durationMs == 0L) {
-            value = withContext(Dispatchers.Default) { VoiceInfos.measure(key, clip) }
+            value = VoiceInfos.measure(key, clip)
         }
     }
     val now = playback?.now?.collectAsState()?.value
