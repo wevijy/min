@@ -68,8 +68,7 @@ import timber.log.Timber
  * while paused, and below a seek bar, play/pause, "0:41 / 2:15" and the
  * file's size. The player belongs to `MediaViewer` — it survives rotation
  * and is released by closing, the app lock or logout, not by this
- * composition. A video Media3 cannot play calls [onUnplayable]. Share and
- * save are absent when [onShare] and [onSave] are `null` (TASK-429).
+ * composition. A video Media3 cannot play calls [onUnplayable].
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -77,8 +76,8 @@ fun VideoPlayerDialog(
     open: OpenVideo,
     onClose: () -> Unit,
     onUnplayable: () -> Unit,
-    onShare: (() -> Unit)?,
-    onSave: (() -> Unit)?,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
 ) {
     val player = open.handle.player ?: return
     val unplayable by rememberUpdatedState(onUnplayable)
@@ -106,8 +105,8 @@ fun VideoPlayerDialog(
                 onClose,
                 Modifier.align(Alignment.TopCenter),
             ) {
-                onShare?.let { ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), it) }
-                onSave?.let { ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), it) }
+                ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
+                ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
             }
             val playPause = rememberPlayPauseButtonState(player)
             if (playPause.showPlay) {

@@ -63,7 +63,6 @@ import org.min.android.R
 import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
-import org.min.android.policy.fileLeavesChatAllowed
 import org.min.android.policy.saveOutOfChatAllowed
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
@@ -221,11 +220,8 @@ fun ChatScreen(
     val viewer = remember(ctx) { MinApp.from(ctx).mediaViewer }
     val youLabel = stringResource(R.string.voice_author_you)
     val latestMessages by rememberUpdatedState(messages)
-    val latestNoForward by rememberUpdatedState(peerHashHex in ui.noForwardPeers)
     // TASK-334: a file bubble's taps. Open and share hand the chosen app a
     // virtual file; with no app for the type the user is told so.
-    // TASK-429: share and save ask FWD-POLICY of the message carrying the
-    // file, at the tap and in the menus; both are state reads.
     val fileActions = remember(nodeVm, ctx) {
         val files = nodeVm.files
         fun launch(intent: android.content.Intent?, chooser: Boolean) {
@@ -253,14 +249,8 @@ fun ChatScreen(
                     }
                 }
             },
-            shareFile = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
-            saveFile = { id -> pickScope.launch { files.saveToDownloads(id) } },
-            mayLeaveChat = { id ->
-                fileLeavesChatAllowed(
-                    mine = latestMessages.lastOrNull { it.fileIdHex == id }?.mine,
-                    peerAskedNoForward = latestNoForward,
-                )
-            },
+            share = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
+            save = { id -> pickScope.launch { files.saveToDownloads(id) } },
             upload = files::upload,
             cancelUpload = files::cancelUpload,
             uploadByHand = files::uploadByHand,
@@ -526,11 +516,11 @@ fun ChatScreen(
                         // Unit 12: "Save to Saved" — in any chat,
                         // except the Saved chat itself, and only on a row with
                         // text (there is nothing to save on an empty row with an attachment).
-                        // Unit 15 (FWD-POLICY): "Save to Saved" copies
-                        // the message outside this chat, as "Share" and
-                        // "Save to Downloads" of a file do (TASK-429,
-                        // `fileActions`). If the counterpart asked not to
-                        // take it out (`min:nofwd`), the item is hidden
+                        // Unit 15 (FWD-POLICY): "Save to Saved" forwards
+                        // a FOREIGN message into another chat; a file's
+                        // "Share" and "Save to Downloads" are not covered
+                        // (TASK-429, decided 2026-10-20). If the counterpart
+                        // asked not to forward (`min:nofwd`), the item is hidden
                         // for THEIR messages; the person always saves their own
                         // messages — their request does not apply to them.
                         onSave = if (!isSaved && msg.text.isNotBlank() &&

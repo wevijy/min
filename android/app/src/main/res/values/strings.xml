@@ -172,8 +172,8 @@
     <string name="s_read_receipts_sub">Let others see that you read their messages. If off, you will not see receipts on yours either</string>
     <string name="s_typing">Typing indicator</string>
     <string name="s_typing_sub">Let others see that you are typing. If off, you will not see when others are typing either</string>
-    <string name="s_ask_nofwd">Keep my messages in this chat</string>
-    <string name="s_ask_nofwd_sub">Ask peers (on Min) not to save or forward your messages. Their Min hides such actions; a camera, a screenshot or third-party clients still can</string>
+    <string name="s_ask_nofwd">Ask not to forward my messages</string>
+    <string name="s_ask_nofwd_sub">A peer\'s Min hides forwarding of your messages, Saved included. Files can still be saved; a camera, a screenshot or third-party clients ignore the request</string>
 
     <!-- net settings -->
     <string name="net_title">Network</string>
