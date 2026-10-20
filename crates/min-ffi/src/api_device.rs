@@ -177,20 +177,28 @@ impl NodeApi {
     /// .stale_after_mins`, fail-closed while stale or before the first push).
     /// `NotRunning` = best-effort (the node fail-closes until the next push
     /// lands, which is correct for "we don't know").
+    ///
+    /// TASK-435: `metered` — `ConnectivityManager.isActiveNetworkMetered`
+    /// (no network reads as metered); `prefs` — the user's relay conditions
+    /// from the "Network" settings, pushed with every reading.
     pub async fn set_power_state(
         &self,
         charging: bool,
         battery_percent: u8,
-        on_wifi: bool,
+        metered: bool,
+        prefs: RelayPrefs,
     ) -> Result<(), FfiError> {
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
             state
                 .commands_tx
                 .try_send(CoreCommand::SetPowerState {
-                    charging,
-                    battery_percent,
-                    on_wifi,
+                    reading: min_node::power::BatteryReading {
+                        charging,
+                        battery_percent,
+                        metered,
+                    },
+                    prefs: prefs.into(),
                 })
                 .map_err(|e| match e {
                     mpsc::error::TrySendError::Full(_) => {
@@ -244,6 +252,28 @@ impl NodeApi {
             to: o.to.to_vec(),
             chunk: o.chunk,
         })
+    }
+}
+
+/// TASK-435: the user's relay conditions (`min_node::power::RelayPrefs`),
+/// held in Android prefs and pushed with every [`NodeApi::set_power_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RelayPrefs {
+    /// Relay only while charging; the battery threshold is then unused.
+    pub only_when_charging: bool,
+    /// Off the charger, relay while the battery is above this percentage.
+    pub min_battery_percent: u8,
+    /// Relay onto TCP peers over a metered network (mobile data) too.
+    pub tcp_over_metered: bool,
+}
+
+impl From<RelayPrefs> for min_node::power::RelayPrefs {
+    fn from(p: RelayPrefs) -> Self {
+        Self {
+            only_when_charging: p.only_when_charging,
+            min_battery_percent: p.min_battery_percent,
+            tcp_over_metered: p.tcp_over_metered,
+        }
     }
 }
 

@@ -198,7 +198,9 @@ pub enum NodeCommand {
         status: String,
     },
     /// `TRANSPORT-BATTERY-AWARE`: push a fresh Android battery + connectivity
-    /// reading into the gentle-relay gate (`min_node::power::PowerState`).
+    /// reading into the gentle-relay gate (`min_node::power::PowerState`),
+    /// with the user's relay conditions (TASK-435) — the gate's whole input
+    /// in one push, so the conditions can never be newer than the reading.
     /// Source: `BatteryManager` + `ConnectivityManager`. Android re-pushes
     /// periodically (see the FFI/Kotlin call site) — a silent channel is what
     /// makes the reading go stale, per `min_node::power`'s fail-closed
@@ -206,12 +208,10 @@ pub enum NodeCommand {
     /// readings. Intercepted in `node_loop` (mirror `SetBackgroundDelivery`):
     /// mutates loop-local `state.power_state`.
     SetPowerState {
-        /// Whether the device is charging.
-        charging: bool,
-        /// 0..=100.
-        battery_percent: u8,
-        /// Whether the device is on Wi-Fi.
-        on_wifi: bool,
+        /// Battery and network, as read.
+        reading: crate::power::BatteryReading,
+        /// The user's relay conditions.
+        prefs: crate::power::RelayPrefs,
     },
     /// A-S4c2: explicitly initiate a PQXDH→MLS handshake to a peer. A separate
     /// command, not the only entry point: the 1-1 body brings up the session itself

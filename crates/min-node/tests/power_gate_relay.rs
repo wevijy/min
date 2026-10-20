@@ -2,7 +2,7 @@
 //! `TRANSPORT-BATTERY-AWARE` — proves the two real relay-gate call sites
 //! (`node::node_loop`'s main receive arm and
 //! `node::recv_announce::on_held_announce_release`) actually consult
-//! `power::should_relay`, not just that the pure function is correct in
+//! `power::relay_egress`, not just that the pure function is correct in
 //! isolation (that's `min_node::power`'s own unit tests, incl.
 //! `minutes_relay_active_per_day_by_scenario`).
 //!
@@ -15,7 +15,7 @@
 //! all). Only the main receive arm is exercised here: driving a real
 //! `node_loop` through `on_held_announce_release`'s held/delayed path would
 //! need a second scene (a delayed announce release) on top of this one, and
-//! that call site shares the identical `power::should_relay(...)` expression
+//! that call site shares the identical `power::relay_egress(...)` expression
 //! copied from the one proven here — see its comment in `recv_announce.rs`.
 //!
 //! Deliberately NOT covered here: a live `NodeCommand::SetPowerState` push
@@ -23,7 +23,9 @@
 //! `commands` channel and the `transport` channel that `node_loop` has no
 //! ack for, and would either race or need new test-only plumbing; the
 //! favorable-reading-allows-relay case is already exhaustively covered by
-//! `power::allows_relay`'s own unit tests. A named simplification, not an
+//! `power`'s own unit tests, and since TASK-435 a live push opening the
+//! gate runs end to end in `min-sim/tests/relay_egress_policy_sim.rs`. A
+//! named simplification, not an
 //! oversight.
 
 use std::io;
@@ -158,7 +160,7 @@ async fn no_battery_platform_relays_as_before() {
 }
 
 /// Case under test: `Platform::HasBattery` boots with no
-/// `NodeCommand::SetPowerState` ever pushed — `PowerState::allows_relay`
+/// `NodeCommand::SetPowerState` ever pushed — `PowerState::relay_egress`
 /// fail-closes on "no reading", and the SAME packet that just relayed under
 /// `NoBattery` above must now be blocked before it reaches the transport.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

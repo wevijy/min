@@ -187,7 +187,7 @@ pub(super) struct DeviceState {
     pub(super) background_resend: bool,
     /// `TRANSPORT-BATTERY-AWARE`: gentle-relay power state. Mutated only by
     /// `NodeCommand::SetPowerState` (mirror `background_delivery`), read
-    /// only by the relay gate (`power::should_relay`).
+    /// only by the relay gate (`power::relay_egress`).
     pub(super) power_state: crate::power::PowerState,
     pub(super) profile_status: String,
     /// TASK-332: the device's file limits, set by

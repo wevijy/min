@@ -206,31 +206,27 @@ pub(super) async fn on_command<T: Transport>(
         // `TRANSPORT-BATTERY-AWARE`: mirror `SetBackgroundDelivery` — loop-local
         // (mutated only here, read only by the relay gate at the receive path
         // and in `recv_announce::on_held_announce_release`).
-        NodeCommand::SetPowerState {
-            charging,
-            battery_percent,
-            on_wifi,
-        } => {
-            let previous = state.device.power_state.update(
-                crate::power::BatteryReading {
-                    charging,
-                    battery_percent,
-                    on_wifi,
-                },
-                clock.now(),
-            );
+        NodeCommand::SetPowerState { reading, prefs } => {
+            let previous = state.device.power_state.update(reading, prefs, clock.now());
             // TASK-367: Android re-pushes every 2 min; only a change of what the
-            // relay gate reads first (charger, Wi-Fi) is worth a line in the
-            // week-long journal.
-            if previous.is_none_or(|p| p.charging != charging || p.on_wifi != on_wifi) {
+            // relay gate reads first (charger, metered network, the user's
+            // conditions) is worth a line in the week-long journal.
+            let egress = crate::power::egress_set(&reading, &prefs);
+            if previous.is_none_or(|(r, p)| {
+                r.charging != reading.charging || r.metered != reading.metered || p != prefs
+            }) {
                 info!(
-                    charging,
-                    battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
+                    ?reading,
+                    ?prefs,
+                    ?egress,
+                    "TRANSPORT-BATTERY-AWARE: power state pushed"
                 );
             } else {
                 debug!(
-                    charging,
-                    battery_percent, on_wifi, "TRANSPORT-BATTERY-AWARE: power state pushed"
+                    ?reading,
+                    ?prefs,
+                    ?egress,
+                    "TRANSPORT-BATTERY-AWARE: power state pushed"
                 );
             }
         }
