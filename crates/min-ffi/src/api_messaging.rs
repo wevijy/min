@@ -382,22 +382,30 @@ impl NodeApi {
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let target: min_store::erase::ChatMessage = message.into();
-        match self
-            .dispatch_command(CoreCommand::DeleteMessage {
+        // Held through the store write: a start between the check and the
+        // write would load the outbox the write is about to change.
+        let guard = self.state.lock().await;
+        if let Some(running) = guard.as_ref() {
+            return running.send_command(CoreCommand::DeleteMessage {
                 peer_hash,
-                target: target.clone(),
+                target,
                 for_everyone,
-            })
-            .await
-        {
-            Err(FfiError::NotRunning) => {}
-            other => return other,
+            });
         }
-        let store = self.open_store(&identity)?;
-        store
-            .erase_direct(peer_hash, &target, for_everyone, min_store::now_ms())
-            .map(drop)
-            .map_err(|e| FfiError::Store(e.to_string()))
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| {
+                    store.erase_direct(peer_hash, &target, for_everyone, min_store::now_ms())
+                })
+                .map(drop)
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("delete_message: {e}")))??;
+        drop(guard);
+        Ok(())
     }
 
     /// A-S4d: initiate a PQXDH→MLS secure session with the peer (HIT-only).

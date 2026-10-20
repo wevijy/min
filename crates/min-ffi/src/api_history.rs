@@ -326,6 +326,8 @@ impl NodeApi {
     /// again. Any message, ours or another member's; deleting for everyone
     /// in a group needs a wire format the groups do not have yet. The node
     /// loop does not have to run. `false` = the group holds no such row.
+    /// Not for a `pending` row: its send is queued in the node and still
+    /// goes out.
     pub fn delete_group_message_for_me(
         &self,
         identity: String,

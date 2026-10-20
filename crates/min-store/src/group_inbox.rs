@@ -103,10 +103,15 @@ impl Store {
         }
         let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
         let mac = body_mac(self.dek.as_deref(), plaintext);
+        // The tombstone is checked again in the insert itself: the FFI
+        // erases beside the running node, and an erase landing between the
+        // check above and the insert would let the copy back in.
         let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO group_inbox \
              (group_id, sender, sender_key, mine, plaintext, ts_ms, msg_ts_ms, body_mac) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
+             WHERE NOT EXISTS (SELECT 1 FROM group_tombstones \
+                 WHERE group_id = ?1 AND sender_key = ?3 AND msg_ts_ms = ?7)",
             params![
                 group_id,
                 &sender[..],
