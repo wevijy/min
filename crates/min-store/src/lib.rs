@@ -40,6 +40,7 @@ pub mod erase;
 pub mod files;
 pub(crate) mod group_inbox;
 pub(crate) mod group_prejoin;
+pub mod held_edits;
 pub(crate) mod hold_spool;
 pub mod inbox;
 pub mod known_dest;

@@ -4321,6 +4321,51 @@ mod node_helper_tests {
         );
         assert!(store.propagation_seen_contains(&young_seen).unwrap());
     }
+
+    /// TASK-436: an edit held for a message that never came goes once its
+    /// time runs out, by the ephemeral tick and by the retention tick, on
+    /// the node's clock.
+    #[tokio::test(start_paused = true)]
+    async fn ticks_drop_held_edits_past_their_time() {
+        use min_store::held_edits::HELD_EDIT_TTL_MS;
+        const NOW: i64 = 1_800_000_000_000;
+        let peer = [0x1E; ADDRESS_LEN];
+        let stamp = (NOW / 1000) as f64;
+        let config = crate::config::Config::default();
+        type Tick = fn(Clock, &crate::config::Config, &mut super::NodeLoopState);
+        let ticks: [(&str, Tick); 2] = [
+            ("ephemeral", |c, _, s| super::on_ephemeral(c, s)),
+            ("retention", super::on_proof_gc),
+        ];
+        for (name, tick) in ticks {
+            let mut state = sync_scene_state([0x11; ADDRESS_LEN]);
+            state
+                .store
+                .inbox_set_edit(peer, stamp, b"edited", stamp + 1.0, NOW)
+                .unwrap();
+            assert_eq!(state.store.held_edits_count().unwrap(), 1, "{name}: held");
+            tick(
+                Clock::virtual_paused((NOW + HELD_EDIT_TTL_MS - 1) as u64),
+                &config,
+                &mut state,
+            );
+            assert_eq!(
+                state.store.held_edits_count().unwrap(),
+                1,
+                "{name}: still in its time, kept"
+            );
+            tick(
+                Clock::virtual_paused((NOW + HELD_EDIT_TTL_MS) as u64),
+                &config,
+                &mut state,
+            );
+            assert_eq!(
+                state.store.held_edits_count().unwrap(),
+                0,
+                "{name}: the tick dropped it"
+            );
+        }
+    }
 }
 
 /// PROD-FFI-DROP-PATHS #2: the reliable receipts lane of `EventSink` does not lose
@@ -14062,7 +14107,7 @@ mod edit_order_recv_tests {
     use crate::LxmfOutcome;
     use min_store::inbox::InboxInsertFull;
 
-    const MSG_TS: f64 = 5.0;
+    const MSG_TS: f64 = 1_700_000_000.0;
 
     fn delivery_hash(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
         Destination::single_input(&id.public(), "lxmf", &["delivery"])
@@ -14080,7 +14125,7 @@ mod edit_order_recv_tests {
     }
 
     impl Chat {
-        /// The chat with Bob, his message 5.0 not here yet. The wall clock
+        /// The chat with Bob, his message `MSG_TS` not here yet. The wall clock
         /// moves on between receives, so the order of arrival is the order
         /// of this device's time.
         fn new() -> Self {
@@ -14181,8 +14226,8 @@ mod edit_order_recv_tests {
     async fn edits_in_order_end_on_the_later() {
         let mut chat = Chat::new();
         chat.message().await;
-        chat.edit(10.0, "first").await;
-        chat.edit(11.0, "second").await;
+        chat.edit(MSG_TS + 10.0, "first").await;
+        chat.edit(MSG_TS + 11.0, "second").await;
         assert_eq!(chat.shown(), "second");
         assert_eq!(chat.shown_live().as_deref(), Some("second"));
     }
@@ -14193,8 +14238,8 @@ mod edit_order_recv_tests {
     async fn the_later_edit_wins_though_it_came_first() {
         let mut chat = Chat::new();
         chat.message().await;
-        chat.edit(11.0, "second").await;
-        chat.edit(10.0, "first").await;
+        chat.edit(MSG_TS + 11.0, "second").await;
+        chat.edit(MSG_TS + 10.0, "first").await;
         assert_eq!(chat.shown(), "second");
         assert_eq!(chat.shown_live().as_deref(), Some("second"));
     }
@@ -14203,7 +14248,7 @@ mod edit_order_recv_tests {
     #[tokio::test(start_paused = true)]
     async fn an_edit_before_its_message_shows_when_it_comes() {
         let mut chat = Chat::new();
-        chat.edit(10.0, "edited").await;
+        chat.edit(MSG_TS + 10.0, "edited").await;
         chat.message().await;
         assert_eq!(chat.shown(), "edited");
         assert_eq!(chat.shown_live().as_deref(), Some("edited"));
@@ -14213,8 +14258,8 @@ mod edit_order_recv_tests {
     #[tokio::test(start_paused = true)]
     async fn early_edits_out_of_order_end_on_the_later() {
         let mut chat = Chat::new();
-        chat.edit(11.0, "second").await;
-        chat.edit(10.0, "first").await;
+        chat.edit(MSG_TS + 11.0, "second").await;
+        chat.edit(MSG_TS + 10.0, "first").await;
         chat.message().await;
         assert_eq!(chat.shown(), "second");
         assert_eq!(chat.shown_live().as_deref(), Some("second"));

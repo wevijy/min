@@ -10,10 +10,15 @@
 -- earlier than that, arriving now, loses to them.
 --
 -- `direct_held_edits` holds an edit whose message is not here yet, one per
--- message (the latest by its stamp), until the message comes. It is kept as
--- long as a tombstone is (`0057_message_tombstones.sql`): there is no GC, a
--- message may come months later from a storage node. Erasing the message
--- erases its held edit.
+-- message (the latest by its stamp), until the message comes. Any verified
+-- peer can send edits of stamps that never were, so the table is bounded:
+--   - `expires_at_ms`: the message's stamp (or this device's time, when the
+--     stamp is later) plus `HELD_EDIT_TTL_MS`, no longer than a storage node
+--     keeps it; the ephemeral and retention ticks delete expired rows, and an
+--     edit of a stamp already outside that window is not held at all;
+--   - `HELD_EDITS_PER_PEER` and `HELD_EDITS_TOTAL` rows at most; the rows
+--     held longest ago (`held_at_ms`) go first.
+-- Erasing the message, or forgetting its peer, erases its held edit.
 --
 -- No address-width literal here (`ADDRESS_LEN_AT_MIGRATION_*`).
 
@@ -27,8 +32,11 @@ CREATE TABLE direct_held_edits (
     edit_ts      REAL    NOT NULL,
     edit_content BLOB    NOT NULL,
     held_at_ms   INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
     PRIMARY KEY (peer, lxmf_ts)
 ) WITHOUT ROWID;
+
+CREATE INDEX direct_held_edits_expiry ON direct_held_edits (expires_at_ms);
 
 -- The receive path asks for the edit of each message it stores, by the key
 -- edits, reactions and deletes name a message by.

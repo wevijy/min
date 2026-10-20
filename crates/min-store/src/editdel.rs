@@ -89,9 +89,9 @@ impl Store {
     /// TASK-436: `edit_ts` is the edit's own LXMF stamp, and the later edit
     /// by it wins, not the later to arrive: the pair channel and the storage
     /// node bring edits in any order. An edit whose message is not here yet
-    /// is held (one per message, the latest) and applied by
-    /// [`Store::inbox_insert_full`] when the message comes. `edit_at_ms` is
-    /// this device's time of applying.
+    /// is held (one per message, the latest; bounded, `crate::held_edits`)
+    /// and applied by [`Store::inbox_insert_full`] when the message comes.
+    /// `edit_at_ms` is this device's time of applying.
     pub fn inbox_set_edit(
         &self,
         peer_hash: [u8; ADDRESS_LEN],
@@ -118,19 +118,7 @@ impl Store {
         if self.direct_tombstoned(peer_hash, false, target_ts_f64)? {
             return Ok(0);
         }
-        let held = seal_with(
-            self.dek.as_deref(),
-            cells::DIRECT_HELD_EDIT_CONTENT,
-            new_content,
-        );
-        self.conn.execute(
-            "INSERT INTO direct_held_edits (peer, lxmf_ts, edit_ts, edit_content, held_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT (peer, lxmf_ts) DO UPDATE SET edit_ts = excluded.edit_ts, \
-             edit_content = excluded.edit_content, held_at_ms = excluded.held_at_ms \
-             WHERE excluded.edit_ts > edit_ts",
-            params![&peer_hash[..], target_ts_f64, edit_ts, held, edit_at_ms],
-        )?;
+        self.hold_edit(peer_hash, target_ts_f64, edit_ts, new_content, edit_at_ms)?;
         Ok(0)
     }
 
@@ -167,34 +155,6 @@ impl Store {
             .optional()?;
         row.map(|(sealed, at)| Ok((self.open_col(cells::INBOX_EDIT_CONTENT, &sealed)?, at)))
             .transpose()
-    }
-
-    /// TASK-436: the edit held for the peer's message stamped `lxmf_ts`,
-    /// resealed for its inbox row: `(edit_content, edit_at_ms, edit_ts)`.
-    /// The held row stays until the message is stored.
-    pub(crate) fn held_edit_for_inbox(
-        &self,
-        peer: [u8; ADDRESS_LEN],
-        lxmf_ts: f64,
-    ) -> Result<Option<(Vec<u8>, i64, f64)>> {
-        let row: Option<(Vec<u8>, i64, f64)> = self
-            .conn
-            .query_row(
-                "SELECT edit_content, held_at_ms, edit_ts FROM direct_held_edits \
-                 WHERE peer = ?1 AND lxmf_ts = ?2",
-                params![&peer[..], lxmf_ts],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((sealed, at, edit_ts)) = row else {
-            return Ok(None);
-        };
-        let plain = self.open_col(cells::DIRECT_HELD_EDIT_CONTENT, &sealed)?;
-        Ok(Some((
-            self.seal_col(cells::INBOX_EDIT_CONTENT, &plain)?,
-            at,
-            edit_ts,
-        )))
     }
 
     /// Apply an edit to our outbox row (our own message, our own self-apply
