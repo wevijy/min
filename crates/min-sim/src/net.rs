@@ -3,12 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use min_transport::{TransportAddr, TransportEvent};
+use min_transport::{InterfaceKind, InterfaceSet, TransportAddr, TransportEvent};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use tokio::sync::mpsc;
@@ -98,11 +98,56 @@ fn synth_addr(id: NodeId) -> SocketAddr {
     )
 }
 
+/// TASK-435: the marker of a synthetic BLE id and AutoInterface address —
+/// "SIM1" — so a decode never mistakes a foreign address for a node.
+const SYNTH_MARKER: [u8; 4] = *b"SIM1";
+
+/// The address a peer has on an edge of `kind`: the variant a real node
+/// would see for that interface ([`InterfaceKind::of`] reads it back), the
+/// node id inside.
+fn synth_addr_on(kind: InterfaceKind, id: NodeId) -> TransportAddr {
+    match kind {
+        InterfaceKind::Tcp => TransportAddr::Tcp(synth_addr(id)),
+        InterfaceKind::Ble => {
+            let mut peer = [0u8; min_identity::ADDRESS_LEN];
+            peer[..4].copy_from_slice(&SYNTH_MARKER);
+            peer[4..8].copy_from_slice(&id.0.to_be_bytes());
+            TransportAddr::Ble(peer)
+        }
+        InterfaceKind::Auto => {
+            let [m0, m1, m2, m3] = SYNTH_MARKER;
+            let [i0, i1, i2, i3] = id.0.to_be_bytes();
+            TransportAddr::Udp {
+                addr: Ipv6Addr::new(
+                    0xfe80,
+                    0,
+                    0,
+                    0,
+                    u16::from_be_bytes([m0, m1]),
+                    u16::from_be_bytes([m2, m3]),
+                    u16::from_be_bytes([i0, i1]),
+                    u16::from_be_bytes([i2, i3]),
+                ),
+                scope_id: 0,
+            }
+        }
+    }
+}
+
 fn id_of_addr(addr: TransportAddr) -> Option<NodeId> {
     match addr {
         TransportAddr::Tcp(sock) if sock.ip().is_loopback() => {
             let port = sock.port();
             (port >= SYNTH_PORT_BASE).then(|| NodeId((port - SYNTH_PORT_BASE) as u32))
+        }
+        TransportAddr::Ble(peer) if peer[..4] == SYNTH_MARKER => {
+            let id: [u8; 4] = peer[4..8].try_into().ok()?;
+            Some(NodeId(u32::from_be_bytes(id)))
+        }
+        TransportAddr::Udp { addr, .. } => {
+            let o = addr.octets();
+            (o[8..12] == SYNTH_MARKER)
+                .then(|| NodeId(u32::from_be_bytes([o[12], o[13], o[14], o[15]])))
         }
         _ => None,
     }
@@ -153,6 +198,9 @@ struct SimNetInner {
     /// undirected in the topology; a blocked direction loses every frame, as
     /// a BLE link heard one way only does.
     blocked_directions: HashSet<(NodeId, NodeId)>,
+    /// TASK-435: the interface each edge stands for, keyed by [`edge_key`].
+    /// An edge not named here is TCP — every scene before TASK-435.
+    interfaces: HashMap<(NodeId, NodeId), InterfaceKind>,
 }
 
 /// TASK-384: a standing loss of one sender's frames picked by their bytes.
@@ -179,6 +227,19 @@ struct DropHook {
 }
 
 impl SimNetInner {
+    /// TASK-435: the interface of edge `a`—`b`.
+    fn interface_of(&self, a: NodeId, b: NodeId) -> InterfaceKind {
+        self.interfaces
+            .get(&edge_key(a, b))
+            .copied()
+            .unwrap_or(InterfaceKind::Tcp)
+    }
+
+    /// The address under which `peer` is heard over its edge with `a`.
+    fn addr_of_peer(&self, a: NodeId, peer: NodeId) -> TransportAddr {
+        synth_addr_on(self.interface_of(a, peer), peer)
+    }
+
     /// Consume one packet with the hook, if it fits.
     fn take_injected_drop(&mut self, ctx: Option<PktCtx>, target: NodeId) -> bool {
         let Some(hook) = self.drop_hook.as_mut() else {
@@ -249,6 +310,7 @@ impl SimNet {
                 drop_hook: None,
                 drop_filter: None,
                 blocked_directions: HashSet::new(),
+                interfaces: HashMap::new(),
             })),
         }
     }
@@ -437,7 +499,7 @@ impl SimNet {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         let (tx, rx) = mpsc::unbounded_channel();
         for peer in inner.peers.get(&id).cloned().unwrap_or_default() {
-            let _ = tx.send(TransportEvent::PeerConnected(synth_addr_transport(peer)));
+            let _ = tx.send(TransportEvent::PeerConnected(inner.addr_of_peer(id, peer)));
         }
         inner.inboxes.insert(id, tx);
         inner.emit_trace(TraceEvent::NodeUp { node: id.0 });
@@ -450,16 +512,25 @@ impl SimNet {
     /// `TransportEvent::PeerConnected` to both sides (mirrors the behaviour of
     /// real transports when a connection is established).
     pub fn connect(&self, a: NodeId, b: NodeId, link: LinkModel) {
+        self.connect_via(a, b, link, InterfaceKind::Tcp);
+    }
+
+    /// TASK-435: [`Self::connect`] over an interface of `kind`. Each end hears
+    /// the other under the address variant a real node has for that
+    /// interface (`Ble`, `Udp` for AutoInterface, `Tcp`), so the node's
+    /// per-interface relay gate sees the edge for what it is.
+    pub fn connect_via(&self, a: NodeId, b: NodeId, link: LinkModel, kind: InterfaceKind) {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         inner.peers.entry(a).or_default().push(b);
         inner.peers.entry(b).or_default().push(a);
         inner.links.insert(edge_key(a, b), link);
+        inner.interfaces.insert(edge_key(a, b), kind);
         inner.emit_trace(TraceEvent::LinkUp { a: a.0, b: b.0 });
         if let Some(tx) = inner.inboxes.get(&a) {
-            let _ = tx.send(TransportEvent::PeerConnected(synth_addr_transport(b)));
+            let _ = tx.send(TransportEvent::PeerConnected(synth_addr_on(kind, b)));
         }
         if let Some(tx) = inner.inboxes.get(&b) {
-            let _ = tx.send(TransportEvent::PeerConnected(synth_addr_transport(a)));
+            let _ = tx.send(TransportEvent::PeerConnected(synth_addr_on(kind, a)));
         }
     }
 
@@ -473,6 +544,10 @@ impl SimNet {
         if inner.links.remove(&edge_key(a, b)).is_none() {
             return;
         }
+        let kind = inner
+            .interfaces
+            .remove(&edge_key(a, b))
+            .unwrap_or(InterfaceKind::Tcp);
         inner.emit_trace(TraceEvent::LinkDown { a: a.0, b: b.0 });
         if let Some(peers) = inner.peers.get_mut(&a) {
             peers.retain(|p| *p != b);
@@ -481,10 +556,10 @@ impl SimNet {
             peers.retain(|p| *p != a);
         }
         if let Some(tx) = inner.inboxes.get(&a) {
-            let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_transport(b)));
+            let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_on(kind, b)));
         }
         if let Some(tx) = inner.inboxes.get(&b) {
-            let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_transport(a)));
+            let _ = tx.send(TransportEvent::PeerDisconnected(synth_addr_on(kind, a)));
         }
     }
 
@@ -521,6 +596,19 @@ impl SimNet {
         except: Option<NodeId>,
         bytes: Vec<u8>,
     ) -> usize {
+        self.broadcast_over(from, except, bytes, InterfaceSet::ALL)
+            .await
+    }
+
+    /// TASK-435: [`Self::broadcast`] only over the edges whose interface
+    /// `egress` admits.
+    pub(crate) async fn broadcast_over(
+        &self,
+        from: NodeId,
+        except: Option<NodeId>,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
         let targets: Vec<NodeId> = {
             let inner = self.inner.lock().expect("SimNet mutex poisoned");
             inner
@@ -529,7 +617,7 @@ impl SimNet {
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|p| Some(*p) != except)
+                .filter(|p| Some(*p) != except && egress.admits(inner.interface_of(from, *p)))
                 .collect()
         };
         // P0: classify once per broadcast, not per destination.
@@ -1038,7 +1126,7 @@ impl SimNet {
         let mut inner = self.inner.lock().expect("SimNet mutex poisoned");
         if let Some(tx) = inner.inboxes.get(&target) {
             let ev = TransportEvent::Packet {
-                from: synth_addr_transport(from),
+                from: inner.addr_of_peer(target, from),
                 packet: Box::new(packet),
             };
             if tx.send(ev).is_ok() {
@@ -1062,10 +1150,6 @@ impl SimNet {
             }
         }
     }
-}
-
-fn synth_addr_transport(id: NodeId) -> TransportAddr {
-    TransportAddr::Tcp(synth_addr(id))
 }
 
 #[cfg(test)]

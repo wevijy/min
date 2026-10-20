@@ -3,7 +3,7 @@
 
 use std::io;
 
-use min_transport::{Transport, TransportAddr, TransportEvent};
+use min_transport::{InterfaceSet, Transport, TransportAddr, TransportEvent};
 use tokio::sync::mpsc;
 
 use crate::net::{NodeId, SimNet};
@@ -38,6 +38,20 @@ impl Transport for SimInterface {
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         let except_id = self.net.resolve_addr(except);
         self.net.broadcast(self.id, except_id, bytes).await
+    }
+
+    /// TASK-435: one node's edges may stand for different interfaces
+    /// ([`crate::SimNet::connect_via`]), so the filter is per edge.
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        let except_id = self.net.resolve_addr(except);
+        self.net
+            .broadcast_over(self.id, except_id, bytes, egress)
+            .await
     }
 
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {

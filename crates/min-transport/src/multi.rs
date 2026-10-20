@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::iface::Iface;
+use crate::interface_kind::InterfaceSet;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
 
 /// LRU cap of the table (BLE rate is slow — memory is not under pressure).
@@ -377,6 +378,43 @@ impl Transport for MultiTransport {
                     self.ifaces
                         .iter()
                         .map(|i| i.broadcast_except(except, bytes.clone()))
+                        .collect(),
+                )
+                .await
+            }
+        }
+    }
+
+    /// TASK-435: the relay fan-out over the admitted interfaces only. The G9
+    /// loop table is consulted exactly as in [`Self::broadcast_except`]: this
+    /// is the same relay path, narrowed.
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress.is_empty() {
+            return 0;
+        }
+        if self.ifaces.len() >= 2 {
+            let mut t = self.tunnel.lock().expect("tunnel mutex poisoned");
+            if t.already_relayed(&bytes) {
+                return 0;
+            }
+        }
+        match self.ifaces.len() {
+            0 => 0,
+            1 => {
+                self.ifaces[0]
+                    .broadcast_except_over(except, bytes, egress)
+                    .await
+            }
+            _ => {
+                join_sum(
+                    self.ifaces
+                        .iter()
+                        .map(|i| i.broadcast_except_over(except, bytes.clone(), egress))
                         .collect(),
                 )
                 .await
