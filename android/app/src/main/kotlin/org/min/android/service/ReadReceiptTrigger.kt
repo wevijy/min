@@ -9,13 +9,19 @@ package org.min.android.service
  * it goes when the chat comes on screen (opened, or the app back in the
  * foreground on it) and when a message lands in the chat on screen. A chat
  * left open behind the home screen is not on screen: what arrives there
- * waits for the return. [enabled] is the "Read receipts" setting; with it
- * off nothing goes. Each receipt names the newest message of the peer
+ * waits for the return. Each receipt names the newest message of the peer
  * (`mark_chat_read` reads the cursor), so a later one covers an earlier.
+ *
+ * TASK-427: the same moments mark the chat read in the store, so the mark
+ * survives a restart. That goes always; [enabled] is the "Read receipts"
+ * setting and decides only whether [send] is also asked for a receipt.
  *
  * Not thread-safe: the owner calls it from Main.
  */
-class ReadReceiptTrigger(private val enabled: () -> Boolean, private val send: (String) -> Unit) {
+class ReadReceiptTrigger(
+    private val enabled: () -> Boolean,
+    private val send: (peerHashHex: String, receipt: Boolean) -> Unit,
+) {
 
     private var onScreen: String? = null
 
@@ -36,6 +42,6 @@ class ReadReceiptTrigger(private val enabled: () -> Boolean, private val send: (
     }
 
     private fun fire(peerHashHex: String) {
-        if (enabled()) send(peerHashHex)
+        send(peerHashHex, enabled())
     }
 }

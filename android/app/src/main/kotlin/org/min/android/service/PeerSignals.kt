@@ -185,8 +185,8 @@ class PeerSignals internal constructor(
         }
     }
 
-    // TASK-418: when a receipt goes; the setting is its gate.
-    private val readReceipts = ReadReceiptTrigger(enabled = { app.sendReadReceipts }, send = ::sendReadReceipt)
+    // TASK-418: when a receipt goes; the setting is its gate. TASK-427: the read mark goes always.
+    private val readReceipts = ReadReceiptTrigger(enabled = { app.sendReadReceipts }, send = ::markChatRead)
 
     /** TASK-418: the chat with [peerHashHex] is on screen (opened, or the app resumed on it). */
     fun onChatVisible(peerHashHex: String) = readReceipts.onChatVisible(peerHashHex)
@@ -198,12 +198,13 @@ class PeerSignals internal constructor(
     internal fun onMessageReceived(peerHashHex: String) = readReceipts.onMessageReceived(peerHashHex)
 
     /**
-     * MSGR-READ: send a read receipt to the peer ([readReceipts] decides when).
-     * The FFI fetches the cursor itself (MAX lxmf_timestamp_f64 from the inbox for the peer)
-     * and sends an opportunistic empty-content LXMF. NotRunning / empty inbox
-     * ⇒ silent no-op (the UX does not lose anything).
+     * TASK-427: mark the chat with the peer read in the store and, with [receipt],
+     * send the peer a read receipt (MSGR-READ; [readReceipts] decides when).
+     * The FFI writes the mark first, then fetches the cursor itself (MAX
+     * lxmf_timestamp_f64 from the inbox for the peer) and sends an opportunistic
+     * empty-content LXMF. NotRunning / empty inbox ⇒ no receipt, the mark stays.
      */
-    private fun sendReadReceipt(peerHashHex: String) {
+    private fun markChatRead(peerHashHex: String, receipt: Boolean) {
         val binder = AppContainer.binder.value ?: return
         val identity = app.activeIdentity ?: return
         // MSGR-DELIVERY: the "Read receipts" toggle (default ON) is the gate of
@@ -218,7 +219,7 @@ class PeerSignals internal constructor(
         // save", and exactly what is promised is what is done.
         // PROD-ANDROID-CONC: metadata fire-and-forget UniFFI call → IO.
         scope.launchFfi("markChatRead") {
-            binder.nodeRepository.markChatRead(identity, peerHashHex)
+            binder.nodeRepository.markChatRead(identity, peerHashHex, receipt)
         }
     }
 

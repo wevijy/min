@@ -451,28 +451,36 @@ impl NodeApi {
         })
     }
 
-    /// MSGR-READ: high-level helper for the UI "the user opened a chat with
-    /// the peer". Fetches the cursor (MAX lxmf_timestamp_f64 from the inbox for
-    /// the peer) and sends the read receipt. Empty inbox ⇒ no-op (nothing to "read").
-    /// Hides the cursor mechanics from Kotlin (the UI just says "opened the chat").
+    /// MSGR-READ: high-level helper for the UI "the user has the chat with
+    /// the peer on screen". TASK-427: first marks every incoming row of the
+    /// peer read in the store, so the mark survives a restart whatever the
+    /// "Read receipts" setting; then, with `send_receipt`, sends the receipt
+    /// up to the cursor (MAX lxmf_timestamp_f64 from the inbox for the peer).
+    /// Empty inbox ⇒ no receipt (nothing to acknowledge). One export rather
+    /// than two: one store open serves the mark and the cursor, and Kotlin
+    /// says one fact, not two calls whose order matters.
     pub async fn mark_chat_read(
         &self,
         identity: String,
         peer_hash_hex: String,
+        send_receipt: bool,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
         let store_path = self.store_path(&identity)?;
         let dek = self.dek_unlocked()?;
-        // TASK-305: the open and the read run off the async worker.
+        // TASK-305: the open, the write and the read run off the async worker.
         let cursor = tokio::task::spawn_blocking(move || {
             min_store::Store::open(&store_path, dek)
-                .and_then(|store| store.inbox_max_lxmf_timestamp(peer_hash))
+                .and_then(|store| {
+                    store.inbox_mark_peer_read(peer_hash)?;
+                    store.inbox_max_lxmf_timestamp(peer_hash)
+                })
                 .map_err(|e| FfiError::Store(e.to_string()))
         })
         .await
         .map_err(|e| FfiError::Io(format!("mark_chat_read join: {e}")))??;
-        let Some(read_to_f64) = cursor else {
-            return Ok(()); // an empty inbox from the peer — nothing to acknowledge
+        let Some(read_to_f64) = cursor.filter(|_| send_receipt) else {
+            return Ok(()); // receipts off, or nothing from the peer to acknowledge
         };
         self.dispatch_command(CoreCommand::SendReadReceipt {
             peer_hash,

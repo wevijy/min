@@ -31,6 +31,35 @@ fn mark_read_flips_flag() {
     assert!(store.inbox_list(1).unwrap()[0].read);
 }
 
+/// TASK-427: the chat mark covers every row of the peer, only of the peer,
+/// and a row stored after it is unread again.
+#[test]
+fn mark_peer_read_covers_the_peer_only() {
+    let store = Store::open_in_memory().unwrap();
+    let (anya, misha) = ([1; ADDRESS_LEN], [2; ADDRESS_LEN]);
+    for ms in [1000, 1001, 1002] {
+        store.inbox_insert(anya, None, b"a", ms).unwrap();
+    }
+    store.inbox_insert(misha, None, b"m", 1003).unwrap();
+    let unread = |s: &Store, peer| {
+        s.inbox_list(10)
+            .unwrap()
+            .iter()
+            .filter(|e| e.from_hash == peer && !e.read)
+            .count()
+    };
+    assert_eq!(store.inbox_mark_peer_read(anya).unwrap(), 3);
+    assert_eq!(unread(&store, anya), 0);
+    assert_eq!(unread(&store, misha), 1, "another peer's row was marked");
+    assert_eq!(
+        store.inbox_mark_peer_read(anya).unwrap(),
+        0,
+        "a repeat changes nothing"
+    );
+    store.inbox_insert(anya, None, b"new", 1004).unwrap();
+    assert_eq!(unread(&store, anya), 1, "a new row after the mark");
+}
+
 // ── PROD-STORE-TX (atomic insert_full) ─────────────────────────────
 
 /// `inbox_insert_full` writes all derived fields in one INSERT, and they
