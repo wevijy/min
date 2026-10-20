@@ -183,10 +183,16 @@ async fn a_stopped_listener_restarts_on_the_same_port() {
     const RESTARTS: usize = 5;
     let stand = stand();
     let api = &*stand.api;
-    let addr = tokio::time::timeout(START_LIMIT, start(api))
-        .await
-        .expect("first start timed out")
-        .expect("first start");
+    // Not `LISTEN_ADDR`: between a stop and the next start an ephemeral
+    // port is anyone's (TASK-412, see `free_port`).
+    let listen = SocketAddr::from(([127, 0, 0, 1], free_port())).to_string();
+    let addr = tokio::time::timeout(
+        START_LIMIT,
+        api.start_listen("alice".into(), listen, "delivery".into()),
+    )
+    .await
+    .expect("first start timed out")
+    .expect("first start");
     for cycle in 1..=RESTARTS {
         api.stop().await.expect("stop");
         let restarted = tokio::time::timeout(
@@ -239,11 +245,34 @@ fn transport_tasks() -> usize {
         .num_alive_tasks()
 }
 
+/// Lowest port [`free_port`] picks: above the privileged range.
+const FIXED_PORT_FLOOR: u16 = 1024;
+/// Picks [`free_port`] tries before giving up.
+const PORT_PICKS: usize = 64;
+
+/// A port that is free now and that the kernel hands to no one by itself
+/// (TASK-412). A `bind(0)` port comes from the ephemeral range, and once
+/// the probe lets it go, any `bind(0)` or outgoing `connect` of another
+/// process may get it: a foreign listener then reads as `bound`, a restart
+/// or the start's own bind fails with `AddrInUse`. Measured with a foreign
+/// `bind(0)` churn: 36 of 40 iterations of this file red. A port below
+/// `ip_local_port_range` is taken only by an explicit bind.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|probe| probe.local_addr())
-        .expect("free port")
-        .port()
+    let ephemeral_low = ephemeral_port_low();
+    (0..PORT_PICKS)
+        .map(|_| rand::random_range(FIXED_PORT_FLOOR..ephemeral_low))
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("no free port below the ephemeral range")
+}
+
+/// The low end of the kernel's ephemeral port range.
+fn ephemeral_port_low() -> u16 {
+    std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .expect("ip_local_port_range")
+        .split_whitespace()
+        .next()
+        .and_then(|low| low.parse().ok())
+        .expect("ip_local_port_range low end")
 }
 
 /// `true` while a listener holds any of `addrs`: our own bind fails with
@@ -324,6 +353,10 @@ struct Reading {
     loop_tasks: usize,
     transport_tasks: usize,
     bound: bool,
+    /// Who holds the ports of `addrs`, whoever it is: names the holder when
+    /// `bound` reads true. Read only through `Debug`, in failure messages.
+    #[allow(dead_code)]
+    holders: Vec<String>,
 }
 
 fn reading(api: &NodeApi, addrs: &[SocketAddr]) -> Reading {
@@ -334,7 +367,40 @@ fn reading(api: &NodeApi, addrs: &[SocketAddr]) -> Reading {
         loop_tasks: loop_tasks(api),
         transport_tasks: transport_tasks(),
         bound: bound(addrs),
+        holders: port_holders(addrs),
     }
+}
+
+/// Every socket on the machine whose local port is one of `addrs`' ports, as
+/// `state local remote own`: `own` is whether this process holds it. The
+/// `bound` probe sees a port held by anyone; this tells ours from a foreign
+/// one (TASK-412).
+fn port_holders(addrs: &[SocketAddr]) -> Vec<String> {
+    let own = own_socket_inodes();
+    let ports: Vec<String> = addrs.iter().map(|a| format!(":{:04X}", a.port())).collect();
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|table| std::fs::read_to_string(table).ok())
+        .flat_map(|table| {
+            table
+                .lines()
+                .skip(1)
+                .filter_map(|line| {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    let hit = cols.len() > 9 && ports.iter().any(|p| cols[1].ends_with(p.as_str()));
+                    hit.then(|| {
+                        format!(
+                            "st={} local={} remote={} own={}",
+                            cols[3],
+                            cols[1],
+                            cols[2],
+                            own.contains(cols[9])
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Time until nothing of a start is left: no context, no loop, no
