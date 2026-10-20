@@ -7,8 +7,16 @@
 //!   - an edit lives [`HELD_EDIT_TTL_MS`] from its message's stamp (or from
 //!     now, when the stamp is later), no longer than a storage node keeps the
 //!     message; an edit of a stamp already outside that window is not held;
-//!   - [`HELD_EDITS_PER_PEER`] per peer and [`HELD_EDITS_TOTAL`] in all; the
-//!     rows held longest ago go first.
+//!   - [`HELD_EDITS_PER_PEER`] per peer: the peer's row held longest ago
+//!     goes first;
+//!   - [`HELD_EDITS_TOTAL`] in all: a row goes from the peer holding the
+//!     most, so many identities of one row each cannot push out a contact's
+//!     row. Among peers holding equally many, the one that began holding last
+//!     loses its oldest row: who held first keeps.
+//!
+//! `held_at_ms` is when the message's first edit was held; a later edit of
+//! it replaces the text (LWW by stamp) but not that time, so resending an
+//! edit does not move a row away from eviction.
 //!
 //! The ephemeral and retention ticks call [`Store::held_edits_gc`]. An edit
 //! carries no timer of its own; once its message comes it lives in the
@@ -65,7 +73,7 @@ impl Store {
              (peer, lxmf_ts, edit_ts, edit_content, held_at_ms, expires_at_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT (peer, lxmf_ts) DO UPDATE SET edit_ts = excluded.edit_ts, \
-             edit_content = excluded.edit_content, held_at_ms = excluded.held_at_ms \
+             edit_content = excluded.edit_content \
              WHERE excluded.edit_ts > edit_ts",
             params![&peer[..], lxmf_ts, edit_ts, sealed, now_ms, expires_at_ms],
         )?;
@@ -99,42 +107,53 @@ impl Store {
     }
 
     /// The edit held for the peer's message stamped `lxmf_ts`, resealed for
-    /// its inbox row: `(edit_content, edit_at_ms, edit_ts)`. The held row
-    /// stays until the message is stored.
+    /// its inbox row: `(edit_content, edit_ts)`. The held row stays until
+    /// the message is stored.
     pub(crate) fn held_edit_for_inbox(
         &self,
         peer: [u8; ADDRESS_LEN],
         lxmf_ts: f64,
-    ) -> Result<Option<(Vec<u8>, i64, f64)>> {
-        let row: Option<(Vec<u8>, i64, f64)> = self
+    ) -> Result<Option<(Vec<u8>, f64)>> {
+        let row: Option<(Vec<u8>, f64)> = self
             .conn
             .query_row(
-                "SELECT edit_content, held_at_ms, edit_ts FROM direct_held_edits \
+                "SELECT edit_content, edit_ts FROM direct_held_edits \
                  WHERE peer = ?1 AND lxmf_ts = ?2",
                 params![&peer[..], lxmf_ts],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some((sealed, at, edit_ts)) = row else {
+        let Some((sealed, edit_ts)) = row else {
             return Ok(None);
         };
         let plain = self.open_col(cells::DIRECT_HELD_EDIT_CONTENT, &sealed)?;
         Ok(Some((
             self.seal_col(cells::INBOX_EDIT_CONTENT, &plain)?,
-            at,
             edit_ts,
         )))
     }
 }
 
-/// Keep the [`HELD_EDITS_TOTAL`] edits held most recently.
+/// Bring the table down to [`HELD_EDITS_TOTAL`] rows, one row at a time
+/// from the peer holding the most (module doc). Returns the rows deleted.
 fn trim_total(conn: &rusqlite::Connection) -> Result<usize> {
-    Ok(conn.execute(
-        "DELETE FROM direct_held_edits WHERE (peer, lxmf_ts) IN ( \
-           SELECT peer, lxmf_ts FROM direct_held_edits \
-           ORDER BY held_at_ms DESC, peer DESC, lxmf_ts DESC LIMIT -1 OFFSET ?1)",
-        params![HELD_EDITS_TOTAL as i64],
-    )?)
+    let mut deleted = 0;
+    loop {
+        let rows: i64 =
+            conn.query_row("SELECT COUNT(*) FROM direct_held_edits", [], |r| r.get(0))?;
+        if rows <= HELD_EDITS_TOTAL as i64 {
+            return Ok(deleted);
+        }
+        deleted += conn.execute(
+            "DELETE FROM direct_held_edits WHERE (peer, lxmf_ts) = ( \
+               SELECT h.peer, h.lxmf_ts FROM direct_held_edits h \
+               JOIN (SELECT peer, COUNT(*) AS n, MIN(held_at_ms) AS first \
+                     FROM direct_held_edits GROUP BY peer) c ON c.peer = h.peer \
+               ORDER BY c.n DESC, c.first DESC, c.peer DESC, h.held_at_ms, h.lxmf_ts \
+               LIMIT 1)",
+            [],
+        )?;
+    }
 }
 
 #[cfg(test)]

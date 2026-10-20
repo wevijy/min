@@ -318,7 +318,7 @@ mod tests {
         arrives(&s, peer, 5.0).expect("stored");
         assert_eq!(
             s.inbox_edit_of(peer, 5.0).unwrap(),
-            Some((b"second".to_vec(), 100))
+            Some((b"second".to_vec(), 900))
         );
         assert_eq!(held(&s), 0, "the held edit is used up");
         assert_eq!(
@@ -427,7 +427,7 @@ mod tests {
         arrives(&s, peer, 9.0).expect("stored");
         assert_eq!(
             s.inbox_edit_of(peer, 9.0).unwrap(),
-            Some(("позже".as_bytes().to_vec(), 200))
+            Some(("позже".as_bytes().to_vec(), 900))
         );
         drop(s);
         let _ = std::fs::remove_file(&path);

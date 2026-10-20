@@ -16,8 +16,9 @@
 --     stamp is later) plus `HELD_EDIT_TTL_MS`, no longer than a storage node
 --     keeps it; the ephemeral and retention ticks delete expired rows, and an
 --     edit of a stamp already outside that window is not held at all;
---   - `HELD_EDITS_PER_PEER` and `HELD_EDITS_TOTAL` rows at most; the rows
---     held longest ago (`held_at_ms`) go first.
+--   - `HELD_EDITS_PER_PEER` and `HELD_EDITS_TOTAL` rows at most
+--     (`min_store::held_edits` says which row goes); `held_at_ms` is when
+--     the message's first edit was held.
 -- Erasing the message, or forgetting its peer, erases its held edit.
 --
 -- No address-width literal here (`ADDRESS_LEN_AT_MIGRATION_*`).

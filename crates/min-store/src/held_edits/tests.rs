@@ -46,18 +46,83 @@ fn the_per_peer_cap_drops_the_edit_held_longest_ago() {
     assert!(holds(&s, p, first + 1.0));
 }
 
-/// Many peers together stop at the total cap; the edit held longest ago goes.
+fn held_by(s: &Store, p: [u8; ADDRESS_LEN]) -> i64 {
+    s.conn
+        .query_row(
+            "SELECT COUNT(*) FROM direct_held_edits WHERE peer = ?1",
+            params![&p[..]],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Over the total cap, a row goes from the peer holding the most, its
+/// oldest first: many identities of one row each do not push out a
+/// contact's one row. Once all hold one, who began holding last loses.
 #[test]
-fn the_total_cap_drops_the_edit_held_longest_ago() {
+fn many_identities_of_one_row_push_out_the_fattest_not_a_contact() {
     let s = Store::open_in_memory().unwrap();
     let ts = stamp(1_000);
-    for i in 0..=HELD_EDITS_TOTAL as u16 {
-        edit(&s, peer(i), ts, NOW + i as i64);
+    let contact = peer(0);
+    let fat = peer(1);
+    let fat_rows = 10;
+    edit(&s, contact, ts, NOW);
+    for i in 0..fat_rows {
+        edit(&s, fat, ts + i as f64, NOW + 1 + i);
+    }
+    let sybil = |i: usize| peer(2 + i as u16);
+    let room = HELD_EDITS_TOTAL - 1 - fat_rows as usize;
+    for i in 0..room {
+        edit(&s, sybil(i), ts, NOW + 100 + i as i64);
     }
     assert_eq!(s.held_edits_count().unwrap(), HELD_EDITS_TOTAL);
-    assert!(!holds(&s, peer(0), ts), "the oldest went");
-    assert!(holds(&s, peer(1), ts));
-    assert!(holds(&s, peer(HELD_EDITS_TOTAL as u16), ts));
+
+    let over = 4;
+    for i in room..room + over {
+        edit(&s, sybil(i), ts, NOW + 100 + i as i64);
+    }
+    assert_eq!(s.held_edits_count().unwrap(), HELD_EDITS_TOTAL);
+    assert!(holds(&s, contact, ts), "the contact keeps its row");
+    assert_eq!(held_by(&s, fat), fat_rows - over as i64, "the fattest paid");
+    assert!(!holds(&s, fat, ts), "its oldest went first");
+    assert!(holds(&s, fat, ts + over as f64));
+    assert!(holds(&s, sybil(room + over - 1), ts));
+
+    // Drain the fat peer down to one row; from then on all hold one, and
+    // the newest identity is the one that loses.
+    let more = fat_rows as usize - over - 1;
+    for i in room + over..room + over + more {
+        edit(&s, sybil(i), ts, NOW + 100 + i as i64);
+    }
+    assert_eq!(held_by(&s, fat), 1);
+    let last = room + over + more;
+    edit(&s, sybil(last), ts, NOW + 100 + last as i64);
+    assert_eq!(s.held_edits_count().unwrap(), HELD_EDITS_TOTAL);
+    assert!(holds(&s, contact, ts), "who held first keeps");
+    assert_eq!(held_by(&s, fat), 1);
+    assert!(!holds(&s, sybil(last), ts), "the newest identity lost");
+}
+
+/// A later edit of a held message replaces its text but not the time it
+/// was first held, so resending cannot move a row away from eviction.
+#[test]
+fn a_repeated_edit_does_not_move_held_at_ms() {
+    let s = Store::open_in_memory().unwrap();
+    let p = peer(4);
+    let ts = stamp(1_000);
+    s.inbox_set_edit(p, ts, b"first", ts + 1.0, NOW).unwrap();
+    s.inbox_set_edit(p, ts, b"second", ts + 2.0, NOW + 500)
+        .unwrap();
+    let (held_at, content): (i64, Vec<u8>) = s
+        .conn
+        .query_row(
+            "SELECT held_at_ms, edit_content FROM direct_held_edits WHERE peer = ?1",
+            params![&p[..]],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(held_at, NOW, "the first hold's time stays");
+    assert_eq!(content, b"second", "the later edit by stamp is the text");
 }
 
 /// A held edit goes when its time, counted from the message's stamp, runs

@@ -344,8 +344,9 @@ impl Store {
                 a.reply_to.map(|r| r.lxmf_ts),
                 a.reply_to.map(|r| r.mine),
                 held.as_ref().map(|h| &h.0),
+                // Applied now, with the message.
+                held.as_ref().map(|_| a.received_at_ms),
                 held.as_ref().map(|h| h.1),
-                held.as_ref().map(|h| h.2),
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
