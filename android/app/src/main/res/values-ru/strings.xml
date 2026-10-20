@@ -805,6 +805,26 @@
     <string name="file_saved">Сохранено в «Загрузки/Min»</string>
     <string name="file_not_saved">Не удалось сохранить файл</string>
     <string name="file_no_app">Нет приложения, которое откроет этот файл</string>
+    <!-- TASK-420 (b): a received APK is installed by Min. -->
+    <string name="apk_permission_title">Установка приложений из Min</string>
+    <string name="apk_permission_body">Чтобы установить %1$s, разрешите Min устанавливать приложения. В открывшихся настройках включите «Разрешить установку из этого источника» и вернитесь.</string>
+    <string name="apk_permission_refused">Min всё ещё не может устанавливать приложения. Без этого разрешения %1$s не установится.</string>
+    <string name="apk_permission_open">Открыть настройки</string>
+    <string name="apk_cancel">Отмена</string>
+    <string name="apk_writing_title">Подготовка к установке</string>
+    <string name="apk_writing_body">Передаём %1$s установщику: %2$d%%</string>
+    <string name="apk_writing_done">Ждём системный установщик…</string>
+    <string name="apk_installed">Приложение установлено</string>
+    <string name="apk_failed_title">Не установлено</string>
+    <string name="apk_failed_locked">Min слишком долго был в фоне и закрыл хранилище. Откройте файл ещё раз.</string>
+    <string name="apk_failed_read">Не удалось прочитать файл. Попробуйте ещё раз.</string>
+    <string name="apk_failed_write">Не удалось передать файл установщику. Проверьте свободное место и попробуйте ещё раз.</string>
+    <string name="apk_failed_conflict">Это приложение уже установлено, но подписано другим автором. Android не даст его заменить.</string>
+    <string name="apk_failed_invalid">Этот файл не приложение или он повреждён.</string>
+    <string name="apk_failed_storage">Не хватает места для установки.</string>
+    <string name="apk_failed_incompatible">Это приложение не подходит для этого устройства.</string>
+    <string name="apk_failed_installer">Android отказал в установке.</string>
+    <string name="apk_ok">Понятно</string>
     <string name="video_play">Воспроизвести</string>
     <string name="video_pause">Пауза</string>
     <string name="video_close">Закрыть плеер</string>

@@ -49,6 +49,11 @@
     <!-- ONBOARD-1-NFC: business-card exchange by tap. Beam (NDEF push) was removed in
          API 34 ⇒ there is one live path — HCE + reader mode. -->
     <uses-permission android:name="android.permission.NFC" />
+    <!-- TASK-420 (b), the decision of 2026-10-20: a received APK is
+         installed by Min through a PackageInstaller session, so the decrypted
+         bytes never land on disk. The user turns it on per app, in the system
+         "Install unknown apps" switch, the first time. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- UX-C: the camera is needed ONLY to scan a contact QR; pasting hex by hand
          works without it → required=false (Play does not filter devices out). -->
@@ -154,7 +159,13 @@
              a reference from code. `androidx.profileinstaller` is only on the
              RUNTIME classpath (transitively), while lint resolves against COMPILE — and
              does not find the class. That the removal works is visible in the result: the
-             merged manifest has zero receivers. -->
+             merged manifest has only Min's own receivers. -->
+        <!-- TASK-420 (b): the installer's answer to a committed session. Not
+             exported: only Min's own PendingIntent reaches it. -->
+        <receiver
+            android:name=".service.ApkInstallReceiver"
+            android:exported="false" />
+
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
             tools:node="remove"

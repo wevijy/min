@@ -12,6 +12,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,11 +23,14 @@ import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
 import org.min.android.recovery.RecoverySession
 import org.min.android.security.AppLockVault
+import org.min.android.security.DekHold
 import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
+import org.min.android.service.ApkInstall
 import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
+import org.min.android.service.PlatformInstallSessions
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
 import org.min.android.store.InterfaceStore
@@ -88,7 +92,9 @@ class MinApp : Application() {
                     // the zeroing Mutex is sync, the command send is sync, both fast. No
                     // FFI errors are silenced here — the zeroing has already happened (or no-op
                     // if nodeApi was never instantiated).
-                    lockNodeDekAsync()
+                    // TASK-420 (b): the one exception — an APK being written into the
+                    // installer holds the key until the write ends (time-limited, [DekHold]).
+                    dekHold.lockOrDefer()
                     // TASK-415 security review: behind the app lock nothing of a
                     // voice stays decrypted in the process while the DEK is locked.
                     // Without the lock a clip keeps playing in the background.
@@ -231,6 +237,27 @@ class MinApp : Application() {
         }
     }
 
+    /** TASK-420 (b): defers [lockNodeDekAsync] while an APK is written into the installer. */
+    val dekHold: DekHold by lazy { DekHold(sec9Scope) { lockNodeDekAsync() } }
+
+    /** The last [unlockNodeDekAsync]; a reader right after a return to the foreground waits for it. */
+    @Volatile
+    private var dekUnlock: Job? = null
+
+    /** TASK-420 (b): a received APK is installed by Min itself. */
+    val apkInstall: ApkInstall by lazy {
+        ApkInstall(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            canInstall = { packageManager.canRequestPackageInstalls() },
+            sessions = PlatformInstallSessions(this),
+            read = { file, offset, len ->
+                nodeRepository.fileRead(file.identity, file.fileIdHex, offset.toULong(), len.toULong())
+            },
+            hold = dekHold,
+            awaitUnlock = { dekUnlock?.join() },
+        )
+    }
+
     /**
      * SEC-9: restore the DEK heap copy and unlock the live Store.
      * Called from LockGate `onUnlocked` after a successful PIN/biometric.
@@ -244,7 +271,9 @@ class MinApp : Application() {
             dek.fill(0)
             return
         }
-        sec9Scope.launch {
+        // TASK-420 (b): the UI is back, so a lock owed to the background is void.
+        dekHold.onUnlocked()
+        dekUnlock = sec9Scope.launch {
             // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: a single zeroing point
             // for ALL callers (MainActivity ×2, RecoveryGateScreen) — the call
             // itself is not suspend (only launch), so zeroing at the call site would race

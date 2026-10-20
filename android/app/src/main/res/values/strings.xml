@@ -793,6 +793,26 @@
     <string name="file_saved">Saved to Downloads/Min</string>
     <string name="file_not_saved">Could not save the file</string>
     <string name="file_no_app">No app here opens this file</string>
+    <!-- TASK-420 (b): a received APK is installed by Min. -->
+    <string name="apk_permission_title">Install apps from Min</string>
+    <string name="apk_permission_body">To install %1$s, allow Min to install apps. In the settings that open, turn on “Allow from this source”, then come back.</string>
+    <string name="apk_permission_refused">Min still cannot install apps. Without the switch, %1$s will not be installed.</string>
+    <string name="apk_permission_open">Open settings</string>
+    <string name="apk_cancel">Cancel</string>
+    <string name="apk_writing_title">Preparing to install</string>
+    <string name="apk_writing_body">Handing %1$s to the installer: %2$d%%</string>
+    <string name="apk_writing_done">Waiting for the system installer…</string>
+    <string name="apk_installed">App installed</string>
+    <string name="apk_failed_title">Not installed</string>
+    <string name="apk_failed_locked">Min stayed in the background too long and locked its storage. Open the file again.</string>
+    <string name="apk_failed_read">Could not read the file. Try again.</string>
+    <string name="apk_failed_write">Could not hand the file to the installer. Check free space and try again.</string>
+    <string name="apk_failed_conflict">This app is already installed, signed by someone else. Android does not let it be replaced.</string>
+    <string name="apk_failed_invalid">This file is not an app, or it is damaged.</string>
+    <string name="apk_failed_storage">There is not enough space to install the app.</string>
+    <string name="apk_failed_incompatible">This app is not made for this device.</string>
+    <string name="apk_failed_installer">Android refused to install the app.</string>
+    <string name="apk_ok">OK</string>
     <string name="video_play">Play</string>
     <string name="video_pause">Pause</string>
     <string name="video_close">Close the player</string>

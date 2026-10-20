@@ -369,5 +369,7 @@ fun MinNavGraph(
         RosterInviteDialog(rootNodeVm)
         // TASK-361: a peer's request for a pair bug report.
         org.min.android.ui.about.DiagPairDialog(rootNodeVm)
+        // TASK-420 (b): the install of a received APK, across the trip to the system switch.
+        org.min.android.ui.chat.ApkInstallDialog(org.min.android.MinApp.from(rootActivity).apkInstall)
     }
 }

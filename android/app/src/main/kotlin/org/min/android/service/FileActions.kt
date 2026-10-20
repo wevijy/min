@@ -115,9 +115,18 @@ class FileActions internal constructor(
         return freed
     }
 
-    /** `ACTION_VIEW` of the file as a virtual file; `null` when unknown. */
+    /**
+     * `ACTION_VIEW` of the file as a virtual file; `null` when unknown.
+     * TASK-420 (b): an APK is installed by Min instead ([ApkInstall]), and
+     * the answer is `null` too.
+     */
     suspend fun openIntent(fileIdHex: String): Intent? {
+        val identity = app.activeIdentity ?: return null
         val (uri, meta) = proxyUri(fileIdHex) ?: return null
+        if (isApk(meta.name, meta.mime)) {
+            app.apkInstall.start(ApkFile(identity, fileIdHex, meta.name, meta.size.toLong()))
+            return null
+        }
         return Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, meta.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
