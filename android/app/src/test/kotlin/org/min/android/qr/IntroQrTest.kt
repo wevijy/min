@@ -104,6 +104,35 @@ class IntroQrTest {
         assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
     }
 
+    /** TASK-414 shrank the chunk to 420 B; a phone on the build before shows 15 frames of 500 B. */
+    @Test
+    fun frames_of_the_previous_build_with_500_byte_chunks_still_assemble() {
+        val card = card(11)
+        val chunks = card.toList().chunked(500).map { it.toByteArray() }
+        assertEquals("frames of the previous build", 15, chunks.size)
+        val digest = IntroQr.digestOf(card)
+        val frames = chunks.mapIndexed { i, c -> IntroQr.encode(IntroQr.Frame(chunks.size, i, digest, c)) }
+        val done = collect(IntroQrAssembler(), frames)
+        assertTrue("not complete: $done", done is IntroQrAssembler.Offer.Complete)
+        assertArrayEquals(card, (done as IntroQrAssembler.Offer.Complete).card)
+    }
+
+    /**
+     * TASK-414: at 420 B the largest card takes 17 frames and leaves 18 B
+     * spare, so a card that grows by a kilobyte must still split and
+     * assemble, not throw on the screen that shows it.
+     */
+    @Test
+    fun a_card_a_kilobyte_larger_than_today_still_fits() {
+        assertEquals("frames of the largest card", 17, IntroQr.frames(card(12)).size)
+        val grown = card(13, 7058 + 64 + 1000)
+        val frames = IntroQr.frames(grown)
+        assertTrue("${frames.size} frames", frames.size <= IntroQr.MAX_FRAMES)
+        val done = collect(IntroQrAssembler(), frames.shuffled(Random(14)))
+        assertTrue("not complete: $done", done is IntroQrAssembler.Offer.Complete)
+        assertArrayEquals(grown, (done as IntroQrAssembler.Offer.Complete).card)
+    }
+
     /**
      * TASK-396 follow-up (security review): one "in person" scan must not
      * verify a card spliced from two. Frames of another card carry its own
@@ -162,16 +191,16 @@ class IntroQrTest {
      * The instrument the screen depends on: the encoder picks the
      * alphanumeric mode, the frame decodes back to itself through zxing, and
      * its version is read off the encoder. The ceiling is pre-registered:
-     * version 25 at level H (117 modules, TASK-397: the logo needs H),
-     * 5 px per module on a 640 px image.
+     * version 23 at level H (109 modules, TASK-397: the logo needs H;
+     * TASK-414: 420 B frames), 5 px per module on a 640 px image.
      */
     @Test
-    fun a_frame_survives_zxing_and_stays_within_version_25_at_level_h() {
+    fun a_frame_survives_zxing_and_stays_within_version_23_at_level_h() {
         val frames = IntroQr.frames(card(8))
         for (f in frames) {
             val code = Encoder.encode(f, ErrorCorrectionLevel.H)
             assertEquals(Mode.ALPHANUMERIC, code.mode)
-            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 25)
+            assertTrue("version ${code.version.versionNumber} of ${f.length} characters", code.version.versionNumber <= 23)
         }
         val size = 640
         val matrix = QRCodeWriter().encode(frames[0], BarcodeFormat.QR_CODE, size, size)

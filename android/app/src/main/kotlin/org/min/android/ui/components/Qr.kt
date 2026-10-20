@@ -52,8 +52,8 @@ const val QR_FRAME_INTERVAL_MS = 200L
  * A loop of QR frames (a contact card split by `IntroQr`), in the branded
  * look of TASK-397 ([brandedQrPixels], level H). Each frame is rasterized
  * once, off the main thread, and joins the loop as soon as it is ready, so
- * the first frame shows without waiting for all 15. RGB_565: the raster has
- * no alpha, and 15 frames at 640 px cost half of ARGB_8888 (~12 MB, what 8
+ * the first frame shows without waiting for all 17. RGB_565: the raster has
+ * no alpha, and 17 frames at 640 px cost half of ARGB_8888 (~14 MB, what 8
  * plain frames cost before). [onShown] hears the index of the frame on
  * screen (TASK-396: the frame dots).
  */

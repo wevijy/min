@@ -23,20 +23,25 @@ object IntroQr {
     const val PREFIX = "MINC1:"
 
     /**
-     * Card bytes per frame: keeps a frame within QR version 25 at level H,
-     * which the logo in the middle needs (TASK-397). The largest card is 15
-     * frames; at 900 B and level L it was 8.
+     * Card bytes per frame: keeps a frame within QR version 23 at level H,
+     * which the logo in the middle needs (TASK-397). The largest card is 17
+     * frames (TASK-414, on trial: a module 7 % larger than at 500 B and
+     * version 25, a loop of 3.4 s instead of 3); at 900 B and level L it was 8.
      */
-    const val CHUNK_BYTES = 500
+    const val CHUNK_BYTES = 420
 
-    /** The largest chunk [parse] accepts: frames of builds before TASK-397 carried 900 B. */
+    /** The largest chunk [parse] accepts: frames of builds before TASK-397 carried 900 B, before TASK-414 500 B. */
     const val MAX_CHUNK_BYTES = 900
 
     /** Bytes of SHA-256 that name a card. */
     const val DIGEST_LEN = 8
 
-    /** Frames per card at most; the largest card is 15. */
-    const val MAX_FRAMES = 16
+    /**
+     * Frames per card at most. The largest card is 17 at [CHUNK_BYTES] and
+     * leaves 18 B spare, so the cap keeps room for a card that grows
+     * (24 frames hold 10080 B) instead of [frames] throwing on it.
+     */
+    const val MAX_FRAMES = 24
 
     private const val HEADER_LEN = 2 + DIGEST_LEN
 
