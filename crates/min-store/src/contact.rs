@@ -8,6 +8,8 @@
 //! - `proof_index` rows cascade automatically via FK ON DELETE CASCADE
 //!   (`PRAGMA foreign_keys = ON` is set in `Store::open`)
 //! - `known_destinations` row WHERE dest_hash = peer_hash (path metadata)
+//! - `direct_held_edits` rows WHERE peer = peer_hash (TASK-436: edits that
+//!   came before their message)
 //!
 //! NOT in scope of this method (separate concern):
 //! - `mls_state`: keyed by `credential_pk` (Ed25519 pubkey 32B), not
@@ -67,6 +69,11 @@ impl Store {
         // `prekey_wanted_gc`.
         tx.execute(
             "DELETE FROM prekey_wanted WHERE dest_hash = ?",
+            params![peer_hash.as_slice()],
+        )?;
+        // TASK-436: the peer's edits held for messages not here yet.
+        tx.execute(
+            "DELETE FROM direct_held_edits WHERE peer = ?",
             params![peer_hash.as_slice()],
         )?;
         tx.commit()?;

@@ -14052,3 +14052,171 @@ mod first_contact_a4_gate_tests {
         );
     }
 }
+
+/// TASK-436: the edits of one message travel by the pair channel and by the
+/// storage node (TASK-432), so they arrive out of order, and an edit may
+/// arrive before the message. Both paths end in
+/// `emit_lxmf_or_apply_receipt`, which these tests drive.
+mod edit_order_recv_tests {
+    use super::*;
+    use crate::LxmfOutcome;
+    use min_store::inbox::InboxInsertFull;
+
+    const MSG_TS: f64 = 5.0;
+
+    fn delivery_hash(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        Destination::single_input(&id.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
+    }
+
+    struct Chat {
+        me: PrivateIdentity,
+        bob: PrivateIdentity,
+        store: min_store::Store,
+        sink: Option<EventSink>,
+        events: mpsc::Receiver<NodeEvent>,
+        clock: Clock,
+    }
+
+    impl Chat {
+        /// The chat with Bob, his message 5.0 not here yet. The wall clock
+        /// moves on between receives, so the order of arrival is the order
+        /// of this device's time.
+        fn new() -> Self {
+            let (tx, events) = mpsc::channel::<NodeEvent>(16);
+            Self {
+                me: PrivateIdentity::generate(),
+                bob: PrivateIdentity::generate(),
+                store: min_store::Store::open_in_memory().unwrap(),
+                sink: Some(EventSink::test(tx)),
+                events,
+                clock: Clock::virtual_paused(1_700_000_000_000),
+            }
+        }
+
+        fn to_me(&self) -> [u8; ADDRESS_LEN] {
+            delivery_hash(&self.me)
+        }
+
+        async fn receive(&self, wire: &[u8]) {
+            let parsed = min_lxmf::parse(wire).expect("parse");
+            emit_lxmf_or_apply_receipt(
+                self.clock,
+                &self.sink,
+                &self.store,
+                &self.me,
+                LxmfOutcome::from_parsed(parsed, true),
+            );
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        }
+
+        /// Bob's edit of his message, stamped `edit_ts` by his clock.
+        async fn edit(&self, edit_ts: f64, text: &str) {
+            let wire = min_lxmf::build_edit_message(&self.bob, self.to_me(), edit_ts, MSG_TS, text);
+            self.receive(&wire).await;
+        }
+
+        /// Bob's message arrives: stored as the receive path stores it,
+        /// then handed on as the receive path hands it on.
+        async fn message(&self) {
+            let at = self.clock.unix_ms_i64();
+            self.store
+                .inbox_insert_full(InboxInsertFull {
+                    from_hash: delivery_hash(&self.bob),
+                    title: None,
+                    content: b"original",
+                    received_at_ms: at,
+                    expires_at_ms: None,
+                    reply_to: None,
+                    reply_quote: None,
+                    lxmf_timestamp_f64: Some(MSG_TS),
+                    image_bytes: None,
+                    image_type: None,
+                    file_name: None,
+                    file_bytes: None,
+                    msg_hash: None,
+                    file_id: None,
+                    voice: false,
+                })
+                .unwrap()
+                .expect("stored");
+            let wire = min_lxmf::build(&self.bob, self.to_me(), MSG_TS, b"original");
+            self.receive(&wire).await;
+        }
+
+        /// The text the chat shows for Bob's message after a reload.
+        fn shown(&self) -> String {
+            let row = self
+                .store
+                .inbox_list(10)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.lxmf_timestamp_f64 == Some(MSG_TS))
+                .expect("the message is stored");
+            String::from_utf8(row.edit_content.unwrap_or(row.content)).unwrap()
+        }
+
+        /// The text the live chat shows: the last edit it was told was
+        /// applied (count > 0), else the received text.
+        fn shown_live(&mut self) -> Option<String> {
+            let mut text = None;
+            while let Ok(ev) = self.events.try_recv() {
+                match ev {
+                    NodeEvent::LxmfReceived { content, .. } => {
+                        text = Some(String::from_utf8(content).unwrap())
+                    }
+                    NodeEvent::EditApplied {
+                        new_content, count, ..
+                    } if count > 0 => text = Some(String::from_utf8(new_content).unwrap()),
+                    _ => {}
+                }
+            }
+            text
+        }
+    }
+
+    /// Control: edits in the order they were made end on the later one.
+    #[tokio::test(start_paused = true)]
+    async fn edits_in_order_end_on_the_later() {
+        let mut chat = Chat::new();
+        chat.message().await;
+        chat.edit(10.0, "first").await;
+        chat.edit(11.0, "second").await;
+        assert_eq!(chat.shown(), "second");
+        assert_eq!(chat.shown_live().as_deref(), Some("second"));
+    }
+
+    /// AC#1: the later edit came first; the earlier one, arriving after
+    /// it, does not undo it.
+    #[tokio::test(start_paused = true)]
+    async fn the_later_edit_wins_though_it_came_first() {
+        let mut chat = Chat::new();
+        chat.message().await;
+        chat.edit(11.0, "second").await;
+        chat.edit(10.0, "first").await;
+        assert_eq!(chat.shown(), "second");
+        assert_eq!(chat.shown_live().as_deref(), Some("second"));
+    }
+
+    /// AC#2: the edit outran its message; the message shows edited.
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_before_its_message_shows_when_it_comes() {
+        let mut chat = Chat::new();
+        chat.edit(10.0, "edited").await;
+        chat.message().await;
+        assert_eq!(chat.shown(), "edited");
+        assert_eq!(chat.shown_live().as_deref(), Some("edited"));
+    }
+
+    /// Both together: two edits ahead of the message, out of order.
+    #[tokio::test(start_paused = true)]
+    async fn early_edits_out_of_order_end_on_the_later() {
+        let mut chat = Chat::new();
+        chat.edit(11.0, "second").await;
+        chat.edit(10.0, "first").await;
+        chat.message().await;
+        assert_eq!(chat.shown(), "second");
+        assert_eq!(chat.shown_live().as_deref(), Some("second"));
+    }
+}

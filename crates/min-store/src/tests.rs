@@ -554,6 +554,50 @@ fn migrate_v37_to_v38_drops_channel_rosters_and_keeps_groups() {
     let _ = std::fs::remove_file(&tmp);
 }
 
+/// TASK-436: a row edited before v59 keeps its edit against an edit made
+/// earlier than it was applied here, and gives way to a later one.
+#[test]
+fn migrate_v58_to_v59_orders_a_new_edit_after_an_old_one() {
+    let tmp = tempdir_path();
+    let _ = std::fs::remove_file(&tmp);
+    let peer = [0x5Au8; min_identity::ADDRESS_LEN];
+    {
+        let conn = Connection::open(&tmp).unwrap();
+        Store::configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 58) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                rusqlite::params![n],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO inbox (from_hash, content, received_at_ms, read, \
+                 lxmf_timestamp_f64, edit_content, edit_at_ms) \
+                 VALUES (?1, ?2, 1, 0, 5.0, ?3, 2000000)",
+            rusqlite::params![&peer[..], b"original".as_ref(), b"kept".as_ref()],
+        )
+        .unwrap();
+    }
+
+    let s = Store::open(&tmp, None).expect("re-open after v58");
+    assert_eq!(
+        s.inbox_set_edit(peer, 5.0, b"stale", 1500.0, 3_000_000)
+            .unwrap(),
+        0,
+        "an edit made before the applied one loses"
+    );
+    assert_eq!(
+        s.inbox_set_edit(peer, 5.0, b"later", 2500.0, 3_000_000)
+            .unwrap(),
+        1
+    );
+    let _ = std::fs::remove_file(&tmp);
+}
+
 #[test]
 fn migrate_upgrades_v23_to_v24_with_existing_mls_state_row() {
     // A-S1-RESTORE-SCAN-PREAUTH: DB left by the v23 binary with a row

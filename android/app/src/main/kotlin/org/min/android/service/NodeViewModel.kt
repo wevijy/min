@@ -864,6 +864,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 // MSGR-EDITDEL: the peer edits a message it sent earlier → we find the
                 // ChatMsg by lxmf_timestamp_f64 == target_ts (the same primitive
                 // as REACT), and copy editContent + editAtMs.
+                // TASK-436: count 0 = not applied (an earlier edit by its stamp,
+                // or held until its message comes): the chat keeps its text.
+                if (ev.count == 0uL) return
                 val list = msgMap[ev.peerHashHex] ?: return
                 val updated = NodeStateReducer.applyEdit(list, ev.targetTsF64, ev.newContent, ev.editAtMs)
                 if (updated === list) return

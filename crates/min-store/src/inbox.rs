@@ -308,14 +308,23 @@ impl Store {
             Some(b) => Some(self.seal_col(cells::INBOX_FILE_BYTES, b)?),
             None => None,
         };
-        let changes = self.conn.execute(
+        // TASK-436: an edit that outran its message was held for it, and the
+        // message is stored edited. The held edit goes with the insert, in
+        // one transaction.
+        let held = match a.lxmf_timestamp_f64 {
+            Some(ts) => self.held_edit_for_inbox(a.from_hash, ts)?,
+            None => None,
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let changes = tx.execute(
             // TASK-303 STORE1-2: only the dedup index counts as "already
             // here". `OR IGNORE` read every constraint violation as a dupe.
             "INSERT INTO inbox (from_hash, title, content, received_at_ms, read, \
              expires_at_ms, reply_quote, lxmf_timestamp_f64, \
              image_bytes, image_type, file_name, file_bytes, msg_hash, file_id, voice, \
-             reply_to_ts, reply_to_mine) \
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+             reply_to_ts, reply_to_mine, edit_content, edit_at_ms, edit_ts) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+             ?17, ?18, ?19) \
              ON CONFLICT (msg_hash) WHERE msg_hash IS NOT NULL DO NOTHING",
             params![
                 &a.from_hash[..],
@@ -334,6 +343,9 @@ impl Store {
                 a.voice,
                 a.reply_to.map(|r| r.lxmf_ts),
                 a.reply_to.map(|r| r.mine),
+                held.as_ref().map(|h| &h.0),
+                held.as_ref().map(|h| h.1),
+                held.as_ref().map(|h| h.2),
             ],
         )?;
         // `last_insert_rowid()` on an ignored INSERT would return the id of the PREVIOUS
@@ -341,7 +353,15 @@ impl Store {
         if changes == 0 {
             return Ok(None);
         }
-        Ok(Some(self.conn.last_insert_rowid()))
+        let id = tx.last_insert_rowid();
+        if let (Some(_), Some(ts)) = (&held, a.lxmf_timestamp_f64) {
+            tx.execute(
+                "DELETE FROM direct_held_edits WHERE peer = ?1 AND lxmf_ts = ?2",
+                params![&a.from_hash[..], ts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Some(id))
     }
 
     /// Returns the last `limit` messages (newest first). Decrypts

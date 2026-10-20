@@ -185,6 +185,13 @@ impl Store {
              notify = max(notify, excluded.notify)",
             params![&peer[..], resolved.mine, ts, now_ms, out.notify],
         )?;
+        // TASK-436: an edit held for the message goes with it.
+        if !resolved.mine {
+            self.conn.execute(
+                "DELETE FROM direct_held_edits WHERE peer = ?1 AND lxmf_ts = ?2",
+                params![&peer[..], ts],
+            )?;
+        }
         if self.locked {
             out.pending = true;
             return Ok(out);
