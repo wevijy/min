@@ -170,6 +170,10 @@ class MinService : Service() {
     /** TASK-435: re-pushes the power reading when the default network changes. */
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    /** The `metered` of the last network-change push; see [pushPowerNow]. */
+    @Volatile
+    private var lastPushedMetered: Boolean? = null
+
     @Volatile
     private var reviveJob: Job? = null
 
@@ -426,6 +430,8 @@ class MinService : Service() {
      * TASK-435: a network switch (Wi-Fi to mobile data and back) changes
      * whether relay over a TCP node is allowed, so it pushes a fresh reading
      * at once instead of waiting up to [POWER_PUSH_INTERVAL_MS] for the loop.
+     * `onCapabilitiesChanged` also fires on signal strength and bandwidth,
+     * every few seconds, so only a change of `metered` is pushed.
      */
     private fun registerNetworkChangePush() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
@@ -442,7 +448,9 @@ class MinService : Service() {
         runCatching { PowerStateReader.read(this) }
             .onFailure { Timber.w(it, "PowerStateReader.read failed (network change)") }
             .getOrNull()
+            ?.takeIf { it.metered != lastPushedMetered }
             ?.let {
+                lastPushedMetered = it.metered
                 Timber.d("power state pushed on network change: metered=%s", it.metered)
                 MinApp.from(this).setPowerStateAsync(it)
             }
