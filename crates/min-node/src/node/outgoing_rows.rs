@@ -347,11 +347,16 @@ pub(super) async fn send_sealed_row<T: Transport>(
     .await;
 }
 
-/// MSGR-EDITDEL B4: the handler of SendEdit. HIT-only first cut: on a path
-/// miss we emit SendStatus::Failed(reason="no path").
-/// In parallel it is applied to our outbox row via `outbox_set_edit` — the
-/// owner-side mirror of what the recipient will get through the B3 dispatcher.
-/// A delete has its own path (TASK-417, `delete.rs`).
+/// MSGR-EDITDEL B4: the handler of SendEdit. It is applied to our outbox row
+/// via `outbox_set_edit` — the owner-side mirror of what the recipient will
+/// get through the B3 dispatcher.
+///
+/// TASK-432: the signed edit goes as an outbox row of its own
+/// (`Store::edit_request_enqueue`), as a delete request does (TASK-417): the
+/// outbox tick seals and resends it until it is proven, it survives a
+/// restart, and a peer who is away gets it from the storage node in the
+/// same PQ envelope as the message. Without a key for the peer yet the row
+/// waits. `send_id` gets `Queued`; the row's receipts go under its own id.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_send_edit<T: Transport>(
     clock: Clock,
@@ -364,7 +369,6 @@ pub(super) async fn handle_send_edit<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
-    let path_table = &state.paths.path_table;
     let store = &mut state.store;
     let now_ms = clock.unix_ms_i64();
     // Self-apply to our outbox first (UX: the user sees "(edited)" instantly, even if it is a
@@ -378,70 +382,50 @@ pub(super) async fn handle_send_edit<T: Transport>(
         warn!(error = %e, "outbox_set_edit self-apply failed");
     }
 
-    let Some(path_entry) = path_table.get(&recipient_hash) else {
-        warn!(
-            send_id = %send_id,
-            dest = %hex::encode(recipient_hash),
-            "edit: no path — MISS resume = carry"
-        );
-        emit(
-            events_tx,
-            NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: "no path".into(),
-                },
-            },
-        );
-        return;
-    };
-    let recipient_pub = path_entry.public_identity.clone();
     let timestamp = state.delivery.wire_clock.next(clock);
-
     let signed_lxmf =
         min_lxmf::build_edit_message(me, recipient_hash, timestamp, target_ts_f64, &new_content);
-    let outcome = send_kept(
-        transport,
-        me,
-        recipient_hash,
-        &recipient_pub,
-        signed_lxmf,
-        events_tx,
-        now_ms,
-        &mut state.store,
-        &mut state.holds.blocked_sends,
-        &mut MetaResourcePush::new(
-            &state.ratchet_registry,
-            &state.link_registry,
-            &mut state.resources.resource_links,
-            &mut state.pairs,
-        ),
-    )
-    .await;
-    tracing::info!(
-        send_id = %send_id,
-        ?outcome,
-        "edit sent"
-    );
-    if outcome == OpportunisticSend::Dropped {
-        emit(
-            events_tx,
-            NodeEvent::SendReceipt {
-                send_id,
-                status: SendStatus::Failed {
-                    reason: "the bundle wait is full".into(),
-                },
-            },
-        );
-        return;
-    }
+    let outbox_id =
+        match state
+            .store
+            .edit_request_enqueue(recipient_hash, target_ts_f64, &signed_lxmf, now_ms)
+        {
+            Ok(id) => id,
+            Err(e) => {
+                warn!(error = %e, send_id = %send_id, "edit: queueing the row failed");
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::Failed {
+                            reason: format!("store: {e}"),
+                        },
+                    },
+                );
+                return;
+            }
+        };
     emit(
         events_tx,
         NodeEvent::SendReceipt {
             send_id,
-            status: SendStatus::Sending,
+            status: SendStatus::Queued,
         },
     );
+    send_sealed_row(
+        SealRow {
+            send_id: min_store::edit_request_send_id(recipient_hash, target_ts_f64),
+            outbox_id,
+            dest: recipient_hash,
+            signed_lxmf,
+        },
+        me,
+        transport,
+        events_tx,
+        now_ms,
+        state,
+    )
+    .await;
 }
 
 /// R4b-integ: 4 random bytes for `prefix_random`/`resource_random`; the caller regenerates them

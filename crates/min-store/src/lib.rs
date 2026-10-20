@@ -60,6 +60,7 @@ pub mod roster;
 pub mod roster_invite;
 pub(crate) mod search;
 
+pub use editdel::{edit_request_send_id, is_edit_request};
 pub use group_inbox::GROUP_AUTHOR_UNKNOWN;
 pub use search::{ScanPosition, SearchCursor, SearchPage};
 

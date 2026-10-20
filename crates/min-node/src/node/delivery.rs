@@ -114,12 +114,12 @@ pub(super) async fn delivery_tick<T: Transport>(
         if row.payload_kind == min_store::outbox::PayloadKind::SignedLxmf {
             // TASK-417: a request to delete a message goes where the message
             // went: unproven after the same number of attempts, onto the
-            // storage node, so an offline peer takes both from it.
-            let delete_request = row
-                .send_id
-                .as_deref()
-                .is_some_and(min_store::erase::is_delete_request);
-            if delete_request
+            // storage node, so an offline peer takes both from it. TASK-432:
+            // so does an edit.
+            let follows_message = row.send_id.as_deref().is_some_and(|id| {
+                min_store::erase::is_delete_request(id) || min_store::is_edit_request(id)
+            });
+            if follows_message
                 && row.attempts >= delivery.offline_handoff_after_attempts
                 && !offline_upload_in_flight(state, row.id)
                 && !store.is_locked()

@@ -18,13 +18,67 @@
 //!   - Delete is final: the row is gone, so an edit of it finds nothing.
 //!   - The target row is resolved by (peer, lxmf_timestamp_f64): the same primary
 //!     primitive as MSGR-REACT/READ.
+//!
+//! TASK-432: the edit's signed meta LXMF goes as an outbox row of its own
+//! ([`Store::edit_request_enqueue`]), as a delete request does, so it
+//! survives a restart and goes to the storage node for a peer who is away.
 
 use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
+use crate::outbox::PayloadKind;
 use crate::{cells, seal_with, Result, Store, StoreError};
 
+/// The head of an edit's send id ([`edit_request_send_id`]).
+const EDIT_REQUEST_ID_PREFIX: &str = "edit:";
+
+/// TASK-432: the outbox row with this send id carries an edit of a message.
+pub fn is_edit_request(send_id: &str) -> bool {
+    send_id.starts_with(EDIT_REQUEST_ID_PREFIX)
+}
+
+/// The send id of the edit row of our message to `peer` stamped `lxmf_ts`:
+/// one per message, so a later edit replaces one still queued.
+pub fn edit_request_send_id(peer: [u8; ADDRESS_LEN], lxmf_ts: f64) -> String {
+    let peer: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{EDIT_REQUEST_ID_PREFIX}{peer}:{:016x}", lxmf_ts.to_bits())
+}
+
 impl Store {
+    /// TASK-432: queue the edit of our message to `peer` stamped `lxmf_ts`
+    /// as an outbox row of its own: `signed_lxmf` is the signed meta LXMF the
+    /// outbox tick seals and sends like any signed row, and hands to the
+    /// storage node like a delete request. The row has no content, so
+    /// history and search never show it. An earlier edit of the same
+    /// message still queued is replaced: only the latest text goes.
+    pub fn edit_request_enqueue(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        lxmf_ts: f64,
+        signed_lxmf: &[u8],
+        now_ms: i64,
+    ) -> Result<i64> {
+        let payload = self.seal_col(cells::OUTBOX_PAYLOAD, signed_lxmf)?;
+        let send_id = edit_request_send_id(peer, lxmf_ts);
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM outbox WHERE send_id = ?1", params![send_id])?;
+        tx.execute(
+            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
+             next_attempt_at_ms, send_id, payload_kind) \
+             VALUES (?1, ?2, 'pending', 0, ?3, ?3, ?4, ?5)",
+            params![
+                &peer[..],
+                payload,
+                now_ms,
+                send_id,
+                PayloadKind::SignedLxmf.as_i64(),
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// Apply an edit to our inbox row (the peer-author edits its message and we
     /// received the meta-msg). Returns the number of updated rows
     /// (0 = target not found / cut by LWW / deleted state).
@@ -79,6 +133,31 @@ impl Store {
 mod tests {
     use super::*;
     use rusqlite::params;
+
+    /// TASK-432: the edit is a signed row of its own, out of the history;
+    /// a second edit of the same message replaces the first, and an edit
+    /// of another message is a row of its own.
+    #[test]
+    fn an_edit_request_is_one_signed_row_per_message() {
+        let s = Store::open_in_memory().unwrap();
+        let peer = [0x22u8; ADDRESS_LEN];
+        let first = s.edit_request_enqueue(peer, 7.0, b"wire-1", 100).unwrap();
+        let second = s.edit_request_enqueue(peer, 7.0, b"wire-2", 200).unwrap();
+        let other = s.edit_request_enqueue(peer, 8.0, b"wire-3", 300).unwrap();
+        assert_ne!(first, second);
+        assert!(
+            s.outbox_get(first).unwrap().is_none(),
+            "the first edit is replaced"
+        );
+        let row = s.outbox_get(second).unwrap().expect("the latest edit");
+        assert_eq!(row.payload, b"wire-2");
+        assert_eq!(row.payload_kind, PayloadKind::SignedLxmf);
+        let id = row.send_id.as_deref().unwrap();
+        assert!(is_edit_request(id));
+        assert_eq!(id, edit_request_send_id(peer, 7.0));
+        assert!(s.outbox_get(other).unwrap().is_some());
+        assert!(s.outbox_list(10).unwrap().is_empty(), "not in the history");
+    }
 
     fn seed_inbox(s: &Store, peer: [u8; ADDRESS_LEN], ts_f64: f64) {
         s.conn
