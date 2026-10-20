@@ -68,8 +68,19 @@ impl AnnounceRateLimiter {
         let total: u64 = self.samples.iter().map(|(_, b)| b).sum::<u64>() + bytes;
         // bits per window → bps
         let projected_bps = (total * 8) / self.window.as_secs().max(1);
-        let cap_bps = ((self.capacity_bps as f64) * (self.cap_percent as f64) / 100.0) as u64;
-        projected_bps <= cap_bps
+        projected_bps <= self.cap_bps()
+    }
+
+    /// Whether the cap lets no announce through at all: a node silent on
+    /// purpose (`rate_cap_percent = 0`, `Config::validate_numeric`). Sends
+    /// that keep a budget of their own ask this first, so that the budget
+    /// does not become a way around the operator's zero.
+    pub fn is_silent(&self) -> bool {
+        self.cap_bps() == 0
+    }
+
+    fn cap_bps(&self) -> u64 {
+        ((self.capacity_bps as f64) * (self.cap_percent as f64) / 100.0) as u64
     }
 
     /// Record that we sent `bytes` at the moment `now`.

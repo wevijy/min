@@ -311,6 +311,16 @@ pub(super) async fn announce_to_neighbour<T: Transport>(
         my_lxmf_dest,
         events_tx,
     } = who;
+    // TASK-413: the budget below is our own so that a flood cannot drain
+    // `announce_limiter`, not so that a card leaves a node whose limiter lets
+    // none: a silent node answered hellos and greeted neighbours, and a
+    // propagation node that heard it pushed its queue.
+    if state.announce.announce_limiter.is_silent() {
+        if let Some(sink) = events_tx {
+            sink.note_announce_tx_capped();
+        }
+        return;
+    }
     let now = clock.now();
     match state.announce.neighbour_announces.admit(addr, why, now) {
         Ok(()) => {}

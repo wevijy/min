@@ -93,12 +93,23 @@ impl Scene {
 
     /// The same on a link of `capacity_bps`, which sizes the announce budget.
     async fn start_at(capacity_bps: u64) -> Self {
+        Self::start_with(
+            capacity_bps,
+            min_node::config::DEFAULT_ANNOUNCE_RATE_CAP_PERCENT,
+        )
+        .await
+    }
+
+    /// The same with an announce cap of `cap_percent`; `0` is a node silent
+    /// on purpose.
+    async fn start_with(capacity_bps: u64, cap_percent: f32) -> Self {
         let me = PrivateIdentity::generate();
         let my_lxmf_dest = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
         let our_dest = my_lxmf_dest.hash;
         let mut config = Config::default();
         config.announce.self_interval_secs = 3600;
         config.announce.capacity_bps = capacity_bps;
+        config.announce.rate_cap_percent = cap_percent;
         let cancel = CancellationToken::new();
         let (events_tx, events) = mpsc::channel::<NodeEvent>(4096);
         let (tx, rx) = mpsc::channel::<TransportEvent>(64);
@@ -257,4 +268,45 @@ async fn after_a_flood_a_new_neighbour_and_a_path_request_are_still_served() {
         broadcasts, 1,
         "the path request for our address went unanswered"
     );
+}
+
+/// TASK-413: a node silent on purpose (`announce.rate_cap_percent = 0`,
+/// `Config::validate_numeric`) sends its card by neither neighbour trigger.
+///
+/// The neighbour budget is its own so that a flood cannot drain
+/// `announce_limiter`, not so that a card goes out where the limiter allows
+/// none. Before the fix a silent node past its start phase answered a hello
+/// and greeted a new neighbour; in `propagation_pull_e2e` that card reached
+/// the propagation node, which pushed the queue over 16–18 Links of its own,
+/// whenever the client handled the node's start hello after its own start
+/// check (20 of 30 runs under load, 0 of 30 without).
+///
+/// The control arm is the same scene at the default cap: the same two
+/// events give two cards there, so a zero here is the gate and not a scene
+/// that never reached the trigger.
+#[tokio::test(start_paused = true)]
+async fn a_silent_node_sends_no_neighbour_card() {
+    async fn cards_for_hello_and_new_neighbour(cap_percent: f32) -> usize {
+        let mut scene =
+            Scene::start_with(min_node::config::DEFAULT_ANNOUNCE_CAPACITY_BPS, cap_percent).await;
+        scene
+            .feed(udp(1), hello_from(&PrivateIdentity::generate()))
+            .await;
+        scene
+            .tx
+            .send(TransportEvent::PeerConnected(udp(0x8000)))
+            .await
+            .unwrap();
+        scene.barrier().await;
+        scene.cards_to(|a| *a == udp(1) || *a == udp(0x8000)).0
+    }
+    let control =
+        cards_for_hello_and_new_neighbour(min_node::config::DEFAULT_ANNOUNCE_RATE_CAP_PERCENT)
+            .await;
+    assert_eq!(
+        control, 2,
+        "execution proof: at the default cap a hello and a new neighbour each get a card"
+    );
+    let silent = cards_for_hello_and_new_neighbour(0.0).await;
+    assert_eq!(silent, 0, "a silent node sent {silent} neighbour cards");
 }
