@@ -52,6 +52,10 @@ build_one() {
   echo ">>> cargo-ndk build $abi ($triple) $MODE platform=$PLATFORM"
   local release_flag=()
   [ "$MODE" = "release" ] && release_flag=("--release")
+  # A stripped release .so left here outlives a later debug build: cargo-ndk does
+  # not replace it, and uniffi-bindgen then finds no metadata (gate red after
+  # assembleRelease, 2026-10-20). Remove it so the copy always happens.
+  rm -f "$JNI_OUT/$abi/libmin_ffi.so"
   cargo ndk \
     --target "$abi" \
     --platform "$PLATFORM" \
