@@ -97,6 +97,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     var nodeToDelete by remember { mutableStateOf<String?>(null) }
     // Unit 10: "relay other people's messages" (relay). Default OFF.
     var relay by remember { mutableStateOf(app.relayForwarding) }
+    // TASK-435: when relay may run; applied by a power push, no node restart.
+    var relayConditions by remember { mutableStateOf(app.relayConditions) }
     // TASK-190: the chosen mail node is snapshot state, unsealed once off the
     // main thread; it was unsealed per row on every recomposition, and a tap
     // moved the mark only if something else happened to recompose the list.
@@ -161,6 +163,12 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                         if (ui.wifiOn || ui.bleOn || ui.tcpOn) {
                             nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = ui.bleOn)
                         }
+                    }
+                }
+                if (relay) {
+                    RelayConditionsRows(relayConditions) { next ->
+                        relayConditions = next
+                        scope.launch { withContext(Dispatchers.IO) { app.relayConditions = next } }
                     }
                 }
             }
@@ -555,7 +563,8 @@ private fun AddDialog(
  * There are exactly two states, and now there are two in the enum itself: the `Auto` variant was
  * removed
  * on 2026-08-23 (the promised "on charge" condition was never in the code, measurement of
- * unit 10).
+ * unit 10). TASK-435: the conditions now exist, as settings under this toggle
+ * ([RelayConditionsRows]), not as a third state.
  */
 @Composable
 private fun RelayRow(on: Boolean, onToggle: (Boolean) -> Unit) {

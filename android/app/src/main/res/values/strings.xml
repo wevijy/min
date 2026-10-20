@@ -15,6 +15,13 @@
     <string name="onb_backup_title">Your backup phrase</string>
     <string name="onb_backup_hint">This is the only way to recover your account. Write the words down offline, in order, and keep them safe.</string>
     <string name="onb_backup_saved">I wrote it down</string>
+    <string name="onb_relay_title">Help the network?</string>
+    <string name="onb_relay_body">Your phone can pass neighbours\' messages further along the network, so they reach places a direct link cannot.</string>
+    <string name="onb_relay_cost">It uses battery and data: off the charger only while the battery is above %1$d%%, and to an internet node only over an unmetered network.</string>
+    <string name="onb_relay_private">Your phone cannot read the messages it passes on.</string>
+    <string name="onb_relay_hint">You can change this in Settings → Network.</string>
+    <string name="onb_relay_yes">Help</string>
+    <string name="onb_relay_no">Not now</string>
     <!-- SEC-17 UI: opt-in 24-word high-security identity -->
 
     <!-- identity -->
@@ -183,6 +190,16 @@
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
     <string name="net_relay_sub">Your phone will pass neighbours\' messages further along the network, so it reaches places a direct link cannot. Uses battery and data. Your phone still cannot read those messages.</string>
+    <string name="net_relay_charging_title">Only while charging</string>
+    <string name="net_relay_charging_sub_on">Off the charger your phone relays nothing</string>
+    <string name="net_relay_charging_sub_off">Off the charger too, while the battery is above %1$d%%</string>
+    <string name="net_relay_threshold_title">Battery threshold</string>
+    <string name="net_relay_threshold_sub">Off the charger, relays while the battery is above %1$d%%</string>
+    <string name="net_relay_threshold_sub_unused">Not used: your phone relays only while charging</string>
+    <string name="net_relay_threshold_option">%1$d%%</string>
+    <string name="net_relay_tcp_metered_title">Via a TCP node over mobile data</string>
+    <string name="net_relay_tcp_metered_sub_off">To an internet node only over an unmetered network, usually Wi-Fi. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
+    <string name="net_relay_tcp_metered_sub_on">To an internet node over mobile data too — this uses your data allowance</string>
 
     <string name="net_nodes_label">Connection nodes</string>
     <string name="net_node_add">Add node</string>

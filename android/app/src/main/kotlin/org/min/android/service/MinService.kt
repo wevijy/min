@@ -345,7 +345,7 @@ class MinService : Service() {
         runCatching { PowerStateReader.read(this) }
             .onFailure { Timber.w(it, "PowerStateReader.read failed (transport switch)") }
             .getOrNull()
-            ?.let { MinApp.from(this).setPowerStateAsync(it.charging, it.batteryPercent, it.onWifi) }
+            ?.let { MinApp.from(this).setPowerStateAsync(it) }
     }
 
     /**
@@ -410,13 +410,7 @@ class MinService : Service() {
             val reading = runCatching { PowerStateReader.read(this) }
                 .onFailure { Timber.w(it, "PowerStateReader.read failed") }
                 .getOrNull()
-            if (reading != null) {
-                MinApp.from(this).setPowerStateAsync(
-                    reading.charging,
-                    reading.batteryPercent,
-                    reading.onWifi,
-                )
-            }
+            if (reading != null) MinApp.from(this).setPowerStateAsync(reading)
             delay(POWER_PUSH_INTERVAL_MS)
         }
     }

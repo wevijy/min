@@ -15,6 +15,13 @@
     <string name="onb_backup_title">Ваша секретная фраза</string>
     <string name="onb_backup_hint">Это единственный способ восстановить аккаунт. Запишите слова офлайн по порядку и храните в надёжном месте.</string>
     <string name="onb_backup_saved">Я записал</string>
+    <string name="onb_relay_title">Помогать сети?</string>
+    <string name="onb_relay_body">Телефон может передавать сообщения соседей дальше по сети — так они доходят туда, куда напрямую не достать.</string>
+    <string name="onb_relay_cost">Это тратит батарею и трафик: без зарядки — только пока заряд выше %1$d %%, на интернет-узел — только по безлимитной сети.</string>
+    <string name="onb_relay_private">Прочитать пересылаемые сообщения телефон не может.</string>
+    <string name="onb_relay_hint">Можно изменить в Настройках → Сеть.</string>
+    <string name="onb_relay_yes">Помогать</string>
+    <string name="onb_relay_no">Не сейчас</string>
     <!-- SEC-17 UI: opt-in 24-слов high-security identity -->
 
     <!-- identity -->
@@ -183,6 +190,16 @@
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>
     <string name="net_relay_sub">Ваш телефон будет пересылать сообщения соседей дальше по сети — так связь доходит туда, куда напрямую не достаёт. Расходует батарею и трафик. Читать чужие сообщения телефон при этом не может.</string>
+    <string name="net_relay_charging_title">Только при зарядке</string>
+    <string name="net_relay_charging_sub_on">Без зарядки телефон чужие сообщения не передаёт</string>
+    <string name="net_relay_charging_sub_off">И без зарядки, пока заряд выше %1$d %%</string>
+    <string name="net_relay_threshold_title">Порог заряда</string>
+    <string name="net_relay_threshold_sub">Без зарядки передаёт, пока заряд выше %1$d %%</string>
+    <string name="net_relay_threshold_sub_unused">Не нужен: телефон передаёт только на зарядке</string>
+    <string name="net_relay_threshold_option">%1$d %%</string>
+    <string name="net_relay_tcp_metered_title">Через TCP-узел по мобильным данным</string>
+    <string name="net_relay_tcp_metered_sub_off">На интернет-узел — только по безлимитной сети, обычно Wi-Fi. Через Bluetooth и локальный Wi-Fi телефон передаёт и так</string>
+    <string name="net_relay_tcp_metered_sub_on">На интернет-узел и по мобильным данным — расходует трафик</string>
 
     <string name="net_nodes_label">Узлы подключения</string>
     <string name="net_node_add">Добавить узел</string>

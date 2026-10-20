@@ -9,9 +9,9 @@ import org.junit.Test
 /**
  * `TRANSPORT-BATTERY-AWARE`: [PowerStateReader.fromBatteryExtras] is the
  * pure half — plain JVM, no Robolectric/mockk in this project — of the
- * source feeding `NodeApi.setPowerState`. `onWifi` isn't part of these
+ * source feeding `NodeApi.setPowerState`. `metered` isn't part of these
  * extras (it comes from `ConnectivityManager` in [PowerStateReader.read]),
- * hence every expectation below pins it `false`.
+ * hence every expectation below pins it to the fail-closed `true`.
  */
 class PowerStateReaderTest {
 
@@ -22,7 +22,7 @@ class PowerStateReaderTest {
             level = 40,
             scale = 100,
         )
-        assertEquals(PowerReading(charging = true, batteryPercent = 40, onWifi = false), r)
+        assertEquals(PowerReading(charging = true, batteryPercent = 40, metered = true), r)
     }
 
     @Test
@@ -32,7 +32,7 @@ class PowerStateReaderTest {
             level = 100,
             scale = 100,
         )
-        assertEquals(PowerReading(charging = true, batteryPercent = 100, onWifi = false), r)
+        assertEquals(PowerReading(charging = true, batteryPercent = 100, metered = true), r)
     }
 
     @Test
@@ -42,7 +42,7 @@ class PowerStateReaderTest {
             level = 70,
             scale = 100,
         )
-        assertEquals(PowerReading(charging = false, batteryPercent = 70, onWifi = false), r)
+        assertEquals(PowerReading(charging = false, batteryPercent = 70, metered = true), r)
     }
 
     @Test
