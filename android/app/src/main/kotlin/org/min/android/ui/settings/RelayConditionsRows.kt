@@ -3,18 +3,26 @@ package org.min.android.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import org.min.android.R
 import org.min.android.node.RelayConditions
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.minColors
+import kotlin.math.roundToInt
 
 /**
  * TASK-435: the conditions under the relay toggle — "only while charging",
@@ -36,17 +44,10 @@ internal fun RelayConditionsRows(conditions: RelayConditions, onChange: (RelayCo
             stringResource(R.string.net_relay_charging_sub_off, threshold)
         },
     )
-    ChoiceRow(
-        title = stringResource(R.string.net_relay_threshold_title),
-        labels = RelayConditions.THRESHOLDS.map { stringResource(R.string.net_relay_threshold_option, it) },
-        selected = RelayConditions.THRESHOLDS.indexOf(threshold),
-        onSelect = { onChange(conditions.copy(minBatteryPercent = RelayConditions.THRESHOLDS[it])) },
-        subtitle = if (conditions.onlyWhenCharging) {
-            stringResource(R.string.net_relay_threshold_sub_unused)
-        } else {
-            stringResource(R.string.net_relay_threshold_sub, threshold)
-        },
+    ThresholdSliderRow(
+        threshold = threshold,
         enabled = !conditions.onlyWhenCharging,
+        onCommit = { onChange(conditions.copy(minBatteryPercent = it)) },
     )
     ToggleRow(
         title = stringResource(R.string.net_relay_tcp_metered_title),
@@ -58,6 +59,52 @@ internal fun RelayConditionsRows(conditions: RelayConditions, onChange: (RelayCo
             stringResource(R.string.net_relay_tcp_metered_sub_off)
         },
     )
+}
+
+/**
+ * The battery threshold as a slider over [RelayConditions.THRESHOLDS]. The
+ * caption follows the thumb while dragging; the value is committed (and
+ * pushed into the node) once, when the drag ends.
+ */
+@Composable
+private fun ThresholdSliderRow(threshold: Int, enabled: Boolean, onCommit: (Int) -> Unit) {
+    var dragged by remember { mutableStateOf<Int?>(null) }
+    val shown = dragged ?: threshold
+    val range = RelayConditions.THRESHOLD_RANGE
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.4f)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            stringResource(R.string.net_relay_threshold_title),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Text(
+            if (enabled) {
+                stringResource(R.string.net_relay_threshold_sub, shown)
+            } else {
+                stringResource(R.string.net_relay_threshold_sub_unused)
+            },
+            color = MaterialTheme.minColors.text2,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        Slider(
+            value = shown.toFloat(),
+            onValueChange = { dragged = RelayConditions.threshold(it.roundToInt()) },
+            onValueChangeFinished = {
+                dragged?.let(onCommit)
+                dragged = null
+            },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = RelayConditions.THRESHOLDS.size - 2,
+            enabled = enabled,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
 }
 
 @MinPreviews

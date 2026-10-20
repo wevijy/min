@@ -24,13 +24,21 @@ data class RelayConditions(
     )
 
     companion object {
-        /** The thresholds the setting offers, percent. The comparison is strict ("above"). */
-        val THRESHOLDS = listOf(30, 50, 70)
+        /**
+         * The thresholds the slider offers, percent, every [THRESHOLD_STEP]
+         * (decided 2026-10-21: the user picks, not three fixed values). The
+         * comparison is strict ("above").
+         */
+        val THRESHOLD_RANGE = 10..90
+        const val THRESHOLD_STEP = 5
 
         /** The threshold before the user picks one — the gate's former fixed 50 %. */
         const val DEFAULT_THRESHOLD = 50
 
-        /** A stored threshold the setting no longer offers reads as the default. */
+        /** Every value the slider can produce. */
+        val THRESHOLDS: List<Int> = THRESHOLD_RANGE.step(THRESHOLD_STEP).toList()
+
+        /** A stored threshold the slider cannot produce reads as the default. */
         fun threshold(stored: Int): Int = if (stored in THRESHOLDS) stored else DEFAULT_THRESHOLD
     }
 }

@@ -196,7 +196,6 @@
     <string name="net_relay_threshold_title">Battery threshold</string>
     <string name="net_relay_threshold_sub">Off the charger, relays while the battery is above %1$d%%</string>
     <string name="net_relay_threshold_sub_unused">Not used: your phone relays only while charging</string>
-    <string name="net_relay_threshold_option">%1$d%%</string>
     <string name="net_relay_tcp_metered_title">Via a TCP node over mobile data</string>
     <string name="net_relay_tcp_metered_sub_off">To an internet node only over an unmetered network, usually Wi-Fi. Over Bluetooth and the local Wi-Fi your phone relays anyway</string>
     <string name="net_relay_tcp_metered_sub_on">To an internet node over mobile data too — this uses your data allowance</string>

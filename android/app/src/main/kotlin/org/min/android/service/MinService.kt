@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -163,6 +166,9 @@ class MinService : Service() {
 
     @Volatile
     private var eventsJob: Job? = null
+
+    /** TASK-435: re-pushes the power reading when the default network changes. */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
     private var reviveJob: Job? = null
@@ -393,6 +399,7 @@ class MinService : Service() {
         eventsJob = scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
+        registerNetworkChangePush()
         scope.launch { diagMetricsLoop() }
     }
 
@@ -413,6 +420,32 @@ class MinService : Service() {
             if (reading != null) MinApp.from(this).setPowerStateAsync(reading)
             delay(POWER_PUSH_INTERVAL_MS)
         }
+    }
+
+    /**
+     * TASK-435: a network switch (Wi-Fi to mobile data and back) changes
+     * whether relay over a TCP node is allowed, so it pushes a fresh reading
+     * at once instead of waiting up to [POWER_PUSH_INTERVAL_MS] for the loop.
+     */
+    private fun registerNetworkChangePush() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = pushPowerNow()
+            override fun onLost(network: Network) = pushPowerNow()
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
+            .onSuccess { networkCallback = callback }
+            .onFailure { Timber.w(it, "registerDefaultNetworkCallback failed") }
+    }
+
+    private fun pushPowerNow() {
+        runCatching { PowerStateReader.read(this) }
+            .onFailure { Timber.w(it, "PowerStateReader.read failed (network change)") }
+            .getOrNull()
+            ?.let {
+                Timber.d("power state pushed on network change: metered=%s", it.metered)
+                MinApp.from(this).setPowerStateAsync(it)
+            }
     }
 
     /**
@@ -718,6 +751,10 @@ class MinService : Service() {
         // shutdown() has already run — shuttingDown makes this a no-op. nodeApi is app-scoped
         // (decision A) — NOT destroy().
         runBlocking { withTimeoutOrNull(2_500) { shutdown() } }
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         scope.cancel()
         super.onDestroy()
     }

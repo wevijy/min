@@ -26,8 +26,8 @@ class RelayConditionsTest {
     }
 
     @Test
-    fun the_setting_offers_three_thresholds_and_the_default_among_them() {
-        assertEquals(listOf(30, 50, 70), RelayConditions.THRESHOLDS)
+    fun the_slider_offers_ten_to_ninety_by_five_and_the_default_among_them() {
+        assertEquals((10..90 step 5).toList(), RelayConditions.THRESHOLDS)
         assert(RelayConditions.DEFAULT_THRESHOLD in RelayConditions.THRESHOLDS)
     }
 
