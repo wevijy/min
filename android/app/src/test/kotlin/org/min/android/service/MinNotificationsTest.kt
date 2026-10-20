@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * TASK-428: the service notification stays off the lock screen and out of
+ * the messages' group; messages pop up.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class MinNotificationsTest {
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val nm = app.getSystemService(NotificationManager::class.java)
+
+    @Test
+    fun the_retired_channels_are_replaced() {
+        nm.createNotificationChannel(NotificationChannel("min_fg", "old", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("min_msgs", "old", NotificationManager.IMPORTANCE_DEFAULT))
+        assertNotNull("control: the old channel is there before", nm.getNotificationChannel("min_fg"))
+
+        MinNotifications.ensureChannels(app)
+
+        for (id in MinNotifications.RETIRED_CHANNELS) assertNull(id, nm.getNotificationChannel(id))
+        val service = nm.getNotificationChannel(MinNotifications.SERVICE_CHANNEL)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, service.importance)
+        assertEquals(Notification.VISIBILITY_SECRET, service.lockscreenVisibility)
+        val messages = nm.getNotificationChannel(MinNotifications.MESSAGES_CHANNEL)
+        assertEquals("a message pops up", NotificationManager.IMPORTANCE_HIGH, messages.importance)
+        assertEquals(Notification.VISIBILITY_PRIVATE, messages.lockscreenVisibility)
+    }
+
+    @Test
+    fun the_service_is_secret_on_the_lock_screen() {
+        val n = MinNotifications.serviceBuilder(app).setContentTitle("Min is running").build()
+        assertEquals(Notification.VISIBILITY_SECRET, n.visibility)
+        assertEquals(MinNotifications.SERVICE_CHANNEL, n.channelId)
+    }
+
+    @Test
+    fun service_and_messages_are_never_one_group() {
+        val service = MinNotifications.serviceBuilder(app).build()
+        val messages = MinNotifications.messagesBuilder(app).build()
+        assertNotNull("an app group, so the system does not autogroup it", service.group)
+        assertNotNull(messages.group)
+        assertNotEquals(service.group, messages.group)
+        assertEquals(Notification.VISIBILITY_PRIVATE, messages.visibility)
+        assertEquals(MinNotifications.MESSAGES_CHANNEL, messages.channelId)
+    }
+}

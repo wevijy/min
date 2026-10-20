@@ -2,7 +2,6 @@
 package org.min.android.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -356,7 +355,7 @@ class MinService : Service() {
     override fun onCreate() {
         super.onCreate()
         nodeApi = MinApp.from(this).nodeApi
-        createChannel()
+        MinNotifications.ensureChannels(this)
         val idle = getString(R.string.svc_notif_idle)
         ServiceCompat.startForeground(
             this,
@@ -667,26 +666,6 @@ class MinService : Service() {
         super.onDestroy()
     }
 
-    private fun createChannel() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.svc_channel),
-                NotificationManager.IMPORTANCE_LOW,
-            ),
-        )
-        // MSGR-NOTIFY: a separate channel for missed items — DEFAULT (heads-up),
-        // unlike the quiet FGS-ongoing min_fg (LOW).
-        nm.createNotificationChannel(
-            NotificationChannel(
-                MSGR_CHANNEL_ID,
-                getString(R.string.msgs_channel),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ),
-        )
-    }
-
     /**
      * MSGR-NOTIFY N3/N2: incoming LXMF. A notification only if the app is in
      * the background (`binder == null`) — in the foreground the in-app unread badge
@@ -748,21 +727,11 @@ class MinService : Service() {
             tapIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val builder = NotificationCompat.Builder(this, MSGR_CHANNEL_ID)
+        // TASK-428: channel, group and lock-screen visibility live in
+        // [MinNotifications] (MSGR-NOTIFY N2's VISIBILITY_PRIVATE is kept there).
+        val builder = MinNotifications.messagesBuilder(this)
             .setContentTitle(getString(R.string.app_name))
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setAutoCancel(true)
             .setContentIntent(tap)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            // MSGR-NOTIFY N2: system lockscreen redaction. VISIBILITY_PRIVATE
-            // = on the lockscreen Android shows only the channel name +
-            // the counter, WITHOUT the content/sender name. A Signal-style privacy-
-            // first default (mirror of MSGR-SCRSEC FLAG_SECURE for recents).
-            // The app-lock scenario already redacts builder.setContentText above
-            // (`locked → msgs_notif_locked`); this flag covers a SEPARATE
-            // surface — the phone lockscreen, when the app is not locked but
-            // the screen is locked.
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         if (locked) {
             // No InboxStyle/names/count — only the generic line.
             builder.setContentText(getString(R.string.msgs_notif_locked))
@@ -841,18 +810,11 @@ class MinService : Service() {
             Intent(this, MinService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        // TASK-428: never on the lock screen and never grouped with the
+        // messages ([MinNotifications]).
+        return MinNotifications.serviceBuilder(this)
             .setContentTitle(getString(R.string.svc_notif_title))
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            // MSGR-NOTIFY N2: the FGS notification on the lockscreen hides the status line
-            // (transport=offline/online — NOT a secret, but privacy-first style:
-            // we do not reveal network presence on a locked screen).
-            // A generic "Min is running" instead of the state (Android draws
-            // channel name + generic message).
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(0, getString(R.string.svc_stop), stopIntent)
             .build()
     }
@@ -865,9 +827,7 @@ class MinService : Service() {
         internal fun backoffDelayMs(attempt: Int): Long =
             minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
-        private const val CHANNEL_ID = "min_fg"
         private const val MSGR_NOTIF_ID = 2
-        private const val MSGR_CHANNEL_ID = "min_msgs"
         private const val ASPECT = "delivery"
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"
