@@ -116,8 +116,8 @@ pub use events::{
 };
 use history::*;
 pub use history::{
-    AttachmentBlob, GroupHistoryItem, HistoryItem, MsgStatus, SearchCursor, SearchHit, SearchPage,
-    SearchScanPosition,
+    AttachmentBlob, ChatMessageRef, GroupHistoryItem, HistoryItem, MsgStatus, SearchCursor,
+    SearchHit, SearchPage, SearchScanPosition,
 };
 use identity_files::*;
 use pending_drain::*;

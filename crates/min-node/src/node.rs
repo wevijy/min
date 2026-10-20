@@ -55,6 +55,7 @@ mod carry;
 mod channel;
 mod client_channel;
 mod command;
+mod delete;
 mod delivery;
 mod event_sink;
 mod file_pull;
@@ -1269,6 +1270,8 @@ pub async fn node_loop<T: Transport>(
     // the transport off.
     command::rotate_after_restore(clock, &me, &transport, &events_tx, &mut state).await;
     drain_awaiting_transport_at_startup(&env, &transport, &mut state).await;
+    // TASK-417: a delete made while the node was not running, or cut short.
+    delete::resume(clock, &me, &transport, &events_tx, &mut state).await;
 
     loop {
         let deadline_fut = async {

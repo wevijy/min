@@ -292,7 +292,8 @@ pub fn build_edit_message(
 
 /// MSGR-EDITDEL B2: an empty meta message to delete a message with `target_ts`.
 /// `min:del_t` single (no content — target_ts is enough for delete).
-/// The recipient applies it via `inbox_set_deleted`.
+/// The recipient erases its copy of the source's message (TASK-417,
+/// `Store::erase_direct`).
 pub fn build_delete_message(
     source: &PrivateIdentity,
     destination_hash: [u8; DESTINATION_LEN],
@@ -302,6 +303,24 @@ pub fn build_delete_message(
     let payload = encode_payload(EncodePayloadArgs {
         timestamp,
         delete_target_ts: Some(target_ts),
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
+/// TASK-417: an empty meta message asking the recipient to delete a message
+/// it sent to `source`, the one with `target_ts` (`min:del_r` single). The
+/// recipient honours it only for a message of this chat: the source is the
+/// peer it was sent to.
+pub fn build_delete_received_message(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    target_ts: f64,
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        delete_received_ts: Some(target_ts),
         ..Default::default()
     });
     assemble_signed_wire(source, destination_hash, &payload)

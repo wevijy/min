@@ -74,6 +74,40 @@ pub struct GroupHistoryItem {
     /// distinguish it from the sent ones: the bubble stands in the chat, but "delivered"
     /// would lie about it.
     pub pending: bool,
+    /// TASK-417: the row's id in this device's store, the handle
+    /// `delete_group_message_for_me` takes.
+    pub row_id: i64,
+}
+
+/// TASK-417: which message of a 1:1 chat `delete_message` deletes.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ChatMessageRef {
+    /// Our message, by the send id `send_lxmf` returned. It names the
+    /// message from the moment it is sent, before its timestamp is known.
+    Sent {
+        /// The send id.
+        send_id: String,
+    },
+    /// Our message, by its LXMF timestamp (`HistoryItem.lxmf_timestamp_f64`).
+    SentAt {
+        /// The LXMF timestamp.
+        lxmf_timestamp_f64: f64,
+    },
+    /// The peer's message, by its LXMF timestamp.
+    Received {
+        /// The LXMF timestamp.
+        lxmf_timestamp_f64: f64,
+    },
+}
+
+impl From<ChatMessageRef> for min_store::erase::ChatMessage {
+    fn from(message: ChatMessageRef) -> Self {
+        match message {
+            ChatMessageRef::Sent { send_id } => Self::SentId(send_id),
+            ChatMessageRef::SentAt { lxmf_timestamp_f64 } => Self::SentAt(lxmf_timestamp_f64),
+            ChatMessageRef::Received { lxmf_timestamp_f64 } => Self::ReceivedAt(lxmf_timestamp_f64),
+        }
+    }
 }
 
 /// One row of chat history (inbox or outbox) from the on-device `messages.db`.

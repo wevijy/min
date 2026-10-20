@@ -79,6 +79,7 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || lxmf.reaction.is_some()
         || lxmf.edit_ref.is_some()
         || lxmf.delete_target_ts.is_some()
+        || lxmf.delete_received_ts.is_some()
         || lxmf.typing
         || lxmf.noss.is_some()
         || lxmf.nofwd.is_some()

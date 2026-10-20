@@ -341,21 +341,63 @@ impl NodeApi {
         Ok(send_id)
     }
 
-    /// MSGR-EDITDEL B4: delete our outbox row + send a meta-msg to the peer.
+    /// MSGR-EDITDEL B4: delete our message for everyone: the row is erased
+    /// and the peer asked to erase its copy ([`Self::delete_message`]). The
+    /// returned id correlates with nothing any more (TASK-417): the request
+    /// goes under an id of its own. Kept for the app until it moves to
+    /// `delete_message`.
     pub async fn send_delete(
         &self,
         peer_hash_hex: String,
         target_ts_f64: f64,
     ) -> Result<String, FfiError> {
-        let recipient_hash = parse_dest_hash(&peer_hash_hex)?;
-        let send_id = generate_send_id();
-        self.dispatch_command(CoreCommand::SendDelete {
-            send_id: send_id.clone(),
-            recipient_hash,
-            target_ts_f64,
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        self.dispatch_command(CoreCommand::DeleteMessage {
+            peer_hash,
+            target: min_store::erase::ChatMessage::SentAt(target_ts_f64),
+            for_everyone: true,
         })
         .await?;
-        Ok(send_id)
+        Ok(generate_send_id())
+    }
+
+    /// TASK-417: delete one message of the 1:1 chat with `peer_hash_hex`,
+    /// ours or the peer's. It is erased from this device: text, attachments
+    /// and their files, reactions, and the quotes of it in the chat; a copy
+    /// that arrives later is not stored again. `for_everyone` also asks the
+    /// peer to erase its copy. Only a request: the peer's app may ignore
+    /// it, and its backup keeps what it held.
+    ///
+    /// With the node running, the node does it (and drops the send if it is
+    /// still queued); a store the app lock has locked keeps a tombstone and
+    /// erases at the unlock. Without the node the store is written directly
+    /// (`DekLocked` while locked), and the request goes at the node's next
+    /// start.
+    pub async fn delete_message(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+        message: ChatMessageRef,
+        for_everyone: bool,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let target: min_store::erase::ChatMessage = message.into();
+        match self
+            .dispatch_command(CoreCommand::DeleteMessage {
+                peer_hash,
+                target: target.clone(),
+                for_everyone,
+            })
+            .await
+        {
+            Err(FfiError::NotRunning) => {}
+            other => return other,
+        }
+        let store = self.open_store(&identity)?;
+        store
+            .erase_direct(peer_hash, &target, for_everyone, min_store::now_ms())
+            .map(drop)
+            .map_err(|e| FfiError::Store(e.to_string()))
     }
 
     /// A-S4d: initiate a PQXDH→MLS secure session with the peer (HIT-only).

@@ -116,10 +116,15 @@ pub struct LxmfMessage {
     /// emit `LxmfReceived`. An unverified edit is rejected (`from_parsed`).
     pub edit_ref: Option<EditRef>,
     /// MSGR-EDITDEL B2: a delete meta message (`min:del_t` single). `Some(ts)` +
-    /// empty content+title ⇒ the author deletes the target. node.rs applies it
-    /// via `inbox_set_deleted`/`outbox_set_deleted`. An unverified delete
-    /// is rejected (`from_parsed`).
+    /// empty content+title ⇒ the author deletes its message with that stamp;
+    /// the node erases our copy (TASK-417). An unverified delete is rejected
+    /// (`from_parsed`).
     pub delete_target_ts: Option<f64>,
+    /// TASK-417: a request to delete OUR message with that stamp, the one we
+    /// sent to the source (`min:del_r` single, "delete for everyone" of a
+    /// message the source received). The node erases our outbox copy, only
+    /// in the chat with the source. An unverified one is rejected.
+    pub delete_received_ts: Option<f64>,
     /// MSGR-GROUP G-S1: hex Ed25519 pubkey of the original author (if the
     /// post came via the owner relay). The UI draws "Bob: hello" in the
     /// roster view. Sender verification is not weakened (the source must still

@@ -6,6 +6,7 @@ use min_identity::ADDRESS_LEN;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::erase::ChatMessage;
 use crate::inbox::InboxInsertFull;
 use crate::outbox::{OutboxInsertFull, PayloadKind};
 
@@ -244,22 +245,22 @@ fn the_file_goes_with_its_last_live_message() {
         .unwrap();
 
     assert_eq!(scene.store.files_gc(later).unwrap(), 0);
+    // TASK-417: erasing a message drops its file at once, not at the sweep.
     scene
         .store
-        .inbox_set_deleted([7; ADDRESS_LEN], 1.0, NOW)
+        .erase_direct([7; ADDRESS_LEN], &ChatMessage::ReceivedAt(1.0), false, NOW)
         .unwrap();
-    assert_eq!(
-        scene.store.files_gc(later).unwrap(),
-        0,
+    assert!(
+        scene.store.file_info(&id).unwrap().is_some(),
         "the outbox copy holds it"
     );
+    assert_eq!(scene.store.files_gc(later).unwrap(), 0);
     assert!(sealed_on_disk(&scene.dir(), &id));
 
     scene
         .store
-        .outbox_set_deleted([8; ADDRESS_LEN], 2.0, NOW)
+        .erase_direct([8; ADDRESS_LEN], &ChatMessage::SentAt(2.0), false, NOW)
         .unwrap();
-    assert_eq!(scene.store.files_gc(later).unwrap(), 1);
     assert!(scene.store.file_info(&id).unwrap().is_none());
     assert!(!sealed_on_disk(&scene.dir(), &id));
 }
@@ -799,7 +800,9 @@ fn a_file_is_served_only_to_whom_it_was_sent() {
     for (what, id, dest, want) in cases {
         assert_eq!(store.file_sent_to(id, &dest).unwrap(), want, "{what}");
     }
-    store.outbox_set_deleted(to, 1.0, NOW).unwrap();
+    store
+        .erase_direct(to, &ChatMessage::SentAt(1.0), false, NOW)
+        .unwrap();
     assert!(
         !store.file_sent_to(&sent.file_id, &to).unwrap(),
         "a deleted message gives no right"

@@ -50,6 +50,7 @@ pub(crate) struct MinFields {
     pub(crate) channel_id: Option<String>,
     pub(crate) edit_ref: Option<EditRef>,
     pub(crate) delete_target_ts: Option<f64>,
+    pub(crate) delete_received_ts: Option<f64>,
     pub(crate) relayed_from: Option<String>,
     pub(crate) typing: bool,
     pub(crate) roster_leave: Option<String>,
@@ -337,6 +338,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             edit_content = parse_capped_edit_content(val);
         } else if key == MIN_DELETE_TS_KEY.as_bytes() {
             out.delete_target_ts = parse_f64_slice(val).filter(|f| f.is_finite());
+        } else if key == MIN_DELETE_RECEIVED_TS_KEY.as_bytes() {
+            out.delete_received_ts = parse_f64_slice(val).filter(|f| f.is_finite());
         } else if key == MIN_REL_FROM_KEY.as_bytes() {
             out.relayed_from = parse_rel_from_slice(val);
         } else if key == MIN_TYPING_KEY.as_bytes() {

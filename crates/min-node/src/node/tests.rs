@@ -1255,6 +1255,7 @@ mod node_helper_tests {
             channel_id: Some(roster_id_hex.to_string()),
             edit_ref: None,
             delete_target_ts: None,
+            delete_received_ts: None,
             relayed_from: None,
             typing: false,
             roster_leave: None,
@@ -1670,6 +1671,7 @@ mod node_helper_tests {
             channel_id: None,
             edit_ref: None,
             delete_target_ts: None,
+            delete_received_ts: None,
             relayed_from: None,
             typing: false,
             roster_leave: Some(roster_id_hex.to_string()),
@@ -1729,6 +1731,7 @@ mod node_helper_tests {
             channel_id: None,
             edit_ref: None,
             delete_target_ts: None,
+            delete_received_ts: None,
             relayed_from: None,
             typing: false,
             roster_leave: None,
@@ -4311,6 +4314,203 @@ mod node_helper_tests {
 /// PROD-FFI-DROP-PATHS #2: the reliable receipts lane of `EventSink` does not lose
 /// status events when the droppable `events` lane overflows.
 #[cfg(test)]
+/// TASK-417: the peer's requests to delete, through the real parser and the
+/// receive dispatcher.
+mod delete_request_recv_tests {
+    use super::*;
+    use crate::LxmfOutcome;
+    use min_store::inbox::InboxInsertFull;
+
+    fn delivery_hash(id: &PrivateIdentity) -> [u8; ADDRESS_LEN] {
+        Destination::single_input(&id.public(), "lxmf", &["delivery"])
+            .unwrap()
+            .hash
+    }
+
+    struct Chat {
+        me: PrivateIdentity,
+        bob: PrivateIdentity,
+        carol: PrivateIdentity,
+        store: min_store::Store,
+        sink: Option<EventSink>,
+        events: mpsc::Receiver<NodeEvent>,
+    }
+
+    impl Chat {
+        /// Bob's message 5.0 and A's reply 6.0 in the chat with Bob; Carol's
+        /// message 5.0 in hers.
+        fn new() -> Self {
+            let (tx, events) = mpsc::channel::<NodeEvent>(16);
+            let chat = Self {
+                me: PrivateIdentity::generate(),
+                bob: PrivateIdentity::generate(),
+                carol: PrivateIdentity::generate(),
+                store: min_store::Store::open_in_memory().unwrap(),
+                sink: Some(EventSink::test(tx)),
+                events,
+            };
+            for (from, text) in [(&chat.bob, "from bob"), (&chat.carol, "from carol")] {
+                chat.store
+                    .inbox_insert_full(InboxInsertFull {
+                        from_hash: delivery_hash(from),
+                        title: None,
+                        content: text.as_bytes(),
+                        received_at_ms: 1,
+                        expires_at_ms: None,
+                        reply_quote: None,
+                        lxmf_timestamp_f64: Some(5.0),
+                        image_bytes: None,
+                        image_type: None,
+                        file_name: None,
+                        file_bytes: None,
+                        msg_hash: None,
+                        file_id: None,
+                        voice: false,
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            chat.store
+                .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                    send_id: "reply",
+                    dest_hash: delivery_hash(&chat.bob),
+                    payload: &[],
+                    payload_kind: min_store::outbox::PayloadKind::Empty,
+                    title: None,
+                    content: b"to bob",
+                    now_ms: 1,
+                    expires_at_ms: None,
+                    reply_quote: None,
+                    lxmf_timestamp_f64: Some(6.0),
+                    image_bytes: None,
+                    image_type: None,
+                    file_name: None,
+                    file_bytes: None,
+                    file_id: None,
+                    voice: false,
+                })
+                .unwrap();
+            chat
+        }
+
+        fn receive(&self, wire: &[u8], verified: bool) {
+            let parsed = min_lxmf::parse(wire).expect("parse");
+            emit_lxmf_or_apply_receipt(
+                Clock::real(),
+                &self.sink,
+                &self.store,
+                &self.me,
+                LxmfOutcome::from_parsed(parsed, verified),
+            );
+        }
+
+        fn to_me(&self) -> [u8; ADDRESS_LEN] {
+            delivery_hash(&self.me)
+        }
+
+        /// (Bob's inbox rows, Carol's inbox rows, A's rows to Bob).
+        fn rows(&self) -> (usize, usize, usize) {
+            let inbox = self.store.inbox_list(10).unwrap();
+            let from = |id: &PrivateIdentity| {
+                inbox
+                    .iter()
+                    .filter(|e| e.from_hash == delivery_hash(id))
+                    .count()
+            };
+            let to_bob = self.store.outbox_list(10).unwrap().len();
+            (from(&self.bob), from(&self.carol), to_bob)
+        }
+
+        fn deletes_told(&mut self) -> Vec<(bool, u64)> {
+            std::iter::from_fn(|| self.events.try_recv().ok())
+                .filter_map(|ev| match ev {
+                    NodeEvent::DeleteApplied { mine, count, .. } => Some((mine, count)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn the_peer_deletes_its_own_message() {
+        let mut chat = Chat::new();
+        let wire = min_lxmf::build_delete_message(&chat.bob, chat.to_me(), 9.0, 5.0);
+        chat.receive(&wire, true);
+        assert_eq!(chat.rows(), (0, 1, 1), "Bob's message gone, Carol's stays");
+        assert_eq!(chat.deletes_told(), [(false, 1)]);
+    }
+
+    #[test]
+    fn the_peer_deletes_our_message_for_everyone() {
+        let mut chat = Chat::new();
+        let wire = min_lxmf::build_delete_received_message(&chat.bob, chat.to_me(), 9.0, 6.0);
+        chat.receive(&wire, true);
+        assert_eq!(chat.rows(), (1, 1, 0), "our reply to Bob gone");
+        assert_eq!(chat.deletes_told(), [(true, 1)]);
+    }
+
+    /// A third party names messages of a chat it is not in: nothing there
+    /// is touched.
+    #[test]
+    fn a_third_partys_request_touches_no_other_chat() {
+        let mut chat = Chat::new();
+        for wire in [
+            min_lxmf::build_delete_received_message(&chat.carol, chat.to_me(), 9.0, 6.0),
+            min_lxmf::build_delete_message(&chat.carol, chat.to_me(), 9.1, 5.0),
+        ] {
+            chat.receive(&wire, true);
+        }
+        assert_eq!(chat.rows(), (1, 0, 1), "only Carol's own message went");
+        assert_eq!(chat.deletes_told(), [(true, 0), (false, 1)]);
+    }
+
+    /// SEC-5: an unverified request is no request.
+    #[test]
+    fn an_unverified_request_erases_nothing() {
+        let mut chat = Chat::new();
+        for wire in [
+            min_lxmf::build_delete_message(&chat.bob, chat.to_me(), 9.0, 5.0),
+            min_lxmf::build_delete_received_message(&chat.bob, chat.to_me(), 9.1, 6.0),
+        ] {
+            chat.receive(&wire, false);
+        }
+        assert_eq!(chat.rows(), (1, 1, 1));
+        assert!(chat.deletes_told().is_empty());
+    }
+
+    /// The request outran the message: the message, when it comes, is
+    /// kept out, and a repeat of the request changes nothing.
+    #[test]
+    fn a_request_before_its_message_keeps_the_message_out() {
+        let mut chat = Chat::new();
+        let wire = min_lxmf::build_delete_message(&chat.bob, chat.to_me(), 9.0, 7.0);
+        chat.receive(&wire, true);
+        chat.receive(&wire, true);
+        assert_eq!(chat.deletes_told(), [(false, 0), (false, 0)]);
+        let late = chat
+            .store
+            .inbox_insert_full(InboxInsertFull {
+                from_hash: delivery_hash(&chat.bob),
+                title: None,
+                content: b"late",
+                received_at_ms: 2,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(7.0),
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+                msg_hash: None,
+                file_id: None,
+                voice: false,
+            })
+            .unwrap();
+        assert_eq!(late, None);
+        assert_eq!(chat.rows(), (1, 1, 1), "control: the rest untouched");
+    }
+}
+
 mod receipt_lane_tests {
     use super::{emit, mpsc, EventSink};
     use crate::events::SendStatus;
@@ -8673,6 +8873,7 @@ mod pair_carry_direct_tests {
     use min_ratchet::prekey_rotation::{
         LegacyEpochZero, OfflinePrekeyStore, PREKEY_ROTATION_PERIOD_SECS,
     };
+    use min_store::erase::ChatMessage;
     use min_store::known_dest::{KnownDest, PeerPrekey};
     use min_transport::{try_parse_packet, IncomingPacket};
     use std::sync::Mutex;
@@ -10549,14 +10750,183 @@ mod pair_carry_direct_tests {
         scene.hold_prekey(HeldPrekey::None);
         scene.seed_bob_path();
         scene
-            .command(NodeCommand::SendDelete {
-                send_id: "delete".into(),
-                recipient_hash: scene.bob_dest.hash,
-                target_ts_f64: 1.0,
-            })
+            .command(delete_for(&scene, ChatMessage::SentAt(1.0), true))
             .await;
         assert!(scene.out.take().is_empty(), "nothing classic on the wire");
         assert_eq!(scene.metrics.snapshot().needs_bundle_queued, 1);
+    }
+
+    fn delete_for(scene: &Scene, target: ChatMessage, for_everyone: bool) -> NodeCommand {
+        NodeCommand::DeleteMessage {
+            peer_hash: scene.bob_dest.hash,
+            target,
+            for_everyone,
+        }
+    }
+
+    /// A's own message to B, as the send path leaves it.
+    fn sent_to_bob(scene: &Scene, send_id: &str, text: &str, ts: f64) -> i64 {
+        scene
+            .state
+            .store
+            .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+                send_id,
+                dest_hash: scene.bob_dest.hash,
+                payload: &[],
+                payload_kind: min_store::outbox::PayloadKind::Empty,
+                title: None,
+                content: text.as_bytes(),
+                now_ms: 1_000,
+                expires_at_ms: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(ts),
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+                file_id: None,
+                voice: false,
+            })
+            .expect("outbox row")
+    }
+
+    /// TASK-417: "delete for everyone" erases A's copy at once and asks B
+    /// under the pair, naming the message by its stamp; the request row
+    /// stays in the outbox for the tick, out of every history.
+    #[tokio::test]
+    async fn a_delete_for_everyone_erases_and_asks_under_the_pair() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        sent_to_bob(&scene, "m1", "regret", 7.0);
+        assert_eq!(
+            scene.state.store.outbox_list(10).unwrap().len(),
+            1,
+            "control"
+        );
+
+        scene
+            .command(delete_for(&scene, ChatMessage::SentAt(7.0), true))
+            .await;
+
+        assert!(
+            scene.state.store.outbox_list(10).unwrap().is_empty(),
+            "erased"
+        );
+        assert_one_kept_packet(&scene);
+        let request = min_store::erase::DeleteRequestDue {
+            peer: scene.bob_dest.hash,
+            mine: true,
+            lxmf_ts: 7.0,
+        };
+        let row = scene
+            .state
+            .store
+            .outbox_get_by_send_id(&request.send_id())
+            .unwrap()
+            .expect("the request row");
+        let wire = min_lxmf::parse(&row.payload).expect("a signed LXMF");
+        assert!(min_lxmf::verify(&wire, &scene.alice.public(), &row.payload).is_ok());
+        assert_eq!(wire.delete_target_ts, Some(7.0));
+        assert_eq!(wire.delete_received_ts, None);
+        assert!(scene
+            .state
+            .store
+            .delete_requests_due(10)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// TASK-417: deleting B's message for everyone asks B to delete its own.
+    #[tokio::test]
+    async fn deleting_the_peers_message_for_everyone_names_it_as_theirs() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        scene
+            .command(delete_for(&scene, ChatMessage::ReceivedAt(8.0), true))
+            .await;
+        assert_one_kept_packet(&scene);
+        let request = min_store::erase::DeleteRequestDue {
+            peer: scene.bob_dest.hash,
+            mine: false,
+            lxmf_ts: 8.0,
+        };
+        let row = scene
+            .state
+            .store
+            .outbox_get_by_send_id(&request.send_id())
+            .unwrap()
+            .expect("the request row");
+        let wire = min_lxmf::parse(&row.payload).expect("a signed LXMF");
+        assert_eq!(wire.delete_received_ts, Some(8.0));
+        assert_eq!(wire.delete_target_ts, None);
+    }
+
+    /// TASK-417: "delete for me" sends nothing.
+    #[tokio::test]
+    async fn a_delete_for_me_sends_nothing() {
+        let mut scene = Scene::new();
+        scene.confirm_pair();
+        scene.seed_bob_path();
+        sent_to_bob(&scene, "m2", "mine", 9.0);
+        scene
+            .command(delete_for(&scene, ChatMessage::SentAt(9.0), false))
+            .await;
+        assert!(
+            scene.state.store.outbox_list(10).unwrap().is_empty(),
+            "erased"
+        );
+        assert!(scene.out.take().is_empty(), "nothing on the wire");
+        assert!(scene
+            .state
+            .store
+            .delete_requests_due(10)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// TASK-417: a send still waiting for its session goes with its row,
+    /// whichever way the UI names it. Another queued send stays.
+    #[tokio::test]
+    async fn deleting_a_queued_send_drops_it() {
+        let mut scene = Scene::new();
+        let queued = |send_id: &str, outbox_id: i64, wire_ts: f64| PendingSecureSend {
+            send_id: send_id.into(),
+            outbox_id,
+            title: Vec::new(),
+            content: b"queued".to_vec(),
+            ttl_secs: None,
+            reply_quote: None,
+            attach: OutAttach::none(),
+            enqueued_at: tokio::time::Instant::now(),
+            wire_ts,
+        };
+        let a = sent_to_bob(&scene, "q1", "first", 11.0);
+        let b = sent_to_bob(&scene, "q2", "second", 12.0);
+        let c = sent_to_bob(&scene, "q3", "third", 13.0);
+        scene.state.delivery.pending_secure_send.insert(
+            scene.bob_dest.hash,
+            vec![
+                queued("q1", a, 11.0),
+                queued("q2", b, 12.0),
+                queued("q3", c, 13.0),
+            ],
+        );
+
+        scene
+            .command(delete_for(&scene, ChatMessage::SentId("q1".into()), false))
+            .await;
+        scene
+            .command(delete_for(&scene, ChatMessage::SentAt(13.0), false))
+            .await;
+
+        let left: Vec<&str> = scene.state.delivery.pending_secure_send[&scene.bob_dest.hash]
+            .iter()
+            .map(|q| q.send_id.as_str())
+            .collect();
+        assert_eq!(left, ["q2"]);
+        assert_eq!(scene.state.store.outbox_list(10).unwrap().len(), 1);
     }
 
     fn roster_leave(scene: &Scene) -> NodeCommand {

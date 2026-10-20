@@ -81,7 +81,8 @@ impl Store {
     /// the author dest shown; `sender_key` the sender's MLS credential, the
     /// same in every copy whoever carried it. A message already stored —
     /// same group, sender key, stamp and body — is not stored again:
-    /// `Ok(None)`, and the caller emits no event for it (TASK-170 §5).
+    /// `Ok(None)`, and the caller emits no event for it (TASK-170 §5). Nor is
+    /// one erased here (TASK-417: same group, sender key and stamp).
     #[allow(clippy::too_many_arguments)]
     pub fn group_inbox_insert(
         &self,
@@ -96,6 +97,10 @@ impl Store {
         // SEC-1 Tier-2: plaintext sealed under the device DEK (mirror of inbox.content).
         // SEC-9: locked-Store ⇒ Err(Locked); the node spools the incoming
         // row and writes it on unlock (TASK-219).
+        // TASK-417: a message erased here does not come back with a catch-up.
+        if self.group_tombstoned(group_id, sender_key, msg_ts_ms)? {
+            return Ok(None);
+        }
         let sealed = self.seal_col(cells::GROUP_INBOX_PLAINTEXT, plaintext)?;
         let mac = body_mac(self.dek.as_deref(), plaintext);
         let inserted = self.conn.execute(

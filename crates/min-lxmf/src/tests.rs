@@ -644,6 +644,25 @@ fn build_delete_message_roundtrips_and_signed() {
     assert!(m.content.is_empty() && m.title.is_empty());
 }
 
+/// TASK-417: a request to delete the recipient's own message travels
+/// under its own key, so it can never be read as the sender deleting its
+/// message with the same stamp.
+#[test]
+fn build_delete_received_message_roundtrips_under_its_own_key() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = make_dest(&PrivateIdentity::generate().public());
+    let target = 43.25;
+    let w = build_delete_received_message(&alice, bob_dest, 2.0, target);
+    let m = parse(&w).unwrap();
+    assert!(verify(&m, &alice.public(), &w).is_ok());
+    assert_eq!(m.delete_received_ts, Some(target));
+    assert_eq!(m.delete_target_ts, None, "not the sender's own message");
+    assert!(m.content.is_empty() && m.title.is_empty(), "meta-msg");
+
+    let own = parse(&build_delete_message(&alice, bob_dest, 2.0, target)).unwrap();
+    assert_eq!(own.delete_received_ts, None, "control: the other key");
+}
+
 #[test]
 fn build_without_edit_delete_is_byte_identical_to_pre_editdel() {
     // Regression: edit_ref+delete_target=None → bytes without the new keys.
@@ -656,7 +675,9 @@ fn build_without_edit_delete_is_byte_identical_to_pre_editdel() {
     let with_ttl = build_with_ttl(&alice, bob_dest, 1.0, b"hi", Some(60));
     assert!(!with_ttl.windows(10).any(|w| w == b"min:edit_t"));
     let react = build_reaction(&alice, bob_dest, 1.0, 5.0, "👍");
-    assert!(!react.windows(9).any(|w| w == b"min:del_t"));
+    assert!(!react
+        .windows(9)
+        .any(|w| w == b"min:del_t" || w == b"min:del_r"));
 }
 
 #[test]
@@ -716,6 +737,16 @@ fn delete_non_finite_ts_dropped() {
         assert!(parse(&wire_with_fields(b"x", &f))
             .unwrap()
             .delete_target_ts
+            .is_none());
+        let mut g = Vec::new();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_uint(&mut g, 0xFD).unwrap();
+        rmp::encode::write_map_len(&mut g, 1).unwrap();
+        rmp::encode::write_str(&mut g, "min:del_r").unwrap();
+        rmp::encode::write_f64(&mut g, bad).unwrap();
+        assert!(parse(&wire_with_fields(b"x", &g))
+            .unwrap()
+            .delete_received_ts
             .is_none());
     }
 }
