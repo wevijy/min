@@ -424,6 +424,32 @@ object MinIcons {
         moveTo(13.8f, 4.5f); horizontalLineToRelative(4.2f); verticalLineToRelative(15f); horizontalLineToRelative(-4.2f); close()
     }
 
+    /** TASK-415: share from the media viewer (boards `ImageViewer`, `VideoPlayer`). */
+    val Share: ImageVector = stroke("share") {
+        moveTo(12f, 15f); verticalLineTo(3f)
+        moveTo(7.5f, 7.5f); lineTo(12f, 3f); lineToRelative(4.5f, 4.5f)
+        moveTo(5f, 12f); verticalLineToRelative(7f)
+        arcToRelative(2f, 2f, 0f, false, false, 2f, 2f); horizontalLineToRelative(10f)
+        arcToRelative(2f, 2f, 0f, false, false, 2f, -2f); verticalLineToRelative(-7f)
+    }
+
+    /** TASK-415: save to Downloads from the media viewer. */
+    val Download: ImageVector = stroke("download") {
+        moveTo(12f, 3f); verticalLineToRelative(12f)
+        moveTo(7.5f, 10.5f); lineTo(12f, 15f); lineToRelative(4.5f, -4.5f)
+        moveTo(5f, 20f); horizontalLineToRelative(14f)
+    }
+
+    /** TASK-415: the viewer's zoom hint, two corners drawn apart. */
+    val Expand: ImageVector = stroke("expand") {
+        moveTo(4f, 4f); lineToRelative(5f, 5f)
+        moveTo(4f, 4f); horizontalLineToRelative(4f)
+        moveTo(4f, 4f); verticalLineToRelative(4f)
+        moveTo(20f, 20f); lineToRelative(-5f, -5f)
+        moveTo(20f, 20f); horizontalLineToRelative(-4f)
+        moveTo(20f, 20f); verticalLineToRelative(-4f)
+    }
+
     /** TASK-396: a viewfinder with a scan line (artboard `Segmented`, "Сканировать"). */
     val Scan: ImageVector = stroke("scan") {
         moveTo(4f, 8f); verticalLineTo(5f); arcToRelative(1f, 1f, 0f, false, true, 1f, -1f); horizontalLineToRelative(3f)

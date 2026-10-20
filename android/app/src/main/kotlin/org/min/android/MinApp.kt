@@ -92,7 +92,10 @@ class MinApp : Application() {
                     // TASK-415 security review: behind the app lock nothing of a
                     // voice stays decrypted in the process while the DEK is locked.
                     // Without the lock a clip keeps playing in the background.
-                    if (AppLockVault.real(prefs).isEnabled()) purgeVoice()
+                    val locked = AppLockVault.real(prefs).isEnabled()
+                    if (locked) purgeVoice()
+                    // The same for the open picture and video; without the lock the video pauses.
+                    backgroundMedia(locked)
                 }
             },
         )
@@ -205,6 +208,7 @@ class MinApp : Application() {
         // Logout, restore and its rollback all pass here: the voice of the
         // account that is gone must not keep playing or stay measured.
         purgeVoice()
+        purgeMedia()
     }
 
     /**
@@ -282,6 +286,43 @@ class MinApp : Application() {
         )
     }
     val voicePlayback: org.min.android.media.VoicePlayback by voicePlaybackLazy
+
+    /**
+     * TASK-415: the open full-screen picture and the open video. Their
+     * decrypted pixels and the video's player live here, not in the
+     * composition, so the lock and logout can drop them while the Activity
+     * is stopped and does not recompose.
+     */
+    private val mediaViewerLazy = lazy {
+        org.min.android.media.MediaViewer(
+            scope = kotlinx.coroutines.MainScope(),
+            decode = { bytes ->
+                withContext(Dispatchers.Default) {
+                    runCatching { org.min.android.media.ImageAttachment.decodeForViewer(bytes) }
+                        .onFailure { Timber.w(it, "viewer decode failed") }
+                        .getOrNull()
+                }
+            },
+            pauseVoice = { if (voicePlaybackLazy.isInitialized()) voicePlayback.pause() },
+            videoFactory = { video -> org.min.android.media.ExoVideoHandle(this, video) },
+        )
+    }
+    val mediaViewer: org.min.android.media.MediaViewer by mediaViewerLazy
+
+    /** Logout, restore and its rollback: nothing of the old account stays open. */
+    private fun purgeMedia() = onMain { if (mediaViewerLazy.isInitialized()) mediaViewer.purge() }
+
+    /** The process went to the background: behind the lock the viewer is purged. */
+    private fun backgroundMedia(locked: Boolean) =
+        onMain { if (mediaViewerLazy.isInitialized()) mediaViewer.background(locked) }
+
+    private fun onMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            ContextCompat.getMainExecutor(this).execute(block)
+        }
+    }
 
     /**
      * TASK-415 security review: stop the voice, release the engine with its

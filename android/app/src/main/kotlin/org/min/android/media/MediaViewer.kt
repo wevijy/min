@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.media
+
+import android.graphics.Bitmap
+import androidx.media3.common.Player
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** Who sent a picture or a video, when, and its caption: the viewer's panels. */
+data class MediaOrigin(val sender: String, val timeMs: Long, val caption: String)
+
+/** A decoded picture the viewer shows; [erase] zeroes its pixels in place. */
+interface ViewerPicture {
+    /** The size the header named, before any sampling: what the panel prints. */
+    val sourceWidth: Int
+    val sourceHeight: Int
+    fun erase()
+}
+
+/**
+ * The real picture. Mutable on purpose: [erase] overwrites the pixels, so a
+ * reference still held by a paused composition or a display list shows
+ * nothing once the viewer is purged — `recycle()` would crash that draw.
+ */
+class BitmapPicture(
+    val bitmap: Bitmap,
+    override val sourceWidth: Int,
+    override val sourceHeight: Int,
+) : ViewerPicture {
+    override fun erase() {
+        if (bitmap.isMutable) bitmap.eraseColor(0)
+    }
+}
+
+/** The open image: [picture] is `null` while decoding and when [failed]. */
+class ViewerImage(
+    val origin: MediaOrigin,
+    val byteSize: Int,
+    val picture: ViewerPicture?,
+    val failed: Boolean,
+)
+
+/** The video's player as the viewer drives it; the real one is [ExoVideoHandle]. */
+interface VideoHandle {
+    /** What the screen draws and its controls drive; `null` only in tests. */
+    val player: Player?
+    fun pause()
+    fun release()
+}
+
+class OpenVideo(val video: PlayableVideo, val origin: MediaOrigin, val handle: VideoHandle)
+
+/**
+ * TASK-415: the open full-screen image and the open video, one each per
+ * process (`MinApp.mediaViewer`), like the voice player. Living outside the
+ * composition, they survive rotation; and the app can reach them when the
+ * composition cannot — a backgrounded Activity does not recompose, so a
+ * purge done through UI state would wait for the user to come back.
+ *
+ * - Opening a video pauses the voice ([pauseVoice]); the video's player also
+ *   takes audio focus ([ExoVideoHandle]).
+ * - [purge] (app lock in the background, `resetNode`) erases the picture's
+ *   pixels and releases the video's player with its buffers. A decode that
+ *   ends after a close or a purge erases what it made instead of showing it.
+ *
+ * Main thread only.
+ */
+class MediaViewer(
+    private val scope: CoroutineScope,
+    private val decode: suspend (ByteArray) -> ViewerPicture?,
+    private val pauseVoice: () -> Unit,
+    private val videoFactory: (PlayableVideo) -> VideoHandle,
+) {
+    private val _image = MutableStateFlow<ViewerImage?>(null)
+    val image: StateFlow<ViewerImage?> = _image.asStateFlow()
+
+    private val _video = MutableStateFlow<OpenVideo?>(null)
+    val video: StateFlow<OpenVideo?> = _video.asStateFlow()
+
+    /** Bumped by every open and close: a decode of an older one is stale. */
+    private var imageGeneration = 0
+
+    fun openImage(bytes: ByteArray, origin: MediaOrigin) {
+        closeImage()
+        val generation = imageGeneration
+        _image.value = ViewerImage(origin, bytes.size, picture = null, failed = false)
+        scope.launch {
+            val picture = decode(bytes)
+            if (generation != imageGeneration) {
+                picture?.erase()
+                return@launch
+            }
+            _image.value = ViewerImage(origin, bytes.size, picture, failed = picture == null)
+        }
+    }
+
+    fun closeImage() {
+        imageGeneration++
+        val open = _image.value ?: return
+        _image.value = null
+        open.picture?.erase()
+    }
+
+    fun openVideo(video: PlayableVideo, origin: MediaOrigin) {
+        closeVideo()
+        pauseVoice()
+        _video.value = OpenVideo(video, origin, videoFactory(video))
+    }
+
+    fun closeVideo() {
+        val open = _video.value ?: return
+        _video.value = null
+        open.handle.release()
+    }
+
+    /**
+     * The process went to the background. Behind the app lock nothing
+     * decrypted stays; without it the image stays open and the video pauses.
+     */
+    fun background(locked: Boolean) {
+        if (locked) purge() else _video.value?.handle?.pause()
+    }
+
+    fun purge() {
+        closeImage()
+        closeVideo()
+    }
+}

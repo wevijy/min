@@ -116,6 +116,8 @@ fun Bubble(
     fileRef: (@Composable (Modifier) -> Unit)? = null,
     // TASK-415: the chat this bubble is in, named on the "now playing" bar.
     voiceChat: org.min.android.media.VoiceChat? = null,
+    // TASK-415: a tap on the picture opens it full screen with these bytes.
+    onOpenImage: ((ByteArray) -> Unit)? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
@@ -235,7 +237,14 @@ fun Bubble(
                             modifier = Modifier
                                 .padding(bottom = if (msg.text.isBlank()) 0.dp else 6.dp)
                                 .heightIn(max = 240.dp)
-                                .clip(MinShapes.media),
+                                .clip(MinShapes.media)
+                                // TASK-415: a tap opens the picture; a long press is still the menu.
+                                .combinedClickable(
+                                    enabled = onOpenImage != null && imgBytes != null,
+                                    onClickLabel = stringResource(R.string.viewer_open),
+                                    onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
+                                    onClick = { imgBytes?.let { onOpenImage?.invoke(it) } },
+                                ),
                         )
                     }
                 }

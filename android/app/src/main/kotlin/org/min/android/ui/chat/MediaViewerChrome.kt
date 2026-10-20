@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import org.min.android.R
+import org.min.android.media.MediaOrigin
+import org.min.android.media.MediaViewer
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.components.dateAndTime
+import org.min.android.ui.components.rememberClockFormat
+import org.min.android.ui.components.sameDay
+import org.min.android.ui.theme.ViewerInk
+import org.min.android.ui.theme.ViewerInk2
+import org.min.android.ui.theme.ViewerScrim
+import java.util.Date
+
+/**
+ * TASK-415: the open picture and the open video of [viewer], over the
+ * chat. A video Media3 cannot play is closed and handed to another app.
+ */
+@Composable
+internal fun MediaViewerHost(viewer: MediaViewer, files: FileRefActions) {
+    val image by viewer.image.collectAsState()
+    val video by viewer.video.collectAsState()
+    image?.let { ImageViewerDialog(it, onClose = viewer::closeImage) }
+    video?.let { open ->
+        val id = open.video.fileIdHex
+        VideoPlayerDialog(
+            open = open,
+            onClose = viewer::closeVideo,
+            onUnplayable = {
+                viewer.closeVideo()
+                files.open(id)
+            },
+            onShare = { files.share(id) },
+            onSave = { files.save(id) },
+        )
+    }
+}
+
+/** The top panel of both boards: close, the sender and the time, then [actions]. */
+@Composable
+internal fun ViewerTopBar(
+    origin: MediaOrigin,
+    closeLabel: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .background(ViewerScrim)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 4.dp),
+    ) {
+        ViewerIconButton(MinIcons.X, closeLabel, onClose)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                origin.sender,
+                color = ViewerInk,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                rememberViewerStamp(origin.timeMs),
+                color = ViewerInk2,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+        }
+        actions()
+    }
+}
+
+@Composable
+internal fun ViewerIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(icon, label, tint = ViewerInk, modifier = Modifier.size(22.dp))
+    }
+}
+
+/** "Today, 14:01", else the date and the time. */
+@Composable
+private fun rememberViewerStamp(ms: Long): String {
+    val ctx = LocalContext.current
+    val clock = rememberClockFormat()
+    val clockText = remember(ms, clock) { clock.format(Date(ms)) }
+    val todayStamp = stringResource(R.string.viewer_stamp, stringResource(R.string.chat_date_today), clockText)
+    return remember(ms, todayStamp) {
+        val now = System.currentTimeMillis()
+        if (sameDay(ms, now)) todayStamp else dateAndTime(ctx, ms, now)
+    }
+}
