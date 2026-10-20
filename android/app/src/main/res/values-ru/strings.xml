@@ -340,6 +340,7 @@
     <string name="chat_voice_cd">Записать голосовое</string>
     <string name="voice_record_title">Запись голосового</string>
     <string name="voice_record_starting">Подготовка…</string>
+    <string name="voice_record_left">Осталось %1$s — потом отправится само</string>
     <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
     <string name="voice_record_send">Отправить</string>
     <string name="voice_record_perm_denied">Микрофон недоступен — разрешите доступ в настройках.</string>
@@ -808,6 +809,13 @@
     <string name="video_pause">Пауза</string>
     <string name="video_close">Закрыть плеер</string>
     <string name="video_seek">Позиция в видео</string>
+    <string name="viewer_close">Закрыть</string>
+    <string name="viewer_open">Открыть на весь экран</string>
+    <string name="viewer_controls">Показать или скрыть панели</string>
+    <string name="viewer_zoom_hint">Сведите пальцы или дважды коснитесь, чтобы увеличить</string>
+    <string name="viewer_zoom_in">Увеличить</string>
+    <string name="viewer_zoom_out">Уменьшить</string>
+    <string name="viewer_failed">Не удалось открыть картинку</string>
     <string name="file_eta_under_min">меньше минуты</string>
     <string name="file_eta_min">%1$d мин</string>
     <string name="file_eta_hours">%1$d ч %2$d мин</string>

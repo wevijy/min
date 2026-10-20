@@ -3,16 +3,24 @@ package org.min.android.ui.chat
 
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,7 +31,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -31,47 +38,49 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.compose.ContentFrame
+import androidx.media3.ui.compose.state.PlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberProgressStateWithTickInterval
 import org.min.android.R
-import org.min.android.media.PlayableVideo
-import org.min.android.media.SealedFileDataSource
+import org.min.android.media.MediaOrigin
+import org.min.android.media.OpenVideo
 import org.min.android.media.durationText
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.viewerAccent
+import org.min.android.ui.theme.ViewerGround
+import org.min.android.ui.theme.ViewerInk
+import org.min.android.ui.theme.ViewerInk2
+import org.min.android.ui.theme.ViewerPlayGround
+import org.min.android.ui.theme.ViewerPlayRim
+import org.min.android.ui.theme.ViewerScrim
+import org.min.android.ui.theme.ViewerTrack
 import timber.log.Timber
 
 /**
- * TASK-335: the in-app player, full screen. It reads the sealed file
- * through the core by range ([SealedFileDataSource]); nothing decrypted
- * goes to disk. A video Media3 cannot play calls [onUnplayable], and the
- * chat hands the file to another app instead.
+ * TASK-335 / TASK-415: the in-app player, full screen (board `VideoPlayer`):
+ * the sender and the time with share and save above, a big play button
+ * while paused, and below a seek bar, play/pause, "0:41 / 2:15" and the
+ * file's size. The player belongs to `MediaViewer` — it survives rotation
+ * and is released by closing, the app lock or logout, not by this
+ * composition. A video Media3 cannot play calls [onUnplayable].
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoPlayerDialog(video: PlayableVideo, onClose: () -> Unit, onUnplayable: () -> Unit) {
-    val ctx = LocalContext.current
+fun VideoPlayerDialog(
+    open: OpenVideo,
+    onClose: () -> Unit,
+    onUnplayable: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val player = open.handle.player ?: return
     val unplayable by rememberUpdatedState(onUnplayable)
-    val player = remember(video) {
-        val source = ProgressiveMediaSource.Factory(SealedFileDataSource.factory(video.size, video.fetch))
-            .createMediaSource(
-                MediaItem.Builder()
-                    .setUri("min-file:///${video.fileIdHex}")
-                    .setMimeType(video.mime)
-                    .build(),
-            )
-        ExoPlayer.Builder(ctx).build().apply {
-            setMediaSource(source)
-            playWhenReady = true
-            prepare()
-        }
-    }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -80,10 +89,7 @@ fun VideoPlayerDialog(video: PlayableVideo, onClose: () -> Unit, onUnplayable: (
             }
         }
         player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
+        onDispose { player.removeListener(listener) }
     }
     Dialog(
         onDismissRequest = onClose,
@@ -91,66 +97,171 @@ fun VideoPlayerDialog(video: PlayableVideo, onClose: () -> Unit, onUnplayable: (
         // padding here (the root owns insets, `ImeInsetOwnerTest`).
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        Box(modifier = Modifier.fillMaxSize().background(ViewerGround)) {
             ContentFrame(player, Modifier.fillMaxSize().align(Alignment.Center))
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            ViewerTopBar(
+                open.origin,
+                stringResource(R.string.video_close),
+                onClose,
+                Modifier.align(Alignment.TopCenter),
             ) {
-                Icon(MinIcons.X, stringResource(R.string.video_close), tint = Color.White)
+                ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
+                ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
             }
-            PlayerControls(player, Modifier.align(Alignment.BottomCenter))
+            val playPause = rememberPlayPauseButtonState(player)
+            if (playPause.showPlay) {
+                BigPlayButton(playPause::onClick, playPause.isEnabled, Modifier.align(Alignment.Center))
+            }
+            PlayerControls(
+                player,
+                playPause,
+                sizeText = humanSize(LocalContext.current, open.video.size),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
 
-/** Play/pause, the position, a seek slider and the length. */
+/** The board's 72 dp play button in the middle of a paused video. */
+@Composable
+private fun BigPlayButton(onClick: () -> Unit, enabled: Boolean, modifier: Modifier) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .size(72.dp)
+            .background(ViewerPlayGround, CircleShape)
+            .border(1.dp, ViewerPlayRim, CircleShape),
+    ) {
+        Icon(
+            MinIcons.PlaySolid,
+            stringResource(R.string.video_play),
+            tint = ViewerInk,
+            modifier = Modifier.size(30.dp).padding(start = 3.dp),
+        )
+    }
+}
+
+/** [VideoControls] fed by the player's own state holders. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerControls(player: Player, modifier: Modifier) {
-    val playPause = rememberPlayPauseButtonState(player)
+private fun PlayerControls(player: Player, playPause: PlayPauseButtonState, sizeText: String, modifier: Modifier) {
     val progress = rememberProgressStateWithTickInterval(player, PROGRESS_TICK_MS)
-    val durationMs = progress.durationMs.coerceAtLeast(0L)
+    VideoControls(
+        showPlay = playPause.showPlay,
+        playEnabled = playPause.isEnabled,
+        onPlayPause = playPause::onClick,
+        positionMs = progress.currentPositionMs,
+        durationMs = progress.durationMs.coerceAtLeast(0L),
+        sizeText = sizeText,
+        onSeek = player::seekTo,
+        modifier = modifier,
+    )
+}
+
+/** The seek bar, then play/pause, the position over the length, and the size. */
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VideoControls(
+    showPlay: Boolean,
+    playEnabled: Boolean,
+    onPlayPause: () -> Unit,
+    positionMs: Long,
+    durationMs: Long,
+    sizeText: String,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier,
+) {
     var dragged by remember { mutableStateOf<Float?>(null) }
-    val fraction = if (durationMs > 0) progress.currentPositionMs.toFloat() / durationMs else 0f
-    val shownMs = dragged?.let { (it * durationMs).toLong() } ?: progress.currentPositionMs
+    val fraction = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f
+    val shownMs = dragged?.let { (it * durationMs).toLong() } ?: positionMs
     val seekLabel = stringResource(R.string.video_seek)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val accent = viewerAccent()
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .background(ViewerScrim)
+            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 20.dp),
     ) {
-        IconButton(onClick = playPause::onClick, enabled = playPause.isEnabled) {
-            Icon(
-                if (playPause.showPlay) MinIcons.Play else MinIcons.Pause,
-                stringResource(if (playPause.showPlay) R.string.video_play else R.string.video_pause),
-                tint = Color.White,
-            )
-        }
-        Text(durationText(shownMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
         Slider(
             value = (dragged ?: fraction).coerceIn(0f, 1f),
             onValueChange = { dragged = it },
             onValueChangeFinished = {
-                dragged?.let { player.seekTo((it * durationMs).toLong()) }
+                dragged?.let { onSeek((it * durationMs).toLong()) }
                 dragged = null
             },
             enabled = durationMs > 0,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-            ),
+            thumb = { Box(Modifier.size(14.dp).background(accent, CircleShape)) },
+            track = { state ->
+                Box(Modifier.fillMaxWidth().height(4.dp).background(ViewerTrack, CircleShape)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(state.value.coerceIn(0f, 1f))
+                            .fillMaxHeight()
+                            .background(accent, CircleShape),
+                    )
+                }
+            },
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .padding(horizontal = 8.dp)
                 .semantics { contentDescription = seekLabel },
         )
-        Text(durationText(durationMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onPlayPause, enabled = playEnabled) {
+                Icon(
+                    if (showPlay) MinIcons.PlaySolid else MinIcons.PauseSolid,
+                    stringResource(if (showPlay) R.string.video_play else R.string.video_pause),
+                    tint = ViewerInk,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Text(
+                stringResource(R.string.video_position, durationText(shownMs), durationText(durationMs)),
+                color = ViewerInk,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                sizeText,
+                color = ViewerInk2,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+        }
     }
 }
 
 /** How often the position under the slider moves. */
 private const val PROGRESS_TICK_MS = 250L
+
+/** The board's chrome over a blank frame: no player runs in a preview. */
+@MinPreviews
+@Composable
+private fun VideoPlayerChromePreview() {
+    MinPreviewSurface {
+        Box(Modifier.size(360.dp, 720.dp).background(ViewerGround)) {
+            ViewerTopBar(
+                MediaOrigin("Alexandra", timeMs = System.currentTimeMillis(), caption = ""),
+                stringResource(R.string.video_close),
+                onClose = {},
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share)) {}
+                ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save)) {}
+            }
+            BigPlayButton(onClick = {}, enabled = true, modifier = Modifier.align(Alignment.Center))
+            VideoControls(
+                showPlay = true,
+                playEnabled = true,
+                onPlayPause = {},
+                positionMs = 41_000,
+                durationMs = 135_000,
+                sizeText = "18.6 MB",
+                onSeek = {},
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}

@@ -243,3 +243,15 @@ fun MinTheme(
         )
     }
 }
+
+/**
+ * TASK-415: the picked accent as the dark scheme draws it. The media viewer
+ * is dark in both themes, and the light scheme's teal is too dim on black;
+ * swatches pair by index, as [minColorScheme] pairs them.
+ */
+@Composable
+fun viewerAccent(): Color {
+    val primary = MaterialTheme.colorScheme.primary
+    if (LocalIsDarkTheme.current) return primary
+    return AccentChoicesDark.getOrNull(AccentChoicesLight.indexOf(primary)) ?: PalADarkPrimary
+}

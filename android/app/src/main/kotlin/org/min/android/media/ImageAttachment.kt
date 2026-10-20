@@ -170,6 +170,56 @@ object ImageAttachment {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
+    /**
+     * TASK-415: the pixel ceiling of the full-screen viewer, 16.7 MP (64 MiB
+     * in ARGB_8888). A 12 MP camera original opens at its own size; a 48 MP
+     * one opens at a quarter of its pixels. The header of an untrusted image
+     * may name any size (decompression bomb), so the decoder allocates by
+     * this ceiling, never by the header.
+     */
+    const val MAX_VIEWER_PIXELS = 4096L * 4096L
+
+    /**
+     * The long-edge ceiling of the viewer: a sliver can be cheap in pixels
+     * and still too long for the GPU texture the picture is drawn through.
+     */
+    const val MAX_VIEWER_EDGE = 8192
+
+    /**
+     * A power of two that keeps the decoded frame within [maxPixels] and
+     * [MAX_VIEWER_EDGE]. Sampled sides are taken rounded up, as the decoder
+     * rounds them.
+     */
+    internal fun viewerSampleSize(width: Int, height: Int, maxPixels: Long = MAX_VIEWER_PIXELS): Int {
+        var sample = 1
+        while (true) {
+            val w = (width.toLong() + sample - 1) / sample
+            val h = (height.toLong() + sample - 1) / sample
+            if (w * h <= maxPixels && max(w, h) <= MAX_VIEWER_EDGE) return sample
+            sample *= 2
+        }
+    }
+
+    /**
+     * TASK-415: decode a received picture for the full-screen viewer —
+     * larger than the bubble's [MAX_INBOUND_EDGE], bounded by [maxPixels].
+     * Runs on a tap, not on arrival. The bitmap is mutable so that
+     * [BitmapPicture.erase] can zero it. `null` — not a picture, or the
+     * decoder failed.
+     */
+    fun decodeForViewer(bytes: ByteArray, maxPixels: Long = MAX_VIEWER_PIXELS): BitmapPicture? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = viewerSampleSize(bounds.outWidth, bounds.outHeight, maxPixels)
+            inMutable = true
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        return BitmapPicture(bitmap, bounds.outWidth, bounds.outHeight)
+    }
+
     /** The largest power of two after which the frame is still not smaller than the ceiling. */
     internal fun sampleSizeFor(width: Int, height: Int, maxEdge: Int): Int {
         var sample = 1

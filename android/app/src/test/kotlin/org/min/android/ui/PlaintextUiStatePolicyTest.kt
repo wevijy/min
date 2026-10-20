@@ -40,6 +40,7 @@ class PlaintextUiStatePolicyTest {
         "ui/chats/ChatListScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
         "ui/chats/ChatListScreen.kt::folderIdx" to "filter tab index",
         "ui/chat/ChatScreen.kt::searchOpen" to "flag \"search expanded\", not the query",
+        "ui/chat/ImageViewerDialog.kt::chrome" to "flag \"viewer panels shown\", not the picture",
         "ui/identity/IdentityScreen.kt::showEditName" to "dialog flag",
         "ui/identity/IdentityScreen.kt::draft" to "profile name edit — public material",
         "ui/verify/VerifyScreen.kt::verified" to "verification result flag",

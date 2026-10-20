@@ -112,3 +112,15 @@ val QrLogoAccent = PalADarkPrimary // #E8944A, the brand tone, not the picked ac
 
 // TASK-396: the scanner viewfinder before the camera starts (artboard `Scan`).
 val ViewfinderGround = Color(0xFF05070C)
+
+// TASK-415: the full-screen image viewer and video player (artboards
+// `ImageViewer`, `VideoPlayer`). Dark in both themes: a picture is judged
+// against black, as in every gallery.
+val ViewerGround = Color(0xFF000000)
+val ViewerScrim = Color(0x8C000000) // rgba(0,0,0,.55) under the panels
+val ViewerInk = PalADarkText // #E8EBF2
+val ViewerInk2 = Color(0xFFB4BCCC)
+val ViewerHintGround = Color(0xEB161D2E) // --surface-2 at .92
+val ViewerTrack = Color(0x40FFFFFF) // the unplayed part of the seek bar
+val ViewerPlayGround = Color(0x9E0A0E16) // the big play button, --ground at .62
+val ViewerPlayRim = Color(0x2EFFFFFF)

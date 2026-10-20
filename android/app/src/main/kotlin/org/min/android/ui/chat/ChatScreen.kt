@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,7 +58,7 @@ import org.min.android.media.BYTES_PER_MIB
 import org.min.android.media.ImageAttachment
 import org.min.android.MainActivity
 import org.min.android.MinApp
-import org.min.android.media.PlayableVideo
+import org.min.android.media.MediaOrigin
 import org.min.android.R
 import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
@@ -214,8 +215,11 @@ fun ChatScreen(
             pendingReply = null
         }
     }
-    // TASK-335: the downloaded video open in the in-app player, if any.
-    var playing by remember { mutableStateOf<PlayableVideo?>(null) }
+    // TASK-335 / TASK-415: the open picture and video live in the process
+    // (they survive rotation and are purged by the lock and logout).
+    val viewer = remember(ctx) { MinApp.from(ctx).mediaViewer }
+    val youLabel = stringResource(R.string.voice_author_you)
+    val latestMessages by rememberUpdatedState(messages)
     // TASK-334: a file bubble's taps. Open and share hand the chosen app a
     // virtual file; with no app for the type the user is told so.
     val fileActions = remember(nodeVm, ctx) {
@@ -237,7 +241,12 @@ fun ChatScreen(
             play = { id ->
                 pickScope.launch {
                     val video = files.playable(id)
-                    if (video != null) playing = video else launch(files.openIntent(id), chooser = false)
+                    if (video != null) {
+                        val msg = latestMessages.lastOrNull { it.fileIdHex == id }
+                        viewer.openVideo(video, mediaOrigin(msg, peerName, youLabel))
+                    } else {
+                        launch(files.openIntent(id), chooser = false)
+                    }
                 }
             },
             share = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
@@ -463,6 +472,7 @@ fun ChatScreen(
                         onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                         onOpenChannel = onOpenChannel,
                         voiceChat = voiceChat,
+                        onOpenImage = { bytes -> viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel)) },
                         fileRef = msg.fileIdHex?.let { id ->
                             { chipModifier ->
                                 FileRefChip(
@@ -683,16 +693,7 @@ fun ChatScreen(
         }
 
         // TASK-335: a video Media3 cannot play goes to another app instead.
-        playing?.let { video ->
-            VideoPlayerDialog(
-                video = video,
-                onClose = { playing = null },
-                onUnplayable = {
-                    playing = null
-                    fileActions.open(video.fileIdHex)
-                },
-            )
-        }
+        MediaViewerHost(viewer, fileActions)
 
         // MEDIA-IMAGE-RECOMPRESS: choice "compressed or original". Both branches go
         // through guardedSend — the TOFU confirmation is not bypassed by an attachment.
@@ -864,3 +865,10 @@ private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
         android.widget.Toast.LENGTH_LONG,
     ).show()
 }
+
+/** TASK-415: the viewer's panels for [msg] — who sent it, when, its caption. */
+private fun mediaOrigin(msg: ChatMsg?, peerName: String, you: String) = MediaOrigin(
+    sender = if (msg?.mine == true) you else peerName,
+    timeMs = msg?.timeMs ?: 0L,
+    caption = msg?.text.orEmpty(),
+)

@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.center
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
+import org.min.android.R
+import org.min.android.media.BitmapPicture
+import org.min.android.media.MediaOrigin
+import org.min.android.media.ViewerImage
+import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinMotion
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
+import org.min.android.ui.theme.viewerAccent
+import org.min.android.ui.theme.ViewerGround
+import org.min.android.ui.theme.ViewerHintGround
+import org.min.android.ui.theme.ViewerInk
+import org.min.android.ui.theme.ViewerInk2
+import org.min.android.ui.theme.ViewerScrim
+import kotlin.math.abs
+
+/**
+ * TASK-415: a received or sent picture full screen (boards `ImageViewer`,
+ * `ImageZoomed`). Pinch and double tap zoom, a drag pans a zoomed picture
+ * within its edges, and a vertical swipe at fit closes, as Back does. A tap
+ * shows or hides the panels: the sender and the time above, the caption
+ * and the picture's own size below.
+ *
+ * The picture is decoded at its own size up to the viewer's pixel ceiling
+ * (`ImageAttachment.decodeForViewer`), from the bytes the bubble already
+ * holds; nothing new is fetched or stored.
+ */
+@Composable
+fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit) {
+    Dialog(
+        onDismissRequest = onClose,
+        // The dialog's own window keeps clear of the system bars; no inset
+        // padding here (the root owns insets, `ImeInsetOwnerTest`).
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        ImageViewerContent(image, onClose)
+    }
+}
+
+/** The viewer inside its dialog window. */
+@Composable
+internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit) {
+    var chrome by rememberSaveable { mutableStateOf(true) }
+    val zoom = remember(image) { ZoomState() }
+    val dismissPx = with(LocalDensity.current) { DISMISS_DISTANCE.toPx() }
+    // The ground fades as the swipe carries the picture away.
+    val ground = (1f - abs(zoom.dismissDrag) / (dismissPx * 4)).coerceIn(0.4f, 1f)
+    Box(modifier = Modifier.fillMaxSize().background(ViewerGround.copy(alpha = ground))) {
+        val picture = image.picture as? BitmapPicture
+        when {
+            picture != null -> ZoomableImage(
+                picture = picture,
+                zoom = zoom,
+                dismissPx = dismissPx,
+                onToggleChrome = { chrome = !chrome },
+                onClose = onClose,
+            )
+            image.failed -> Text(
+                stringResource(R.string.viewer_failed),
+                color = ViewerInk2,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+            )
+            else -> CircularProgressIndicator(color = ViewerInk, modifier = Modifier.align(Alignment.Center))
+        }
+        ViewerPanels(image, visible = chrome && zoom.dismissDrag == 0f, zoomed = zoom.zoomed, onClose = onClose)
+    }
+}
+
+/** The panels and the zoom hint; the hint goes once the picture is zoomed. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
+    image: ViewerImage,
+    visible: Boolean,
+    zoomed: Boolean,
+    onClose: () -> Unit,
+) {
+    val enter = fadeIn(MinMotion.state())
+    val exit = fadeOut(MinMotion.state())
+    AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
+        ViewerTopBar(image.origin, stringResource(R.string.viewer_close), onClose)
+    }
+    AnimatedVisibility(
+        visible && !zoomed && image.picture != null,
+        enter = enter,
+        exit = exit,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 128.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .background(ViewerHintGround, CircleShape)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Icon(MinIcons.Expand, null, tint = viewerAccent(), modifier = Modifier.size(22.dp))
+            Text(stringResource(R.string.viewer_zoom_hint), color = ViewerInk, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.BottomCenter)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ViewerScrim)
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 24.dp),
+        ) {
+            if (image.origin.caption.isNotBlank()) {
+                Text(image.origin.caption, color = ViewerInk, style = MaterialTheme.typography.bodyLarge)
+            }
+            val size = humanSize(LocalContext.current, image.byteSize.toLong())
+            val meta = image.picture?.let {
+                stringResource(R.string.viewer_image_meta, it.sourceWidth, it.sourceHeight, size)
+            } ?: size
+            Text(
+                meta,
+                color = ViewerInk2,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(top = if (image.origin.caption.isNotBlank()) 4.dp else 0.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImage(
+    picture: BitmapPicture,
+    zoom: ZoomState,
+    dismissPx: Float,
+    onToggleChrome: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val bitmap = remember(picture) { picture.bitmap.asImageBitmap() }
+    val content = remember(bitmap) { Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }
+    val scope = rememberCoroutineScope()
+    var viewport by remember { mutableStateOf(Size.Zero) }
+    fun animateTo(target: ZoomTarget) {
+        scope.launch {
+            val from = ZoomTarget(zoom.scale, zoom.offset)
+            animate(0f, 1f, animationSpec = MinMotion.state()) { f, _ -> zoom.snapTo(from.lerp(target, f)) }
+        }
+    }
+    fun settle() {
+        if (zoom.shouldDismiss(dismissPx)) {
+            onClose()
+            return
+        }
+        val from = zoom.dismissDrag
+        if (from == 0f) return
+        scope.launch { animate(from, 0f, animationSpec = MinMotion.state()) { v, _ -> zoom.dragTo(v) } }
+    }
+    val controlsLabel = stringResource(R.string.viewer_controls)
+    val zoomLabel = stringResource(if (zoom.zoomed) R.string.viewer_zoom_out else R.string.viewer_zoom_in)
+    Image(
+        bitmap = bitmap,
+        contentDescription = stringResource(R.string.chat_image_attachment),
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                viewport = it.toSize()
+                zoom.layout(viewport, content)
+            }
+            // TalkBack: a tap is the panels, the zoom is a named action.
+            .semantics {
+                onClick(label = controlsLabel) {
+                    onToggleChrome()
+                    true
+                }
+                customActions = listOf(
+                    CustomAccessibilityAction(zoomLabel) {
+                        animateTo(zoom.doubleTapTarget(viewport.center))
+                        true
+                    },
+                )
+            }
+            .pointerInput(zoom) {
+                detectTapGestures(
+                    onTap = { onToggleChrome() },
+                    onDoubleTap = { animateTo(zoom.doubleTapTarget(it)) },
+                )
+            }
+            // Inner to the taps on purpose: it sees a move first and consumes
+            // it, so a pinch or a swipe never ends as a tap.
+            .pointerInput(zoom) { zoomPanAndDismiss(zoom, onRelease = ::settle) }
+            .graphicsLayer {
+                scaleX = zoom.scale
+                scaleY = zoom.scale
+                translationX = zoom.offset.x
+                translationY = zoom.offset.y + zoom.dismissDrag
+            },
+    )
+}
+
+/**
+ * One gesture at a time, past the touch slop: two fingers, or one on a
+ * zoomed picture, zoom and pan; one finger at fit drags the picture toward
+ * closing. [onRelease] runs when the last finger lifts.
+ */
+private suspend fun PointerInputScope.zoomPanAndDismiss(zoom: ZoomState, onRelease: () -> Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        var pastSlop = false
+        var zoomTravel = 1f
+        var panTravel = Offset.Zero
+        do {
+            val event = awaitPointerEvent()
+            if (event.changes.any { it.isConsumed }) break
+            val step = event.calculateZoom()
+            val pan = event.calculatePan()
+            if (!pastSlop) {
+                zoomTravel *= step
+                panTravel += pan
+                val zoomMotion = abs(1 - zoomTravel) * event.calculateCentroidSize(useCurrent = false)
+                pastSlop = zoomMotion > viewConfiguration.touchSlop ||
+                    panTravel.getDistance() > viewConfiguration.touchSlop
+            }
+            if (pastSlop) {
+                val fingers = event.changes.count { it.pressed }
+                if (fingers > 1 || zoom.zoomed) {
+                    zoom.transform(event.calculateCentroid(useCurrent = false), pan, step)
+                } else {
+                    zoom.drag(pan.y)
+                }
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+        onRelease()
+    }
+}
+
+/** How far a swipe at fit carries the picture before letting go closes it. */
+private val DISMISS_DISTANCE = 96.dp
+
+/** A landscape "photo" for the previews: sky, sun and a dark shore. */
+private fun previewPicture(): BitmapPicture {
+    val bitmap = android.graphics.Bitmap.createBitmap(400, 300, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    canvas.drawColor(0xFF2B3A55.toInt())
+    val paint = android.graphics.Paint().apply { isAntiAlias = true }
+    paint.color = 0xFFE8B27A.toInt()
+    canvas.drawCircle(292f, 92f, 34f, paint)
+    paint.color = 0xFF2F4A3E.toInt()
+    canvas.drawRect(0f, 210f, 400f, 300f, paint)
+    return BitmapPicture(bitmap, sourceWidth = 4032, sourceHeight = 3024)
+}
+
+@MinPreviews
+@Composable
+private fun ImageViewerPreview() {
+    MinPreviewSurface {
+        Box(Modifier.size(360.dp, 720.dp)) {
+            ImageViewerContent(
+                ViewerImage(
+                    MediaOrigin("Alexandra", timeMs = System.currentTimeMillis(), caption = "Evening at the lake"),
+                    byteSize = 3_100_000,
+                    picture = previewPicture(),
+                    failed = false,
+                ),
+                onClose = {},
+            )
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun ImageViewerFailedPreview() {
+    MinPreviewSurface {
+        Box(Modifier.size(360.dp, 400.dp)) {
+            ImageViewerContent(
+                ViewerImage(MediaOrigin("You", timeMs = 0L, caption = ""), byteSize = 48_000, picture = null, failed = true),
+                onClose = {},
+            )
+        }
+    }
+}

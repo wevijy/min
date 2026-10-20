@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,6 +28,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.min.android.R
+import org.min.android.media.VOICE_RECORD_LIMIT_MS
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -37,8 +41,10 @@ import org.min.android.ui.components.MinDialog
  * Lifecycle:
  *  1. The dialog appears → requests the RECORD_AUDIO permission (if not granted).
  *  2. On grant → recording starts automatically (VoiceRecorder.start).
- *  3. The UI shows the current duration; the "Stop" button stops recording
- *     and calls [onSend] with (filename, bytes).
+ *  3. The UI shows the current duration and the time left; the "Send"
+ *     button stops recording and calls [onSend] with (filename, bytes).
+ *     At [VoiceRecording.limitMs] the recording stops and goes out the
+ *     same way (TASK-415).
  *  4. Dismiss / "Cancel" → recorder.cancel(), the file is deleted.
  */
 @Composable
@@ -47,7 +53,11 @@ fun VoiceRecordDialog(
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val recorder = remember { VoiceRecorder(ctx) }
+    val send by rememberUpdatedState(onSend)
+    val dismiss by rememberUpdatedState(onDismiss)
+    val session = remember {
+        VoiceRecording(VoiceRecorder(ctx).asCapture(), SystemClock::elapsedRealtime, { name, bytes -> send(name, bytes) })
+    }
     var recording by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
@@ -56,7 +66,7 @@ fun VoiceRecordDialog(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            recorder.start().onSuccess { recording = true }
+            recording = session.begin()
         } else {
             permissionDenied = true
         }
@@ -66,25 +76,29 @@ fun VoiceRecordDialog(
         val granted = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
-            recorder.start().onSuccess { recording = true }
+            recording = session.begin()
         } else {
             askPerm.launch(android.Manifest.permission.RECORD_AUDIO)
         }
     }
 
     // TASK-190: elapsed time is read from the clock; adding 100 ms per
-    // delay(100) fell behind by the time each wake-up took.
+    // delay(100) fell behind by the time each wake-up took. TASK-415: the
+    // tick that reaches the limit has already sent the clip.
     LaunchedEffect(recording) {
         if (!recording) return@LaunchedEffect
-        val startedAt = SystemClock.elapsedRealtime() - elapsedMs
         while (true) {
-            elapsedMs = SystemClock.elapsedRealtime() - startedAt
+            elapsedMs = session.tick()
+            if (!session.recording) {
+                dismiss()
+                return@LaunchedEffect
+            }
             delay(100)
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose { recorder.cancel() }
+        onDispose { session.cancel() }
     }
 
     MinDialog(
@@ -93,27 +107,11 @@ fun VoiceRecordDialog(
         // throws a recording away; only «Cancel» does.
         dismissible = !recording,
         title = { Text(stringResource(R.string.voice_record_title)) },
-        text = {
-            Column {
-                Text(
-                    if (permissionDenied) stringResource(R.string.voice_record_perm_denied)
-                    else if (recording) formatElapsed(elapsedMs)
-                    else stringResource(R.string.voice_record_starting),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    stringResource(R.string.voice_record_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
+        text = { VoiceRecordBody(permissionDenied, recording, elapsedMs, session.limitMs) },
         confirmButton = {
             DialogPrimaryButton(
                 onClick = {
-                    val payload = recorder.stop()
-                    if (payload != null) onSend(payload.first, payload.second)
+                    session.finish()
                     onDismiss()
                 },
                 enabled = recording,
@@ -126,6 +124,52 @@ fun VoiceRecordDialog(
         },
     )
 }
+
+/** The time recorded, the time left before the limit, and the hint. */
+@Composable
+private fun VoiceRecordBody(permissionDenied: Boolean, recording: Boolean, elapsedMs: Long, limitMs: Long) {
+    Column {
+        Text(
+            if (permissionDenied) stringResource(R.string.voice_record_perm_denied)
+            else if (recording) formatElapsed(elapsedMs)
+            else stringResource(R.string.voice_record_starting),
+            style = MaterialTheme.typography.titleLarge,
+        )
+        if (recording) {
+            val left = secondsLeft(elapsedMs, limitMs)
+            Text(
+                stringResource(R.string.voice_record_left, formatElapsed(left * 1000)),
+                style = MaterialTheme.typography.bodyMedium,
+                // The last minute is said in the accent: the stop is near.
+                color = if (left <= LAST_MINUTE_S) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.voice_record_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@MinPreviews
+@Composable
+private fun VoiceRecordBodyPreview() {
+    MinPreviewSurface {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            VoiceRecordBody(permissionDenied = false, recording = true, elapsedMs = 83_000L, limitMs = VOICE_RECORD_LIMIT_MS)
+            VoiceRecordBody(permissionDenied = false, recording = true, elapsedMs = 571_400L, limitMs = VOICE_RECORD_LIMIT_MS)
+        }
+    }
+}
+
+/** From when the time left is drawn in the accent. */
+private const val LAST_MINUTE_S = 60L
 
 private fun formatElapsed(ms: Long): String {
     val totalSec = ms / 1000
