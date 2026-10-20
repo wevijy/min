@@ -38,6 +38,18 @@ object MinIcons {
             )
         }.build()
 
+    /** A solid glyph (the voice button of TASK-415): filled, recoloured by `tint` as well. */
+    private fun solid(iconName: String, body: PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(
+            name = iconName,
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(Color.Black), pathBuilder = body)
+        }.build()
+
     val Back: ImageVector = stroke("back") {
         moveTo(15f, 6f); lineTo(9f, 12f); lineTo(15f, 18f)
     }
@@ -399,6 +411,17 @@ object MinIcons {
     val Pause: ImageVector = stroke("pause") {
         moveTo(8f, 5f); verticalLineTo(19f)
         moveTo(16f, 5f); verticalLineTo(19f)
+    }
+
+    /** TASK-415: the voice bubble's play glyph, filled (board `VoiceBubble`). */
+    val PlaySolid: ImageVector = solid("play_solid") {
+        moveTo(7f, 4.5f); verticalLineTo(19.5f); lineTo(19.5f, 12f); close()
+    }
+
+    /** TASK-415: the voice bubble's pause glyph, two filled bars. */
+    val PauseSolid: ImageVector = solid("pause_solid") {
+        moveTo(6f, 4.5f); horizontalLineToRelative(4.2f); verticalLineToRelative(15f); horizontalLineToRelative(-4.2f); close()
+        moveTo(13.8f, 4.5f); horizontalLineToRelative(4.2f); verticalLineToRelative(15f); horizontalLineToRelative(-4.2f); close()
     }
 
     /** TASK-396: a viewfinder with a scan line (artboard `Segmented`, "Сканировать"). */

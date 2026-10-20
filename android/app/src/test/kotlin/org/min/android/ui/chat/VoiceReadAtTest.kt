@@ -4,6 +4,7 @@ package org.min.android.ui.chat
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.min.android.media.voiceReadAt
 
 /**
  * `VOICE-NOTE-PLAINTEXT-SURVIVES-IN-CACHE` — the arithmetic of reading from memory.

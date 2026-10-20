@@ -5,12 +5,14 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -23,6 +25,7 @@ import org.min.android.ui.channels.ChannelDiscoveryScreen
 import org.min.android.ui.channels.ChannelScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.components.NowPlayingBar
 import org.min.android.ui.desync.DesyncDialog
 import org.min.android.ui.groups.GroupChatScreen
 import org.min.android.ui.groups.GroupsScreen
@@ -120,9 +123,20 @@ fun MinNavGraph(
     val rootActivity = LocalActivity.current as ComponentActivity
     val rootNodeVm: NodeViewModel = viewModel(viewModelStoreOwner = rootActivity)
     Box {
+    Column {
+    // TASK-415: the "now playing" strip over every screen; its title leads to the voice's chat.
+    NowPlayingBar(
+        onOpenChat = { chat ->
+            val here = navController.currentBackStackEntry
+            val inChat = here?.destination?.route == "${Routes.CHAT}/{hash}/{name}" &&
+                here.arguments?.getString("hash") == chat.hash
+            if (!inChat) navController.navigate("${Routes.CHAT}/${chat.hash}/${Uri.encode(chat.name)}")
+        },
+    )
     NavHost(
         navController = navController,
         startDestination = if (isOnboarded) Routes.MAIN else Routes.ONBOARDING,
+        modifier = Modifier.weight(1f),
     ) {
         composable(Routes.ONBOARDING) {
             OnboardingScreen(
@@ -346,6 +360,7 @@ fun MinNavGraph(
                 nodeVm = nodeVm,
             )
         }
+    }
     }
         // A-S1-S4b: the global desync prompt over the current screen.
         DesyncDialog(rootNodeVm)

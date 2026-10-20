@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.media
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * TASK-415: one app-scoped voice player. Rotation and scrolling recreated the
+ * old per-bubble `MediaPlayer` and started the clip over; two bubbles played
+ * at once; there was no seek. The controller is what the bubbles and the
+ * "now playing" bar share, so its rules are checked here, on plain JVM.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class VoicePlaybackTest {
+
+    private val engine = FakeVoiceEngine()
+
+    private fun TestScope.playback() =
+        VoicePlayback(engineFactory = { engine }, scope = backgroundScope, tickMs = 100)
+
+    private fun voice(key: String, durationMs: Long = 10_000) = VoiceSource(
+        key = key,
+        bytes = key.toByteArray(),
+        durationMs = durationMs,
+        title = "Alexandra",
+        chat = VoiceChat(hash = "ab".repeat(16), name = "Alexandra"),
+    )
+
+    @Test
+    fun seek_moves_the_position_of_the_playing_voice() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        p.seek(voice("a"), 0.5f)
+        assertEquals(listOf(5_000L), engine.seeks)
+        assertEquals(5_000L, p.now.value?.positionMs)
+        assertTrue(p.now.value!!.playing)
+    }
+
+    @Test
+    fun seek_on_an_idle_voice_starts_it_from_there() = runTest {
+        val p = playback()
+        p.seek(voice("a", durationMs = 8_000), 0.25f)
+        assertEquals(1, engine.starts)
+        assertEquals(2_000L, engine.position)
+        assertEquals("a", p.now.value?.key)
+        assertEquals(2_000L, p.now.value?.positionMs)
+    }
+
+    @Test
+    fun seek_on_a_paused_voice_resumes_it() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        p.toggle(voice("a"))
+        assertFalse(engine.playing)
+        p.seek(voice("a"), 0.9f)
+        assertTrue(engine.playing)
+        assertEquals(9_000L, p.now.value?.positionMs)
+    }
+
+    @Test
+    fun a_second_voice_stops_the_first() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        p.toggle(voice("b"))
+        assertEquals(2, engine.starts)
+        assertEquals("the engine holds the second clip only", "b", engine.loaded?.decodeToString())
+        assertEquals("b", p.now.value?.key)
+    }
+
+    @Test
+    fun position_ticks_while_playing_and_freezes_on_pause() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        engine.position = 1_500
+        advanceTimeBy(150)
+        assertEquals(1_500L, p.now.value?.positionMs)
+        p.toggle(voice("a"))
+        assertFalse(p.now.value!!.playing)
+        engine.position = 4_000
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals("paused: the clock does not move", 1_500L, p.now.value?.positionMs)
+    }
+
+    @Test
+    fun the_engine_duration_replaces_an_unknown_one() = runTest {
+        val p = playback()
+        p.toggle(voice("a", durationMs = 0))
+        engine.duration = 12_000
+        advanceTimeBy(150)
+        assertEquals(12_000L, p.now.value?.durationMs)
+    }
+
+    @Test
+    fun losing_audio_focus_pauses_and_the_voice_stays_current() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        engine.listener!!.onPlayingChanged(false)
+        assertEquals("a", p.now.value?.key)
+        assertFalse(p.now.value!!.playing)
+    }
+
+    @Test
+    fun the_end_of_a_voice_clears_now_and_releases_the_engine() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        engine.listener!!.onEnded()
+        assertNull(p.now.value)
+        assertEquals(1, engine.stops)
+    }
+
+    @Test
+    fun an_engine_error_marks_the_voice_failed() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        engine.listener!!.onError(IllegalStateException("decoder"))
+        assertNull(p.now.value)
+        assertEquals(setOf("a"), p.failed.value)
+        // A new attempt clears the mark.
+        p.toggle(voice("a"))
+        assertEquals(emptySet<String>(), p.failed.value)
+    }
+
+    @Test
+    fun stop_clears_now() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        p.stop()
+        assertNull(p.now.value)
+        assertFalse(engine.playing)
+    }
+}

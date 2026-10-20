@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.media
+
+import kotlin.math.abs
+
+/** How many points of a voice's wave are kept; the bubble pools them to its bar count. */
+const val VOICE_WAVE_POINTS = 64
+
+/**
+ * TASK-415 (wave variant A): the loudness of a voice, gathered from the PCM
+ * the receiver decodes itself — nothing about the wave travels on the wire.
+ *
+ * It keeps the peak of every block of [blockFrames] frames of interleaved
+ * PCM-16 with [channels] channels, so a clip of any length costs one float
+ * per block, not the samples.
+ */
+class PeakCollector(private val blockFrames: Int, private val channels: Int) {
+    private var peaks = FloatArray(256)
+    private var blocks = 0
+    private var blockPeak = 0
+    private var samplesInBlock = 0
+    private val samplesPerBlock = blockFrames * channels
+    private var samples = 0L
+
+    /** Frames seen so far — the length of the clip in samples per channel. */
+    val frames: Long get() = samples / channels
+
+    /** Takes the first [count] samples of [pcm]. */
+    fun add(pcm: ShortArray, count: Int = pcm.size) {
+        for (i in 0 until count.coerceAtMost(pcm.size)) {
+            val level = abs(pcm[i].toInt())
+            if (level > blockPeak) blockPeak = level
+            if (++samplesInBlock == samplesPerBlock) closeBlock()
+        }
+        samples += count.coerceAtMost(pcm.size)
+    }
+
+    /**
+     * The wave in [points] values in `0..1`, scaled by the loudest block;
+     * all zeros for silence, `null` when no PCM came at all.
+     */
+    fun wave(points: Int): FloatArray? {
+        if (samplesInBlock > 0) closeBlock()
+        if (blocks == 0) return null
+        val pooled = poolMax(peaks.copyOf(blocks), points)
+        val top = pooled.maxOrNull() ?: 0f
+        if (top <= 0f) return FloatArray(points)
+        return FloatArray(points) { pooled[it] / top }
+    }
+
+    private fun closeBlock() {
+        if (blocks == peaks.size) peaks = peaks.copyOf(peaks.size * 2)
+        peaks[blocks++] = blockPeak.toFloat()
+        blockPeak = 0
+        samplesInBlock = 0
+    }
+}
+
+/**
+ * [src] in [count] buckets, each the max of the values it covers; a source
+ * shorter than [count] is stretched by repeating its values.
+ */
+fun poolMax(src: FloatArray, count: Int): FloatArray {
+    if (count <= 0 || src.isEmpty()) return FloatArray(count.coerceAtLeast(0))
+    return FloatArray(count) { i ->
+        val from = (i.toLong() * src.size / count).toInt()
+        val to = ((i + 1L) * src.size / count).toInt().coerceAtLeast(from + 1)
+        var top = src[from]
+        for (j in from + 1 until to) if (src[j] > top) top = src[j]
+        top
+    }
+}

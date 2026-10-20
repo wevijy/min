@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.media
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import timber.log.Timber
+
+/** The chat a voice belongs to: where the "now playing" bar leads back to. */
+data class VoiceChat(val hash: String, val name: String)
+
+/**
+ * One voice note as the player gets it. [key] names the clip by its content
+ * ([voiceKey]), so the same clip is recognised whether its bytes came live or
+ * from history; [durationMs] is the receiver's own measure, `0` if unknown.
+ */
+class VoiceSource(
+    val key: String,
+    val bytes: ByteArray,
+    val durationMs: Long,
+    val title: String,
+    val chat: VoiceChat?,
+)
+
+/** The voice that holds the player: playing, or paused and still resumable. */
+data class VoiceNow(
+    val key: String,
+    val title: String,
+    val chat: VoiceChat?,
+    val positionMs: Long,
+    val durationMs: Long,
+    val playing: Boolean,
+)
+
+/**
+ * The audio half of [VoicePlayback]: the real one is [ExoVoiceEngine], tests
+ * use a fake. Called on the main thread only.
+ */
+interface VoiceEngine {
+    interface Listener {
+        /** The engine paused or resumed by itself (audio focus, headphones out). */
+        fun onPlayingChanged(playing: Boolean)
+        fun onEnded()
+        fun onError(cause: Throwable)
+    }
+
+    fun listen(listener: Listener)
+
+    /** Load [bytes] (replacing any clip) and play from [fromMs]. */
+    fun start(bytes: ByteArray, fromMs: Long)
+    fun resume()
+    fun pause()
+    fun seekTo(ms: Long)
+
+    /** Drop the clip and free the decoder. */
+    fun stop()
+    fun positionMs(): Long
+
+    /** `<= 0` while unknown. */
+    fun durationMs(): Long
+}
+
+/**
+ * TASK-415: the one voice player of the app. It used to live in the bubble's
+ * composition, so rotation and scrolling the chat started a clip over and two
+ * bubbles could play at once. Living in the process (`MinApp.voicePlayback`),
+ * it outlives any screen: a clip keeps playing while the user leaves the chat,
+ * and the "now playing" bar and the bubbles all read [now].
+ *
+ * One engine for all clips, so starting a voice stops the previous one by
+ * construction; the engine takes audio focus for the clip it plays.
+ */
+class VoicePlayback(
+    engineFactory: () -> VoiceEngine,
+    private val scope: CoroutineScope,
+    private val tickMs: Long = 100,
+) {
+    private val _now = MutableStateFlow<VoiceNow?>(null)
+    val now: StateFlow<VoiceNow?> = _now.asStateFlow()
+
+    /** Clips whose last attempt failed; a new attempt clears the mark. */
+    private val _failed = MutableStateFlow<Set<String>>(emptySet())
+    val failed: StateFlow<Set<String>> = _failed.asStateFlow()
+
+    private var ticker: Job? = null
+
+    private val engine: VoiceEngine by lazy {
+        engineFactory().also { it.listen(EngineEvents()) }
+    }
+
+    /** Play [voice], or pause / resume it when it is the current one. */
+    fun toggle(voice: VoiceSource) {
+        val cur = _now.value
+        when {
+            cur?.key != voice.key -> begin(voice, fromMs = 0)
+            cur.playing -> pause()
+            else -> resume()
+        }
+    }
+
+    /**
+     * Move [voice] to [fraction] of its length. A voice that is not current
+     * starts from there; a paused one resumes — a seek is a request to listen.
+     */
+    fun seek(voice: VoiceSource, fraction: Float) {
+        val f = fraction.coerceIn(0f, 1f)
+        val cur = _now.value
+        if (cur?.key != voice.key) {
+            begin(voice, fromMs = (voice.durationMs * f).toLong())
+            return
+        }
+        val length = cur.durationMs.takeIf { it > 0 } ?: voice.durationMs
+        val ms = (length * f).toLong()
+        engine.seekTo(ms)
+        _now.value = cur.copy(positionMs = ms)
+        if (!cur.playing) resume()
+    }
+
+    fun pause() {
+        val cur = _now.value ?: return
+        engine.pause()
+        stopTicker()
+        _now.value = cur.copy(playing = false, positionMs = engine.positionMs())
+    }
+
+    /** Drop the current voice: the bar goes, its bubble returns to rest. */
+    fun stop() {
+        stopTicker()
+        if (_now.value == null) return
+        _now.value = null
+        engine.stop()
+    }
+
+    fun resume() {
+        val cur = _now.value ?: return
+        engine.resume()
+        _now.value = cur.copy(playing = true)
+        startTicker()
+    }
+
+    private fun begin(voice: VoiceSource, fromMs: Long) {
+        _failed.update { it - voice.key }
+        stopTicker()
+        val started = runCatching { engine.start(voice.bytes, fromMs) }
+        if (started.isFailure) {
+            fail(voice.key, started.exceptionOrNull())
+            return
+        }
+        _now.value = VoiceNow(
+            key = voice.key,
+            title = voice.title,
+            chat = voice.chat,
+            positionMs = fromMs,
+            durationMs = voice.durationMs,
+            playing = true,
+        )
+        startTicker()
+    }
+
+    private fun fail(key: String, cause: Throwable?) {
+        Timber.w(cause, "voice note cannot be played")
+        stop()
+        _failed.update { it + key }
+    }
+
+    private fun startTicker() {
+        if (ticker?.isActive == true) return
+        ticker = scope.launch {
+            while (isActive) {
+                delay(tickMs)
+                val cur = _now.value ?: break
+                val length = engine.durationMs().takeIf { it > 0 } ?: cur.durationMs
+                _now.value = cur.copy(positionMs = engine.positionMs(), durationMs = length)
+            }
+        }
+    }
+
+    private fun stopTicker() {
+        ticker?.cancel()
+        ticker = null
+    }
+
+    private inner class EngineEvents : VoiceEngine.Listener {
+        override fun onPlayingChanged(playing: Boolean) {
+            val cur = _now.value ?: return
+            if (cur.playing == playing) return
+            if (playing) startTicker() else stopTicker()
+            _now.value = cur.copy(playing = playing, positionMs = engine.positionMs())
+        }
+
+        override fun onEnded() = stop()
+
+        override fun onError(cause: Throwable) {
+            val key = _now.value?.key ?: return
+            fail(key, cause)
+        }
+    }
+}

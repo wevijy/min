@@ -93,6 +93,8 @@ fun ChatScreen(
     // (ui.nearby is rebuilt on receipt).
     val peerStatus = remember(peerHashHex, ui.nearby) { nodeVm.contacts.peerStatus(peerHashHex) }
     val messages = ui.messages[peerHashHex].orEmpty()
+    // TASK-415: names this chat on the "now playing" bar of its voices.
+    val voiceChat = remember(peerHashHex, peerName) { org.min.android.media.VoiceChat(peerHashHex, peerName) }
     // Unit 12: the Saved chat is the same screen, but with its own address.
     // There is no send here: the note is written to the DB directly (store-direct),
     // because it is addressed to nobody and must be kept even when
@@ -460,6 +462,7 @@ fun ChatScreen(
                         channelJoins = ui.channelJoins,
                         onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                         onOpenChannel = onOpenChannel,
+                        voiceChat = voiceChat,
                         fileRef = msg.fileIdHex?.let { id ->
                             { chipModifier ->
                                 FileRefChip(

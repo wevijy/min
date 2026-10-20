@@ -343,6 +343,16 @@
     <string name="voice_play">Play</string>
     <string name="voice_pause">Pause</string>
     <string name="voice_failed">Can\'t play this</string>
+    <!-- TASK-415: the voice bubble and the "now playing" bar. -->
+    <string name="voice_loading">Loading… · %1$s</string>
+    <string name="voice_loading_cd">Loading</string>
+    <string name="voice_seek">Position in the voice message</string>
+    <string name="voice_position">%1$s of %2$s</string>
+    <string name="voice_author_you">You</string>
+    <string name="voice_now_playing">Now playing</string>
+    <string name="voice_now_playing_line">Voice message · %1$s</string>
+    <string name="voice_stop">Stop</string>
+    <string name="voice_open_chat">Open the chat</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>

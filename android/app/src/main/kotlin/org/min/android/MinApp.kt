@@ -262,6 +262,18 @@ class MinApp : Application() {
     /** IFACE-BACKING: persistent UI settings of the "Interface" screen. */
     val interfaceStore: InterfaceStore by lazy { InterfaceStore(prefs) }
 
+    /**
+     * TASK-415: the one voice player of the process — it outlives rotation and
+     * every screen, so a clip keeps playing outside its chat. Nothing is
+     * decoded until the first clip ([org.min.android.media.ExoVoiceEngine]).
+     */
+    val voicePlayback: org.min.android.media.VoicePlayback by lazy {
+        org.min.android.media.VoicePlayback(
+            engineFactory = { org.min.android.media.ExoVoiceEngine(this) },
+            scope = kotlinx.coroutines.MainScope(),
+        )
+    }
+
     /** TASK-334: the device's file limits; defaults are the node's own. */
     val fileLimitsStore: FileLimitsStore by lazy {
         FileLimitsStore(prefs, uniffi.min_ffi.fileLimitsDefault())

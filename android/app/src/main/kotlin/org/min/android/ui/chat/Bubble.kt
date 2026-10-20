@@ -114,6 +114,8 @@ fun Bubble(
     // TASK-334: a file sent by reference draws itself ([FileRefChip]);
     // ChatScreen passes the chip when `msg.fileIdHex` is set.
     fileRef: (@Composable (Modifier) -> Unit)? = null,
+    // TASK-415: the chat this bubble is in, named on the "now playing" bar.
+    voiceChat: org.min.android.media.VoiceChat? = null,
 ) {
     val mine = msg.mine
     val canRetry = mine && msg.status == MsgStatus.FAILED && onRetry != null
@@ -247,25 +249,19 @@ fun Bubble(
                     val isVoice = msg.voice
                     // PROD-ANDROID-ATTACH-RAM: size from the live bytes OR msg.fileSize
                     // (history — without reading the blob). Voice loads bytes lazily
-                    // (produceState, on-screen only); the usual file chip does NOT load
+                    // (on-screen only, VoiceAttachment); the usual file chip does NOT load
                     // bytes at all (it shows the name and size).
                     val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
-                    @Suppress("ProduceStateDoesNotAssignValue")
-                    val voiceBytes: ByteArray? = when {
-                        !isVoice -> null
-                        msg.fileBytes != null -> msg.fileBytes
-                        else -> produceState<ByteArray?>(initialValue = null, key1 = msg.id) {
-                            value = loadAttachment?.invoke()?.fileBytes
-                        }.value
-                    }
-                    if (isVoice && voiceBytes != null) {
+                    if (isVoice) {
                         // TODO autoplay: gate playback on InterfaceStore.autoplayNotes
-                        // when a voice/video-note auto-play trigger exists (chip is
+                        // when a voice/video-note auto-play trigger exists (the bubble is
                         // tap-to-play only today — pref persisted, no trigger to gate).
-                        VoicePlayerChip(
-                            filename = fname,
-                            bytes = voiceBytes,
-                            size = size,
+                        // TASK-415: no file name — the generated "voice_<ts>.ogg" says nothing.
+                        VoiceAttachment(
+                            msg = msg,
+                            sizeText = size,
+                            loadAttachment = loadAttachment,
+                            chat = voiceChat,
                             modifier = Modifier.padding(
                                 bottom = if (msg.text.isBlank()) 0.dp else 6.dp,
                             ),

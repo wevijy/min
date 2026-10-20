@@ -346,6 +346,16 @@
     <string name="voice_play">Воспроизвести</string>
     <string name="voice_pause">Пауза</string>
     <string name="voice_failed">Не удаётся воспроизвести</string>
+    <!-- TASK-415: пузырь голосового и полоса «сейчас играет». -->
+    <string name="voice_loading">Загрузка… · %1$s</string>
+    <string name="voice_loading_cd">Загрузка</string>
+    <string name="voice_seek">Позиция в голосовом</string>
+    <string name="voice_position">%1$s из %2$s</string>
+    <string name="voice_author_you">Вы</string>
+    <string name="voice_now_playing">Сейчас играет</string>
+    <string name="voice_now_playing_line">Голосовое · %1$s</string>
+    <string name="voice_stop">Остановить</string>
+    <string name="voice_open_chat">Открыть чат</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
          recovery нет; сброс снимает замок, сообщения целы) -->
     <string name="applock_enter_pin">Введите PIN</string>

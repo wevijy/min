@@ -171,6 +171,10 @@ class MainActivity : FragmentActivity() {
                 accentIndex = iface.accentIndex,
                 textScale = iface.textScale,
             ) {
+                // TASK-415: the app-scoped voice player for every bubble and the bar.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    org.min.android.ui.chat.LocalVoicePlayback provides MinApp.from(this).voicePlayback,
+                ) {
                 Surface(
                     // FT-7: the Surface fills the whole screen WITHOUT an inset — the brand
                     // background is drawn edge-to-edge (including behind the transparent
@@ -246,6 +250,7 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                     }
+                }
                 }
             }
         }
