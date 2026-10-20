@@ -115,6 +115,7 @@ class MissedNotificationTextTest {
         content = content,
         verified = true,
         replyQuote = null,
+        replyTo = null,
         image = image,
         files = files,
         fileIdHex = null,
