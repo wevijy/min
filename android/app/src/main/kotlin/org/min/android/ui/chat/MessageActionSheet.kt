@@ -86,8 +86,7 @@ internal fun MessageActionSheet(
         if (onReply != null) {
             SheetAction(MinIcons.Reply, stringResource(R.string.chat_reply), onClick = act(onReply))
         }
-        // MSGR-EDITDEL B5: Edit/Delete only for a row still in the DB.
-        if (onEdit != null && msg.deletedAtMs == null) {
+        if (onEdit != null) {
             SheetAction(MinIcons.Edit, stringResource(R.string.chat_edit), onClick = act(onEdit))
         }
         if (onSave != null) {
@@ -97,7 +96,7 @@ internal fun MessageActionSheet(
                 onClick = act(onSave),
             )
         }
-        if (onDelete != null && msg.deletedAtMs == null) {
+        if (onDelete != null) {
             SheetAction(
                 MinIcons.Trash,
                 stringResource(R.string.chat_delete),

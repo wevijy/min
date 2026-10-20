@@ -205,11 +205,13 @@ class NodeStateReducerTest {
         assertSame(list, NodeStateReducer.applyEdit(list, 999.0, "x", NOW))
     }
 
+    /** TASK-417: the bubble goes, and only the side the peer named. */
     @Test
-    fun delete_applied_marks_deleted_at() {
-        val list = listOf(theirs(10.0))
-        val out = NodeStateReducer.applyDelete(list, targetTsF64 = 10.0, deletedAtMs = NOW)
-        assertEquals(NOW, out[0].deletedAtMs)
+    fun delete_applied_drops_the_row_of_the_named_side() {
+        val list = listOf(theirs(10.0), mine(10.0), theirs(20.0))
+        val out = NodeStateReducer.applyDelete(list, targetTsF64 = 10.0, mine = true)
+        assertEquals(listOf("i-10.0", "i-20.0"), out.map { it.id })
+        assertSame(list, NodeStateReducer.applyDelete(list, targetTsF64 = 99.0, mine = false))
     }
 
     @Test

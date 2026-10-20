@@ -3,6 +3,9 @@ package org.min.android.service
 
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ReplyTarget
+import org.min.android.ui.chat.asReplyTarget
+import org.min.android.ui.chat.indexOfReplyTarget
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
@@ -317,14 +320,43 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-EDITDEL: mark the message `targetTsF64` as deleted (`deletedAtMs`).
-     * If the target is not found — the original list.
+     * TASK-417: the peer erased the message `targetTsF64` of side [mine]
+     * (`DeleteApplied`): its bubble goes, with no placeholder. The target not
+     * found — the original list.
      */
-    fun applyDelete(list: List<ChatMsg>, targetTsF64: Double, deletedAtMs: Long): List<ChatMsg> {
-        val i = indexOfTimestamp(list, targetTsF64)
+    fun applyDelete(list: List<ChatMsg>, targetTsF64: Double, mine: Boolean): List<ChatMsg> =
+        withoutMessage(list, indexOfReplyTarget(list, ReplyTarget(targetTsF64, mine)))
+
+    /**
+     * TASK-417: [list] without the row at [index], erased as the core erases
+     * it: the replies to it lose their copy of it, by reference (TASK-433) or,
+     * in the old format, by the snippet its text starts with
+     * (`Store::quotes_of`). `index < 0` — the original list.
+     */
+    fun withoutMessage(list: List<ChatMsg>, index: Int): List<ChatMsg> {
+        val gone = list.getOrNull(index) ?: return list
+        val target = gone.asReplyTarget()
+        val texts = listOfNotNull(gone.text, gone.editContent)
+        return list.filterIndexed { j, _ -> j != index }.map { m ->
+            val quote = m.replyQuote
+            val quotesIt = when (val to = m.replyTo) {
+                null -> !quote.isNullOrEmpty() && texts.any { it.startsWith(quote) }
+                else -> target != null && to.mine == target.mine &&
+                    kotlin.math.abs(to.lxmfTimestampF64 - target.lxmfTimestampF64) < 1e-9
+            }
+            if (quotesIt && quote != null) m.copy(replyQuote = null) else m
+        }
+    }
+
+    /**
+     * MSGR-REACT fresh-outbox-ts: our row [sendId] learned its wire stamp
+     * (`OutboxLxmfTimestampSet`). Not found — the original list.
+     */
+    fun applyOutboxTimestamp(list: List<ChatMsg>, sendId: String, tsF64: Double): List<ChatMsg> {
+        val i = list.indexOfFirst { it.sendId == sendId }
         if (i < 0) return list
         val out = list.toMutableList()
-        out[i] = out[i].copy(deletedAtMs = deletedAtMs)
+        out[i] = out[i].copy(lxmfTimestampF64 = tsF64)
         return out
     }
 

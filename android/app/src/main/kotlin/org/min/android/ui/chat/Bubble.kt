@@ -90,7 +90,8 @@ fun Bubble(
     // with the current text. `null` ⇒ the item is hidden (shown only for
     // own messages with lxmf_timestamp_f64).
     onEdit: (() -> Unit)? = null,
-    // MSGR-EDITDEL B5: callback for "Delete" (after confirm).
+    // MSGR-EDITDEL B5: callback for "Delete"; the chat asks for confirmation
+    // (TASK-417, `DeleteMessageDialog`).
     onDelete: (() -> Unit)? = null,
     // Unit 12: "Save to favourites" — put this row's text
     // as a note to oneself. `null` ⇒ the item is hidden (saving a note into the
@@ -276,30 +277,19 @@ fun Bubble(
                         }
                     }
                 }
-                // MSGR-EDITDEL (v12): deleted → placeholder (priority over
-                // text + editContent); edited → editContent + a label; otherwise
-                // the original. The original `content` is kept in the DB until tombstone.
-                if (msg.deletedAtMs != null) {
+                // MSGR-EDITDEL (v12): edited → editContent + a label; otherwise
+                // the original. A deleted message has no bubble (TASK-417).
+                val displayed = msg.editContent ?: msg.text
+                if (displayed.isNotBlank()) {
+                    BubbleText(displayed, mine, channelJoins, onJoinChannel, onOpenChannel)
+                }
+                if (msg.editContent != null) {
                     Text(
-                        text = stringResource(R.string.chat_msg_deleted),
+                        text = stringResource(R.string.chat_msg_edited),
                         color = meta,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
-                } else {
-                    val displayed = msg.editContent ?: msg.text
-                    if (displayed.isNotBlank()) {
-                        BubbleText(displayed, mine, channelJoins, onJoinChannel, onOpenChannel)
-                    }
-                    if (msg.editContent != null) {
-                        Text(
-                            text = stringResource(R.string.chat_msg_edited),
-                            color = meta,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
                 }
                 // MSGR-ATTACH-progress: visible only while the progress is in (0..1).
                 // sender side: `mine && progress` (passed as

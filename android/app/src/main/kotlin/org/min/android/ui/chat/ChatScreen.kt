@@ -146,6 +146,8 @@ fun ChatScreen(
     // MSGR-EDITDEL B5: state for EditDialog (opened by tapping Edit
     // in the Bubble menu; closed after save/cancel).
     var editingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
+    // TASK-417: the message whose "Delete" waits for confirmation.
+    var deletingMsg by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
     // MSGR-ATTACH R4c (P1): system photo picker (no runtime-
     // permission). Selection → read bytes + mime → send as
     // FIELD_IMAGE (small: opportunistic; large: honest FAILED,
@@ -433,11 +435,6 @@ fun ChatScreen(
                     if (prev == null || !sameDay(prev.timeMs, msg.timeMs)) {
                         DatePill(dateLabel(ctx, msg.timeMs, todayStr, yesterdayStr))
                     }
-                    // FT-net3 bug-1: a quote of a deleted message must NOT reveal
-                    // its content. Bubble renders a placeholder by deletedAtMs,
-                    // but the reply capture took the raw msg.text ⇒ a leak into the quote (and
-                    // on the wire — pendingReply feeds both persist and sending).
-                    val deletedLabel = stringResource(R.string.chat_msg_deleted)
                     Bubble(
                         msg,
                         ephemeral = ttlSel != null,
@@ -489,10 +486,7 @@ fun ChatScreen(
                             }
                         },
                         onReply = {
-                            pendingReply = PendingReply(
-                                if (msg.deletedAtMs != null) deletedLabel else msg.text,
-                                msg.asReplyTarget(),
-                            )
+                            pendingReply = PendingReply(msg.text, msg.asReplyTarget())
                         },
                         // TASK-433: the quote comes from the target in this
                         // chat; a tap scrolls to it when it is loaded.
@@ -513,12 +507,12 @@ fun ChatScreen(
                         } else null,
                         onDelete = when {
                             // Unit 12: a note is deleted locally by sendId —
-                            // the wire path `sendDeleteMessage` does not apply here
+                            // the chat path `deleteMessage` does not apply here
                             // (a note has no wire-ts and no addressee).
                             isSaved -> msg.sendId?.let { sid -> { nodeVm.messaging.deleteNote(sid) } }
-                            msg.mine && msg.lxmfTimestampF64 != null ->
-                                { { nodeVm.messaging.sendDeleteMessage(peerHashHex, msg.lxmfTimestampF64) } }
-                            else -> null
+                            // TASK-417: any 1:1 message, ours (even before its
+                            // stamp) or the peer's, after a confirmation.
+                            else -> msg.deleteRef()?.let { { deletingMsg = msg } }
                         },
                         // Unit 12: "Save to Saved" — in any chat,
                         // except the Saved chat itself, and only on a row with
@@ -682,6 +676,16 @@ fun ChatScreen(
                         Text(stringResource(R.string.rosters_cancel))
                     }
                 },
+            )
+        }
+
+        deletingMsg?.let { m ->
+            DeleteMessageDialog(
+                onDelete = { forEveryone ->
+                    nodeVm.messaging.deleteMessage(peerHashHex, m, forEveryone)
+                    deletingMsg = null
+                },
+                onDismiss = { deletingMsg = null },
             )
         }
 

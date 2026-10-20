@@ -18,6 +18,7 @@ import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chat.PendingReply
 import org.min.android.ui.chat.ReplyTarget
+import org.min.android.ui.chat.deleteRef
 import org.min.android.ui.components.PagedHits
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
@@ -153,23 +154,48 @@ class MessageActions internal constructor(
         }
     }
 
-    /** MSGR-EDITDEL B5: request deletion of our outgoing message. */
-    fun sendDeleteMessage(peerHashHex: String, lxmfTimestampF64: Double?) {
-        if (lxmfTimestampF64 == null) return
-        val nodeApi = app.nodeRepository
+    /**
+     * TASK-417: delete [msg] of the 1:1 chat with [peerHashHex], ours or the
+     * peer's; [forEveryone] also asks the peer's app to erase its copy. The
+     * core erases it from this device; the bubble goes once the core took the
+     * command, so a failure leaves it in place and says so.
+     */
+    fun deleteMessage(peerHashHex: String, msg: ChatMsg, forEveryone: Boolean) {
+        val identity = app.activeIdentity ?: return
+        val ref = msg.deleteRef() ?: return
+        scope.launch {
+            runCatching {
+                app.nodeRepository.deleteMessage(identity, peerHashHex, ref, forEveryone)
+            }
+                .onSuccess {
+                    val list = msgMap[peerHashHex] ?: return@onSuccess
+                    val i = list.indexOfFirst { it.id == msg.id }
+                    dropFromChat(peerHashHex, NodeStateReducer.withoutMessage(list, i))
+                }
+                .onFailure { e ->
+                    Timber.w(e, "deleteMessage failed")
+                    state.update { it.copy(error = R.string.err_delete_failed) }
+                }
+        }
+    }
+
+    /**
+     * TASK-417: [updated] is the chat with [peerHashHex] after a message left
+     * it; the chat list previews what is now the last one.
+     */
+    internal fun dropFromChat(peerHashHex: String, updated: List<ChatMsg>) {
         val list = msgMap[peerHashHex] ?: return
-        val now = System.currentTimeMillis()
-        val i = list.indexOfFirst { m ->
-            m.lxmfTimestampF64 != null
-                && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
+        if (updated === list) return
+        msgMap[peerHashHex] = updated.toMutableList()
+        val preview = chatMap[peerHashHex]
+        if (preview != null) {
+            val last = updated.lastOrNull { !it.system }
+            chatMap[peerHashHex] = preview.copy(
+                lastText = last?.let { it.editContent ?: it.text }.orEmpty(),
+                lastMs = last?.timeMs ?: preview.lastMs,
+            )
         }
-        if (i >= 0) {
-            list[i] = list[i].copy(deletedAtMs = now)
-            publish()
-        }
-        scope.launchFfi("sendDelete") {
-            nodeApi.sendDelete(peerHashHex, lxmfTimestampF64)
-        }
+        publish()
     }
 
     fun send(

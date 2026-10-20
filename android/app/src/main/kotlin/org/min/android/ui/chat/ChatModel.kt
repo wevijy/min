@@ -2,6 +2,7 @@
 package org.min.android.ui.chat
 
 import androidx.compose.runtime.Immutable
+import uniffi.min_ffi.ChatMessageRef
 
 /**
  * Status of an outgoing message (collapsed from SendReceipt).
@@ -104,8 +105,6 @@ data class ChatMsg(
     // The UI draws editContent in the Bubble + an "(edited)" label. `null` ⇒ the original.
     val editContent: String? = null,
     val editAtMs: Long? = null,
-    // MSGR-EDITDEL (v12): `!= null` ⇒ the author deleted it; the Bubble placeholder.
-    val deletedAtMs: Long? = null,
     // MSGR-ATTACH-progress receiver bar: `!= null` ⇒ this inbound message
     // arrived via Resource-over-Link (a large attachment). Matches
     // `NodeEvent::ResourceReceiveProgress.rhash_hex` → ChatScreen takes
@@ -122,6 +121,20 @@ data class ChatMsg(
     // Transient (in-memory, like the rest of the chat state before persist-carry).
     val system: Boolean = false,
 )
+
+/**
+ * TASK-417: how `delete_message` names this 1:1 row, `null` when it cannot.
+ * Ours goes by its send id, which it has from the moment it is sent (no
+ * waiting for `OutboxLxmfTimestampSet`), else by its stamp; the peer's by its
+ * stamp. The chat offers "Delete" exactly when this is not `null`.
+ */
+fun ChatMsg.deleteRef(): ChatMessageRef? = when {
+    system -> null
+    mine && sendId != null -> ChatMessageRef.Sent(sendId)
+    else -> lxmfTimestampF64?.let { ts ->
+        if (mine) ChatMessageRef.SentAt(ts) else ChatMessageRef.Received(ts)
+    }
+}
 
 /** Chat preview for the list. */
 @Immutable
