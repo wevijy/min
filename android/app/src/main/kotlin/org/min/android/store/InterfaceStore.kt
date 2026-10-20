@@ -47,16 +47,6 @@ class InterfaceStore(private val prefs: SharedPreferences) {
     /** Whether to show the read ticks in bubbles (MSGR-READ). */
     val showRead: Boolean get() = _showRead
 
-    private var _deliveryDetailed by mutableStateOf(prefs.getBoolean(KEY_DELIVERY_DETAILED, false))
-
-    /** Detailed delivery statuses (false = minimal, a neutral tick). */
-    val deliveryDetailed: Boolean get() = _deliveryDetailed
-
-    private var _autoplayNotes by mutableStateOf(prefs.getBoolean(KEY_AUTOPLAY, false))
-
-    /** Auto-play of voice/video circles (stubbed — there is no trigger). */
-    val autoplayNotes: Boolean get() = _autoplayNotes
-
     private var _wallpaper by mutableIntStateOf(prefs.getInt(KEY_WALLPAPER, 0))
 
     /** Chat wallpaper index `[0..2]` (0 = none; see `chatWallpaperColor`). */
@@ -86,16 +76,6 @@ class InterfaceStore(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_SHOW_READ, value).apply()
     }
 
-    fun setDeliveryDetailed(value: Boolean) {
-        _deliveryDetailed = value
-        prefs.edit().putBoolean(KEY_DELIVERY_DETAILED, value).apply()
-    }
-
-    fun setAutoplayNotes(value: Boolean) {
-        _autoplayNotes = value
-        prefs.edit().putBoolean(KEY_AUTOPLAY, value).apply()
-    }
-
     fun setWallpaper(index: Int) {
         _wallpaper = index
         prefs.edit().putInt(KEY_WALLPAPER, index).apply()
@@ -111,8 +91,6 @@ class InterfaceStore(private val prefs: SharedPreferences) {
         const val KEY_ACCENT = "iface_accent_index"
         const val KEY_TEXT_SIZE = "iface_text_size"
         const val KEY_SHOW_READ = "iface_show_read"
-        const val KEY_DELIVERY_DETAILED = "iface_delivery_detailed"
-        const val KEY_AUTOPLAY = "iface_autoplay_notes"
         const val KEY_WALLPAPER = "iface_wallpaper"
 
         private const val DEFAULT_TEXT_SIZE = 1 // M

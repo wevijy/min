@@ -75,10 +75,6 @@ fun Bubble(
     // IFACE-BACKING: whether to show the read state (blue ✓✓ read receipts). When false
     // a read message looks visually the same as a delivered one.
     showRead: Boolean = true,
-    // IFACE-BACKING: detailed delivery statuses. true = colour difference between
-    // SENDING/DELIVERED/READ; false (minimal) = a neutral tick
-    // (FAILED is still red — a loss must not be hidden).
-    deliveryDetailed: Boolean = true,
     // MSGR-ATTACH-progress: sender-side send progress of a large
     // attachment (Resource-over-Link) `[0.0..1.0]`. `null` = do not show.
     // ChatScreen passes `ui.sendProgress[msg.sendId]`.
@@ -262,9 +258,6 @@ fun Bubble(
                     // bytes at all (it shows the name and size).
                     val size = humanSize(LocalContext.current, ((msg.fileBytes?.size ?: msg.fileSize) ?: 0).toLong())
                     if (isVoice) {
-                        // TODO autoplay: gate playback on InterfaceStore.autoplayNotes
-                        // when a voice/video-note auto-play trigger exists (the bubble is
-                        // tap-to-play only today — pref persisted, no trigger to gate).
                         // TASK-415: no file name — the generated "voice_<ts>.ogg" says nothing.
                         VoiceAttachment(
                             msg = msg,
@@ -355,7 +348,7 @@ fun Bubble(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BubbleReactions(msg, Modifier.weight(1f))
-                BubbleStatus(msg, ephemeral, time, showRead, deliveryDetailed)
+                BubbleStatus(msg, ephemeral, time, showRead)
             }
             // TASK-182 item 7: actions live in a bottom sheet (MessageActionSheet).
             if (menuOpen) {
@@ -382,7 +375,6 @@ private fun BubbleStatus(
     ephemeral: Boolean,
     time: String,
     showRead: Boolean,
-    deliveryDetailed: Boolean,
 ) {
     val mine = msg.mine
     val meta = if (mine) MaterialTheme.minColors.bubbleMeMeta else MaterialTheme.minColors.text2
@@ -432,8 +424,7 @@ private fun BubbleStatus(
             // of the addressee (min:ack); "in transit" holds while the message
             // sits in the queue — including when the counterpart is offline.
             // MSGR-READ + IFACE-BACKING: ✓✓ is shown only with
-            // showRead; the minimal mode (!deliveryDetailed) turns
-            // the green "delivered" into a neutral one.
+            // showRead.
             val read = showRead && msg.readAtMs != null
             val icon = when {
                 msg.status == MsgStatus.FAILED -> MinIcons.Warning
@@ -466,8 +457,7 @@ private fun BubbleStatus(
                     meta
                 msg.status == MsgStatus.SENDING -> meta
                 read -> MaterialTheme.colorScheme.primary
-                deliveryDetailed -> MaterialTheme.minColors.okInk
-                else -> meta
+                else -> MaterialTheme.minColors.okInk
             }
             val desc = when {
                 msg.status == MsgStatus.FAILED ->

@@ -111,12 +111,8 @@
     <string name="iface_wallpaper_sub">Message feed background</string>
     <string name="iface_text_size">Text size</string>
     <string name="iface_messages">Messages</string>
-    <string name="iface_delivery">Delivery status</string>
-    <string name="iface_delivery_min">Minimal</string>
-    <string name="iface_delivery_full">Detailed</string>
     <string name="iface_show_read">Show read receipts</string>
     <string name="iface_show_read_sub">Read marks in chats</string>
-    <string name="iface_autoplay">Autoplay video notes</string>
     <!-- IFACE-BACKING: theme mode + wallpaper presets -->
     <string name="iface_theme_system">System</string>
     <string name="iface_theme_light">Light</string>

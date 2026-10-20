@@ -456,7 +456,6 @@ fun ChatScreen(
                         // seeing; `showRead` remains a way to hide the marks
                         // while still sending them.
                         showRead = iface.showRead && MinApp.from(ctx).sendReadReceipts,
-                        deliveryDetailed = iface.deliveryDetailed,
                         // MSGR-ATTACH-progress: progress of large attachments
                         // (Resource-over-Link). sender-side: `mine` ⇒
                         // sendProgress[sendId]. receiver-side: `!mine` ⇒

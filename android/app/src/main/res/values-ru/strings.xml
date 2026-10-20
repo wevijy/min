@@ -111,12 +111,8 @@
     <string name="iface_wallpaper_sub">Фон ленты сообщений</string>
     <string name="iface_text_size">Размер текста</string>
     <string name="iface_messages">Сообщения</string>
-    <string name="iface_delivery">Статусы доставки</string>
-    <string name="iface_delivery_min">Минимально</string>
-    <string name="iface_delivery_full">Подробно</string>
     <string name="iface_show_read">Показывать прочитано</string>
     <string name="iface_show_read_sub">Галочки прочтения в чатах</string>
-    <string name="iface_autoplay">Автовоспроизведение кружков</string>
     <!-- IFACE-BACKING: режим темы + пресеты обоев -->
     <string name="iface_theme_system">Система</string>
     <string name="iface_theme_light">Светлая</string>
