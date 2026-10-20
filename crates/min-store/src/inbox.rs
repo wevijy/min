@@ -26,7 +26,8 @@ pub struct InboxEntry {
     pub content: Vec<u8>,
     /// Unix milliseconds the message was received (the recipient's clock).
     pub received_at_ms: i64,
-    /// Set by [`Store::inbox_mark_read`]; `false` on insert.
+    /// Set by [`Store::inbox_mark_peer_read`] (or per row by
+    /// [`Store::inbox_mark_read`]); `false` on insert.
     pub read: bool,
     /// MSGR-REPLY-persist (v7): snapshot of the quote this message replies to.
     /// It already travels over the LXMF wire as `fields[0xFD]={"min:reply": …}`
@@ -568,6 +569,18 @@ impl Store {
         self.conn
             .execute("UPDATE inbox SET read = 1 WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    /// TASK-427: mark every incoming row of `peer_hash` read — the user has
+    /// the chat on screen, so everything stored from the peer so far is seen.
+    /// One statement, not a call per row; a row stored after it stays unread.
+    /// Returns the number of rows that changed.
+    pub fn inbox_mark_peer_read(&self, peer_hash: [u8; ADDRESS_LEN]) -> Result<usize> {
+        let changed = self.conn.execute(
+            "UPDATE inbox SET read = 1 WHERE from_hash = ?1 AND read = 0",
+            params![&peer_hash[..]],
+        )?;
+        Ok(changed)
     }
 
     /// MSGR-EPHEMERAL (E2): set/clear the TTL deadline of an incoming row.

@@ -1506,3 +1506,7 @@ mod store_off_the_worker_tests;
 /// TASK-331: the large-file exports: import by fd, range read, delete.
 #[cfg(test)]
 mod api_files_tests;
+
+/// TASK-427: the read mark of a 1:1 chat survives a restart.
+#[cfg(test)]
+mod read_state_tests;

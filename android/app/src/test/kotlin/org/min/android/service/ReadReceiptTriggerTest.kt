@@ -19,7 +19,11 @@ class ReadReceiptTriggerTest {
 
     private var enabled = true
     private val sent = mutableListOf<String>()
-    private val trigger = ReadReceiptTrigger(enabled = { enabled }, send = { sent += it })
+    private val marked = mutableListOf<String>()
+    private val trigger = ReadReceiptTrigger(enabled = { enabled }) { peer, receipt ->
+        marked += peer
+        if (receipt) sent += peer
+    }
 
     @Test
     fun opening_a_chat_acknowledges_it() {
@@ -81,5 +85,21 @@ class ReadReceiptTriggerTest {
         enabled = true
         trigger.onMessageReceived(ANYA)
         assertEquals(listOf(ANYA), sent)
+    }
+
+    /**
+     * TASK-427: the read mark is written to the store at the same moments,
+     * with receipts off as well; a restart then keeps the chat read.
+     */
+    @Test
+    fun with_receipts_off_the_chat_is_still_marked_read() {
+        enabled = false
+        trigger.onChatVisible(ANYA)
+        trigger.onMessageReceived(ANYA)
+        trigger.onMessageReceived(MISHA)
+        trigger.onChatHidden(ANYA)
+        trigger.onMessageReceived(ANYA)
+        assertEquals("marks", listOf(ANYA, ANYA), marked)
+        assertEquals("receipts sent with the setting off", 0, sent.size)
     }
 }

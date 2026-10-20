@@ -40,7 +40,7 @@ fn neighbour_steps<F: std::future::Future>(call: impl FnOnce() -> F) -> u64 {
 fn mark_chat_read_opens_the_store_off_the_worker() {
     let dir = scene_dir("read");
     let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi");
-    let steps = neighbour_steps(|| api.mark_chat_read("alice".into(), "ab".repeat(24)));
+    let steps = neighbour_steps(|| api.mark_chat_read("alice".into(), "ab".repeat(24), true));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         steps > 0,
