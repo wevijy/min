@@ -21,6 +21,7 @@ import org.min.android.diag.CrashLog
 import org.min.android.diag.DiagJournal
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
+import org.min.android.node.RelayConditions
 import org.min.android.recovery.RecoverySession
 import org.min.android.security.AppLockVault
 import org.min.android.security.DekHold
@@ -31,6 +32,8 @@ import org.min.android.service.ConscryptTlsConnector
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
 import org.min.android.service.NotificationContent
+import org.min.android.service.PowerReading
+import org.min.android.service.PowerStateReader
 import org.min.android.service.PlatformInstallSessions
 import org.min.android.store.ContactPrefs
 import org.min.android.store.FileLimitsStore
@@ -443,15 +446,38 @@ class MinApp : Application() {
      * benefit over a runtime command: the setting survives a service restart on its own,
      * without a re-push (cf. [backgroundDelivery]).
      *
-     * There are exactly two states: the `auto` variant was removed on 2026-08-23, and the
-     * promised battery condition was never in the code (measurement of unit 10). The feature
-     * itself is tracked separately — `TRANSPORT-BATTERY-AWARE`.
+     * There are exactly two states: the `auto` variant was removed on 2026-08-23. The battery
+     * and network conditions are not a third state but [relayConditions], applied by the
+     * power push (`TRANSPORT-BATTERY-AWARE`, TASK-435).
      */
     var relayForwarding: Boolean
         get() = prefs.getBoolean(KEY_RELAY_FORWARDING, false)
         set(value) {
             prefs.edit().putBoolean(KEY_RELAY_FORWARDING, value).apply()
             NodeConfig.write(filesDir, value)
+        }
+
+    /**
+     * TASK-435: when relay may run — "only while charging", the battery
+     * threshold, TCP over metered data. Not in `config.toml`: they travel with
+     * every power push ([setPowerStateAsync]), so a change applies at once,
+     * without a node restart.
+     */
+    var relayConditions: RelayConditions
+        get() = RelayConditions(
+            onlyWhenCharging = prefs.getBoolean(KEY_RELAY_ONLY_CHARGING, false),
+            minBatteryPercent = RelayConditions.threshold(
+                prefs.getInt(KEY_RELAY_MIN_BATTERY, RelayConditions.DEFAULT_THRESHOLD),
+            ),
+            tcpOverMetered = prefs.getBoolean(KEY_RELAY_TCP_METERED, false),
+        )
+        set(value) {
+            prefs.edit()
+                .putBoolean(KEY_RELAY_ONLY_CHARGING, value.onlyWhenCharging)
+                .putInt(KEY_RELAY_MIN_BATTERY, value.minBatteryPercent)
+                .putBoolean(KEY_RELAY_TCP_METERED, value.tcpOverMetered)
+                .apply()
+            pushPowerStateNow()
         }
 
     /**
@@ -538,20 +564,37 @@ class MinApp : Application() {
 
     /**
      * `TRANSPORT-BATTERY-AWARE`: push a fresh reading of `BatteryManager` +
-     * `ConnectivityManager` into the live node (gentle relay: we relay others'
-     * traffic only when `(charging ∨ battery > 50%) ∧ Wi-Fi`). There is no separate prefs
-     * toggle — the value source is [org.min.android.service.PowerStateReader],
-     * the periodic push is [org.min.android.service.MinService]. Silence on the
-     * channel is what makes the reading stale (fail-closed on the Rust side,
-     * `config.power.stale_after_mins`), so this push has no
-     * "unknown" variant: it carries only fresh readings.
+     * `ConnectivityManager` into the live node, with the user's
+     * [relayConditions] (TASK-435: the gate is per interface — BLE and the
+     * local Wi-Fi need the battery condition alone, a TCP node also an
+     * unmetered network unless allowed; `min_node::power`). The value source
+     * is [org.min.android.service.PowerStateReader], the periodic push is
+     * [org.min.android.service.MinService]. Silence on the channel is what
+     * makes the reading stale (fail-closed on the Rust side,
+     * `config.power.stale_after_mins`), so this push has no "unknown"
+     * variant: it carries only fresh readings.
      */
-    fun setPowerStateAsync(charging: Boolean, batteryPercent: Int, onWifi: Boolean) {
+    fun setPowerStateAsync(reading: PowerReading) {
         val api = _nodeApi ?: return
+        val conditions = relayConditions.toFfi()
         sec9Scope.launch {
-            runCatching { api.setPowerState(charging, batteryPercent.toUByte(), onWifi) }
-                .onFailure { Timber.w(it, "setPowerState failed") }
+            runCatching {
+                api.setPowerState(
+                    reading.charging,
+                    reading.batteryPercent.toUByte(),
+                    reading.metered,
+                    conditions,
+                )
+            }.onFailure { Timber.w(it, "setPowerState failed") }
         }
+    }
+
+    /** TASK-435: a settings change reaches the gate now, not at the next periodic push. */
+    fun pushPowerStateNow() {
+        runCatching { PowerStateReader.read(this) }
+            .onFailure { Timber.w(it, "PowerStateReader.read failed (settings change)") }
+            .getOrNull()
+            ?.let(::setPowerStateAsync)
     }
 
     /**
@@ -715,6 +758,9 @@ class MinApp : Application() {
         const val KEY_SELF_SCRSEC = "self_screen_security" // SCRSEC-2 B (default OFF)
         const val KEY_BACKGROUND_DELIVERY = "background_delivery" // FT-net4 (default ON)
         const val KEY_RELAY_FORWARDING = "relay_forwarding" // unit 10 (default OFF)
+        const val KEY_RELAY_ONLY_CHARGING = "relay_only_charging" // TASK-435 (default OFF)
+        const val KEY_RELAY_MIN_BATTERY = "relay_min_battery" // TASK-435 (default 50)
+        const val KEY_RELAY_TCP_METERED = "relay_tcp_metered" // TASK-435 (default OFF)
         const val KEY_BACKGROUND_RESEND = "background_resend" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_READ_RECEIPTS = "send_read_receipts" // MSGR-DELIVERY (default ON)
         const val KEY_SEND_TYPING = "send_typing_markers" // MSGR-TYPING (default ON)

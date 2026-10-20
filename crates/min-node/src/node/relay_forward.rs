@@ -4,6 +4,7 @@
 //! Moved out of `node.rs` verbatim (TASK-167 row C); only visibility changed.
 
 use super::*;
+use min_transport::InterfaceSet;
 
 /// The node's single event loop: announce tick, watchdog, GC, relay, dispatch.
 ///
@@ -136,11 +137,44 @@ pub(super) fn note_relay_hop_limit(
     }
 }
 
+/// TASK-435: the relay fan-out over the egress interfaces the power gate
+/// admits. Every interface admitted is the plain `broadcast_except`, the path
+/// every node without a battery takes, unchanged.
+async fn fan_out<T: Transport>(
+    transport: &T,
+    from: TransportAddr,
+    wire: Vec<u8>,
+    egress: InterfaceSet,
+) -> usize {
+    if egress == InterfaceSet::ALL {
+        transport.broadcast_except(from, wire).await
+    } else {
+        transport.broadcast_except_over(from, wire, egress).await
+    }
+}
+
+/// TASK-435: a unicast relay leaves by `via`'s interface, so the gate is asked
+/// about that one interface. `true` = refused, already logged.
+fn egress_refused(egress: InterfaceSet, via: &TransportAddr, kind: RelayHopKind) -> bool {
+    if egress.admits_addr(via) {
+        return false;
+    }
+    tracing::trace!(
+        ?via,
+        kind = kind.as_str(),
+        "relay: the power policy refuses this egress interface, drop"
+    );
+    true
+}
+
+/// `egress` — the interfaces the power gate lets a relayed frame leave by
+/// (`power::relay_egress`); the caller has already checked it is not empty.
 pub(super) async fn relay_packet<T: Transport>(
     transport: &T,
     events_tx: &Option<EventSink>,
     from: TransportAddr,
     packet: &IncomingPacket,
+    egress: InterfaceSet,
     now: std::time::Instant,
     state: &mut NodeLoopState,
 ) {
@@ -171,7 +205,7 @@ pub(super) async fn relay_packet<T: Transport>(
                 now,
             ) {
                 AnnounceRelay::Send { wire, hops } => {
-                    let n = transport.broadcast_except(from, wire).await;
+                    let n = fan_out(transport, from, wire, egress).await;
                     tracing::debug!(?from, hops, recipients = n, "relayed Announce");
                     // P0: the cost of a flood is 1 relay × n recipients.
                     if let Some(sink) = &events_tx {
@@ -261,6 +295,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     // against 412..491 without it).
                     match r.target.as_link() {
                         Some(link_id) => match relay.link_paths.next_hop(link_id, &from, now) {
+                            Some(via) if egress_refused(egress, &via, RelayHopKind::Data) => {}
                             Some(via) => match transport.send_to(via, wire).await {
                                 Ok(()) => tracing::debug!(
                                     ?from,
@@ -278,7 +313,7 @@ pub(super) async fn relay_packet<T: Transport>(
                         // Data addressed to the destination still has no route (no neighbour
                         // in the path table): a flood, as before S2.
                         None => {
-                            let n = transport.broadcast_except(from, wire).await;
+                            let n = fan_out(transport, from, wire, egress).await;
                             tracing::debug!(
                                 ?from,
                                 hops = r.hops,
@@ -332,7 +367,7 @@ pub(super) async fn relay_packet<T: Transport>(
                     // remember who asked; the card that comes back goes to it
                     // (`recv_announce::answer_waiting_path_request`).
                     relay.discovery.record(pr.target_hash, from, now);
-                    let n = transport.broadcast_except(from, r.to_bytes()).await;
+                    let n = fan_out(transport, from, r.to_bytes(), egress).await;
                     tracing::debug!(
                         ?from, target = %hex::encode(pr.target_hash),
                         hops = r.hops, recipients = n,
@@ -357,7 +392,7 @@ pub(super) async fn relay_packet<T: Transport>(
         // foreign LR/LP/Proof (addressed by dest/link_id/pkt_hash).
         IncomingPacket::LinkRequest(lr) => match relay.admit_link_request(lr, from, now) {
             LinkRequestRelay::Send { lr: r, .. } => {
-                let n = transport.broadcast_except(from, r.to_bytes()).await;
+                let n = fan_out(transport, from, r.to_bytes(), egress).await;
                 tracing::debug!(?from, hops = r.hops, recipients = n, "relayed LinkRequest");
             }
             LinkRequestRelay::Duplicate => {
@@ -397,6 +432,9 @@ pub(super) async fn relay_packet<T: Transport>(
                     relay
                         .link_paths
                         .record(lp.link_id, LinkSide::Responder, from, now);
+                    if egress_refused(egress, &via, RelayHopKind::LinkProof) {
+                        return;
+                    }
                     match transport.send_to(via, r.to_bytes()).await {
                         Ok(()) => tracing::debug!(
                             ?from,
@@ -427,6 +465,9 @@ pub(super) async fn relay_packet<T: Transport>(
                 |dest: &[u8; ADDRESS_LEN]| path_table.get(dest).map(|e| e.public_identity.clone());
             match relay_proof(&mut relay.reverse_table, proof, prover_of, now) {
                 ProofRelay::Send { proof: r, via } => {
+                    if egress_refused(egress, &via, RelayHopKind::Proof) {
+                        return;
+                    }
                     match transport.send_to(via, r.to_bytes()).await {
                         Ok(()) => tracing::debug!(
                             ?from,

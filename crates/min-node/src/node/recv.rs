@@ -293,14 +293,25 @@ pub(super) async fn on_packet<T: Transport>(
     }
     // `TRANSPORT-BATTERY-AWARE`: `TransportMode::Off` still
     // wins outright; `On` additionally defers to the gentle-
-    // relay power gate (no-op for `Platform::NoBattery`).
-    if crate::power::should_relay(
+    // relay power gate (every interface for `Platform::NoBattery`),
+    // which since TASK-435 answers per egress interface.
+    let egress = crate::power::relay_egress(
         config.transport.mode,
         &state.device.power_state,
         Duration::from_secs(config.power.stale_after_mins * 60),
         clock.now(),
-    ) {
-        relay_packet(transport, events_tx, from, &packet, clock.now(), state).await;
+    );
+    if !egress.is_empty() {
+        relay_packet(
+            transport,
+            events_tx,
+            from,
+            &packet,
+            egress,
+            clock.now(),
+            state,
+        )
+        .await;
     }
 
     match *packet {

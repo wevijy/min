@@ -387,7 +387,7 @@ pub struct TransportConfig {
 /// `TRANSPORT-BATTERY-AWARE`: gentle-relay power config. Independent of
 /// `TransportMode` (`TRANSPORT-AUTO-NO-BATTERY-GATE` kept `"auto"` a bare
 /// alias of `"on"` — no battery condition lives in the mode enum); this is
-/// the second, orthogonal gate `node::power::should_relay` ANDs with it.
+/// the second, orthogonal gate `node::power::relay_egress` ANDs with it.
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields, default)]
 pub struct PowerConfig {

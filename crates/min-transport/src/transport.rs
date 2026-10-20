@@ -13,6 +13,7 @@ use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use crate::interface_kind::{InterfaceKind, InterfaceSet};
 use crate::IncomingPacket;
 
 /// Cap on waiting for room in the per-peer outbound queue on the **addressed**
@@ -86,6 +87,28 @@ pub trait Transport: Send {
 
     /// Broadcast to everyone EXCEPT `except` (anti-loop on relay).
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize;
+
+    /// TASK-435: [`Self::broadcast_except`] restricted to the peers whose
+    /// interface lies in `egress` — the relay fan-out of a node whose power
+    /// policy admits some interfaces and not others.
+    ///
+    /// The default is for test stubs, which cannot tell their peers'
+    /// interfaces apart: they send only when `egress` admits every kind and
+    /// send nothing otherwise — a stub never relays over an interface the
+    /// policy refused. A production transport implements the method
+    /// EXPLICITLY.
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress == InterfaceSet::ALL {
+            self.broadcast_except(except, bytes).await
+        } else {
+            0
+        }
+    }
 
     /// Send to one peer. `Err` if the peer is not found / disconnected.
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()>;
@@ -231,6 +254,20 @@ impl Transport for ServerHandle {
         matches!(addr, TransportAddr::Tcp(_))
     }
 
+    /// TASK-435: every peer here is behind one interface, [`InterfaceKind::Tcp`].
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress.admits(InterfaceKind::Tcp) {
+            Transport::broadcast_except(self, except, bytes).await
+        } else {
+            0
+        }
+    }
+
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
         match except {
             TransportAddr::Tcp(addr) => self.sender().broadcast_except(addr, bytes).await,
@@ -331,6 +368,20 @@ impl Transport for AutoInterfaceHandle {
 
     fn owns(&self, addr: &TransportAddr) -> bool {
         matches!(addr, TransportAddr::Udp { .. })
+    }
+
+    /// TASK-435: every peer here is behind one interface, [`InterfaceKind::Auto`].
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress.admits(InterfaceKind::Auto) {
+            Transport::broadcast_except(self, except, bytes).await
+        } else {
+            0
+        }
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {
@@ -440,6 +491,20 @@ impl Transport for TcpClientHandle {
 
     fn owns(&self, addr: &TransportAddr) -> bool {
         matches!(addr, TransportAddr::Tcp(a) if *a == self.peer_addr())
+    }
+
+    /// TASK-435: every peer here is behind one interface, [`InterfaceKind::Tcp`].
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress.admits(InterfaceKind::Tcp) {
+            Transport::broadcast_except(self, except, bytes).await
+        } else {
+            0
+        }
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {

@@ -13,6 +13,7 @@ use std::io;
 
 use crate::auto_iface::AutoInterfaceHandle;
 use crate::ble::BleTransportHandle;
+use crate::interface_kind::InterfaceSet;
 use crate::tcp_client::TcpClientHandle;
 use crate::tcp_server::ServerHandle;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
@@ -88,6 +89,20 @@ impl Transport for Iface {
             Iface::Client(h) => Transport::broadcast_except(h, except, bytes).await,
             Iface::Auto(h) => Transport::broadcast_except(h, except, bytes).await,
             Iface::Ble(h) => Transport::broadcast_except(h, except, bytes).await,
+        }
+    }
+
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        match self {
+            Iface::Server(h) => Transport::broadcast_except_over(h, except, bytes, egress).await,
+            Iface::Client(h) => Transport::broadcast_except_over(h, except, bytes, egress).await,
+            Iface::Auto(h) => Transport::broadcast_except_over(h, except, bytes, egress).await,
+            Iface::Ble(h) => Transport::broadcast_except_over(h, except, bytes, egress).await,
         }
     }
 

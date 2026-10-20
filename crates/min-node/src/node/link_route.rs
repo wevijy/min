@@ -120,6 +120,24 @@ impl<T: Transport> Transport for LinkRouted<T> {
         copies
     }
 
+    /// TASK-435: a wrapper delegates — the trait default would answer `0`
+    /// for any narrowed set, and a phone off Wi-Fi relayed nothing through
+    /// it (measured: `min-sim/tests/relay_egress_policy_sim.rs`).
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: min_transport::InterfaceSet,
+    ) -> usize {
+        let tag = self.tag(&bytes);
+        let copies = self
+            .inner
+            .broadcast_except_over(except, bytes, egress)
+            .await;
+        self.note_tx(tag, copies);
+        copies
+    }
+
     async fn send_to(&self, addr: TransportAddr, bytes: Vec<u8>) -> io::Result<()> {
         let tag = self.tag(&bytes);
         let sent = self.inner.send_to(addr, bytes).await;

@@ -89,6 +89,7 @@ mod identity_files;
 mod pending_drain;
 mod tcp_peer;
 mod tls;
+pub use api_device::RelayPrefs;
 pub use api_files::{
     file_limits_default, ChatFilesUsage, FileLimits, FileMeta, FilePreview, FilePull,
     FilePullState, FileUploadMode, FileUploadState, FilesClearScope, FilesTally, FilesUsage,
@@ -833,7 +834,7 @@ impl NodeApi {
 /// `tests/offline_queue.rs`) reach [`NodeApi::finalize_start`] directly via
 /// `start_listen`/`start_client` — a `cfg`-free assignment there forced
 /// `HasBattery` on those host test nodes too, with no test ever calling
-/// [`NodeApi::set_power_state`], which fail-closed `power::should_relay` at
+/// [`NodeApi::set_power_state`], which fail-closed `power::relay_egress` at
 /// every receive-arm call site (`min-node`'s `node.rs`, `recv_announce.rs`)
 /// and broke `queued_message_is_delivered_after_the_transport_comes_back`.
 /// A Linux/CLI/test caller keeps `PowerConfig::default()`'s

@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 use tracing::trace;
 
 use crate::ble::fragment::{BleFragmenter, BleReassembler};
+use crate::interface_kind::{InterfaceKind, InterfaceSet};
 use crate::tcp_client::try_parse_packet;
 use crate::transport::{Transport, TransportAddr, TransportEvent, SEND_ENQUEUE_TIMEOUT};
 
@@ -679,6 +680,20 @@ impl Transport for BleTransportHandle {
 
     fn owns(&self, addr: &TransportAddr) -> bool {
         matches!(addr, TransportAddr::Ble(_))
+    }
+
+    /// TASK-435: every peer here is behind one interface, [`InterfaceKind::Ble`].
+    async fn broadcast_except_over(
+        &self,
+        except: TransportAddr,
+        bytes: Vec<u8>,
+        egress: InterfaceSet,
+    ) -> usize {
+        if egress.admits(InterfaceKind::Ble) {
+            Transport::broadcast_except(self, except, bytes).await
+        } else {
+            0
+        }
     }
 
     async fn broadcast_except(&self, except: TransportAddr, bytes: Vec<u8>) -> usize {

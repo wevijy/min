@@ -13,6 +13,7 @@ pub mod ble;
 mod http_decoy;
 pub mod ifac;
 pub(crate) mod iface;
+pub mod interface_kind;
 pub(crate) mod multi;
 pub mod obfs;
 pub mod preauth_frag;
@@ -38,6 +39,7 @@ pub use ifac::{
     IfacContext, IFAC_MAX_FRAME_LEN, IFAC_SALT, IFAC_WRAPPED_BIT,
 };
 pub use iface::Iface;
+pub use interface_kind::{InterfaceKind, InterfaceSet};
 pub use multi::{MultiTransport, TunnelTable};
 pub use obfs::{ClientObfs, ObfsParams, ServerObfs, TlsTarget, WrapperError};
 pub use tcp_client::{

@@ -46,9 +46,15 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * Onboarding (simplified in M6 — 2 steps instead of 4):
+ * Onboarding (simplified in M6 — 2 steps instead of 4; TASK-435 added the third):
  *  0 — logo/tag/pitch + name + opt-in of the 24-word security → creating the identity;
- *  1 — the backup phrase (mandatory for a new identity) → "I saved it" → onComplete.
+ *  1 — the backup phrase (mandatory for a new identity) → "I saved it";
+ *  2 — "help the network?": the answer sets the relay toggle → onComplete.
+ *
+ * A repeated entry without a mnemonic skips both 1 and 2: the relay setting
+ * stays what it was (default off). Should the process die on step 2, the
+ * account is already onboarded and the app starts in the main screen with
+ * relay off — the side that needs consent.
  *
  * The former decorative steps "identity ready" (NodesArt) and the fake "scan QR"
  * (FakeQr; both buttons led to onComplete anyway) were removed as filler — adding
@@ -73,6 +79,7 @@ fun OnboardingScreen(
     // TASK-190: the phrase step is mandatory. The account is already marked
     // onboarded, so Back here would leave without ever showing the phrase.
     BackHandler(enabled = step == 1) {}
+    BackHandler(enabled = step == 2) { step = 1 }
     // TASK-190: after process death the step is restored but the phrase is
     // not; read it again, and leave if it cannot be read.
     LaunchedEffect(step, ui.mnemonic) {
@@ -80,6 +87,9 @@ fun OnboardingScreen(
     }
     LaunchedEffect(ui.phraseLost) {
         if (ui.phraseLost) onComplete()
+    }
+    LaunchedEffect(ui.relayAnswered) {
+        if (ui.relayAnswered) onComplete()
     }
 
     Column(
@@ -100,6 +110,7 @@ fun OnboardingScreen(
         ) {
             when (step) {
                 0 -> Step0(name = name, onName = { name = it })
+                2 -> OnboardingRelayStep()
                 else -> ui.mnemonic?.let { StepBackup(phrase = it) }
                     ?: CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
@@ -145,6 +156,7 @@ fun OnboardingScreen(
                         )
                     }
                 }
+                2 -> OnboardingRelayButtons(onAnswer = vm::answerRelay)
                 else -> {
                     // TASK-193: marked sensitive on every API level and cleared
                     // after a timeout; TASK-391: the copy is confirmed in place.
@@ -155,7 +167,7 @@ fun OnboardingScreen(
                     )
                     PillButton(
                         text = stringResource(R.string.onb_backup_saved),
-                        onClick = onComplete,
+                        onClick = { step = 2 },
                         modifier = Modifier.fillMaxWidth(),
                         primary = true,
                         enabled = ui.mnemonic != null,

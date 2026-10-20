@@ -307,7 +307,7 @@ private fun durationLabel(secs: ULong): String {
  * so five sizes fit a phone's width. `selected = -1` marks none.
  */
 @Composable
-private fun ChoiceRow(
+internal fun ChoiceRow(
     title: String,
     labels: List<String>,
     selected: Int,

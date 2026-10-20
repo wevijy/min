@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.BatteryManager
 
 /**
@@ -14,7 +13,7 @@ import android.os.BatteryManager
  * [org.min.android.MinApp.setPowerStateAsync]. Gentle-relay condition lives
  * Rust-side (`min_node::power`) — this is only the source, not the gate.
  */
-data class PowerReading(val charging: Boolean, val batteryPercent: Int, val onWifi: Boolean)
+data class PowerReading(val charging: Boolean, val batteryPercent: Int, val metered: Boolean)
 
 /**
  * Split on purpose: [fromBatteryExtras] is pure over primitives — no
@@ -39,15 +38,23 @@ object PowerStateReader {
             status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
         val percent = (level * 100 / scale).coerceIn(0, 100)
-        return PowerReading(charging = charging, batteryPercent = percent, onWifi = false)
+        // The network is not part of these extras; until [read] asks, it is
+        // metered — the side that keeps relay off TCP (fail-closed).
+        return PowerReading(charging = charging, batteryPercent = percent, metered = true)
     }
 
-    private fun onWifi(context: Context): Boolean {
+    /**
+     * TASK-435: whether the active network costs the user traffic — mobile
+     * data, a metered Wi-Fi hotspot. `isActiveNetworkMetered` reads the
+     * `NET_CAPABILITY_NOT_METERED` capability rather than the transport, so a
+     * metered Wi-Fi counts as metered; with no active network it answers
+     * `true`, the fail-closed side.
+     */
+    private fun metered(context: Context): Boolean {
         val cm =
             context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                ?: return true
+        return cm.isActiveNetworkMetered
     }
 
     /** `null` iff [fromBatteryExtras] can't make sense of the battery state. */
@@ -61,6 +68,6 @@ object PowerStateReader {
                 level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
                 scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
             ) ?: return null
-        return battery.copy(onWifi = onWifi(context))
+        return battery.copy(metered = metered(context))
     }
 }
