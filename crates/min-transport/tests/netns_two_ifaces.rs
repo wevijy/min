@@ -108,12 +108,20 @@ const ANNOUNCE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Scene 4 sizing, fixed before the run. With two sockets in a reuseport
 /// group a sticky hash sends each flow wholly to one of them:
-/// - P(no flow misrouted | sticky 50/50) = 2^-16 ≈ 1.5e-5 — a green "nothing
+/// - P(no flow misrouted | sticky 50/50) = 2^-32 ≈ 2.3e-10 — a green "nothing
 ///   lost" would not be luck;
-/// - P(a flow of 10 unsplit | per-datagram 50/50) = 2^-9, for all 16 flows
-///   2^-144 — zero split flows rules per-datagram spreading out.
-const FLOWS: usize = 16;
-const PER_FLOW: usize = 10;
+/// - P(a flow of 5 unsplit | per-datagram 50/50) = 2^-4, for all 32 flows
+///   2^-128 — zero split flows rules per-datagram spreading out.
+///
+/// It was 16 flows of 10 (TASK-425): a gate went red with all 16 on `a`,
+/// and 3200 samples under load (2000 fresh socket pairs in one scene, 1200
+/// whole scenes in parallel) folded none and spread like a fair coin, so the
+/// red reads as the 2^-16 chance itself. A mechanism that folds every flow
+/// onto one socket does it for 32 flows as for 16; only the chance halves
+/// its exponent. The datagram total stays at 160, so arm S's one socket
+/// queues no more than before.
+const FLOWS: usize = 32;
+const PER_FLOW: usize = 5;
 /// Multicast datagrams per socket in scene 4's premise check.
 const MCAST_COUNT: usize = 10;
 const MCAST_PORT: u16 = 29730;
@@ -943,7 +951,7 @@ fn per_interface_receive_sockets_on_a_reuseport_port_lose_unicast_stickily() {
             );
             assert!(
                 !ports_b.is_empty(),
-                "none of {FLOWS} flows went to the other socket (p = 2^-16 under a \
+                "none of {FLOWS} flows went to the other socket (p = 2^-{FLOWS} under a \
                  sticky hash): the shape defect is not shown"
             );
 
