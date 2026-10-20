@@ -340,6 +340,7 @@
     <string name="chat_voice_cd">Записать голосовое</string>
     <string name="voice_record_title">Запись голосового</string>
     <string name="voice_record_starting">Подготовка…</string>
+    <string name="voice_record_left">Осталось %1$s — потом отправится само</string>
     <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
     <string name="voice_record_send">Отправить</string>
     <string name="voice_record_perm_denied">Микрофон недоступен — разрешите доступ в настройках.</string>

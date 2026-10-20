@@ -86,11 +86,18 @@ fun poolMax(src: FloatArray, count: Int): FloatArray {
 }
 
 /**
- * The longest voice the receiver measures. The recorder has no cap of its
- * own; this bounds only the zero-click analysis of a received clip — a
- * longer one plays, but shows the flat fallback bar instead of its wave.
+ * The longest voice the receiver measures. It bounds the zero-click analysis
+ * of a received clip, whoever recorded it — a longer one plays, but shows
+ * the flat fallback bar instead of its wave. Our own recorder stops earlier,
+ * at [VOICE_RECORD_LIMIT_MS].
  */
 const val VOICE_MAX_DURATION_MS = 15 * 60 * 1000L
+
+/**
+ * TASK-415 (decided 2026-10-20): the longest voice note one records. At this
+ * mark the recording stops by itself and goes out as on «Send».
+ */
+const val VOICE_RECORD_LIMIT_MS = 10 * 60 * 1000L
 
 /** How long one clip's analysis may run before it ends without a wave. */
 const val VOICE_ANALYSIS_DEADLINE_MS = 5_000L
