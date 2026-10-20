@@ -52,6 +52,7 @@ val syncNativeLibs by tasks.registering(Exec::class) {
     inputs.dir(repoRoot.resolve("crates")).withPropertyName("rustSources")
     inputs.file(repoRoot.resolve("Cargo.toml")).withPropertyName("cargoToml")
     inputs.file(repoRoot.resolve("Cargo.lock")).withPropertyName("cargoLock")
+    inputs.file(repoRoot.resolve("scripts/build-android.sh")).withPropertyName("buildScript")
     inputs.property("buildMode", buildMode)
     outputs.dir(jniLibsDir).withPropertyName("jniLibs")
 }
