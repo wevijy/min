@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -85,7 +87,8 @@ class MinService : Service() {
     // for the case of no subscriber, as eventFanout has.
     private val transportErrorFanout = EventFanout<String>(TRANSPORT_ERROR_BACKLOG_CAPACITY)
     private val transportErrors = transportErrorFanout.flow
-    private val peers = mutableSetOf<String>()
+    // TASK-428: owned here and shown by the UI ([LivePeers]).
+    private val peers = LivePeers()
     private val missed = MissedTracker()
 
     // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
@@ -147,6 +150,24 @@ class MinService : Service() {
     private var transportArmed = false
 
     /**
+     * TASK-428: the last [applyTransport] started the node and it has not
+     * stopped since. Opening Min starts the service on every `onStart`; an
+     * actionless start that finds the transports up must not restart them.
+     */
+    @Volatile
+    private var transportUp = false
+
+    // TASK-428: "Stop" until Min is opened again ([StopGate]).
+    private val stopGate = StopGate()
+    private var stopJob: Job? = null
+
+    @Volatile
+    private var eventsJob: Job? = null
+
+    @Volatile
+    private var reviveJob: Job? = null
+
+    /**
      * Idempotent graceful stop of the node loop. nodeApi is app-scoped (decision A)
      * — NOT destroy(), only stop(). Guarded by [shuttingDown] against a double stop from
      * ACTION_STOP + onDestroy.
@@ -154,6 +175,7 @@ class MinService : Service() {
     private suspend fun shutdown() {
         if (shuttingDown) return
         shuttingDown = true
+        transportUp = false
         // BLE radio BEFORE nodeApi.stop(): stop pumping into the closing
         // FFI channel (recvBleOutbound returns None on node-stop anyway).
         runCatching { bleRadio?.stop() }
@@ -272,6 +294,7 @@ class MinService : Service() {
         bleRadio = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.d(it, "node stop (switch) — probably NotRunning") }
+        transportUp = false
         peers.clear()
         // Any transition releases the lock first; the wifi branch below takes it again.
         // Guarantees: the lock is held ⟺ a wifi mode is really running (no leak on
@@ -297,6 +320,7 @@ class MinService : Service() {
             // The return of "ble://<hex>" is needed only by the BLE side (advertise).
             if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
+            transportUp = true
         }
         // else off: we stay stopped
         // PROD-ANDROID-FGS: the FGS type = active work (BLE ⇒ +connectedDevice).
@@ -342,6 +366,8 @@ class MinService : Service() {
         device: String?,
         tcpNodes: List<String>,
     ) {
+        // TASK-428: a start that revived a stopped instance waits for its stop.
+        reviveJob?.join()
         try {
             applyTransport(identity, wifi, ble, device, tcpPeersOf(tcpNodes))
         } catch (e: CancellationException) {
@@ -364,7 +390,7 @@ class MinService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
         shownText = idle
-        scope.launch { superviseEvents() }
+        eventsJob = scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
         scope.launch { diagMetricsLoop() }
@@ -437,7 +463,11 @@ class MinService : Service() {
         while (scope.isActive && !shuttingDown) {
             val terminal = runEventLoop()
             if (shuttingDown || !scope.isActive || !terminal) return
-            if (!reconnectWithBackoff()) return
+            if (!reconnectWithBackoff()) {
+                // TASK-428: the node is gone; the next opening of Min arms it again.
+                if (!shuttingDown) transportUp = false
+                return
+            }
             // reconnect succeeded → re-enter runEventLoop.
         }
     }
@@ -464,11 +494,7 @@ class MinService : Service() {
                 delay(250)
                 continue
             }
-            when (ev) {
-                is NodeEvent.PeerConnected -> peers.add(ev.addr)
-                is NodeEvent.PeerDisconnected -> peers.removeAll { peerLinkKey(it) == peerLinkKey(ev.addr) }
-                else -> {}
-            }
+            peers.onEvent(ev)
             // LxmfReceived / BackgroundMessageSpooled (FT-net4 bug-2/7: DEK
             // locked, the content will arrive on drain after unlock) — per sender;
             // TASK-182 item 13: a group message and a channel post — per chat, with
@@ -476,7 +502,7 @@ class MinService : Service() {
             // (observeForegroundClear → cancel).
             if (AppContainer.binder.value == null) {
                 MissedSource.keyFor(ev, contacts::isMuted, chatMutes::isMuted)
-                    ?.let(::notifyMissed)
+                    ?.let { notifyMissed(it, ev) }
             }
             updateNotification()
             eventFanout.emit(ev)
@@ -540,6 +566,7 @@ class MinService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val identity = MinApp.from(this).activeIdentity
+        if (intent?.action != ACTION_STOP && stopGate.start()) revive()
         when (intent?.action) {
             ACTION_START_LISTEN -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
@@ -605,17 +632,26 @@ class MinService : Service() {
                 }
             }
             ACTION_STOP -> {
+                // TASK-428 (decision 2026-10-20): "Stop" holds until Min
+                // is opened again — a process start without the UI (an NFC
+                // reader binding the card service) does not bring the node up.
+                MinApp.from(this).nodeStoppedByUser = true
+                stopGate.stop()
                 peers.clear()
                 // Single teardown: wait for shutdown(), then remove the foreground and
                 // stopSelf — without a race of async-stop vs onDestroy scope.cancel().
-                scope.launch {
+                // A start that came meanwhile cancels the tail ([StopGate]);
+                // `stopSelf(startId)` leaves the service up for a later start.
+                stopJob = scope.launch {
                     shutdown()
                     withContext(Dispatchers.Main) {
-                        ServiceCompat.stopForeground(
-                            this@MinService,
-                            ServiceCompat.STOP_FOREGROUND_REMOVE,
-                        )
-                        stopSelf()
+                        if (stopGate.finishStop()) {
+                            ServiceCompat.stopForeground(
+                                this@MinService,
+                                ServiceCompat.STOP_FOREGROUND_REMOVE,
+                            )
+                            stopSelf(startId)
+                        }
                     }
                 }
             }
@@ -633,7 +669,8 @@ class MinService : Service() {
                 // NET-RENDEZVOUS item 3: entries carry their `id`, so the
                 // reapply after a service restart runs the same fail-closed check.
                 val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
-                if ((wifi || ble || tcpNodes.isNotEmpty()) && identity != null && !transportArmed) {
+                val wanted = wifi || ble || tcpNodes.isNotEmpty()
+                if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
                     if (wifi && device == null) {
@@ -654,7 +691,32 @@ class MinService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, this)
+    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, peers.flow, this)
+
+    /**
+     * TASK-428: bring back an instance whose node "Stop" shut down — Min was
+     * on screen, so the binding kept it alive. Main thread. The notification
+     * comes back at once (the start may be a `startForegroundService`); the
+     * event loop restarts once the stop has finished.
+     */
+    private fun revive() {
+        val stop = stopJob
+        val events = eventsJob
+        reviveJob = scope.launch {
+            stop?.join()
+            events?.cancelAndJoin()
+            shuttingDown = false
+            eventsJob = scope.launch { superviseEvents() }
+        }
+        val idle = getString(R.string.svc_notif_idle)
+        ServiceCompat.startForeground(
+            this,
+            NOTIF_ID,
+            buildNotification(idle),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+        synchronized(this) { shownText = idle }
+    }
 
     override fun onDestroy() {
         // onDestroy on the main thread with an ANR budget of ~5s. Best-effort graceful stop
@@ -669,39 +731,36 @@ class MinService : Service() {
     /**
      * MSGR-NOTIFY N3/N2: incoming LXMF. A notification only if the app is in
      * the background (`binder == null`) — in the foreground the in-app unread badge
-     * ([ChatPreview.unread]) already carries the signal. Per-sender `InboxStyle`:
-     * a line "name (N)" per sender (the name from [ContactStore], fallback
-     * `dest-hash[:8]` — the [NodeViewModel] pattern); collapsed contentText
-     * = summary "N missed in total". `notify()` with a revoked
+     * ([ChatPreview.unread]) already carries the signal. `notify()` with a revoked
      * POST_NOTIFICATIONS (Android 13+) is a silent no-op (we do not crash; a log for
-     * diagnostics). NB (advisor): message bodies are NOT put into the notification
-     * (InboxStyle, not MessagingStyle). lock-redaction: when app-lock is enabled
-     * and the UI is locked, names/counters are NOT revealed
-     * (generic "new messages"). N2: one sender → tap deep-
-     * links straight into its chat (intent-extra → nav-arg), several → the app.
+     * diagnostics). N2: one sender → tap deep-links straight into its chat
+     * (intent-extra → nav-arg), several → the app.
+     *
+     * TASK-428: what the notification says is the "Privacy" level
+     * ([NotificationContent], default "New message" only); with the app lock
+     * on it says nothing, whatever the level ([MissedNotificationText]). The
+     * text of a message is kept only at the "name and text" level, and only
+     * from an event that carries it: a message spooled while the store was
+     * locked arrives without content and shows as "New message" under its
+     * chat's name — the notification never reads the store for it.
      */
-    private fun notifyMissed(missedKey: String) {
+    private fun notifyMissed(missedKey: String, event: NodeEvent) {
         // MSGR-BLOCK (mute-only): the message is accepted by the normal path
         // (event-loop → NodeViewModel reduce), but a missed notification from
         // a muted sender (TASK-182 item 13: or chat) is suppressed
         // already in [MissedSource.keyFor] — it does not get here, so we do NOT record it.
-        missed.record(missedKey)
-        val perSender = missed.bySender()
-        // N2 atomicity: the summary "N" comes from the SAME snapshot as the lines —
-        // without a second @Synchronized call (a reset() race between bySender()
-        // and total() could desync the summary from the sum of the lines).
-        val total = perSender.values.sum()
-        // MSGR-NOTIFY lock-redaction: app-lock is on AND the UI is locked
-        // → do NOT reveal "who/how many" on the lock screen/shade (otherwise
-        // app-lock+FLAG_SECURE is bypassed via the notification shade). Generic
-        // "new messages". The deep-link extra (below) is kept: the lock-
-        // gate intercepts the tap and requires the PIN before the chat is shown (N2 design).
-        val locked = appLock.isEnabled() && !AppContainer.unlocked.value
+        val lockOn = appLock.isEnabled()
+        val level = MinApp.from(this).notificationContent
+        val keepText = level == NotificationContent.NAME_AND_TEXT && !lockOn
+        missed.record(missedKey, if (keepText) MissedPreview.of(event) else null)
+        // N2 atomicity: the summary and the lines come from ONE snapshot.
+        val chats = missed.snapshot()
         Timber.i(
-            "MSGR-NOTIFY: missed=%d from %d sender(s), locked=%b (app backgrounded)",
-            total,
-            perSender.size,
-            locked,
+            "MSGR-NOTIFY: missed=%d from %d chat(s), level=%s, lock=%b (app backgrounded)",
+            chats.sumOf { it.count },
+            chats.size,
+            level,
+            lockOn,
         )
         // MSGR-NOTIFY N2: one sender → deep-link straight into its chat
         // (intent-extra → nav-arg in MainActivity); several → open the
@@ -715,8 +774,9 @@ class MinService : Service() {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
         // TASK-182 item 13: the deep-link goes only to a 1:1 chat; a group or
-        // a channel opens the app (their nav-arg is different).
-        val soleKey = perSender.keys.singleOrNull()
+        // a channel opens the app (their nav-arg is different). The lock gate
+        // intercepts the tap and asks for the PIN before the chat is shown.
+        val soleKey = chats.singleOrNull()?.key
         if (soleKey != null && MissedSource.isDirect(soleKey)) {
             // TASK-266: the hash alone; the activity names the chat itself.
             tapIntent.putExtra(EXTRA_OPEN_CHAT_HASH, soleKey)
@@ -727,21 +787,17 @@ class MinService : Service() {
             tapIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val texts = MissedNotificationText.render(this, level, lockOn, chats, ::missedName)
         // TASK-428: channel, group and lock-screen visibility live in
         // [MinNotifications] (MSGR-NOTIFY N2's VISIBILITY_PRIVATE is kept there).
         val builder = MinNotifications.messagesBuilder(this)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle(texts.title)
+            .setContentText(texts.text)
             .setContentIntent(tap)
-        if (locked) {
-            // No InboxStyle/names/count — only the generic line.
-            builder.setContentText(getString(R.string.msgs_notif_locked))
-        } else {
-            val summary = getString(R.string.msgs_notif_text, total)
-            val style = NotificationCompat.InboxStyle().setSummaryText(summary)
-            for ((key, count) in perSender) {
-                style.addLine(getString(R.string.msgs_notif_line, missedName(key), count))
-            }
-            builder.setContentText(summary).setStyle(style)
+        if (texts.lines.isNotEmpty()) {
+            val style = NotificationCompat.InboxStyle().setSummaryText(texts.text)
+            texts.lines.forEach(style::addLine)
+            builder.setStyle(style)
         }
         getSystemService(NotificationManager::class.java)
             .notify(MSGR_NOTIF_ID, builder.build())
@@ -772,7 +828,7 @@ class MinService : Service() {
 
     private fun notifText(): String = when {
         reconnecting -> getString(R.string.svc_reconnecting)
-        peers.isEmpty() -> getString(R.string.svc_notif_idle)
+        peers.size == 0 -> getString(R.string.svc_notif_idle)
         else -> getString(R.string.svc_peers, peers.size)
     }
 

@@ -46,35 +46,17 @@ class NodeStateReducerTest {
 
     // --- pure NodeUiState transitions -------------------------------------
 
-    @Test
-    fun peer_connected_adds_peer_and_sets_running() {
-        val next = NodeStateReducer.reduce(NodeUiState(), NodeEvent.PeerConnected(PEER), NOW)
-        assertTrue(next.running)
-        assertEquals(setOf(PEER), next.peers)
-    }
-
-    @Test
-    fun peer_disconnected_removes_peer() {
-        val start = NodeUiState(peers = setOf(PEER, "other"))
-        val next = NodeStateReducer.reduce(start, NodeEvent.PeerDisconnected(PEER), NOW)
-        assertEquals(setOf("other"), next.peers)
-    }
-
     /**
-     * TASK-410: AutoInterface connects a peer with its scope id and reports
-     * it gone with scope 0 (`min_transport::transport`), so the exact
-     * address never matched and a Wi-Fi peer stayed counted forever.
+     * TASK-428: the set of links is the service's ([LivePeersTest]); a set the
+     * reducer built from events outlived a stopped node.
      */
     @Test
-    fun a_wifi_peer_leaves_although_its_disconnect_carries_scope_zero() {
-        val wifi = "udp://[fe80::1%3]"
-        val other = "udp://[fe80::2%3]"
-        val connected = listOf(wifi, other).fold(NodeUiState()) { s, a ->
-            NodeStateReducer.reduce(s, NodeEvent.PeerConnected(a), NOW)
-        }
-        assertEquals("execution proof: both peers counted", 2, connected.peers.size)
-        val next = NodeStateReducer.reduce(connected, NodeEvent.PeerDisconnected("udp://[fe80::1%0]"), NOW)
-        assertEquals(setOf(other), next.peers)
+    fun peer_events_set_running_and_leave_the_links_to_the_service() {
+        val connected = NodeStateReducer.reduce(NodeUiState(), NodeEvent.PeerConnected(PEER), NOW)
+        assertTrue(connected.running)
+        assertEquals(emptySet<String>(), connected.peers)
+        val start = NodeUiState(peers = setOf(PEER))
+        assertSame(start, NodeStateReducer.reduce(start, NodeEvent.PeerDisconnected(PEER), NOW))
     }
 
     @Test

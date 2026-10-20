@@ -60,4 +60,28 @@ class MinNotificationsTest {
         assertEquals(Notification.VISIBILITY_PRIVATE, messages.visibility)
         assertEquals(MinNotifications.MESSAGES_CHANNEL, messages.channelId)
     }
+
+    /** TASK-428: the Settings row shows while a message notification would not. */
+    @Test
+    fun messages_blocked_reads_the_app_switch_and_the_channel() {
+        MinNotifications.ensureChannels(app)
+        val shadow = org.robolectric.Shadows.shadowOf(nm)
+        shadow.setNotificationsEnabled(true)
+        assertEquals("control: all on", false, MinNotifications.messagesBlocked(app))
+        assertEquals(
+            android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
+            MinNotifications.settingsIntent(app).action,
+        )
+
+        nm.createNotificationChannel(
+            nm.getNotificationChannel(MinNotifications.MESSAGES_CHANNEL).apply { importance = NotificationManager.IMPORTANCE_NONE },
+        )
+        assertEquals("the messages channel is off", true, MinNotifications.messagesBlocked(app))
+
+        shadow.setNotificationsEnabled(false)
+        assertEquals("Min may not notify", true, MinNotifications.messagesBlocked(app))
+        val intent = MinNotifications.settingsIntent(app)
+        assertEquals(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent.action)
+        assertEquals(app.packageName, intent.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE))
+    }
 }

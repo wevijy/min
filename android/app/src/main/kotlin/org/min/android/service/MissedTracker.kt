@@ -36,17 +36,29 @@ class MissedTracker {
 
     private val perSender = LinkedHashMap<String, Int>()
 
-    /** Register a missed message from a sender. */
+    // TASK-428: the last message of each chat, kept only for the "name and
+    // text" notification level (the caller passes null otherwise).
+    private val lastPreview = HashMap<String, MissedPreview>()
+
+    /** Register a missed message from a sender; [preview] replaces the chat's last one. */
     @Synchronized
-    fun record(senderHash: String) {
+    fun record(senderHash: String, preview: MissedPreview? = null) {
         perSender[senderHash] = (perSender[senderHash] ?: 0) + 1
+        // A message without one (spooled, content unread) is the last now: no stale text.
+        if (preview != null) lastPreview[senderHash] = preview else lastPreview.remove(senderHash)
     }
 
     /** Reset on return to the foreground (the notification has served its purpose). */
     @Synchronized
     fun reset() {
         perSender.clear()
+        lastPreview.clear()
     }
+
+    /** TASK-428: one snapshot of chats, counts and last messages, in order of first appearance. */
+    @Synchronized
+    fun snapshot(): List<MissedChat> =
+        perSender.map { (key, count) -> MissedChat(key, count, lastPreview[key]) }
 
     /** Total missed (sum over senders) — for the "N" summary. */
     @Synchronized

@@ -72,4 +72,21 @@ class MissedTrackerTest {
         // during the building of the notification must not corrupt the rendering).
         assertEquals(mapOf("alice" to 1), snap)
     }
+
+    /** TASK-428: the chat's LAST message is the preview; one without content clears it. */
+    @Test
+    fun snapshot_keeps_the_last_preview_per_chat() {
+        val t = MissedTracker()
+        t.record("alice", MissedPreview.Text("one"))
+        t.record("alice", MissedPreview.Text("two"))
+        t.record("bob", MissedPreview.Voice)
+        assertEquals(
+            listOf(MissedChat("alice", 2, MissedPreview.Text("two")), MissedChat("bob", 1, MissedPreview.Voice)),
+            t.snapshot(),
+        )
+        t.record("bob")
+        assertEquals("a later message without content leaves no stale text", null, t.snapshot()[1].preview)
+        t.reset()
+        assertTrue(t.snapshot().isEmpty())
+    }
 }
