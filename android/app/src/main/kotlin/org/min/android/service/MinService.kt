@@ -501,7 +501,7 @@ class MinService : Service() {
             // its own "Muted" label. Cleared on return to the foreground
             // (observeForegroundClear → cancel).
             if (AppContainer.binder.value == null) {
-                MissedSource.keyFor(ev, contacts::isMuted, chatMutes::isMuted)
+                MissedSource.keyFor(ev, contacts::isMuted, contacts::isBlocked, chatMutes::isMuted)
                     ?.let { notifyMissed(it, ev) }
             }
             updateNotification()
