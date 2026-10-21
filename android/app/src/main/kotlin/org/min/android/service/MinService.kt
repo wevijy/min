@@ -5,8 +5,10 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -15,6 +17,7 @@ import android.net.wifi.WifiManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,6 +99,11 @@ class MinService : Service() {
     // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
     // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
+
+    /** TASK-395: Bluetooth switched on or off under a running node. */
+    private val bluetoothState = BluetoothStateReceiver { state ->
+        scope.launch { followBluetoothStateLocked(state) }
+    }
 
     // FT-net2 bug-2-discovery: Wi-Fi link-local multicast reception is filtered in hardware
     // by the Wi-Fi chip without a held MulticastLock (sending is not).
@@ -403,7 +411,29 @@ class MinService : Service() {
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
         registerNetworkChangePush()
+        // A protected system broadcast: only the system sends it, so the
+        // receiver is exported. Below API 33 NOT_EXPORTED guards it with an
+        // app permission the Bluetooth process does not hold.
+        ContextCompat.registerReceiver(
+            this,
+            bluetoothState,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         scope.launch { diagMetricsLoop() }
+    }
+
+    /**
+     * TASK-395: [BleRadioManager.start] gives up while Bluetooth is off, so
+     * Bluetooth switched on after the node started left BLE dead until the
+     * next transport restart. The radio of a running node follows the
+     * adapter ([followBluetoothState]); with the BLE transport off there is
+     * no radio and nothing moves. Under [transportMutex], so a transport
+     * switch in flight does not race it.
+     */
+    private suspend fun followBluetoothStateLocked(state: Int) = transportMutex.withLock {
+        val move = followBluetoothState(state, bleRadio)
+        if (move != BleRadioMove.NONE) Timber.i("BLE: Bluetooth state %d — radio %s", state, move)
     }
 
     /**
@@ -762,6 +792,7 @@ class MinService : Service() {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
+        runCatching { unregisterReceiver(bluetoothState) }
         scope.cancel()
         super.onDestroy()
     }
