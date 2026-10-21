@@ -19,10 +19,10 @@
 
 use crate::consts::retry_extra_wait;
 use crate::consts::{
-    clamp_part_rtx_timeout, decompress_ceiling, FAST_RATE_THRESHOLD, MAX_PARTS, MAX_RETRIES,
-    MAX_TRANSFER_SIZE, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST, RATE_VERY_SLOW,
-    RESOURCE_WINDOW_LOG_MAX, VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY, WINDOW_MAX_FAST,
-    WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    clamp_part_rtx_timeout, decompress_ceiling, EARLY_REQUEST_PASSED_PARTS, FAST_RATE_THRESHOLD,
+    MAX_PARTS, MAX_RETRIES, MAX_TRANSFER_SIZE, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
+    RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY,
+    WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -64,8 +64,9 @@ pub enum PartOutcome {
     NoMatch,
     /// The part was accepted (matched), the window is not exhausted yet — wait.
     InFlight,
-    /// The window is exhausted (`outstanding_parts==0`) — the driver must
-    /// call [`ResourceReceiver::take_request`] and send a REQ.
+    /// The window is exhausted (`outstanding_parts==0`), or its last part
+    /// came in with holes before it (TASK-437) — the driver must call
+    /// [`ResourceReceiver::take_request`] and send a REQ.
     NeedRequest,
     /// All parts received — the driver calls [`ResourceReceiver::assemble`].
     ReadyToAssemble,
@@ -270,6 +271,12 @@ pub struct ResourceReceiver {
     /// `very_slow_rate_rounds` (`:920-924`) — rounds below [`RATE_VERY_SLOW`];
     /// at [`VERY_SLOW_RATE_THRESHOLD`] the ceiling → [`WINDOW_MAX_VERY_SLOW`].
     very_slow_rate_rounds: usize,
+    /// TASK-437: the part indices the last REQ asked for, ascending. The
+    /// sender answers a REQ with its parts in index order
+    /// (`ResourceSender::on_request`), so once the last of them is in, a part
+    /// still missing that [`EARLY_REQUEST_PASSED_PARTS`] later parts have
+    /// passed was lost, not overtaken.
+    round: Vec<usize>,
 }
 
 impl ResourceReceiver {
@@ -337,6 +344,7 @@ impl ResourceReceiver {
             rtt_rxd_bytes_at_part_req: 0,
             fast_rate_rounds: 0,
             very_slow_rate_rounds: 0,
+            round: Vec::new(),
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -450,6 +458,7 @@ impl ResourceReceiver {
         self.req_sent = now;
         self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes;
         self.outstanding_parts = 0;
+        self.round.clear();
         let mut exhausted = HASHMAP_IS_NOT_EXHAUSTED;
         let mut requested_hashes: Vec<u8> = Vec::new();
 
@@ -464,6 +473,7 @@ impl ResourceReceiver {
                     Some(ph) => {
                         requested_hashes.extend_from_slice(&ph);
                         self.outstanding_parts += 1;
+                        self.round.push(pn);
                         i += 1;
                     }
                     None => exhausted = HASHMAP_IS_EXHAUSTED,
@@ -595,9 +605,41 @@ impl ResourceReceiver {
             }
             self.rate_adapt_window_max(now); // :905-924
             PartOutcome::NeedRequest
+        } else if self.round.last() == Some(&idx)
+            && !self.waiting_for_hmu
+            && self.round_holes_lost()
+        {
+            // TASK-437: the round's last part is in and a part before it,
+            // passed by later ones, is not: lost, not late (the sender sends
+            // a round in index order). Waiting for the part timeout here is
+            // what kept a pull on a lossy BLE link idle most of its time; the
+            // hole is asked again now, and the window pays for the loss as on
+            // the timeout path. Deliberate deviation from RNS, which waits
+            // for the timeout.
+            self.round.clear();
+            self.shrink_window_on_loss();
+            PartOutcome::NeedRequest
         } else {
             PartOutcome::InFlight
         }
+    }
+
+    /// TASK-437: every hole of the round has at least
+    /// [`EARLY_REQUEST_PASSED_PARTS`] of the round's parts in after it. One
+    /// part ahead of a hole is not proof of loss: a short last part can
+    /// overtake the full ones before it on a wire that times a packet by its
+    /// size (`first_message_once_sim`, lossless, re-asked a whole round).
+    fn round_holes_lost(&self) -> bool {
+        let Some(&highest_hole) = self.round.iter().rev().find(|&&i| self.parts[i].is_none())
+        else {
+            return false;
+        };
+        let passed = self
+            .round
+            .iter()
+            .filter(|&&i| i > highest_hole && self.parts[i].is_some())
+            .count();
+        passed >= EARLY_REQUEST_PASSED_PARTS
     }
 
     /// Closing of the window round and tiering of the window CEILING

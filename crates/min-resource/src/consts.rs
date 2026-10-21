@@ -141,6 +141,11 @@ pub const FAST_RATE_THRESHOLD: usize = WINDOW_MAX_SLOW - WINDOW - 2;
 pub const VERY_SLOW_RATE_THRESHOLD: usize = 2;
 /// `WINDOW_FLEXIBILITY` — the minimum window flexibility.
 pub const WINDOW_FLEXIBILITY: usize = 4;
+/// TASK-437: how many of a round's parts must be in after a hole before the
+/// round's last part asks for it again without waiting for the part timeout.
+/// Not in RNS. Two, so a single part overtaking the ones before it (a short
+/// last part on a wire that times a packet by its size) is not read as loss.
+pub const EARLY_REQUEST_PASSED_PARTS: usize = 2;
 
 /// `RATE_FAST = (50*1000)/8` bytes/s (50 Kbps).
 pub const RATE_FAST: f64 = (50.0 * 1000.0) / 8.0;

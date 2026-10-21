@@ -568,6 +568,12 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
 /// A knock goes out only in a silent `AWAITING_PROOF` window, and the floor
 /// signal changes nothing but what counts as silence; every delivery and part
 /// serve is unchanged.
+///
+/// TASK-437, the early re-request (a round's last part in, a hole before it
+/// passed by two parts): at 10% one part serve fewer and 47 → 39 knocks —
+/// the resource's last round no longer waits a part timeout behind such a
+/// hole, so the sender spends fewer silent windows awaiting the proof. The
+/// 20% arm and every delivery, sender failure and HMU serve are unchanged.
 #[test]
 fn lighter_random_loss_delivers_everything() {
     assert_eq!(
@@ -589,10 +595,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 6,
-            part_serves: 55_269,
+            part_serves: 55_268,
             max_hmu_serves: 3,
             hmu_serves: 663,
-            knocks: 47,
+            knocks: 39,
         },
         "sweep at 10% loss"
     );
