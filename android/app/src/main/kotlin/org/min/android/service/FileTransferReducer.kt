@@ -37,6 +37,7 @@ enum class FilePhase {
  * (TASK-338): a peer's file whose content was freed here, so the download
  * is a second one and needs the sender online. [retryInSecs] (TASK-420):
  * the last try failed and the node tries again by itself in that many seconds.
+ * [queued] (TASK-420): the download waits for another one to free its slot.
  */
 @Immutable
 data class FileLive(
@@ -46,6 +47,7 @@ data class FileLive(
     val refusal: FileRefusal? = null,
     val dropped: Boolean = false,
     val retryInSecs: Long? = null,
+    val queued: Boolean = false,
 )
 
 /**
@@ -87,14 +89,37 @@ object FileTransferReducer {
         return FileLive(phase, received)
     }
 
-    /** A live event moves the bubble; the bytes held never go back. */
+    /**
+     * A live event moves the bubble; the bytes held never go back.
+     *
+     * TASK-420: `Progress` rides the node's droppable lane and every other
+     * status its reliable one, which the app reads first, so a late
+     * `Progress` can come after the word that followed it. A try always
+     * starts with `Connecting`, so `Progress` only moves a bubble that is
+     * downloading, not waiting or queued: on any other it is a leftover of a
+     * try already over, and would put a finished, paused or waiting download
+     * back on a progress bar nothing moves any more.
+     */
     fun onStatus(prev: FileLive?, status: FileTransferStatus): FileLive {
         val held = prev?.received ?: 0L
         return when (status) {
-            is FileTransferStatus.Progress -> FileLive(
+            is FileTransferStatus.Progress -> if (prev != null && !prev.takesProgress()) {
+                prev
+            } else {
+                FileLive(
+                    FilePhase.DOWNLOADING,
+                    maxOf(held, status.received.toLong()),
+                    status.etaSecs?.toLong(),
+                )
+            }
+            is FileTransferStatus.Connecting -> FileLive(
                 FilePhase.DOWNLOADING,
                 maxOf(held, status.received.toLong()),
-                status.etaSecs?.toLong(),
+            )
+            is FileTransferStatus.Queued -> FileLive(
+                FilePhase.DOWNLOADING,
+                maxOf(held, status.received.toLong()),
+                queued = true,
             )
             is FileTransferStatus.Waiting -> FileLive(
                 FilePhase.DOWNLOADING,
@@ -107,4 +132,7 @@ object FileTransferReducer {
             FileTransferStatus.Done -> FileLive(FilePhase.DONE, held)
         }
     }
+
+    private fun FileLive.takesProgress(): Boolean =
+        phase == FilePhase.DOWNLOADING && retryInSecs == null && !queued
 }

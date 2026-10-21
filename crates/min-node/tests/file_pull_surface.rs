@@ -25,7 +25,7 @@ use std::time::Duration;
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::events::FileTransferStatus;
-use min_node::file_pull::PULL_RETRY;
+use min_node::file_pull::{MAX_PULLS, PULL_RETRY};
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::files::{SealedFile, TransferState};
 use min_store::known_dest::KnownDest;
@@ -98,9 +98,22 @@ struct Seen {
     size: u64,
 }
 
+/// One step of the user's script: a command, then how long to listen.
+enum Step {
+    Tap(Duration),
+    Pause(Duration),
+}
+
 /// Tap "continue" on the planted pull and record what the bubble is told
 /// during `window`. `known_sender`: the sender's key is in the address book.
 async fn tap(known_sender: bool, window: Duration) -> Seen {
+    script(known_sender, 0, &[Step::Tap(window)]).await
+}
+
+/// Run the user's `steps` on the planted pull, recording every status the
+/// bubble is told, with when since the first command. `busy` other files of
+/// the same sender are tapped first, each try left on its Link.
+async fn script(known_sender: bool, busy: usize, steps: &[Step]) -> Seen {
     let me = PrivateIdentity::generate();
     let my_lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
     // A sender nobody on the network announces.
@@ -113,6 +126,10 @@ async fn tap(known_sender: bool, window: Duration) -> Seen {
     let db = tmp_db("node");
     let store = Store::open(&db, None).unwrap();
     plant_pull(&store, &file, &sender, 1);
+    let others: Vec<SealedFile> = (1..=busy).map(|i| reference(MIB + i)).collect();
+    for other in &others {
+        plant_pull(&store, other, &sender, 0);
+    }
     if known_sender {
         store
             .known_dest_upsert(&KnownDest {
@@ -150,27 +167,47 @@ async fn tap(known_sender: bool, window: Duration) -> Seen {
     };
     let join = tokio::spawn(async move { node_loop(server, ctx).await });
 
+    for other in &others {
+        cmd_tx
+            .send(NodeCommand::FileDownload {
+                file_id: other.file_id,
+                accept_slow: false,
+            })
+            .await
+            .unwrap();
+    }
     let start = tokio::time::Instant::now();
-    cmd_tx
-        .send(NodeCommand::FileDownload {
-            file_id: file.file_id,
-            accept_slow: false,
-        })
-        .await
-        .unwrap();
     let mut told = Vec::new();
-    let deadline = tokio::time::sleep(window);
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => break,
-            ev = ev_rx.recv() => match ev {
-                Some(NodeEvent::FileTransfer { file_id, status }) if file_id == file.file_id => {
-                    told.push((start.elapsed(), status))
-                }
-                Some(_) => continue,
-                None => panic!("node events closed"),
-            },
+    for step in steps {
+        let (command, window) = match *step {
+            Step::Tap(window) => (
+                NodeCommand::FileDownload {
+                    file_id: file.file_id,
+                    accept_slow: false,
+                },
+                window,
+            ),
+            Step::Pause(window) => (
+                NodeCommand::FilePause {
+                    file_id: file.file_id,
+                },
+                window,
+            ),
+        };
+        cmd_tx.send(command).await.unwrap();
+        let deadline = tokio::time::sleep(window);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => break,
+                ev = ev_rx.recv() => match ev {
+                    Some(NodeEvent::FileTransfer { file_id, status }) if file_id == file.file_id => {
+                        told.push((start.elapsed(), status))
+                    }
+                    Some(_) => continue,
+                    None => panic!("node events closed"),
+                },
+            }
         }
     }
     cancel.cancel();
@@ -196,6 +233,13 @@ fn statuses(seen: &Seen) -> Vec<FileTransferStatus> {
 
 /// The tap leaves "continue" at once, and a try refused on the spot says
 /// the pull waits rather than leaving the bubble on "connecting".
+///
+/// Re-pinned by TASK-420 (progress of a pull): was `[Progress { held, size,
+/// None }, Waiting]`, now `[Waiting]`. The tap no longer answers "downloading"
+/// on its own word: the try that follows does, and this one is refused before
+/// it starts, so the only truth to tell is the wait. The relation the test
+/// guards holds — the tap is answered at once and never by "connecting"
+/// without a try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tap_on_continue_is_answered_at_once() {
     let seen = tap(false, AT_ONCE).await;
@@ -207,17 +251,65 @@ async fn a_tap_on_continue_is_answered_at_once() {
     );
     assert_eq!(
         statuses(&seen),
-        vec![
-            FileTransferStatus::Progress {
-                received: seen.held,
-                size: seen.size,
-                eta_secs: None,
-            },
-            FileTransferStatus::Waiting {
-                retry_in_secs: PULL_RETRY.as_secs(),
-            },
+        vec![FileTransferStatus::Waiting {
+            retry_in_secs: PULL_RETRY.as_secs(),
+        }],
+        "a try refused on the spot reads as waiting for the next one"
+    );
+}
+
+/// TASK-420 (item 4): **the tap lifts the retry pause**. A known sender that
+/// is away: the first try fails on the Link and the bubble reads `Waiting`.
+/// The user pauses and taps "continue" again — a new try goes out at once
+/// and says so, rather than "connecting" over a pause that still has most of
+/// `PULL_RETRY` to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tap_after_waiting_tries_again_at_once() {
+    let seen = script(
+        true,
+        0,
+        &[
+            Step::Tap(LINK_GIVES_UP),
+            Step::Pause(AT_ONCE),
+            Step::Tap(AT_ONCE),
         ],
-        "downloading from what is held, then waiting for the next try"
+    )
+    .await;
+    assert_eq!(
+        seen.row_state,
+        TransferState::Downloading,
+        "the second tap was handled"
+    );
+    let second_tap = LINK_GIVES_UP + AT_ONCE;
+    // The lever held: the first try failed and was told so before the pause.
+    assert!(
+        seen.told
+            .iter()
+            .any(|(at, s)| *at < LINK_GIVES_UP && matches!(s, FileTransferStatus::Waiting { .. })),
+        "the first try never read as waiting: {:?}",
+        seen.told
+    );
+    assert!(
+        seen.told
+            .iter()
+            .any(|(at, s)| *at < second_tap && *s == FileTransferStatus::AskToDownload),
+        "the pause was not handled: {:?}",
+        seen.told
+    );
+    let after_tap: Vec<_> = seen
+        .told
+        .iter()
+        .filter(|(at, _)| *at >= second_tap)
+        .map(|(_, s)| s.clone())
+        .collect();
+    assert_eq!(
+        after_tap.first(),
+        Some(&FileTransferStatus::Connecting {
+            received: seen.held,
+            size: seen.size,
+        }),
+        "the second tap started no try at once: {:?}",
+        seen.told
     );
 }
 
@@ -232,12 +324,15 @@ async fn a_sender_that_never_answers_reads_as_waiting() {
         "the pull still runs: it is retried, not dropped"
     );
     let told = statuses(&seen);
+    // Re-pinned by TASK-420 (progress of a pull): was `Progress { held,
+    // size, None }`, told by the tap itself; now `Connecting`, told by the
+    // try the tap starts. The relation holds: the first word is "the pull
+    // runs from what is held", before the Link fails.
     assert_eq!(
         told.first(),
-        Some(&FileTransferStatus::Progress {
+        Some(&FileTransferStatus::Connecting {
             received: seen.held,
             size: seen.size,
-            eta_secs: None,
         }),
         "{:?}",
         seen.told
@@ -259,5 +354,27 @@ async fn a_sender_that_never_answers_reads_as_waiting() {
         waiting.0 > AT_ONCE,
         "the try failed on the Link, not before it: {:?}",
         seen.told
+    );
+}
+
+/// TASK-420 (item 5): **a pull with no slot reads as queued, not as
+/// connecting**. `MAX_PULLS` other files of the same sender are tapped first
+/// and their tries hang on the Link; the tap on this one starts no try, and
+/// the bubble is told it waits for a slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tap_beyond_the_slots_reads_as_queued() {
+    let seen = script(true, MAX_PULLS, &[Step::Tap(AT_ONCE)]).await;
+    assert_eq!(
+        seen.row_state,
+        TransferState::Downloading,
+        "the tap was handled"
+    );
+    assert_eq!(
+        statuses(&seen),
+        vec![FileTransferStatus::Queued {
+            received: seen.held,
+            size: seen.size,
+        }],
+        "a tap beyond the slots is told the queue, once"
     );
 }

@@ -185,11 +185,18 @@ struct Outcome {
     queue_drops: u64,
     /// TASK-437: the scene's ms the recipient tapped download.
     download_ms: Option<u64>,
-    /// TASK-437: the scene's ms of each `Progress` told by the recipient.
-    progress_ms: Vec<u64>,
+    /// TASK-437: each `Progress` told by the recipient, `(ms, received)`
+    /// (TASK-420: with the bytes).
+    progress: Vec<(u64, u64)>,
     /// TASK-437: `Waiting` told by the recipient: the pull broke off and
     /// waits to try again.
     waiting: u64,
+    /// TASK-420: the scene's ms of each `ResourceReceiveProgress` told by
+    /// the recipient — a placeholder for a Resource that is not the pull's.
+    placeholders: Vec<u64>,
+    /// TASK-420: the scene's ms of the first `Connecting` told by the
+    /// recipient — its first try of the pull went out.
+    connecting_ms: Option<u64>,
     /// TASK-437: node telemetry at the end, by node.
     metrics: Vec<min_node::MetricsSnapshot>,
     /// TASK-437: the packet trace, when asked for.
@@ -256,8 +263,10 @@ async fn measure_traced(
     let mut acked_ms: HashMap<u64, u64> = HashMap::new();
     let mut file_done_ms = None;
     let mut download_ms = None;
-    let mut progress_ms = Vec::new();
+    let mut progress = Vec::new();
     let mut waiting = 0;
+    let mut placeholders = Vec::new();
+    let mut connecting_ms = None;
     let mut loss_armed = false;
     let drive = async {
         loop {
@@ -277,6 +286,9 @@ async fn measure_traced(
                         assert_eq!(node, text_ends(i).1, "text {i} at its addressee");
                         text_ms.entry(i).or_insert(at_ms - text_at_ms(i));
                     }
+                }
+                NodeEvent::ResourceReceiveProgress { .. } if node == NodeId(1) => {
+                    placeholders.push(at_ms);
                 }
                 NodeEvent::SendReceipt {
                     send_id,
@@ -300,13 +312,20 @@ async fn measure_traced(
                     }
                     FileTransferStatus::Done => file_done_ms = Some(at_ms),
                     FileTransferStatus::Progress { received, .. } => {
-                        if received > 0 && !loss_armed {
+                        // TASK-420: armed by a written segment, not by the
+                        // progress told while the first one crosses.
+                        let segment_plain = min_node::file_pull::SEGMENT_CHUNKS * CHUNK_LEN;
+                        if received > 0 && received % segment_plain == 0 && !loss_armed {
                             loss_armed = true;
                             loss.arm(&run.net);
                         }
-                        progress_ms.push(at_ms)
+                        progress.push((at_ms, received));
                     }
                     FileTransferStatus::Waiting { .. } => waiting += 1,
+                    FileTransferStatus::Connecting { .. } => {
+                        connecting_ms.get_or_insert(at_ms);
+                    }
+                    FileTransferStatus::Queued { .. } => {}
                     FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
                 },
                 _ => {}
@@ -333,8 +352,10 @@ async fn measure_traced(
         file_done_ms,
         queue_drops,
         download_ms,
-        progress_ms,
+        progress,
         waiting,
+        placeholders,
+        connecting_ms,
         metrics,
         trace,
     }
@@ -443,7 +464,23 @@ async fn a_long_text_beside_a_file_arrives() {
     for wire in [ble, tcp] {
         let control = measure(wire, false, 421, Duration::from_secs(600)).await;
         let beside = measure(wire, true, 421, Duration::from_secs(3_600)).await;
+        println!(
+            "{}: placeholders at the recipient: control {}, beside the file {}",
+            wire.name,
+            control.placeholders.len(),
+            beside.placeholders.len()
+        );
         assert_text_not_held(wire, &control, &beside);
+        // TASK-420: a long text on the pull's Link gets its placeholder as on
+        // any Link; only the pull's own Resource is the bubble's progress.
+        // Beside the file there is also the file's message.
+        assert!(
+            beside.placeholders.len() >= control.placeholders.len(),
+            "{}: placeholders beside the file {} against {} without",
+            wire.name,
+            beside.placeholders.len(),
+            control.placeholders.len()
+        );
     }
 }
 
@@ -632,7 +669,14 @@ fn pull_breakdown(wire: Wire, label: &str, o: &Outcome, gap_ms: u64) {
     let took = done - start;
     let mut segments = Vec::new();
     let mut from = start;
-    for &at in o.progress_ms.iter().filter(|&&at| at > start) {
+    // TASK-420: the segments written; progress told while one crosses
+    // ends off a segment's boundary.
+    let segment_plain = min_node::file_pull::SEGMENT_CHUNKS * CHUNK_LEN;
+    let written = o
+        .progress
+        .iter()
+        .filter(|(at, received)| *at > start && received % segment_plain == 0);
+    for &(at, _) in written {
         segments.push(at - from);
         from = at;
     }
@@ -697,5 +741,195 @@ async fn measure_pull_time() {
         .await;
         show(wire, &format!("seed {seed} file"), &o);
         pull_breakdown(wire, &format!("seed {seed}"), &o, gap_ms);
+        println!("  progress: {:?}", progress_reading(&o));
     }
+}
+
+/// TASK-420 (AC#1): the bubble of a file being pulled shows progress while
+/// a segment crosses, not only once it is written. A segment is 15 chunks,
+/// ≈ 960 KiB, and BLE takes 35–55 s over one: before, the bubble stood at
+/// 0 % through the first of them, and a file smaller than a segment showed
+/// no progress at all before it was done. Thresholds registered before the
+/// fix (task file, "Исполнитель 2026-10-21").
+const FIRST_PROGRESS_MAX_MS: u64 = 10_000;
+/// The longest the bubble may go without a progress event, from the first
+/// to `Done`, while parts of the pull cross. A span with no part delivered
+/// inside it is air silence (a lost ask waits for its re-ask, a lost part
+/// for its timeout), not a mute event: the reading registered before the
+/// fix sets it aside and names it rather than counts it.
+const PROGRESS_STEP_MAX_MS: u64 = 15_000;
+/// `min_crypto::file_seal::FILE_CHUNK_LEN`, the chunk the harness seals
+/// with; min-sim does not depend on min-crypto.
+const CHUNK_LEN: u64 = 64 * 1024;
+
+/// What one pull told its bubble.
+#[derive(Debug)]
+#[allow(dead_code)] // `took_ms` is read through `Debug` in the bench.
+struct ProgressReading {
+    /// From the file's send (or the tap) to the first `Progress` with bytes
+    /// in it.
+    first_ms: Option<u64>,
+    /// The longest span between two progress events, the last ending at
+    /// `Done`.
+    max_step_ms: u64,
+    /// The longest such span with a part of the pull delivered inside it.
+    max_step_on_air_ms: u64,
+    /// Spans over `PROGRESS_STEP_MAX_MS` with no part delivered inside,
+    /// `(from_ms, to_ms)`.
+    silent: Vec<(u64, u64)>,
+    /// `Progress` events told before `Done`.
+    events: usize,
+    /// From the file's send (or the tap) to `Done`.
+    took_ms: u64,
+}
+
+fn progress_reading(o: &Outcome) -> ProgressReading {
+    let start = o.download_ms.unwrap_or(FILE_AT_MS);
+    let done = o.file_done_ms.unwrap_or(start);
+    let first = o.progress.iter().find(|(_, received)| *received > 0);
+    let mut marks: Vec<u64> = o
+        .progress
+        .iter()
+        .map(|(at, _)| *at)
+        .filter(|at| first.is_some_and(|(from, _)| at >= from))
+        .collect();
+    marks.push(done);
+    // Parts delivered to the recipient: the pull's, the texts here fit one
+    // packet each.
+    let parts: Vec<u64> = o
+        .trace
+        .iter()
+        .filter(|r| {
+            matches!(
+                &r.event,
+                TraceEvent::Pkt {
+                    to: 1,
+                    ctx: Some(PktCtx::ResourcePart),
+                    outcome: PktOutcome::Ok | PktOutcome::Dup,
+                    ..
+                }
+            )
+        })
+        .map(|r| r.t)
+        .collect();
+    assert!(
+        o.file_done_ms.is_none() || !parts.is_empty(),
+        "execution proof: the scene is traced"
+    );
+    let on_air = |a: u64, b: u64| parts.iter().any(|&t| t > a && t < b);
+    let steps = || marks.windows(2).map(|w| (w[0], w[1]));
+    ProgressReading {
+        first_ms: first.map(|(at, _)| at - start),
+        max_step_ms: steps().map(|(a, b)| b - a).max().unwrap_or(0),
+        max_step_on_air_ms: steps()
+            .filter(|&(a, b)| on_air(a, b))
+            .map(|(a, b)| b - a)
+            .max()
+            .unwrap_or(0),
+        silent: steps()
+            .filter(|&(a, b)| b - a > PROGRESS_STEP_MAX_MS && !on_air(a, b))
+            .collect(),
+        events: o.progress.len(),
+        took_ms: done - start,
+    }
+}
+
+/// TASK-420 (AC#1): the pull's progress reaches the bubble within seconds
+/// of the start and keeps coming, at no more than about one event a second.
+#[tokio::test(start_paused = true)]
+async fn a_pull_shows_progress_while_a_segment_crosses() {
+    let lossless = {
+        let mut w = ble();
+        w.name = "ble-lossless";
+        w.link.loss = LossModel::Uniform { p: 0.0 };
+        w.link.reorder_p = 0.0;
+        w.link.dup_p = 0.0;
+        w
+    };
+    let small = {
+        let mut w = ble();
+        w.name = "ble-600k";
+        w.file_bytes = 600 * 1024 + 345;
+        w
+    };
+    let arms = [
+        (ble(), 0),
+        (ble(), 1),
+        (ble(), 2),
+        (lossless, 0),
+        (small, 0),
+    ];
+    let mut red = Vec::new();
+    for (wire, seed) in arms {
+        let o = measure_traced(
+            wire,
+            true,
+            421 + seed,
+            Duration::from_secs(3_600),
+            true,
+            PullLoss::None,
+        )
+        .await;
+        assert!(
+            o.file_done_ms.is_some(),
+            "{} seed {seed}: the file arrives",
+            wire.name
+        );
+        let r = progress_reading(&o);
+        println!(
+            "{} seed {seed}: {r:?}, placeholders {:?}",
+            wire.name, o.placeholders
+        );
+        // TASK-333: the pull's own Resource is the bubble's progress, never a
+        // placeholder of its own; the texts here fit one packet each. The
+        // file's message is a Resource too, done (its last placeholder told
+        // beside the pull's first try) before the pull's first part.
+        let tried = o
+            .connecting_ms
+            .expect("execution proof: the pull was tried");
+        let first_part = o
+            .progress
+            .iter()
+            .find(|(_, received)| *received > 0)
+            .map_or(u64::MAX, |(at, _)| *at);
+        assert!(
+            tried <= first_part,
+            "{} seed {seed}: a try before its part",
+            wire.name
+        );
+        let in_pull = o
+            .placeholders
+            .iter()
+            .filter(|&&at| at >= first_part)
+            .count();
+        if in_pull > 0 {
+            red.push(format!(
+                "{} seed {seed}: {in_pull} placeholders during the pull",
+                wire.name
+            ));
+        }
+        let segments = wire
+            .file_bytes
+            .div_ceil(min_node::file_pull::SEGMENT_CHUNKS * CHUNK_LEN);
+        let events_max = r.took_ms.div_ceil(1_000) + segments + 2;
+        if r.first_ms.is_none_or(|ms| ms > FIRST_PROGRESS_MAX_MS) {
+            red.push(format!(
+                "{} seed {seed}: first progress {:?} ms",
+                wire.name, r.first_ms
+            ));
+        }
+        if r.max_step_on_air_ms > PROGRESS_STEP_MAX_MS {
+            red.push(format!(
+                "{} seed {seed}: step {} ms while parts crossed",
+                wire.name, r.max_step_on_air_ms
+            ));
+        }
+        if r.events as u64 > events_max {
+            red.push(format!(
+                "{} seed {seed}: {} progress events over {} ms (at most {events_max})",
+                wire.name, r.events, r.took_ms
+            ));
+        }
+    }
+    assert!(red.is_empty(), "{red:#?}");
 }

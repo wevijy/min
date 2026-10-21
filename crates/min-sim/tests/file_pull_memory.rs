@@ -25,6 +25,12 @@ use min_sim::{
     ScheduledEvent, SpawnArgs, Topology, Workload,
 };
 
+/// TASK-420: plaintext bytes of a whole segment, at the chunk the harness
+/// seals with (`min_crypto::file_seal::FILE_CHUNK_LEN`, 64 KiB; min-sim does
+/// not depend on min-crypto). Progress of a written segment ends on a
+/// multiple of it; progress told while a segment crosses never does.
+const SEGMENT_PLAIN: u64 = min_node::file_pull::SEGMENT_CHUNKS * 64 * 1024;
+
 /// Counting allocator that keeps the high-water mark of the bytes held.
 struct Counting;
 
@@ -123,11 +129,16 @@ async fn pull(bytes: u64) {
                         .await
                         .expect("recipient alive");
                 }
-                // TASK-420: `eta_secs: None` is a tap's answer, not a segment;
-                // a failed try is retried by the pull itself.
-                FileTransferStatus::Progress { eta_secs: None, .. }
+                // TASK-420: a try starting, waiting for a slot or retried by
+                // the pull itself, and a segment still crossing, are not a
+                // segment written.
+                FileTransferStatus::Connecting { .. }
+                | FileTransferStatus::Queued { .. }
                 | FileTransferStatus::Waiting { .. } => {}
-                FileTransferStatus::Progress { .. } => segments += 1,
+                FileTransferStatus::Progress { received, .. } if received % SEGMENT_PLAIN == 0 => {
+                    segments += 1
+                }
+                FileTransferStatus::Progress { .. } => {}
                 FileTransferStatus::Done => break,
                 FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
             }

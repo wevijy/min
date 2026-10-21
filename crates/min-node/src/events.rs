@@ -1170,17 +1170,38 @@ pub enum FileUploadStatus {
 /// TASK-333: the states of a pull the UI shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileTransferStatus {
-    /// The pull runs: `received` of `size` plaintext bytes are on disk,
-    /// verified; `eta_secs` from the rate measured on this Link. Told after
-    /// each segment written, and at the tap that starts or resumes the pull
-    /// (TASK-420), there with `eta_secs: None`.
+    /// The pull runs: `received` of `size` plaintext bytes are here;
+    /// `eta_secs` from the rate measured on this Link. Told after each
+    /// segment written (bytes on disk, verified) and, TASK-420, at most once
+    /// a second while a segment crosses (bytes of the segment in flight
+    /// counted, not yet verified).
     Progress {
-        /// Plaintext bytes covered by the verified segments.
+        /// Plaintext bytes held and arriving.
         received: u64,
         /// Plaintext size of the file.
         size: u64,
         /// Seconds to the end at the measured rate; `None` before a rate.
         eta_secs: Option<u64>,
+    },
+    /// TASK-420: a try starts: a Link to the source is raised, or the chat
+    /// Link is taken, and nothing of it has crossed yet. Told at every try —
+    /// the tap's, the automatic download's and each retry after
+    /// [`Self::Waiting`] — so neither the tap nor the retry is silent; and
+    /// at a tap on a pull still running, until its next [`Self::Progress`].
+    Connecting {
+        /// Plaintext bytes already on disk, verified.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
+    },
+    /// TASK-420: the pull may run but waits for a free slot: the most pulls
+    /// that run at once already do (`MAX_PULLS`). It starts by itself, with
+    /// [`Self::Connecting`], when one ends.
+    Queued {
+        /// Plaintext bytes already on disk, verified.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
     },
     /// Over the auto-download threshold: waits for a tap
     /// (`NodeCommand::FileDownload`).
