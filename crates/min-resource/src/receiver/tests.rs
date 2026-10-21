@@ -655,6 +655,39 @@ fn a_part_asked_again_on_timeout_and_arriving_twice_is_premature() {
     assert_eq!(rx.premature_rerequests(), (1, 0));
 }
 
+/// TASK-440 review: the re-ask record holds at most one mark per part, so a
+/// peer that forces re-request after re-request (silence on a large
+/// transfer) cannot grow it, and a failed transfer drops it.
+#[test]
+fn re_asks_of_the_same_parts_keep_one_mark_each() {
+    let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, _parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.set_part_rtx_timeout(1.0);
+    rx.take_request_at(0.0).unwrap();
+    let mut now = 0.0;
+    let mut re_asks = 0u32;
+    while re_asks < 10 {
+        now += 0.05;
+        if let RxTick::Request(_) = rx.tick(now) {
+            re_asks += 1;
+        }
+    }
+    // Every re-ask asks a prefix of the cold window, which shrinks on each
+    // loss before the REQ: the first already asks `WINDOW - 1` parts.
+    assert_eq!(
+        rx.reasked.len(),
+        WINDOW - 1,
+        "ten re-asks of the same parts, one mark per part"
+    );
+    while !matches!(rx.tick(now), RxTick::Failed) {
+        now += 0.05;
+        assert!(now < 1_000.0, "the receiver never gave up");
+    }
+    assert!(rx.reasked.is_empty(), "a failed transfer drops its marks");
+}
+
 /// TASK-440, the other cause: a hole asked again early by the round's last
 /// part (TASK-437) that turns out to have been overtaken, not lost.
 #[test]

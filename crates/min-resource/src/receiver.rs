@@ -29,6 +29,7 @@ use min_packet::resource::{
     pack_resource_proof, ResourceAdvertisement, HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED,
 };
 use min_packet::{HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE};
+use std::collections::HashMap;
 use std::io::Read;
 use thiserror::Error;
 
@@ -285,9 +286,13 @@ pub struct ResourceReceiver {
     /// TASK-440: which parts some REQ has already asked for — a second ask
     /// for one of them is a re-ask (see [`Self::premature_rerequests`]).
     asked: Vec<bool>,
-    /// TASK-440: the re-asks not yet answered by a second copy: the part
-    /// index, and whether the part timeout made the REQ.
-    reasked: Vec<(usize, bool)>,
+    /// TASK-440: the re-asked parts not yet answered by a second copy, by
+    /// `map_hash`: the part index, and whether the part timeout made the
+    /// latest re-ask. One mark per part, so the record is bounded by
+    /// `total_parts` however many times a silent peer forces a re-ask, and a
+    /// second copy is found in O(1). A `map_hash` shared by two far-apart
+    /// parts keeps the later mark: the count can fall short, never over.
+    reasked: HashMap<[u8; MAPHASH_LEN], (usize, bool)>,
     /// TASK-440: set by [`Self::tick`] around its own REQ, so a re-ask can
     /// name its cause.
     asking_on_timeout: bool,
@@ -363,7 +368,7 @@ impl ResourceReceiver {
             very_slow_rate_rounds: 0,
             round: Vec::new(),
             asked: vec![false; total_parts],
-            reasked: Vec::new(),
+            reasked: HashMap::new(),
             asking_on_timeout: false,
             premature: (0, 0),
         };
@@ -499,7 +504,7 @@ impl ResourceReceiver {
                         self.outstanding_parts += 1;
                         self.round.push(pn);
                         if self.asked[pn] {
-                            self.reasked.push((pn, self.asking_on_timeout));
+                            self.reasked.insert(ph, (pn, self.asking_on_timeout));
                         }
                         self.asked[pn] = true;
                         i += 1;
@@ -659,12 +664,13 @@ impl ResourceReceiver {
     /// TASK-440: a part that matched no empty slot may be the second copy of
     /// a part asked again; if so, that re-ask was premature.
     fn note_second_copy(&mut self, part_hash: &[u8; MAPHASH_LEN]) {
-        let Some(at) = self.reasked.iter().position(|&(i, _)| {
-            self.hashmap[i].as_ref() == Some(part_hash) && self.parts[i].is_some()
-        }) else {
+        let Some(&(at, on_timeout)) = self.reasked.get(part_hash) else {
             return;
         };
-        let (_, on_timeout) = self.reasked.swap_remove(at);
+        if self.parts[at].is_none() {
+            return;
+        }
+        self.reasked.remove(part_hash);
         if on_timeout {
             self.premature.0 += 1;
         } else {
@@ -889,6 +895,7 @@ impl ResourceReceiver {
     /// Received `RESOURCE_RCL`/error → mark failed (`cancel`).
     pub fn cancel(&mut self) {
         self.failed = true;
+        self.reasked = HashMap::new();
     }
 
     /// `PKT-F1`: turn the assembled receiver into a [`ProofEcho`] (TIME_WAIT).
@@ -987,6 +994,7 @@ impl ResourceReceiver {
         self.tick_retries += 1;
         if self.tick_retries > MAX_RETRIES {
             self.failed = true;
+            self.reasked = HashMap::new();
             return RxTick::Failed;
         }
         // `RES-RETRY-NO-BACKOFF`: the window of each next unanswered attempt
@@ -1047,7 +1055,11 @@ impl ResourceReceiver {
     /// twice, so one of its serves was wasted air. "After progress" is the
     /// early re-request of TASK-437 or a hashmap continuation.
     ///
-    /// Counted on the second copy, once per re-ask. A second copy that
+    /// Counted on the second copy, at most once per part, by the cause of
+    /// its latest re-ask. The mark outlives the part's slot passing under
+    /// `consecutive_completed_height` on purpose: the late original is
+    /// usually the hole that held it, so the re-served copy lands below it,
+    /// and dropping the mark there would blind the count. A second copy that
     /// arrives after assembly goes to the TIME_WAIT trace and is not seen
     /// here: the count can fall short, never over.
     pub fn premature_rerequests(&self) -> (u64, u64) {
