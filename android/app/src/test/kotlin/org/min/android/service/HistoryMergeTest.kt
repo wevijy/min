@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.chat.PreviewLabels
 import uniffi.min_ffi.HistoryItem
 import uniffi.min_ffi.MsgStatus as FfiMsgStatus
 
@@ -16,7 +17,7 @@ class HistoryMergeTest {
 
     private val alice = "a".repeat(48)
     private val bob = "b".repeat(48)
-    private val voiceLabel = "Voice message"
+    private val labels = PreviewLabels("Voice message", "Photo")
 
     private fun row(
         peer: String,
@@ -66,7 +67,7 @@ class HistoryMergeTest {
     private val chatMap = linkedMapOf<String, ChatPreview>()
 
     private fun merge(blocked: Set<String>, only: String? = null) =
-        mergeHistory(history, msgMap, chatMap, blocked, { it.take(4) }, voiceLabel, only)
+        mergeHistory(history, msgMap, chatMap, blocked, { it.take(4) }, labels, only)
 
     /** Block Bob, unblock him: the reload is what `setContactBlocked` does. */
     private fun blockThenUnblockBob() {
@@ -115,7 +116,7 @@ class HistoryMergeTest {
         msgMap[alice] = mutableListOf(
             ChatMsg(id = "rx-live", mine = false, text = "m1", timeMs = 1L, lxmfTimestampF64 = 1.5),
         )
-        mergeHistory(listOf(row(alice, 1, lxmfTs = 1.5)), msgMap, chatMap, emptySet(), { it.take(4) }, voiceLabel)
+        mergeHistory(listOf(row(alice, 1, lxmfTs = 1.5)), msgMap, chatMap, emptySet(), { it.take(4) }, labels)
         assertEquals(1, msgMap.getValue(alice).size)
     }
 
@@ -128,7 +129,7 @@ class HistoryMergeTest {
         val id = "c".repeat(64)
         mergeHistory(
             listOf(row(alice, 1, voice = true), row(alice, 2, fileIdHex = id)),
-            msgMap, chatMap, emptySet(), { it.take(4) }, voiceLabel,
+            msgMap, chatMap, emptySet(), { it.take(4) }, labels,
         )
         val shown = msgMap.getValue(alice).map { it.voice to it.fileIdHex }
         assertEquals(listOf(true to null, false to id), shown)
@@ -141,7 +142,7 @@ class HistoryMergeTest {
     @Test
     fun a_voice_note_from_history_reads_as_a_voice_message_in_the_list() {
         val voice = row(alice, 1, voice = true).copy(text = "", fileName = "voice_1.ogg")
-        mergeHistory(listOf(voice), msgMap, chatMap, emptySet(), { it.take(4) }, voiceLabel)
+        mergeHistory(listOf(voice), msgMap, chatMap, emptySet(), { it.take(4) }, labels)
         assertEquals("🎤 Voice message", chatMap.getValue(alice).lastText)
     }
 }

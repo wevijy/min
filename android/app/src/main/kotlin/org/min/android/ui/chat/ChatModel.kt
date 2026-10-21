@@ -146,23 +146,34 @@ data class ChatPreview(
     val unread: Int,
 )
 
+/** The chat list's words for a message without text, in the user's language. */
+internal data class PreviewLabels(val voice: String, val photo: String)
+
 /**
  * TASK-415: the chat list's line for a message — its text, else what it
  * carries. A voice note goes by the sender's mark ([ChatMsg.voice]), as its
  * bubble does, not by its file name: the generated "voice_<ts>.ogg" says
- * nothing. [voiceLabel] is "Voice message" in the user's language.
+ * nothing.
  */
 internal fun chatPreviewText(
     text: String,
     image: Boolean,
     fileName: String?,
     voice: Boolean,
-    voiceLabel: String,
+    labels: PreviewLabels,
 ): String = text.ifBlank {
     when {
-        voice -> "🎤 $voiceLabel"
-        image -> "📷 Image"
+        voice -> "🎤 ${labels.voice}"
+        image -> "📷 ${labels.photo}"
         fileName != null -> "📎 $fileName"
         else -> ""
     }
 }
+
+/**
+ * The chat list's line when this message becomes the last one again (the one
+ * after it was deleted): the edit wins over the original text, and a message
+ * without text goes by what it carries, as on arrival.
+ */
+internal fun ChatMsg.previewText(labels: PreviewLabels): String =
+    chatPreviewText(editContent ?: text, imageType != null, fileName, voice, labels)

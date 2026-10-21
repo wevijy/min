@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,9 +18,11 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chat.PendingReply
+import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chat.deleteRef
+import org.min.android.ui.chat.previewText
 import org.min.android.ui.components.PagedHits
 import timber.log.Timber
 import uniffi.min_ffi.Attachment
@@ -192,7 +195,7 @@ class MessageActions internal constructor(
         if (preview != null) {
             val last = updated.lastOrNull { !it.system }
             chatMap[peerHashHex] = preview.copy(
-                lastText = last?.let { it.editContent ?: it.text }.orEmpty(),
+                lastText = last?.previewText(app.previewLabels()).orEmpty(),
                 lastMs = last?.timeMs ?: preview.lastMs,
             )
         }
@@ -254,7 +257,7 @@ class MessageActions internal constructor(
             image = image != null,
             fileName = file?.first,
             voice = voice && file != null,
-            voiceLabel = app.getString(R.string.notif_preview_voice),
+            labels = app.previewLabels(),
         )
         chatMap[peerHashHex] = ChatPreview(
             peerHashHex, nameFor(peerHashHex), previewText, now,
@@ -545,7 +548,7 @@ class MessageActions internal constructor(
                     } else {
                         val last = left.last()
                         chatMap[me] = chatMap[me]?.copy(
-                            lastText = last.text,
+                            lastText = last.previewText(app.previewLabels()),
                             lastMs = last.timeMs,
                         ) ?: return@onSuccess
                     }
@@ -701,3 +704,7 @@ private fun String.takeCodePoints(n: Int): String {
     }
     return sb.toString()
 }
+
+/** The chat list's words for a message without text, from the app's strings. */
+internal fun Context.previewLabels(): PreviewLabels =
+    PreviewLabels(getString(R.string.notif_preview_voice), getString(R.string.notif_preview_photo))
