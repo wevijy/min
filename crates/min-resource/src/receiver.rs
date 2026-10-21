@@ -257,6 +257,11 @@ pub struct ResourceReceiver {
     /// the driver overrides it from the measured link RTT via
     /// [`ResourceReceiver::set_part_rtx_timeout`].
     part_rtx_timeout: f64,
+    /// TASK-437: `last_activity` (`Resource.py:832,970`) — when a part was
+    /// last stored or a request last taken, s. Fed only by the clocked entry
+    /// points ([`Self::on_part_at`], [`Self::take_request_at`]); `None`
+    /// keeps [`Self::tick`] on its clockless rule.
+    last_activity: Option<f64>,
     /// `req_sent` (`:971`) — when the driver took the last REQ, s. `None`
     /// until the clock is fed (see [`ResourceReceiver::take_request_at`]).
     req_sent: Option<f64>,
@@ -339,6 +344,7 @@ impl ResourceReceiver {
             tick_marker: 0,
             progress_marker: 0,
             part_rtx_timeout: PART_RTX_TIMEOUT,
+            last_activity: None,
             req_sent: None,
             rtt_rxd_bytes: 0,
             rtt_rxd_bytes_at_part_req: 0,
@@ -456,6 +462,9 @@ impl ResourceReceiver {
         }
         // :971-973 — the reference point of the window round.
         self.req_sent = now;
+        if now.is_some() {
+            self.last_activity = now;
+        }
         self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes;
         self.outstanding_parts = 0;
         self.round.clear();
@@ -575,6 +584,9 @@ impl ResourceReceiver {
                 self.rtt_rxd_bytes += part_data.len(); // :871
                 self.received_count += 1;
                 self.progress_marker += 1;
+                if now.is_some() {
+                    self.last_activity = now; // :832
+                }
                 self.outstanding_parts -= 1;
                 if idx as i64 == self.consecutive_completed_height + 1 {
                     self.consecutive_completed_height = idx as i64;
@@ -902,10 +914,27 @@ impl ResourceReceiver {
         if self.failed || self.received_count == self.total_parts {
             return RxTick::Idle;
         }
-        let Some(deadline) = self.tick_deadline else {
+        if self.tick_deadline.is_none() {
             // first tick — set the reference point and progress snapshot.
             self.tick_deadline = Some(now + self.part_rtx_timeout);
             self.tick_marker = self.progress_marker;
+            return RxTick::Idle;
+        }
+        // TASK-437: with the driver's clock the window runs from the last
+        // activity, as `Resource.py:604` has it (`last_activity + …`), and
+        // not from the tick that saw progress: that re-set the deadline on
+        // the tick grid, and a hole after the round's last part was asked
+        // again up to a whole timeout late. Progress resets the retries
+        // here, as on the deadline below.
+        if let Some(at) = self.last_activity {
+            if self.progress_marker > self.tick_marker {
+                self.tick_marker = self.progress_marker;
+                self.tick_retries = 0;
+            }
+            self.tick_deadline =
+                Some(at + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
+        }
+        let Some(deadline) = self.tick_deadline else {
             return RxTick::Idle;
         };
         if now < deadline {
@@ -931,6 +960,12 @@ impl ResourceReceiver {
         self.tick_deadline =
             Some(now + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
         self.tick_marker = self.progress_marker;
+        if self.last_activity.is_some() {
+            // The attempt itself restarts the window, as the deadline above
+            // does; a request that cannot be taken must not leave a stale
+            // reference behind for the next tick.
+            self.last_activity = Some(now);
+        }
         self.shrink_window_on_loss(); // :613-620
                                       // a lost HMU may exhaust the map: clear the flag,
                                       // so the re-request asks for the continuation again.

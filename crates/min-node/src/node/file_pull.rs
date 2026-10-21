@@ -427,14 +427,26 @@ pub(super) async fn ask_next<T: Transport>(
     state: &mut NodeLoopState,
 ) {
     let now = tokio::time::Instant::now();
-    let Some(file_id) = state.file_pulls.get(&link_id).map(|p| p.file_id) else {
-        return;
-    };
+    if let Some(segment) = send_request(link_id, clock, transport, state).await {
+        state.file_pulls.note_asked(&link_id, segment, now);
+    }
+}
+
+/// The request for the pull's next segment on `link_id`; the segment asked,
+/// or `None` when the pull ended instead.
+async fn send_request<T: Transport>(
+    link_id: [u8; min_packet::LINK_ID_LEN],
+    clock: Clock,
+    transport: &T,
+    state: &mut NodeLoopState,
+) -> Option<u32> {
+    let now = tokio::time::Instant::now();
+    let file_id = state.file_pulls.get(&link_id).map(|p| p.file_id)?;
     let row = match state.store.file_transfer(&file_id) {
         Ok(Some(row)) if row.state == TransferState::Downloading => row,
         _ => {
             state.file_pulls.end(&link_id, None);
-            return;
+            return None;
         }
     };
     let (Ok(segment), Some(role), Some(key)) = (
@@ -443,7 +455,7 @@ pub(super) async fn ask_next<T: Transport>(
         state.link_registry.derived_key(&link_id),
     ) else {
         state.file_pulls.end(&link_id, Some(now));
-        return;
+        return None;
     };
     // The answer comes as a Resource: the context exists before the request.
     state
@@ -460,7 +472,7 @@ pub(super) async fn ask_next<T: Transport>(
         Some(fp::encode_request(&file_id, segment)),
     );
     transport.broadcast(pkt.to_bytes()).await;
-    state.file_pulls.note_asked(&link_id, segment, now);
+    Some(segment)
 }
 
 /// How writing a segment ended.
@@ -787,6 +799,29 @@ pub(super) async fn drive<T: Transport>(
     }
     for (link, _) in state.file_pulls.due_again(now) {
         ask_next(link, clock, transport, state).await;
+    }
+    // TASK-437: a request nothing answered, while no answer is coming in on
+    // its Link, went missing: ask again rather than wait out the stall.
+    let unanswered: Vec<_> = state
+        .file_pulls
+        .unanswered(now, |link| fp::reask_after(state.link_registry.rtt(link)))
+        .into_iter()
+        .filter(|link| {
+            !state
+                .resources
+                .resource_links
+                .get(link)
+                .is_some_and(|r| r.is_receiving())
+        })
+        .collect();
+    for link in unanswered {
+        info!(
+            link_id = %hex::encode(link),
+            "TASK-437: pull request unanswered — asked again"
+        );
+        if send_request(link, clock, transport, state).await.is_some() {
+            state.file_pulls.note_reasked(&link, now);
+        }
     }
 }
 

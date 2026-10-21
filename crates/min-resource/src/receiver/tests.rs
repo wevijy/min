@@ -571,6 +571,53 @@ fn a_last_part_that_overtook_the_round_does_not_ask_again() {
     assert_eq!(rx.window().0, window_before + 1, "a clean round grows it");
 }
 
+/// TASK-437 (a): with the driver's clock the part timeout runs from the
+/// last activity — a part stored or a request taken (`Resource.py:604`,
+/// `last_activity`) — not from the tick that saw progress. Before, the
+/// deadline was re-set on the tick grid, so a hole after the last part was
+/// asked again up to a whole timeout late.
+#[test]
+fn the_part_timeout_runs_from_the_last_part() {
+    /// A clean driver step, finer than any window here.
+    const STEP: f64 = 0.05;
+    const RTX: f64 = 1.0;
+    const PART_AT: f64 = 0.5;
+
+    let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.set_part_rtx_timeout(RTX);
+    rx.take_request_at(0.0).unwrap();
+
+    let mut at: Vec<f64> = Vec::new();
+    let mut step = 0u32;
+    while at.len() < 2 && step < 200 {
+        let now = f64::from(step) * STEP;
+        if (now - PART_AT).abs() < STEP / 2.0 {
+            // One part comes; the rest of the round is lost.
+            assert_eq!(rx.on_part_at(&parts[0], now), PartOutcome::InFlight);
+        }
+        if let RxTick::Request(_) = rx.tick(now) {
+            at.push(now);
+        }
+        step += 1;
+    }
+    assert_eq!(at.len(), 2, "two re-requests expected, got {at:?}");
+    assert!(
+        (at[0] - (PART_AT + RTX)).abs() < STEP / 2.0,
+        "the first re-request comes a timeout after the last part: {at:?}"
+    );
+    // The retry window is unchanged: a timeout plus the back-off, from the
+    // re-request.
+    let gap = at[1] - at[0];
+    let expected = RTX + crate::consts::retry_extra_wait(1);
+    assert!(
+        (gap - expected).abs() < STEP / 2.0,
+        "the retry window is {expected} s, got {gap}: {at:?}"
+    );
+}
+
 #[test]
 fn tick_rerequests_on_part_timeout() {
     let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();

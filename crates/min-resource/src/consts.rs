@@ -209,9 +209,8 @@ const _: () = assert!(
     1usize << (RESOURCE_WINDOW_LOG_MAX - 1) < MAX_EFFICIENT_SIZE + DECOMPRESS_CEILING_SLACK
 );
 
-/// `RESPONSE_MAX_GRACE_TIME`, s.
-/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
-/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
+/// `RESPONSE_MAX_GRACE_TIME`, s. TASK-437: the grace a file pull's request
+/// gets before it is asked again (`min_node::file_pull::reask_after`).
 pub const RESPONSE_MAX_GRACE_TIME: f64 = 10.0;
 
 /// `PART_TIMEOUT_FACTOR`.
@@ -472,7 +471,6 @@ mod tests {
     const DEAD_TRANSCRIBED: &[&str] = &[
         "SDU_DEFAULT",
         "METADATA_MAX_SIZE",
-        "RESPONSE_MAX_GRACE_TIME",
         "PROOF_TIMEOUT_FACTOR",
         "HMU_WAIT_FACTOR",
         "SENDER_GRACE_TIME",

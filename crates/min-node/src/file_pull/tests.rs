@@ -209,6 +209,74 @@ fn parts_keep_a_slow_segment_alive() {
     assert_eq!(pulls.take_stalled(t + PULL_STALL).len(), 1, "then silence");
 }
 
+/// TASK-437: a request nothing answers is asked again after
+/// [`reask_after`], and again after each repeat; a part resets the wait. The
+/// repeats do not keep the pull alive: a Link that answers nothing still
+/// stalls at [`PULL_STALL`] from the first ask.
+#[test]
+fn an_unanswered_request_is_asked_again_and_still_stalls() {
+    let after = Duration::from_secs(15);
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    assert!(
+        pulls.unanswered(t0 + after, |_| after).is_empty(),
+        "not yet asked"
+    );
+    pulls.note_asked(&LINK, 1, t0);
+    assert!(pulls.unanswered(t0 + after / 2, |_| after).is_empty());
+    assert_eq!(pulls.unanswered(t0 + after, |_| after), [LINK]);
+
+    let mut t = t0;
+    while t + after < t0 + PULL_STALL {
+        t += after;
+        assert_eq!(pulls.unanswered(t, |_| after), [LINK], "at {:?}", t - t0);
+        pulls.note_reasked(&LINK, t);
+        assert!(pulls.unanswered(t, |_| after).is_empty(), "just asked");
+        assert!(pulls.take_stalled(t).is_empty(), "at {:?}", t - t0);
+    }
+    assert_eq!(
+        pulls.take_stalled(t0 + PULL_STALL).len(),
+        1,
+        "repeats are no answer"
+    );
+
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_asked(&LINK, 1, t0);
+    pulls.note_alive(&LINK, t0 + after / 2);
+    assert!(
+        pulls.unanswered(t0 + after, |_| after).is_empty(),
+        "a part answered"
+    );
+}
+
+/// TASK-437: the wait outlasts the sender's whole advertisement budget for
+/// the answer, a part timeout per advertisement, by the request grace.
+#[test]
+fn reask_waits_past_the_advertisement_budget() {
+    use min_resource::consts::{MAX_ADV_RETRIES, PART_RTX_TIMEOUT};
+    let adv_budget = |rtx: f64| Duration::from_secs_f64(f64::from(MAX_ADV_RETRIES + 1) * rtx);
+    // The floor (`MIN_PART_RTX_TIMEOUT`) on a fast Link; 2 x RTT on a slow one.
+    for (rtt, rtx) in [
+        (Some(0.01), 1.0),
+        (Some(3.0), 6.0),
+        (None, PART_RTX_TIMEOUT),
+    ] {
+        let wait = reask_after(rtt);
+        assert!(wait > adv_budget(rtx), "rtt {rtt:?}: {wait:?}");
+        assert_eq!(
+            wait - adv_budget(rtx),
+            Duration::from_secs(10),
+            "rtt {rtt:?}"
+        );
+    }
+    assert_eq!(
+        reask_after(Some(0.01)),
+        Duration::from_secs(15),
+        "fast Link"
+    );
+}
+
 #[test]
 fn busy_asks_again_after_its_pause_and_rate_is_measured() {
     let t0 = Instant::now();

@@ -446,26 +446,7 @@ impl ResourceLinkState {
     ///
     /// Packets — plaintext (the caller Token-encrypts, as in `route`).
     pub fn tick(&mut self, now: f64) -> ResourceTick {
-        let mut out = ResourceTick::default();
-
-        let mut drop_rx: Vec<Vec<u8>> = Vec::new();
-        for (rh, rx) in self.incoming.iter_mut() {
-            match rx.tick(now) {
-                RxTick::Idle => {}
-                RxTick::Request(req) => {
-                    out.sends.push((RESOURCE_REQ_CONTEXT, req));
-                    out.timeout_requests += 1;
-                }
-                RxTick::Failed => {
-                    out.sends.push((RESOURCE_RCL_CONTEXT, rh.clone()));
-                    out.gave_up += 1;
-                    drop_rx.push(rh.clone());
-                }
-            }
-        }
-        for rh in drop_rx {
-            self.incoming.remove(&rh);
-        }
+        let mut out = self.tick_incoming(now);
 
         // PKT-F1: TIME_WAIT traces of assembled Resources. Once expired, there is no longer
         // anyone to knock for and no reason to: by this time the sender has either got the proof,
@@ -509,5 +490,38 @@ impl ResourceLinkState {
         }
 
         out
+    }
+
+    /// The receivers' half of [`Self::tick`]: re-REQs on part timeout and
+    /// `RESOURCE_RCL` for the ones that gave up. TASK-437: the node also
+    /// calls it between the 1 s ticks, so a receiver's deadline, which runs
+    /// from its last activity, is met to within that finer period; the
+    /// senders keep the 1 s cadence.
+    pub fn tick_incoming(&mut self, now: f64) -> ResourceTick {
+        let mut out = ResourceTick::default();
+        let mut drop_rx: Vec<Vec<u8>> = Vec::new();
+        for (rh, rx) in self.incoming.iter_mut() {
+            match rx.tick(now) {
+                RxTick::Idle => {}
+                RxTick::Request(req) => {
+                    out.sends.push((RESOURCE_REQ_CONTEXT, req));
+                    out.timeout_requests += 1;
+                }
+                RxTick::Failed => {
+                    out.sends.push((RESOURCE_RCL_CONTEXT, rh.clone()));
+                    out.gave_up += 1;
+                    drop_rx.push(rh.clone());
+                }
+            }
+        }
+        for rh in drop_rx {
+            self.incoming.remove(&rh);
+        }
+        out
+    }
+
+    /// Whether any incoming Resource is in flight on this Link.
+    pub fn is_receiving(&self) -> bool {
+        !self.incoming.is_empty()
     }
 }

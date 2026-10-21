@@ -1397,7 +1397,9 @@ async fn send_via_node(
         },
     ));
 
-    let send_id = "cli-send".to_string();
+    // Unique per run: the outbox keeps every row under its `send_id` and the
+    // column is unique, so a fixed id fails the second run (TASK-431).
+    let send_id = format!("cli-send-{}", hex::encode(rand::random::<[u8; 16]>()));
     commands_tx
         .send(NodeCommand::SendLxmf {
             send_id: send_id.clone(),
@@ -1773,13 +1775,16 @@ mod tests {
             .is_err());
     }
 
-    /// `send` runs a node of its own (TASK-170 §8): it pulls the listening
-    /// node's bundle, sends under the secure session and returns on the LXMF
-    /// proof; the recipient gets the text verified. The classic envelope it
-    /// used to build here opens nowhere.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn send_delivers_through_a_node() {
-        let dir = scratch_dir("send-node");
+    /// A listening node for `send` to reach: its LXMF destination, its
+    /// address, its event stream and the task that runs it.
+    async fn listening_bob(
+        dir: &std::path::Path,
+    ) -> (
+        [u8; ADDRESS_LEN],
+        String,
+        tokio::sync::mpsc::Receiver<min_node::NodeEvent>,
+        tokio::task::JoinHandle<std::result::Result<(), std::convert::Infallible>>,
+    ) {
         let bob = PrivateIdentity::generate();
         let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
         let bob_dest = bob_lxmf.hash;
@@ -1787,7 +1792,7 @@ mod tests {
             .await
             .unwrap();
         let addr = server.local_addr.to_string();
-        let (bob_tx, mut bob_rx) = tokio::sync::mpsc::channel(1024);
+        let (bob_tx, bob_rx) = tokio::sync::mpsc::channel(1024);
         let bob_node = tokio::spawn(node_loop(
             MultiTransport::new(vec![Iface::Server(server)]),
             NodeContext {
@@ -1804,6 +1809,77 @@ mod tests {
                 commands: None,
             },
         ));
+        (bob_dest, addr, bob_rx, bob_node)
+    }
+
+    /// Texts the listening node has received so far, with their
+    /// verification flag.
+    fn received_texts(
+        bob_rx: &mut tokio::sync::mpsc::Receiver<min_node::NodeEvent>,
+    ) -> Vec<(Vec<u8>, bool)> {
+        let mut received = Vec::new();
+        while let Ok(event) = bob_rx.try_recv() {
+            if let min_node::NodeEvent::LxmfReceived {
+                content, verified, ..
+            } = event
+            {
+                received.push((content, verified));
+            }
+        }
+        received
+    }
+
+    /// TASK-431: two `send` runs in a row with one identity and one database
+    /// both deliver. The outbox keeps the first run's row under its
+    /// `send_id`, and that column is unique, so a second run that reused the
+    /// id failed with `UNIQUE constraint failed: outbox.send_id`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_sends_in_a_row_with_one_identity_both_deliver() {
+        let dir = scratch_dir("send-twice");
+        let (bob_dest, addr, mut bob_rx, bob_node) = listening_bob(&dir).await;
+        let alice = PrivateIdentity::generate().private_bytes();
+        let alice_db = dir.join("alice.db");
+
+        for text in ["first", "second"] {
+            // Each run is its own process: a fresh identity load, store and
+            // connection, as `min send` does.
+            let client = min_transport::tcp_client::connect_persistent(&addr, None)
+                .await
+                .unwrap();
+            let outcome = send_via_node(
+                "alice".into(),
+                PrivateIdentity::from_private_bytes(&alice),
+                min_store::Store::open(&alice_db, None).unwrap(),
+                Config::default(),
+                Iface::Client(client),
+                bob_dest,
+                text.into(),
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                SendOutcome::Delivered(min_packet::ProofKind::Lxmf),
+                "run {text:?}"
+            );
+        }
+        assert_eq!(
+            received_texts(&mut bob_rx),
+            vec![(b"first".to_vec(), true), (b"second".to_vec(), true)]
+        );
+
+        bob_node.abort();
+    }
+
+    /// `send` runs a node of its own (TASK-170 §8): it pulls the listening
+    /// node's bundle, sends under the secure session and returns on the LXMF
+    /// proof; the recipient gets the text verified. The classic envelope it
+    /// used to build here opens nowhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_delivers_through_a_node() {
+        let dir = scratch_dir("send-node");
+        let (bob_dest, addr, mut bob_rx, bob_node) = listening_bob(&dir).await;
 
         let alice_db = dir.join("alice.db");
         let client = min_transport::tcp_client::connect_persistent(&addr, None)
@@ -1822,17 +1898,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(outcome, SendOutcome::Delivered(min_packet::ProofKind::Lxmf));
-
-        let mut received = Vec::new();
-        while let Ok(event) = bob_rx.try_recv() {
-            if let min_node::NodeEvent::LxmfReceived {
-                content, verified, ..
-            } = event
-            {
-                received.push((content, verified));
-            }
-        }
-        assert_eq!(received, vec![(b"through a node".to_vec(), true)]);
+        assert_eq!(
+            received_texts(&mut bob_rx),
+            vec![(b"through a node".to_vec(), true)]
+        );
 
         bob_node.abort();
     }
