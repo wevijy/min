@@ -3615,6 +3615,8 @@ fn unlock_beside_a_held_write_keeps_the_session() {
         .test_execute_batch("BEGIN IMMEDIATE; UPDATE schema_version SET version = version;")
         .expect("the second connection holds the write");
     let release = std::thread::spawn(move || {
+        // A plain OS thread, no runtime to block: it only holds the lock a while.
+        #[allow(clippy::disallowed_methods)]
         std::thread::sleep(Duration::from_millis(200));
         holder.test_execute_batch("COMMIT;").expect("commit");
     });

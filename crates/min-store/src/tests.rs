@@ -50,6 +50,8 @@ fn cas_saves_wait_out_a_write_held_by_another_connection() {
             .execute_batch("BEGIN IMMEDIATE; UPDATE schema_version SET version = version;")
             .expect("the second connection holds the write");
         std::thread::spawn(move || {
+            // A plain OS thread, no runtime to block: it only holds the lock a while.
+            #[allow(clippy::disallowed_methods)]
             std::thread::sleep(std::time::Duration::from_millis(200));
             holder.execute_batch("COMMIT;").expect("commit");
         })
