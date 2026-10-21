@@ -147,6 +147,10 @@ pub(super) struct DeliveryState {
     pub(super) ack_flush_at: Option<tokio::time::Instant>,
     /// TASK-379: the wire timestamps of the messages a user composes.
     pub(super) wire_clock: WireClock,
+    /// TASK-418: the last read cursor sent to each peer, until the peer's
+    /// next announce. A read receipt has no ACK and no retry; one sent with
+    /// no path, or to a peer out of reach, goes again when the peer is back.
+    pub(super) read_receipts_owed: HashMap<[u8; ADDRESS_LEN], f64>,
 }
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.

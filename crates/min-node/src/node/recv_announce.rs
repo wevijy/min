@@ -237,15 +237,37 @@ pub(super) async fn on_announce<T: Transport>(
             );
             return;
         }
+        let was_away = peer_was_away(
+            outcome.silent_for,
+            super::state::self_announce_interval(config),
+        );
+        // TASK-418: the read cursor owed to this peer. A peer heard all
+        // along had it; one that was away, or that this node had no path
+        // to, gets it now.
+        if let Some(read_to_f64) = state
+            .delivery
+            .read_receipts_owed
+            .remove(&outcome.destination_hash)
+        {
+            if was_away {
+                super::command::push_read_receipt(
+                    clock,
+                    me,
+                    transport,
+                    events_tx,
+                    state,
+                    outcome.destination_hash,
+                    read_to_f64,
+                )
+                .await;
+            }
+        }
         // MSGR-DELIVERY (SIM-FIND-8): the peer is back on
         // the network ⇒ its queue rows become
         // ready immediately, without waiting for the
         // backoff (otherwise a message would sit for an hour
         // after its return a minute later).
-        if peer_was_away(
-            outcome.silent_for,
-            super::state::self_announce_interval(config),
-        ) {
+        if was_away {
             redrive_delivery_queue(
                 &state.store,
                 outcome.destination_hash,
