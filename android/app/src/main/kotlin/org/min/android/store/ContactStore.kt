@@ -45,6 +45,23 @@ class ContactStore(private val prefs: ContactPrefs) {
     fun cachedName(hash: String): String? = prefs.getString(cachedNameKey(hash))
 
     /**
+     * The user's alias, else the name the address's announce or intro card
+     * carried ([cachedName]). The chat list's order after the live announce;
+     * for any address, a stranger's announce included.
+     */
+    fun displayName(hash: String): String? = nameFor(hash) ?: cachedName(hash)
+
+    /**
+     * TASK-441: the name outside the app — the missed notification (the lock
+     * screen too) and the chat its tap opens. A saved contact goes by
+     * [displayName]: before this the two knew only the alias, and a contact
+     * added by NFC showed up as "43…". Any other address gets `null`: its
+     * announced name is the sender's own claim (TASK-266), so a stranger
+     * calling itself "Mom" does not reach the shade under that name.
+     */
+    fun trustedName(hash: String): String? = displayName(hash)?.takeIf { isContact(hash) }
+
+    /**
      * Save/clear the cached announce name (blank/null — delete).
      *
      * `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: the write was unconditional, and it is called

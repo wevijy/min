@@ -58,7 +58,7 @@ class BleRadioManager(
     /** S5/D7 battery profile: "aggressive"|"balanced"|"saver"
      *  (from Rust `[ble] power_mode` via `nodeApi.blePowerMode()`). */
     private val powerMode: String = "balanced",
-) {
+) : BleRadioSwitch {
     /** SEC-BLE: challenge/response FSM (extracted for unit-testability). */
     private val auth: BleChallengeStateMachine = BleChallengeStateMachine(
         // `BLE-IDENTITY-CHAR-WORLD-READABLE` leg (b): a one-off pair per
@@ -129,7 +129,7 @@ class BleRadioManager(
      * the UI layer is responsible for requesting permissions / enabling BT.
      */
     @SuppressLint("MissingPermission") // hasBlePerms() gates every path.
-    fun start() {
+    override fun start() {
         if (started) return
         val ad = adapter
         if (ad == null || !ad.isEnabled) {
@@ -162,7 +162,7 @@ class BleRadioManager(
 
     /** Full teardown. Idempotent. */
     @SuppressLint("MissingPermission")
-    fun stop() {
+    override fun stop() {
         if (!started) return
         started = false
         outboundJob?.cancel()

@@ -5,8 +5,10 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -15,6 +17,7 @@ import android.net.wifi.WifiManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +60,6 @@ import org.min.android.security.NodeAnchorFile
 import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.diag.DiagJournal
-import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -97,6 +99,18 @@ class MinService : Service() {
     // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
     // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
+
+    /**
+     * TASK-395: the `ble://<hex>` the running node returned while its BLE
+     * transport is on, `null` otherwise. Outlives [bleRadio], which Bluetooth
+     * switched off drops: Bluetooth on again spawns a radio from it.
+     */
+    private var bleUrl: String? = null
+
+    /** TASK-395: Bluetooth switched on or off under a running node. */
+    private val bluetoothState = BluetoothStateReceiver { state ->
+        scope.launch { followBluetoothStateLocked(state) }
+    }
 
     // FT-net2 bug-2-discovery: Wi-Fi link-local multicast reception is filtered in hardware
     // by the Wi-Fi chip without a held MulticastLock (sending is not).
@@ -191,6 +205,7 @@ class MinService : Service() {
         runCatching { bleRadio?.stop() }
             .onFailure { Timber.w(it, "ble radio stop failed") }
         bleRadio = null
+        bleUrl = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.w(it, "node stop failed") }
         // The node is stopped — multicast reception is not needed; do not leak the lock past
@@ -265,17 +280,21 @@ class MinService : Service() {
      * The radio lives in the Service (FGS) — it survives the background.
      */
     private fun spawnBleRadio(url: String) {
+        bleUrl = url
+        bleRadio = newBleRadio(url)
+    }
+
+    /** A fresh, started [BleRadioManager]; `null` on a malformed [url]. */
+    private fun newBleRadio(url: String): BleRadioManager? {
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: `ble://<hex>` is only validated
         // (diagnostics of an unexpected `start_ble*`); the address itself has nowhere
         // left to go — the radio does not accept it and does not send it over GATT.
         if (parseBleUrlId(url) == null) {
             Timber.w("start_ble* returned an unexpected url: %s", url)
-            return
+            return null
         }
         val pm = runCatching { nodeApi.blePowerMode() }.getOrDefault("balanced")
-        val radio = BleRadioManager(this, nodeApi, scope, pm)
-        bleRadio = radio
-        radio.start()
+        return BleRadioManager(this, nodeApi, scope, pm).also { it.start() }
     }
 
     /**
@@ -302,6 +321,7 @@ class MinService : Service() {
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
+        bleUrl = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.d(it, "node stop (switch) — probably NotRunning") }
         transportUp = false
@@ -404,7 +424,33 @@ class MinService : Service() {
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
         registerNetworkChangePush()
+        // A protected system broadcast: only the system sends it, so the
+        // receiver is exported. Below API 33 NOT_EXPORTED guards it with an
+        // app permission the Bluetooth process does not hold.
+        ContextCompat.registerReceiver(
+            this,
+            bluetoothState,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         scope.launch { diagMetricsLoop() }
+    }
+
+    /**
+     * TASK-395: [BleRadioManager.start] gives up while Bluetooth is off, so
+     * Bluetooth switched on after the node started left BLE dead until the
+     * next transport restart. The radio of a running node follows the
+     * adapter ([followBluetoothState]): ON spawns a fresh radio, OFF stops
+     * and drops it; with the BLE transport off ([bleUrl] `null`) nothing
+     * moves. Under [transportMutex], so a transport switch in flight does
+     * not race it.
+     */
+    private suspend fun followBluetoothStateLocked(state: Int) = transportMutex.withLock {
+        if (shuttingDown) return@withLock
+        val url = bleUrl
+        val next = followBluetoothState(state, bleRadio, url != null) { url?.let(::newBleRadio) }
+        bleRadio = next.radio
+        if (next.move != BleRadioMove.NONE) Timber.i("BLE: Bluetooth state %d — radio %s", state, next.move)
     }
 
     /**
@@ -763,6 +809,7 @@ class MinService : Service() {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
+        runCatching { unregisterReceiver(bluetoothState) }
         scope.cancel()
         super.onDestroy()
     }
@@ -842,19 +889,9 @@ class MinService : Service() {
             .notify(MSGR_NOTIF_ID, builder.build())
     }
 
-    /**
-     * Line name for a [MissedTracker] key: contact alias, group name, or
-     * channel name; fallback — the id's first 8 hex chars, as before.
-     */
-    private fun missedName(key: String): String {
-        val id = key.substringAfter(':')
-        val name = when {
-            MissedSource.isDirect(key) -> contacts.nameFor(key)
-            key == FeedItem.groupKey(id) -> groups.nameFor(id)
-            else -> channelName(id)
-        }
-        return name ?: id.take(8)
-    }
+    /** Line name for a [MissedTracker] key ([MissedSource.nameOf]). */
+    private fun missedName(key: String): String =
+        MissedSource.nameOf(key, contacts, groups::nameFor, ::channelName)
 
     /** Channel names live in the node store, not in prefs; a miss falls back. */
     private fun channelName(rosterIdHex: String): String? {
