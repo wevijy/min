@@ -76,7 +76,7 @@ internal fun CardShowPane(
             .aspectRatio(1f)
             .clip(MinShapes.qrCard)
             .background(QrPaper)
-            .padding(18.dp),
+            .padding(14.dp),
     ) {
         if (frames != null) {
             AnimatedQr(frames = frames, modifier = Modifier.fillMaxSize(), onShown = { shown = it })
@@ -113,7 +113,7 @@ internal fun CardShowPane(
         color = MaterialTheme.minColors.text2,
         style = MaterialTheme.typography.bodyMedium,
         textAlign = TextAlign.Center,
-        modifier = Modifier.widthIn(max = CARD_BOX),
+        modifier = Modifier.widthIn(max = CARD_TEXT),
     )
     (notice as? NfcNotice.ExportFailed)?.let {
         Text(
