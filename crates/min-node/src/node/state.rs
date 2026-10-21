@@ -63,6 +63,14 @@ pub(super) struct ResourceState {
     pub(super) tracked_uploads: HashMap<[u8; min_packet::LINK_ID_LEN], TrackedUpload>,
 }
 
+impl ResourceState {
+    /// TASK-437: whether some Link receives a Resource now — the receivers'
+    /// fine watchdog runs only then.
+    pub(super) fn is_receiving(&self) -> bool {
+        self.resource_links.values().any(|r| r.is_receiving())
+    }
+}
+
 /// Propagation: mailbox sync with our node, and peer sync between nodes.
 pub(super) struct PropagationState {
     pub(super) sync_links: HashMap<[u8; min_packet::LINK_ID_LEN], SyncLinkState>,
@@ -301,6 +309,7 @@ pub(super) struct LoopTimers {
     pub(super) announce_rng: StdRng,
     pub(super) watchdog_tick: tokio::time::Interval,
     pub(super) resource_watchdog_tick: tokio::time::Interval,
+    pub(super) resource_rx_check_tick: tokio::time::Interval,
     pub(super) path_gc_tick: tokio::time::Interval,
     pub(super) outbox_tick: tokio::time::Interval,
     pub(super) proof_gc_tick: tokio::time::Interval,
@@ -345,6 +354,10 @@ impl LoopTimers {
         // [`RESOURCE_WATCHDOG_PERIOD`]). Both RNS constants were transcribed, but only one
         // loop was set up, at the Link's 5 s.
         let resource_watchdog_tick = tokio::time::interval(RESOURCE_WATCHDOG_PERIOD);
+        // TASK-437: polled only while a Resource is received; a tick missed
+        // meanwhile is skipped, not burst.
+        let mut resource_rx_check_tick = tokio::time::interval(RESOURCE_RX_CHECK_PERIOD);
+        resource_rx_check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut path_gc_tick = tokio::time::interval(Duration::from_secs(PATH_GC_INTERVAL_SECS));
         path_gc_tick.tick().await; // skip immediate tick
         let mut outbox_tick =
@@ -396,6 +409,7 @@ impl LoopTimers {
             announce_rng,
             watchdog_tick,
             resource_watchdog_tick,
+            resource_rx_check_tick,
             path_gc_tick,
             outbox_tick,
             proof_gc_tick,

@@ -129,7 +129,7 @@ use stamp_work::{on_stamp_done, FollowUp};
 use ticks::{
     on_announce_tick, on_ephemeral, on_files_gc, on_group_pending, on_kp_req_retry,
     on_nonce_persist, on_outbox_tick, on_pair_prune, on_path_gc, on_prekey_rotation, on_proof_gc,
-    on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
+    on_resource_rx_check, on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
 };
 mod dest_hash;
 use dest_hash::*;
@@ -503,6 +503,16 @@ const PATH_RETRY_TICK_MS: u64 = 500;
 const RESOURCE_WATCHDOG_PERIOD: Duration =
     Duration::from_millis((min_resource::consts::WATCHDOG_MAX_SLEEP * 1_000.0) as u64);
 
+/// TASK-437: how often the receivers' half of the Resource watchdog runs
+/// while something is being received. A receiver's part timeout runs from
+/// its last activity, and `Resource.py:670` sleeps exactly until it
+/// (`min(sleep_time, WATCHDOG_MAX_SLEEP)`); on the 1 s grid a hole after a
+/// round's last part was asked again up to a second late, on a lossy BLE
+/// pull about 150 times. A tenth of the shortest part timeout
+/// ([`min_resource::consts::MIN_PART_RTX_TIMEOUT`]) bounds that lag; the
+/// senders keep [`RESOURCE_WATCHDOG_PERIOD`].
+const RESOURCE_RX_CHECK_PERIOD: Duration = Duration::from_millis(100);
+
 /// PKT-F15: how many foreign path requests we keep in the queue for a response.
 ///
 /// A limiter, not a working size: normally there are units of them. The ceiling is needed against
@@ -825,6 +835,7 @@ pub async fn node_loop<T: Transport>(
         mut announce_rng,
         mut watchdog_tick,
         mut resource_watchdog_tick,
+        mut resource_rx_check_tick,
         mut path_gc_tick,
         mut outbox_tick,
         mut proof_gc_tick,
@@ -1428,6 +1439,10 @@ pub async fn node_loop<T: Transport>(
             on_resource_watchdog(&env, &transport, &mut state).await;
             file_pull::drive(clock, &transport, &events_tx, &mut state).await;
             file_put::drive(clock, &transport, &mut state).await;
+        }
+
+        _ = resource_rx_check_tick.tick(), if state.resources.is_receiving() => {
+            on_resource_rx_check(&env, &transport, &mut state).await;
         }
 
         _ = path_gc_tick.tick() => {

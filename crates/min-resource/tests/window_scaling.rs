@@ -306,11 +306,13 @@ const DROP_NONE: usize = usize::MAX;
 
 /// Margin above the part timeout: the `tick` deadline must certainly expire.
 const TICK_SLACK: f64 = 0.5;
-/// Ceiling after which the scene considers the transfer hung. The scene needs
-/// TWO windows: the first expired one sees the progress of the finished round and only
-/// re-arms the deadline; the re-request is issued by the second (and the pins `silence_windows`
-/// below — exactly 2 per timeout round). The value here is a certain margin,
-/// not a number the measurement depends on: the scene never touches it.
+/// Ceiling after which the scene considers the transfer hung. Since TASK-437 the
+/// scene needs ONE window per timeout round: the part timeout runs from the last
+/// part stored (`last_activity`, `Resource.py:832`), so the first expired window
+/// already re-requests. Before it the first window only saw the progress and re-armed
+/// the deadline, and the pins `silence_windows` below were 2 per timeout round
+/// (+1 from the second consecutive retry, `RES-RETRY-NO-BACKOFF`). The value here
+/// is a certain margin, not a number the measurement depends on.
 const MAX_SILENCE_WINDOWS: usize = 4;
 
 /// Size of the lossy scene: the whole hashmap must fit into one
@@ -552,16 +554,18 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     // risk — loss growing with the number of parts in flight (congestion, air collisions),
     // — is not modelled by this scene and is not refuted by it.
     //
-    // Silence windows on the fast and slow links differ by one, and this
+    // Silence windows on the fast and slow links may differ by one, and this
     // is NOT about tiering: within each speed the "before" and "after" arms match.
     // Cause — `RES-RETRY-NO-BACKOFF`: the driver step in the scene is fixed
     // (`PART_RTX_TIMEOUT + TICK_SLACK`, slack 0.5 s), and the window of each next
     // unanswered attempt is longer than the previous by `PER_RETRY_DELAY` (the same
     // 0.5 s), so from the second consecutive retry one step no longer suffices.
     // Before the back-off the step always covered the window, and both speeds gave 39.
+    // TASK-437 (part timeout from the last part stored): 40 / 39 -> 21 / 21 —
+    // one window per timeout round instead of two; 20 timeout rounds unchanged.
     for (link, before, after, silence) in [
-        ("fast", fast_before, fast_after, 40usize),
-        ("slow", slow_before, slow_after, 39usize),
+        ("fast", fast_before, fast_after, 21usize),
+        ("slow", slow_before, slow_after, 21usize),
     ] {
         for arm in [before, after] {
             assert_eq!(
@@ -578,13 +582,17 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
 ///
 /// Here the window has time to grow enough that the ceiling starts to bind, and
 /// the raised ceiling cuts not the rounds (equal in number) but the air itself: nine
-/// transmissions and six silence windows. A silence window is [`PART_RTX_TIMEOUT`]
-/// + the scene's margin, i.e. ≈39 s of silence per assembly of 60 parts.
+/// transmissions and three silence windows. A silence window is [`PART_RTX_TIMEOUT`]
+/// + the scene's margin, i.e. ≈20 s of silence per assembly of 60 parts.
 ///
 /// ⚠️ Silence-window numbers re-measured after `RES-RETRY-NO-BACKOFF` (74→76, 59→70):
 /// the retry window now grows by `PER_RETRY_DELAY` per attempt, and the driver step
 /// in the scene sometimes covers it in two passes instead of one. The direction
 /// of the finding did not change — the restored tier still CUTS the windows.
+///
+/// ⚠️ Re-measured again after TASK-437 (76→39, 70→36): the part timeout runs from
+/// the last part stored, so a timeout round costs one window instead of two. The
+/// direction is the same — the restored tier still cuts the windows.
 #[test]
 fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     let before = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_THREE, false);
@@ -604,8 +612,8 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     );
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (76, 70),
-        "part-timeout windows: 76 -> 70"
+        (39, 36),
+        "part-timeout windows: 39 -> 36"
     );
     assert_eq!(
         (before.rounds, after.rounds),
@@ -647,7 +655,7 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
     );
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (14, 14),
+        (8, 8),
         "silence windows are equal — extra rounds do not come from timeouts"
     );
 }

@@ -1365,6 +1365,29 @@ impl ResourceLinkContext {
         }
         out
     }
+
+    /// TASK-437: the receivers' half of [`Self::tick`]
+    /// ([`ResourceLinkState::tick_incoming`]), sealed the same way; node_loop
+    /// calls it between the 1 s ticks while [`Self::is_receiving`]. The
+    /// upgrade gate is read on the 1 s tick only: a receiver this half drops
+    /// is seen gone there.
+    pub fn tick_incoming(&mut self, now: f64) -> ResourceContextTick {
+        let r = self.state.tick_incoming(now);
+        let mut out = ResourceContextTick {
+            timeout_requests: r.timeout_requests,
+            gave_up: r.gave_up,
+            ..ResourceContextTick::default()
+        };
+        for (ctx, pl) in r.sends {
+            out.sends.push((ctx, self.outer_seal(&pl)));
+        }
+        out
+    }
+
+    /// Whether any incoming Resource is in flight on this Link.
+    pub fn is_receiving(&self) -> bool {
+        self.state.is_receiving()
+    }
 }
 
 /// Outcome of `ResourceLinkContext::tick`: Link-encrypted packets + failures.

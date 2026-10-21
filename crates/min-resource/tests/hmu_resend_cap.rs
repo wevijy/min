@@ -543,18 +543,25 @@ fn sweep(per_mille: u64) -> Sweep {
 /// `MAX_ADV_RETRIES`); in the other ten the receiver re-asked the same floor
 /// for the whole streak, so no REQ content could tell the sender it was
 /// alive. More part serves and knocks follow from the rescued transfers.
+///
+/// TASK-437 (the receiver's part timeout runs from the last part stored,
+/// `Resource.py:832`): 170 → 176 complete, 14 → 7 sender failures. The receiver
+/// now re-asks on the first window after a round instead of the second, so the
+/// sender's fuse sees half the silent windows per lost round; more part and HMU
+/// serves follow from the rescued transfers, 178 → 139 knocks from the shorter
+/// silences. The deepest part and HMU repeats (13, 11) are unchanged.
 #[test]
 fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
     assert_eq!(
         sweep(400),
         Sweep {
-            completed: 170,
-            sender_failed: 14,
+            completed: 176,
+            sender_failed: 7,
             max_part_serves: 13,
-            part_serves: 89_890,
+            part_serves: 91_599,
             max_hmu_serves: 11,
-            hmu_serves: 921,
-            knocks: 178,
+            hmu_serves: 945,
+            knocks: 139,
         },
         "sweep at 40% loss"
     );
@@ -574,6 +581,11 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
 /// the resource's last round no longer waits a part timeout behind such a
 /// hole, so the sender spends fewer silent windows awaiting the proof. The
 /// 20% arm and every delivery, sender failure and HMU serve are unchanged.
+///
+/// TASK-437, the part timeout from the last part stored: at 20% 25 part serves
+/// more (66 095 → 66 120, 0.04 %) and 72 → 33 knocks; at 10% 13 more
+/// (55 268 → 55 281) and 39 → 4 knocks. Every
+/// delivery, sender failure and HMU serve is unchanged.
 #[test]
 fn lighter_random_loss_delivers_everything() {
     assert_eq!(
@@ -582,10 +594,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 8,
-            part_serves: 66_095,
+            part_serves: 66_120,
             max_hmu_serves: 5,
             hmu_serves: 767,
-            knocks: 72,
+            knocks: 33,
         },
         "sweep at 20% loss"
     );
@@ -595,10 +607,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 6,
-            part_serves: 55_268,
+            part_serves: 55_281,
             max_hmu_serves: 3,
             hmu_serves: 663,
-            knocks: 39,
+            knocks: 4,
         },
         "sweep at 10% loss"
     );
@@ -629,6 +641,11 @@ const SCRIPT_LOST_REQS: [usize; 14] = [1, 2, 3, 4, 6, 9, 10, 11, 12, 15, 16, 17,
 /// The scene also tells the floor apart from more time: REQs 15..19 are lost,
 /// so the sender outlives the python-rns `SENDER_GRACE_TIME` (one extra
 /// window here) only through the floor.
+///
+/// TASK-437: 23 → 21 windows with the same serves and REQs — the receiver's part
+/// timeout runs from the last part stored, so two of its re-requests come one
+/// window earlier. The floor is still what keeps the sender alive: with the
+/// floor rise not counted the sender gives up on window 18, as before.
 #[test]
 fn a_receiver_whose_floor_rises_is_not_abandoned_by_the_sender() {
     let mut reqs = 0usize;
@@ -651,7 +668,7 @@ fn a_receiver_whose_floor_rises_is_not_abandoned_by_the_sender() {
     );
     assert_eq!(
         (run.part_serves.as_slice(), reqs, run.windows),
-        (&[2, 5, 6, 1, 1, 1, 1, 1][..], 23, 23),
+        (&[2, 5, 6, 1, 1, 1, 1, 1][..], 23, 21),
         "proof of execution: the script ran as designed"
     );
 }

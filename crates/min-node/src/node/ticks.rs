@@ -293,6 +293,33 @@ pub(super) async fn on_resource_watchdog<T: Transport>(
     super::pq_upgrade::on_tick(upgrade_failed, clock, transport, events_tx, state).await;
 }
 
+/// `resource_rx_check_tick` (TASK-437): the receivers' half of
+/// [`on_resource_watchdog`], between its 1 s ticks — re-REQs on part
+/// timeout and the receivers that gave up, counted the same way.
+pub(super) async fn on_resource_rx_check<T: Transport>(
+    env: &LoopEnv<'_>,
+    transport: &T,
+    state: &mut NodeLoopState,
+) {
+    let res_now = env.clock.unix_secs_f64();
+    for (link_id, rctx) in state.resources.resource_links.iter_mut() {
+        let declared_before = rctx.incoming_declared_bytes();
+        let rt = rctx.tick_incoming(res_now);
+        state
+            .resources
+            .resource_budget
+            .apply_delta(rctx.incoming_declared_bytes() as i64 - declared_before as i64);
+        if let Some(sink) = &env.events_tx {
+            sink.note_resource_retransmits(rt.sends.len() as u64);
+            sink.note_resource_arq(rt.timeout_requests, 0, rt.gave_up);
+        }
+        for (ctx, payload) in rt.sends {
+            let pkt = DataPacket::new_for_link(*link_id, payload, ctx);
+            transport.broadcast(pkt.to_bytes()).await;
+        }
+    }
+}
+
 /// `proof_gc_tick`: store GC — proofs, propagation queue, prekey intents, message retention.
 pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopState) {
     let now = clock.unix_ms_i64();
