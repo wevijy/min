@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -91,10 +93,11 @@ import kotlin.math.abs
 fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit) {
     Dialog(
         onDismissRequest = onClose,
-        // The dialog's own window keeps clear of the system bars; no inset
-        // padding here (the root owns insets, `ImeInsetOwnerTest`).
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        // Edge to edge under hidden bars (`ImmersiveSystemBars`); the panels
+        // keep clear of a cutout themselves (`viewerInsets`).
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        ImmersiveSystemBars()
         ImageViewerContent(image, onClose)
     }
 }
@@ -164,6 +167,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ViewerScrim)
+                .windowInsetsPadding(viewerInsets(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 24.dp),
         ) {
             if (image.origin.caption.isNotBlank()) {
