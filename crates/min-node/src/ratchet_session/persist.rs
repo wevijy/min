@@ -83,8 +83,10 @@ impl RatchetRegistry {
     }
 
     /// TASK-261: writes every session a locked store refused. The node
-    /// calls this on `DekUnlock`. Returns how many sessions reached the
-    /// disk; one the store still refuses stays unsaved for the next try.
+    /// calls this on `DekUnlock`, and TASK-448 on its persist tick while the
+    /// store is unlocked. Returns how many sessions reached the disk; one
+    /// the store still refuses stays unsaved for the next try, and the log
+    /// names the outcome and the try.
     pub fn persist_unsaved(&mut self, store: &mut min_store::Store) -> usize {
         let unsaved: Vec<[u8; ADDRESS_LEN]> = self
             .entries
@@ -92,15 +94,43 @@ impl RatchetRegistry {
             .filter(|(_, e)| matches!(e, Entry::Established { unsaved: true, .. }))
             .map(|(dest, _)| *dest)
             .collect();
+        // A session written by its next operation, or dropped, owes no try.
+        self.unsaved_attempts
+            .retain(|dest, _| unsaved.contains(dest));
         let mut saved = 0usize;
         for dest in unsaved {
+            let attempt = {
+                let n = self.unsaved_attempts.entry(dest).or_insert(0);
+                *n += 1;
+                *n
+            };
             match self.persist_after_op(&dest, store, OnLocked::Fail) {
-                Ok(()) => saved += 1,
-                Err(e) => tracing::warn!(peer = %hex::encode(dest), error = %e,
-                    "RATCHET unlock: unsaved session not written"),
+                Ok(()) => {
+                    saved += 1;
+                    self.unsaved_attempts.remove(&dest);
+                    tracing::info!(peer = %hex::encode(dest), attempt,
+                        "RATCHET: unsaved session written");
+                }
+                Err(e) => tracing::warn!(peer = %hex::encode(dest), attempt, error = %e,
+                    "RATCHET: unsaved session not written, tried again on the next persist tick"),
             }
         }
         saved
+    }
+
+    /// TASK-448: the node's persist tick. A session the unlocked store
+    /// refused (another connection held the file past `busy_timeout`) is
+    /// written on a later tick, not kept in memory until its next message.
+    /// A locked store refuses it by design and is not tried: unlock writes it.
+    pub fn persist_unsaved_on_tick(&mut self, store: &mut min_store::Store) -> usize {
+        let owed = self
+            .entries
+            .values()
+            .any(|e| matches!(e, Entry::Established { unsaved: true, .. }));
+        if !owed || store.is_locked() {
+            return 0;
+        }
+        self.persist_unsaved(store)
     }
 
     /// A-S1-persist S4: restores an Established session from a previously

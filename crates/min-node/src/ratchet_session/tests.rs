@@ -3577,3 +3577,81 @@ fn a_dropped_unconfirmed_session_rotates_with_a_responder_that_holds_it() {
         "the peer's app message confirms the session"
     );
 }
+
+/// TASK-448: Bob's store in its own file. He reaches a session with Alice
+/// while it is locked and takes one message under it, then unlocks: the
+/// session is in RAM only and owed to the disk.
+fn unsaved_session_on_file(tag: &str) -> (Side, Side, std::path::PathBuf) {
+    const DEK: [u8; 32] = [0x61; 32];
+    let path = std::env::temp_dir().join(format!(
+        "min-t448-{tag}-{}-{}.db",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let mut alice = side();
+    let mut bob = side();
+    bob.store = min_store::Store::open(&path, None).expect("file store");
+    bob.store.lock();
+    let (link, key) = ([0x33; 16], [0x44; 64]);
+    let welcome = run_handshake_to_welcome(&mut alice, &mut bob, link, key);
+    let locked = try_exchange(&mut alice, &mut bob, link, key, b"locked");
+    assert!(
+        welcome.is_ok() && opened(&locked, b"locked"),
+        "the scene: welcome {welcome:?}, locked {locked:?}"
+    );
+    bob.store.unlock(DEK);
+    (alice, bob, path)
+}
+
+/// TASK-448, the Pixel log of 2026-10-21: at unlock a second connection to
+/// the same file (an FFI call beside the node) holds a write and commits a
+/// moment later. The unlock waits it out and writes the session; it used to
+/// lose it at once with "database is locked".
+#[test]
+fn unlock_beside_a_held_write_keeps_the_session() {
+    let (alice, mut bob, path) = unsaved_session_on_file("held");
+    let holder = min_store::Store::open(&path, None).expect("second connection");
+    holder
+        .test_execute_batch("BEGIN IMMEDIATE; UPDATE schema_version SET version = version;")
+        .expect("the second connection holds the write");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        holder.test_execute_batch("COMMIT;").expect("commit");
+    });
+    let saved = bob.reg.persist_unsaved(&mut bob.store);
+    release.join().unwrap();
+    let row = bob.store.mls_state_load(&alice.dest).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(saved, 1, "the unlock wrote the session");
+    assert!(row.is_some(), "the session is on disk");
+}
+
+/// TASK-448: a session the unlocked store refused all the same (here a
+/// trigger stands for a hold past `busy_timeout`) stays owed and is written
+/// on a later persist tick, not kept in memory only. A locked store is not
+/// tried: unlock writes it.
+#[test]
+fn a_session_the_unlock_could_not_write_lands_on_a_later_tick() {
+    let (alice, mut bob, path) = unsaved_session_on_file("tick");
+    bob.store
+        .test_execute_batch(
+            "CREATE TRIGGER t448 BEFORE INSERT ON mls_state \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    let at_unlock = bob.reg.persist_unsaved(&mut bob.store);
+    bob.store.test_execute_batch("DROP TRIGGER t448;").unwrap();
+    bob.store.lock();
+    let while_locked = bob.reg.persist_unsaved_on_tick(&mut bob.store);
+    bob.store.unlock([0x61; 32]);
+    let next_tick = bob.reg.persist_unsaved_on_tick(&mut bob.store);
+    let after = bob.reg.persist_unsaved_on_tick(&mut bob.store);
+    let row = bob.store.mls_state_load(&alice.dest).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        (at_unlock, while_locked, next_tick, after),
+        (0, 0, 1, 0),
+        "refused at unlock, not tried while locked, written once on the next tick"
+    );
+    assert!(row.is_some(), "the session is on disk");
+}
