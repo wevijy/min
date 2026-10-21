@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.contacts
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.min.android.ui.nfc.NfcNotice
+import org.min.android.uri.IntroUri
+
+/**
+ * TASK-414 AC#2: the navigation of the card sheet as a pure model. "+" opens
+ * "Show"; the "Tap" page returns to the tab it came from; a pasted link adds
+ * nobody before the confirm, and a link that is not a card is an error.
+ */
+class CardSheetModelTest {
+
+    private val bob = "b0".repeat(16)
+    private val link = IntroUri.build(ByteArray(64) { it.toByte() })
+
+    /** Runs [events] from [start]; returns the end state and every effect on the way. */
+    private fun run(start: CardSheetState, vararg events: CardSheetEvent): Pair<CardSheetState, List<CardSheetEffect>> {
+        val effects = mutableListOf<CardSheetEffect>()
+        var state = start
+        for (event in events) {
+            val step = reduce(state, event)
+            state = step.state
+            step.effect?.let { effects += it }
+        }
+        return state to effects
+    }
+
+    @Test
+    fun plus_opens_the_sheet_on_show() {
+        assertEquals(CardSheetMode.SHOW, CardSheetState.ADD_CONTACT.tab)
+        assertFalse("the tap page is not open on entry", CardSheetState.ADD_CONTACT.tap)
+    }
+
+    @Test
+    fun tap_from_show_comes_back_to_show() {
+        val (opened, _) = run(CardSheetState.ADD_CONTACT, CardSheetEvent.OpenTap)
+        assertTrue("the tap page opened", opened.tap)
+
+        val (back, effects) = run(opened, CardSheetEvent.Back)
+        assertEquals(CardSheetState(CardSheetMode.SHOW), back)
+        assertEquals("Back from the page does not close the sheet", emptyList<CardSheetEffect>(), effects)
+    }
+
+    @Test
+    fun tap_from_scan_comes_back_to_scan() {
+        val (back, effects) = run(
+            CardSheetState.ADD_CONTACT,
+            CardSheetEvent.Select(CardSheetMode.SCAN),
+            CardSheetEvent.OpenTap,
+            CardSheetEvent.Back,
+        )
+        assertEquals(CardSheetState(CardSheetMode.SCAN), back)
+        assertEquals(emptyList<CardSheetEffect>(), effects)
+    }
+
+    @Test
+    fun back_on_a_tab_closes_the_sheet() {
+        val (_, effects) = run(CardSheetState(CardSheetMode.SCAN), CardSheetEvent.Back)
+        assertEquals(listOf(CardSheetEffect.Close), effects)
+    }
+
+    @Test
+    fun a_pasted_link_adds_nobody_before_the_confirm() {
+        val (asking, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("Bob", bob),
+        )
+        assertEquals(CardLink.Confirm(link, "Bob", bob), asking.link)
+        assertEquals("the link is imported, nobody is added", listOf(CardSheetEffect.ImportLink(link)), effects)
+
+        val (added, confirmed) = run(asking, CardSheetEvent.ConfirmLink, CardSheetEvent.ConfirmLink)
+        assertEquals(CardLink.Added(link, "Bob", bob), added.link)
+        assertEquals("added once, on the confirm", listOf(CardSheetEffect.AddContact(bob)), confirmed)
+    }
+
+    @Test
+    fun leaving_the_confirm_unanswered_adds_nobody() {
+        val (state, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.ClearLink,
+            CardSheetEvent.Back,
+        )
+        assertEquals(CardLink.Empty, state.link)
+        assertEquals(listOf(CardSheetEffect.ImportLink(link), CardSheetEffect.Close), effects)
+    }
+
+    @Test
+    fun a_link_that_is_not_a_card_is_an_error_and_imports_nothing() {
+        val (state, effects) = run(CardSheetState(CardSheetMode.SCAN), CardSheetEvent.Paste("https://example.org/hello"))
+        assertEquals(CardLink.Bad("https://example.org/hello"), state.link)
+        assertEquals(emptyList<CardSheetEffect>(), effects)
+    }
+
+    @Test
+    fun a_card_the_import_refuses_is_an_error_too() {
+        val (state, _) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRefused(NfcNotice.Expired),
+        )
+        assertEquals(CardLink.Refused(link, NfcNotice.Expired), state.link)
+    }
+
+    @Test
+    fun a_late_import_result_does_not_resurrect_a_cleared_link() {
+        val (state, effects) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.ClearLink,
+            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.ConfirmLink,
+        )
+        assertEquals(CardLink.Empty, state.link)
+        assertNull(effects.filterIsInstance<CardSheetEffect.AddContact>().firstOrNull())
+    }
+
+    @Test
+    fun switching_tabs_drops_the_link() {
+        val (state, _) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.Select(CardSheetMode.SHOW),
+            CardSheetEvent.Select(CardSheetMode.SCAN),
+        )
+        assertEquals(CardSheetState(CardSheetMode.SCAN), state)
+    }
+}
