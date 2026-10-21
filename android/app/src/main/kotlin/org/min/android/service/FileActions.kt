@@ -5,11 +5,15 @@ import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
@@ -122,13 +126,13 @@ class FileActions internal constructor(
      */
     suspend fun openIntent(fileIdHex: String): Intent? {
         val identity = app.activeIdentity ?: return null
-        val (uri, meta) = proxyUri(fileIdHex) ?: return null
-        if (isApk(meta.name, meta.mime)) {
-            app.apkInstall.start(ApkFile(identity, fileIdHex, meta.name, meta.size.toLong()))
+        val item = fileItem(fileIdHex) ?: return null
+        if (isApk(item.name, item.mime)) {
+            app.apkInstall.start(ApkFile(identity, fileIdHex, item.name, item.size))
             return null
         }
         return Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, meta.mime)
+            .setDataAndType(handOut.uriFor(item), item.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
@@ -147,36 +151,63 @@ class FileActions internal constructor(
     }
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
-    suspend fun shareIntent(fileIdHex: String): Intent? {
-        val (uri, meta) = proxyUri(fileIdHex) ?: return null
-        return Intent(Intent.ACTION_SEND)
-            .setType(meta.mime)
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    suspend fun shareIntent(fileIdHex: String): Intent? =
+        fileItem(fileIdHex)?.let { shareIntent(handOut.uriFor(it), it.mime) }
+
+    /** TASK-443: the key is held while the app a sealed file is handed to reads it. */
+    private val handOut = SealedFileHandOut(app.dekHold, SystemClock::elapsedRealtime) { item, grant ->
+        FileProxyProvider.uriFor(app, item, grant)
     }
+
+    /**
+     * TASK-445: `ACTION_SEND` of an inline picture ([pictureExport]) as a
+     * virtual file served from the bytes in memory. Nothing is written; the
+     * URI lets the bytes go after [PICTURE_URI_LIFETIME_MS].
+     */
+    fun shareIntent(picture: ExportItem): Intent {
+        val uri = FileProxyProvider.uriFor(app, picture)
+        app.exportScope.launch {
+            delay(PICTURE_URI_LIFETIME_MS)
+            FileProxyProvider.forget(uri)
+        }
+        return shareIntent(uri, picture.mime)
+    }
+
+    private fun shareIntent(uri: Uri, mime: String): Intent = Intent(Intent.ACTION_SEND)
+        .setType(mime)
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     /**
      * Save a copy into `Download/Min/` through MediaStore (no permission on
      * API 29+). Streamed a block at a time, never whole in memory; a
-     * failed copy is removed. `true` when saved.
+     * failed copy is removed. TASK-447: the copy runs in the app's scope,
+     * not the screen's, and a toast says how it ended.
      */
-    suspend fun saveToDownloads(fileIdHex: String): Boolean {
-        val identity = app.activeIdentity ?: return false
-        val meta = info(fileIdHex) ?: return false
-        val saved = withContext(Dispatchers.IO) {
-            runCatching { copyToDownloads(identity, fileIdHex, meta) }
-                .onFailure { Timber.w(it, "save to downloads failed") }
-                .isSuccess
-        }
+    fun save(fileIdHex: String): Job = saver.save(sealed = true) { fileItem(fileIdHex) }
+
+    /** TASK-445: an inline picture ([pictureExport]) the same way as a file. */
+    fun save(picture: ExportItem): Job = saver.save { picture }
+
+    private val saver = DownloadsSaver(app.exportScope, ::copyToDownloads, app.dekHold) { saved ->
         app.toast(if (saved) R.string.file_saved else R.string.file_not_saved)
-        return saved
     }
 
-    private suspend fun copyToDownloads(identity: String, fileIdHex: String, meta: FileMeta) {
+    /** The sealed file as the copy reads it; `null` when unknown. */
+    private suspend fun fileItem(fileIdHex: String): ExportItem? {
+        val identity = app.activeIdentity ?: return null
+        val meta = info(fileIdHex) ?: return null
+        val repo = app.nodeRepository
+        return ExportItem(meta.name, meta.mime, meta.size.toLong()) { offset, len ->
+            repo.fileRead(identity, fileIdHex, offset.toULong(), len.toULong())
+        }
+    }
+
+    private suspend fun copyToDownloads(item: ExportItem): Unit = withContext(Dispatchers.IO) {
         val cr = app.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, meta.name)
-            put(MediaStore.Downloads.MIME_TYPE, meta.mime)
+            put(MediaStore.Downloads.DISPLAY_NAME, item.name)
+            put(MediaStore.Downloads.MIME_TYPE, item.mime)
             put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_SUBDIR")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -185,26 +216,19 @@ class FileActions internal constructor(
         try {
             val out = cr.openOutputStream(target) ?: error("no output stream")
             out.use {
-                val size = meta.size
-                var at = 0uL
-                while (at < size) {
-                    val len = minOf(SAVE_BLOCK, size - at)
-                    it.write(app.nodeRepository.fileRead(identity, fileIdHex, at, len))
+                var at = 0L
+                while (at < item.size) {
+                    val len = minOf(SAVE_BLOCK, item.size - at).toInt()
+                    it.write(item.read(at, len))
                     at += len
                 }
             }
             cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            Unit
         } catch (e: Exception) {
             cr.delete(target, null, null)
             throw e
         }
-    }
-
-    private suspend fun proxyUri(fileIdHex: String): Pair<Uri, FileMeta>? {
-        val identity = app.activeIdentity ?: return null
-        val meta = info(fileIdHex) ?: return null
-        val entry = FileProxyProvider.Entry(identity, fileIdHex, meta.name, meta.mime, meta.size.toLong())
-        return FileProxyProvider.uriFor(app, entry) to meta
     }
 
     /** Live file events; `true` when the event was one. */
@@ -232,8 +256,17 @@ class FileActions internal constructor(
     private companion object {
         const val DOWNLOADS_SUBDIR = "Min"
 
+        /**
+         * TASK-445: how long a shared picture's URI serves its bytes. The
+         * receiving app reads after the user picks where to send it — 32 s
+         * on the emulator into Messaging (2026-10-21) — so minutes, not
+         * seconds; the same bound as the install's key hold
+         * (`ApkInstall.HOLD_LIMIT_MS`).
+         */
+        const val PICTURE_URI_LIFETIME_MS = 5L * 60 * 1000
+
         /** One core read per block while saving: 1 MiB. */
-        val SAVE_BLOCK: ULong = 1uL shl 20
+        const val SAVE_BLOCK: Long = 1L shl 20
     }
 }
 

@@ -230,6 +230,8 @@ class MinApp : Application() {
         // account that is gone must not keep playing or stay measured.
         purgeVoice()
         purgeMedia()
+        // TASK-445: a shared picture's URI serves bytes of the old account.
+        org.min.android.media.FileProxyProvider.forgetAll()
     }
 
     /**
@@ -258,6 +260,12 @@ class MinApp : Application() {
     /** The last [unlockNodeDekAsync]; a reader right after a return to the foreground waits for it. */
     @Volatile
     private var dekUnlock: Job? = null
+
+    /**
+     * TASK-447: work a tap starts that must outlive the screen it was made
+     * on — a copy into Downloads. Main by default; the work hops to IO itself.
+     */
+    val exportScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** TASK-420 (b): a received APK is installed by Min itself. */
     val apkInstall: ApkInstall by lazy {

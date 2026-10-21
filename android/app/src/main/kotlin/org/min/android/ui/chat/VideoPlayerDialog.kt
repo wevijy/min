@@ -2,8 +2,12 @@
 package org.min.android.ui.chat
 
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +30,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +58,7 @@ import org.min.android.media.MediaOrigin
 import org.min.android.media.OpenVideo
 import org.min.android.media.durationText
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.viewerAccent
@@ -68,7 +75,9 @@ import timber.log.Timber
  * TASK-335 / TASK-415: the in-app player, full screen (board `VideoPlayer`):
  * the sender and the time with share and save above, a big play button
  * while paused, and below a seek bar, play/pause, "0:41 / 2:15" and the
- * file's size. The player belongs to `MediaViewer` — it survives rotation
+ * file's size. A tap on the video hides or shows the panels, and they go
+ * by themselves while it plays ([PlayerPanels], TASK-444). The player
+ * belongs to `MediaViewer` — it survives rotation
  * and is released by closing, the app lock or logout, not by this
  * composition. A video Media3 cannot play calls [onUnplayable].
  */
@@ -100,27 +109,41 @@ fun VideoPlayerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         ImmersiveSystemBars()
-        Box(modifier = Modifier.fillMaxSize().background(ViewerGround)) {
+        val playPause = rememberPlayPauseButtonState(player)
+        val panels = remember(player) { PlayerPanels() }
+        LaunchedEffect(panels) { panels.follow { !playPause.showPlay } }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ViewerGround)
+                .pointerInput(panels) { detectTapGestures(onTap = { panels.tap() }) },
+        ) {
             ContentFrame(player, Modifier.fillMaxSize().align(Alignment.Center))
-            ViewerTopBar(
-                open.origin,
-                stringResource(R.string.video_close),
-                onClose,
-                Modifier.align(Alignment.TopCenter),
+            val enter = fadeIn(MinMotion.state())
+            val exit = fadeOut(MinMotion.state())
+            AnimatedVisibility(panels.shown, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
+                ViewerTopBar(open.origin, stringResource(R.string.video_close), onClose) {
+                    ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
+                    ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
+                }
+            }
+            AnimatedVisibility(
+                panels.shown && playPause.showPlay,
+                enter = enter,
+                exit = exit,
+                modifier = Modifier.align(Alignment.Center),
             ) {
-                ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
-                ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
+                BigPlayButton(playPause::onClick, playPause.isEnabled, Modifier)
             }
-            val playPause = rememberPlayPauseButtonState(player)
-            if (playPause.showPlay) {
-                BigPlayButton(playPause::onClick, playPause.isEnabled, Modifier.align(Alignment.Center))
+            AnimatedVisibility(panels.shown, enter = enter, exit = exit, modifier = Modifier.align(Alignment.BottomCenter)) {
+                PlayerControls(
+                    player,
+                    playPause,
+                    sizeText = humanSize(LocalContext.current, open.video.size),
+                    onTouched = panels::touched,
+                    modifier = Modifier,
+                )
             }
-            PlayerControls(
-                player,
-                playPause,
-                sizeText = humanSize(LocalContext.current, open.video.size),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }
@@ -148,7 +171,13 @@ private fun BigPlayButton(onClick: () -> Unit, enabled: Boolean, modifier: Modif
 /** [VideoControls] fed by the player's own state holders. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerControls(player: Player, playPause: PlayPauseButtonState, sizeText: String, modifier: Modifier) {
+private fun PlayerControls(
+    player: Player,
+    playPause: PlayPauseButtonState,
+    sizeText: String,
+    onTouched: () -> Unit,
+    modifier: Modifier,
+) {
     val progress = rememberProgressStateWithTickInterval(player, PROGRESS_TICK_MS)
     VideoControls(
         showPlay = playPause.showPlay,
@@ -158,6 +187,7 @@ private fun PlayerControls(player: Player, playPause: PlayPauseButtonState, size
         durationMs = progress.durationMs.coerceAtLeast(0L),
         sizeText = sizeText,
         onSeek = player::seekTo,
+        onTouched = onTouched,
         modifier = modifier,
     )
 }
@@ -173,6 +203,7 @@ private fun VideoControls(
     durationMs: Long,
     sizeText: String,
     onSeek: (Long) -> Unit,
+    onTouched: () -> Unit,
     modifier: Modifier,
 ) {
     var dragged by remember { mutableStateOf<Float?>(null) }
@@ -190,7 +221,10 @@ private fun VideoControls(
     ) {
         Slider(
             value = (dragged ?: fraction).coerceIn(0f, 1f),
-            onValueChange = { dragged = it },
+            onValueChange = {
+                dragged = it
+                onTouched()
+            },
             onValueChangeFinished = {
                 dragged?.let { onSeek((it * durationMs).toLong()) }
                 dragged = null
@@ -264,6 +298,7 @@ private fun VideoPlayerChromePreview() {
                 durationMs = 135_000,
                 sizeText = "18.6 MB",
                 onSeek = {},
+                onTouched = {},
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

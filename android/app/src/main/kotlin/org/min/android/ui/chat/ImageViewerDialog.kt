@@ -83,14 +83,16 @@ import kotlin.math.abs
  * `ImageZoomed`). Pinch and double tap zoom, a drag pans a zoomed picture
  * within its edges, and a vertical swipe at fit closes, as Back does. A tap
  * shows or hides the panels: the sender and the time above, the caption
- * and the picture's own size below.
+ * and the picture's own size below. TASK-445: "Share" and "Save" sit in
+ * the top panel, as in the video player, and take the picture out the way
+ * a file goes ([onShare], [onSave]).
  *
  * The picture is decoded at its own size up to the viewer's pixel ceiling
  * (`ImageAttachment.decodeForViewer`), from the bytes the bubble already
  * holds; nothing new is fetched or stored.
  */
 @Composable
-fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit) {
+fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit, onShare: () -> Unit, onSave: () -> Unit) {
     Dialog(
         onDismissRequest = onClose,
         // Edge to edge under hidden bars (`ImmersiveSystemBars`); the panels
@@ -98,13 +100,13 @@ fun ImageViewerDialog(image: ViewerImage, onClose: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         ImmersiveSystemBars()
-        ImageViewerContent(image, onClose)
+        ImageViewerContent(image, onClose, onShare, onSave)
     }
 }
 
 /** The viewer inside its dialog window. */
 @Composable
-internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit) {
+internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare: () -> Unit, onSave: () -> Unit) {
     var chrome by rememberSaveable { mutableStateOf(true) }
     val zoom = remember(image) { ZoomState() }
     val dismissPx = with(LocalDensity.current) { DISMISS_DISTANCE.toPx() }
@@ -128,7 +130,14 @@ internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit) {
             )
             else -> CircularProgressIndicator(color = ViewerInk, modifier = Modifier.align(Alignment.Center))
         }
-        ViewerPanels(image, visible = chrome && zoom.dismissDrag == 0f, zoomed = zoom.zoomed, onClose = onClose)
+        ViewerPanels(
+            image,
+            visible = chrome && zoom.dismissDrag == 0f,
+            zoomed = zoom.zoomed,
+            onClose = onClose,
+            onShare = onShare,
+            onSave = onSave,
+        )
     }
 }
 
@@ -139,11 +148,16 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
     visible: Boolean,
     zoomed: Boolean,
     onClose: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
 ) {
     val enter = fadeIn(MinMotion.state())
     val exit = fadeOut(MinMotion.state())
     AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
-        ViewerTopBar(image.origin, stringResource(R.string.viewer_close), onClose)
+        ViewerTopBar(image.origin, stringResource(R.string.viewer_close), onClose) {
+            ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
+            ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
+        }
     }
     AnimatedVisibility(
         visible && !zoomed && image.picture != null,
@@ -334,11 +348,13 @@ private fun ImageViewerPreview() {
             ImageViewerContent(
                 ViewerImage(
                     MediaOrigin("Alexandra", timeMs = System.currentTimeMillis(), caption = "Evening at the lake"),
-                    byteSize = 3_100_000,
+                    bytes = ByteArray(3_100_000),
                     picture = previewPicture(),
                     failed = false,
                 ),
                 onClose = {},
+                onShare = {},
+                onSave = {},
             )
         }
     }
@@ -350,8 +366,10 @@ private fun ImageViewerFailedPreview() {
     MinPreviewSurface {
         Box(Modifier.size(360.dp, 400.dp)) {
             ImageViewerContent(
-                ViewerImage(MediaOrigin("You", timeMs = 0L, caption = ""), byteSize = 48_000, picture = null, failed = true),
+                ViewerImage(MediaOrigin("You", timeMs = 0L, caption = ""), ByteArray(48_000), picture = null, failed = true),
                 onClose = {},
+                onShare = {},
+                onSave = {},
             )
         }
     }
