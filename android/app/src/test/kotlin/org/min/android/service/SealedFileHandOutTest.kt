@@ -106,15 +106,48 @@ class SealedFileHandOutTest {
     }
 
     @Test
-    fun closing_the_descriptor_locks() = runTest {
+    fun closing_the_descriptor_locks_once_the_reopen_wait_runs_out() = runTest {
         val (hold, uri) = handOut()
         hold.lockOrDefer()
         advance(RECEIVER_OPENS_AFTER_MS)
         val pipe = open(uri)
         assertEquals(true, pipe.reads())
         pipe.onRelease()
-        runCurrent()
-        assertEquals("the read is over, so is the hold", true, locked)
+        advance(SealedFileHandOut.REOPEN_MS - 1)
+        assertEquals("open just before the reopen wait ends", false, locked)
+        advance(2)
+        assertEquals("the reads are over, so is the hold", true, locked)
+    }
+
+    @Test
+    fun a_second_open_within_the_reopen_wait_reads() = runTest {
+        val (hold, uri) = handOut()
+        hold.lockOrDefer()
+        advance(RECEIVER_OPENS_AFTER_MS)
+        // A probe (a preview), closed; then the copy.
+        val probe = open(uri)
+        assertEquals(true, probe.reads())
+        probe.onRelease()
+        advance(SealedFileHandOut.REOPEN_MS / 2)
+        assertEquals("the key waits for the second open", false, locked)
+        val copy = open(uri)
+        assertEquals("the copy reads", true, copy.reads())
+        advance(SealedFileHandOut.REOPEN_MS)
+        assertEquals("the open copy holds the key past the wait", false, locked)
+        assertEquals(true, copy.reads())
+    }
+
+    @Test
+    fun the_reopen_wait_stops_at_the_bound() = runTest {
+        val (hold, uri) = handOut()
+        hold.lockOrDefer()
+        val pipe = open(uri)
+        advance(SealedFileHandOut.HOLD_MS - BOUND_LEFT_MS)
+        pipe.onRelease()
+        advance(BOUND_LEFT_MS - 1)
+        assertEquals(false, locked)
+        advance(2)
+        assertEquals("locked at the bound, not a full reopen wait later", true, locked)
     }
 
     @Test
@@ -142,6 +175,17 @@ class SealedFileHandOutTest {
     }
 
     @Test
+    fun forgetting_the_uri_ends_its_reopen_wait() = runTest {
+        val (hold, uri) = handOut()
+        open(uri).onRelease()
+        hold.lockOrDefer()
+        assertEquals("the reopen wait holds", false, locked)
+        FileProxyProvider.forget(uri)
+        runCurrent()
+        assertEquals(true, locked)
+    }
+
+    @Test
     fun in_the_foreground_the_hold_locks_nothing() = runTest {
         val (_, uri) = handOut()
         open(uri).onRelease()
@@ -152,5 +196,8 @@ class SealedFileHandOutTest {
     private companion object {
         /** Tap to the receiver's open, measured on the emulator into Messaging (2026-10-21). */
         const val RECEIVER_OPENS_AFTER_MS = 32_000L
+
+        /** Less than a reopen wait is left before the bound when the descriptor closes. */
+        const val BOUND_LEFT_MS = 10_000L
     }
 }

@@ -13,9 +13,10 @@ import org.min.android.security.DekHold
  *
  * The key is held for the reads, not for the hand-out ([Grant]): a short
  * [DekHold] lease ([START_MS]) lets the receiver get to the file, and each
- * open descriptor holds the key until it is closed. A cancelled share, or a
- * receiver that never reads, keeps the key open in the background for
- * [START_MS] at most. Every hold of one URI ends by [HOLD_MS] after the
+ * open descriptor holds the key until it is closed; the last close waits
+ * [REOPEN_MS] for the receiver to open it again (a probe, then the copy).
+ * A cancelled share, or a receiver that never reads, keeps the key open in
+ * the background for [START_MS] at most. Every hold of one URI ends by [HOLD_MS] after the
  * hand-out, the APK install's bound (TASK-420 (b)); a return to the
  * foreground unlocks as usual. What the other app copies is its own
  * business — nothing decrypted is written by Min.
@@ -33,6 +34,7 @@ class SealedFileHandOut(
         private val until = now() + HOLD_MS
         private var waiting: DekHold.Lease? = hold.acquire(START_MS)
         private val reading = mutableSetOf<DekHold.Lease>()
+        private var forgotten = false
 
         /**
          * A descriptor was opened: it holds the key until [closed], or until
@@ -48,17 +50,26 @@ class SealedFileHandOut(
             return lease
         }
 
-        /** The descriptor [opened] gave [lease] for is closed. */
+        /**
+         * The descriptor [opened] gave [lease] for is closed. The last one
+         * open leaves a wait of [REOPEN_MS] for the next open, within the bound.
+         */
         @Synchronized
         fun closed(lease: DekHold.Lease?) {
             lease ?: return
-            lease.release()
             reading.remove(lease)
+            // The wait is taken before the read's lease ends, so the count never touches zero between.
+            if (reading.isEmpty() && waiting == null && !forgotten) {
+                val left = until - now()
+                if (left > 0) waiting = hold.acquire(minOf(REOPEN_MS, left))
+            }
+            lease.release()
         }
 
         /** The URI no longer serves anything: every hold it took ends. */
         @Synchronized
         fun forget() {
+            forgotten = true
             waiting?.release()
             waiting = null
             reading.forEach(DekHold.Lease::release)
@@ -75,6 +86,14 @@ class SealedFileHandOut(
          * cancelled in the chooser holds the key for nobody.
          */
         const val START_MS = 90_000L
+
+        /**
+         * How long the key waits for the receiver to open the file again after
+         * it closed it: a receiver may read a preview first and copy the file
+         * only when the person taps "send" (UNCONFIRMED for Telegram), so the
+         * person's pace again, as for [START_MS].
+         */
+        const val REOPEN_MS = START_MS
 
         /**
          * The bound on every hold of one file, from the hand-out: the APK
