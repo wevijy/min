@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
@@ -158,25 +159,30 @@ class FileActions internal constructor(
     /**
      * Save a copy into `Download/Min/` through MediaStore (no permission on
      * API 29+). Streamed a block at a time, never whole in memory; a
-     * failed copy is removed. `true` when saved.
+     * failed copy is removed. TASK-447: the copy runs in the app's scope,
+     * not the screen's, and a toast says how it ended.
      */
-    suspend fun saveToDownloads(fileIdHex: String): Boolean {
-        val identity = app.activeIdentity ?: return false
-        val meta = info(fileIdHex) ?: return false
-        val saved = withContext(Dispatchers.IO) {
-            runCatching { copyToDownloads(identity, fileIdHex, meta) }
-                .onFailure { Timber.w(it, "save to downloads failed") }
-                .isSuccess
-        }
+    fun save(fileIdHex: String): Job = saver.save { fileItem(fileIdHex) }
+
+    private val saver = DownloadsSaver(app.exportScope, ::copyToDownloads) { saved ->
         app.toast(if (saved) R.string.file_saved else R.string.file_not_saved)
-        return saved
     }
 
-    private suspend fun copyToDownloads(identity: String, fileIdHex: String, meta: FileMeta) {
+    /** The sealed file as the copy reads it; `null` when unknown. */
+    private suspend fun fileItem(fileIdHex: String): ExportItem? {
+        val identity = app.activeIdentity ?: return null
+        val meta = info(fileIdHex) ?: return null
+        val repo = app.nodeRepository
+        return ExportItem(meta.name, meta.mime, meta.size.toLong()) { offset, len ->
+            repo.fileRead(identity, fileIdHex, offset.toULong(), len.toULong())
+        }
+    }
+
+    private suspend fun copyToDownloads(item: ExportItem): Unit = withContext(Dispatchers.IO) {
         val cr = app.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, meta.name)
-            put(MediaStore.Downloads.MIME_TYPE, meta.mime)
+            put(MediaStore.Downloads.DISPLAY_NAME, item.name)
+            put(MediaStore.Downloads.MIME_TYPE, item.mime)
             put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_SUBDIR")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -185,15 +191,15 @@ class FileActions internal constructor(
         try {
             val out = cr.openOutputStream(target) ?: error("no output stream")
             out.use {
-                val size = meta.size
-                var at = 0uL
-                while (at < size) {
-                    val len = minOf(SAVE_BLOCK, size - at)
-                    it.write(app.nodeRepository.fileRead(identity, fileIdHex, at, len))
+                var at = 0L
+                while (at < item.size) {
+                    val len = minOf(SAVE_BLOCK, item.size - at).toInt()
+                    it.write(item.read(at, len))
                     at += len
                 }
             }
             cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            Unit
         } catch (e: Exception) {
             cr.delete(target, null, null)
             throw e
@@ -233,7 +239,7 @@ class FileActions internal constructor(
         const val DOWNLOADS_SUBDIR = "Min"
 
         /** One core read per block while saving: 1 MiB. */
-        val SAVE_BLOCK: ULong = 1uL shl 20
+        const val SAVE_BLOCK: Long = 1L shl 20
     }
 }
 

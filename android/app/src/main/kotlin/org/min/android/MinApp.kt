@@ -259,6 +259,12 @@ class MinApp : Application() {
     @Volatile
     private var dekUnlock: Job? = null
 
+    /**
+     * TASK-447: work a tap starts that must outlive the screen it was made
+     * on — a copy into Downloads. Main by default; the work hops to IO itself.
+     */
+    val exportScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     /** TASK-420 (b): a received APK is installed by Min itself. */
     val apkInstall: ApkInstall by lazy {
         ApkInstall(

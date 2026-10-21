@@ -252,7 +252,7 @@ fun ChatScreen(
                 }
             },
             share = { id -> pickScope.launch { launch(files.shareIntent(id), chooser = true) } },
-            save = { id -> pickScope.launch { files.saveToDownloads(id) } },
+            save = { id -> files.save(id) },
             upload = files::upload,
             cancelUpload = files::cancelUpload,
             uploadByHand = files::uploadByHand,
