@@ -546,6 +546,31 @@ fn the_rounds_last_part_asks_again_for_the_hole_before_it() {
     assert_eq!(rx.on_part(&parts[1]), PartOutcome::NoMatch);
 }
 
+/// TASK-437, the other side: a short last part that overtakes the full ones
+/// before it is not proof that they were lost (`first_message_once_sim`,
+/// lossless, where the early re-request asked a whole round again).
+#[test]
+fn a_last_part_that_overtook_the_round_does_not_ask_again() {
+    let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.take_request().unwrap();
+    let round = WINDOW;
+    let (window_before, _) = rx.window();
+
+    // The last part first, then one that passes only the hole before it:
+    // neither leaves a hole passed by two parts.
+    assert_eq!(rx.on_part(&parts[round - 1]), PartOutcome::InFlight);
+    assert_eq!(rx.window().0, window_before, "no loss is paid for");
+    // The overtaken parts come in and close the round the ordinary way.
+    for p in &parts[..round - 2] {
+        assert_eq!(rx.on_part(p), PartOutcome::InFlight);
+    }
+    assert_eq!(rx.on_part(&parts[round - 2]), PartOutcome::NeedRequest);
+    assert_eq!(rx.window().0, window_before + 1, "a clean round grows it");
+}
+
 #[test]
 fn tick_rerequests_on_part_timeout() {
     let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();

@@ -496,9 +496,7 @@ fn without_losses_the_clocked_tick_changes_nothing() {
 /// 39. Not an "undercount" but a fully dead mechanism: both tier branches
 /// (`WINDOW_MAX_FAST` and `WINDOW_MAX_VERY_SLOW`) never ran on a losing link,
 /// and the ceiling ground down by the loss shrink alone —
-/// to `window_min` (2) at both speeds. (Measured before TASK-437; the early
-/// re-request now closes two rounds without a timeout, and those are priced
-/// in both arms — the numbers are in the test body.)
+/// to `window_min` (2) at both speeds.
 ///
 /// The honest second half: tiering is **restored, but here it buys nothing
 /// **— rounds and transmissions in both arms match exactly. At
@@ -511,28 +509,17 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     let slow_after = lossy_transfer(RATE_LINK_VERY_SLOW, DROP_ONE_IN_FOUR, true);
 
     // The scene must consist of timeout rounds — otherwise there is nothing to measure.
-    // TASK-437: 20 before the early re-request; two rounds whose last part
-    // came in after a hole are now closed by it instead of the timeout.
     assert_eq!(
         (fast_before.rounds, fast_before.timeout_rounds),
-        (39, 18),
-        "18 of 39 rounds are closed by a re-request on timeout"
+        (39, 20),
+        "20 of 39 rounds are closed by a re-request on timeout"
     );
 
     // Discriminator: how many rounds were actually paid.
-    //
-    // TASK-437: before the early re-request this was ZERO at both speeds. A
-    // round opened by an early re-request goes through the scene's normal
-    // path (`take_request_at`), so it carries a clock in both arms, and the
-    // "before" arm now prices those: two on the fast link (below the
-    // threshold of 4, so the fast tier stays dead) and two on the slow one,
-    // which reaches the slow tier; its ceiling had been ground to the
-    // window floor already, so the ceiling below is the same. The arms still
-    // differ only on the timeout path, which is what this pin is about.
     assert_eq!(
         (fast_before.rate_rounds, slow_before.rate_rounds),
-        ((2, 0), (0, VERY_SLOW_RATE_THRESHOLD)),
-        "'before' arm: only early re-requests are billed — the fast tier stays dead"
+        ((0, 0), (0, 0)),
+        "'before' arm: ZERO rounds billed — tiering is dead at both speeds"
     );
     assert_eq!(
         fast_after.rate_rounds,
@@ -565,26 +552,24 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     // risk — loss growing with the number of parts in flight (congestion, air collisions),
     // — is not modelled by this scene and is not refuted by it.
     //
-    // Silence windows: before TASK-437 they were 40 (fast) and 39 (slow) in
-    // both arms, the difference of one coming from `RES-RETRY-NO-BACKOFF` (the
-    // driver step `PART_RTX_TIMEOUT + TICK_SLACK` stops covering the retry
-    // window from the second consecutive retry). The early re-request takes
-    // a share of the timeouts away, and that share now depends on the arm:
-    // the moment the tier changes the window moves the round boundaries
-    // against the fixed loss pattern (every fourth transmission), and a
-    // round whose LAST part is the lost one still waits for the timeout.
-    // Rounds and transmissions do not move: the early REQ is the same REQ.
-    for (link, arm, silence) in [
-        ("fast, before", fast_before, 36usize),
-        ("fast, after", fast_after, 10),
-        ("slow, before", slow_before, 31),
-        ("slow, after", slow_after, 37),
+    // Silence windows on the fast and slow links differ by one, and this
+    // is NOT about tiering: within each speed the "before" and "after" arms match.
+    // Cause — `RES-RETRY-NO-BACKOFF`: the driver step in the scene is fixed
+    // (`PART_RTX_TIMEOUT + TICK_SLACK`, slack 0.5 s), and the window of each next
+    // unanswered attempt is longer than the previous by `PER_RETRY_DELAY` (the same
+    // 0.5 s), so from the second consecutive retry one step no longer suffices.
+    // Before the back-off the step always covered the window, and both speeds gave 39.
+    for (link, before, after, silence) in [
+        ("fast", fast_before, fast_after, 40usize),
+        ("slow", slow_before, slow_after, 39usize),
     ] {
-        assert_eq!(
-            (arm.rounds, arm.parts_sent, arm.silence_windows),
-            (39, 81, silence),
-            "the scene's cost ({link}): {arm:?}"
-        );
+        for arm in [before, after] {
+            assert_eq!(
+                (arm.rounds, arm.parts_sent, arm.silence_windows),
+                (39, 81, silence),
+                "the scene's cost ({link}) is the same in both arms: {arm:?}"
+            );
+        }
     }
 }
 
@@ -600,20 +585,15 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
 /// the retry window now grows by `PER_RETRY_DELAY` per attempt, and the driver step
 /// in the scene sometimes covers it in two passes instead of one. The direction
 /// of the finding did not change — the restored tier still CUTS the windows.
-///
-/// ⚠️ Re-measured again after TASK-437 (the early re-request): 76→70 became
-/// 70→48. Transmissions and rounds did not move.
 #[test]
 fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
     let before = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_THREE, false);
     let after = lossy_transfer(RATE_LINK_FAST, DROP_ONE_IN_THREE, true);
 
-    // TASK-437: (0, 0) before the early re-request, whose rounds are clocked
-    // in both arms; two such rounds stay below the fast threshold.
     assert_eq!(
         before.rate_rounds,
-        (2, 0),
-        "the 'before' arm again does not reach the tier"
+        (0, 0),
+        "the 'before' arm again pays nothing"
     );
     assert_eq!(after.rate_rounds, (FAST_RATE_THRESHOLD, 0));
 
@@ -622,12 +602,10 @@ fn a_lossy_fast_link_turns_the_restored_tier_into_air() {
         (115, 106),
         "transmissions on air: 115 -> 106"
     );
-    // TASK-437: 76 -> 70 before the early re-request took a share of the
-    // timeouts away.
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (70, 48),
-        "part-timeout windows: 70 -> 48"
+        (76, 70),
+        "part-timeout windows: 76 -> 70"
     );
     assert_eq!(
         (before.rounds, after.rounds),
@@ -667,10 +645,9 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
         (68, 70),
         "transmissions nearly the same: 68 -> 70"
     );
-    // TASK-437: (14, 14) before the early re-request took one timeout away.
     assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (12, 12),
+        (14, 14),
         "silence windows are equal — extra rounds do not come from timeouts"
     );
 }
