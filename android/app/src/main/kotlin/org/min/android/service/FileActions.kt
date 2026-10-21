@@ -9,8 +9,10 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
@@ -123,13 +125,13 @@ class FileActions internal constructor(
      */
     suspend fun openIntent(fileIdHex: String): Intent? {
         val identity = app.activeIdentity ?: return null
-        val (uri, meta) = proxyUri(fileIdHex) ?: return null
-        if (isApk(meta.name, meta.mime)) {
-            app.apkInstall.start(ApkFile(identity, fileIdHex, meta.name, meta.size.toLong()))
+        val item = fileItem(fileIdHex) ?: return null
+        if (isApk(item.name, item.mime)) {
+            app.apkInstall.start(ApkFile(identity, fileIdHex, item.name, item.size))
             return null
         }
         return Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, meta.mime)
+            .setDataAndType(FileProxyProvider.uriFor(app, item), item.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
@@ -148,13 +150,27 @@ class FileActions internal constructor(
     }
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
-    suspend fun shareIntent(fileIdHex: String): Intent? {
-        val (uri, meta) = proxyUri(fileIdHex) ?: return null
-        return Intent(Intent.ACTION_SEND)
-            .setType(meta.mime)
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    suspend fun shareIntent(fileIdHex: String): Intent? =
+        fileItem(fileIdHex)?.let { shareIntent(FileProxyProvider.uriFor(app, it), it.mime) }
+
+    /**
+     * TASK-445: `ACTION_SEND` of an inline picture ([pictureExport]) as a
+     * virtual file served from the bytes in memory. Nothing is written; the
+     * URI lets the bytes go after [PICTURE_URI_LIFETIME_MS].
+     */
+    fun shareIntent(picture: ExportItem): Intent {
+        val uri = FileProxyProvider.uriFor(app, picture)
+        app.exportScope.launch {
+            delay(PICTURE_URI_LIFETIME_MS)
+            FileProxyProvider.forget(uri)
+        }
+        return shareIntent(uri, picture.mime)
     }
+
+    private fun shareIntent(uri: Uri, mime: String): Intent = Intent(Intent.ACTION_SEND)
+        .setType(mime)
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     /**
      * Save a copy into `Download/Min/` through MediaStore (no permission on
@@ -163,6 +179,9 @@ class FileActions internal constructor(
      * not the screen's, and a toast says how it ended.
      */
     fun save(fileIdHex: String): Job = saver.save { fileItem(fileIdHex) }
+
+    /** TASK-445: an inline picture ([pictureExport]) the same way as a file. */
+    fun save(picture: ExportItem): Job = saver.save { picture }
 
     private val saver = DownloadsSaver(app.exportScope, ::copyToDownloads) { saved ->
         app.toast(if (saved) R.string.file_saved else R.string.file_not_saved)
@@ -206,13 +225,6 @@ class FileActions internal constructor(
         }
     }
 
-    private suspend fun proxyUri(fileIdHex: String): Pair<Uri, FileMeta>? {
-        val identity = app.activeIdentity ?: return null
-        val meta = info(fileIdHex) ?: return null
-        val entry = FileProxyProvider.Entry(identity, fileIdHex, meta.name, meta.mime, meta.size.toLong())
-        return FileProxyProvider.uriFor(app, entry) to meta
-    }
-
     /** Live file events; `true` when the event was one. */
     fun onEvent(ev: NodeEvent): Boolean {
         when (ev) {
@@ -237,6 +249,15 @@ class FileActions internal constructor(
 
     private companion object {
         const val DOWNLOADS_SUBDIR = "Min"
+
+        /**
+         * TASK-445: how long a shared picture's URI serves its bytes. The
+         * receiving app reads after the user picks where to send it — 32 s
+         * on the emulator into Messaging (2026-10-21) — so minutes, not
+         * seconds; the same bound as the install's key hold
+         * (`ApkInstall.HOLD_LIMIT_MS`).
+         */
+        const val PICTURE_URI_LIFETIME_MS = 5L * 60 * 1000
 
         /** One core read per block while saving: 1 MiB. */
         const val SAVE_BLOCK: Long = 1L shl 20

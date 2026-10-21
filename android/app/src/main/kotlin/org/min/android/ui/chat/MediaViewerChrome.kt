@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import org.min.android.R
 import org.min.android.media.MediaOrigin
 import org.min.android.media.MediaViewer
+import org.min.android.media.ViewerImage
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.dateAndTime
 import org.min.android.ui.components.rememberClockFormat
@@ -51,12 +52,26 @@ import java.util.Date
 /**
  * TASK-415: the open picture and the open video of [viewer], over the
  * chat. A video Media3 cannot play is closed and handed to another app.
+ * TASK-445: the picture is shared and saved by [onSharePicture] and
+ * [onSavePicture], the file's own ways out.
  */
 @Composable
-internal fun MediaViewerHost(viewer: MediaViewer, files: FileRefActions) {
+internal fun MediaViewerHost(
+    viewer: MediaViewer,
+    files: FileRefActions,
+    onSharePicture: (ViewerImage) -> Unit,
+    onSavePicture: (ViewerImage) -> Unit,
+) {
     val image by viewer.image.collectAsState()
     val video by viewer.video.collectAsState()
-    image?.let { ImageViewerDialog(it, onClose = viewer::closeImage) }
+    image?.let { open ->
+        ImageViewerDialog(
+            open,
+            onClose = viewer::closeImage,
+            onShare = { onSharePicture(open) },
+            onSave = { onSavePicture(open) },
+        )
+    }
     video?.let { open ->
         val id = open.video.fileIdHex
         VideoPlayerDialog(

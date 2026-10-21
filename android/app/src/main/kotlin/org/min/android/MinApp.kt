@@ -230,6 +230,8 @@ class MinApp : Application() {
         // account that is gone must not keep playing or stay measured.
         purgeVoice()
         purgeMedia()
+        // TASK-445: a shared picture's URI serves bytes of the old account.
+        org.min.android.media.FileProxyProvider.forgetAll()
     }
 
     /**

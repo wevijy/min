@@ -64,6 +64,7 @@ import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
 import org.min.android.policy.saveOutOfChatAllowed
+import org.min.android.service.pictureExport
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
@@ -226,15 +227,7 @@ fun ChatScreen(
     // virtual file; with no app for the type the user is told so.
     val fileActions = remember(nodeVm, ctx) {
         val files = nodeVm.files
-        fun launch(intent: android.content.Intent?, chooser: Boolean) {
-            if (intent == null) return
-            val start = if (chooser) android.content.Intent.createChooser(intent, null) else intent
-            try {
-                ctx.startActivity(start)
-            } catch (_: android.content.ActivityNotFoundException) {
-                android.widget.Toast.makeText(ctx, R.string.file_no_app, android.widget.Toast.LENGTH_LONG).show()
-            }
-        }
+        fun launch(intent: android.content.Intent?, chooser: Boolean) = startOutside(ctx, intent, chooser)
         FileRefActions(
             info = files::info,
             download = files::download,
@@ -712,7 +705,16 @@ fun ChatScreen(
         }
 
         // TASK-335: a video Media3 cannot play goes to another app instead.
-        MediaViewerHost(viewer, fileActions)
+        // TASK-445: the open picture leaves the chat the way a file does.
+        MediaViewerHost(
+            viewer,
+            fileActions,
+            onSharePicture = { open ->
+                val picture = pictureExport(open.bytes, open.origin.timeMs)
+                startOutside(ctx, nodeVm.files.shareIntent(picture), chooser = true)
+            },
+            onSavePicture = { open -> nodeVm.files.save(pictureExport(open.bytes, open.origin.timeMs)) },
+        )
 
         // MEDIA-IMAGE-RECOMPRESS: choice "compressed or original". Both branches go
         // through guardedSend — the TOFU confirmation is not bypassed by an attachment.
@@ -886,6 +888,17 @@ private fun refuseTooLarge(ctx: android.content.Context, limit: Int) {
 }
 
 /** TASK-415: the viewer's panels for [msg] — who sent it, when, its caption. */
+/** Hand [intent] to another app; with no app for it the user is told so. */
+private fun startOutside(ctx: android.content.Context, intent: android.content.Intent?, chooser: Boolean) {
+    if (intent == null) return
+    val start = if (chooser) android.content.Intent.createChooser(intent, null) else intent
+    try {
+        ctx.startActivity(start)
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(ctx, R.string.file_no_app, android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
 private fun mediaOrigin(msg: ChatMsg?, peerName: String, you: String) = MediaOrigin(
     sender = if (msg?.mine == true) you else peerName,
     timeMs = msg?.timeMs ?: 0L,

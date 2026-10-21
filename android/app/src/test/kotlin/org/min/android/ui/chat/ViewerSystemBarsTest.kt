@@ -43,7 +43,7 @@ class ViewerSystemBarsTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private val image = ViewerImage(MediaOrigin("Alexandra", 0L, ""), byteSize = 1, picture = null, failed = true)
+    private val image = ViewerImage(MediaOrigin("Alexandra", 0L, ""), ByteArray(1), picture = null, failed = true)
 
     /** The one dialog window on screen; the count is the reading's counter. */
     private fun dialogWindow(): Window {
@@ -61,7 +61,7 @@ class ViewerSystemBarsTest {
 
     @Test
     fun the_picture_viewer_hides_the_bars_and_a_swipe_brings_them_back() {
-        compose.setContent { MinTheme { ImageViewerDialog(image, onClose = {}) } }
+        compose.setContent { MinTheme { ImageViewerDialog(image, onClose = {}, onShare = {}, onSave = {}) } }
         compose.waitForIdle()
         val window = dialogWindow()
         assertFalse("the viewer's bars are still shown", barsVisible(window))
@@ -73,7 +73,7 @@ class ViewerSystemBarsTest {
 
     @Test
     fun the_picture_viewer_window_is_edge_to_edge() {
-        compose.setContent { MinTheme { ImageViewerDialog(image, onClose = {}) } }
+        compose.setContent { MinTheme { ImageViewerDialog(image, onClose = {}, onShare = {}, onSave = {}) } }
         compose.waitForIdle()
         val attrs = dialogWindow().attributes
         assertTrue("not laid out over the whole screen", attrs.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN != 0)
@@ -110,7 +110,7 @@ class ViewerSystemBarsTest {
         compose.setContent {
             MinTheme {
                 Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                    ImageViewerContent(image, onClose = {})
+                    ImageViewerContent(image, onClose = {}, onShare = {}, onSave = {})
                 }
             }
         }

@@ -6,14 +6,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
-/** What leaves the chat: its name, type and size, and its bytes by range. */
-class ExportItem(
-    val name: String,
-    val mime: String,
-    val size: Long,
-    val read: suspend (offset: Long, len: Int) -> ByteArray,
-)
-
 /**
  * TASK-447: "Save to Downloads" outlives the screen that asked for it. A big
  * video takes a while to copy, and the copy used to run in the chat's

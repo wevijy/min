@@ -35,13 +35,19 @@ class BitmapPicture(
     }
 }
 
-/** The open image: [picture] is `null` while decoding and when [failed]. */
+/**
+ * The open image: [picture] is `null` while decoding and when [failed].
+ * [bytes] are the bubble's own, held while open for "Share" and "Save"
+ * (TASK-445).
+ */
 class ViewerImage(
     val origin: MediaOrigin,
-    val byteSize: Int,
+    val bytes: ByteArray,
     val picture: ViewerPicture?,
     val failed: Boolean,
-)
+) {
+    val byteSize: Int get() = bytes.size
+}
 
 /** The video's player as the viewer drives it; the real one is [ExoVideoHandle]. */
 interface VideoHandle {
@@ -86,14 +92,14 @@ class MediaViewer(
     fun openImage(bytes: ByteArray, origin: MediaOrigin) {
         closeImage()
         val generation = imageGeneration
-        _image.value = ViewerImage(origin, bytes.size, picture = null, failed = false)
+        _image.value = ViewerImage(origin, bytes, picture = null, failed = false)
         scope.launch {
             val picture = decode(bytes)
             if (generation != imageGeneration) {
                 picture?.erase()
                 return@launch
             }
-            _image.value = ViewerImage(origin, bytes.size, picture, failed = picture == null)
+            _image.value = ViewerImage(origin, bytes, picture, failed = picture == null)
         }
     }
 

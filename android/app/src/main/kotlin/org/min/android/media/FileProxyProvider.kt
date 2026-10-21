@@ -19,7 +19,7 @@ import java.io.FileNotFoundException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.runBlocking
-import org.min.android.MinApp
+import org.min.android.service.ExportItem
 import timber.log.Timber
 
 /**
@@ -27,22 +27,14 @@ import timber.log.Timber
  * `content://` URI whose descriptor ([StorageManager.openProxyFileDescriptor])
  * is served by reading the sealed file through the core, a block at a time
  * ([BlockReader]). No decrypted copy is written anywhere; reads fail once
- * the database key is locked.
+ * the database key is locked. TASK-445: an inline picture is served the
+ * same way, from the bytes its bubble already holds ([ExportItem.read]).
  *
  * A URI is minted per tap ([uriFor]) under an unguessable token, and only
  * the app it is granted to can open it (the provider is not exported; the
  * intent carries `FLAG_GRANT_READ_URI_PERMISSION`). Read-only.
  */
 class FileProxyProvider : ContentProvider() {
-
-    /** What a minted URI serves. */
-    data class Entry(
-        val identity: String,
-        val fileIdHex: String,
-        val name: String,
-        val mime: String,
-        val size: Long,
-    )
 
     override fun onCreate(): Boolean = true
 
@@ -74,7 +66,7 @@ class FileProxyProvider : ContentProvider() {
         val storage = ctx.getSystemService(StorageManager::class.java)
         return storage.openProxyFileDescriptor(
             ParcelFileDescriptor.MODE_READ_ONLY,
-            Reader(ctx, entry),
+            Reader(entry),
             handler,
         )
     }
@@ -88,13 +80,10 @@ class FileProxyProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
         throw UnsupportedOperationException("read-only")
 
-    /** Serves one open descriptor from the core. */
-    private class Reader(ctx: Context, private val entry: Entry) : ProxyFileDescriptorCallback() {
-        private val app = MinApp.from(ctx)
+    /** Serves one open descriptor from [entry]'s reads. */
+    private class Reader(private val entry: ExportItem) : ProxyFileDescriptorCallback() {
         private val blocks = BlockReader(entry.size, BLOCK_LEN) { offset, len ->
-            runBlocking {
-                app.nodeRepository.fileRead(entry.identity, entry.fileIdHex, offset.toULong(), len.toULong())
-            }
+            runBlocking { entry.read(offset, len) }
         }
 
         override fun onGetSize(): Long = entry.size
@@ -114,7 +103,7 @@ class FileProxyProvider : ContentProvider() {
         /** A read from the core: 1 MiB, a quarter of `FILE_READ_MAX`. */
         private const val BLOCK_LEN = 1 shl 20
 
-        private val entries = ConcurrentHashMap<String, Entry>()
+        private val entries = ConcurrentHashMap<String, ExportItem>()
         private val random = SecureRandom()
 
         /** One thread serves every open virtual file. */
@@ -125,7 +114,7 @@ class FileProxyProvider : ContentProvider() {
         private fun authority(ctx: Context) = "${ctx.packageName}.files"
 
         /** A fresh URI that serves [entry]; the last path segment is its name. */
-        fun uriFor(ctx: Context, entry: Entry): Uri {
+        fun uriFor(ctx: Context, entry: ExportItem): Uri {
             val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
             entries[token] = entry
             return Uri.Builder()
@@ -136,6 +125,14 @@ class FileProxyProvider : ContentProvider() {
                 .build()
         }
 
-        private fun entry(uri: Uri): Entry? = uri.pathSegments.firstOrNull()?.let(entries::get)
+        /** TASK-445: [uri] no longer serves anything, and its bytes are let go. */
+        fun forget(uri: Uri) {
+            uri.pathSegments.firstOrNull()?.let(entries::remove)
+        }
+
+        /** Logout: nothing the old account handed out stays readable. */
+        fun forgetAll() = entries.clear()
+
+        private fun entry(uri: Uri): ExportItem? = uri.pathSegments.firstOrNull()?.let(entries::get)
     }
 }
