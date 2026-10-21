@@ -355,6 +355,27 @@ pub(crate) fn parse_group_meta_frag_slice(bytes: &[u8]) -> Option<GroupMetaFragR
 
 /// Extract an `f64` from one msgpack marker (`0xCB` = float64 BE). Any
 /// other marker ⇒ `None` (forward-compat: the field is silently ignored).
+/// TASK-426: `min:heard` → the voice stamps. Strictly an array of
+/// 1..=[`MAX_HEARD_PER_RECEIPT`] finite msgpack f64; anything else, one bad
+/// entry included, ⇒ `None` (forward-compat: silent discard). The length is
+/// checked before any entry is read, so a huge declared array costs nothing.
+pub(crate) fn parse_heard_slice(bytes: &[u8]) -> Option<Vec<f64>> {
+    let mut c = Cursor::new(bytes);
+    let n = rmp::decode::read_array_len(&mut c).ok()? as usize;
+    if !(1..=MAX_HEARD_PER_RECEIPT).contains(&n) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let t = rmp::decode::read_f64(&mut c).ok()?;
+        if !t.is_finite() {
+            return None;
+        }
+        out.push(t);
+    }
+    (c.position() as usize == bytes.len()).then_some(out)
+}
+
 pub(crate) fn parse_f64_slice(bytes: &[u8]) -> Option<f64> {
     let mut c = Cursor::new(bytes);
     rmp::decode::read_f64(&mut c).ok()

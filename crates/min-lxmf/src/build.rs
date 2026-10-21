@@ -350,6 +350,25 @@ pub fn build_read_receipt(
     assemble_signed_wire(source, destination_hash, &payload)
 }
 
+/// TASK-426: an "empty" LXMF "heard" receipt — title=[], content=[],
+/// `fields[0xFD]={"min:heard": [voice_ts_f64, …]}`. Each stamp names a voice
+/// note the recipient sent and the sender started to play. The caller holds
+/// the list to 1..=[`MAX_HEARD_PER_RECEIPT`] finite stamps; any other list
+/// is not written (see `encode_payload`), as the decoder would refuse it.
+pub fn build_heard_receipt(
+    source: &PrivateIdentity,
+    destination_hash: [u8; DESTINATION_LEN],
+    timestamp: f64,
+    heard: &[f64],
+) -> Vec<u8> {
+    let payload = encode_payload(EncodePayloadArgs {
+        timestamp,
+        heard,
+        ..Default::default()
+    });
+    assemble_signed_wire(source, destination_hash, &payload)
+}
+
 /// MSGR-DELIVERY (SIM-FIND-8): an "empty" LXMF delivery ACK — title=[],
 /// content=[], `fields[0xFD]={"min:ack": <16 bytes of hash>}`.
 ///

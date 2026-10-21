@@ -295,6 +295,11 @@ pub struct LxmfMessage {
     /// TASK-338: `Some(file_id)` ⇒ the sender has the file it was sent
     /// whole (`min:file_got`), a meta message with empty content and title.
     pub file_got: Option<[u8; FILE_REF_ID_LEN]>,
+    /// TASK-426: the LXMF timestamps of voice notes the receiver of this
+    /// message sent and its sender started to play (`min:heard`), a meta
+    /// message with empty content and title. Empty for ordinary, non-Min
+    /// and malformed messages.
+    pub heard: Vec<f64>,
     /// TASK-332: `true` ⇒ the one entry of [`Self::files`] is a voice note
     /// (`min:voice`). Stated by the sender, never guessed from the name;
     /// `false` beside any shape other than exactly one file.
