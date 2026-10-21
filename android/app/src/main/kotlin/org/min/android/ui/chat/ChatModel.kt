@@ -93,7 +93,9 @@ data class ChatMsg(
     val readAtMs: Long? = null,
     // TASK-426 (v60): the wall-clock moment the peer's "heard" receipt for
     // this voice note of ours was applied (outbox.heard_at_ms). `null` on our
-    // voice ⇒ the "not heard" dot. Inbox rows: always null.
+    // voice ⇒ the "not heard" dot. TASK-446, inbox rows: when the user first
+    // started the peer's voice note here (inbox.heard_at_ms); `null` on
+    // theirs ⇒ the dot, too.
     val heardAtMs: Long? = null,
     // MSGR-REACT (v9): the sender-set LXMF wire timestamp — an identifier for
     // wire reactions. PeerSignals.react passes it to send_reaction as

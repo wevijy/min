@@ -206,6 +206,26 @@ class NodeStateReducerTest {
         assertSame(list, NodeStateReducer.applyHeardReceipt(list, heard = listOf(9.0), nowMs = NOW))
     }
 
+    /**
+     * TASK-446: starting the peer's voice note marks it heard here at once —
+     * its "not heard" dot goes on the start, not on the next history load.
+     * Only that voice of theirs; ours and a heard one keep what they had.
+     */
+    @Test
+    fun starting_their_voice_marks_only_that_voice_heard_here() {
+        val list = listOf(
+            theirs(1.0).copy(voice = true),
+            theirs(2.0).copy(voice = true),
+            mine(2.0).copy(voice = true),
+            theirs(3.0).copy(voice = true, heardAtMs = 7L),
+        )
+        val out = NodeStateReducer.markVoiceHeardHere(list, voiceTsF64 = 2.0, nowMs = NOW)
+        assertNull("another voice stays unheard", out[0].heardAtMs)
+        assertEquals(NOW, out[1].heardAtMs)
+        assertNull("ours waits for the peer's receipt", out[2].heardAtMs)
+        assertSame(list, NodeStateReducer.markVoiceHeardHere(list, voiceTsF64 = 3.0, nowMs = NOW))
+    }
+
     @Test
     fun read_receipt_zero_count_is_noop_same_instance() {
         val list = listOf(mine(1.0))

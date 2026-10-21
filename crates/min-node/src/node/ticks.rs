@@ -128,6 +128,10 @@ pub(super) fn on_nonce_persist(clock: Clock, state: &mut NodeLoopState) {
     if let Err(e) = state.store.pair_seen_purge_expired(clock.unix_secs()) {
         warn!(error = %e, "pair_seen purge failed");
     }
+    // TASK-448: a 1:1 session the unlocked store refused is written here.
+    state
+        .ratchet_registry
+        .persist_unsaved_on_tick(&mut state.store);
 }
 
 /// `watchdog_tick`: Link keepalive probes and teardown of stale Links.

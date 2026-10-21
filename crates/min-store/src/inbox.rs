@@ -88,6 +88,9 @@ pub struct InboxEntry {
     /// TASK-332: the one file attachment is a voice note, as the sender
     /// marked it (`min:voice`).
     pub voice: bool,
+    /// TASK-426 (v60): when the user first started this voice note here.
+    /// `None` on a voice ⇒ not heard yet (TASK-446: the "not heard" dot).
+    pub heard_at_ms: Option<i64>,
 }
 
 /// PROD-ANDROID-ATTACH-RAM: decrypted attachment bytes of one row,
@@ -171,6 +174,7 @@ struct RawInbox {
     file_size: Option<i64>,
     file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
     voice: bool,
+    heard_at_ms: Option<i64>,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::inbox_insert_full`] (RORO — mirrors
@@ -408,7 +412,7 @@ impl Store {
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice, reply_to_ts, reply_to_mine, image_bytes, file_bytes \
+                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, image_bytes, file_bytes \
              FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         } else {
@@ -417,7 +421,7 @@ impl Store {
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice, reply_to_ts, reply_to_mine \
+                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms \
              FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
         };
@@ -458,8 +462,9 @@ impl Store {
                         file_id: crate::files::file_id_at(row, 19)?,
                         voice: row.get(20)?,
                         reply_to: ReplyTo::from_columns(row.get(21)?, row.get(22)?),
-                        image_bytes: if load_bytes { row.get(23)? } else { None },
-                        file_bytes: if load_bytes { row.get(24)? } else { None },
+                        heard_at_ms: row.get(23)?,
+                        image_bytes: if load_bytes { row.get(24)? } else { None },
+                        file_bytes: if load_bytes { row.get(25)? } else { None },
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -522,6 +527,7 @@ impl Store {
                 file_size: r.file_size.map(|n| n as u32),
                 file_id: r.file_id,
                 voice: r.voice,
+                heard_at_ms: r.heard_at_ms,
             })
         })
     }

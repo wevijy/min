@@ -155,7 +155,9 @@ pub struct HistoryItem {
     pub read_at_ms: Option<i64>,
     /// TASK-426 (v60): when the peer's "heard" receipt for this voice note
     /// of ours was applied (`outbox.heard_at_ms`). `None` on a voice of
-    /// ours ⇒ the bubble shows the "not heard" dot. Inbox rows: always `None`.
+    /// ours ⇒ the bubble shows the "not heard" dot. TASK-446, inbox rows:
+    /// when the user first started the peer's voice note here
+    /// (`inbox.heard_at_ms`); `None` on a voice ⇒ the dot, too.
     pub heard_at_ms: Option<i64>,
     /// MSGR-REACT (v9): sender-set LXMF wire timestamp (seconds, f64) —
     /// the row identifier for wire reactions. The UI passes it to `send_reaction`

@@ -27,6 +27,51 @@ fn file_store_sets_busy_timeout() {
     let _ = std::fs::remove_file(&tmp);
 }
 
+/// TASK-448: a second connection to the same file (an FFI call beside the
+/// node) holds a write; it commits after a short while. A CAS save of a
+/// ratchet or a group state waits it out under `busy_timeout`. It used to
+/// fail at once with "database is locked": a deferred transaction that has
+/// read already gets SQLITE_BUSY on its first write without the busy
+/// handler, so the timeout never applied.
+#[test]
+fn cas_saves_wait_out_a_write_held_by_another_connection() {
+    let tmp = tempdir_path();
+    let _ = std::fs::remove_file(&tmp);
+    let mut store = Store::open(&tmp, None).expect("open");
+    let v1 = store
+        .mls_state_save_cas(b"pk", b"a", 0, None)
+        .expect("first");
+    let g1 = store
+        .mls_group_save_cas(b"gid", b"pk", b"a", 0, false, 0)
+        .expect("first group");
+    let hold_write = || {
+        let holder = rusqlite::Connection::open(&tmp).expect("second connection");
+        holder
+            .execute_batch("BEGIN IMMEDIATE; UPDATE schema_version SET version = version;")
+            .expect("the second connection holds the write");
+        std::thread::spawn(move || {
+            // A plain OS thread, no runtime to block: it only holds the lock a while.
+            #[allow(clippy::disallowed_methods)]
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            holder.execute_batch("COMMIT;").expect("commit");
+        })
+    };
+
+    let held = hold_write();
+    let ratchet = store.mls_state_save_cas(b"pk", b"b", v1, None);
+    held.join().unwrap();
+    let held = hold_write();
+    let group = store.mls_group_save_cas(b"gid", b"pk", b"b", 1, false, g1);
+    held.join().unwrap();
+    drop(store);
+    let _ = std::fs::remove_file(&tmp);
+
+    assert!(
+        matches!((&ratchet, &group), (Ok(2), Ok(2))),
+        "both states wait, then land: ratchet {ratchet:?}, group {group:?}"
+    );
+}
+
 #[test]
 fn sec6_journal_mode_delete_no_persistent_wal() {
     // SEC-6: mode = delete, and NO `messages.db-wal` sidecar

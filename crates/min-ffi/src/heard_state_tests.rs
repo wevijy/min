@@ -86,3 +86,30 @@ fn a_voice_first_heard_with_receipts_off_is_never_reported() {
         "turning receipts on reported an old listen: {on_later:?}"
     );
 }
+
+/// TASK-446: the history tells an incoming voice not heard yet from one
+/// heard, so the "not heard" dot survives a restart and goes for good once
+/// the voice is started.
+#[test]
+fn history_names_an_incoming_voice_heard_once_it_is_started() {
+    let dir = scene_dir("history");
+    let open = || NodeApi::new(dir.to_string_lossy().into_owned(), None).expect("NodeApi");
+    let heard = |api: &NodeApi| {
+        let items = api.history("alice".into(), 10).expect("history");
+        let voices: Vec<_> = items.iter().filter(|i| !i.mine && i.voice).collect();
+        assert_eq!(voices.len(), 1, "the scene: one incoming voice");
+        voices[0].heard_at_ms
+    };
+    let api = open();
+    receive_voice(&api);
+    let before = heard(&api);
+    let started = play(&dir, false);
+    let after = heard(&open());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        started.is_ok(),
+        "the scene: the start is marked: {started:?}"
+    );
+    assert_eq!(before, None, "a voice not started yet is not heard");
+    assert!(after.is_some(), "the start is in the history: {after:?}");
+}

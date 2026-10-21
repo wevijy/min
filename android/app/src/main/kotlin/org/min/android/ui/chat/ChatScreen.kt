@@ -461,12 +461,17 @@ fun ChatScreen(
                         onJoinChannel = { link -> nodeVm.channels.introduceChannel(link) },
                         onOpenChannel = onOpenChannel,
                         voiceChat = voiceChat,
-                        // TASK-426: the dot follows the read ✓✓ (the same
-                        // setting); the Saved chat has no listener.
+                        // TASK-426: the dot on ours follows the read ✓✓ (the
+                        // same setting); TASK-446: the dot on theirs is the
+                        // user's own and goes on the start. The Saved chat
+                        // has no listener.
                         voiceUnheard = !isSaved &&
                             showsUnheardDot(msg, iface.showRead && MinApp.from(ctx).sendReadReceipts),
                         onVoiceStarted = msg.lxmfTimestampF64?.takeIf { !msg.mine && !isSaved }?.let { ts ->
-                            { nodeVm.signals.onVoiceStarted(peerHashHex, ts) }
+                            {
+                                nodeVm.messaging.markVoiceHeardHere(peerHashHex, ts)
+                                nodeVm.signals.onVoiceStarted(peerHashHex, ts)
+                            }
                         },
                         onOpenImage = { bytes -> viewer.openImage(bytes, mediaOrigin(msg, peerName, youLabel)) },
                         fileRef = msg.fileIdHex?.let { id ->

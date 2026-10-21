@@ -671,6 +671,20 @@ class MessageActions internal constructor(
         publish()
     }
 
+    /**
+     * TASK-446: the user started the voice note of [peerHashHex] stamped
+     * [voiceTsF64]; its "not heard" dot goes now. The store's mark is
+     * [PeerSignals.onVoiceStarted]'s, and the history reads it on restart.
+     * Main only (PROD-ANDROID-CONC), as every msgMap mutation.
+     */
+    fun markVoiceHeardHere(peerHashHex: String, voiceTsF64: Double) {
+        val list = msgMap[peerHashHex] ?: return
+        val updated = NodeStateReducer.markVoiceHeardHere(list, voiceTsF64, System.currentTimeMillis())
+        if (updated === list) return
+        msgMap[peerHashHex] = updated.toMutableList()
+        publish()
+    }
+
     private companion object {
         // MSGR-SEARCH: cap on the number of global search matches (freshest first).
         const val SEARCH_LIMIT = 200u
