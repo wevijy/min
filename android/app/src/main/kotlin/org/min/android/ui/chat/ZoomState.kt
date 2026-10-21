@@ -104,6 +104,10 @@ class ZoomState {
     fun shouldDismiss(thresholdPx: Float): Boolean = abs(dismissDrag) > thresholdPx
 
     private fun clamp(o: Offset, s: Float): Offset {
+        // A NaN passes `coerceIn` and draws nothing, for good: every later
+        // target is interpolated from it. The gesture loop no longer sends
+        // one (`follow`); this is the second line.
+        if (!o.x.isFinite() || !o.y.isFinite()) return Offset.Zero
         val maxX = max(0f, (fitted.width * s - viewport.width) / 2f)
         val maxY = max(0f, (fitted.height * s - viewport.height) / 2f)
         // `+ 0f` turns -0.0 into 0.0: Offset compares its packed bits, and a

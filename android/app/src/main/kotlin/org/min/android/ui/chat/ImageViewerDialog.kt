@@ -39,8 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -275,16 +277,32 @@ private suspend fun PointerInputScope.zoomPanAndDismiss(zoom: ZoomState, onRelea
                     panTravel.getDistance() > viewConfiguration.touchSlop
             }
             if (pastSlop) {
-                val fingers = event.changes.count { it.pressed }
-                if (fingers > 1 || zoom.zoomed) {
-                    zoom.transform(event.calculateCentroid(useCurrent = false), pan, step)
-                } else {
-                    zoom.drag(pan.y)
-                }
+                zoom.follow(event)
                 event.changes.forEach { if (it.positionChanged()) it.consume() }
             }
         } while (event.changes.any { it.pressed })
         onRelease()
+    }
+}
+
+/**
+ * One event of a gesture past the touch slop: two fingers, or one on a
+ * zoomed picture, zoom and pan; one finger at fit drags toward closing.
+ *
+ * The lift of the last finger moves nothing. Compose has no centroid for it
+ * (no pointer was down both before and after: `Offset.Unspecified`, NaN), and
+ * fed to [ZoomState.transform] that NaN became the pan: the picture went
+ * black, and stayed black, since every later target is interpolated from it
+ * (`ZoomGestureTest`).
+ */
+internal fun ZoomState.follow(event: PointerEvent) {
+    val centroid = event.calculateCentroid(useCurrent = false)
+    if (!centroid.isSpecified) return
+    val fingers = event.changes.count { it.pressed }
+    if (fingers > 1 || zoomed) {
+        transform(centroid, event.calculatePan(), event.calculateZoom())
+    } else {
+        drag(event.calculatePan().y)
     }
 }
 

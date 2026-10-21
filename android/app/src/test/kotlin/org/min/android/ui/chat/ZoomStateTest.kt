@@ -123,4 +123,18 @@ class ZoomStateTest {
         val b = ZoomTarget(3f, Offset(-200f, 100f))
         assertEquals(ZoomTarget(2f, Offset(-100f, 50f)), a.lerp(b, 0.5f))
     }
+
+    /**
+     * Second line behind `ZoomState.follow` (`ZoomGestureTest`): a pan or a
+     * centroid that is not a number never becomes the picture's offset.
+     */
+    @Test
+    fun a_step_without_a_centroid_leaves_the_picture_on_screen() {
+        val s = state()
+        s.transform(center, Offset.Zero, zoom = 2f)
+        s.transform(Offset.Unspecified, Offset.Zero, zoom = 1f)
+        assertTrue("offset ${s.offset}", s.offset.x.isFinite() && s.offset.y.isFinite())
+        s.snapTo(ZoomTarget(2f, Offset(Float.NaN, 0f)))
+        assertTrue("offset ${s.offset}", s.offset.x.isFinite() && s.offset.y.isFinite())
+    }
 }
