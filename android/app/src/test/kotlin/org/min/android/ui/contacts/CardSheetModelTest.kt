@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.ui.nfc.CardSource
 import org.min.android.ui.nfc.NfcNotice
 import org.min.android.uri.IntroUri
 
@@ -78,6 +79,28 @@ class CardSheetModelTest {
         val (added, confirmed) = run(asking, CardSheetEvent.ConfirmLink, CardSheetEvent.ConfirmLink)
         assertEquals(CardLink.Added(link, "Bob", bob), added.link)
         assertEquals("added once, on the confirm", listOf(CardSheetEffect.AddContact(bob)), confirmed)
+    }
+
+    @Test
+    fun a_pasted_link_gets_no_chat_row_before_the_confirm() {
+        val (asking, imported) = run(
+            CardSheetState(CardSheetMode.SCAN),
+            CardSheetEvent.Paste(link),
+            CardSheetEvent.LinkRead("Bob", bob),
+            CardSheetEvent.CardImported(bob, CardSource.LINK),
+        )
+        assertEquals("the import itself seeds nothing", listOf(CardSheetEffect.ImportLink(link)), imported)
+
+        val (_, confirmed) = run(asking, CardSheetEvent.ConfirmLink)
+        assertEquals(listOf(CardSheetEffect.AddContact(bob)), confirmed)
+    }
+
+    @Test
+    fun a_card_by_camera_or_tap_gets_its_chat_row_on_import() {
+        for (source in listOf(CardSource.CAMERA, CardSource.NFC)) {
+            val (_, effects) = run(CardSheetState(CardSheetMode.SCAN), CardSheetEvent.CardImported(bob, source))
+            assertEquals(source.name, listOf(CardSheetEffect.SeedChat(bob, source)), effects)
+        }
     }
 
     @Test

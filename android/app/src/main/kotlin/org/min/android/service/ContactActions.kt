@@ -52,8 +52,8 @@ class ContactActions internal constructor(
      * the contact gets its chat row now. The name goes through [nameFor], so
      * an alias the user already set wins over the card's label. TASK-396:
      * what else the import writes depends on [source]
-     * ([recordIntroducedContact]); a link gets the row only, until the user
-     * confirms with [addContact].
+     * ([recordIntroducedContact]); a link gets the row only, and only once
+     * the user confirms "Add …?" (TASK-414), together with [addContact].
      */
     fun addIntroducedChat(hash: String, source: CardSource) {
         if (recordIntroducedContact(contactStore, hash, source)) _verifyRev.value++

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.contacts
 
+import org.min.android.ui.nfc.CardSource
 import org.min.android.ui.nfc.NfcNotice
 import org.min.android.uri.IntroUri
 
@@ -57,6 +58,9 @@ internal sealed interface CardSheetEvent {
     data class LinkRefused(val reason: NfcNotice) : CardSheetEvent
     data object ClearLink : CardSheetEvent
     data object ConfirmLink : CardSheetEvent
+
+    /** `intro_card_import` took a card in, by any carrier. */
+    data class CardImported(val hash: String, val source: CardSource) : CardSheetEvent
 }
 
 /** What the host does after a step; the model itself touches nothing. */
@@ -64,6 +68,9 @@ internal sealed interface CardSheetEffect {
     data object Close : CardSheetEffect
     data class ImportLink(val raw: String) : CardSheetEffect
     data class AddContact(val hash: String) : CardSheetEffect
+
+    /** The imported card's chat row goes into the feed now. */
+    data class SeedChat(val hash: String, val source: CardSource) : CardSheetEffect
 }
 
 internal data class CardSheetStep(val state: CardSheetState, val effect: CardSheetEffect? = null)
@@ -108,6 +115,13 @@ internal fun reduce(state: CardSheetState, event: CardSheetEvent): CardSheetStep
                 )
             } else {
                 CardSheetStep(state)
+            }
+        // A link can come from anyone: its chat row waits for "Add …?" (AddContact).
+        is CardSheetEvent.CardImported ->
+            if (event.source == CardSource.LINK) {
+                CardSheetStep(state)
+            } else {
+                CardSheetStep(state, CardSheetEffect.SeedChat(event.hash, event.source))
             }
     }
 }

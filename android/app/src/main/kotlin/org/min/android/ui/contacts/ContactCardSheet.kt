@@ -58,7 +58,7 @@ enum class CardSheetMode { SHOW, SCAN }
  *
  * [onCardImported] gets the address and how the card came (the host decides
  * what that may write). A pasted [link] (or one opened as `min://intro`)
- * reaches the contact list only through [onAddContact], after "Add …?".
+ * reaches the chat list and the contact list only after "Add …?".
  */
 @Composable
 internal fun ContactCardSheet(
@@ -85,13 +85,18 @@ internal fun ContactCardSheet(
         when (val effect = step.effect) {
             CardSheetEffect.Close -> close()
             is CardSheetEffect.ImportLink -> vm.importLink(effect.raw)
-            is CardSheetEffect.AddContact -> onAddContact(effect.hash)
+            is CardSheetEffect.AddContact -> {
+                // A pasted link's chat row waits for this confirm, not for the import.
+                onCardImported(effect.hash, CardSource.LINK)
+                onAddContact(effect.hash)
+            }
+            is CardSheetEffect.SeedChat -> onCardImported(effect.hash, effect.source)
             null -> Unit
         }
     }
     val added = ui.notice as? NfcNotice.Added
     LaunchedEffect(added) {
-        added?.let { onCardImported(it.hashHex, it.source) }
+        added?.let { dispatch(CardSheetEvent.CardImported(it.hashHex, it.source)) }
     }
     // A pasted link is answered through the same notice as every carrier.
     LaunchedEffect(ui.notice) {
