@@ -1239,6 +1239,7 @@ pub async fn node_loop<T: Transport>(
             ack_flush_at: None,
             wire_clock: Default::default(),
             read_receipts_owed: HashMap::new(),
+            heard_receipts_owed: HashMap::new(),
         },
         device: DeviceState {
             background_delivery,

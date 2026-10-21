@@ -56,6 +56,8 @@ internal fun mergeHistory(
                 replyTo = h.replyTo?.let { ReplyTarget(it.lxmfTimestampF64, it.mine) },
                 // MSGR-READ (v8): "read" survives a restart.
                 readAtMs = h.readAtMs,
+                // TASK-426 (v60): "heard" survives a restart.
+                heardAtMs = h.heardAtMs,
                 // MSGR-REACT (v9): identifier for the wire react +
                 // persisted slots survive a restart.
                 lxmfTimestampF64 = h.lxmfTimestampF64,

@@ -1233,6 +1233,9 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         } => (Band::Droppable, "FileUpload"),
         NodeEvent::FileUpload { .. } => (Band::Reliable, "FileUpload"),
         NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
+        // TASK-426: the bubble's last word on a sent voice, one per voice;
+        // nothing redraws its dot until the history reloads.
+        NodeEvent::HeardReceiptApplied { .. } => (Band::Reliable, "HeardReceiptApplied"),
         // Reliable (TASK-419): the only carrier of the key the UI matches
         // reactions and deletion on for a fresh own message; nothing asks for
         // it again until the history reloads. One per own send.

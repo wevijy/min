@@ -197,6 +197,26 @@ class PeerSignals internal constructor(
     /** TASK-418: a message from [peerHashHex] arrived; acknowledged if its chat is on screen. */
     internal fun onMessageReceived(peerHashHex: String) = readReceipts.onMessageReceived(peerHashHex)
 
+    // TASK-426: when a "heard" receipt goes; the same "Read receipts" setting is its gate.
+    private val heardReceipts = HeardReceiptTrigger(enabled = { app.sendReadReceipts }, send = ::sendHeardReceipt)
+
+    /** TASK-426: the user started the peer's voice note stamped [voiceTsF64]. */
+    fun onVoiceStarted(peerHashHex: String, voiceTsF64: Double) =
+        heardReceipts.onVoiceStarted(peerHashHex, voiceTsF64)
+
+    /**
+     * TASK-426: tell the peer its voice note [voiceTsF64] was heard
+     * (`min:heard`); the core owes it until the peer's announce if the peer
+     * is away. [heardReceipts] decides when.
+     */
+    private fun sendHeardReceipt(peerHashHex: String, voiceTsF64: Double) {
+        val binder = AppContainer.binder.value ?: return
+        // PROD-ANDROID-CONC: metadata fire-and-forget UniFFI call → IO.
+        scope.launchFfi("sendHeardReceipt") {
+            binder.nodeRepository.sendHeardReceipt(peerHashHex, voiceTsF64)
+        }
+    }
+
     /**
      * TASK-427: mark the chat with the peer read in the store and, with [receipt],
      * send the peer a read receipt (MSGR-READ; [readReceipts] decides when).

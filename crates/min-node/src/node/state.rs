@@ -159,6 +159,10 @@ pub(super) struct DeliveryState {
     /// next announce. A read receipt has no ACK and no retry; one sent with
     /// no path, or to a peer out of reach, goes again when the peer is back.
     pub(super) read_receipts_owed: HashMap<[u8; ADDRESS_LEN], f64>,
+    /// TASK-426: the stamps of the peer's voice notes this node said it
+    /// heard, until the peer's next announce — as [`Self::read_receipts_owed`],
+    /// but a list: each voice is named, none covers another.
+    pub(super) heard_receipts_owed: HashMap<[u8; ADDRESS_LEN], Vec<f64>>,
 }
 
 /// TASK-379: one step of [`WireClock`], the clock's own resolution.

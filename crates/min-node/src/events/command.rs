@@ -424,6 +424,17 @@ pub enum NodeCommand {
         /// The read cursor: an LXMF wire timestamp, Unix seconds.
         read_to_f64: f64,
     },
+    /// TASK-426: the user started the peer's voice note with this LXMF
+    /// stamp; tell the peer it was heard (`min:heard`). Owed until the
+    /// peer's next announce, as [`Self::SendReadReceipt`] (TASK-418); every
+    /// stamp owed to the peer goes in the same receipt. Whether to send at
+    /// all (the "Read receipts" setting) is the caller's decision.
+    SendHeardReceipt {
+        /// The peer whose voice note was started.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The voice note's LXMF timestamp, Unix seconds.
+        voice_ts_f64: f64,
+    },
     /// MSGR-REACT: send an emoji reaction to the peer (an empty-content LXMF
     /// meta-msg with `fields[0xFD]={"min:react_t": ts, "min:react_e":
     /// emoji}`). `target_ts_f64` identifies the message by its

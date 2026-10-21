@@ -384,6 +384,8 @@
     <string name="voice_now_playing_line">Voice message · %1$s</string>
     <string name="voice_stop">Stop</string>
     <string name="voice_open_chat">Open the chat</string>
+    <!-- TASK-426: the dot on our voice note the peer has not started. -->
+    <string name="voice_unheard">Not heard yet</string>
     <!-- MSGR-APPLOCK: lock screen (honest: PIN = deterrent over SEC-1,
          no recovery; reset removes the lock, messages stay intact) -->
     <string name="applock_enter_pin">Enter PIN</string>

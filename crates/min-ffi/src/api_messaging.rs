@@ -575,6 +575,24 @@ impl NodeApi {
         .await
     }
 
+    /// TASK-426: the user started the peer's voice note with LXMF stamp
+    /// `voice_ts_f64` (`HistoryItem.lxmf_timestamp_f64`); the peer is told
+    /// it was heard (`min:heard`), owed until its announce if it is away.
+    /// The UI calls it only with the "Read receipts" setting on, once per
+    /// voice: the setting is the caller's gate, as for [`Self::mark_chat_read`].
+    pub async fn send_heard_receipt(
+        &self,
+        peer_hash_hex: String,
+        voice_ts_f64: f64,
+    ) -> Result<(), FfiError> {
+        let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        self.dispatch_command(CoreCommand::SendHeardReceipt {
+            peer_hash,
+            voice_ts_f64,
+        })
+        .await
+    }
+
     /// MSGR-TYPING (meta-LXMF): ping the peer with a typing marker. Send-side
     /// debounce ≥5s between sends is controlled by the UI (Android side);
     /// here it is fire-and-forget HIT-only. The receiver sees it → 8s indicator.

@@ -416,6 +416,18 @@ pub enum NodeEvent {
         /// Number of outbox rows marked read.
         count: u64,
     },
+    /// TASK-426: an incoming "heard" receipt was applied — the UI clears the
+    /// dot on our voice notes to `peer_hash` whose LXMF stamp is in `heard`.
+    /// `count` = the rows newly marked (0 = all were marked before, or none
+    /// is a voice of ours).
+    HeardReceiptApplied {
+        /// The peer that started our voice notes.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// The LXMF stamps of the voice notes it started, Unix seconds.
+        heard: Vec<f64>,
+        /// Number of outbox rows marked heard.
+        count: u64,
+    },
     /// MSGR-REACT (fresh-outbox-ts fix): emitted right after
     /// The `outbox_set_lxmf_timestamp` setter — tells the UI the Rust-exact wire
     /// timestamp of a freshly sent outbox row (the UI itself does not know it; its

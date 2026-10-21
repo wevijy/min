@@ -26,6 +26,10 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             apply_incoming_file_got(clock, tx, store, lxmf.source_hash, file_id);
             return;
         }
+        if !lxmf.heard.is_empty() {
+            apply_incoming_heard(clock, tx, store, lxmf.source_hash, lxmf.heard);
+            return;
+        }
         if let Some(read_to_f64) = lxmf.read_to {
             let now = clock.unix_ms_i64();
             match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
@@ -450,6 +454,28 @@ pub(super) fn apply_incoming_file_got(
             "TASK-338: \"downloaded\" for a file not sent to this peer, or again — ignored",
         ),
         Err(e) => warn!(error = %e, "TASK-338: file_ack_record failed"),
+    }
+}
+
+/// TASK-426: the peer started our voice notes with these stamps. Only the
+/// chat with the source is touched: the store matches rows to that peer.
+pub(super) fn apply_incoming_heard(
+    clock: Clock,
+    tx: &Option<EventSink>,
+    store: &min_store::Store,
+    peer_hash: [u8; ADDRESS_LEN],
+    heard: Vec<f64>,
+) {
+    match store.outbox_mark_heard(peer_hash, &heard, clock.unix_ms_i64()) {
+        Ok(count) => emit(
+            tx,
+            NodeEvent::HeardReceiptApplied {
+                peer_hash,
+                heard,
+                count,
+            },
+        ),
+        Err(e) => warn!(error = %e, "TASK-426: outbox_mark_heard failed (heard-receipt drop)"),
     }
 }
 

@@ -168,6 +168,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             ack_flush_at: None,
             wire_clock: Default::default(),
             read_receipts_owed: HashMap::new(),
+            heard_receipts_owed: HashMap::new(),
         },
         device: crate::node::DeviceState {
             background_delivery: false,

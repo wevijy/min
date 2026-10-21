@@ -15,11 +15,15 @@ class FakeVoiceEngine : VoiceEngine {
     var stops = 0
     val seeks = mutableListOf<Long>()
 
+    /** Set ⇒ [start] throws it, as a clip the decoder refuses. */
+    var startFails: Throwable? = null
+
     override fun listen(listener: VoiceEngine.Listener) {
         this.listener = listener
     }
 
     override fun start(bytes: ByteArray, fromMs: Long) {
+        startFails?.let { throw it }
         loaded = bytes
         position = fromMs
         playing = true

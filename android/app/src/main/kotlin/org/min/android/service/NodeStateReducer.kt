@@ -303,6 +303,25 @@ object NodeStateReducer {
     }
 
     /**
+     * TASK-426: the peer started our voice notes stamped [heard]; mark those
+     * rows heard at [nowMs]. Only our voice notes not marked yet, each by its
+     * own stamp (epsilon 1e-9, as [indexOfTimestamp]): the receipt names
+     * voices, it is no cursor. The original instance if nothing was marked.
+     */
+    fun applyHeardReceipt(list: List<ChatMsg>, heard: List<Double>, nowMs: Long): List<ChatMsg> {
+        var out: MutableList<ChatMsg>? = null
+        for (i in list.indices) {
+            val m = list[i]
+            val ts = m.lxmfTimestampF64 ?: continue
+            if (!m.mine || !m.voice || m.heardAtMs != null) continue
+            if (heard.none { kotlin.math.abs(it - ts) < 1e-9 }) continue
+            val dst = out ?: list.toMutableList().also { out = it }
+            dst[i] = m.copy(heardAtMs = nowMs)
+        }
+        return out ?: list
+    }
+
+    /**
      * MSGR-EDITDEL: apply an edit to the message with `lxmfTimestampF64 == targetTsF64`
      * (epsilon 1e-9, as in REACT). Target not found — the original list.
      */

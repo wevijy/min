@@ -91,6 +91,10 @@ data class ChatMsg(
     // blue ✓✓ "read". Inbox messages are always null (they do not show a
     // receipt on the recipient's side).
     val readAtMs: Long? = null,
+    // TASK-426 (v60): the wall-clock moment the peer's "heard" receipt for
+    // this voice note of ours was applied (outbox.heard_at_ms). `null` on our
+    // voice ⇒ the "not heard" dot. Inbox rows: always null.
+    val heardAtMs: Long? = null,
     // MSGR-REACT (v9): the sender-set LXMF wire timestamp — an identifier for
     // wire reactions. PeerSignals.react passes it to send_reaction as
     // target_ts. `null` = legacy / pre-v8 row (long press → React is

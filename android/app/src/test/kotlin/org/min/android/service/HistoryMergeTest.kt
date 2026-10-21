@@ -41,6 +41,7 @@ class HistoryMergeTest {
             replyQuote = null,
             replyTo = null,
             readAtMs = null,
+            heardAtMs = null,
             lxmfTimestampF64 = lxmfTs,
             reactionMineEmoji = null,
             reactionTheirsEmoji = null,
