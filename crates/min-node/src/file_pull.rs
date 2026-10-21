@@ -298,6 +298,19 @@ impl FilePulls {
         self.by_link.contains_key(link_id)
     }
 
+    /// TASK-421: whether a Resource that completed on `link_id` is the
+    /// pull's business: the Link carries a pull and the Resource's header
+    /// names the pulled file. A pull rides the chat Link (TASK-349), so a
+    /// long text or a picture completes there too; it names no file and
+    /// goes where it would go on any Link. An answer for the pulled file is
+    /// the pull's whether asked or not, and [`Self::take_answer`] decides.
+    pub fn claims(&self, link_id: &[u8; LINK_ID_LEN], raw: &[u8]) -> bool {
+        self.by_link
+            .get(link_id)
+            .zip(decode_segment(raw))
+            .is_some_and(|(pull, (file_id, _, _))| file_id == pull.file_id)
+    }
+
     /// Bind a Resource that completed on `link_id` to its request. A match
     /// clears the question: a second copy of the same answer is unasked.
     pub fn take_answer<'a>(&mut self, link_id: &[u8; LINK_ID_LEN], raw: &'a [u8]) -> Answer<'a> {

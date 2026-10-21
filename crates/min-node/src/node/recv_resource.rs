@@ -261,8 +261,10 @@ pub(super) async fn on_resource_data<T: Transport>(
             "Receiver gave up on the transfer",
         );
     }
-    // TASK-333: a Link of this node's file pull carries its segments and
-    // nothing else; one that answers no request is refused there.
+    // TASK-333: an answer for the file this node pulls on the Link is the
+    // pull's; one that answers no request is refused there. TASK-421: the
+    // pull rides the chat Link, so whatever else completes on it — a long
+    // text, a picture — goes on as on any Link.
     let completed = match r.completed_lxmf.take() {
         // TASK-336: on a propagation node, the segment an upload was told
         // to send.
@@ -271,7 +273,7 @@ pub(super) async fn on_resource_data<T: Transport>(
             super::pn_files::on_segment(link_id, raw, clock, state).await;
             None
         }
-        Some(raw) if state.file_pulls.carries(&link_id) => {
+        Some(raw) if state.file_pulls.claims(&link_id, &raw) => {
             send_completion_proof(link_id, completion_proof.take(), transport).await;
             super::file_pull::on_answer(link_id, raw, me, clock, transport, events_tx, state).await;
             None

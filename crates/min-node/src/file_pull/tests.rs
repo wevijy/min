@@ -123,6 +123,33 @@ fn an_answer_binds_to_the_outstanding_request_only() {
     );
 }
 
+/// TASK-421: the pull rides the chat Link, and only an answer for its file
+/// is its business; a text that completes on the same Link is not.
+#[test]
+fn a_pull_claims_its_files_answers_only() {
+    let now = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, now);
+    let text = crate::ratchet_session::wrap_secure_resource(&[0xAB; 300]);
+    let cases = [
+        ("asked segment", LINK, encode_segment(&ID, 3, b"x"), true),
+        ("unasked segment", LINK, encode_segment(&ID, 9, b"x"), true),
+        (
+            "another file",
+            LINK,
+            encode_segment(&[0xF2; FILE_ID_LEN], 3, b"x"),
+            false,
+        ),
+        ("a text on the Link", LINK, text.clone(), false),
+        ("shorter than a header", LINK, vec![0; 5], false),
+        ("a Link with no pull", [0x99; LINK_ID_LEN], text, false),
+    ];
+    for (what, link, raw, claimed) in &cases {
+        assert_eq!(pulls.claims(link, raw), *claimed, "{what}");
+    }
+    assert_eq!(cases.len(), 6, "execution note: every case ran");
+}
+
 #[test]
 fn the_cap_the_retry_pause_and_the_stall() {
     let t0 = Instant::now();

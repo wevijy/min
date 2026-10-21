@@ -255,16 +255,44 @@ pub(super) async fn send_read_receipt<T: Transport>(
         events_tx,
         ..
     } = cx;
-    // MSGR-READ: empty-content LXMF read receipt. HIT-only (no
-    // path ⇒ silent drop; the volatile cursor goes stale faster than
-    // propagation delivery). We do NOT insert into outbox (a meta message,
-    // statusless — the UI does not see it) and do NOT wait for PROOF.
+    // TASK-418: owed until the peer's next announce, which sends it again
+    // if the peer was away or had no path (`recv_announce`).
+    state
+        .delivery
+        .read_receipts_owed
+        .insert(peer_hash, read_to_f64);
+    push_read_receipt(
+        clock,
+        me,
+        transport,
+        events_tx,
+        state,
+        peer_hash,
+        read_to_f64,
+    )
+    .await;
+}
+
+/// MSGR-READ: one empty-content LXMF read receipt to `peer_hash`, on the
+/// path this node holds. No path: nothing goes (the cursor goes stale
+/// faster than propagation delivery); TASK-418: the cursor stays owed and
+/// the peer's announce sends it. Not in the outbox (a meta message, no
+/// status for the UI) and no PROOF is awaited.
+pub(in crate::node) async fn push_read_receipt<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    peer_hash: [u8; ADDRESS_LEN],
+    read_to_f64: f64,
+) {
     let path_entry = match state.paths.path_table.get(&peer_hash) {
         Some(p) => p,
         None => {
             tracing::debug!(
                 peer = %hex::encode(peer_hash),
-                "SendReadReceipt: no path — silent drop",
+                "SendReadReceipt: no path — owed until the peer's announce",
             );
             return;
         }
