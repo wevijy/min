@@ -8,3 +8,12 @@
 -- receipt came is no secret beside the stamp it names.
 
 ALTER TABLE outbox ADD COLUMN heard_at_ms INTEGER;
+
+-- Our voice notes sent before this version could never be reported heard:
+-- NULL there is "unknown", not "not heard", and would put the dot on every
+-- old voice of the history. They are marked; a voice sent from now on
+-- starts NULL. The value is the row's own send time, not the moment of the
+-- migration: nothing reads it but the NULL test, and the send time keeps
+-- the migration free of a wall clock, so it marks the same rows the same
+-- way on every device and in every replay.
+UPDATE outbox SET heard_at_ms = created_at_ms WHERE voice = 1;
