@@ -145,3 +145,24 @@ data class ChatPreview(
     val lastMs: Long,
     val unread: Int,
 )
+
+/**
+ * TASK-415: the chat list's line for a message — its text, else what it
+ * carries. A voice note goes by the sender's mark ([ChatMsg.voice]), as its
+ * bubble does, not by its file name: the generated "voice_<ts>.ogg" says
+ * nothing. [voiceLabel] is "Voice message" in the user's language.
+ */
+internal fun chatPreviewText(
+    text: String,
+    image: Boolean,
+    fileName: String?,
+    voice: Boolean,
+    voiceLabel: String,
+): String = text.ifBlank {
+    when {
+        voice -> "🎤 $voiceLabel"
+        image -> "📷 Image"
+        fileName != null -> "📎 $fileName"
+        else -> ""
+    }
+}
