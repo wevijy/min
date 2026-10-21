@@ -64,8 +64,9 @@ pub enum PartOutcome {
     NoMatch,
     /// The part was accepted (matched), the window is not exhausted yet — wait.
     InFlight,
-    /// The window is exhausted (`outstanding_parts==0`) — the driver must
-    /// call [`ResourceReceiver::take_request`] and send a REQ.
+    /// The window is exhausted (`outstanding_parts==0`), or its last part
+    /// came in with holes before it (TASK-437) — the driver must call
+    /// [`ResourceReceiver::take_request`] and send a REQ.
     NeedRequest,
     /// All parts received — the driver calls [`ResourceReceiver::assemble`].
     ReadyToAssemble,
@@ -270,6 +271,10 @@ pub struct ResourceReceiver {
     /// `very_slow_rate_rounds` (`:920-924`) — rounds below [`RATE_VERY_SLOW`];
     /// at [`VERY_SLOW_RATE_THRESHOLD`] the ceiling → [`WINDOW_MAX_VERY_SLOW`].
     very_slow_rate_rounds: usize,
+    /// TASK-437: the highest part index the last REQ asked for. The sender
+    /// answers a REQ with its parts in index order (`ResourceSender::on_request`),
+    /// so once this one is in, a part of the round still missing was lost.
+    round_last: Option<usize>,
 }
 
 impl ResourceReceiver {
@@ -337,6 +342,7 @@ impl ResourceReceiver {
             rtt_rxd_bytes_at_part_req: 0,
             fast_rate_rounds: 0,
             very_slow_rate_rounds: 0,
+            round_last: None,
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -450,6 +456,7 @@ impl ResourceReceiver {
         self.req_sent = now;
         self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes;
         self.outstanding_parts = 0;
+        self.round_last = None;
         let mut exhausted = HASHMAP_IS_NOT_EXHAUSTED;
         let mut requested_hashes: Vec<u8> = Vec::new();
 
@@ -464,6 +471,7 @@ impl ResourceReceiver {
                     Some(ph) => {
                         requested_hashes.extend_from_slice(&ph);
                         self.outstanding_parts += 1;
+                        self.round_last = Some(pn);
                         i += 1;
                     }
                     None => exhausted = HASHMAP_IS_EXHAUSTED,
@@ -594,6 +602,16 @@ impl ResourceReceiver {
                 }
             }
             self.rate_adapt_window_max(now); // :905-924
+            PartOutcome::NeedRequest
+        } else if self.round_last == Some(idx) && !self.waiting_for_hmu {
+            // TASK-437: the round's last part is in and some before it are
+            // not: lost, not late (the sender sends a round in index order).
+            // Waiting for the part timeout here is what kept a pull on a
+            // lossy BLE link idle most of its time; the hole is asked again
+            // now, and the window pays for the loss as on the timeout path.
+            // Deliberate deviation from RNS, which waits for the timeout.
+            self.round_last = None;
+            self.shrink_window_on_loss();
             PartOutcome::NeedRequest
         } else {
             PartOutcome::InFlight

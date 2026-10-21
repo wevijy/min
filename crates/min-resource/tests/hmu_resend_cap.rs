@@ -568,6 +568,13 @@ fn heavy_random_loss_stays_under_the_hmu_resend_cap() {
 /// A knock goes out only in a silent `AWAITING_PROOF` window, and the floor
 /// signal changes nothing but what counts as silence; every delivery and part
 /// serve is unchanged.
+///
+/// TASK-437, the early re-request (a round's last part in, a hole before it):
+/// at 20% two part serves more and two knocks fewer (66 095 → 66 097,
+/// 72 → 70), at 10% one part serve fewer and 47 → 30 knocks: the last
+/// part of the resource no longer waits a part timeout behind a hole, so the
+/// sender spends fewer silent windows awaiting the proof. Deliveries, sender
+/// failures and HMU serves are unchanged.
 #[test]
 fn lighter_random_loss_delivers_everything() {
     assert_eq!(
@@ -576,10 +583,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 8,
-            part_serves: 66_095,
+            part_serves: 66_097,
             max_hmu_serves: 5,
             hmu_serves: 767,
-            knocks: 72,
+            knocks: 70,
         },
         "sweep at 20% loss"
     );
@@ -589,10 +596,10 @@ fn lighter_random_loss_delivers_everything() {
             completed: 200,
             sender_failed: 0,
             max_part_serves: 6,
-            part_serves: 55_269,
+            part_serves: 55_268,
             max_hmu_serves: 3,
             hmu_serves: 663,
-            knocks: 47,
+            knocks: 30,
         },
         "sweep at 10% loss"
     );
@@ -645,7 +652,9 @@ fn a_receiver_whose_floor_rises_is_not_abandoned_by_the_sender() {
     );
     assert_eq!(
         (run.part_serves.as_slice(), reqs, run.windows),
-        (&[2, 5, 6, 1, 1, 1, 1, 1][..], 23, 23),
+        // TASK-437: 23 windows before the early re-request; the same REQs
+        // and serves now take one window less.
+        (&[2, 5, 6, 1, 1, 1, 1, 1][..], 23, 22),
         "proof of execution: the script ran as designed"
     );
 }
