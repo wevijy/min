@@ -489,6 +489,11 @@ fun ChatScreen(
                                     modifier = chipModifier,
                                 )
                             }
+                        } ?: msg.takeIf { it.preparing }?.let { m ->
+                            // TASK-442: the bubble shows before the core has sealed the file.
+                            { chipModifier ->
+                                PreparingFileChip(m.fileName.orEmpty(), (m.fileSize ?: 0).toLong(), chipModifier)
+                            }
                         },
                         onReply = {
                             pendingReply = PendingReply(msg.text, msg.asReplyTarget())

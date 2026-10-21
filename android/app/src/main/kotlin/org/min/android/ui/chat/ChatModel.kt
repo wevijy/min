@@ -86,6 +86,9 @@ data class ChatMsg(
     // TASK-332: a file sent by reference (hex id); its name and size come
     // from `fileInfo`. The content is pulled on demand (stage S4).
     val fileIdHex: String? = null,
+    // TASK-442: a picked file still being sealed on this device; the bubble
+    // shows it "preparing" until `fileIdHex` is set. Transient.
+    val preparing: Boolean = false,
     // MSGR-READ (v8): the wall-clock moment the read receipt was applied
     // (outbox.read_at_ms). `null` ⇒ grey ✓✓ "delivered". Non-`null` ⇒
     // blue ✓✓ "read". Inbox messages are always null (they do not show a

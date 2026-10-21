@@ -808,6 +808,7 @@
     <string name="err_send_failed">Сообщение не отправлено. Его можно отправить ещё раз из чата.</string>
     <string name="err_file_unreadable">Не удалось прочитать файл. Ничего не отправлено.</string>
     <string name="err_file_over_send_limit">Файл больше лимита отправки (Настройки → Данные и память). Ничего не отправлено.</string>
+    <string name="err_file_already_preparing">Этот файл уже готовится к отправке.</string>
     <string name="err_saved_failed">Не удалось сохранить в Избранное.</string>
     <string name="err_delete_failed">Не удалось удалить сообщение.</string>
     <string name="err_secure_session">Не удалось установить защищённую связь с контактом. Попробуйте позже.</string>
@@ -817,6 +818,7 @@
     <string name="file_progress">%1$d%% · осталось %2$s</string>
     <string name="file_progress_no_eta">%1$d%%</string>
     <string name="file_starting">Подключаемся к отправителю…</string>
+    <string name="file_preparing">Готовится к отправке…</string>
     <string name="file_waiting_sender">Отправитель недоступен. Повторим через %1$d с</string>
     <string name="file_queued">В очереди за другой загрузкой</string>
     <string name="file_ask_slow">Медленно: осталось около %1$s. Продолжить?</string>
