@@ -502,7 +502,8 @@ enum Entry {
         persisted_version: Option<u64>,
         /// TASK-261: the in-RAM state has moved past the disk, because the locked
         /// store refused the write. Written by [`RatchetRegistry::persist_unsaved`]
-        /// on unlock or by the first next write.
+        /// on unlock or by the first next write; TASK-448: one the unlocked
+        /// store refuses too is tried again on the node's persist tick.
         unsaved: bool,
         /// Rotate-in-progress (see [`PendingRekey`]). `None` = normal mode.
         rekey: Option<Box<PendingRekey>>,
@@ -569,6 +570,9 @@ pub struct RatchetRegistry {
     /// removed in [`Self::on_resource_handshake_message`] and in
     /// [`Self::on_link_closed`] (the Link died before the transfer).
     expected_bundle_via_resource: HashSet<[u8; LINK_ID_LEN]>,
+    /// TASK-448: how many times [`Self::persist_unsaved`] has tried each
+    /// unsaved session, so the log names the try that wrote it.
+    unsaved_attempts: HashMap<[u8; ADDRESS_LEN], u32>,
 }
 
 impl RatchetRegistry {
@@ -585,6 +589,7 @@ impl RatchetRegistry {
             ),
             hs_exhausted: 0,
             expected_bundle_via_resource: HashSet::new(),
+            unsaved_attempts: HashMap::new(),
         }
     }
 }

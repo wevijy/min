@@ -137,7 +137,7 @@ impl NodeApi {
                 reply_quote: reply_quote_of(&store, e.from_hash, e.reply_to, e.reply_quote),
                 reply_to: e.reply_to.map(ReplyRef::from),
                 read_at_ms: None,
-                heard_at_ms: None,
+                heard_at_ms: e.heard_at_ms,
                 lxmf_timestamp_f64: e.lxmf_timestamp_f64,
                 reaction_mine_emoji: e.reaction_mine_emoji,
                 reaction_theirs_emoji: e.reaction_theirs_emoji,

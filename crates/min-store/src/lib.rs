@@ -470,12 +470,19 @@ impl Store {
     /// identity, different HKDF domain); `None` → legacy plaintext.
     pub fn open(path: impl AsRef<Path>, dek: Option<[u8; 32]>) -> Result<Self> {
         let path = path.as_ref();
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         if let Some(d) = dek.as_ref() {
             cipher::apply_key(&conn, d)?;
         }
         harden_db_file_mode(path)?;
         Self::configure(&conn)?;
+        // TASK-448: every transaction takes the write lock at BEGIN, where
+        // `busy_timeout` waits for another connection to the same file (the
+        // FFI opens the store beside the node). A deferred transaction that
+        // has read gets SQLITE_BUSY on its first write at once, without the
+        // busy handler: a CAS save failed with "database is locked" while
+        // another connection wrote, and the ratchet state stayed in memory.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         let mut store = Self {
             conn,
             dek: dek.map(Zeroizing::new),
