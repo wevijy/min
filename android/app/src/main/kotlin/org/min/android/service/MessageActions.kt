@@ -322,97 +322,178 @@ class MessageActions internal constructor(
      * closes the descriptor), and the message carries the file's id. The
      * recipient pulls the content. Over this device's send limit the file
      * is refused before it is sealed.
+     *
+     * TASK-442: the bubble shows "preparing" as soon as the file is opened,
+     * before the seal, which takes long for a big video; a second pick of
+     * the same file while it is sealed is refused with a toast.
      */
     fun sendFile(peerHashHex: String, uri: android.net.Uri, content: String, reply: PendingReply? = null) {
         val identity = app.activeIdentity ?: return
         val quote = reply?.quote?.takeCodePoints(MAX_REPLY_CHARS)?.takeIf { it.isNotBlank() }
         val target = reply?.target
         val ttlSecs = contactStore.ttlSeconds(peerHashHex)?.toUInt()
-        scope.launch {
-            val imported = runCatching { withContext(Dispatchers.IO) { importPicked(identity, uri) } }
-                .onFailure { Timber.w(it, "file import failed") }
-                .getOrNull()
-            when (imported) {
-                null -> app.toast(R.string.err_file_unreadable)
-                PickedFile.OverLimit -> app.toast(R.string.err_file_over_send_limit)
-                is PickedFile.Sealed ->
-                    sendSealed(peerHashHex, identity, imported, content, quote, target, ttlSecs)
+        pickedFiles.start(
+            peerHashHex,
+            PendingFileSend(identity, content, quote, target, ttlSecs),
+            open = { openPicked(uri) },
+            seal = { pick -> sealPicked(identity, uri, pick) },
+            close = { it.close() },
+        )
+    }
+
+    /** TASK-442: what [sendFile] sends besides the file, once it is sealed. */
+    private class PendingFileSend(
+        val identity: String,
+        val content: String,
+        val quote: String?,
+        val target: ReplyTarget?,
+        val ttlSecs: UInt?,
+    )
+
+    private val pickedFiles = PickedFileSends(
+        scope,
+        Dispatchers.IO,
+        object : PickedFileSends.Ui<android.os.ParcelFileDescriptor, PendingFileSend> {
+            override fun showPreparing(
+                peerHashHex: String,
+                pick: OpenedPick<android.os.ParcelFileDescriptor>,
+                send: PendingFileSend,
+            ): String = showPreparingFile(peerHashHex, pick.name, pick.size, send)
+
+            override fun sealed(peerHashHex: String, bubbleId: String, fileIdHex: String, send: PendingFileSend) {
+                scope.launch { sendSealed(peerHashHex, bubbleId, fileIdHex, send) }
             }
-        }
-    }
 
-    /** A picked file: sealed into the files directory, or over the send limit. */
-    private sealed interface PickedFile {
-        data object OverLimit : PickedFile
-        data class Sealed(val fileIdHex: String, val name: String) : PickedFile
-    }
+            override fun dropped(peerHashHex: String, bubbleId: String) {
+                dropPreparingFile(peerHashHex, bubbleId)
+                app.toast(R.string.err_file_unreadable)
+            }
 
-    /** Open [uri] read-only and hand its descriptor to the core. */
-    private suspend fun importPicked(identity: String, uri: android.net.Uri): PickedFile? {
+            override fun refused(why: PickRefusal) {
+                app.toast(
+                    when (why) {
+                        PickRefusal.UNREADABLE -> R.string.err_file_unreadable
+                        PickRefusal.OVER_LIMIT -> R.string.err_file_over_send_limit
+                        PickRefusal.ALREADY_PREPARING -> R.string.err_file_already_preparing
+                    },
+                )
+            }
+        },
+    )
+
+    /** Open [uri] read-only: its name, type and size, refused over the send limit. */
+    private fun openPicked(uri: android.net.Uri): PickOpening<android.os.ParcelFileDescriptor> {
         val cr = app.contentResolver
         val name = cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
             ?: "file"
         val mime = cr.getType(uri) ?: "application/octet-stream"
-        val pfd = cr.openFileDescriptor(uri, "r") ?: return null
-        val fd = pfd.use { p ->
-            if (app.fileLimitsStore.refusesSend(p.statSize)) return PickedFile.OverLimit
-            p.detachFd()
+        val pfd = cr.openFileDescriptor(uri, "r") ?: return PickOpening.Unreadable
+        if (app.fileLimitsStore.refusesSend(pfd.statSize)) {
+            pfd.close()
+            return PickOpening.OverLimit
         }
+        return PickOpening.Opened(OpenedPick(uri.toString(), name, mime, pfd.statSize, pfd))
+    }
+
+    /** Hand the picked file's descriptor to the core; returns the file's id. */
+    private suspend fun sealPicked(
+        identity: String,
+        uri: android.net.Uri,
+        pick: OpenedPick<android.os.ParcelFileDescriptor>,
+    ): String = pick.handle.use { p ->
         // TASK-335: a video's bubble shows a frame and the length before the
         // download. A preview that fails is left off; the file still goes.
-        val preview = if (mime.startsWith("video/")) {
+        val previewStarted = System.nanoTime()
+        val preview = if (pick.mime.startsWith("video/")) {
             runCatching { videoPreview(app, uri, app.nodeRepository.filePreviewMaxBytes().toInt()) }
                 .onFailure { Timber.w(it, "video preview failed") }
                 .getOrNull()
         } else {
             null
         }
-        val imported = app.nodeRepository.fileImportFd(identity, fd, name, mime, preview)
-        return PickedFile.Sealed(imported.fileIdHex, name)
+        val importStarted = System.nanoTime()
+        val imported = app.nodeRepository.fileImportFd(identity, p.detachFd(), pick.name, pick.mime, preview)
+        Timber.i(
+            "file sealed: %d bytes, preview %d ms, import %d ms",
+            pick.size,
+            (importStarted - previewStarted) / 1_000_000,
+            (System.nanoTime() - importStarted) / 1_000_000,
+        )
+        imported.fileIdHex
     }
 
-    /** The bubble, then the send; queued when no node runs, as [send] does. */
-    private suspend fun sendSealed(
-        peerHashHex: String,
-        identity: String,
-        file: PickedFile.Sealed,
-        content: String,
-        quote: String?,
-        target: ReplyTarget?,
-        ttlSecs: UInt?,
-    ) {
-        val replyRef = target?.let { ReplyRef(it.lxmfTimestampF64, it.mine) }
+    /** TASK-442: the bubble of a picked file still being sealed. */
+    private fun showPreparingFile(peerHashHex: String, name: String, size: Long, send: PendingFileSend): String {
         val now = System.currentTimeMillis()
         val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
         msgMap.getOrPut(peerHashHex) { mutableListOf() }.add(
             ChatMsg(
                 id = sendId,
                 mine = true,
-                text = content,
+                text = send.content,
                 timeMs = now,
-                sendId = sendId,
+                // Not sent yet: no send id, so nothing offers to delete or retry it.
+                sendId = null,
                 status = MsgStatus.SENDING,
-                replyQuote = quote,
-                replyTo = target,
-                fileName = file.name,
-                fileIdHex = file.fileIdHex,
+                replyQuote = send.quote,
+                replyTo = send.target,
+                fileName = name,
+                fileSize = size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                preparing = true,
             ),
         )
-        chatMap[peerHashHex] = ChatPreview(
-            peerHashHex, nameFor(peerHashHex), content.ifBlank { "📎 ${file.name}" }, now,
+        val line = ChatPreview(
+            peerHashHex, nameFor(peerHashHex), send.content.ifBlank { "📎 $name" }, now,
             chatMap[peerHashHex]?.unread ?: 0,
         )
+        preparingPreviews[sendId] = chatMap[peerHashHex] to line
+        chatMap[peerHashHex] = line
         publish()
+        return sendId
+    }
+
+    // TASK-442: per preparing bubble, the chat-list line it replaced and its own.
+    private val preparingPreviews = mutableMapOf<String, Pair<ChatPreview?, ChatPreview>>()
+
+    /**
+     * TASK-442: a seal that failed takes its bubble back, and its chat-list
+     * line when nothing newer has replaced it.
+     */
+    private fun dropPreparingFile(peerHashHex: String, bubbleId: String) {
+        msgMap[peerHashHex]?.removeAll { it.id == bubbleId }
+        val (before, line) = preparingPreviews.remove(bubbleId) ?: (null to null)
+        if (line != null && chatMap[peerHashHex] == line) {
+            if (before != null) chatMap[peerHashHex] = before else chatMap.remove(peerHashHex)
+        }
+        publish()
+    }
+
+    /**
+     * The preparing bubble [sendId] becomes the sealed file, then the send;
+     * queued when no node runs, as [send] does.
+     */
+    private suspend fun sendSealed(peerHashHex: String, sendId: String, fileIdHex: String, send: PendingFileSend) {
+        preparingPreviews.remove(sendId)
+        val replyRef = send.target?.let { ReplyRef(it.lxmfTimestampF64, it.mine) }
+        val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
+        val i = list.indexOfFirst { it.id == sendId }
+        if (i >= 0) {
+            list[i] = list[i].copy(sendId = sendId, fileIdHex = fileIdHex, preparing = false)
+            publish()
+        }
+        val content = send.content
+        val quote = send.quote
+        val ttlSecs = send.ttlSecs
         runCatching {
             withContext(Dispatchers.IO) {
                 try {
                     app.nodeRepository.sendFile(
-                        sendId, peerHashHex, content, ttlSecs, quote, replyRef, file.fileIdHex,
+                        sendId, peerHashHex, content, ttlSecs, quote, replyRef, fileIdHex,
                     )
                 } catch (_: FfiException.NotRunning) {
                     app.nodeRepository.queueFileOffline(
-                        identity, sendId, peerHashHex, content, ttlSecs, quote, replyRef, file.fileIdHex,
+                        send.identity, sendId, peerHashHex, content, ttlSecs, quote, replyRef, fileIdHex,
                     )
                     null
                 }

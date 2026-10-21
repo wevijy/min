@@ -796,6 +796,7 @@
     <string name="err_send_failed">Message not sent. You can send it again from the chat.</string>
     <string name="err_file_unreadable">Could not read the file. Nothing was sent.</string>
     <string name="err_file_over_send_limit">The file is over the send limit (Settings → Data and storage). Nothing was sent.</string>
+    <string name="err_file_already_preparing">This file is already being prepared to send.</string>
     <string name="err_saved_failed">Could not add to Saved.</string>
     <string name="err_delete_failed">Could not delete the message.</string>
     <string name="err_secure_session">Could not set up a secure connection with the contact. Try again later.</string>
@@ -805,6 +806,7 @@
     <string name="file_progress">%1$d%% · %2$s left</string>
     <string name="file_progress_no_eta">%1$d%%</string>
     <string name="file_starting">Connecting to the sender…</string>
+    <string name="file_preparing">Preparing to send…</string>
     <string name="file_waiting_sender">The sender is out of reach. Next try in %1$d s</string>
     <string name="file_queued">Queued behind another download</string>
     <string name="file_ask_slow">Slow: about %1$s left. Continue?</string>

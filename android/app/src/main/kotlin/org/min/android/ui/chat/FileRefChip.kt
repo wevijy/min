@@ -169,6 +169,44 @@ fun FileRefChip(
 }
 
 /**
+ * TASK-442: a picked file the core is still sealing — the name and size
+ * the [FileRefChip] will show, with "preparing" under them.
+ */
+@Composable
+fun PreparingFileChip(name: String, sizeBytes: Long, modifier: Modifier = Modifier) {
+    val secondary = MaterialTheme.minColors.text2
+    Column(
+        modifier = modifier
+            .clip(MinShapes.inBubbleChip)
+            .background(MaterialTheme.minColors.surface2)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(MinIcons.File, null, tint = secondary, modifier = Modifier.size(18.dp))
+            Text(
+                text = "$name  ·  ${humanSize(LocalContext.current, sizeBytes)}",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+        LinearProgressIndicator(
+            color = MaterialTheme.minColors.ok,
+            trackColor = MaterialTheme.minColors.border,
+            modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+        )
+        Text(
+            text = stringResource(R.string.file_preparing),
+            color = secondary,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+/**
  * TASK-336: where the upload of a sent file to the node stands: progress
  * with a cross, on the node, refused; by hand, the button that starts it.
  * [live] (the node's events) overrides [stored] once it arrives.
