@@ -221,9 +221,8 @@ pub const PART_TIMEOUT_FACTOR_AFTER_RTT: f64 = 2.0;
 /// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROOF_TIMEOUT_FACTOR: f64 = 3.0;
-/// `HMU_WAIT_FACTOR`.
-/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
-/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
+/// `HMU_WAIT_FACTOR` — TASK-440: the receiver's part deadline while it waits
+/// for a hashmap continuation (`Resource.py:600`).
 pub const HMU_WAIT_FACTOR: f64 = 3.5;
 /// `MAX_RETRIES`.
 pub const MAX_RETRIES: u32 = 16;
@@ -294,9 +293,8 @@ pub const SENDER_GRACE_TIME: f64 = 10.0;
 /// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
 /// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
 pub const PROCESSING_GRACE: f64 = 1.0;
-/// `RETRY_GRACE_TIME`, s.
-/// ⚠️ DEAD CONST (`RES-DEAD-CONSTS-UNMARKED`): zero consumers in the tree.
-/// Transcribed for the completeness of the `Resource.py` anchor, not a loss.
+/// `RETRY_GRACE_TIME`, s — TASK-440: the grace of the receiver's part
+/// deadline (`Resource.py:604`).
 pub const RETRY_GRACE_TIME: f64 = 0.25;
 /// `PER_RETRY_DELAY`, s — the step of the linear back-off of the retry window
 /// (`RES-RETRY-NO-BACKOFF`). See [`retry_extra_wait`].
@@ -472,10 +470,8 @@ mod tests {
         "SDU_DEFAULT",
         "METADATA_MAX_SIZE",
         "PROOF_TIMEOUT_FACTOR",
-        "HMU_WAIT_FACTOR",
         "SENDER_GRACE_TIME",
         "PROCESSING_GRACE",
-        "RETRY_GRACE_TIME",
         "STATUS_NONE",
         "STATUS_QUEUED",
         "STATUS_ASSEMBLING",

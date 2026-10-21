@@ -20,15 +20,17 @@
 use crate::consts::retry_extra_wait;
 use crate::consts::{
     clamp_part_rtx_timeout, decompress_ceiling, EARLY_REQUEST_PASSED_PARTS, FAST_RATE_THRESHOLD,
-    MAX_PARTS, MAX_RETRIES, MAX_TRANSFER_SIZE, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
-    RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY,
-    WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    HMU_WAIT_FACTOR, MAX_PARTS, MAX_PART_RTX_TIMEOUT, MAX_RETRIES, MAX_TRANSFER_SIZE,
+    PART_RTX_TIMEOUT, PART_TIMEOUT_FACTOR_AFTER_RTT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
+    RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, RETRY_GRACE_TIME, VERY_SLOW_RATE_THRESHOLD, WINDOW,
+    WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
     pack_resource_proof, ResourceAdvertisement, HASHMAP_IS_EXHAUSTED, HASHMAP_IS_NOT_EXHAUSTED,
 };
 use min_packet::{HASHMAP_MAX_LEN, MAPHASH_LEN, RANDOM_HASH_SIZE};
+use std::collections::HashMap;
 use std::io::Read;
 use thiserror::Error;
 
@@ -282,6 +284,31 @@ pub struct ResourceReceiver {
     /// still missing that [`EARLY_REQUEST_PASSED_PARTS`] later parts have
     /// passed was lost, not overtaken.
     round: Vec<usize>,
+    /// TASK-440: which parts some REQ has already asked for — a second ask
+    /// for one of them is a re-ask (see [`Self::premature_rerequests`]).
+    asked: Vec<bool>,
+    /// TASK-440: the re-asked parts not yet answered by a second copy, by
+    /// `map_hash`: the part index, and whether the part timeout made the
+    /// latest re-ask. One mark per part, so the record is bounded by
+    /// `total_parts` however many times a silent peer forces a re-ask, and a
+    /// second copy is found in O(1). A `map_hash` shared by two far-apart
+    /// parts keeps the later mark: the count can fall short, never over.
+    reasked: HashMap<[u8; MAPHASH_LEN], (usize, bool)>,
+    /// TASK-440: set by [`Self::tick`] around its own REQ, so a re-ask can
+    /// name its cause.
+    asking_on_timeout: bool,
+    /// TASK-440: see [`Self::premature_rerequests`].
+    premature: (u64, u64),
+    /// TASK-440: `self.sdu` (`Resource.py:340`, `link.mdu`) — the part size
+    /// the deadline prices the outstanding parts at.
+    sdu: usize,
+    /// TASK-440: `req_data_rtt_rate` (`:910`) — bytes/s of the last priced
+    /// window round. `None` until a round is priced; the deadline is the
+    /// RTT-derived one until then.
+    req_data_rtt_rate: Option<f64>,
+    /// TASK-440: whether the part deadline follows the measured rate
+    /// (default) — `false` is the measurement's counterfactual arm.
+    part_deadline_from_eifr: bool,
 }
 
 impl ResourceReceiver {
@@ -351,6 +378,13 @@ impl ResourceReceiver {
             fast_rate_rounds: 0,
             very_slow_rate_rounds: 0,
             round: Vec::new(),
+            asked: vec![false; total_parts],
+            reasked: HashMap::new(),
+            asking_on_timeout: false,
+            premature: (0, 0),
+            sdu,
+            req_data_rtt_rate: None,
+            part_deadline_from_eifr: true,
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -483,6 +517,10 @@ impl ResourceReceiver {
                         requested_hashes.extend_from_slice(&ph);
                         self.outstanding_parts += 1;
                         self.round.push(pn);
+                        if self.asked[pn] {
+                            self.reasked.insert(ph, (pn, self.asking_on_timeout));
+                        }
+                        self.asked[pn] = true;
                         i += 1;
                     }
                     None => exhausted = HASHMAP_IS_EXHAUSTED,
@@ -602,6 +640,7 @@ impl ResourceReceiver {
         }
 
         if !matched {
+            self.note_second_copy(&part_hash);
             return PartOutcome::NoMatch;
         }
 
@@ -633,6 +672,23 @@ impl ResourceReceiver {
             PartOutcome::NeedRequest
         } else {
             PartOutcome::InFlight
+        }
+    }
+
+    /// TASK-440: a part that matched no empty slot may be the second copy of
+    /// a part asked again; if so, that re-ask was premature.
+    fn note_second_copy(&mut self, part_hash: &[u8; MAPHASH_LEN]) {
+        let Some(&(at, on_timeout)) = self.reasked.get(part_hash) else {
+            return;
+        };
+        if self.parts[at].is_none() {
+            return;
+        }
+        self.reasked.remove(part_hash);
+        if on_timeout {
+            self.premature.0 += 1;
+        } else {
+            self.premature.1 += 1;
         }
     }
 
@@ -680,6 +736,9 @@ impl ResourceReceiver {
         let transferred = self.rtt_rxd_bytes - self.rtt_rxd_bytes_at_part_req;
         let rate = transferred as f64 / elapsed; // :910
         self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes; // :912
+        if rate > 0.0 {
+            self.req_data_rtt_rate = Some(rate);
+        }
 
         if rate > RATE_FAST && self.fast_rate_rounds < FAST_RATE_THRESHOLD {
             self.fast_rate_rounds += 1; // :915
@@ -853,6 +912,7 @@ impl ResourceReceiver {
     /// Received `RESOURCE_RCL`/error → mark failed (`cancel`).
     pub fn cancel(&mut self) {
         self.failed = true;
+        self.reasked = HashMap::new();
     }
 
     /// `PKT-F1`: turn the assembled receiver into a [`ProofEcho`] (TIME_WAIT).
@@ -931,8 +991,7 @@ impl ResourceReceiver {
                 self.tick_marker = self.progress_marker;
                 self.tick_retries = 0;
             }
-            self.tick_deadline =
-                Some(at + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
+            self.tick_deadline = Some(at + self.part_wait() + retry_extra_wait(self.tick_retries));
         }
         let Some(deadline) = self.tick_deadline else {
             return RxTick::Idle;
@@ -951,6 +1010,7 @@ impl ResourceReceiver {
         self.tick_retries += 1;
         if self.tick_retries > MAX_RETRIES {
             self.failed = true;
+            self.reasked = HashMap::new();
             return RxTick::Failed;
         }
         // `RES-RETRY-NO-BACKOFF`: the window of each next unanswered attempt
@@ -973,7 +1033,10 @@ impl ResourceReceiver {
         // `:626` — the same `request_next` as on the normal path, so with a
         // clock: a round that closes with this re-request must be priced
         // (`RES-TICK-UNPRICED-ROUND`).
-        match self.take_request_at(now) {
+        self.asking_on_timeout = true;
+        let req = self.take_request_at(now);
+        self.asking_on_timeout = false;
+        match req {
             Some(req) => RxTick::Request(req),
             None => RxTick::Idle,
         }
@@ -1001,6 +1064,62 @@ impl ResourceReceiver {
     /// entry. A copy of either moves nothing; the tick's retry fuse reads it.
     pub fn progress_marker(&self) -> u64 {
         self.progress_marker
+    }
+
+    /// TASK-440: premature re-requests, `(after a part timeout, after
+    /// progress)` — a part this receiver asked for again that then arrived
+    /// twice, so one of its serves was wasted air. "After progress" is the
+    /// early re-request of TASK-437 or a hashmap continuation.
+    ///
+    /// Counted on the second copy, at most once per part, by the cause of
+    /// its latest re-ask. The mark outlives the part's slot passing under
+    /// `consecutive_completed_height` on purpose: the late original is
+    /// usually the hole that held it, so the re-served copy lands below it,
+    /// and dropping the mark there would blind the count. A second copy that
+    /// arrives after assembly goes to the TIME_WAIT trace and is not seen
+    /// here: the count can fall short, never over.
+    pub fn premature_rerequests(&self) -> (u64, u64) {
+        self.premature
+    }
+
+    /// TASK-440: measurement arm only — `false` keeps the RTT-derived part
+    /// timeout after a round has been priced.
+    pub fn set_part_deadline_from_eifr(&mut self, on: bool) {
+        self.part_deadline_from_eifr = on;
+    }
+
+    /// TASK-440: how long after the last activity the outstanding parts
+    /// may still come — `Resource.py:599-604` without its `extra_wait`
+    /// (the caller adds [`retry_extra_wait`], `:596-597`).
+    ///
+    /// `eifr` is the bit rate of the last priced round (`update_eifr`,
+    /// `:549-550`). Until a round of this Resource is priced the wait is the
+    /// RTT-derived [`Self::set_part_rtx_timeout`]: RNS would fall back to the
+    /// previous Resource's rate or the Link's establishment rate (`:551-555`),
+    /// and its unpriced branch (`:606`) mixes bytes with bits; neither is
+    /// ported, and the old rule costs at most the first round of a segment.
+    ///
+    /// No floor but `RETRY_GRACE_TIME`, as in RNS: the 1 s floor of the old
+    /// rule was what kept a round whose last part was lost waiting far longer
+    /// than the part takes. Capped at [`MAX_PART_RTX_TIMEOUT`], so a crawl
+    /// cannot stretch the retry cycle past the Link's horizon.
+    fn part_wait(&self) -> f64 {
+        let Some(rate) = self
+            .req_data_rtt_rate
+            .filter(|_| self.part_deadline_from_eifr)
+        else {
+            return self.part_rtx_timeout;
+        };
+        let eifr = rate * 8.0;
+        let part_bits = (self.sdu * 8) as f64;
+        let outstanding = self.outstanding_parts.max(0) as f64;
+        let tof = outstanding * part_bits / eifr; // :601
+        let hmu = if self.waiting_for_hmu || self.outstanding_parts == 0 {
+            part_bits * HMU_WAIT_FACTOR / eifr // :600
+        } else {
+            0.0
+        };
+        (PART_TIMEOUT_FACTOR_AFTER_RTT * tof + hmu + RETRY_GRACE_TIME).min(MAX_PART_RTX_TIMEOUT)
     }
 }
 

@@ -563,15 +563,28 @@ fn a_quarter_of_losses_left_the_tiering_dead() {
     // Before the back-off the step always covered the window, and both speeds gave 39.
     // TASK-437 (part timeout from the last part stored): 40 / 39 -> 21 / 21 —
     // one window per timeout round instead of two; 20 timeout rounds unchanged.
+    //
+    // TASK-440 (part deadline from the measured rate, `Resource.py:599-604`): the
+    // cost relation is now the timeout rounds, which are what "the same cost"
+    // was about — equal in every arm. Silence windows of the slow "after" arm
+    // 21 -> 23: on 120 B/s the RNS deadline for one outstanding part is
+    // 2 x ~3.45 s (one part at the measured rate) + 0.25 s, about 7.15 s,
+    // longer than the scene step of 6.5 s, and it grows with the parts
+    // outstanding, i.e. with the arm's window. The "before"
+    // arm prices no round, so it keeps the RTT-derived timeout and its 21.
     for (link, before, after, silence) in [
-        ("fast", fast_before, fast_after, 21usize),
-        ("slow", slow_before, slow_after, 21usize),
+        ("fast", fast_before, fast_after, (21usize, 21usize)),
+        ("slow", slow_before, slow_after, (21, 23)),
     ] {
-        for arm in [before, after] {
+        for (arm, windows) in [(before, silence.0), (after, silence.1)] {
             assert_eq!(
-                (arm.rounds, arm.parts_sent, arm.silence_windows),
-                (39, 81, silence),
+                (arm.rounds, arm.timeout_rounds, arm.parts_sent),
+                (39, 20, 81),
                 "the scene's cost ({link}) is the same in both arms: {arm:?}"
+            );
+            assert_eq!(
+                arm.silence_windows, windows,
+                "silence windows ({link}) follow the RNS part deadline: {arm:?}"
             );
         }
     }
@@ -654,9 +667,21 @@ fn a_lossy_slow_link_pays_for_the_fuse_in_rounds() {
         "transmissions nearly the same: 68 -> 70"
     );
     assert_eq!(
+        (before.timeout_rounds, after.timeout_rounds),
+        (7, 7),
+        "timeout rounds are equal — extra rounds do not come from timeouts"
+    );
+    // TASK-440: (8, 8) -> (10, 12). Both arms price rounds here, so both wait
+    // the RNS part deadline (`Resource.py:599-604`): on 120 B/s it is
+    // 2 x ~3.45 s (one part at the measured rate) + 0.25 s, about 7.15 s for
+    // one outstanding part, longer than the scene step of 6.5 s, and it grows
+    // with the parts outstanding, i.e. with
+    // the arm's window. Equal windows were a property of the fixed timeout;
+    // the cause the test is about is the timeout rounds above.
+    assert_eq!(
         (before.silence_windows, after.silence_windows),
-        (8, 8),
-        "silence windows are equal — extra rounds do not come from timeouts"
+        (10, 12),
+        "silence windows follow the RNS part deadline, which grows with the window"
     );
 }
 

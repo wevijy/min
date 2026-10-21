@@ -169,6 +169,7 @@ pub(super) async fn on_resource_data<T: Transport>(
     // (the receive path), timeout ones in the tick.
     if let Some(sink) = &events_tx {
         sink.note_resource_arq(0, r.window_requests, 0);
+        sink.note_resource_premature(r.premature_rerequests);
         if r.rejected_any {
             sink.note_resource_tx_rejected();
         }

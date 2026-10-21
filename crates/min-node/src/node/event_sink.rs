@@ -137,6 +137,21 @@ impl EventSink {
         }
     }
 
+    /// TASK-440: premature re-requests of the receivers, `(after a part
+    /// timeout, after progress)`.
+    pub fn note_resource_premature(&self, (after_timeout, after_progress): (u64, u64)) {
+        if after_timeout > 0 {
+            self.metrics
+                .resource_rx_premature_after_timeout
+                .fetch_add(after_timeout, Ordering::Relaxed);
+        }
+        if after_progress > 0 {
+            self.metrics
+                .resource_rx_premature_after_progress
+                .fetch_add(after_progress, Ordering::Relaxed);
+        }
+    }
+
     /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, by cause.
     /// Three numbers in one call precisely because they come from the same
     /// `RouterOut`, and apart they would drift across the sites.

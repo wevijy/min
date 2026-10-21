@@ -174,6 +174,9 @@ impl ResourceLinkState {
         };
         // RNS-C2-S3b: part-rtx timeout from the measured link RTT (fallback default).
         rx.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
+        // TASK-440: the RNS part deadline from the measured rate (the lever
+        // is the bench's counterfactual arm, on outside `test-utils`).
+        rx.set_part_deadline_from_eifr(part_deadline_from_eifr_measurement());
         // `RES-WARM-WINDOW` (`Resource.py:216-219`): a warm start of the window.
         if let Some(w) = self.last_incoming_window {
             rx.set_start_window(w);
@@ -207,9 +210,9 @@ impl ResourceLinkState {
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut, now: f64) {
         // `INBOUND-MTU-UNENFORCED`. The receiver puts `part_data` into the slot, without
         // checking the length against anything: `sdu` takes part only in `accept()` when
-        // computing `total_parts`, and is not stored at all on the receiver
-        // (`self.sdu` — 0 occurrences in `min-resource/src/receiver.rs`).
-        // There is nothing to check against there, but there is here: the demultiplexer itself
+        // computing `total_parts`, and the receiver keeps it only to price the
+        // part deadline (TASK-440, `ResourceReceiver::part_wait`), never to check a length.
+        // Nothing is checked against it there, but here it is: the demultiplexer itself
         // created EACH of its receivers via `accept(&adv, SDU)` with the same
         // constant, so one cap is exact for all.
         //
@@ -245,7 +248,11 @@ impl ResourceLinkState {
         // requests for the same parts).
         let mut owner: Option<(Vec<u8>, PartOutcome)> = None;
         for (rh, rx) in self.incoming.iter_mut() {
+            let before = rx.premature_rerequests();
             let outcome = rx.on_part_at(part, now);
+            let after = rx.premature_rerequests();
+            out.premature_rerequests.0 += after.0 - before.0;
+            out.premature_rerequests.1 += after.1 - before.1;
             if outcome != PartOutcome::NoMatch {
                 // MSGR-ATTACH-progress-rx: a progress tick (rhash, [0.0..1.0]).
                 // The UI draws a placeholder per-rhash and removes it on LxmfReceived

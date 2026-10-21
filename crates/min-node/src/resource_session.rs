@@ -153,6 +153,10 @@ pub struct RouterOut {
     /// because there are many retransmits" is indistinguishable from "expensive, because
     /// we are idle", and their cures differ.
     pub window_requests: u64,
+    /// TASK-440: premature re-requests seen by this packet, `(after a part
+    /// timeout, after progress)` — see
+    /// `ResourceReceiver::premature_rerequests`.
+    pub premature_rerequests: (u64, u64),
     /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, BROKEN DOWN
     /// by cause. A single counter cannot tell them apart, yet they are cured differently:
     /// "announce above the cap" — a foreign or broken sender; "no room" —
@@ -299,6 +303,8 @@ pub struct ResourceRouteOutcome {
     pub proof_echo: bool,
     /// `PKT-F20`: a REQ in the course of reception (see [`RouterOut::window_requests`]).
     pub window_requests: u64,
+    /// TASK-440: see [`RouterOut::premature_rerequests`].
+    pub premature_rerequests: (u64, u64),
     /// `PKT-F20`: an arriving `RESOURCE_RCL` killed OUR outgoing Resource.
     ///
     /// Separate from [`Self::rejected`], which carries `(send_id, outbox_id)` and
@@ -486,6 +492,32 @@ fn serialize_outgoing_measurement() -> bool {
 #[cfg(not(any(test, feature = "test-utils")))]
 fn serialize_outgoing_measurement() -> bool {
     false
+}
+
+/// TASK-440 measurement lever: `false` keeps every new receiver on the
+/// RTT-derived part timeout instead of the RNS deadline from the measured
+/// rate (`ResourceReceiver::set_part_deadline_from_eifr`) — the bench's
+/// counterfactual arm. Process-wide, set once before the run, like
+/// [`set_serialize_outgoing_measurement`]. Behind `test-utils`: without it
+/// the lever does not exist and the deadline follows the rate.
+#[cfg(any(test, feature = "test-utils"))]
+static PART_DEADLINE_FROM_EIFR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// See [`PART_DEADLINE_FROM_EIFR`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn set_part_deadline_from_eifr_measurement(on: bool) {
+    PART_DEADLINE_FROM_EIFR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn part_deadline_from_eifr_measurement() -> bool {
+    PART_DEADLINE_FROM_EIFR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(any(test, feature = "test-utils")))]
+fn part_deadline_from_eifr_measurement() -> bool {
+    true
 }
 
 /// One deferred `start_send_*` under `serialize_outgoing`
@@ -1232,6 +1264,7 @@ impl ResourceLinkContext {
         }
         out.proof_echo = r.proof_echo;
         out.window_requests = r.window_requests;
+        out.premature_rerequests = r.premature_rerequests;
         out.refused_oversize = r.refused_oversize;
         out.refused_sessions = r.refused_sessions;
         out.refused_bytes = r.refused_bytes;
