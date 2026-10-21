@@ -209,7 +209,27 @@ fn text_index(marker: &str) -> Option<u64> {
 }
 
 async fn measure(wire: Wire, with_file: bool, seed: u64, deadline: Duration) -> Outcome {
-    measure_traced(wire, with_file, seed, deadline, false).await
+    measure_traced(wire, with_file, seed, deadline, false, PullLoss::None).await
+}
+
+/// TASK-437 (c): what the link loses of the pull once its first segment is
+/// written — the next requests to the sender, or the next advertisements
+/// to the recipient.
+#[derive(Debug, Clone, Copy)]
+enum PullLoss {
+    None,
+    Requests(usize),
+    Advertisements(usize),
+}
+
+impl PullLoss {
+    fn arm(self, net: &min_sim::SimNet) {
+        match self {
+            Self::None => {}
+            Self::Requests(n) => net.drop_pkts_to_with_ctx(NodeId(0), PktCtx::DataOther, n),
+            Self::Advertisements(n) => net.drop_pkts_to_with_ctx(NodeId(1), PktCtx::ResourceAdv, n),
+        }
+    }
 }
 
 async fn measure_traced(
@@ -218,6 +238,7 @@ async fn measure_traced(
     seed: u64,
     deadline: Duration,
     traced: bool,
+    loss: PullLoss,
 ) -> Outcome {
     let scenario = scenario(wire, with_file, seed);
     let config_fn = |_: NodeId| config();
@@ -237,6 +258,7 @@ async fn measure_traced(
     let mut download_ms = None;
     let mut progress_ms = Vec::new();
     let mut waiting = 0;
+    let mut loss_armed = false;
     let drive = async {
         loop {
             let Some((node, at_ms, ev)) = run.next_event().await else {
@@ -277,7 +299,13 @@ async fn measure_traced(
                             .expect("recipient alive");
                     }
                     FileTransferStatus::Done => file_done_ms = Some(at_ms),
-                    FileTransferStatus::Progress { .. } => progress_ms.push(at_ms),
+                    FileTransferStatus::Progress { received, .. } => {
+                        if received > 0 && !loss_armed {
+                            loss_armed = true;
+                            loss.arm(&run.net);
+                        }
+                        progress_ms.push(at_ms)
+                    }
                     FileTransferStatus::Waiting { .. } => waiting += 1,
                     FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
                 },
@@ -419,6 +447,47 @@ async fn a_long_text_beside_a_file_arrives() {
     }
 }
 
+/// TASK-437 (c): the request for the pull's second segment is lost. Nothing
+/// answers a lost request, so the pull used to wait out `PULL_STALL` (120 s)
+/// and `PULL_RETRY` (30 s): the BLE bench lost 150 s to it. A lost
+/// advertisement costs nothing like it — the sender advertises again.
+#[tokio::test(start_paused = true)]
+async fn a_lost_segment_request_is_asked_again_before_the_stall() {
+    let mut wire = tcp();
+    wire.file_bytes = 2 * MIB + 12_345;
+    let o = measure_traced(
+        wire,
+        true,
+        421,
+        Duration::from_secs(600),
+        true,
+        PullLoss::Requests(1),
+    )
+    .await;
+    let lost_requests = o
+        .trace
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.event,
+                TraceEvent::Pkt {
+                    from: 1,
+                    ctx: Some(PktCtx::DataOther),
+                    outcome,
+                    ..
+                } if !matches!(outcome, PktOutcome::Ok | PktOutcome::Dup)
+            )
+        })
+        .count();
+    assert_eq!(lost_requests, 1, "proof of execution: one request was lost");
+    let took = o.file_done_ms.expect("the file arrives") - FILE_AT_MS;
+    assert_eq!(o.waiting, 0, "the pull never broke off ({took} ms)");
+    assert!(
+        took < min_node::file_pull::PULL_STALL.as_millis() as u64,
+        "the pull took {took} ms: the lost request waited out the stall"
+    );
+}
+
 /// Measurement bench, run by hand:
 /// `cargo nextest run -p min-sim --no-capture --run-ignored only -E 'test(measure_text_beside_a_file)'`.
 #[tokio::test(start_paused = true)]
@@ -431,6 +500,16 @@ async fn measure_text_beside_a_file() {
         show(wire, &format!("seed {seed} control"), &control);
         let with_file = measure(wire, true, 421 + seed, Duration::from_secs(3_600)).await;
         show(wire, &format!("seed {seed} file"), &with_file);
+    }
+}
+
+/// The bench's [`PullLoss`]: `PULL_LOSS=req|adv`, `PULL_LOSS_N` (default 1).
+fn pull_loss_from_env() -> PullLoss {
+    let n = env_u64("PULL_LOSS_N").unwrap_or(1) as usize;
+    match std::env::var("PULL_LOSS").as_deref() {
+        Ok("req") => PullLoss::Requests(n),
+        Ok("adv") => PullLoss::Advertisements(n),
+        _ => PullLoss::None,
     }
 }
 
@@ -598,7 +677,15 @@ async fn measure_pull_time() {
     let gap_ms = env_u64("GAP_MS").unwrap_or(300);
     println!("wire {wire:?}");
     for seed in 0..seeds_from_env() {
-        let o = measure_traced(wire, true, 421 + seed, Duration::from_secs(7_200), true).await;
+        let o = measure_traced(
+            wire,
+            true,
+            421 + seed,
+            Duration::from_secs(7_200),
+            true,
+            pull_loss_from_env(),
+        )
+        .await;
         show(wire, &format!("seed {seed} file"), &o);
         pull_breakdown(wire, &format!("seed {seed}"), &o, gap_ms);
     }

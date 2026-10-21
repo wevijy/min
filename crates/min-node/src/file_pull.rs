@@ -36,6 +36,7 @@ use min_crypto::file_seal::{
 use min_identity::ADDRESS_LEN;
 use min_packet::request::TRUNCATED_HASH_LEN;
 use min_packet::LINK_ID_LEN;
+use min_resource::consts::{part_rtx_timeout_for_rtt, MAX_ADV_RETRIES, RESPONSE_MAX_GRACE_TIME};
 use tokio::time::Instant;
 
 /// The link request path of a pull.
@@ -73,6 +74,21 @@ pub const PULL_RETRY: Duration = Duration::from_secs(30);
 
 /// The pause before a request the sender called busy is asked again.
 pub const BUSY_RETRY: Duration = Duration::from_secs(1);
+
+/// TASK-437: how long a request nothing has answered waits before it is
+/// asked again on the same Link. A lost request has no ARQ of its own, and
+/// before this the pull waited out [`PULL_STALL`] and [`PULL_RETRY`].
+///
+/// The wait outlasts the sender's whole advertisement budget for the
+/// answer (its first window and [`MAX_ADV_RETRIES`] repeats, a part timeout
+/// each, from the same Link RTT), so a request that did arrive and whose
+/// advertisements were all lost finds the sender done with that answer, not
+/// busy with it. [`RESPONSE_MAX_GRACE_TIME`] on top is the grace a request
+/// gets in `Link.py`.
+pub fn reask_after(rtt: Option<f64>) -> Duration {
+    let windows = f64::from(MAX_ADV_RETRIES) + 1.0;
+    Duration::from_secs_f64(windows * part_rtx_timeout_for_rtt(rtt) + RESPONSE_MAX_GRACE_TIME)
+}
 
 /// Segments of a file of `size` plaintext bytes in `chunk_len` chunks.
 pub fn segment_count(size: u64, chunk_len: u32) -> u64 {
@@ -190,6 +206,9 @@ pub struct Pull {
     pub asked: Option<u32>,
     /// Since when the pull waits for something: the open, the answer.
     pub waiting_since: Instant,
+    /// TASK-437: when the request for `asked` last went out. A repeat moves
+    /// only this, so a Link that answers nothing still stalls.
+    pub asked_at: Option<Instant>,
     /// When the first segment was asked on this Link, and the sealed bytes
     /// written since: the measured rate.
     pub rate_from: Option<(Instant, u64)>,
@@ -274,6 +293,7 @@ impl FilePulls {
                 from_holder,
                 asked: None,
                 waiting_since: now,
+                asked_at: None,
                 rate_from: None,
             },
         );
@@ -284,8 +304,35 @@ impl FilePulls {
         if let Some(pull) = self.by_link.get_mut(link_id) {
             pull.asked = Some(segment);
             pull.waiting_since = now;
+            pull.asked_at = Some(now);
             pull.rate_from.get_or_insert((now, 0));
         }
+    }
+
+    /// TASK-437: the request on `link_id` went out again.
+    pub fn note_reasked(&mut self, link_id: &[u8; LINK_ID_LEN], now: Instant) {
+        if let Some(pull) = self.by_link.get_mut(link_id) {
+            pull.asked_at = Some(now);
+        }
+    }
+
+    /// TASK-437: the pulls whose request nothing has answered for
+    /// `after(link)`: no part, no refusal, since it last went out.
+    pub fn unanswered(
+        &self,
+        now: Instant,
+        after: impl Fn(&[u8; LINK_ID_LEN]) -> Duration,
+    ) -> Vec<[u8; LINK_ID_LEN]> {
+        self.by_link
+            .iter()
+            .filter(|(link, p)| {
+                let quiet_since = p
+                    .asked_at
+                    .map_or(p.waiting_since, |at| at.max(p.waiting_since));
+                p.asked.is_some() && now.saturating_duration_since(quiet_since) >= after(link)
+            })
+            .map(|(link, _)| *link)
+            .collect()
     }
 
     /// The pull on `link_id`.
