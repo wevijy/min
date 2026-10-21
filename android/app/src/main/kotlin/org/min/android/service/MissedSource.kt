@@ -56,7 +56,7 @@ object MissedSource {
     ): String {
         val id = key.substringAfter(':')
         val name = when {
-            isDirect(key) -> contacts.displayName(key)
+            isDirect(key) -> contacts.trustedName(key)
             key == FeedItem.groupKey(id) -> groupName(id)
             else -> channelName(id)
         }

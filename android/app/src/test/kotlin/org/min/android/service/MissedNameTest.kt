@@ -69,6 +69,18 @@ class MissedNameTest {
         assertEquals(hash to "Mom", chatDeepLink(hash, contacts))
     }
 
+    /**
+     * An address that is not a contact, whose announce calls it "Mom": its
+     * name is the sender's own claim, and the shade (the lock screen too)
+     * and the chat a tap opens show the prefix, not the claim.
+     */
+    @Test
+    fun a_stranger_named_by_its_announce_shows_its_prefix() {
+        val contacts = ContactStore(MapPrefs()).apply { setCachedName(hash, "Mom") }
+        assertEquals("43a1b2c3", title(contacts))
+        assertEquals(hash to "43a1b2c3", chatDeepLink(hash, contacts))
+    }
+
     /** Control: nothing known about the address — the prefix, as before. */
     @Test
     fun an_unknown_address_shows_its_prefix() {
