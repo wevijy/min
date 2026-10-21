@@ -322,6 +322,7 @@ private fun FileRefState(
                 Text(
                     text = when {
                         shown.retryInSecs != null -> stringResource(R.string.file_waiting_sender, shown.retryInSecs)
+                        shown.queued -> stringResource(R.string.file_queued)
                         shown.received == 0L && shown.etaSecs == null -> stringResource(R.string.file_starting)
                         shown.etaSecs != null -> stringResource(R.string.file_progress, percent, etaText(shown.etaSecs))
                         else -> stringResource(R.string.file_progress_no_eta, percent)
