@@ -18,6 +18,7 @@ import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chat.PendingReply
 import org.min.android.ui.chat.ReplyTarget
+import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chat.deleteRef
 import org.min.android.ui.components.PagedHits
 import timber.log.Timber
@@ -248,13 +249,13 @@ class MessageActions internal constructor(
                 voice = voice && file != null,
             ),
         )
-        val previewText = content.ifBlank {
-            when {
-                image != null -> "📷 Image"
-                file != null -> "📎 ${file.first}"
-                else -> ""
-            }
-        }
+        val previewText = chatPreviewText(
+            content,
+            image = image != null,
+            fileName = file?.first,
+            voice = voice && file != null,
+            voiceLabel = app.getString(R.string.notif_preview_voice),
+        )
         chatMap[peerHashHex] = ChatPreview(
             peerHashHex, nameFor(peerHashHex), previewText, now,
             chatMap[peerHashHex]?.unread ?: 0,

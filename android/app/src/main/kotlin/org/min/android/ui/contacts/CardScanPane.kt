@@ -135,7 +135,7 @@ private fun CameraState(
 private fun ScanProgress(scan: CardScan?) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.widthIn(max = CARD_BOX).semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.widthIn(max = CARD_TEXT).semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         val title = when {
             scan == null -> null

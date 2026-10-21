@@ -16,6 +16,7 @@ class HistoryMergeTest {
 
     private val alice = "a".repeat(48)
     private val bob = "b".repeat(48)
+    private val voiceLabel = "Voice message"
 
     private fun row(
         peer: String,
@@ -65,7 +66,7 @@ class HistoryMergeTest {
     private val chatMap = linkedMapOf<String, ChatPreview>()
 
     private fun merge(blocked: Set<String>, only: String? = null) =
-        mergeHistory(history, msgMap, chatMap, blocked, { it.take(4) }, only)
+        mergeHistory(history, msgMap, chatMap, blocked, { it.take(4) }, voiceLabel, only)
 
     /** Block Bob, unblock him: the reload is what `setContactBlocked` does. */
     private fun blockThenUnblockBob() {
@@ -114,7 +115,7 @@ class HistoryMergeTest {
         msgMap[alice] = mutableListOf(
             ChatMsg(id = "rx-live", mine = false, text = "m1", timeMs = 1L, lxmfTimestampF64 = 1.5),
         )
-        mergeHistory(listOf(row(alice, 1, lxmfTs = 1.5)), msgMap, chatMap, emptySet(), { it.take(4) })
+        mergeHistory(listOf(row(alice, 1, lxmfTs = 1.5)), msgMap, chatMap, emptySet(), { it.take(4) }, voiceLabel)
         assertEquals(1, msgMap.getValue(alice).size)
     }
 
@@ -127,9 +128,20 @@ class HistoryMergeTest {
         val id = "c".repeat(64)
         mergeHistory(
             listOf(row(alice, 1, voice = true), row(alice, 2, fileIdHex = id)),
-            msgMap, chatMap, emptySet(), { it.take(4) },
+            msgMap, chatMap, emptySet(), { it.take(4) }, voiceLabel,
         )
         val shown = msgMap.getValue(alice).map { it.voice to it.fileIdHex }
         assertEquals(listOf(true to null, false to id), shown)
+    }
+
+    /**
+     * TASK-415: after a restart the chat list names a voice note by its
+     * mark, as the live send and receive do, not with an empty line.
+     */
+    @Test
+    fun a_voice_note_from_history_reads_as_a_voice_message_in_the_list() {
+        val voice = row(alice, 1, voice = true).copy(text = "", fileName = "voice_1.ogg")
+        mergeHistory(listOf(voice), msgMap, chatMap, emptySet(), { it.take(4) }, voiceLabel)
+        assertEquals("🎤 Voice message", chatMap.getValue(alice).lastText)
     }
 }

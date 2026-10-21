@@ -6,15 +6,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -22,9 +28,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.min.android.R
 import org.min.android.media.MediaOrigin
 import org.min.android.media.MediaViewer
@@ -61,6 +72,34 @@ internal fun MediaViewerHost(viewer: MediaViewer, files: FileRefActions) {
     }
 }
 
+/**
+ * TASK-415, decision of 2026-10-21: the viewer shows the picture or
+ * the video under hidden system bars, as other players do; a swipe from an
+ * edge brings them back over it for a moment. The bars belong to the
+ * dialog's own window (the activity's controller does not reach it), and
+ * they come back as the window closes.
+ */
+@Composable
+internal fun ImmersiveSystemBars() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+}
+
+/**
+ * The viewer's window is edge to edge (`decorFitsSystemWindows = false`), so
+ * it owns its insets — MainActivity's root does not reach a dialog
+ * (`ImeInsetOwnerTest`). A panel pads its [sides] by these to keep clear of
+ * a display cutout, while its scrim still reaches the edge.
+ */
+@Composable
+internal fun viewerInsets(sides: WindowInsetsSides): WindowInsets = WindowInsets.safeDrawing.only(sides)
+
 /** The top panel of both boards: close, the sender and the time, then [actions]. */
 @Composable
 internal fun ViewerTopBar(
@@ -76,6 +115,7 @@ internal fun ViewerTopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(ViewerScrim)
+            .windowInsetsPadding(viewerInsets(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .heightIn(min = 56.dp)
             .padding(horizontal = 4.dp),
     ) {

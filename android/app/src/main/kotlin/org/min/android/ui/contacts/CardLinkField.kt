@@ -158,7 +158,7 @@ internal fun LinkedCard(link: CardLink, onConfirm: () -> Unit, onWrite: (hash: S
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = CARD_BOX).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.widthIn(max = CARD_TEXT).semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 }

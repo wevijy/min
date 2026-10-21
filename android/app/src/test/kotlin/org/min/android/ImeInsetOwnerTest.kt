@@ -67,9 +67,35 @@ class ImeInsetOwnerTest {
         )
     }
 
+    /**
+     * TASK-415: the media viewer is a dialog, a window of its own, laid out
+     * edge to edge under hidden system bars (`decorFitsSystemWindows =
+     * false`). MainActivity's root does not reach that window, so its panels
+     * own its insets — one owner per window, as above.
+     */
+    private val ownWindowFiles = setOf(
+        "ui/chat/ImageViewerDialog.kt",
+        "ui/chat/VideoPlayerDialog.kt",
+        "ui/chat/MediaViewerChrome.kt",
+    )
+
+    @Test
+    fun the_exception_holds_only_for_edge_to_edge_dialogs() {
+        for (path in listOf("ui/chat/ImageViewerDialog.kt", "ui/chat/VideoPlayerDialog.kt")) {
+            val masked = MainSourceTree.masked(MainSourceTree.file(path).readText())
+            assertTrue(
+                "$path no longer opens an edge-to-edge dialog — its insets are the root's again",
+                masked.contains("decorFitsSystemWindows = false"),
+            )
+        }
+    }
+
     @Test
     fun no_screen_adds_an_inset_of_its_own() {
-        val screens = MainSourceTree.files().filter { MainSourceTree.relative(it).startsWith("ui") }
+        val screens = MainSourceTree.files().filter {
+            val path = MainSourceTree.relative(it)
+            path.startsWith("ui") && path !in ownWindowFiles
+        }
         // Counter of what was read: zero files reads as "instrument broken".
         assertTrue("no ui/** sources found", screens.size > 10)
         val inset = Regex("""\.(imePadding|safeDrawingPadding|navigationBarsPadding|windowInsetsPadding)\s*\(""")

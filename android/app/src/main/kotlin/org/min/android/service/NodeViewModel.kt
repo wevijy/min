@@ -40,6 +40,7 @@ import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.MsgStatus
+import org.min.android.ui.chat.chatPreviewText
 import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.chats.orderedForFeed
 import timber.log.Timber
@@ -624,7 +625,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             val stored = contactStore.contacts()
             val blockedContacts = stored.filter { contactStore.isBlocked(it) }.toSet()
             withContext(Dispatchers.Main) {
-            mergeHistory(items, msgMap, chatMap, blockedPeers, ::nameFor, only)
+            mergeHistory(
+                items, msgMap, chatMap, blockedPeers, ::nameFor,
+                getApplication<Application>().getString(R.string.notif_preview_voice), only,
+            )
             // TASK-396: a contact who never wrote still has a row after a restart.
             if (only == null) seedContactChats(chatMap, stored, blockedContacts, ::nameFor)
             contacts.refreshContacts()
@@ -756,7 +760,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 chatMap[ev.sourceHashHex] = ChatPreview(
                     peerHashHex = ev.sourceHashHex,
                     name = nameFor(ev.sourceHashHex),
-                    lastText = ev.content,
+                    lastText = chatPreviewText(
+                        ev.content,
+                        image = ev.image != null,
+                        fileName = ev.files.firstOrNull()?.name,
+                        voice = ev.voice,
+                        voiceLabel = getApplication<Application>().getString(R.string.notif_preview_voice),
+                    ),
                     lastMs = now,
                     // FT-net4 bug-4: a message into the OPEN chat is already read —
                     // do not accumulate unread (markRead only ran on entering the

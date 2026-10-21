@@ -4,6 +4,7 @@ package org.min.android.service
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.ReplyTarget
+import org.min.android.ui.chat.chatPreviewText
 import uniffi.min_ffi.HistoryItem
 
 /**
@@ -11,7 +12,8 @@ import uniffi.min_ffi.HistoryItem
  *
  * Rows append without clearing, so a second full pass doubles every chat.
  * With [only] set, that peer is rebuilt from scratch and every other chat
- * is left untouched (UNBLOCK-DUPLICATES-HISTORY).
+ * is left untouched (UNBLOCK-DUPLICATES-HISTORY). [voiceLabel] names a
+ * voice note in the chat list (`chatPreviewText`).
  */
 internal fun mergeHistory(
     items: List<HistoryItem>,
@@ -19,6 +21,7 @@ internal fun mergeHistory(
     chatMap: MutableMap<String, ChatPreview>,
     blockedPeers: Set<String>,
     nameFor: (String) -> String,
+    voiceLabel: String,
     only: String? = null,
 ) {
     if (only != null) {
@@ -76,7 +79,13 @@ internal fun mergeHistory(
         chatMap[h.peerHashHex] = ChatPreview(
             peerHashHex = h.peerHashHex,
             name = nameFor(h.peerHashHex),
-            lastText = h.text,
+            lastText = chatPreviewText(
+                h.text,
+                image = h.imageType != null,
+                fileName = h.fileName,
+                voice = h.voice,
+                voiceLabel = voiceLabel,
+            ),
             lastMs = h.timestampMs,
             unread = (prev?.unread ?: 0) + if (!h.mine && !h.read) 1 else 0,
         )
