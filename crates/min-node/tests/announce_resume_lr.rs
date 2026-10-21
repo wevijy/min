@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
-use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
+use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent, SendStatus};
 use min_packet::{AnnouncePacket, LinkRequest};
 use min_store::Store;
 use min_transport::{IncomingPacket, Transport, TransportAddr, TransportEvent};
@@ -87,6 +87,65 @@ fn lr_broadcasts(all: &[Vec<u8>]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// How long one step of the scene waits for its event. Far below the
+/// fallback re-send of an in-flight LR (≈ 9.3 s for the handshake, 30 s for
+/// the bundle pull): the scene measures the announce path, not the TTL one.
+/// TASK-430: the steps used to sleep a fixed 100/200/300 ms instead, and
+/// under load the node did not emit the LR within 200 ms.
+const STEP_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The next event that `matches`, skipping the others; panics past
+/// [`STEP_DEADLINE`] naming `what` it waited for.
+async fn next_event(
+    events: &mut mpsc::Receiver<NodeEvent>,
+    what: &str,
+    matches: impl Fn(&NodeEvent) -> bool,
+) -> NodeEvent {
+    let wait = async {
+        loop {
+            match events.recv().await {
+                Some(event) if matches(&event) => return event,
+                Some(_) => continue,
+                None => panic!("node stopped before {what}"),
+            }
+        }
+    };
+    tokio::time::timeout(STEP_DEADLINE, wait)
+        .await
+        .unwrap_or_else(|_| panic!("no {what} within {STEP_DEADLINE:?}"))
+}
+
+/// The node's `AnnounceReceived` for `peer`: emitted after the announce
+/// handler has done everything else, the LR re-send included.
+async fn announce_handled(
+    events: &mut mpsc::Receiver<NodeEvent>,
+    peer: [u8; min_identity::ADDRESS_LEN],
+    what: &str,
+) {
+    next_event(events, what, |event| {
+        matches!(event, NodeEvent::AnnounceReceived { destination_hash, .. } if *destination_hash == peer)
+    })
+    .await;
+}
+
+/// LR broadcasts once there are at least `at_least` of them; panics past
+/// [`STEP_DEADLINE`] with the count it saw.
+async fn lrs_reaching(broadcasts: &Mutex<Vec<Vec<u8>>>, at_least: usize) -> Vec<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + STEP_DEADLINE;
+    loop {
+        let lrs = lr_broadcasts(&broadcasts.lock().unwrap());
+        if lrs.len() >= at_least {
+            return lrs;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} LR(s) within {STEP_DEADLINE:?}, expected at least {at_least}",
+            lrs.len()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// What the node knows about the peer before sending — this decides WHICH LR goes out.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PeerKnowledge {
@@ -124,7 +183,7 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
     config.pathfinder.retries = 0;
 
     let cancel = CancellationToken::new();
-    let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(256);
+    let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(256);
     let (commands_tx, commands_rx) = mpsc::channel::<NodeCommand>(64);
     let (transport_tx, transport_rx) = mpsc::channel::<TransportEvent>(64);
 
@@ -158,13 +217,10 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 3 of 3 — the only
-    // inventory site that the measurement did NOT catch. Kept on purpose: its
-    // removal speeds nothing up (100 ms) and introduces a race between two
-    // INDEPENDENT channels (`transport_tx` and `commands_tx` arrive in
-    // different arms of `select!`, and the order between them is not set by anything), and three
-    // runs do not catch such a race.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // `transport_tx` and `commands_tx` arrive in different arms of `select!`
+    // and nothing orders them: the command goes only once the announce is
+    // handled (it used to be a fixed 100 ms sleep, `TEST-SLEEP-W2`).
+    announce_handled(&mut events_rx, peer_dest.hash, "first announce handled").await;
 
     // 2. 1-1 send (P1b: SendLxmf without a channel routed through secure-MLS with
     //    auto-establish) → LR broadcast #1 (LP not answered = "LR lost").
@@ -184,10 +240,19 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 0 of 3 — the assert "exactly
-    // one LR" counts before secure-send manages to emit it.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let lrs_before = lr_broadcasts(&broadcasts.lock().unwrap());
+    // Evidence that the send ran: its `Queued` receipt, which secure-send
+    // emits right before it starts the establishment. Then the LR itself is
+    // awaited (TASK-430: a fixed 200 ms sleep missed it under load). A
+    // second LR from the same send would also show in the count after the
+    // re-announce below, which is taken once the node has moved past it.
+    next_event(&mut events_rx, "Queued receipt of the send", |event| {
+        matches!(
+            event,
+            NodeEvent::SendReceipt { send_id, status: SendStatus::Queued } if send_id == "sf9-1"
+        )
+    })
+    .await;
+    let lrs_before = lrs_reaching(&broadcasts, 1).await;
     assert_eq!(
         lrs_before.len(),
         1,
@@ -205,9 +270,9 @@ async fn resends_inflight_lr_on_announce(knowledge: PeerKnowledge) {
         })
         .await
         .unwrap();
-    // `TEST-SLEEP-W2` (measurement 2026-08-10): without it 0 of 3 — waits for the
-    // processing of announce2 before the LR count below.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The count is taken once announce2 is handled: its `AnnounceReceived`
+    // comes after the re-send (it used to be a fixed 300 ms sleep).
+    announce_handled(&mut events_rx, peer_dest.hash, "second announce handled").await;
 
     let lrs_after = lr_broadcasts(&broadcasts.lock().unwrap());
     assert_eq!(
