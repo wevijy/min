@@ -82,6 +82,54 @@ class VoiceBubbleTest {
         compose.onAllNodesWithText("voice_", substring = true).assertCountEquals(0)
     }
 
+    /**
+     * TASK-426: the "not heard" dot of the board `VoiceBubble` — after the
+     * meta text, at rest only: a voice that plays has no dot.
+     */
+    @Test
+    fun the_unheard_dot_shows_at_rest_only() {
+        known(10_000)
+        val heard = ByteArray(32) { 3 }
+        VoiceInfos.remember(VoiceInfo(voiceKey(heard), 3_000, null))
+        compose.setContent {
+            MinTheme {
+                CompositionLocalProvider(LocalVoicePlayback provides playback) {
+                    androidx.compose.foundation.layout.Column {
+                        VoicePlayerChip(bytes = bytes, sizeText = "1 KB", mine = true, chat = chat, unheard = true)
+                        VoicePlayerChip(bytes = heard, sizeText = "2 KB", mine = true, chat = chat)
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithContentDescription(str(R.string.voice_unheard)).assertCountEquals(1)
+        compose.onNodeWithContentDescription(str(R.string.voice_unheard)).assertIsDisplayed()
+        compose.onAllNodesWithContentDescription(str(R.string.voice_play))[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithContentDescription(str(R.string.voice_unheard)).assertCountEquals(0)
+    }
+
+    /** TASK-426: the bubble reports the start of its clip once, not its pause and resume. */
+    @Test
+    fun the_bubble_reports_the_start_of_its_clip() {
+        known(10_000)
+        var starts = 0
+        compose.setContent {
+            MinTheme {
+                CompositionLocalProvider(LocalVoicePlayback provides playback) {
+                    VoicePlayerChip(bytes = bytes, sizeText = "1 KB", mine = false, chat = chat, onStart = { starts++ })
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(str(R.string.voice_play)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.voice_pause)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.voice_play)).performClick()
+        compose.waitForIdle()
+        assertEquals(1, starts)
+    }
+
     @Test
     fun playback_survives_the_bubble_leaving_composition() {
         known(10_000)

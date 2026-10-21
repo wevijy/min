@@ -386,6 +386,8 @@
     <string name="voice_now_playing">Сейчас играет</string>
     <string name="voice_now_playing_line">Голосовое · %1$s</string>
     <string name="voice_stop">Остановить</string>
+    <!-- TASK-426: точка на нашем голосовом, которое собеседник ещё не запускал. -->
+    <string name="voice_unheard">Не прослушано</string>
     <string name="voice_open_chat">Открыть чат</string>
     <!-- MSGR-APPLOCK: экран-замок (honest: PIN — deterrent поверх SEC-1,
          recovery нет; сброс снимает замок, сообщения целы) -->

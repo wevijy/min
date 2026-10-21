@@ -1512,6 +1512,67 @@ fn mark_read_to_is_idempotent_does_not_overwrite() {
     );
 }
 
+/// TASK-426: a "heard" receipt marks exactly the voice notes it names —
+/// not the earlier ones (it is no cursor), not a text with a named stamp,
+/// not another peer's voice — and marks each once; the lite history carries
+/// the mark.
+#[test]
+fn mark_heard_marks_the_named_voices_only_and_once() {
+    let store = Store::open_in_memory().unwrap();
+    let peer = [0xAA; ADDRESS_LEN];
+    let other = [0xBB; ADDRESS_LEN];
+    let insert = |sid: &str, dest, at| {
+        store
+            .outbox_insert_with_send_id(sid, dest, b"wire", None, b"", at)
+            .unwrap()
+    };
+    let first = insert("s1", peer, 1000);
+    let second = insert("s2", peer, 1100);
+    let text = insert("s3", peer, 1200);
+    let foreign = insert("s4", other, 1300);
+    for (id, ts, voice) in [
+        (first, 100.0, true),
+        (second, 200.0, true),
+        (text, 150.0, false),
+        (foreign, 200.0, true),
+    ] {
+        store.outbox_set_lxmf_timestamp(id, ts).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE outbox SET voice = ?2 WHERE id = ?1",
+                params![id, voice],
+            )
+            .unwrap();
+    }
+    let heard = |id| store.outbox_get(id).unwrap().unwrap().heard_at_ms;
+
+    assert_eq!(
+        store
+            .outbox_mark_heard(peer, &[200.0, 150.0], 9000)
+            .unwrap(),
+        1
+    );
+    assert_eq!(heard(second), Some(9000), "the named voice");
+    assert_eq!(heard(first), None, "an earlier voice is not under a cursor");
+    assert_eq!(heard(text), None, "a text is never heard");
+    assert_eq!(heard(foreign), None, "another peer's voice");
+
+    assert_eq!(
+        store.outbox_mark_heard(peer, &[200.0], 9999).unwrap(),
+        0,
+        "again"
+    );
+    assert_eq!(heard(second), Some(9000), "the first mark stays");
+
+    let lite = store.outbox_list_lite(10).unwrap();
+    let row = lite
+        .iter()
+        .find(|e| e.id == second)
+        .expect("in the history");
+    assert_eq!(row.heard_at_ms, Some(9000), "the lite history carries it");
+}
+
 // ── MSGR-REACT (v9): outbox_set_reaction ─────────────────────────────
 
 #[test]

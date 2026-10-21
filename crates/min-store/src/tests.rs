@@ -598,6 +598,66 @@ fn migrate_v58_to_v59_orders_a_new_edit_after_an_old_one() {
     let _ = std::fs::remove_file(&tmp);
 }
 
+/// TASK-426: a voice note of ours sent before v60 had no way to be reported
+/// heard; NULL would put the "not heard" dot on every old voice of the
+/// history. Unknown is not "not heard": the migration marks the old ones,
+/// and a voice sent after it starts unheard.
+#[test]
+fn migrate_v59_to_v60_does_not_flag_old_voices_unheard() {
+    let tmp = tempdir_path();
+    let _ = std::fs::remove_file(&tmp);
+    let peer = [0x6Bu8; min_identity::ADDRESS_LEN];
+    let insert = "INSERT INTO outbox (dest_hash, payload, created_at_ms, \
+                  next_attempt_at_ms, voice) VALUES (?1, x'00', ?2, ?2, ?3)";
+    {
+        let conn = Connection::open(&tmp).unwrap();
+        Store::configure(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for &(n, sql) in MIGRATIONS.iter().filter(|&&(n, _)| n <= 59) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                rusqlite::params![n],
+            )
+            .unwrap();
+        }
+        conn.execute(insert, rusqlite::params![&peer[..], 1_000i64, 1])
+            .unwrap();
+        conn.execute(insert, rusqlite::params![&peer[..], 2_000i64, 0])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO inbox (from_hash, content, received_at_ms, read, \
+                 lxmf_timestamp_f64, voice) VALUES (?1, x'00', 4000, 1, 4.0, 1)",
+            rusqlite::params![&peer[..]],
+        )
+        .unwrap();
+    }
+
+    let s = Store::open(&tmp, None).expect("re-open after v59");
+    assert!(
+        !s.inbox_mark_heard(peer, 4.0, 9_000).unwrap(),
+        "an incoming voice from before v60 counts as reported: no receipt on its replay"
+    );
+    s.conn
+        .execute(insert, rusqlite::params![&peer[..], 3_000i64, 1])
+        .unwrap();
+    let heard: Vec<(i64, Option<i64>)> = s
+        .conn
+        .prepare("SELECT created_at_ms, heard_at_ms FROM outbox ORDER BY created_at_ms")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        heard,
+        vec![(1_000, Some(1_000)), (2_000, None), (3_000, None)],
+        "the old voice is not flagged unheard; a plain message and a new voice stay NULL"
+    );
+    let _ = std::fs::remove_file(&tmp);
+}
+
 #[test]
 fn migrate_upgrades_v23_to_v24_with_existing_mls_state_row() {
     // A-S1-RESTORE-SCAN-PREAUTH: DB left by the v23 binary with a row

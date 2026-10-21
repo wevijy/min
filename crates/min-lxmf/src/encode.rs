@@ -99,6 +99,8 @@ pub(crate) struct EncodePayloadArgs<'a> {
     pub(crate) voice: bool,
     /// TASK-338: the file this message says was downloaded (`min:file_got`).
     pub(crate) file_got: Option<&'a [u8; FILE_REF_ID_LEN]>,
+    /// TASK-426: the voice notes this message says were heard (`min:heard`).
+    pub(crate) heard: &'a [f64],
 }
 
 /// The value of a meta key `fields[0xFD]` in staged form.
@@ -182,6 +184,7 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
         file_ref,
         voice,
         file_got,
+        heard,
         pad_len,
     } = args;
     let mut buf = Vec::new();
@@ -461,6 +464,13 @@ pub(crate) fn encode_payload(args: EncodePayloadArgs) -> Vec<u8> {
     }
     if let Some(file_id) = file_got {
         meta.push((MIN_FILE_GOT_KEY, MetaVal::Bin(file_id)));
+    }
+    // TASK-426: written only as the decoder takes it — 1..=cap finite stamps.
+    if (1..=MAX_HEARD_PER_RECEIPT).contains(&heard.len()) && heard.iter().all(|t| t.is_finite()) {
+        meta.push((
+            MIN_HEARD_KEY,
+            MetaVal::Arr(heard.iter().map(|&t| MetaVal::F64(t)).collect()),
+        ));
     }
     // TASK-433: a non-finite stamp names no message; the key is not written.
     match reply_to {

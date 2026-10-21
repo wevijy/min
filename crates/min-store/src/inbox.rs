@@ -632,6 +632,29 @@ impl Store {
         Ok(changed)
     }
 
+    /// TASK-426 (v60): the user started the peer's voice note stamped
+    /// `voice_ts`; its row gets `heard_at_ms = now_ms` the first time only.
+    /// `true` = this call set the mark — the one moment a "heard" receipt
+    /// may go, so the peer learns of a voice heard once in its life, not of
+    /// every replay. `false`: already marked, no such voice of the peer, or
+    /// a row that is not a voice.
+    pub fn inbox_mark_heard(
+        &self,
+        peer_hash: [u8; ADDRESS_LEN],
+        voice_ts: f64,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE inbox SET heard_at_ms = ?3 \
+             WHERE from_hash = ?1 \
+               AND voice = 1 \
+               AND heard_at_ms IS NULL \
+               AND lxmf_timestamp_f64 = ?2",
+            params![&peer_hash[..], voice_ts, now_ms],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// MSGR-EPHEMERAL (E2): set/clear the TTL deadline of an incoming row.
     /// The recipient calls it with `received_at_ms + ttl` (from the receive time —
     /// mesh delay must not expire it before delivery), having decoded

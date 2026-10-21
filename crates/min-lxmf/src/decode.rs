@@ -95,6 +95,8 @@ pub(crate) struct MinFields {
     pub(crate) voice: bool,
     /// TASK-338: `min:file_got`.
     pub(crate) file_got: Option<[u8; FILE_REF_ID_LEN]>,
+    /// TASK-426: `min:heard`.
+    pub(crate) heard: Vec<f64>,
 }
 
 /// Parsed payload (RORO — instead of a "very complex" tuple).
@@ -420,6 +422,8 @@ pub(crate) fn extract_min_fields(bytes: &[u8], caps: GroupMetaCaps) -> MinFields
             out.voice = parse_bool_slice(val) == Some(true);
         } else if key == MIN_FILE_GOT_KEY.as_bytes() {
             out.file_got = parse_file_got_slice(val);
+        } else if key == MIN_HEARD_KEY.as_bytes() {
+            out.heard = parse_heard_slice(val).unwrap_or_default();
         }
     }
     // TASK-433: a reply names one target; both keys at once name none.

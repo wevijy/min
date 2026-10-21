@@ -16,7 +16,7 @@ mod message;
 mod roster;
 
 pub(super) use group_member::rotate_after_restore;
-pub(super) use message::push_read_receipt;
+pub(super) use message::{push_heard_receipt, push_read_receipt};
 
 /// What a handler of [`handle_command`] reads besides `NodeLoopState`.
 pub(super) struct CommandCtx<'a, T> {
@@ -764,6 +764,10 @@ pub(super) async fn handle_command<T: Transport>(
             peer_hash,
             read_to_f64,
         } => message::send_read_receipt(cx, state, peer_hash, read_to_f64).await,
+        NodeCommand::SendHeardReceipt {
+            peer_hash,
+            voice_ts_f64,
+        } => message::send_heard_receipt(cx, state, peer_hash, voice_ts_f64).await,
         NodeCommand::SendReaction {
             peer_hash,
             target_ts_f64,

@@ -26,13 +26,44 @@ class VoicePlaybackTest {
     private fun TestScope.playback() =
         VoicePlayback(engineFactory = { engine }, scope = backgroundScope, tickMs = 100)
 
+    /** TASK-426: the voices whose [VoiceSource.onStart] ran, in order. */
+    private val startedFromRest = mutableListOf<String>()
+
     private fun voice(key: String, durationMs: Long = 10_000) = VoiceSource(
         key = key,
         bytes = key.toByteArray(),
         durationMs = durationMs,
         title = "Alexandra",
         chat = VoiceChat(hash = "ab".repeat(16), name = "Alexandra"),
+        onStart = { startedFromRest += key },
     )
+
+    /**
+     * TASK-426: the "heard" moment is a start from rest — by the button or
+     * by a seek on an idle voice — not a resume, a pause or a seek inside
+     * the clip that plays.
+     */
+    @Test
+    fun on_start_runs_when_a_voice_starts_from_rest_only() = runTest {
+        val p = playback()
+        p.toggle(voice("a"))
+        p.toggle(voice("a"))
+        p.toggle(voice("a"))
+        p.seek(voice("a"), 0.5f)
+        assertEquals("pause, resume and seek are no new start", listOf("a"), startedFromRest)
+        p.seek(voice("b"), 0.5f)
+        p.toggle(voice("a"))
+        assertEquals(listOf("a", "b", "a"), startedFromRest)
+    }
+
+    @Test
+    fun on_start_does_not_run_when_the_clip_cannot_start() = runTest {
+        val p = playback()
+        engine.startFails = IllegalStateException("decoder")
+        p.toggle(voice("a"))
+        assertEquals(setOf("a"), p.failed.value)
+        assertEquals("a voice that never played is not heard", emptyList<String>(), startedFromRest)
+    }
 
     @Test
     fun seek_moves_the_position_of_the_playing_voice() = runTest {

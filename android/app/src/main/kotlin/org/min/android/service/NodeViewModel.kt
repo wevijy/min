@@ -860,6 +860,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 msgMap[ev.peerHashHex] = updated.toMutableList()
                 publish()
             }
+            is NodeEvent.HeardReceiptApplied -> {
+                // TASK-426: the peer started our voice notes named by their
+                // stamps; their dots go. loadHistory reads the store's
+                // heard_at_ms on restart.
+                if (ev.count == 0UL) return
+                val list = msgMap[ev.peerHashHex] ?: return
+                val updated = NodeStateReducer.applyHeardReceipt(list, ev.heard, System.currentTimeMillis())
+                if (updated === list) return
+                msgMap[ev.peerHashHex] = updated.toMutableList()
+                publish()
+            }
             is NodeEvent.SecureSessionEstablished -> {
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
             }

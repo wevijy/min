@@ -283,6 +283,26 @@ pub(super) async fn on_announce<T: Transport>(
                 .await;
             }
         }
+        // TASK-426: the "heard" stamps owed to this peer, the same way:
+        // all of them in one receipt to a peer that was away.
+        if let Some(heard) = state
+            .delivery
+            .heard_receipts_owed
+            .remove(&outcome.destination_hash)
+        {
+            if was_away {
+                super::command::push_heard_receipt(
+                    clock,
+                    me,
+                    transport,
+                    events_tx,
+                    state,
+                    outcome.destination_hash,
+                    &heard,
+                )
+                .await;
+            }
+        }
         // MSGR-DELIVERY (SIM-FIND-8): the peer is back on
         // the network ⇒ its queue rows become
         // ready immediately, without waiting for the

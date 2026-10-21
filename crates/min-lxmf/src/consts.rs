@@ -56,6 +56,25 @@ pub(crate) const MIN_REPLY_RECEIVED_TS_KEY: &str = "min:reply_r";
 /// with `lxmf_timestamp <= read_to` as read.
 pub(crate) const MIN_READ_TO_KEY: &str = "min:read_to";
 
+/// TASK-426: the "heard" receipt — msgpack array of f64, the LXMF timestamps
+/// of voice notes the RECEIVER of this receipt sent and its sender started
+/// to play. One entry per voice, not a cursor like [`MIN_READ_TO_KEY`]: a
+/// chat can be read without listening, and voices are heard out of order,
+/// so "everything up to T" would clear marks of voices nobody heard. The
+/// stamps address the voices as `min:reply_t` / `min:del_t` do.
+pub(crate) const MIN_HEARD_KEY: &str = "min:heard";
+
+/// TASK-426: the most voices one `min:heard` receipt names; the decoder
+/// refuses a longer list, the builder writes no key for one.
+///
+/// Set by the geometry of ONE opportunistic packet, as
+/// [`MAX_AVATAR_BYTES`]: each entry is a msgpack f64 (9 B), and 16 of them
+/// with the key and the array header keep the signed receipt within
+/// `min_packet::mtu::ENCRYPTED_MDU` with headroom. A sender owing more
+/// sends more than one receipt. The test `heard_receipt_at_the_cap_fits_a_single_packet`
+/// (min-node, where both constants are available) holds the number to the MTU.
+pub const MAX_HEARD_PER_RECEIPT: usize = 16;
+
 /// MSGR-DELIVERY (SIM-FIND-8): delivery confirmation — a 16-byte
 /// `truncated_hash` of the signed LXMF wire of the message that the recipient
 /// successfully decrypted AND stored. The sender finds the queue row by this hash

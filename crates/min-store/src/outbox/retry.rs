@@ -545,5 +545,6 @@ fn claimed_entry(dek: Option<&[u8; 32]>, raw: RawOutbox) -> Result<OutboxEntry> 
         waiting_peer_since_ms: raw.waiting_peer_since_ms,
         file_id: raw.file_id,
         voice: raw.voice,
+        heard_at_ms: raw.heard_at_ms,
     })
 }

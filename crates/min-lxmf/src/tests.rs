@@ -1988,6 +1988,123 @@ fn file_got_roundtrip_and_signed() {
     assert!(!plain.windows(12).any(|s| s == b"min:file_got"));
 }
 
+/// TASK-426: the `min:heard` value as the wire carries it: an array of f64.
+fn heard_value(stamps: &[f64]) -> Vec<u8> {
+    let mut v = Vec::new();
+    rmp::encode::write_array_len(&mut v, stamps.len() as u32).unwrap();
+    for &t in stamps {
+        rmp::encode::write_f64(&mut v, t).unwrap();
+    }
+    v
+}
+
+/// TASK-426: a "heard" receipt round-trips signed as a meta message, with
+/// one voice and with several, and its 0xFD map holds exactly the key and
+/// the array of f64; an ordinary message never carries the key.
+#[test]
+fn heard_receipt_roundtrip_and_signed() {
+    let alice = PrivateIdentity::generate();
+    let bob_dest = make_dest(&PrivateIdentity::generate().public());
+    let mut probed = 0usize;
+    for stamps in [
+        vec![1_700_000_123.456],
+        vec![1_700_000_100.25, 1_700_000_050.5, 1_700_000_200.75],
+    ] {
+        let w = build_heard_receipt(&alice, bob_dest, 9.0, &stamps);
+        let m = parse(&w).expect("parse heard");
+        verify(&m, &alice.public(), &w).expect("signed");
+        assert_eq!(m.heard, stamps, "every stamp in its order");
+        assert!(m.content.is_empty() && m.title.is_empty(), "a meta message");
+        assert_eq!(m.read_to, None, "not a read cursor");
+        let mut meta = Vec::new();
+        rmp::encode::write_map_len(&mut meta, 1).unwrap();
+        rmp::encode::write_str(&mut meta, "min:heard").unwrap();
+        meta.extend_from_slice(&heard_value(&stamps));
+        assert!(
+            w.windows(meta.len()).any(|s| s == meta.as_slice()),
+            "0xFD = {{min:heard: [f64; {}]}}",
+            stamps.len()
+        );
+        probed += 1;
+    }
+    assert_eq!(probed, 2, "execution note: both receipts built");
+
+    let plain = build(&alice, bob_dest, 1.0, b"hello");
+    assert!(parse(&plain).expect("parse").heard.is_empty());
+    assert!(!plain.windows(9).any(|s| s == b"min:heard"));
+}
+
+/// TASK-426: the decoder takes a list of 1..=cap finite f64 and nothing else;
+/// one bad entry refuses the whole list. A refused value does not break the
+/// parse: the neighbouring key is still read.
+#[test]
+fn heard_decoder_refuses_garbage() {
+    let ok = heard_value(&[1.5, 2.5]);
+    assert_eq!(parse_heard_slice(&ok), Some(vec![1.5, 2.5]), "the control");
+
+    let mut scalar = Vec::new();
+    rmp::encode::write_f64(&mut scalar, 1.5).unwrap();
+    let mut with_str = Vec::new();
+    rmp::encode::write_array_len(&mut with_str, 2).unwrap();
+    rmp::encode::write_f64(&mut with_str, 1.5).unwrap();
+    rmp::encode::write_str(&mut with_str, "x").unwrap();
+    let mut with_int = Vec::new();
+    rmp::encode::write_array_len(&mut with_int, 1).unwrap();
+    rmp::encode::write_uint(&mut with_int, 7).unwrap();
+    let mut with_f32 = Vec::new();
+    rmp::encode::write_array_len(&mut with_f32, 1).unwrap();
+    rmp::encode::write_f32(&mut with_f32, 1.5).unwrap();
+    let mut truncated = heard_value(&[1.5, 2.5]);
+    truncated.truncate(truncated.len() - 1);
+    let over_cap = heard_value(&[1.0; MAX_HEARD_PER_RECEIPT + 1]);
+    let bad: [(&str, Vec<u8>); 9] = [
+        ("scalar", scalar),
+        ("str entry", with_str),
+        ("int entry", with_int),
+        ("f32 entry", with_f32),
+        ("NaN entry", heard_value(&[1.0, f64::NAN])),
+        ("inf entry", heard_value(&[f64::INFINITY])),
+        ("empty", heard_value(&[])),
+        ("over the cap", over_cap),
+        ("truncated", truncated),
+    ];
+    for (what, v) in &bad {
+        assert_eq!(parse_heard_slice(v), None, "{what}");
+    }
+    let at_cap = heard_value(&[1.0; MAX_HEARD_PER_RECEIPT]);
+    assert_eq!(
+        parse_heard_slice(&at_cap).map(|v| v.len()),
+        Some(MAX_HEARD_PER_RECEIPT)
+    );
+
+    let mut f = Vec::new();
+    rmp::encode::write_map_len(&mut f, 1).unwrap();
+    rmp::encode::write_uint(&mut f, 0xFD).unwrap();
+    rmp::encode::write_map_len(&mut f, 2).unwrap();
+    rmp::encode::write_str(&mut f, "min:heard").unwrap();
+    rmp::encode::write_str(&mut f, "not-a-list").unwrap();
+    rmp::encode::write_str(&mut f, "min:ttl_s").unwrap();
+    rmp::encode::write_uint(&mut f, 7).unwrap();
+    let m = parse(&wire_with_fields(b"", &f)).expect("parse does not fail");
+    assert!(m.heard.is_empty());
+    assert_eq!(m.ttl_secs, Some(7));
+}
+
+/// TASK-426: the builder writes no key for a list the decoder would refuse.
+#[test]
+fn heard_builder_writes_no_key_for_a_list_it_would_refuse() {
+    let alice = PrivateIdentity::generate();
+    let dest = [0x11u8; DESTINATION_LEN];
+    for stamps in [vec![], vec![1.0; MAX_HEARD_PER_RECEIPT + 1], vec![f64::NAN]] {
+        let w = build_heard_receipt(&alice, dest, 1.0, &stamps);
+        assert!(
+            !w.windows(9).any(|s| s == b"min:heard"),
+            "{} stamps",
+            stamps.len()
+        );
+    }
+}
+
 /// TASK-338: a value that is not exactly a file id is ignored.
 #[test]
 fn file_got_of_another_length_is_ignored() {

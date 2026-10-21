@@ -325,6 +325,96 @@ pub(in crate::node) async fn push_read_receipt<T: Transport>(
     );
 }
 
+/// [`NodeCommand::SendHeardReceipt`].
+pub(super) async fn send_heard_receipt<T: Transport>(
+    cx: CommandCtx<'_, T>,
+    state: &mut NodeLoopState,
+    peer_hash: [u8; ADDRESS_LEN],
+    voice_ts_f64: f64,
+) {
+    let CommandCtx {
+        clock,
+        me,
+        transport,
+        events_tx,
+        ..
+    } = cx;
+    // TASK-426: owed until the peer's next announce, as the read cursor
+    // (TASK-418): the live receipt names this voice only, and the owed
+    // stamps go together once, from the announce of a peer that was away
+    // (`recv_announce`), which is also the only place the debt is cleared.
+    let owed = state
+        .delivery
+        .heard_receipts_owed
+        .entry(peer_hash)
+        .or_default();
+    if !owed.contains(&voice_ts_f64) {
+        owed.push(voice_ts_f64);
+    }
+    push_heard_receipt(
+        clock,
+        me,
+        transport,
+        events_tx,
+        state,
+        peer_hash,
+        &[voice_ts_f64],
+    )
+    .await;
+}
+
+/// TASK-426: the "heard" receipts naming `heard` to `peer_hash`, on the path
+/// this node holds; [`min_lxmf::MAX_HEARD_PER_RECEIPT`] stamps a receipt, so
+/// a longer list goes as more than one. No path: nothing goes, the stamps
+/// stay owed for the peer's announce. Like the read receipt: not in the
+/// outbox, no PROOF awaited.
+pub(in crate::node) async fn push_heard_receipt<T: Transport>(
+    clock: Clock,
+    me: &PrivateIdentity,
+    transport: &T,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+    peer_hash: [u8; ADDRESS_LEN],
+    heard: &[f64],
+) {
+    let Some(path_entry) = state.paths.path_table.get(&peer_hash) else {
+        tracing::debug!(
+            peer = %hex::encode(peer_hash),
+            owed = heard.len(),
+            "SendHeardReceipt: no path — owed until the peer's announce",
+        );
+        return;
+    };
+    let recipient_pub = path_entry.public_identity.clone();
+    for chunk in heard.chunks(min_lxmf::MAX_HEARD_PER_RECEIPT) {
+        let signed_lxmf =
+            min_lxmf::build_heard_receipt(me, peer_hash, clock.unix_secs_f64(), chunk);
+        send_opportunistic(
+            transport,
+            me,
+            peer_hash,
+            &recipient_pub,
+            &signed_lxmf,
+            &mut state.holds.blocked_sends,
+            events_tx,
+            &mut state.store,
+            clock.unix_ms_i64(),
+            &mut MetaResourcePush::new(
+                &state.ratchet_registry,
+                &state.link_registry,
+                &mut state.resources.resource_links,
+                &mut state.pairs,
+            ),
+        )
+        .await;
+    }
+    tracing::debug!(
+        peer = %hex::encode(peer_hash),
+        heard = heard.len(),
+        "SendHeardReceipt: sent opportunistic",
+    );
+}
+
 /// [`NodeCommand::SendReaction`].
 pub(super) async fn send_reaction<T: Transport>(
     cx: CommandCtx<'_, T>,

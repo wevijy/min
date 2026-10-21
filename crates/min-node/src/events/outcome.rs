@@ -152,6 +152,11 @@ pub struct LxmfOutcome {
     /// rejected (`from_parsed` zeroes them): an unsigned claim would let
     /// anyone make the sender drop a file its recipient still needs.
     pub file_got: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+    /// TASK-426: "heard" (`lxmf.heard`), a meta message: our voice notes
+    /// with these LXMF stamps were started by the peer. Unverified ones are
+    /// rejected (`from_parsed` zeroes them): an unsigned claim would clear
+    /// the mark on the sender's bubble on anyone's word.
+    pub heard: Vec<f64>,
     /// MSGR-REACT: the reaction reference (`lxmf.reaction`). `Some(ReactionRef)` +
     /// empty content+title ⇒ a meta message: node.rs applies it to the
     /// outbox/inbox via `*_set_reaction(Theirs)`, does NOT emit
@@ -382,6 +387,7 @@ impl LxmfOutcome {
                 read_to: lxmf.read_to,
                 delivery_ack: lxmf.delivery_ack,
                 file_got: lxmf.file_got,
+                heard: lxmf.heard,
                 reaction: lxmf.reaction,
                 channel_id: lxmf.channel_id,
                 edit_ref: lxmf.edit_ref,
@@ -436,6 +442,7 @@ impl LxmfOutcome {
                 read_to: None,
                 delivery_ack: None,
                 file_got: None,
+                heard: Vec::new(),
                 reaction: None,
                 channel_id: None,
                 edit_ref: None,

@@ -184,6 +184,28 @@ class NodeStateReducerTest {
         assertNull(out[3].readAtMs) // beyond count
     }
 
+    /**
+     * TASK-426: a "heard" receipt names voices by stamp: only our voice notes
+     * it names get the mark, an earlier one it does not name stays unheard.
+     */
+    @Test
+    fun heard_receipt_marks_the_named_voices_of_ours_only() {
+        val list = listOf(
+            mine(1.0).copy(voice = true),
+            mine(2.0).copy(voice = true),
+            mine(3.0),
+            theirs(4.0).copy(voice = true),
+            mine(5.0).copy(voice = true, heardAtMs = 7L),
+        )
+        val out = NodeStateReducer.applyHeardReceipt(list, heard = listOf(2.0, 3.0, 4.0, 5.0), nowMs = NOW)
+        assertNull("an unnamed voice stays unheard", out[0].heardAtMs)
+        assertEquals(NOW, out[1].heardAtMs)
+        assertNull("not a voice", out[2].heardAtMs)
+        assertNull("not ours", out[3].heardAtMs)
+        assertEquals("the first mark stays", 7L, out[4].heardAtMs)
+        assertSame(list, NodeStateReducer.applyHeardReceipt(list, heard = listOf(9.0), nowMs = NOW))
+    }
+
     @Test
     fun read_receipt_zero_count_is_noop_same_instance() {
         val list = listOf(mine(1.0))

@@ -19,6 +19,8 @@ data class VoiceChat(val hash: String, val name: String)
  * One voice note as the player gets it. [key] names the clip by its content
  * ([voiceKey]), so the same clip is recognised whether its bytes came live or
  * from history; [durationMs] is the receiver's own measure, `0` if unknown.
+ * [onStart] runs each time the clip starts from rest (TASK-426: the moment a
+ * voice note counts as heard), not on a resume and not on a failed start.
  */
 class VoiceSource(
     val key: String,
@@ -26,6 +28,7 @@ class VoiceSource(
     val durationMs: Long,
     val title: String,
     val chat: VoiceChat?,
+    val onStart: () -> Unit = {},
 )
 
 /** The voice that holds the player: playing, or paused and still resumable. */
@@ -171,6 +174,7 @@ class VoicePlayback(
             playing = true,
         )
         startTicker()
+        voice.onStart()
     }
 
     private fun fail(key: String, cause: Throwable?) {

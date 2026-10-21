@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -88,7 +89,17 @@ internal data class VoiceView(
     val durationMs: Long = 0,
     val wave: FloatArray? = null,
     val sizeText: String,
+    /** TASK-426: our voice note the peer has not started; a dot at rest. */
+    val unheard: Boolean = false,
 )
+
+/**
+ * TASK-426: our voice note the peer has not started yet carries a dot. With
+ * [receiptsOn] off there is no dot at all: not sending is not seeing, as for
+ * the read ✓✓.
+ */
+internal fun showsUnheardDot(msg: ChatMsg, receiptsOn: Boolean): Boolean =
+    receiptsOn && msg.mine && msg.voice && msg.heardAtMs == null
 
 /**
  * MSGR-VOICE + TASK-415: the voice note of a bubble — the board
@@ -102,6 +113,8 @@ internal data class VoiceView(
  * wire) and kept in [VoiceInfos].
  *
  * [bytes] `null` with [unavailable] `false` is a clip still loading.
+ * [unheard] draws the "not heard" dot at rest; [onStart] runs when the clip
+ * starts from rest (TASK-426).
  */
 @Composable
 fun VoicePlayerChip(
@@ -111,8 +124,11 @@ fun VoicePlayerChip(
     chat: VoiceChat?,
     modifier: Modifier = Modifier,
     unavailable: Boolean = false,
+    unheard: Boolean = false,
+    onStart: () -> Unit = {},
 ) {
     val playback = LocalVoicePlayback.current
+    val started by rememberUpdatedState(onStart)
     // See LINT-APP-GATE-8-ERRORS in Bubble: the rule does not understand the keyed overload.
     @Suppress("ProduceStateDoesNotAssignValue")
     val info by produceState<VoiceInfo?>(initialValue = null, bytes) {
@@ -139,11 +155,12 @@ fun VoicePlayerChip(
         durationMs = current?.durationMs?.takeIf { it > 0 } ?: measured?.durationMs ?: 0,
         wave = measured?.wave,
         sizeText = sizeText,
+        unheard = unheard,
     )
     val title = if (mine) stringResource(R.string.voice_author_you) else chat?.name.orEmpty()
     val source = remember(measured, bytes, title, chat) {
         if (measured == null || bytes == null) null
-        else VoiceSource(measured.key, bytes, measured.durationMs, title, chat)
+        else VoiceSource(measured.key, bytes, measured.durationMs, title, chat, onStart = { started() })
     }
     VoiceBubbleContent(
         view = view,
@@ -240,17 +257,32 @@ internal fun VoiceBubbleContent(
                 VoiceMode.Playing, VoiceMode.Paused ->
                     voicePositionText((progress * view.durationMs).toLong(), view.durationMs)
             }
-            Text(
-                text = text,
-                color = when {
-                    view.mode == VoiceMode.Failed -> errInk
-                    scrub != null -> played
-                    else -> meta
-                },
-                fontWeight = if (scrub != null) FontWeight.SemiBold else null,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = text,
+                    color = when {
+                        view.mode == VoiceMode.Failed -> errInk
+                        scrub != null -> played
+                        else -> meta
+                    },
+                    fontWeight = if (scrub != null) FontWeight.SemiBold else null,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+                // TASK-426, board `VoiceBubble`: the dot right after the meta text, at rest only.
+                if (view.unheard && view.mode == VoiceMode.Idle) {
+                    val unheardCd = stringResource(R.string.voice_unheard)
+                    Box(
+                        Modifier
+                            .size(UNHEARD_DOT)
+                            .background(played, CircleShape)
+                            .semantics { contentDescription = unheardCd },
+                    )
+                }
+            }
         }
     }
 }
@@ -366,6 +398,8 @@ internal fun VoiceAttachment(
     loadAttachment: (suspend () -> uniffi.min_ffi.AttachmentBlob?)?,
     chat: VoiceChat?,
     modifier: Modifier = Modifier,
+    unheard: Boolean = false,
+    onStart: () -> Unit = {},
 ) {
     // See LINT-APP-GATE-8-ERRORS in Bubble: the rule does not understand the keyed overload.
     @Suppress("ProduceStateDoesNotAssignValue")
@@ -383,6 +417,8 @@ internal fun VoiceAttachment(
         mine = msg.mine,
         chat = chat,
         unavailable = loaded != null && bytes == null,
+        unheard = unheard,
+        onStart = onStart,
         modifier = modifier,
     )
 }
@@ -395,6 +431,7 @@ private val BAR_WIDTH = 3.dp
 private val BAR_GAP = 2.dp
 private val BAR_MIN = 4.dp
 private val THUMB_RADIUS = 7.dp
+private val UNHEARD_DOT = 6.dp
 
 private val PREVIEW_WAVE = FloatArray(64) { i ->
     val x = i / 63f
@@ -442,7 +479,10 @@ private fun VoiceStatesPreview() {
             )
             PreviewVoice(VoiceView(VoiceMode.Loading, wave = null, sizeText = size), mine = false)
             PreviewVoice(VoiceView(VoiceMode.Failed, wave = null, sizeText = size), mine = false)
-            PreviewVoice(VoiceView(VoiceMode.Idle, durationMs = 27_000, wave = PREVIEW_WAVE, sizeText = "92.4 KB"), mine = true)
+            PreviewVoice(
+                VoiceView(VoiceMode.Idle, durationMs = 27_000, wave = PREVIEW_WAVE, sizeText = "92.4 KB", unheard = true),
+                mine = true,
+            )
             PreviewVoice(
                 VoiceView(VoiceMode.Paused, positionMs = 8_000, durationMs = 27_000, wave = PREVIEW_WAVE, sizeText = "92.4 KB"),
                 mine = true,
