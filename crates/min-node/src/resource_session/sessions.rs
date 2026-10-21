@@ -210,9 +210,9 @@ impl ResourceLinkState {
     fn on_part(&mut self, part: &[u8], out: &mut RouterOut, now: f64) {
         // `INBOUND-MTU-UNENFORCED`. The receiver puts `part_data` into the slot, without
         // checking the length against anything: `sdu` takes part only in `accept()` when
-        // computing `total_parts`, and is not stored at all on the receiver
-        // (`self.sdu` — 0 occurrences in `min-resource/src/receiver.rs`).
-        // There is nothing to check against there, but there is here: the demultiplexer itself
+        // computing `total_parts`, and the receiver keeps it only to price the
+        // part deadline (TASK-440, `ResourceReceiver::part_wait`), never to check a length.
+        // Nothing is checked against it there, but here it is: the demultiplexer itself
         // created EACH of its receivers via `accept(&adv, SDU)` with the same
         // constant, so one cap is exact for all.
         //
