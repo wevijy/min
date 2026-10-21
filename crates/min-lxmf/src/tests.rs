@@ -2056,7 +2056,7 @@ fn heard_decoder_refuses_garbage() {
     rmp::encode::write_f32(&mut with_f32, 1.5).unwrap();
     let mut truncated = heard_value(&[1.5, 2.5]);
     truncated.truncate(truncated.len() - 1);
-    let over_cap = heard_value(&vec![1.0; MAX_HEARD_PER_RECEIPT + 1]);
+    let over_cap = heard_value(&[1.0; MAX_HEARD_PER_RECEIPT + 1]);
     let bad: [(&str, Vec<u8>); 9] = [
         ("scalar", scalar),
         ("str entry", with_str),
@@ -2071,7 +2071,7 @@ fn heard_decoder_refuses_garbage() {
     for (what, v) in &bad {
         assert_eq!(parse_heard_slice(v), None, "{what}");
     }
-    let at_cap = heard_value(&vec![1.0; MAX_HEARD_PER_RECEIPT]);
+    let at_cap = heard_value(&[1.0; MAX_HEARD_PER_RECEIPT]);
     assert_eq!(
         parse_heard_slice(&at_cap).map(|v| v.len()),
         Some(MAX_HEARD_PER_RECEIPT)
