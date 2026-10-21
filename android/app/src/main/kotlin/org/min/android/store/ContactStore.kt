@@ -45,6 +45,15 @@ class ContactStore(private val prefs: ContactPrefs) {
     fun cachedName(hash: String): String? = prefs.getString(cachedNameKey(hash))
 
     /**
+     * TASK-441: the name a saved address goes by — the user's alias, else
+     * the name its announce or intro card carried ([cachedName]). One rule
+     * for the chat list, the missed notification and the chat its tap opens;
+     * before it the notification and the deep link knew only the alias, and
+     * a contact added by NFC showed up as "43…".
+     */
+    fun displayName(hash: String): String? = nameFor(hash) ?: cachedName(hash)
+
+    /**
      * Save/clear the cached announce name (blank/null — delete).
      *
      * `ANNOUNCE-DRIVEN-KEYSTORE-WRITE-ON-MAIN`: the write was unconditional, and it is called

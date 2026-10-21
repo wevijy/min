@@ -57,7 +57,6 @@ import org.min.android.security.NodeAnchorFile
 import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.diag.DiagJournal
-import org.min.android.ui.chats.FeedItem
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -842,19 +841,9 @@ class MinService : Service() {
             .notify(MSGR_NOTIF_ID, builder.build())
     }
 
-    /**
-     * Line name for a [MissedTracker] key: contact alias, group name, or
-     * channel name; fallback — the id's first 8 hex chars, as before.
-     */
-    private fun missedName(key: String): String {
-        val id = key.substringAfter(':')
-        val name = when {
-            MissedSource.isDirect(key) -> contacts.nameFor(key)
-            key == FeedItem.groupKey(id) -> groups.nameFor(id)
-            else -> channelName(id)
-        }
-        return name ?: id.take(8)
-    }
+    /** Line name for a [MissedTracker] key ([MissedSource.nameOf]). */
+    private fun missedName(key: String): String =
+        MissedSource.nameOf(key, contacts, groups::nameFor, ::channelName)
 
     /** Channel names live in the node store, not in prefs; a miss falls back. */
     private fun channelName(rosterIdHex: String): String? {

@@ -525,8 +525,10 @@ class MainActivity : FragmentActivity() {
  * TASK-266: the route of a chat opened by an intent. `MainActivity` is
  * exported, so any app can send the extra; a name taken from it put the
  * attacker's address under a trusted contact's name, in the title and in the
- * "contact not verified" prompt alike. The title is the saved alias, or the
- * address prefix every unnamed chat shows.
+ * "contact not verified" prompt alike. TASK-441: a saved contact is named as
+ * in the chat list ([ContactStore.displayName]); any other address shows the
+ * prefix every unnamed chat shows, since its announced name is the sender's
+ * own claim.
  */
-internal fun chatDeepLink(hash: String, aliases: ContactStore): Pair<String, String> =
-    hash to (aliases.nameFor(hash) ?: hash.take(8))
+internal fun chatDeepLink(hash: String, contacts: ContactStore): Pair<String, String> =
+    hash to (contacts.displayName(hash)?.takeIf { contacts.isContact(hash) } ?: hash.take(8))

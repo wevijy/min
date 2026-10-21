@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import org.min.android.store.ContactStore
 import org.min.android.ui.chats.FeedItem
 import uniffi.min_ffi.NodeEvent
 
@@ -42,4 +43,23 @@ object MissedSource {
 
     /** A direct-chat key (bare dest-hash) — the only kind a tap can deep-link to. */
     fun isDirect(key: String): Boolean = ':' !in key
+
+    /**
+     * Line name for a [MissedTracker] key: the contact's name, the group's
+     * name, or the channel's name; fallback — the id's first 8 hex chars.
+     */
+    fun nameOf(
+        key: String,
+        contacts: ContactStore,
+        groupName: (String) -> String?,
+        channelName: (String) -> String?,
+    ): String {
+        val id = key.substringAfter(':')
+        val name = when {
+            isDirect(key) -> contacts.displayName(key)
+            key == FeedItem.groupKey(id) -> groupName(id)
+            else -> channelName(id)
+        }
+        return name ?: id.take(8)
+    }
 }

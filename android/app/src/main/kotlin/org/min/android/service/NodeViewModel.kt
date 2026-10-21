@@ -637,8 +637,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // Priority (advisor): live nearby announce > saved alias >
-    // name from the session chat > hex placeholder.
+    // Priority (advisor): live nearby announce > saved alias, then the
+    // stored announce name ([ContactStore.displayName], shared with the
+    // notification) > name from the session chat > hex placeholder.
     private fun nameFor(hash: String): String =
         // Unit 12: our own address is "Favorites", and the name has to be
         // one and the same in ALL places, not just in the feed: search results and
@@ -651,8 +652,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             getApplication<Application>().getString(R.string.saved_title)
         } else {
             nearbyRoster.nameOf(hash)
-                ?: contactStore.nameFor(hash)
-                ?: contactStore.cachedName(hash) // FT-net3 bug-3a: survives a restart
+                ?: contactStore.displayName(hash) // FT-net3 bug-3a: survives a restart
                 ?: chatMap[hash]?.name
                 ?: hash.take(8)
         }
