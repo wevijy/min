@@ -2,7 +2,9 @@
 package org.min.android.ui.components
 
 import androidx.compose.ui.graphics.toArgb
+import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.google.zxing.qrcode.decoder.Version
 import com.google.zxing.qrcode.encoder.ByteMatrix
 import com.google.zxing.qrcode.encoder.Encoder
 import org.min.android.ui.theme.QrFinder
@@ -26,14 +28,40 @@ import kotlin.math.sqrt
  * Plain Kotlin over an ARGB array (one bulk `setPixels` on Android), so the
  * same raster is what the JVM test decodes. No quiet zone: the card box
  * around the image is paper and adds it. [level] and [logo] exist for the
- * test's control arms.
+ * test's control arms. [version] forces the QR version (zxing's
+ * `QR_VERSION` hint); `null` lets the encoder pick the smallest that fits.
  */
 internal fun brandedQrPixels(
     content: String,
     sizePx: Int,
     level: ErrorCorrectionLevel = ErrorCorrectionLevel.H,
     logo: Boolean = true,
-): IntArray = BrandedRaster(Encoder.encode(content, level).matrix, sizePx, logo).pixels()
+    version: Int? = null,
+): IntArray {
+    val hints = version?.let { mapOf(EncodeHintType.QR_VERSION to it) }.orEmpty()
+    return BrandedRaster(Encoder.encode(content, level, hints).matrix, sizePx, logo).pixels()
+}
+
+/**
+ * TASK-414: the shape every frame of one animated QR shares. Each frame on
+ * its own takes the smallest version it fits, so a short last frame came
+ * out with fewer, larger modules and the code jumped in size on screen.
+ * One loop, one [version] — the largest any frame needs; the encoder fills
+ * the rest of a smaller frame with the standard pad codewords — and one
+ * raster side [sidePx], a whole number of pixels per module.
+ */
+internal data class QrLoopShape(val version: Int, val sidePx: Int)
+
+/** The [QrLoopShape] of [frames] in a raster of at most [maxPx] pixels. */
+internal fun qrLoopShape(
+    frames: List<String>,
+    maxPx: Int,
+    level: ErrorCorrectionLevel = ErrorCorrectionLevel.H,
+): QrLoopShape {
+    val version = frames.maxOf { Encoder.encode(it, level).version.versionNumber }
+    val modules = Version.getVersionForNumber(version).dimensionForVersion
+    return QrLoopShape(version, modules * max(1, maxPx / modules))
+}
 
 private class BrandedRaster(private val matrix: ByteMatrix, private val sizePx: Int, private val logo: Boolean) {
     private val n = matrix.width

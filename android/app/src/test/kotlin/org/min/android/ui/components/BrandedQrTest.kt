@@ -8,6 +8,7 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import com.google.zxing.qrcode.detector.Detector
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
 import org.junit.Assert.assertEquals
@@ -30,6 +31,11 @@ import kotlin.random.Random
  * of 420 B, was 15 of 500 B within 25); the same raster at
  * level L does not read — the logo really erases data, so H is what
  * carries it.
+ *
+ * TASK-414: every frame of one card is drawn at one QR version and one
+ * width, a whole number of pixels per module, so the code on screen does
+ * not jump between frames. Read off the raster: zxing's detector gives the
+ * module count, the dark-pixel box gives the drawn width.
  */
 class BrandedQrTest {
 
@@ -37,19 +43,61 @@ class BrandedQrTest {
 
     private fun largestCardFrames(): List<String> = IntroQr.frames(Random(8).nextBytes(7058 + 64))
 
-    /** The raster on the paper margin the card box adds (18 dp of 264 dp). */
-    private fun withPaperMargin(pixels: IntArray): Triple<IntArray, Int, Int> {
-        val margin = size * 18 / 264
-        val side = size + 2 * margin
+    /** A card whose last frame holds a 30 B tail: the frame most likely to want a smaller version. */
+    private fun shortTailFrames(): List<String> = IntroQr.frames(Random(9).nextBytes(16 * IntroQr.CHUNK_BYTES + 30))
+
+    /** The raster on the paper margin the card box adds (board `Show2`: 14 dp around 322 dp). */
+    private fun paperBitmap(pixels: IntArray, rasterSide: Int): BinaryBitmap {
+        val margin = rasterSide * 14 / 322
+        val side = rasterSide + 2 * margin
         val out = IntArray(side * side) { QrPaper.toArgb() }
-        for (y in 0 until size) pixels.copyInto(out, (y + margin) * side + margin, y * size, (y + 1) * size)
-        return Triple(out, side, side)
+        for (y in 0 until rasterSide) {
+            pixels.copyInto(out, (y + margin) * side + margin, y * rasterSide, (y + 1) * rasterSide)
+        }
+        return BinaryBitmap(HybridBinarizer(RGBLuminanceSource(side, side, out)))
     }
 
-    private fun read(pixels: IntArray): String {
-        val (padded, w, h) = withPaperMargin(pixels)
-        val bitmap = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(w, h, padded)))
-        return QRCodeReader().decode(bitmap, mapOf(DecodeHintType.TRY_HARDER to true)).text
+    private fun read(pixels: IntArray, rasterSide: Int = size): String =
+        QRCodeReader().decode(paperBitmap(pixels, rasterSide), mapOf(DecodeHintType.TRY_HARDER to true)).text
+
+    /** Modules across the code, as zxing's detector finds them on the raster. */
+    private fun modulesOnRaster(pixels: IntArray, rasterSide: Int): Int =
+        Detector(paperBitmap(pixels, rasterSide).blackMatrix).detect(mapOf(DecodeHintType.TRY_HARDER to true)).bits.width
+
+    /** Width of the drawn code: the span of columns holding any non-paper pixel. */
+    private fun drawnWidth(pixels: IntArray, rasterSide: Int): Int {
+        val paper = QrPaper.toArgb()
+        val columns = (0 until rasterSide).filter { x -> (0 until rasterSide).any { y -> pixels[y * rasterSide + x] != paper } }
+        return columns.last() - columns.first() + 1
+    }
+
+    private fun assertOneShape(card: String, frames: List<String>) {
+        val shape = qrLoopShape(frames, size)
+        val modules = frames.map { modulesOnRaster(brandedQrPixels(it, shape.sidePx, version = shape.version), shape.sidePx) }
+        val widths = frames.map { drawnWidth(brandedQrPixels(it, shape.sidePx, version = shape.version), shape.sidePx) }
+        println("QR_LOOP_SHAPE $card frames=${frames.size} version=${shape.version} side=${shape.sidePx} modules=$modules widths=$widths")
+        assertEquals("$card: frames measured", frames.size, modules.size)
+        assertEquals("$card: modules per frame $modules", 1, modules.toSet().size)
+        assertEquals("$card: drawn width per frame $widths", 1, widths.toSet().size)
+        assertEquals("$card: ${shape.sidePx} px is not a whole number of pixels per module", 0, shape.sidePx % modules.first())
+        assertEquals("$card: the code does not fill the raster", shape.sidePx, widths.first())
+        assertTrue("$card: raster ${shape.sidePx} px over the asked $size", shape.sidePx <= size)
+    }
+
+    @Test
+    fun every_frame_of_a_card_draws_at_one_version_and_one_width() {
+        assertOneShape("largest card", largestCardFrames())
+        assertOneShape("short tail", shortTailFrames())
+    }
+
+    @Test
+    fun every_frame_reads_back_at_the_shared_version() {
+        for (frames in listOf(largestCardFrames(), shortTailFrames())) {
+            val shape = qrLoopShape(frames, size)
+            for ((i, f) in frames.withIndex()) {
+                assertEquals("frame $i of ${frames.size}", f, read(brandedQrPixels(f, shape.sidePx, version = shape.version), shape.sidePx))
+            }
+        }
     }
 
     @Test

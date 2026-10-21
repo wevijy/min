@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import com.google.zxing.BarcodeFormat
@@ -52,7 +53,8 @@ const val QR_FRAME_INTERVAL_MS = 200L
  * A loop of QR frames (a contact card split by `IntroQr`), in the branded
  * look of TASK-397 ([brandedQrPixels], level H). Each frame is rasterized
  * once, off the main thread, and joins the loop as soon as it is ready, so
- * the first frame shows without waiting for all 17. RGB_565: the raster has
+ * the first frame shows without waiting for all 17. All frames share one
+ * QR version and one raster side, at most [sizePx] ([qrLoopShape]). RGB_565: the raster has
  * no alpha, and 17 frames at 640 px cost half of ARGB_8888 (~14 MB, what 8
  * plain frames cost before). [onShown] hears the index of the frame on
  * screen (TASK-396: the frame dots).
@@ -66,24 +68,46 @@ fun AnimatedQr(
 ) {
     var bitmaps by remember(frames, sizePx) { mutableStateOf<List<Bitmap>>(emptyList()) }
     LaunchedEffect(frames, sizePx) {
+        val shape = withContext(Dispatchers.Default) {
+            runCatching { qrLoopShape(frames, sizePx) }.getOrNull()
+        } ?: return@LaunchedEffect
         for (frame in frames) {
             val bitmap = withContext(Dispatchers.Default) {
-                runCatching { brandedQrBitmap(frame, sizePx) }.getOrNull()
+                runCatching { brandedQrBitmap(frame, shape) }.getOrNull()
             } ?: return@LaunchedEffect
             bitmaps = bitmaps + bitmap
         }
     }
     var shown by remember(frames) { mutableIntStateOf(0) }
-    LaunchedEffect(bitmaps) {
-        while (bitmaps.isNotEmpty()) {
+    // One ticker per loop. Keyed on the bitmaps, it restarted with its delay
+    // each time a frame joined (TASK-414).
+    LaunchedEffect(frames, sizePx) {
+        while (true) {
             delay(QR_FRAME_INTERVAL_MS)
-            shown = (shown + 1) % bitmaps.size
+            if (bitmaps.isNotEmpty()) shown = nextQrFrame(shown, bitmaps.size, frames.size)
         }
     }
     LaunchedEffect(shown, bitmaps) { if (bitmaps.isNotEmpty()) onShown(shown) }
     bitmaps.getOrNull(shown)?.let {
-        Image(bitmap = it.asImageBitmap(), contentDescription = stringResource(R.string.qr_image_cd), modifier = modifier)
+        Image(
+            bitmap = it.asImageBitmap(),
+            contentDescription = stringResource(R.string.qr_image_cd),
+            modifier = modifier,
+            // Nearest pixel: a smoothed upscale blurs the module edges.
+            filterQuality = FilterQuality.None,
+        )
     }
+}
+
+/**
+ * The frame after [shown] in a loop of [total] frames of which the first
+ * [ready] are rasterized. The loop goes round in order; a frame not ready
+ * yet holds the current one rather than replaying the start, which the
+ * reader already has (TASK-414).
+ */
+internal fun nextQrFrame(shown: Int, ready: Int, total: Int): Int {
+    val next = (shown + 1) % total
+    return if (next < ready) next else shown
 }
 
 /** Rasterization of the QR with one bulk `setPixels` (1 JNI call instead of width×height). */
@@ -101,7 +125,9 @@ private fun encodeQr(content: String, sizePx: Int): Bitmap {
     }
 }
 
-private fun brandedQrBitmap(content: String, sizePx: Int): Bitmap =
-    Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565).apply {
-        setPixels(brandedQrPixels(content, sizePx), 0, sizePx, 0, 0, sizePx, sizePx)
+private fun brandedQrBitmap(content: String, shape: QrLoopShape): Bitmap {
+    val side = shape.sidePx
+    return Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565).apply {
+        setPixels(brandedQrPixels(content, side, version = shape.version), 0, side, 0, 0, side, side)
     }
+}
