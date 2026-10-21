@@ -576,16 +576,38 @@ impl NodeApi {
     }
 
     /// TASK-426: the user started the peer's voice note with LXMF stamp
-    /// `voice_ts_f64` (`HistoryItem.lxmf_timestamp_f64`); the peer is told
-    /// it was heard (`min:heard`), owed until its announce if it is away.
-    /// The UI calls it only with the "Read receipts" setting on, once per
-    /// voice: the setting is the caller's gate, as for [`Self::mark_chat_read`].
-    pub async fn send_heard_receipt(
+    /// `voice_ts_f64` (`HistoryItem.lxmf_timestamp_f64`). The store marks
+    /// the incoming row heard the first time only
+    /// (`Store::inbox_mark_heard`), and the peer is told (`min:heard`) only
+    /// on that step and with `send_receipt` (the "Read receipts" setting):
+    /// it learns of a voice heard once in its life, never of a replay, and
+    /// never of one first heard with the setting off — turning it on later
+    /// sends nothing for it. Owed until the peer's announce if it is away.
+    pub async fn mark_voice_heard(
         &self,
+        identity: String,
         peer_hash_hex: String,
         voice_ts_f64: f64,
+        send_receipt: bool,
     ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        // TASK-305: the open and the write run off the async worker.
+        let first = tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| store.inbox_mark_heard(peer_hash, voice_ts_f64, now_ms))
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("mark_voice_heard join: {e}")))??;
+        if !(first && send_receipt) {
+            return Ok(()); // heard before, no such voice, or receipts off
+        }
         self.dispatch_command(CoreCommand::SendHeardReceipt {
             peer_hash,
             voice_ts_f64,

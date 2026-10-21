@@ -1517,3 +1517,7 @@ mod api_files_tests;
 /// TASK-427: the read mark of a 1:1 chat survives a restart.
 #[cfg(test)]
 mod read_state_tests;
+
+/// TASK-426: a voice heard is reported once in its life.
+#[cfg(test)]
+mod heard_state_tests;

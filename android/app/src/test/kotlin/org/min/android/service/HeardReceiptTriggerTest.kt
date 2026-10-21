@@ -5,8 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * TASK-426: the "heard" receipt goes when the user starts the peer's voice
- * note, once per voice note, and never with "Read receipts" off (AC#3).
+ * TASK-426: a voice start asks the core to mark the voice heard, with a
+ * receipt only when "Read receipts" is on (AC#3). The once-in-its-life rule
+ * lives in the store (`heard_state_tests` in min-ffi); here a replay in the
+ * same process does not even ask.
  */
 class HeardReceiptTriggerTest {
 
@@ -18,34 +20,42 @@ class HeardReceiptTriggerTest {
     }
 
     private var enabled = true
-    private val sent = mutableListOf<Pair<String, Double>>()
-    private val trigger = HeardReceiptTrigger(enabled = { enabled }) { peer, ts -> sent += peer to ts }
+    private val marked = mutableListOf<Pair<String, Double>>()
+    private val receipts = mutableListOf<Pair<String, Double>>()
+    private val trigger = HeardReceiptTrigger(enabled = { enabled }) { peer, ts, receipt ->
+        marked += peer to ts
+        if (receipt) receipts += peer to ts
+    }
 
     @Test
     fun starting_a_voice_reports_it() {
         trigger.onVoiceStarted(ANYA, V1)
-        assertEquals(listOf(ANYA to V1), sent)
+        assertEquals(listOf(ANYA to V1), receipts)
     }
 
     @Test
-    fun a_voice_is_reported_once_however_often_it_starts() {
+    fun a_voice_is_asked_for_once_however_often_it_starts() {
         trigger.onVoiceStarted(ANYA, V1)
         trigger.onVoiceStarted(ANYA, V1)
         trigger.onVoiceStarted(ANYA, V2)
         trigger.onVoiceStarted(MISHA, V1)
         trigger.onVoiceStarted(ANYA, V2)
-        assertEquals(listOf(ANYA to V1, ANYA to V2, MISHA to V1), sent)
+        assertEquals(listOf(ANYA to V1, ANYA to V2, MISHA to V1), receipts)
     }
 
     @Test
-    fun with_receipts_off_nothing_goes() {
+    fun with_receipts_off_nothing_goes_but_the_voice_is_marked() {
         enabled = false
         trigger.onVoiceStarted(ANYA, V1)
         trigger.onVoiceStarted(ANYA, V2)
-        assertEquals("receipts sent with the setting off", 0, sent.size)
-        // Control: the same voice started with the setting back on is reported.
+        assertEquals("receipts sent with the setting off", 0, receipts.size)
+        assertEquals("marked with the setting off", listOf(ANYA to V1, ANYA to V2), marked)
+        // Turning the setting on reports no voice heard before.
         enabled = true
         trigger.onVoiceStarted(ANYA, V1)
-        assertEquals(listOf(ANYA to V1), sent)
+        assertEquals(0, receipts.size)
+        // Control: a voice first heard with the setting on is reported.
+        trigger.onVoiceStarted(MISHA, V1)
+        assertEquals(listOf(MISHA to V1), receipts)
     }
 }
