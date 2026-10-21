@@ -108,7 +108,14 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// check and an insert cannot let a copy back. A pending row of our own
 /// send is the one crossing: the send queued in the loop still goes out,
 /// so the app does not offer the delete on a pending row.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 48;
+///
+/// 2026-10-21, TASK-426: +1, `mark_voice_heard`, after `mark_chat_read`:
+/// it sets `inbox.heard_at_ms` on an incoming voice beside a running node.
+/// The loop has no mirror of that column and never reads or writes it
+/// (min-node names only `outbox_mark_heard`); it inserts inbox rows with
+/// the column NULL and erases them straight through, so a mark that meets
+/// an erased row sets nothing and sends no receipt.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 49;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {
