@@ -21,6 +21,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * comes first, so the key never stays open past the limit even if the
  * writer hangs. A legitimate unlock ([onUnlocked]: the UI came back) clears
  * the owed lock, because locking then would break the foreground.
+ *
+ * TASK-443 takes the same lease, with its own limit, for a sealed file
+ * handed to another app ([org.min.android.service.SealedFileHandOut]) and
+ * for its copy into Downloads ([org.min.android.service.DownloadsSaver]).
  */
 class DekHold(
     private val scope: CoroutineScope,
@@ -35,7 +39,7 @@ class DekHold(
         synchronized(guard) {
             if (leases > 0) {
                 owed = true
-                Timber.i("DEK lock deferred: an install session is being written")
+                Timber.i("DEK lock deferred: %d lease(s) held", leases)
                 return
             }
         }

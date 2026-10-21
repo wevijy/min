@@ -14,6 +14,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.min.android.security.DekHold
+import uniffi.min_ffi.FfiException
 
 /**
  * TASK-447: "Save to Downloads" of a big video took longer than the chat
@@ -92,6 +94,41 @@ class DownloadsSaverTest {
         saver.save { null }
         advanceUntilIdle()
         assertEquals(emptyList<Long>(), written)
+        assertEquals(listOf(false), reported)
+    }
+
+    /** TASK-443: the store's rule — a read fails once the key is locked. */
+    private var locked = false
+    private val sealedItem = ExportItem("clip.mp4", "video/mp4", size = BLOCKS * BLOCK) { offset, len ->
+        if (offset == BLOCK) gate.await()
+        if (locked) throw FfiException.DekLocked("device DEK is locked")
+        ByteArray(len)
+    }
+
+    /** Home mid-copy: the ON_STOP hook asks the hold to lock. */
+    private fun TestScope.saveThenBackground(sealed: Boolean): DekHold {
+        val hold = DekHold(scope()) { locked = true }
+        DownloadsSaver(scope(), ::write, hold) { reported += it }.save(sealed) { sealedItem }
+        runCurrent()
+        hold.lockOrDefer()
+        gate.complete(Unit)
+        return hold
+    }
+
+    @Test
+    fun going_to_the_background_mid_copy_does_not_cut_a_sealed_file() = runTest {
+        saveThenBackground(sealed = true)
+        runCurrent()
+        assertEquals("every block written", (0 until BLOCKS).map { it * BLOCK }, written)
+        assertEquals(listOf(true), reported)
+        assertEquals("the lock owed to the background is done when the copy ends", true, locked)
+    }
+
+    @Test
+    fun control_without_the_hold_the_background_lock_cuts_the_copy() = runTest {
+        saveThenBackground(sealed = false)
+        runCurrent()
+        assertEquals("the instrument sees the cut", listOf(0L), written)
         assertEquals(listOf(false), reported)
     }
 

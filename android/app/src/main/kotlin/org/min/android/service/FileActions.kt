@@ -131,7 +131,7 @@ class FileActions internal constructor(
             return null
         }
         return Intent(Intent.ACTION_VIEW)
-            .setDataAndType(FileProxyProvider.uriFor(app, item), item.mime)
+            .setDataAndType(handOut.uriFor(item), item.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
@@ -151,7 +151,10 @@ class FileActions internal constructor(
 
     /** `ACTION_SEND` of the file as a virtual file; `null` when unknown. */
     suspend fun shareIntent(fileIdHex: String): Intent? =
-        fileItem(fileIdHex)?.let { shareIntent(FileProxyProvider.uriFor(app, it), it.mime) }
+        fileItem(fileIdHex)?.let { shareIntent(handOut.uriFor(it), it.mime) }
+
+    /** TASK-443: the key waits for the app a sealed file is handed to. */
+    private val handOut = SealedFileHandOut(app.dekHold) { FileProxyProvider.uriFor(app, it) }
 
     /**
      * TASK-445: `ACTION_SEND` of an inline picture ([pictureExport]) as a
@@ -178,12 +181,12 @@ class FileActions internal constructor(
      * failed copy is removed. TASK-447: the copy runs in the app's scope,
      * not the screen's, and a toast says how it ended.
      */
-    fun save(fileIdHex: String): Job = saver.save { fileItem(fileIdHex) }
+    fun save(fileIdHex: String): Job = saver.save(sealed = true) { fileItem(fileIdHex) }
 
     /** TASK-445: an inline picture ([pictureExport]) the same way as a file. */
     fun save(picture: ExportItem): Job = saver.save { picture }
 
-    private val saver = DownloadsSaver(app.exportScope, ::copyToDownloads) { saved ->
+    private val saver = DownloadsSaver(app.exportScope, ::copyToDownloads, app.dekHold) { saved ->
         app.toast(if (saved) R.string.file_saved else R.string.file_not_saved)
     }
 
