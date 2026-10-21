@@ -17,3 +17,13 @@ ALTER TABLE outbox ADD COLUMN heard_at_ms INTEGER;
 -- the migration free of a wall clock, so it marks the same rows the same
 -- way on every device and in every replay.
 UPDATE outbox SET heard_at_ms = created_at_ms WHERE voice = 1;
+
+-- The other side: an incoming voice note gets `heard_at_ms` the first time
+-- the user starts it (`Store::inbox_mark_heard`), and the receipt goes only
+-- on that NULL → value step: the peer learns of a voice heard once, never
+-- of a replay. The incoming voices stored before this version are marked
+-- now: unknown counts as reported, else the first replay after the update
+-- would tell the peer of a voice heard long ago. Marked by the receive time
+-- for the reason above.
+ALTER TABLE inbox ADD COLUMN heard_at_ms INTEGER;
+UPDATE inbox SET heard_at_ms = received_at_ms WHERE voice = 1;

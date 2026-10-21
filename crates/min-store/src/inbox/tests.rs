@@ -111,6 +111,49 @@ fn insert_full_roundtrips_all_fields() {
     assert_eq!(exp, Some(9000));
 }
 
+/// TASK-426: the first start of a voice sets the mark, and only the first:
+/// a replay, also after the store is reopened, sets nothing, so no second
+/// receipt can go. A plain message and another peer's voice are untouched.
+#[test]
+fn mark_heard_sets_once_per_voice_in_its_life() {
+    let path = tmpdb();
+    let anya = [3; ADDRESS_LEN];
+    {
+        let store = Store::open(&path, None).unwrap();
+        let voice = InboxInsertFull {
+            voice: true,
+            ..dedup_row(b"v", None)
+        };
+        store.inbox_insert_full(voice).unwrap().unwrap();
+        store
+            .inbox_insert_full(InboxInsertFull {
+                lxmf_timestamp_f64: Some(2.0),
+                ..dedup_row(b"text", None)
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            store.inbox_mark_heard(anya, 1.0, 10).unwrap(),
+            "the first start"
+        );
+        assert!(!store.inbox_mark_heard(anya, 1.0, 11).unwrap(), "a replay");
+        assert!(
+            !store.inbox_mark_heard(anya, 2.0, 12).unwrap(),
+            "not a voice"
+        );
+        assert!(
+            !store.inbox_mark_heard([4; ADDRESS_LEN], 1.0, 13).unwrap(),
+            "another peer"
+        );
+    }
+    let store = Store::open(&path, None).unwrap();
+    assert!(
+        !store.inbox_mark_heard(anya, 1.0, 20).unwrap(),
+        "a replay after a restart"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
 // ── PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: dedup by msg_hash ──────────
 
 fn dedup_row(content: &'static [u8], hash: Option<&'static [u8; 16]>) -> InboxInsertFull<'static> {
