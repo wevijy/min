@@ -79,15 +79,18 @@ internal fun ExchangePanel(
                 }
 
             result != null -> {
-                if (peer != null && label != null) {
-                    PeerCard(label)
-                    Button(onClick = { onOpenChat(peer.hashHex, label) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.btn_write))
+                if (peer != null && label != null) PeerCard(label)
+                // TASK-414 (artboard `Tap2Done`): "Message" and "Another one" side by side.
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (peer != null && label != null) {
+                        Button(onClick = { onOpenChat(peer.hashHex, label) }, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.btn_write))
+                        }
                     }
-                }
-                if (result.final) {
-                    OutlinedButton(onClick = onAnother, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.nfc_another))
+                    if (result.final) {
+                        OutlinedButton(onClick = onAnother, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.nfc_another))
+                        }
                     }
                 }
             }

@@ -46,9 +46,6 @@ class PlaintextUiStatePolicyTest {
         "ui/verify/VerifyScreen.kt::verified" to "verification result flag",
         "ui/backup/BackupPhraseCard.kt::showGate" to "dialog flag",
         "ui/backup/BackupPhraseCard.kt::showDenied" to "dialog flag",
-        "ui/nfc/NfcExchangeScreen.kt::introLinkHandled" to
-            "flag \"card from min://intro already imported\", ONBOARD-1 — " +
-                "survives recreate/rotation, else the deep link would import the card again",
         "navigation/MinNavGraph.kt::tab" to "selected tab name",
         "ui/nearby/NearbyScreen.kt::pane" to "selected pane index (Nearby / Contacts)",
         "ui/channels/ChannelDiscoveryScreen.kt::showStrangers" to "toggle \"show strangers' channels\"",

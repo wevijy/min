@@ -21,7 +21,7 @@ import org.robolectric.shadows.ShadowDialog
 /**
  * TASK-401: the card scanner moved from its own Activity into the card sheet
  * (TASK-396), and the sheet sets FLAG_SECURE itself through
- * `MinSheet(secure = mode == CardSheetMode.SCAN)`. The reason is the one of
+ * `MinSheet(secure = nav.tab == CardSheetMode.SCAN && !nav.tap)`. The reason is the one of
  * TASK-213: the scanner films what grants access, so the filming side is
  * secure whatever the user's toggles say (`ScannerWindowSecurityTest`).
  *
@@ -45,11 +45,11 @@ class CardSheetWindowSecurityTest {
         compose.setContent {
             MinTheme {
                 ContactCardSheet(
-                    initialMode = mode,
+                    initial = CardSheetState(mode),
                     onDismiss = {},
                     onOpenChat = { _, _ -> },
-                    onOpenNfc = {},
                     onCardImported = { _, _ -> },
+                    onAddContact = {},
                 )
             }
         }

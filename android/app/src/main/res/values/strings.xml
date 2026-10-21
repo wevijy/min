@@ -694,10 +694,9 @@
     <string name="nfc_result_ours_title">Your contact went through</string>
     <string name="nfc_result_ours_retry">Theirs did not arrive. Touch the phones again.</string>
     <string name="nfc_result_ours_old">Their Min is an older version that only reads. Have them tap “Show”, then touch the phones again.</string>
-    <string name="nfc_no_hardware">This device has no NFC. Use the card link below, or a QR code.</string>
+    <string name="nfc_no_hardware">This device has no NFC. Go back and use the QR code or the card link.</string>
     <string name="nfc_disabled">NFC is off. Turn it on in system settings.</string>
     <string name="nfc_open_settings">NFC settings</string>
-    <string name="nfc_added">Contact added: %1$s</string>
     <string name="nfc_err_not_armed">The other phone is not on the exchange screen. Have them open “Tap to exchange”.</string>
     <string name="nfc_err_not_ours">That is not a Min card.</string>
     <string name="nfc_err_interrupted">The tap was interrupted. Tap again and hold.</string>
@@ -706,13 +705,6 @@
     <string name="nfc_err_expired">This card is out of date — its key has already been replaced. Ask your friend for a fresh one.</string>
     <string name="nfc_err_export">Could not build your card.</string>
     <!-- ONBOARD-1: the card link — a second carrier for the same material. -->
-    <string name="intro_link_title">Card link</string>
-    <string name="intro_link_hint">The link carries the whole card, so you can hand it over any way you like, without meeting. What is inside is public — the same material your phone already broadcasts around it.</string>
-    <string name="intro_link_copy">Build my link</string>
-    <string name="intro_link_copied">Link ready — copy</string>
-    <string name="intro_link_done">Link copied</string>
-    <string name="intro_link_paste_hint">Paste a min://intro… link</string>
-    <string name="intro_link_add">Add from link</string>
     <string name="intro_link_confirm">Add %1$s to contacts?</string>
     <string name="intro_link_confirm_id">ID %1$s</string>
     <string name="intro_link_confirm_add">Add to contacts</string>
@@ -953,16 +945,20 @@
     <string name="nearby_link_ble" translatable="false">Bluetooth</string>
     <string name="nearby_label_separator" translatable="false">" · "</string>
     <string name="nearby_add_contact">Add contact</string>
-    <string name="nearby_menu_close">Close menu</string>
-    <string name="nearby_menu_my_qr">My QR</string>
-    <string name="nearby_menu_scan">Scan</string>
-    <string name="nearby_menu_tap">Tap</string>
     <string name="card_tab_show">Show</string>
     <string name="card_tab_scan">Scan</string>
     <string name="card_show_hint">Let your friend point the camera and hold it until all frames are collected. Then you appear in their contacts.</string>
     <string name="card_tap">Tap</string>
     <string name="card_link">Link</string>
     <string name="card_link_copied">Link copied</string>
+    <!-- TASK-414: the field for a friend's card link on "Scan". -->
+    <string name="card_link_placeholder" translatable="false">min://intro…</string>
+    <string name="card_link_label">Or paste your friend\'s card link</string>
+    <string name="card_link_paste">Paste</string>
+    <string name="card_link_clear_cd">Clear the link</string>
+    <string name="card_link_bad">That is not a Min card link. Ask your friend to copy it again.</string>
+    <string name="card_link_paused">Camera paused</string>
+    <string name="card_link_read_cd">Card read from the link</string>
     <string name="card_frames_cd">Frame %1$d of %2$d</string>
     <string name="card_scan_hint">Hold the camera on your friend\'s QR until all frames are collected. The order does not matter.</string>
     <string name="card_scan_checking">Checking the card…</string>

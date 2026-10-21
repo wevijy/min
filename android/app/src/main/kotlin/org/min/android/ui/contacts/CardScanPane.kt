@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,18 +64,55 @@ import org.min.android.ui.theme.minColors
  * the viewfinder; frames are collected in any order; once the card is whole
  * and imported, the viewfinder turns into a check and the contact card with
  * "Message" / "Another one" appears.
+ *
+ * TASK-414 (artboards `Scan2`, `Scan2Link`, `Scan2Error`): under it, the
+ * field for a friend's card link — filled only by "Paste", no clipboard
+ * hint — and the Tap. A pasted card pauses the camera and asks "Add …?"
+ * with the ID ([CardLink]); a link that is not a card is an error under the
+ * field. [notice] answers the camera unless the link owns it.
  */
 @Composable
 internal fun CardScanPane(
     scan: CardScan?,
     notice: NfcNotice?,
+    link: CardLink,
     onFrame: (String) -> Unit,
     onWrite: (hash: String, name: String) -> Unit,
     onAnother: () -> Unit,
+    onPaste: (String) -> Unit,
+    onClearLink: () -> Unit,
+    onConfirmLink: () -> Unit,
+    onTap: () -> Unit,
 ) {
-    val added = notice as? NfcNotice.Added
-    val failed = notice != null && added == null
-    Viewfinder(running = added == null && !failed, done = added != null, onFrame = onFrame)
+    val linked = link is CardLink.Reading || link is CardLink.Confirm || link is CardLink.Added
+    val camera = when {
+        linked -> null
+        link is CardLink.Refused && notice == link.reason -> null
+        notice is NfcNotice.LinkReady -> null
+        notice is NfcNotice.Added && notice.source != CardSource.CAMERA -> null
+        else -> notice
+    }
+    val added = camera as? NfcNotice.Added
+    val failed = camera != null && added == null
+    Viewfinder(running = !linked && added == null && !failed, done = added != null, linked = linked, onFrame = onFrame)
+    if (linked) {
+        LinkedCard(link, onConfirmLink, onWrite)
+    } else {
+        CameraState(scan, camera, added, onWrite, onAnother)
+    }
+    LinkField(link, onPaste, onClearLink)
+    CardButton(MinIcons.Tap, stringResource(R.string.card_tap), onTap, Modifier.fillMaxWidth())
+}
+
+/** What the camera got so far: frame dots and progress, the contact, or why not. */
+@Composable
+private fun CameraState(
+    scan: CardScan?,
+    notice: NfcNotice?,
+    added: NfcNotice.Added?,
+    onWrite: (String, String) -> Unit,
+    onAnother: () -> Unit,
+) {
     if (scan != null && scan.total > 1) {
         FrameDots(
             total = scan.total,
@@ -84,7 +123,7 @@ internal fun CardScanPane(
     }
     when {
         added != null -> AddedCard(added, onWrite, onAnother)
-        failed -> {
+        notice != null -> {
             ScanFailure(notice)
             CardButton(null, stringResource(R.string.card_scan_another), onAnother, Modifier.fillMaxWidth())
         }
@@ -123,7 +162,7 @@ private fun ScanProgress(scan: CardScan?) {
 }
 
 @Composable
-private fun ScanFailure(notice: NfcNotice) {
+internal fun ScanFailure(notice: NfcNotice) {
     val text = when (notice) {
         is NfcNotice.Expired -> stringResource(R.string.nfc_err_expired)
         is NfcNotice.ImportFailed -> stringResource(R.string.nfc_err_import)
@@ -142,6 +181,16 @@ private fun ScanFailure(notice: NfcNotice) {
 @Composable
 private fun AddedCard(added: NfcNotice.Added, onWrite: (String, String) -> Unit, onAnother: () -> Unit) {
     val name = added.name.ifBlank { added.hashHex.take(8) }
+    ContactRow(name, stringResource(R.string.card_scan_in_contacts, shortId(added.hashHex)))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CardPrimaryButton(MinIcons.Chat, stringResource(R.string.btn_write), { onWrite(added.hashHex, name) }, Modifier.weight(1f))
+        CardButton(null, stringResource(R.string.card_scan_another), onAnother, Modifier.weight(1f))
+    }
+}
+
+/** A contact on the card sheet: avatar, [name], one muted line under it. */
+@Composable
+internal fun ContactRow(name: String, subtitle: String, subtitleMono: Boolean = false) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -161,45 +210,52 @@ private fun AddedCard(added: NfcNotice.Added, onWrite: (String, String) -> Unit,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                stringResource(R.string.card_scan_in_contacts, shortId(added.hashHex)),
+                subtitle,
                 color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
+                style = if (subtitleMono) {
+                    MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                } else {
+                    MaterialTheme.typography.bodySmall
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
     }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .clip(MinShapes.button)
-                .background(MaterialTheme.minColors.accent)
-                .clickable(role = Role.Button) { onWrite(added.hashHex, name) }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(MinIcons.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
-            Text(
-                stringResource(R.string.btn_write),
-                color = MaterialTheme.colorScheme.onPrimary,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-            )
-        }
-        CardButton(null, stringResource(R.string.card_scan_another), onAnother, Modifier.weight(1f))
+}
+
+/** The accent 48 dp button of the card sheet (artboards `Scan`, `Scan2Link`). */
+@Composable
+internal fun CardPrimaryButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(MinShapes.button)
+            .background(MaterialTheme.minColors.accent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+        Text(
+            label,
+            color = MaterialTheme.colorScheme.onPrimary,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 /**
  * The 300 dp viewfinder with accent corner brackets. [running] keeps the
- * camera on; [done] replaces the picture with the check. Without the camera
- * permission it asks for it in place.
+ * camera on; [done] replaces the picture with the check, [linked] with the
+ * link mark of a pasted card. Without the camera permission it asks for it
+ * in place.
  */
 @Composable
-private fun Viewfinder(running: Boolean, done: Boolean, onFrame: (String) -> Unit) {
+private fun Viewfinder(running: Boolean, done: Boolean, linked: Boolean, onFrame: (String) -> Unit) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -244,6 +300,7 @@ private fun Viewfinder(running: Boolean, done: Boolean, onFrame: (String) -> Uni
                     modifier = Modifier.size(48.dp),
                 )
             }
+            linked -> LinkMark()
             !granted -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(28.dp),
@@ -274,9 +331,14 @@ private fun CardScanPaneProgressPreview() {
             CardScanPane(
                 scan = CardScan(received = 4, total = 15),
                 notice = null,
+                link = CardLink.Empty,
                 onFrame = {},
                 onWrite = { _, _ -> },
                 onAnother = {},
+                onPaste = {},
+                onClearLink = {},
+                onConfirmLink = {},
+                onTap = {},
             )
         }
     }
@@ -290,9 +352,56 @@ private fun CardScanPaneDonePreview() {
             CardScanPane(
                 scan = CardScan(received = 15, total = 15),
                 notice = NfcNotice.Added("Екатерина Константинопольская", "7c02e91a44d5bb0211223344", CardSource.CAMERA),
+                link = CardLink.Empty,
                 onFrame = {},
                 onWrite = { _, _ -> },
                 onAnother = {},
+                onPaste = {},
+                onClearLink = {},
+                onConfirmLink = {},
+                onTap = {},
+            )
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun CardScanPaneLinkPreview() {
+    MinPreviewSurface {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            CardScanPane(
+                scan = null,
+                notice = null,
+                link = CardLink.Confirm("min://intro?c=QF7K2M9X0A1VB4", "Екатерина Константинопольская", "7c02e91a44d5bb0211223344"),
+                onFrame = {},
+                onWrite = { _, _ -> },
+                onAnother = {},
+                onPaste = {},
+                onClearLink = {},
+                onConfirmLink = {},
+                onTap = {},
+            )
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun CardScanPaneBadLinkPreview() {
+    MinPreviewSurface {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            CardScanPane(
+                scan = CardScan(received = 3, total = 17),
+                notice = null,
+                link = CardLink.Bad("https://example.org/hello"),
+                onFrame = {},
+                onWrite = { _, _ -> },
+                onAnother = {},
+                onPaste = {},
+                onClearLink = {},
+                onConfirmLink = {},
+                onTap = {},
             )
         }
     }

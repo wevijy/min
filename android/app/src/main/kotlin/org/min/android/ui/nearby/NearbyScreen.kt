@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.nearby
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,8 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,12 +29,15 @@ import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.contacts.CardSheetMode
+import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.ContactCardSheet
 
 /**
  * TASK-396 (artboard `Segmented`, variant B): the Nearby tab with a switch
  * between the peers heard right now and the durable contact list. The FAB
- * adds a contact: my QR card, scanning one, or the tap exchange.
+ * adds a contact: TASK-414, the card sheet opens on "Show". [introLink] — a
+ * `min://intro` deep link: the sheet opens on "Scan" with it pasted, and
+ * [onIntroLinkTaken] tells the host it is in.
  *
  * `safeDrawingPadding` / `imePadding` are NOT applied here — the root of
  * `MainActivity` owns the insets.
@@ -44,15 +48,22 @@ fun NearbyScreen(
     current: String,
     onTab: (String) -> Unit,
     onOpenChat: (String, String) -> Unit,
-    onOpenNfc: () -> Unit,
     onOpenNet: () -> Unit,
+    introLink: String? = null,
+    onIntroLinkTaken: () -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsState()
     var pane by rememberSaveable { mutableIntStateOf(PANE_NEARBY) }
-    var menuOpen by remember { mutableStateOf(false) }
-    var sheet by remember { mutableStateOf<CardSheetMode?>(null) }
+    var sheet by remember { mutableStateOf<CardSheetState?>(null) }
+    var sheetLink by remember { mutableStateOf<String?>(null) }
     var tabBarPx by remember { mutableIntStateOf(0) }
-    BackHandler(enabled = menuOpen) { menuOpen = false }
+    LaunchedEffect(introLink) {
+        if (introLink != null) {
+            sheetLink = introLink
+            sheet = CardSheetState(CardSheetMode.SCAN)
+            onIntroLinkTaken()
+        }
+    }
 
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val split = splitNearby(ui.nearby, ui.contacts)
@@ -106,39 +117,29 @@ fun NearbyScreen(
                 modifier = Modifier.onSizeChanged { tabBarPx = it.height },
             )
         }
-        AddContactMenu(
-            open = menuOpen,
-            onToggle = { menuOpen = !menuOpen },
-            onDismiss = { menuOpen = false },
-            onMyQr = {
-                menuOpen = false
-                sheet = CardSheetMode.SHOW
-            },
-            onScan = {
-                menuOpen = false
-                sheet = CardSheetMode.SCAN
-            },
-            onTap = {
-                menuOpen = false
-                onOpenNfc()
+        AddContactFab(
+            onClick = {
+                sheetLink = null
+                sheet = CardSheetState.ADD_CONTACT
             },
             bottomInset = with(LocalDensity.current) { tabBarPx.toDp() },
         )
     }
-    sheet?.let { mode ->
-        ContactCardSheet(
-            initialMode = mode,
-            onDismiss = { sheet = null },
-            onOpenChat = { hash, name ->
-                sheet = null
-                onOpenChat(hash, name)
-            },
-            onOpenNfc = {
-                sheet = null
-                onOpenNfc()
-            },
-            onCardImported = nodeVm.contacts::addIntroducedChat,
-        )
+    sheet?.let { opened ->
+        // A second deep link while the sheet is open starts it over.
+        key(sheetLink) {
+            ContactCardSheet(
+                initial = opened,
+                link = sheetLink,
+                onDismiss = { sheet = null },
+                onOpenChat = { hash, name ->
+                    sheet = null
+                    onOpenChat(hash, name)
+                },
+                onCardImported = nodeVm.contacts::addIntroducedChat,
+                onAddContact = nodeVm.contacts::addContact,
+            )
+        }
     }
 }
 
