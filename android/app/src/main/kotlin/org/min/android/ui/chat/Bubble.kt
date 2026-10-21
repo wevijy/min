@@ -114,7 +114,7 @@ fun Bubble(
     fileRef: (@Composable (Modifier) -> Unit)? = null,
     // TASK-415: the chat this bubble is in, named on the "now playing" bar.
     voiceChat: org.min.android.media.VoiceChat? = null,
-    // TASK-426: our voice note the peer has not started (`showsUnheardDot`).
+    // TASK-426/446: a voice note not heard yet (`showsUnheardDot`).
     voiceUnheard: Boolean = false,
     // TASK-426: the peer's voice note started playing; `null` = nothing to report.
     onVoiceStarted: (() -> Unit)? = null,

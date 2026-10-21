@@ -89,17 +89,19 @@ internal data class VoiceView(
     val durationMs: Long = 0,
     val wave: FloatArray? = null,
     val sizeText: String,
-    /** TASK-426: our voice note the peer has not started; a dot at rest. */
+    /** TASK-426: a voice note not heard yet ([showsUnheardDot]); a dot at rest. */
     val unheard: Boolean = false,
 )
 
 /**
  * TASK-426: our voice note the peer has not started yet carries a dot. With
- * [receiptsOn] off there is no dot at all: not sending is not seeing, as for
- * the read ✓✓.
+ * [receiptsOn] off no voice of ours has it: not sending is not seeing, as for
+ * the read ✓✓. TASK-446: the peer's voice note the user has not started
+ * carries it too, whatever [receiptsOn] says — that mark is the user's own
+ * and never leaves the device.
  */
 internal fun showsUnheardDot(msg: ChatMsg, receiptsOn: Boolean): Boolean =
-    receiptsOn && msg.mine && msg.voice && msg.heardAtMs == null
+    msg.voice && msg.heardAtMs == null && (!msg.mine || receiptsOn)
 
 /**
  * MSGR-VOICE + TASK-415: the voice note of a bubble — the board

@@ -322,6 +322,23 @@ object NodeStateReducer {
     }
 
     /**
+     * TASK-446: the user started the peer's voice note stamped [voiceTsF64];
+     * mark it heard here at [nowMs], so its "not heard" dot goes on the
+     * start. The store gets the same mark (`mark_voice_heard`) and the
+     * history carries it after a restart. Only an incoming voice not marked
+     * yet (epsilon 1e-9, as [indexOfTimestamp]); the original instance if
+     * nothing was marked.
+     */
+    fun markVoiceHeardHere(list: List<ChatMsg>, voiceTsF64: Double, nowMs: Long): List<ChatMsg> {
+        val i = list.indexOfFirst { m ->
+            !m.mine && m.voice && m.heardAtMs == null &&
+                m.lxmfTimestampF64?.let { kotlin.math.abs(it - voiceTsF64) < 1e-9 } == true
+        }
+        if (i < 0) return list
+        return list.toMutableList().also { it[i] = it[i].copy(heardAtMs = nowMs) }
+    }
+
+    /**
      * MSGR-EDITDEL: apply an edit to the message with `lxmfTimestampF64 == targetTsF64`
      * (epsilon 1e-9, as in REACT). Target not found — the original list.
      */
