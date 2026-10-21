@@ -4,8 +4,13 @@ package org.min.android.ui.components
 import android.content.ClipboardManager
 import android.content.Context
 import android.provider.Settings
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -24,8 +29,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
 import org.min.android.security.SensitiveClipboard
+import org.min.android.ui.contacts.CardShowPane
 import org.min.android.ui.nfc.NfcNotice
-import org.min.android.ui.nfc.NfcNoticeRow
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -77,13 +82,21 @@ class CopyFeedbackTest {
 
     @Test
     fun link_copy_is_confirmed_on_the_button_and_reverts() {
+        // TASK-414: the one link button of "Show"; the VM answers a tap with the link.
         val link = "min://intro/abc"
         compose.setContent {
-            MinTheme { NfcNoticeRow(NfcNotice.LinkReady(link), onOpenChat = { _, _ -> }, onAddContact = {}) }
+            var notice by remember { mutableStateOf<NfcNotice?>(null) }
+            MinTheme {
+                Column {
+                    CardShowPane(frames = null, me = null, notice = notice, onTap = {}, onLink = {
+                        notice = NfcNotice.LinkReady(link)
+                    })
+                }
+            }
         }
         assertConfirmsThenReverts(
-            app.getString(R.string.intro_link_copied),
-            app.getString(R.string.intro_link_done),
+            app.getString(R.string.card_link),
+            app.getString(R.string.card_link_copied),
         )
         assertEquals(link, cm.primaryClip!!.getItemAt(0).text.toString())
     }

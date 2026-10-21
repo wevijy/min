@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.contacts
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,8 @@ import org.min.android.ui.components.MinSheet
 import org.min.android.ui.identity.IdentityUi
 import org.min.android.ui.identity.IdentityViewModel
 import org.min.android.ui.nfc.CardSource
+import org.min.android.ui.nfc.NfcExchangePage
+import org.min.android.ui.nfc.NfcExchangeUi
 import org.min.android.ui.nfc.NfcExchangeViewModel
 import org.min.android.ui.nfc.NfcNotice
 import org.min.android.ui.theme.minColors
@@ -44,51 +47,77 @@ enum class CardSheetMode { SHOW, SCAN }
 
 /**
  * TASK-396 (artboards `Card`, `Scan`): the contact card in a sheet — show my
- * card as a loop of QR frames, or film a friend's. The tap and the link sit
- * under the QR for when a camera is not the way.
+ * card as a loop of QR frames, or film a friend's. TASK-414 (artboards
+ * `Show2`, `Scan2`, `Tap2`): "Show" holds the Tap and the copy of my link,
+ * "Scan" the field for a friend's link and the Tap; "Tap" is a page of this
+ * sheet, and Back returns to the tab it was opened from ([CardSheetState]).
  *
- * The scan half sets FLAG_SECURE on the sheet's window: a camera preview is
+ * The scan page sets FLAG_SECURE on the sheet's window: a camera preview is
  * never captured (the rule of the scanner activities, TASK-213). The show
  * half carries public material — the same keys the announce sends.
  *
- * [onCardImported] gets the address and how the card came
- * ([CardSource.CAMERA] here; the host decides what that may write).
+ * [onCardImported] gets the address and how the card came (the host decides
+ * what that may write). A pasted [link] (or one opened as `min://intro`)
+ * reaches the contact list only through [onAddContact], after "Add …?".
  */
 @Composable
-fun ContactCardSheet(
-    initialMode: CardSheetMode,
+internal fun ContactCardSheet(
+    initial: CardSheetState,
     onDismiss: () -> Unit,
     onOpenChat: (hash: String, name: String) -> Unit,
-    onOpenNfc: () -> Unit,
     onCardImported: (hash: String, source: CardSource) -> Unit,
+    onAddContact: (hash: String) -> Unit,
+    link: String? = null,
     vm: NfcExchangeViewModel = viewModel(),
     identityVm: IdentityViewModel = viewModel(),
 ) {
-    var mode by remember { mutableStateOf(initialMode) }
+    var nav by remember { mutableStateOf(initial) }
     val ui by vm.state.collectAsState()
     val me by identityVm.state.collectAsState()
-    val added = ui.notice as? NfcNotice.Added
-    LaunchedEffect(added) {
-        added?.let { onCardImported(it.hashHex, it.source) }
-    }
-    LaunchedEffect(mode) {
-        when (mode) {
-            CardSheetMode.SHOW -> {
-                vm.resetScan()
-                vm.showQr()
-            }
-            CardSheetMode.SCAN -> {
-                vm.stopQr()
-                vm.resetScan()
-            }
-        }
-    }
     val close = {
         vm.stopQr()
         vm.resetScan()
         onDismiss()
     }
-    MinSheet(onDismiss = close, secure = mode == CardSheetMode.SCAN) {
+    val dispatch: (CardSheetEvent) -> Unit = { event ->
+        val step = reduce(nav, event)
+        nav = step.state
+        when (val effect = step.effect) {
+            CardSheetEffect.Close -> close()
+            is CardSheetEffect.ImportLink -> vm.importLink(effect.raw)
+            is CardSheetEffect.AddContact -> onAddContact(effect.hash)
+            null -> Unit
+        }
+    }
+    val added = ui.notice as? NfcNotice.Added
+    LaunchedEffect(added) {
+        added?.let { onCardImported(it.hashHex, it.source) }
+    }
+    // A pasted link is answered through the same notice as every carrier.
+    LaunchedEffect(ui.notice) {
+        if (nav.link is CardLink.Reading) linkAnswer(ui.notice)?.let(dispatch)
+    }
+    LaunchedEffect(nav.tab, nav.tap) {
+        vm.resetScan()
+        when {
+            nav.tap -> {
+                vm.stopQr()
+                vm.another()
+            }
+            nav.tab == CardSheetMode.SHOW -> vm.showQr()
+            else -> vm.stopQr()
+        }
+    }
+    LaunchedEffect(Unit) {
+        link?.let { dispatch(CardSheetEvent.Paste(it)) }
+    }
+    val openChat = { hash: String, name: String ->
+        close()
+        onOpenChat(hash, name)
+    }
+    MinSheet(onDismiss = close, secure = nav.tab == CardSheetMode.SCAN && !nav.tap) {
+        // The sheet is a window of its own; this handler sits on its dispatcher.
+        BackHandler(enabled = nav.tap) { dispatch(CardSheetEvent.Back) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -97,36 +126,68 @@ fun ContactCardSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            MinSegmented(
-                options = listOf(stringResource(R.string.card_tab_show), stringResource(R.string.card_tab_scan)),
-                selected = mode.ordinal,
-                onSelect = { mode = CardSheetMode.entries[it] },
-                track = MaterialTheme.colorScheme.background,
-            )
-            when (mode) {
-                CardSheetMode.SHOW -> CardShowPane(
-                    frames = ui.qrFrames,
-                    me = me as? IdentityUi.Ready,
-                    notice = ui.notice,
-                    onTap = {
-                        close()
-                        onOpenNfc()
-                    },
-                    onLink = vm::exportLink,
-                )
-                CardSheetMode.SCAN -> CardScanPane(
-                    scan = ui.scan,
-                    notice = ui.notice,
-                    onFrame = vm::offerFrame,
-                    onWrite = { hash, name ->
-                        close()
-                        onOpenChat(hash, name)
-                    },
-                    onAnother = vm::resetScan,
-                )
+            if (nav.tap) {
+                NfcExchangePage(vm = vm, onBack = { dispatch(CardSheetEvent.Back) }, onOpenChat = openChat)
+            } else {
+                CardTabs(nav, ui, me as? IdentityUi.Ready, vm, dispatch, openChat)
             }
         }
     }
+}
+
+/** The segment and the open tab; split off for the 256-register limit. */
+@Composable
+private fun CardTabs(
+    nav: CardSheetState,
+    ui: NfcExchangeUi,
+    me: IdentityUi.Ready?,
+    vm: NfcExchangeViewModel,
+    dispatch: (CardSheetEvent) -> Unit,
+    openChat: (String, String) -> Unit,
+) {
+    MinSegmented(
+        options = listOf(stringResource(R.string.card_tab_show), stringResource(R.string.card_tab_scan)),
+        selected = nav.tab.ordinal,
+        onSelect = { dispatch(CardSheetEvent.Select(CardSheetMode.entries[it])) },
+        track = MaterialTheme.colorScheme.background,
+    )
+    when (nav.tab) {
+        CardSheetMode.SHOW -> CardShowPane(
+            frames = ui.qrFrames,
+            me = me,
+            notice = ui.notice,
+            onTap = { dispatch(CardSheetEvent.OpenTap) },
+            onLink = vm::exportLink,
+        )
+        CardSheetMode.SCAN -> CardScanPane(
+            scan = ui.scan,
+            notice = ui.notice,
+            link = nav.link,
+            onFrame = vm::offerFrame,
+            onWrite = openChat,
+            onAnother = vm::resetScan,
+            onPaste = { dispatch(CardSheetEvent.Paste(it)) },
+            onClearLink = {
+                // A link that reached the import left its notice; a bad one never did.
+                if (nav.link !is CardLink.Bad) vm.dismissNotice()
+                dispatch(CardSheetEvent.ClearLink)
+            },
+            onConfirmLink = { dispatch(CardSheetEvent.ConfirmLink) },
+            onTap = { dispatch(CardSheetEvent.OpenTap) },
+        )
+    }
+}
+
+/** What the import of a pasted link said, as a sheet event; `null` — nothing yet. */
+private fun linkAnswer(notice: NfcNotice?): CardSheetEvent? = when (notice) {
+    null, is NfcNotice.LinkReady -> null
+    is NfcNotice.Added ->
+        if (notice.source == CardSource.LINK) {
+            CardSheetEvent.LinkRead(notice.name.ifBlank { notice.hashHex.take(8) }, notice.hashHex)
+        } else {
+            null
+        }
+    else -> CardSheetEvent.LinkRefused(notice)
 }
 
 /**

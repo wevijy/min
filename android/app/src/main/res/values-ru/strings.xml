@@ -703,10 +703,9 @@
     <string name="nfc_result_ours_title">Ваш контакт ушёл</string>
     <string name="nfc_result_ours_retry">Контакт собеседника не успел прийти. Приложите телефоны ещё раз.</string>
     <string name="nfc_result_ours_old">На том телефоне старая версия Min: она только считывает. Пусть там нажмут «Показать», и приложите телефоны ещё раз.</string>
-    <string name="nfc_no_hardware">На этом устройстве нет NFC. Знакомьтесь по ссылке-визитке ниже или через QR-код.</string>
+    <string name="nfc_no_hardware">На этом устройстве нет NFC. Вернитесь назад и знакомьтесь через QR-код или ссылку-визитку.</string>
     <string name="nfc_disabled">NFC выключен. Включите его в настройках системы.</string>
     <string name="nfc_open_settings">Настройки NFC</string>
-    <string name="nfc_added">Контакт добавлен: %1$s</string>
     <string name="nfc_err_not_armed">Второй телефон не на экране обмена. Пусть там откроют «Обмен по касанию».</string>
     <string name="nfc_err_not_ours">Это не визитка Min.</string>
     <string name="nfc_err_interrupted">Касание прервалось. Приложите ещё раз и подержите.</string>
@@ -715,13 +714,6 @@
     <string name="nfc_err_expired">Визитка устарела — ключ в ней уже сменился. Попросите у друга свежую.</string>
     <string name="nfc_err_export">Не удалось собрать визитку.</string>
     <!-- ONBOARD-1: ссылка-визитка — второй носитель того же материала. -->
-    <string name="intro_link_title">Ссылка-визитка</string>
-    <string name="intro_link_hint">Ссылка везёт визитку целиком, поэтому её можно передать любым способом и не встречаясь. Материал в ней публичный — тот же, что ваш телефон и так рассылает вокруг.</string>
-    <string name="intro_link_copy">Собрать мою ссылку</string>
-    <string name="intro_link_copied">Ссылка готова — скопировать</string>
-    <string name="intro_link_done">Ссылка скопирована</string>
-    <string name="intro_link_paste_hint">Вставьте ссылку min://intro…</string>
-    <string name="intro_link_add">Добавить по ссылке</string>
     <string name="intro_link_confirm">Добавить %1$s в контакты?</string>
     <string name="intro_link_confirm_id">ID %1$s</string>
     <string name="intro_link_confirm_add">Добавить в контакты</string>
@@ -959,16 +951,19 @@
     <string name="nearby_presence_away_since">не видно · %1$s</string>
     <string name="nearby_presence_near_via">рядом · %1$s</string>
     <string name="nearby_add_contact">Добавить контакт</string>
-    <string name="nearby_menu_close">Закрыть меню</string>
-    <string name="nearby_menu_my_qr">Мой QR</string>
-    <string name="nearby_menu_scan">Сканировать</string>
-    <string name="nearby_menu_tap">Касание</string>
     <string name="card_tab_show">Показать</string>
     <string name="card_tab_scan">Сканировать</string>
     <string name="card_show_hint">Пусть друг наведёт камеру и подержит, пока не соберутся все кадры. После этого вы появитесь у него в контактах.</string>
     <string name="card_tap">Касание</string>
     <string name="card_link">Ссылка</string>
     <string name="card_link_copied">Ссылка скопирована</string>
+    <!-- TASK-414: поле для ссылки-визитки друга на «Сканировать». -->
+    <string name="card_link_label">Или вставьте ссылку-визитку друга</string>
+    <string name="card_link_paste">Вставить</string>
+    <string name="card_link_clear_cd">Очистить ссылку</string>
+    <string name="card_link_bad">Это не ссылка-визитка Min. Попросите друга скопировать её ещё раз.</string>
+    <string name="card_link_paused">Камера на паузе</string>
+    <string name="card_link_read_cd">Визитка прочитана из ссылки</string>
     <string name="card_frames_cd">Кадр %1$d из %2$d</string>
     <string name="card_scan_hint">Держите камеру на QR друга, пока не соберутся все кадры. Порядок не важен.</string>
     <string name="card_scan_checking">Проверяем карточку…</string>

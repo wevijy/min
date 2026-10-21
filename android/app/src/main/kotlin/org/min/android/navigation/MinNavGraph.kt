@@ -11,16 +11,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.channels.ChannelDiscoveryScreen
 import org.min.android.ui.channels.ChannelScreen
@@ -40,7 +39,6 @@ import org.min.android.ui.applock.AppLockSettingsScreen
 import org.min.android.ui.backup.BackupSettingsScreen
 import org.min.android.ui.backup.RecoveryBackupSettingsScreen
 import org.min.android.ui.blocked.BlockedContactsScreen
-import org.min.android.ui.nfc.NfcExchangeScreen
 import org.min.android.ui.privacy.PrivacySettingsScreen
 import org.min.android.ui.recovery.RecoverySettingsScreen
 import org.min.android.ui.rosters.RosterInviteDialog
@@ -73,7 +71,6 @@ object Routes {
     const val VERIFY = "verify" // verify/{hash}/{name}
     const val GROUPS = "groups" // GROUP-FS F11: MLS groups (separate from ROSTERS)
     const val GROUP_CHAT = "group_chat" // F11-S5: group_chat/{gid}/{name}
-    const val NFC = "nfc" // ONBOARD-1-NFC: exchanging cards by touch
     const val CHANNEL_DISCOVERY = "channel_discovery" // CHANNEL-S4: channel search
     const val CHANNEL = "channel" // channel/{channel hex}
 }
@@ -83,8 +80,7 @@ object Routes {
  * "Chats" goes to "Chats"; on the root of "Chats" the system takes it (Min
  * goes to the background). Inside a tab the nav graph pops as before: this
  * handler lives in the tabs' destination, so it is gone while another screen
- * is on top, and a tab's own handler (the open menu of "Nearby") registers
- * after it and wins.
+ * is on top, and a tab's own handler registers after it and wins.
  */
 @Composable
 internal fun TabRootBackHandler(tab: String, onTab: (String) -> Unit) {
@@ -119,17 +115,17 @@ fun MinNavGraph(
         }
         onDeepLinkConsumed()
     }
-    // ONBOARD-1: deep link from `min://intro` → the exchange screen, the same path
-    // as pasting a link (`IntroLinkSection`). The link travels as a query arg of the
-    // route — `NfcExchangeScreen` itself protects it from a repeated import
-    // on recreate (a `rememberSaveable` flag), consume here is only against a
-    // repeated NAVIGATION, mirroring deepLinkChat above.
+    // ONBOARD-1: deep link from `min://intro`. TASK-414: it lands where a pasted
+    // link does — the card sheet on Nearby, "Scan", asking "Add …?" — so the
+    // graph pops back to the tabs and hands the link over once. Consume here
+    // is against a repeated NAVIGATION, mirroring deepLinkChat above; the link
+    // is held in plain `remember` (not the Bundle) until Nearby takes it.
+    var introLink by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(deepLinkIntro) {
         val raw = deepLinkIntro ?: return@LaunchedEffect
         if (isOnboarded) {
-            navController.navigate("${Routes.NFC}?link=${Uri.encode(raw)}") {
-                launchSingleTop = true
-            }
+            introLink = raw
+            navController.popBackStack(Routes.MAIN, inclusive = false)
         }
         onDeepLinkIntroConsumed()
     }
@@ -168,6 +164,9 @@ fun MinNavGraph(
             val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
             var tab by rememberSaveable { mutableStateOf(MinTab.Chats.route) }
             TabRootBackHandler(tab = tab, onTab = { tab = it })
+            LaunchedEffect(introLink) {
+                if (introLink != null) tab = MinTab.Nearby.route
+            }
             val openChat: (String, String) -> Unit = { hash, name ->
                 navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
             }
@@ -187,15 +186,15 @@ fun MinNavGraph(
                     onOpenChannel = openChannel,
                     onOpenRosters = { navController.navigate(Routes.ROSTERS) },
                     onOpenGroups = { navController.navigate(Routes.GROUPS) },
-                    onOpenNfc = { navController.navigate(Routes.NFC) },
                 )
                 "nearby" -> NearbyScreen(
                     nodeVm = nodeVm,
                     current = tab,
                     onTab = { tab = it },
                     onOpenChat = openChat,
-                    onOpenNfc = { navController.navigate(Routes.NFC) },
                     onOpenNet = { navController.navigate(Routes.NET) },
+                    introLink = introLink,
+                    onIntroLinkTaken = { introLink = null },
                 )
                 else -> SettingsScreen(
                     current = tab,
@@ -212,28 +211,6 @@ fun MinNavGraph(
         }
         composable(Routes.IDENTITY) {
             IdentityScreen(onBack = { navController.popBackStack() })
-        }
-        composable(
-            "${Routes.NFC}?link={link}",
-            arguments = listOf(
-                navArgument("link") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-            ),
-        ) { entry ->
-            val activity = LocalActivity.current as ComponentActivity
-            val nodeVm: NodeViewModel = viewModel(viewModelStoreOwner = activity)
-            NfcExchangeScreen(
-                onBack = { navController.popBackStack() },
-                onOpenChat = { hash, name ->
-                    navController.navigate("${Routes.CHAT}/$hash/${Uri.encode(name)}")
-                },
-                introLink = entry.arguments?.getString("link"),
-                onCardImported = nodeVm.contacts::addIntroducedChat,
-                onAddContact = nodeVm.contacts::addContact,
-            )
         }
         composable(Routes.APPLOCK) {
             AppLockSettingsScreen(onBack = { navController.popBackStack() })

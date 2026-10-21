@@ -2,6 +2,7 @@
 package org.min.android.ui.chats
 
 import org.min.android.ui.contacts.CardSheetMode
+import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.ContactCardSheet
 import org.min.android.ui.components.searchKeys
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -102,7 +103,6 @@ fun ChatListScreen(
     onOpenChannel: (String, String) -> Unit,
     onOpenRosters: () -> Unit,
     onOpenGroups: () -> Unit,
-    onOpenNfc: () -> Unit = {},
 ) {
     val ui by nodeVm.state.collectAsStateWithLifecycle()
     val feed by nodeVm.unifiedFeed.collectAsStateWithLifecycle()
@@ -168,7 +168,7 @@ fun ChatListScreen(
         )
     }
     if (scanCard) {
-        ScanCardSheet(nodeVm = nodeVm, onClose = { scanCard = false }, onOpenChat = onOpenChat, onOpenNfc = onOpenNfc)
+        ScanCardSheet(nodeVm = nodeVm, onClose = { scanCard = false }, onOpenChat = onOpenChat)
     }
     if (showNewConv) {
         NewConversationSheet(
@@ -932,19 +932,15 @@ private fun ScanCardSheet(
     nodeVm: NodeViewModel,
     onClose: () -> Unit,
     onOpenChat: (String, String) -> Unit,
-    onOpenNfc: () -> Unit,
 ) {
     ContactCardSheet(
-        initialMode = CardSheetMode.SCAN,
+        initial = CardSheetState(CardSheetMode.SCAN),
         onDismiss = onClose,
         onOpenChat = { hash, name ->
             onClose()
             onOpenChat(hash, name)
         },
-        onOpenNfc = {
-            onClose()
-            onOpenNfc()
-        },
         onCardImported = nodeVm.contacts::addIntroducedChat,
+        onAddContact = nodeVm.contacts::addContact,
     )
 }
