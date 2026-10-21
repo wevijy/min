@@ -29,7 +29,7 @@ use crate::{cells, ReactionSide, Result, Store};
 mod retry;
 
 /// Full list of outbox columns, in the order expected by [`row_to_raw`]
-/// (indices 0..=31). Single source for all five full-read SELECTs
+/// (indices 0..=32). Single source for all five full-read SELECTs
 /// (`get`/`get_by_send_id`/`list`/`list_pending`/`claim_due`). Previously
 /// the string was copied verbatim; adding a column meant editing 5 places
 /// in sync with `row_to_raw`. The lite path (`row_to_raw_lite`) selects
@@ -39,7 +39,7 @@ const OUTBOX_COLS: &str = "id, dest_hash, payload, status, attempts, created_at_
     read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, \
     deleted_at_ms, image_bytes, CAST(image_type AS BLOB), file_name, file_bytes, expires_at_ms, waiting_peer_since_ms, payload_kind, \
-    file_id, voice, reply_to_ts, reply_to_mine";
+    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms";
 
 /// Delivery state of an outbox row; the module header lists the transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,6 +322,9 @@ pub struct OutboxEntry {
     pub file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
     /// TASK-332: the one file attachment is a voice note.
     pub voice: bool,
+    /// TASK-426 (v60): when the peer's "heard" receipt for this voice note
+    /// was applied ([`Store::outbox_mark_heard`]). `None` = not heard yet.
+    pub heard_at_ms: Option<i64>,
 }
 
 /// PROD-STORE-TX: arguments of [`Store::outbox_insert_full`] (RORO; one call
@@ -665,6 +668,32 @@ impl Store {
         Ok(n as u64)
     }
 
+    /// TASK-426 (v60): apply an incoming "heard" receipt: each voice note
+    /// to `peer_hash` whose `lxmf_timestamp_f64` is one of `voice_ts` and
+    /// that is not heard yet gets `heard_at_ms = now_ms`. Exact stamps, not a
+    /// cursor: an earlier voice stays unheard. A row that is not a voice is
+    /// never marked. Idempotent (`heard_at_ms IS NULL` guard). Returns the
+    /// number of rows marked.
+    pub fn outbox_mark_heard(
+        &self,
+        peer_hash: [u8; ADDRESS_LEN],
+        voice_ts: &[f64],
+        now_ms: i64,
+    ) -> Result<u64> {
+        let mut marked = 0u64;
+        for ts in voice_ts {
+            marked += self.conn.execute(
+                "UPDATE outbox SET heard_at_ms = ?3 \
+                 WHERE dest_hash = ?1 \
+                   AND voice = 1 \
+                   AND heard_at_ms IS NULL \
+                   AND lxmf_timestamp_f64 = ?2",
+                params![&peer_hash[..], ts, now_ms],
+            )? as u64;
+        }
+        Ok(marked)
+    }
+
     /// MSGR-REACT (v9): set/clear an emoji reaction for an outbox row,
     /// identified by the pair `(dest_hash=peer_hash, lxmf_timestamp_f64=
     /// target_ts_f64)`. Mirror of `inbox_set_reaction` (see its doc).
@@ -986,7 +1015,7 @@ impl Store {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
             let mut stmt = self.conn.prepare(
                 "SELECT * FROM ( \
-                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice, reply_to_ts, reply_to_mine \
+                 SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms \
                  FROM outbox \
                  WHERE content IS NOT NULL AND (created_at_ms, id) < (?2, ?3) \
                  ORDER BY created_at_ms DESC, id DESC \
@@ -1147,6 +1176,7 @@ impl Store {
             waiting_peer_since_ms: raw.waiting_peer_since_ms,
             file_id: raw.file_id,
             voice: raw.voice,
+            heard_at_ms: raw.heard_at_ms,
         })
     }
 
@@ -1203,6 +1233,7 @@ struct RawOutbox {
     waiting_peer_since_ms: Option<i64>,
     file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
     voice: bool,
+    heard_at_ms: Option<i64>,
 }
 
 fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
@@ -1256,6 +1287,7 @@ fn row_to_raw(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_id: crate::files::file_id_at(row, 28)?,
         voice: row.get(29)?,
         reply_to: ReplyTo::from_columns(row.get(30)?, row.get(31)?),
+        heard_at_ms: row.get(32)?,
     })
 }
 
@@ -1279,7 +1311,8 @@ fn payload_kind_at(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<PayloadK
 /// `payload`/`content` remain (small, or required for decrypt/migrate).
 /// Columns 0..20 are identical to `row_to_raw`; 21=image_type, 22=file_name,
 /// 23=length(image_bytes), 24=length(file_bytes), 25=waiting_peer_since_ms,
-/// 26=payload_kind, 27=file_id, 28=voice, 29=reply_to_ts, 30=reply_to_mine.
+/// 26=payload_kind, 27=file_id, 28=voice, 29=reply_to_ts, 30=reply_to_mine,
+/// 31=heard_at_ms.
 fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
     let dest_blob: Vec<u8> = row.get(1)?;
     let dest_hash: [u8; ADDRESS_LEN] = dest_blob.try_into().map_err(|v: Vec<u8>| {
@@ -1335,6 +1368,7 @@ fn row_to_raw_lite(row: &rusqlite::Row) -> rusqlite::Result<RawOutbox> {
         file_id: crate::files::file_id_at(row, 27)?,
         voice: row.get(28)?,
         reply_to: ReplyTo::from_columns(row.get(29)?, row.get(30)?),
+        heard_at_ms: row.get(31)?,
     })
 }
 
