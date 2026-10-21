@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -153,8 +154,10 @@ class FileActions internal constructor(
     suspend fun shareIntent(fileIdHex: String): Intent? =
         fileItem(fileIdHex)?.let { shareIntent(handOut.uriFor(it), it.mime) }
 
-    /** TASK-443: the key waits for the app a sealed file is handed to. */
-    private val handOut = SealedFileHandOut(app.dekHold) { FileProxyProvider.uriFor(app, it) }
+    /** TASK-443: the key is held while the app a sealed file is handed to reads it. */
+    private val handOut = SealedFileHandOut(app.dekHold, SystemClock::elapsedRealtime) { item, grant ->
+        FileProxyProvider.uriFor(app, item, grant)
+    }
 
     /**
      * TASK-445: `ACTION_SEND` of an inline picture ([pictureExport]) as a

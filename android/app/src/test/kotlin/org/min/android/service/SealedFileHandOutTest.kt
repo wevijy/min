@@ -7,12 +7,15 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.media.FileProxyProvider
 import org.min.android.security.DekHold
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import uniffi.min_ffi.FfiException
 
 /**
@@ -23,8 +26,12 @@ import uniffi.min_ffi.FfiException
  * answered EIO) and Messaging dropped the attachment ("Error while copying
  * content"). The same happens on the phones (`DekLocked` x12, Redmi log).
  *
- * The core here is a fake with the real rule: a read fails once the key is
- * locked. The lock is a real [DekHold], called the way the ON_STOP hook does.
+ * The key is held for the receiver's reads, not for the hand-out: a short
+ * wait for the first open, then as long as a descriptor is open. The core
+ * here is a fake with the real rule (a read fails once the key is locked);
+ * the lock is a real [DekHold], called the way the ON_STOP hook does; the
+ * descriptor is the provider's own callback ([FileProxyProvider.reader]),
+ * opened and closed the way the system does for the receiver.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -35,58 +42,115 @@ class SealedFileHandOutTest {
         if (locked) throw FfiException.DekLocked("device DEK is locked")
         ByteArray(len)
     }
-    private val minted = Uri.parse("content://org.min.android.files/token/clip.mp4")
 
-    private fun TestScope.hold() = DekHold(backgroundScope) { locked = true }
+    @After
+    fun forgetHandedOut() = FileProxyProvider.forgetAll()
 
-    /** The receiver's read: whether it got the bytes. */
-    private suspend fun receiverReads(): Boolean = runCatching { item.read(0, 16) }.isSuccess
+    private fun TestScope.handOut(): Pair<DekHold, Uri> {
+        val hold = DekHold(backgroundScope) { locked = true }
+        val handOut = SealedFileHandOut(hold, { testScheduler.currentTime }) { item, grant ->
+            FileProxyProvider.uriFor(RuntimeEnvironment.getApplication(), item, grant)
+        }
+        return hold to handOut.uriFor(item)
+    }
+
+    /** The system opens a descriptor of [uri] for the receiver. */
+    private fun open(uri: Uri) = requireNotNull(FileProxyProvider.reader(uri))
+
+    /** One read through the descriptor: whether it got the bytes. */
+    private fun FileProxyProvider.Reader.reads(): Boolean =
+        runCatching { onRead(0, 16, ByteArray(16)) }.isSuccess
+
+    private fun TestScope.advance(ms: Long) {
+        advanceTimeBy(ms)
+        runCurrent()
+    }
 
     @Test
     fun control_without_the_hold_a_read_after_backgrounding_fails() = runTest {
-        val hold = hold()
+        val hold = DekHold(backgroundScope) { locked = true }
         // The tap hands out the URI as before the fix, then Min goes to the background.
         hold.lockOrDefer()
-        advanceTimeBy(RECEIVER_READS_AFTER_MS)
+        advance(RECEIVER_OPENS_AFTER_MS)
         assertTrue("the key is locked", locked)
-        assertEquals("the receiver's read fails: the field defect", false, receiverReads())
+        assertEquals("the receiver's read fails: the field defect", false, runCatching { item.read(0, 16) }.isSuccess)
     }
 
     @Test
-    fun a_handed_out_file_stays_readable_in_the_background() = runTest {
-        val hold = hold()
-        val uri = SealedFileHandOut(hold) { minted }.uriFor(item)
-        assertEquals(minted, uri)
+    fun a_receiver_that_opens_in_time_reads_in_the_background() = runTest {
+        val (hold, uri) = handOut()
         hold.lockOrDefer()
-        advanceTimeBy(RECEIVER_READS_AFTER_MS)
-        assertEquals("the receiver reads the whole file", true, receiverReads())
+        advance(RECEIVER_OPENS_AFTER_MS)
+        assertEquals("the receiver reads the whole file", true, open(uri).reads())
     }
 
     @Test
-    fun the_key_locks_once_the_hold_runs_out() = runTest {
-        val hold = hold()
-        SealedFileHandOut(hold) { minted }.uriFor(item)
+    fun with_no_read_the_key_locks_once_the_wait_runs_out() = runTest {
+        val (hold, _) = handOut()
         hold.lockOrDefer()
-        advanceTimeBy(SealedFileHandOut.HOLD_MS - 1)
+        advance(SealedFileHandOut.START_MS - 1)
+        assertEquals("open just before the wait ends", false, locked)
+        advance(2)
+        assertEquals("a share nobody reads holds the key for the wait only", true, locked)
+    }
+
+    @Test
+    fun a_read_past_the_wait_holds_the_key_while_the_descriptor_is_open() = runTest {
+        val (hold, uri) = handOut()
+        hold.lockOrDefer()
+        advance(RECEIVER_OPENS_AFTER_MS)
+        val pipe = open(uri)
+        advance(2 * SealedFileHandOut.START_MS)
+        assertEquals("the read outlives the wait", false, locked)
+        assertEquals(true, pipe.reads())
+    }
+
+    @Test
+    fun closing_the_descriptor_locks() = runTest {
+        val (hold, uri) = handOut()
+        hold.lockOrDefer()
+        advance(RECEIVER_OPENS_AFTER_MS)
+        val pipe = open(uri)
+        assertEquals(true, pipe.reads())
+        pipe.onRelease()
         runCurrent()
-        assertEquals("still open just before the limit", false, locked)
-        advanceTimeBy(2)
+        assertEquals("the read is over, so is the hold", true, locked)
+    }
+
+    @Test
+    fun an_open_descriptor_locks_at_the_bound_from_the_hand_out() = runTest {
+        val (hold, uri) = handOut()
+        hold.lockOrDefer()
+        advance(RECEIVER_OPENS_AFTER_MS)
+        val pipe = open(uri)
+        advance(SealedFileHandOut.HOLD_MS - RECEIVER_OPENS_AFTER_MS - 1)
+        assertEquals("still open just before the bound", false, locked)
+        advance(2)
+        assertEquals("locked at the bound: the key never stays open longer", true, locked)
+        assertEquals(false, pipe.reads())
+    }
+
+    @Test
+    fun forgetting_the_uri_ends_its_holds() = runTest {
+        val (hold, uri) = handOut()
+        open(uri)
+        hold.lockOrDefer()
+        assertEquals(false, locked)
+        FileProxyProvider.forget(uri)
         runCurrent()
-        assertEquals("locked at the limit: the key never stays open longer", true, locked)
-        assertEquals(false, receiverReads())
+        assertEquals("a forgotten URI holds nothing", true, locked)
     }
 
     @Test
     fun in_the_foreground_the_hold_locks_nothing() = runTest {
-        val hold = hold()
-        SealedFileHandOut(hold) { minted }.uriFor(item)
-        advanceTimeBy(SealedFileHandOut.HOLD_MS + 1)
-        runCurrent()
+        val (_, uri) = handOut()
+        open(uri).onRelease()
+        advance(SealedFileHandOut.HOLD_MS + 1)
         assertEquals("no lock was owed, so none is done", false, locked)
     }
 
     private companion object {
-        /** Tap to read, measured on the emulator into Messaging (2026-10-21). */
-        const val RECEIVER_READS_AFTER_MS = 32_000L
+        /** Tap to the receiver's open, measured on the emulator into Messaging (2026-10-21). */
+        const val RECEIVER_OPENS_AFTER_MS = 32_000L
     }
 }
