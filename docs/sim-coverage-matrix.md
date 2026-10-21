@@ -807,7 +807,10 @@ looks like "a long body does not work". It is a queue overflow: p50 of a single
 seeds.** It is mandatory to separate these two questions, otherwise a conclusion
 about size will be drawn from a measurement about load. Both modes are pinned by
 tests (`single_large_body_arrives_and_exercises_hashmap_update` versus
-`dense_cadence_is_what_breaks_large_bodies_not_their_size`).
+`dense_cadence_is_what_breaks_large_bodies_not_their_size`). Since TASK-437
+(2026-10-21) the dense arm is no longer overloaded and the second test is
+`a_dense_cadence_of_large_bodies_gets_through`; see the header of
+`crates/min-sim/tests/long_body_sim.rs`.
 
 ### 7.2. The airtime cost of a long body is from ×3 to ×7 its size
 

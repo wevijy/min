@@ -89,6 +89,36 @@
 //! for 12 sends** at both sizes, i.e. there are no transfer restarts at all.
 //! So delivery grew because the channel stopped losing work, not because it
 //! stopped losing frames.
+//!
+//! **2026-10-21, TASK-437: the contrast is gone, and no body brings it back.**
+//! The receiver now asks again for a lost part as soon as the round's last part
+//! is in, instead of waiting for the part timeout. A single 128 KB body went from
+//! p50 36 133 ms to 21 330 ms (3 and 5 runs, every run alike). The dense arm
+//! at 128 KB went from 8..9/12 (3 runs, fix switched off) to 11..12/12 (12/12 in
+//! 11 of 20 runs; 11/12 is the floor in 30 runs). The guard said so in its own
+//! words ("either the channel got faster…").
+//!
+//! Recalibration by the rule above, one run per process, cadence 15 s, the same
+//! body in both arms, pre-registered: single 20 of 20 whole AND dense below
+//! 12/12 in 20 of 20.
+//!
+//! | body | single (N=20) | dense (N=20) |
+//! |------|---------------|--------------|
+//! | 192 KB | 1/1, ×1.40 air (N=5) | 12/12 in 9 of 20 |
+//! | 256 KB | 1/1 in 20, ×1.35 air | 12/12 in 3 of 20; 9..11 otherwise |
+//! | 320 KB | **0/1 in 20** (×1.32 air) | — |
+//!
+//! No size passes: the dense arm stays overloaded only where the single body no
+//! longer arrives inside the run window (why 320 KB does not arrive is not
+//! examined here). A denser cadence does not help either: 10 s gave 18/18 in 10
+//! of 20, 5 s lost only the last sends of the run. So the premise "at the 15 s
+//! cadence a large body does not get through" is refuted by TASK-437, and the
+//! dense test now guards the new known instead: the dense arm delivers no worse
+//! than its measured floor, less one message (see the test).
+//!
+//! The scene is not deterministic between processes at a fixed seed: the
+//! `SIM-DET-RNG` note above (`OsRng` in the crypto path and the `HashMap`
+//! order) is the likely source; not re-examined (UNCONFIRMED).
 
 use min_node::sender::SECURE_BODY_LXMF_MAX;
 use min_sim::{load_scenario_str, run_once, LoadedScenario, PktCtx, RunOnceArgs, TraceLevel};
@@ -369,39 +399,40 @@ fn a_long_body_costs_single_digit_multiples_of_itself_not_sevenfold() {
     );
 }
 
-/// A separate test for what one easily trips over when reading the numbers: at the
-/// default cadence (every 15 s) the large body does NOT arrive, and this is about
-/// load, not size. The contrast with the test above: there **the same body**
-/// (128 KB) is sent once and arrives whole; here it goes out
-/// every 15 s and does not all arrive. The size is identical in both arms, so
-/// the difference cannot be explained by it: frequency is the limit.
+/// TASK-437: messages more than the floor this arm reaches since the early
+/// re-request, less one message of margin. Measured 2026-10-21, 30 runs of one
+/// process each: 11/12 or 12/12, never lower. Before TASK-437: 8..9/12.
+const DENSE_DELIVERED_FLOOR: u64 = 10;
+
+/// The dense arm: the same 128 KB body as the single send above, but every
+/// 15 s (the scene's default cadence).
 ///
-/// The dense arm's size is 128 KB (it was 64 KB before 2026-09-01, 32 KB before
-/// 2026-08-07): at 64 KB the scene stopped being overloaded: **20 runs
-/// of 20 at 12/12**. The body was deliberately matched to the single one: the contrast from
-/// "smaller, but arrives worse" became "the same, but arrives worse", i.e.
-/// size is excluded by construction, not by argument. See the table in the module header.
+/// Until TASK-437 this test pinned the opposite: at this cadence the large body
+/// did NOT all arrive (8..9/12 and earlier 0.750..0.917), which kept "it is the
+/// load, not the size" apart from "the long body does not work". The early
+/// re-request made the channel fast enough that the scene stopped being
+/// overloaded, and no body size brings the contrast back with the single arm
+/// still arriving (the table in the module header). The guard now holds the new
+/// known: a dense run of large bodies gets through, and a return to the old
+/// floor — the channel losing work again, as it did before TASK-437 — turns it
+/// red.
 #[test]
-fn dense_cadence_is_what_breaks_large_bodies_not_their_size() {
+fn a_dense_cadence_of_large_bodies_gets_through() {
     let dense = run_scene_with(|loaded| {
         if let min_sim::Workload::Uniform { payload_bytes, .. } = &mut loaded.scenario.workload {
-            // Exactly as much as the single arm above sends: the size must not
-            // explain the difference. The pull is by measurement, see the header.
+            // Exactly as much as the single arm above sends.
             *payload_bytes = 128 * 1024;
         }
     });
     assert!(
-        dense.ratio < 1.0,
-        "dense cadence delivered everything ({}/{}) — either the channel got faster, or \
-         the scene stopped being overloaded, and the contrast with a single send \
-         shows nothing more",
-        dense.delivered,
+        dense.sent >= 12,
+        "proof of execution: the scene sent {} messages, the floor is set for 12",
         dense.sent
     );
-    // And this is NOT an honest refusal: the user does not learn of the loss.
     assert!(
-        dense.delivered < dense.sent,
-        "internal inconsistency in the report: delivered {} ≥ sent {}",
+        dense.delivered >= DENSE_DELIVERED_FLOOR,
+        "dense cadence delivered {}/{}, floor {DENSE_DELIVERED_FLOOR}: the channel \
+         loses work again (before TASK-437 this arm gave 8..9/12; since, 11..12/12)",
         dense.delivered,
         dense.sent
     );
