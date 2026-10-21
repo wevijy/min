@@ -62,9 +62,6 @@ BASELINE_UNREAD = {
     "pq_bundle_pull_requested",
     "ratchet_hs_exhausted",
     "resource_proof_echoes",
-    "resource_proof_knocks",
-    "resource_rx_timeout_requests",
-    "resource_rx_window_requests",
 }
 
 DECL = re.compile(r"^pub struct MetricsSnapshot \{", re.M)

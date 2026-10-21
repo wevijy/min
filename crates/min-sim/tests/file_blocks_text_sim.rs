@@ -14,15 +14,16 @@
 
 #![allow(clippy::print_stdout)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use min_node::config::Config;
 use min_node::events::{FileTransferStatus, SendStatus};
 use min_node::{NodeCommand, NodeEvent};
 use min_sim::{
-    spawn_scenario, KnownPeer, LinkModel, LossModel, MediumModel, MtuPolicy, NodeId, Scenario,
-    ScheduledAction, ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
+    spawn_scenario, KnownPeer, LinkModel, LossModel, MediumModel, MtuPolicy, NodeId, PktCtx,
+    PktOutcome, Scenario, ScheduledAction, ScheduledEvent, SimRun, SpawnArgs, Topology, TraceEvent,
+    TraceRecord, Workload,
 };
 
 const MIB: u64 = 1 << 20;
@@ -182,6 +183,17 @@ struct Outcome {
     /// The scene's ms the file was done, if there was one.
     file_done_ms: Option<u64>,
     queue_drops: u64,
+    /// TASK-437: the scene's ms the recipient tapped download.
+    download_ms: Option<u64>,
+    /// TASK-437: the scene's ms of each `Progress` told by the recipient.
+    progress_ms: Vec<u64>,
+    /// TASK-437: `Waiting` told by the recipient: the pull broke off and
+    /// waits to try again.
+    waiting: u64,
+    /// TASK-437: node telemetry at the end, by node.
+    metrics: Vec<min_node::MetricsSnapshot>,
+    /// TASK-437: the packet trace, when asked for.
+    trace: Vec<TraceRecord>,
 }
 
 /// The harness names a scheduled text `s-<who>-<to>-<at_ms>-<seq>`.
@@ -197,6 +209,16 @@ fn text_index(marker: &str) -> Option<u64> {
 }
 
 async fn measure(wire: Wire, with_file: bool, seed: u64, deadline: Duration) -> Outcome {
+    measure_traced(wire, with_file, seed, deadline, false).await
+}
+
+async fn measure_traced(
+    wire: Wire,
+    with_file: bool,
+    seed: u64,
+    deadline: Duration,
+    traced: bool,
+) -> Outcome {
     let scenario = scenario(wire, with_file, seed);
     let config_fn = |_: NodeId| config();
     let mut run: SimRun = spawn_scenario(SpawnArgs {
@@ -204,9 +226,17 @@ async fn measure(wire: Wire, with_file: bool, seed: u64, deadline: Duration) -> 
         config_fn: &config_fn,
     })
     .expect("spawn");
+    let mut trace_rx = traced.then(|| {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        run.set_trace(tx);
+        rx
+    });
     let mut text_ms: HashMap<u64, u64> = HashMap::new();
     let mut acked_ms: HashMap<u64, u64> = HashMap::new();
     let mut file_done_ms = None;
+    let mut download_ms = None;
+    let mut progress_ms = Vec::new();
+    let mut waiting = 0;
     let drive = async {
         loop {
             let Some((node, at_ms, ev)) = run.next_event().await else {
@@ -236,6 +266,7 @@ async fn measure(wire: Wire, with_file: bool, seed: u64, deadline: Duration) -> 
                 }
                 NodeEvent::FileTransfer { file_id, status } => match status {
                     FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
+                        download_ms.get_or_insert(at_ms);
                         run.nodes[node.0 as usize]
                             .cmd_tx
                             .send(NodeCommand::FileDownload {
@@ -246,8 +277,9 @@ async fn measure(wire: Wire, with_file: bool, seed: u64, deadline: Duration) -> 
                             .expect("recipient alive");
                     }
                     FileTransferStatus::Done => file_done_ms = Some(at_ms),
+                    FileTransferStatus::Progress { .. } => progress_ms.push(at_ms),
+                    FileTransferStatus::Waiting { .. } => waiting += 1,
                     FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
-                    _ => {}
                 },
                 _ => {}
             }
@@ -259,12 +291,24 @@ async fn measure(wire: Wire, with_file: bool, seed: u64, deadline: Duration) -> 
     };
     let _ = tokio::time::timeout(deadline, drive).await;
     let queue_drops = run.net.medium_report().map_or(0, |m| m.queue_drops);
+    let metrics = run.nodes.iter().map(|n| n.metrics.snapshot()).collect();
     run.shutdown().await;
+    let mut trace = Vec::new();
+    if let Some(rx) = trace_rx.as_mut() {
+        while let Ok(record) = rx.try_recv() {
+            trace.push(record);
+        }
+    }
     Outcome {
         text_ms: (0..TEXTS).map(|i| text_ms.get(&i).copied()).collect(),
         acked_ms: (0..TEXTS).map(|i| acked_ms.get(&i).copied()).collect(),
         file_done_ms,
         queue_drops,
+        download_ms,
+        progress_ms,
+        waiting,
+        metrics,
+        trace,
     }
 }
 
@@ -380,13 +424,33 @@ async fn a_long_text_beside_a_file_arrives() {
 #[tokio::test(start_paused = true)]
 #[ignore = "measurement bench, prints"]
 async fn measure_text_beside_a_file() {
+    let wire = wire_from_env();
+    println!("wire {wire:?}");
+    for seed in 0..seeds_from_env() {
+        let control = measure(wire, false, 421 + seed, Duration::from_secs(600)).await;
+        show(wire, &format!("seed {seed} control"), &control);
+        let with_file = measure(wire, true, 421 + seed, Duration::from_secs(3_600)).await;
+        show(wire, &format!("seed {seed} file"), &with_file);
+    }
+}
+
+fn env_u64(k: &str) -> Option<u64> {
+    std::env::var(k).ok().and_then(|s| s.parse::<u64>().ok())
+}
+
+fn seeds_from_env() -> u64 {
+    env_u64("SEEDS").unwrap_or(1)
+}
+
+/// The benches' wire: `ARM` (ble | wifi | tcp), then `BPS`, `LOSSLESS=1`,
+/// `QDEPTH`, `TEXT_BYTES`, `FILE_KIB` over it.
+fn wire_from_env() -> Wire {
     let arm = std::env::var("ARM").unwrap_or_else(|_| "ble".into());
     let mut wire = match arm.as_str() {
         "wifi" => wifi(),
         "tcp" => tcp(),
         _ => ble(),
     };
-    let env_u64 = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<u64>().ok());
     if let Some(bps) = env_u64("BPS") {
         wire.link.bandwidth_bps = bps;
         if let Some(m) = wire.medium.as_mut() {
@@ -409,15 +473,133 @@ async fn measure_text_beside_a_file() {
     if let Some(kib) = env_u64("FILE_KIB") {
         wire.file_bytes = kib * 1024 + 345;
     }
+    wire
+}
+
+/// TASK-437: the mechanisms that carry the file — the Resource, and the
+/// pull's own request and response (`DataOther`: contexts `0x09`/`0x0A`).
+fn is_file_traffic(ctx: PktCtx) -> bool {
+    matches!(
+        ctx,
+        PktCtx::ResourcePart
+            | PktCtx::ResourceAdv
+            | PktCtx::ResourceReq
+            | PktCtx::ResourceHmu
+            | PktCtx::ResourceProof
+            | PktCtx::ResourceIcl
+            | PktCtx::ResourceRcl
+            | PktCtx::DataOther
+    )
+}
+
+/// TASK-437: where a pull's time went, from the tap (or, auto-downloaded,
+/// the file's send) to `Done`.
+///
+/// - `air`: the file's bytes on the wire at the medium's bitrate — the
+///   time the pull could not have done without;
+/// - `idle`: spans longer than `gap_ms` with no file packet on the wire,
+///   summed by the packet that ended them (who sent it, which mechanism):
+///   a receiver's `ResourceReq` after a span is its part timeout, a
+///   `DataOther` the next segment's ask;
+/// - the segments' own times, and the telemetry that names each wait.
+fn pull_breakdown(wire: Wire, label: &str, o: &Outcome, gap_ms: u64) {
+    let start = o.download_ms.unwrap_or(FILE_AT_MS);
+    let Some(done) = o.file_done_ms else {
+        println!("{} {label}: no pull to break down", wire.name);
+        return;
+    };
+    let mut sent: BTreeMap<(u32, PktCtx), (u64, u64)> = BTreeMap::new();
+    let mut times: Vec<(u64, u32, PktCtx)> = Vec::new();
+    let mut bytes = 0;
+    for r in &o.trace {
+        let TraceEvent::Pkt {
+            from,
+            bytes: b,
+            outcome,
+            ctx: Some(ctx),
+            ..
+        } = &r.event
+        else {
+            continue;
+        };
+        if !is_file_traffic(*ctx) || r.t < start || r.t > done {
+            continue;
+        }
+        let e = sent.entry((*from, *ctx)).or_default();
+        e.0 += 1;
+        if !matches!(outcome, PktOutcome::Ok | PktOutcome::Dup) {
+            e.1 += 1;
+        }
+        times.push((r.t, *from, *ctx));
+        bytes += b;
+    }
+    times.sort_unstable();
+    let mut idle: BTreeMap<(u32, PktCtx), (u64, u64)> = BTreeMap::new();
+    for w in times.windows(2) {
+        let gap = w[1].0 - w[0].0;
+        if gap > gap_ms {
+            let e = idle.entry((w[1].1, w[1].2)).or_default();
+            e.0 += 1;
+            e.1 += gap;
+        }
+    }
+    let head = times.first().map_or(0, |t| t.0 - start);
+    let tail = times.last().map_or(0, |t| done - t.0);
+    let idle_ms: u64 = idle.values().map(|v| v.1).sum::<u64>() + head + tail;
+    let bitrate = wire
+        .medium
+        .map_or(wire.link.bandwidth_bps, |m| m.bitrate_bps);
+    let air_ms = bytes * 8 * 1_000 / bitrate;
+    let took = done - start;
+    let mut segments = Vec::new();
+    let mut from = start;
+    for &at in o.progress_ms.iter().filter(|&&at| at > start) {
+        segments.push(at - from);
+        from = at;
+    }
+    let (tx, rx) = (&o.metrics[0], &o.metrics[1]);
+    println!(
+        "{} {label}: pull took {took} ms = air {air_ms} + idle {idle_ms} (head {head}, tail {tail}) \
+         + rest {}; {} file packets; segments ms {segments:?}; waiting {}; queue drops {}",
+        wire.name,
+        took.saturating_sub(air_ms + idle_ms),
+        times.len(),
+        o.waiting,
+        o.queue_drops,
+    );
+    println!(
+        "  rx: timeout_requests {} window_requests {} gave_up {} retransmits {} | \
+         tx: retransmits {} rejected {} readvertised {} started {} proof_knocks {}",
+        rx.resource_rx_timeout_requests,
+        rx.resource_rx_window_requests,
+        rx.resource_rx_gave_up,
+        rx.resource_retransmits,
+        tx.resource_retransmits,
+        tx.resource_tx_rejected,
+        tx.resource_tx_readvertised,
+        tx.resource_tx_started,
+        tx.resource_proof_knocks,
+    );
+    for ((node, ctx), (n, died)) in &sent {
+        println!("  sent node {node} {ctx:?}: {n}, died {died}");
+    }
+    for ((node, ctx), (n, ms)) in &idle {
+        println!("  idle ended by node {node} {ctx:?}: {n} spans, {ms} ms");
+    }
+}
+
+/// TASK-437 bench, run by hand:
+/// `ARM=ble SEEDS=3 cargo nextest run -p min-sim --no-capture --run-ignored only -E 'test(measure_pull_time)'`;
+/// `GAP_MS` (default 300) is the span read as idle.
+#[tokio::test(start_paused = true)]
+#[ignore = "measurement bench, prints"]
+async fn measure_pull_time() {
+    let wire = wire_from_env();
+    let gap_ms = env_u64("GAP_MS").unwrap_or(300);
     println!("wire {wire:?}");
-    let seeds: u64 = std::env::var("SEEDS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    for seed in 0..seeds {
-        let control = measure(wire, false, 421 + seed, Duration::from_secs(600)).await;
-        show(wire, &format!("seed {seed} control"), &control);
-        let with_file = measure(wire, true, 421 + seed, Duration::from_secs(3_600)).await;
-        show(wire, &format!("seed {seed} file"), &with_file);
+    for seed in 0..seeds_from_env() {
+        let o = measure_traced(wire, true, 421 + seed, Duration::from_secs(7_200), true).await;
+        show(wire, &format!("seed {seed} file"), &o);
+        pull_breakdown(wire, &format!("seed {seed}"), &o, gap_ms);
     }
 }
