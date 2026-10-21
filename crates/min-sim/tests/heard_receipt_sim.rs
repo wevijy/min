@@ -2,11 +2,14 @@
 //! TASK-426: a voice note the peer started to play gets its "heard" mark
 //! at the sender, and only that voice note.
 //!
-//! Node 0 sends node 1 two voice notes. Two arms:
+//! Node 0 sends node 1 three voice notes. Three arms:
 //!
 //! - **Control.** The sender stays in reach; the listener starts only the
-//!   second voice. The sender's second voice is heard, the first is not:
+//!   second voice. The sender's second voice is heard, the others are not:
 //!   the receipt names voices, it is no cursor.
+//! - **Each.** The sender stays in reach; the listener starts all three in
+//!   turn. Each start sends its own stamp only — three receipts of one
+//!   stamp, not a growing list that tells the stamps again.
 //! - **Away.** The sender leaves; the listener starts the second voice and
 //!   then the first. When the sender is back, both marks arrive in one
 //!   receipt, owed until its announce as the read cursor is (TASK-418).
@@ -26,6 +29,10 @@ const SENDER: NodeId = NodeId(0);
 const LISTENER: NodeId = NodeId(1);
 /// The sender's voice notes go out from here, a second apart.
 const VOICE_AT_MS: u64 = 5_000;
+/// How many voice notes the sender sends.
+const VOICES: usize = 3;
+/// The Each arm: a start every this often.
+const PLAY_EVERY_MS: u64 = 2_000;
 /// The listener plays them by here.
 const PLAY_AT_MS: u64 = 20_000;
 /// The away arm: the sender is back in reach.
@@ -33,14 +40,16 @@ const BACK_AT_MS: u64 = 40_000;
 /// The announce period (see `read_receipt_owed_sim`: within the per-author
 /// budget, so a peer heard all along does not look away).
 const ANNOUNCE_SECS: u64 = 10;
-/// How long the sender waits for the mark after it could first arrive.
-const RECEIPT_WITHIN_MS: u64 = 15_000;
+/// How long the sender collects receipts after they could first arrive:
+/// past the plays and two announces of the listener.
+const RECEIPTS_WITHIN_MS: u64 = 40_000;
 /// Past the end of every arm.
 const NEVER_MS: u64 = 3_600_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arm {
     Control,
+    Each,
     Away,
 }
 
@@ -126,14 +135,12 @@ async fn send(run: &SimRun, who: NodeId, cmd: NodeCommand) {
         .expect("node alive");
 }
 
-/// What the sender holds once the receipt came: the `HeardReceiptApplied`
-/// stamps and count, the voices' heard marks in order of sending, and how
-/// many receipts it applied in all.
+/// What the sender holds at the end: each `HeardReceiptApplied` (stamps
+/// and count) in order, and the voices' heard marks in order of sending.
 #[derive(Debug)]
 struct Seen {
-    applied: Option<(Vec<f64>, u64)>,
+    receipts: Vec<(Vec<f64>, u64)>,
     heard_marks: Vec<bool>,
-    receipts: usize,
 }
 
 async fn play(arm: Arm) -> (Seen, Vec<f64>) {
@@ -147,7 +154,7 @@ async fn play(arm: Arm) -> (Seen, Vec<f64>) {
     let listener = run.nodes[LISTENER.0 as usize].dest_hash;
     let sender = run.nodes[SENDER.0 as usize].dest_hash;
     sleep_until(&run, VOICE_AT_MS).await;
-    for i in 0..2u8 {
+    for i in 0..VOICES as u8 {
         send(
             &run,
             SENDER,
@@ -165,7 +172,7 @@ async fn play(arm: Arm) -> (Seen, Vec<f64>) {
         sleep_until(&run, VOICE_AT_MS + 1_000 * u64::from(i + 1)).await;
     }
     let mut stamps = Vec::new();
-    while stamps.len() < 2 {
+    while stamps.len() < VOICES {
         let (_, ts) = wait_for(&mut run, PLAY_AT_MS, |node, ev| match ev {
             NodeEvent::LxmfReceived {
                 timestamp, voice, ..
@@ -173,7 +180,7 @@ async fn play(arm: Arm) -> (Seen, Vec<f64>) {
             _ => None,
         })
         .await
-        .expect("both voices arrive before the play");
+        .expect("every voice arrives before the play");
         stamps.push(ts);
     }
     stamps.sort_by(f64::total_cmp);
@@ -183,9 +190,13 @@ async fn play(arm: Arm) -> (Seen, Vec<f64>) {
     sleep_until(&run, PLAY_AT_MS).await;
     let played: Vec<f64> = match arm {
         Arm::Control => vec![stamps[1]],
+        Arm::Each => stamps.clone(),
         Arm::Away => vec![stamps[1], stamps[0]],
     };
-    for &voice_ts_f64 in &played {
+    for (i, &voice_ts_f64) in played.iter().enumerate() {
+        if arm == Arm::Each {
+            sleep_until(&run, PLAY_AT_MS + PLAY_EVERY_MS * i as u64).await;
+        }
         send(
             &run,
             LISTENER,
@@ -209,18 +220,15 @@ async fn play(arm: Arm) -> (Seen, Vec<f64>) {
         }
         _ => None,
     };
-    let applied = wait_for(&mut run, from_ms + RECEIPT_WITHIN_MS, pick).await;
-    let mut receipts = usize::from(applied.is_some());
-    // The cost side: owed stamps go once; two more of the sender's cards
-    // reach the listener inside this window.
-    if let Some((at_ms, _)) = &applied {
-        while wait_for(&mut run, at_ms + 25_000, pick).await.is_some() {
-            receipts += 1;
-        }
+    // The cost side as well: two announces of the listener fall inside
+    // the window, and owed stamps must not go again from them.
+    let mut receipts = Vec::new();
+    while let Some((_, r)) = wait_for(&mut run, from_ms + RECEIPTS_WITHIN_MS, pick).await {
+        receipts.push(r);
     }
     let store = run.open_store(SENDER).expect("durable").expect("open");
     let mut voices: Vec<_> = store
-        .outbox_list_lite(10)
+        .outbox_list_lite(20)
         .expect("history")
         .into_iter()
         .filter(|e| e.voice)
@@ -242,9 +250,8 @@ async fn play(arm: Arm) -> (Seen, Vec<f64>) {
     run.shutdown().await;
     (
         Seen {
-            applied: applied.map(|(_, a)| a),
-            heard_marks,
             receipts,
+            heard_marks,
         },
         played,
     )
@@ -255,23 +262,34 @@ async fn the_voice_heard_is_marked_at_its_sender_and_only_it() {
     let (seen, played) = play(Arm::Control).await;
     println!("Control: {seen:?}");
     assert_eq!(
-        seen.applied,
-        Some((played, 1)),
-        "the second voice's receipt"
+        seen.receipts,
+        vec![(played, 1)],
+        "the second voice's receipt, once"
     );
     assert_eq!(
         seen.heard_marks,
-        vec![false, true],
-        "the first stays unheard"
+        vec![false, true, false],
+        "the others stay unheard"
     );
-    assert_eq!(seen.receipts, 1, "one receipt");
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_voice_heard_in_reach_sends_its_own_stamp_only() {
+    let (seen, played) = play(Arm::Each).await;
+    println!("Each: {seen:?}");
+    let one_each: Vec<(Vec<f64>, u64)> = played.iter().map(|&ts| (vec![ts], 1)).collect();
+    assert_eq!(seen.receipts, one_each, "three receipts of one stamp each");
+    assert_eq!(seen.heard_marks, vec![true, true, true]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn voices_heard_while_the_sender_was_away_go_in_one_receipt() {
     let (seen, played) = play(Arm::Away).await;
     println!("Away: {seen:?}");
-    assert_eq!(seen.applied, Some((played, 2)), "both in one receipt");
-    assert_eq!(seen.heard_marks, vec![true, true]);
-    assert_eq!(seen.receipts, 1, "the owed stamps go once");
+    assert_eq!(
+        seen.receipts,
+        vec![(played, 2)],
+        "both in one receipt, once"
+    );
+    assert_eq!(seen.heard_marks, vec![true, true, false]);
 }

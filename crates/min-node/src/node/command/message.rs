@@ -340,8 +340,9 @@ pub(super) async fn send_heard_receipt<T: Transport>(
         ..
     } = cx;
     // TASK-426: owed until the peer's next announce, as the read cursor
-    // (TASK-418). The receipt names every owed stamp, so one lost to a
-    // stale path goes again with the next voice heard.
+    // (TASK-418): the live receipt names this voice only, and the owed
+    // stamps go together once, from the announce of a peer that was away
+    // (`recv_announce`), which is also the only place the debt is cleared.
     let owed = state
         .delivery
         .heard_receipts_owed
@@ -350,8 +351,16 @@ pub(super) async fn send_heard_receipt<T: Transport>(
     if !owed.contains(&voice_ts_f64) {
         owed.push(voice_ts_f64);
     }
-    let heard = owed.clone();
-    push_heard_receipt(clock, me, transport, events_tx, state, peer_hash, &heard).await;
+    push_heard_receipt(
+        clock,
+        me,
+        transport,
+        events_tx,
+        state,
+        peer_hash,
+        &[voice_ts_f64],
+    )
+    .await;
 }
 
 /// TASK-426: the "heard" receipts naming `heard` to `peer_hash`, on the path
