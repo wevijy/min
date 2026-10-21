@@ -930,6 +930,7 @@
     <string name="nearby_hero_wifi">Wi-Fi is on, Bluetooth is off. Someone new shows up here on their own.</string>
     <string name="nearby_hero_ble">Bluetooth is on, Wi-Fi is off. Someone new shows up here on their own.</string>
     <string name="nearby_hero_ble_down">Bluetooth is on in Min but not running. Tap to see why.</string>
+    <string name="nearby_hero_ble_off">Bluetooth is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_permission">Bluetooth is not running: Min has no permission. Tap to allow.</string>
     <string name="ble_blocker_off">Bluetooth is not running: it is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>

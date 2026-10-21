@@ -2,8 +2,10 @@
 package org.min.android.service
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
@@ -74,3 +76,22 @@ private fun locationEnabled(context: Context): Boolean {
     val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return true
     return LocationManagerCompat.isLocationEnabled(manager)
 }
+
+/**
+ * TASK-450: whether the start asks the system "turn Bluetooth on?". Only
+ * [BleBlocker.ADAPTER_OFF] asks: [bleBlocker] names a missing grant first,
+ * so the grant — `BLUETOOTH_CONNECT` the request needs on API 31+ — is in
+ * place. A "No" at an earlier start ([declinedAtStart]) is not asked again,
+ * or the question would come back on every launch.
+ */
+fun shouldAskBluetoothEnableAtStart(
+    bleTransportOn: Boolean,
+    blocker: BleBlocker?,
+    declinedAtStart: Boolean,
+): Boolean = bleTransportOn && blocker == BleBlocker.ADAPTER_OFF && !declinedAtStart
+
+/**
+ * The system question "allow Min to turn Bluetooth on?". After "Yes"
+ * `MinService`'s [BluetoothStateReceiver] brings the radio up (TASK-395).
+ */
+fun bluetoothEnableRequest(): Intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)

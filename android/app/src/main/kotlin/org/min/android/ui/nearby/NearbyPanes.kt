@@ -72,9 +72,12 @@ internal fun NearbyPane(
     onAdd: (String) -> Unit,
     onOpenNet: () -> Unit,
     bleDown: Boolean = false,
+    bleOff: Boolean = false,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { SearchHero(wifiOn = wifiOn, bleOn = bleOn, bleDown = bleDown, onOpenNet = onOpenNet) }
+        item {
+            SearchHero(wifiOn = wifiOn, bleOn = bleOn, bleDown = bleDown, bleOff = bleOff, onOpenNet = onOpenNet)
+        }
         items(split.contacts, key = { "c" + it.hashHex }) { p ->
             PeerRow(
                 name = p.name,
@@ -221,10 +224,18 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
 /**
  * "Searching nearby": a still radar (artboard `Segmented`) and what the radios do.
  * TASK-395: [bleDown] — BLE is on but its radio did not come up; the hero says
- * so and opens the network settings, where the reason is named.
+ * so and opens the network settings, where the reason is named. TASK-450:
+ * [bleOff] — the reason is Bluetooth switched off, and the tap asks to turn
+ * it on.
  */
 @Composable
-private fun SearchHero(wifiOn: Boolean, bleOn: Boolean, bleDown: Boolean, onOpenNet: () -> Unit) {
+private fun SearchHero(
+    wifiOn: Boolean,
+    bleOn: Boolean,
+    bleDown: Boolean,
+    bleOff: Boolean,
+    onOpenNet: () -> Unit,
+) {
     val off = !wifiOn && !bleOn
     val tappable = off || (bleOn && bleDown)
     Row(
@@ -249,6 +260,7 @@ private fun SearchHero(wifiOn: Boolean, bleOn: Boolean, bleDown: Boolean, onOpen
                 stringResource(
                     when {
                         off -> R.string.nearby_hero_off_hint
+                        bleOn && bleOff -> R.string.nearby_hero_ble_off
                         bleOn && bleDown -> R.string.nearby_hero_ble_down
                         wifiOn && bleOn -> R.string.nearby_hero_both
                         wifiOn -> R.string.nearby_hero_wifi

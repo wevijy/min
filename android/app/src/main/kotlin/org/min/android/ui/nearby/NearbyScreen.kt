@@ -27,7 +27,9 @@ import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
+import org.min.android.service.BleBlocker
 import org.min.android.ui.components.rememberBleBlocker
+import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.contacts.CardSheetMode
 import org.min.android.ui.contacts.CardSheetState
 import org.min.android.ui.contacts.ContactCardSheet
@@ -66,6 +68,7 @@ fun NearbyScreen(
     }
 
     val bleBlocker = rememberBleBlocker(ui.bleOn)
+    val bleFix = rememberBleFix()
     val split = splitNearby(ui.nearby, ui.contacts)
     val contactCount = (ui.contacts - ui.blocked).size
     Box(
@@ -97,8 +100,15 @@ fun NearbyScreen(
                         bleOn = ui.bleOn,
                         onOpenChat = onOpenChat,
                         onAdd = nodeVm.contacts::addContact,
-                        onOpenNet = onOpenNet,
+                        // TASK-450: with Bluetooth off the hero asks to turn it on
+                        // at once; any other blocker is named in the network settings.
+                        onOpenNet = if (bleBlocker == BleBlocker.ADAPTER_OFF) {
+                            { bleFix(BleBlocker.ADAPTER_OFF) }
+                        } else {
+                            onOpenNet
+                        },
                         bleDown = bleBlocker != null,
+                        bleOff = bleBlocker == BleBlocker.ADAPTER_OFF,
                     )
                 } else {
                     ContactsPane(

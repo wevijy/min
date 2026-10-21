@@ -721,6 +721,15 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_BLE_ON, value).apply()
 
     /**
+     * TASK-450: the last answer to the system "turn Bluetooth on?" was "No".
+     * The start does not ask again while it holds; a tap on the "Bluetooth is
+     * off" row asks anyway and records its own answer here.
+     */
+    var bluetoothEnableDeclined: Boolean
+        get() = prefs.getBoolean(KEY_BT_ENABLE_DECLINED, false)
+        set(value) = prefs.edit().putBoolean(KEY_BT_ENABLE_DECLINED, value).apply()
+
+    /**
      * ANDROID-TCP-CLIENT (additive): whether the outgoing TCP client to
      * [lastNodeAddress] is active. INDEPENDENT of [wifiOn]/[bleOn] — all three modes live in
      * one node_loop (`start_combined`), TCP connects ON TOP of the mesh and does not turn
@@ -775,6 +784,7 @@ class MinApp : Application() {
         const val KEY_ASK_NO_FORWARD = "ask_no_forward" // FWD-POLICY (default OFF)
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
+        const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
         const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)

@@ -4,6 +4,7 @@ package org.min.android
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -41,12 +42,15 @@ import org.min.android.service.MinBinder
 import org.min.android.service.MinService
 import org.min.android.service.NodeViewModel
 import org.min.android.service.bleBlocker
+import org.min.android.service.bluetoothEnableRequest
 import org.min.android.service.missingBlePermissions
+import org.min.android.service.shouldAskBluetoothEnableAtStart
 import org.min.android.store.ContactStore
 import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme
+import timber.log.Timber
 
 /**
  * The only Activity. Binds MinService by lifecycle (onStart/onStop) and
@@ -71,11 +75,28 @@ class MainActivity : FragmentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { maybeRequestBlePermissions() }
 
-    // Step 6 S4: BLE permissions ([blePermissions]). The result needs no
-    // handling: the activity resumes and [restartBleOnceUnblocked] reads the
-    // grant itself.
+    // Step 6 S4: BLE permissions ([blePermissions]). The grant itself needs no
+    // handling: the activity resumes and [restartBleOnceUnblocked] reads it.
+    // TASK-450: the answer moves the start on to the Bluetooth question.
     private val blePermission =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            maybeAskBluetoothEnable()
+        }
+
+    // TASK-450: the system "turn Bluetooth on?". A "No" is remembered so the
+    // start does not ask on every launch; after "Yes" the service's
+    // BluetoothStateReceiver brings the radio up (TASK-395).
+    private val bluetoothEnable =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            MinApp.from(this).bluetoothEnableDeclined = result.resultCode != RESULT_OK
+        }
+
+    /**
+     * TASK-450: the questions after the permission chain run on a fresh
+     * start only. On a recreate (rotation) the system question opened before
+     * is still on screen, and a second one would stack on top of it.
+     */
+    private var freshStart = false
 
     // MSGR-APPLOCK A4: vault + reactive "lock enabled". `isEnabled()`
     // is not reactive by itself → we hold a snapshot-state field,
@@ -153,6 +174,7 @@ class MainActivity : FragmentActivity() {
         // setScreenSecure(true). Applied before setContent, so that the window is created
         // in the correct state.
         setScreenSecure(false)
+        freshStart = savedInstanceState == null
         if (!maybeRequestNotifications()) maybeRequestBlePermissions()
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
@@ -506,17 +528,38 @@ class MainActivity : FragmentActivity() {
      */
     private fun maybeRequestBlePermissions() {
         val perms = missingBlePermissions(this).toTypedArray()
-        if (perms.isEmpty()) return
+        if (perms.isEmpty()) {
+            maybeAskBluetoothEnable()
+            return
+        }
         if (perms.any { shouldShowRequestPermissionRationale(it) }) {
             AlertDialog.Builder(this)
                 .setMessage(R.string.perm_ble_rationale)
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     blePermission.launch(perms)
                 }
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(android.R.string.cancel) { _, _ -> maybeAskBluetoothEnable() }
+                .setOnCancelListener { maybeAskBluetoothEnable() }
                 .show()
         } else {
             blePermission.launch(perms)
+        }
+    }
+
+    /**
+     * TASK-450: the step after the BLE permissions — with the BLE transport
+     * on, the grant in place and Bluetooth off, the system question to turn
+     * it on ([shouldAskBluetoothEnableAtStart]). Asked after the permission
+     * chain, never on top of it: Android shows one such question at a time.
+     */
+    private fun maybeAskBluetoothEnable() {
+        val app = MinApp.from(this)
+        if (!freshStart) return
+        if (!shouldAskBluetoothEnableAtStart(app.bleOn, bleBlocker(this), app.bluetoothEnableDeclined)) return
+        try {
+            bluetoothEnable.launch(bluetoothEnableRequest())
+        } catch (e: ActivityNotFoundException) {
+            Timber.w(e, "no Bluetooth enable activity")
         }
     }
 }

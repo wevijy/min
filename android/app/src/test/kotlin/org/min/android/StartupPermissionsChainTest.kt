@@ -2,8 +2,13 @@
 package org.min.android
 
 import android.Manifest
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
 import android.content.pm.PackageManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.service.blePermissions
@@ -59,5 +64,64 @@ class StartupPermissionsChainTest {
             blePermissions(35).toList(),
             shadowOf(activity).lastRequestedPermission?.requestedPermissions?.toList(),
         )
+    }
+
+    /** TASK-450: BLE on with its grant in place, Bluetooth switched off. */
+    private fun bluetoothOffWithEverythingGranted(app: Application, notifications: Boolean) {
+        val shadowApp = shadowOf(app)
+        if (notifications) shadowApp.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowApp.grantPermissions(*blePermissions(35))
+        MinApp.from(app).bleOn = true
+        val manager = app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        shadowOf(manager.adapter).setEnabled(false)
+    }
+
+    /**
+     * Every activity started so far, drained. A permission request is one of
+     * them in Robolectric, so the enable question is looked up by action.
+     */
+    private fun startedActions(activity: MainActivity): List<String?> {
+        val shadow = shadowOf(activity)
+        return generateSequence { shadow.nextStartedActivity }.map { it.action }.toList()
+    }
+
+    @Test
+    fun api35_bluetooth_off_is_asked_to_switch_on_once_the_permissions_are_answered() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        bluetoothOffWithEverythingGranted(controller.get().application, notifications = true)
+        val activity = controller.create().get()
+        assertEquals(listOf(BluetoothAdapter.ACTION_REQUEST_ENABLE), startedActions(activity))
+    }
+
+    @Test
+    fun api35_the_enable_question_waits_for_the_notification_answer() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        bluetoothOffWithEverythingGranted(controller.get().application, notifications = false)
+        val activity = controller.create().get()
+        val shadow = shadowOf(activity)
+        assertFalse(
+            "nothing on top of the notification question",
+            BluetoothAdapter.ACTION_REQUEST_ENABLE in startedActions(activity),
+        )
+
+        val first = shadow.lastRequestedPermission!!
+        activity.onRequestPermissionsResult(
+            first.requestCode,
+            first.requestedPermissions,
+            intArrayOf(PackageManager.PERMISSION_GRANTED),
+        )
+        controller.start()
+
+        assertEquals(listOf(BluetoothAdapter.ACTION_REQUEST_ENABLE), startedActions(activity))
+    }
+
+    @Test
+    fun api35_a_no_at_an_earlier_start_is_not_asked_again() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val app = controller.get().application
+        bluetoothOffWithEverythingGranted(app, notifications = true)
+        MinApp.from(app).bluetoothEnableDeclined = true
+        val activity = controller.create().get()
+        assertEquals(emptyList<String?>(), startedActions(activity))
     }
 }

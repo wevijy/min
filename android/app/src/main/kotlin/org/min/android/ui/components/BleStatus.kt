@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.components
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -26,9 +27,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.service.bleBlocker
+import org.min.android.service.bluetoothEnableRequest
 import org.min.android.service.missingBlePermissions
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinPreviewSurface
@@ -64,18 +67,28 @@ fun bleBlockerText(blocker: BleBlocker): Int = when (blocker) {
 
 /**
  * The action that removes a blocker: the permission dialog, the system
- * Bluetooth settings, or the location settings. Nothing to do about a
- * missing adapter.
+ * question to turn Bluetooth on, or the location settings. Nothing to do
+ * about a missing adapter.
  */
 @Composable
 fun rememberBleFix(): (BleBlocker) -> Unit {
     val context = LocalContext.current
     // The result needs no handling: the screen resumes and re-reads the blocker.
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    // TASK-450: a tap asks whatever the start was told before, and its
+    // answer is what the next start goes by.
+    val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        MinApp.from(context).bluetoothEnableDeclined = it.resultCode != Activity.RESULT_OK
+    }
     return { blocker ->
         when (blocker) {
             BleBlocker.NO_PERMISSION -> ask.launch(missingBlePermissions(context).toTypedArray())
-            BleBlocker.ADAPTER_OFF -> openSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS)
+            BleBlocker.ADAPTER_OFF -> try {
+                enable.launch(bluetoothEnableRequest())
+            } catch (e: ActivityNotFoundException) {
+                Timber.w(e, "no Bluetooth enable activity")
+                openSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS)
+            }
             BleBlocker.LOCATION_OFF -> openSettings(context, Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             BleBlocker.NO_ADAPTER -> Unit
         }
