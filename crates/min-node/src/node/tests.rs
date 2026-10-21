@@ -9341,10 +9341,24 @@ mod pair_carry_direct_tests {
 
         /// B's announce stamped `secs`, as A's receive path takes it.
         async fn bob_announces(&mut self, secs: u64, tag: u8) {
+            self.bob_announce_copy(secs, tag, 0, None).await;
+        }
+
+        /// One copy of B's announce with the fields nobody signs: B's own
+        /// (`hops` 0, no `transport_id`), or one a node relayed.
+        async fn bob_announce_copy(
+            &mut self,
+            secs: u64,
+            tag: u8,
+            hops: u8,
+            transport_id: Option<[u8; min_identity::ADDRESS_LEN]>,
+        ) {
             let mut random = [tag; 10];
             random[5..].copy_from_slice(&secs.to_be_bytes()[3..]);
-            let announce =
+            let mut announce =
                 min_packet::AnnouncePacket::build(&self.bob, &self.bob_dest, random, b"bob");
+            announce.hops = hops;
+            announce.transport_id = transport_id;
             let config = crate::config::Config::default();
             let from = TransportAddr::Tcp("127.0.0.1:1".parse().unwrap());
             super::recv_announce::on_announce(
@@ -10627,6 +10641,108 @@ mod pair_carry_direct_tests {
             .filter(|ev| matches!(ev, NodeEvent::AnnounceReceived { .. }))
             .count();
         assert_eq!(fresh, 1, "another blob is another announce");
+    }
+
+    /// TASK-423: when B's card reaches A through a node first, B's own copy
+    /// arriving second is passed up too — Nearby lists a peer only by his
+    /// own card. It is still one card credited to B; the other order stays
+    /// one `AnnounceReceived` (TASK-343).
+    #[tokio::test]
+    async fn b_s_own_copy_after_a_relayed_one_is_received() {
+        const NODE: [u8; min_identity::ADDRESS_LEN] = [0x22; min_identity::ADDRESS_LEN];
+        let hops_received = |scene: &mut Scene| -> Vec<u8> {
+            std::iter::from_fn(|| scene._events.try_recv().ok())
+                .filter_map(|ev| match ev {
+                    NodeEvent::AnnounceReceived { hops, .. } => Some(hops),
+                    _ => None,
+                })
+                .collect()
+        };
+        let now = Clock::real().unix_secs();
+
+        let mut scene = Scene::new();
+        scene.bob_announce_copy(now - 10, 0x01, 1, Some(NODE)).await;
+        scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
+        assert_eq!(
+            hops_received(&mut scene),
+            vec![1, 0],
+            "relayed first, then B's own"
+        );
+        let charged = scene
+            .state
+            .announce
+            .announce_per_source_rl
+            .originator_charges(&scene.bob_dest.hash);
+        assert_eq!(charged, 1, "B's own copy is not a second card");
+
+        // Control: B's own copy first, the relayed one is a plain copy.
+        let mut scene = Scene::new();
+        scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
+        scene.bob_announce_copy(now - 10, 0x01, 1, Some(NODE)).await;
+        assert_eq!(
+            hops_received(&mut scene),
+            vec![0],
+            "B's own first, the relayed copy is no news"
+        );
+    }
+
+    /// TASK-423: what `AnnounceReceived` events A passes up, by their hops.
+    fn announce_hops_received(scene: &mut Scene) -> Vec<u8> {
+        std::iter::from_fn(|| scene._events.try_recv().ok())
+            .filter_map(|ev| match ev {
+                NodeEvent::AnnounceReceived { hops, .. } => Some(hops),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// TASK-423: the relay B's card came through, by its `transport_id`.
+    const TASK_423_NODE: [u8; min_identity::ADDRESS_LEN] = [0x22; min_identity::ADDRESS_LEN];
+
+    /// TASK-423: a copy at `hops` 0 that names a relay is not B's own.
+    #[tokio::test]
+    async fn a_hops_zero_copy_under_a_relay_id_is_not_b_s_own() {
+        let now = Clock::real().unix_secs();
+        let mut scene = Scene::new();
+        scene
+            .bob_announce_copy(now - 10, 0x01, 1, Some(TASK_423_NODE))
+            .await;
+        scene
+            .bob_announce_copy(now - 10, 0x01, 0, Some(TASK_423_NODE))
+            .await;
+        assert_eq!(announce_hops_received(&mut scene), vec![1]);
+    }
+
+    /// TASK-423: B's own copy goes up once per announce; a replay of it is a
+    /// plain copy.
+    #[tokio::test]
+    async fn b_s_own_copy_replayed_goes_up_once() {
+        let now = Clock::real().unix_secs();
+        let mut scene = Scene::new();
+        scene
+            .bob_announce_copy(now - 10, 0x01, 1, Some(TASK_423_NODE))
+            .await;
+        for _ in 0..3 {
+            scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
+        }
+        assert_eq!(announce_hops_received(&mut scene), vec![1, 0]);
+    }
+
+    /// TASK-423, control of the once-per-announce rule: a new card of B,
+    /// relayed first again, is news again.
+    #[tokio::test]
+    async fn a_new_card_of_b_after_his_own_copy_went_up_is_news() {
+        let now = Clock::real().unix_secs();
+        let mut scene = Scene::new();
+        scene
+            .bob_announce_copy(now - 10, 0x01, 1, Some(TASK_423_NODE))
+            .await;
+        scene.bob_announce_copy(now - 10, 0x01, 0, None).await;
+        scene
+            .bob_announce_copy(now - 5, 0x02, 1, Some(TASK_423_NODE))
+            .await;
+        scene.bob_announce_copy(now - 5, 0x02, 0, None).await;
+        assert_eq!(announce_hops_received(&mut scene), vec![1, 0, 1, 0]);
     }
 
     /// §7.3: a frame on an upgraded Link that proved B is life; on a

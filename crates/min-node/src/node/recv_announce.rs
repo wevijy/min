@@ -231,6 +231,27 @@ pub(super) async fn on_announce<T: Transport>(
         // pairs in 126 min, each a second `AnnounceReceived`, queue redrive
         // and limiter charge.
         if outcome.repeat {
+            // TASK-423: one copy is still news to the app — the announcer's
+            // own, when the copy passed up came through a node. Nearby lists
+            // a peer by his own card only (TASK-406), so when the relayed copy
+            // won the race the neighbour stayed off the list until a card of
+            // his won one. Once per announce: a replay of the own copy is a
+            // plain copy (`PathTable::pass_own_copy`).
+            if crate::channel::card::decode_pointer(&outcome.app_data).is_none()
+                && state.paths.path_table.pass_own_copy(&announce)
+            {
+                emit(
+                    events_tx,
+                    NodeEvent::AnnounceReceived {
+                        destination_hash: outcome.destination_hash,
+                        identity_hash: outcome.identity_hash,
+                        app_data: outcome.app_data,
+                        hops: announce.hops,
+                        from,
+                    },
+                );
+                return;
+            }
             tracing::debug!(
                 destination = %hex::encode(outcome.destination_hash),
                 "announce heard again — a copy, no news"

@@ -128,6 +128,9 @@ struct Record {
     /// `random_hash` values of accepted announces with the [`Record::emitted`] timestamp.
     /// Length ≤ [`MAX_RANDOM_BLOBS`].
     blobs: Vec<[u8; RANDOM_HASH_LEN]>,
+    /// TASK-423: the blobs (a subset of [`Record::blobs`]) whose announcer's
+    /// own copy was already passed up by [`PathTable::pass_own_copy`].
+    own_passed: Vec<[u8; RANDOM_HASH_LEN]>,
 }
 
 impl Record {
@@ -245,51 +248,53 @@ impl PathTable {
     ) -> bool {
         let emitted = announce_emitted(packet);
         // Take everything needed from the previous entry BEFORE mutating the table.
-        let (kept_identity, mut blobs) = match self.by_destination.get(&packet.destination_hash) {
-            None => (None, Vec::new()),
-            Some(prev) => {
-                if !prev.accepts(emitted, &packet.random_hash) {
-                    return false;
+        let (kept_identity, mut blobs, mut own_passed) =
+            match self.by_destination.get(&packet.destination_hash) {
+                None => (None, Vec::new(), Vec::new()),
+                Some(prev) => {
+                    if !prev.accepts(emitted, &packet.random_hash) {
+                        return false;
+                    }
+                    // Blobs are remembered within ONE timestamp: when the timestamp grows,
+                    // past repeats can no longer be accepted by number.
+                    let (blobs, own_passed) = if emitted == prev.emitted {
+                        (prev.blobs.clone(), prev.own_passed.clone())
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    // `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`: the RAM mirror of the rule
+                    // A2 (`Store::known_dest_upsert`). A slim announce (core-only)
+                    // updates the PATH, but has no right to set its own keys:
+                    // a core-only announce cannot be recomputed into an address (the ML-DSA key is not
+                    // part of it) ⇒ so it has no right to replace keys either.
+                    //
+                    // `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: "updates
+                    // the PATH" should be read as "updates the path of ITS OWN entry". Here
+                    // an announce with a FOREIGN core key for an occupied address no longer
+                    // gets through — it is cut off by `handlers::pinned_core_key` before
+                    // `known_dest_upsert`, because otherwise it steered `next_hop`
+                    // to itself (the keys stayed intact, that is, the cost was
+                    // a route-level DoS). The rule about KEYS still applies here:
+                    // it also holds the case when the path was created not from an announce.
+                    //
+                    // The previous revision mirrored the WRONG rule: it kept the key
+                    // only if the previous entry was PQ-bound. With
+                    // a core-only predecessor (the usual case after A5) the branch
+                    // fell through to `_ => public_identity` and took the key of the announce
+                    // that arrived last — that is, a foreign key went into
+                    // `min_crypto::pair_envelope::seal` as the destination's key. On disk this never
+                    // happened: `DO UPDATE SET` there does not contain
+                    // `identity_pub`.
+                    let kept = (!public_identity.is_pq_bound())
+                        .then(|| prev.entry.public_identity.clone());
+                    (kept, blobs, own_passed)
                 }
-                // Blobs are remembered within ONE timestamp: when the timestamp grows,
-                // past repeats can no longer be accepted by number.
-                let blobs = if emitted == prev.emitted {
-                    prev.blobs.clone()
-                } else {
-                    Vec::new()
-                };
-                // `ANNOUNCE-CORE-ONLY-REBINDS-IDENTITY`: the RAM mirror of the rule
-                // A2 (`Store::known_dest_upsert`). A slim announce (core-only)
-                // updates the PATH, but has no right to set its own keys:
-                // a core-only announce cannot be recomputed into an address (the ML-DSA key is not
-                // part of it) ⇒ so it has no right to replace keys either.
-                //
-                // `ANNOUNCE-REBINDS-ROUTE-FOR-CORE-ONLY-PEER`: "updates
-                // the PATH" should be read as "updates the path of ITS OWN entry". Here
-                // an announce with a FOREIGN core key for an occupied address no longer
-                // gets through — it is cut off by `handlers::pinned_core_key` before
-                // `known_dest_upsert`, because otherwise it steered `next_hop`
-                // to itself (the keys stayed intact, that is, the cost was
-                // a route-level DoS). The rule about KEYS still applies here:
-                // it also holds the case when the path was created not from an announce.
-                //
-                // The previous revision mirrored the WRONG rule: it kept the key
-                // only if the previous entry was PQ-bound. With
-                // a core-only predecessor (the usual case after A5) the branch
-                // fell through to `_ => public_identity` and took the key of the announce
-                // that arrived last — that is, a foreign key went into
-                // `min_crypto::pair_envelope::seal` as the destination's key. On disk this never
-                // happened: `DO UPDATE SET` there does not contain
-                // `identity_pub`.
-                let kept =
-                    (!public_identity.is_pq_bound()).then(|| prev.entry.public_identity.clone());
-                (kept, blobs)
-            }
-        };
+            };
         if blobs.len() >= MAX_RANDOM_BLOBS {
             blobs.remove(0);
         }
         blobs.push(packet.random_hash);
+        own_passed.retain(|blob| blobs.contains(blob));
         let public_identity = kept_identity.unwrap_or(public_identity);
         let entry = PathEntry {
             public_identity,
@@ -312,6 +317,7 @@ impl PathTable {
                 entry,
                 emitted,
                 blobs,
+                own_passed,
             },
         );
         true
@@ -380,6 +386,29 @@ impl PathTable {
             })
     }
 
+    /// TASK-423: whether `packet`, a copy of an announce already accepted
+    /// ([`PathTable::already_heard`]), is the announcer's own copy that still
+    /// has to reach the app: it came straight from the announcer (`hops` 0,
+    /// no `transport_id`), the copy accepted for it came through a relay
+    /// (`hops > 0`), and no own copy of this announce was passed before.
+    /// `true` marks it passed, so a replay of it is a plain copy again.
+    ///
+    /// The path is not touched: like [`Record::accepts`], this reads `hops`,
+    /// which nobody signs, only together with a blob already heard.
+    pub fn pass_own_copy(&mut self, packet: &AnnouncePacket) -> bool {
+        if packet.hops != 0 || packet.transport_id.is_some() || !self.already_heard(packet) {
+            return false;
+        }
+        let Some(record) = self.by_destination.get_mut(&packet.destination_hash) else {
+            return false;
+        };
+        if record.entry.hops == 0 || record.own_passed.contains(&packet.random_hash) {
+            return false;
+        }
+        record.own_passed.push(packet.random_hash);
+        true
+    }
+
     /// The emission stamp of the announce the path of `destination_hash` was
     /// last accepted by: what a fresh announce of it has to exceed.
     pub fn emitted(&self, destination_hash: &[u8; ADDRESS_LEN]) -> Option<u64> {
@@ -397,16 +426,17 @@ impl PathTable {
         let carried = self
             .by_destination
             .get(&destination_hash)
-            .map(|r| (r.emitted, r.blobs.clone()));
+            .map(|r| (r.emitted, r.blobs.clone(), r.own_passed.clone()));
         // SEC-10: the same cap+LRU applies to snapshot warm-up.
         self.evict_oldest_if_full(&destination_hash);
-        let (emitted, blobs) = carried.unwrap_or((0, Vec::new()));
+        let (emitted, blobs, own_passed) = carried.unwrap_or((0, Vec::new(), Vec::new()));
         self.by_destination.insert(
             destination_hash,
             Record {
                 entry,
                 emitted,
                 blobs,
+                own_passed,
             },
         );
     }
