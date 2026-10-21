@@ -618,6 +618,74 @@ fn the_part_timeout_runs_from_the_last_part() {
     );
 }
 
+/// TASK-440: once a round has been priced, the part deadline is the RNS one
+/// (`Resource.py:599-604`): the time the outstanding parts take at the
+/// measured rate, twice, plus `RETRY_GRACE_TIME`, from the last activity.
+/// Losing the round's last part then costs a fraction of a second, not the
+/// RTT-derived timeout with its 1 s floor. The counterfactual arm keeps the
+/// old deadline on the same scene.
+#[test]
+fn the_part_deadline_follows_the_measured_rate() {
+    use crate::consts::{PART_TIMEOUT_FACTOR_AFTER_RTT, RETRY_GRACE_TIME};
+    const STEP: f64 = 0.001;
+    const RTX: f64 = 1.0;
+    /// Gap between two parts of a round.
+    const GAP: f64 = 0.01;
+
+    fn first_rerequest_after_the_lost_tail(from_eifr: bool) -> (f64, f64) {
+        let payload: Vec<u8> = (0..3000u32).map(|x| (x % 251) as u8).collect();
+        let sdu = 128;
+        let (adv, parts) = make_plain(&payload, sdu);
+        let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+        rx.set_part_rtx_timeout(RTX);
+        rx.set_part_deadline_from_eifr(from_eifr);
+        let mut now = 0.0;
+        rx.take_request_at(now).unwrap();
+        // A clean first round prices the link.
+        for (i, p) in parts[..WINDOW].iter().enumerate() {
+            now += GAP;
+            let expect = if i + 1 == WINDOW {
+                PartOutcome::NeedRequest
+            } else {
+                PartOutcome::InFlight
+            };
+            assert_eq!(rx.on_part_at(p, now), expect);
+        }
+        rx.take_request_at(now).unwrap();
+        // The second round loses only its last part.
+        let round = WINDOW + 1;
+        for p in &parts[WINDOW..WINDOW + round - 1] {
+            now += GAP;
+            assert_eq!(rx.on_part_at(p, now), PartOutcome::InFlight);
+        }
+        let last = now;
+        loop {
+            now += STEP;
+            assert!(now < last + 10.0, "no re-request");
+            if let RxTick::Request(_) = rx.tick(now) {
+                return (last, now);
+            }
+        }
+    }
+
+    let (last, at) = first_rerequest_after_the_lost_tail(true);
+    // First round: WINDOW parts of `sdu` bytes over WINDOW gaps.
+    let eifr = (WINDOW * 128 * 8) as f64 / (WINDOW as f64 * GAP);
+    let expected = PART_TIMEOUT_FACTOR_AFTER_RTT * (128 * 8) as f64 / eifr + RETRY_GRACE_TIME;
+    assert!(
+        (at - last - expected).abs() < 2.0 * STEP,
+        "the re-request comes {expected} s after the last part, got {}",
+        at - last
+    );
+
+    let (last, at) = first_rerequest_after_the_lost_tail(false);
+    assert!(
+        (at - last - RTX).abs() < 2.0 * STEP,
+        "the counterfactual keeps the RTT-derived timeout, got {}",
+        at - last
+    );
+}
+
 /// TASK-440: a part asked again on the part timeout that then arrives twice
 /// — the late original and the re-served copy — is a premature re-request,
 /// counted on the second copy. A copy of a part that was asked only once

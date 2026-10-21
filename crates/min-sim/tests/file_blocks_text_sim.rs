@@ -672,10 +672,16 @@ fn pull_breakdown(wire: Wire, label: &str, o: &Outcome, gap_ms: u64) {
 
 /// TASK-437 bench, run by hand:
 /// `ARM=ble SEEDS=3 cargo nextest run -p min-sim --no-capture --run-ignored only -E 'test(measure_pull_time)'`;
-/// `GAP_MS` (default 300) is the span read as idle.
+/// `GAP_MS` (default 300) is the span read as idle; `EIFR_DEADLINE=0`
+/// switches the TASK-440 part deadline off.
 #[tokio::test(start_paused = true)]
 #[ignore = "measurement bench, prints"]
 async fn measure_pull_time() {
+    // TASK-440: `EIFR_DEADLINE=0` is the counterfactual arm — the receivers
+    // keep the RTT-derived part timeout.
+    if env_u64("EIFR_DEADLINE") == Some(0) {
+        min_node::resource_session::set_part_deadline_from_eifr_measurement(false);
+    }
     let wire = wire_from_env();
     let gap_ms = env_u64("GAP_MS").unwrap_or(300);
     println!("wire {wire:?}");

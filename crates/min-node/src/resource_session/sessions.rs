@@ -174,6 +174,9 @@ impl ResourceLinkState {
         };
         // RNS-C2-S3b: part-rtx timeout from the measured link RTT (fallback default).
         rx.set_part_rtx_timeout(min_resource::consts::part_rtx_timeout_for_rtt(self.rtt));
+        // TASK-440: the RNS part deadline from the measured rate (the lever
+        // is the bench's counterfactual arm, on outside `test-utils`).
+        rx.set_part_deadline_from_eifr(part_deadline_from_eifr_measurement());
         // `RES-WARM-WINDOW` (`Resource.py:216-219`): a warm start of the window.
         if let Some(w) = self.last_incoming_window {
             rx.set_start_window(w);

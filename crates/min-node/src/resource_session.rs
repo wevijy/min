@@ -494,6 +494,32 @@ fn serialize_outgoing_measurement() -> bool {
     false
 }
 
+/// TASK-440 measurement lever: `false` keeps every new receiver on the
+/// RTT-derived part timeout instead of the RNS deadline from the measured
+/// rate (`ResourceReceiver::set_part_deadline_from_eifr`) — the bench's
+/// counterfactual arm. Process-wide, set once before the run, like
+/// [`set_serialize_outgoing_measurement`]. Behind `test-utils`: without it
+/// the lever does not exist and the deadline follows the rate.
+#[cfg(any(test, feature = "test-utils"))]
+static PART_DEADLINE_FROM_EIFR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// See [`PART_DEADLINE_FROM_EIFR`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn set_part_deadline_from_eifr_measurement(on: bool) {
+    PART_DEADLINE_FROM_EIFR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn part_deadline_from_eifr_measurement() -> bool {
+    PART_DEADLINE_FROM_EIFR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(any(test, feature = "test-utils")))]
+fn part_deadline_from_eifr_measurement() -> bool {
+    true
+}
+
 /// One deferred `start_send_*` under `serialize_outgoing`
 /// (`RES-OUTGOING-NOT-SERIALIZED`, measurement). It stores exactly the arguments
 /// that [`ResourceLinkState::start_send`] lacks, so that later

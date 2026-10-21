@@ -20,9 +20,10 @@
 use crate::consts::retry_extra_wait;
 use crate::consts::{
     clamp_part_rtx_timeout, decompress_ceiling, EARLY_REQUEST_PASSED_PARTS, FAST_RATE_THRESHOLD,
-    MAX_PARTS, MAX_RETRIES, MAX_TRANSFER_SIZE, PART_RTX_TIMEOUT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
-    RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, VERY_SLOW_RATE_THRESHOLD, WINDOW, WINDOW_FLEXIBILITY,
-    WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
+    HMU_WAIT_FACTOR, MAX_PARTS, MAX_PART_RTX_TIMEOUT, MAX_RETRIES, MAX_TRANSFER_SIZE,
+    PART_RTX_TIMEOUT, PART_TIMEOUT_FACTOR_AFTER_RTT, PROOF_ECHO_TIME_WAIT, RATE_FAST,
+    RATE_VERY_SLOW, RESOURCE_WINDOW_LOG_MAX, RETRY_GRACE_TIME, VERY_SLOW_RATE_THRESHOLD, WINDOW,
+    WINDOW_FLEXIBILITY, WINDOW_MAX_FAST, WINDOW_MAX_VERY_SLOW, WINDOW_MIN,
 };
 use crate::hash::{expected_proof, map_hash, resource_hash};
 use min_packet::resource::{
@@ -298,6 +299,16 @@ pub struct ResourceReceiver {
     asking_on_timeout: bool,
     /// TASK-440: see [`Self::premature_rerequests`].
     premature: (u64, u64),
+    /// TASK-440: `self.sdu` (`Resource.py:340`, `link.mdu`) — the part size
+    /// the deadline prices the outstanding parts at.
+    sdu: usize,
+    /// TASK-440: `req_data_rtt_rate` (`:910`) — bytes/s of the last priced
+    /// window round. `None` until a round is priced; the deadline is the
+    /// RTT-derived one until then.
+    req_data_rtt_rate: Option<f64>,
+    /// TASK-440: whether the part deadline follows the measured rate
+    /// (default) — `false` is the measurement's counterfactual arm.
+    part_deadline_from_eifr: bool,
 }
 
 impl ResourceReceiver {
@@ -371,6 +382,9 @@ impl ResourceReceiver {
             reasked: HashMap::new(),
             asking_on_timeout: false,
             premature: (0, 0),
+            sdu,
+            req_data_rtt_rate: None,
+            part_deadline_from_eifr: true,
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -722,6 +736,9 @@ impl ResourceReceiver {
         let transferred = self.rtt_rxd_bytes - self.rtt_rxd_bytes_at_part_req;
         let rate = transferred as f64 / elapsed; // :910
         self.rtt_rxd_bytes_at_part_req = self.rtt_rxd_bytes; // :912
+        if rate > 0.0 {
+            self.req_data_rtt_rate = Some(rate);
+        }
 
         if rate > RATE_FAST && self.fast_rate_rounds < FAST_RATE_THRESHOLD {
             self.fast_rate_rounds += 1; // :915
@@ -974,8 +991,7 @@ impl ResourceReceiver {
                 self.tick_marker = self.progress_marker;
                 self.tick_retries = 0;
             }
-            self.tick_deadline =
-                Some(at + self.part_rtx_timeout + retry_extra_wait(self.tick_retries));
+            self.tick_deadline = Some(at + self.part_wait() + retry_extra_wait(self.tick_retries));
         }
         let Some(deadline) = self.tick_deadline else {
             return RxTick::Idle;
@@ -1064,6 +1080,46 @@ impl ResourceReceiver {
     /// here: the count can fall short, never over.
     pub fn premature_rerequests(&self) -> (u64, u64) {
         self.premature
+    }
+
+    /// TASK-440: measurement arm only — `false` keeps the RTT-derived part
+    /// timeout after a round has been priced.
+    pub fn set_part_deadline_from_eifr(&mut self, on: bool) {
+        self.part_deadline_from_eifr = on;
+    }
+
+    /// TASK-440: how long after the last activity the outstanding parts
+    /// may still come — `Resource.py:599-604` without its `extra_wait`
+    /// (the caller adds [`retry_extra_wait`], `:596-597`).
+    ///
+    /// `eifr` is the bit rate of the last priced round (`update_eifr`,
+    /// `:549-550`). Until a round of this Resource is priced the wait is the
+    /// RTT-derived [`Self::set_part_rtx_timeout`]: RNS would fall back to the
+    /// previous Resource's rate or the Link's establishment rate (`:551-555`),
+    /// and its unpriced branch (`:606`) mixes bytes with bits; neither is
+    /// ported, and the old rule costs at most the first round of a segment.
+    ///
+    /// No floor but `RETRY_GRACE_TIME`, as in RNS: the 1 s floor of the old
+    /// rule was what kept a round whose last part was lost waiting far longer
+    /// than the part takes. Capped at [`MAX_PART_RTX_TIMEOUT`], so a crawl
+    /// cannot stretch the retry cycle past the Link's horizon.
+    fn part_wait(&self) -> f64 {
+        let Some(rate) = self
+            .req_data_rtt_rate
+            .filter(|_| self.part_deadline_from_eifr)
+        else {
+            return self.part_rtx_timeout;
+        };
+        let eifr = rate * 8.0;
+        let part_bits = (self.sdu * 8) as f64;
+        let outstanding = self.outstanding_parts.max(0) as f64;
+        let tof = outstanding * part_bits / eifr; // :601
+        let hmu = if self.waiting_for_hmu || self.outstanding_parts == 0 {
+            part_bits * HMU_WAIT_FACTOR / eifr // :600
+        } else {
+            0.0
+        };
+        (PART_TIMEOUT_FACTOR_AFTER_RTT * tof + hmu + RETRY_GRACE_TIME).min(MAX_PART_RTX_TIMEOUT)
     }
 }
 
