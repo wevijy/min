@@ -89,11 +89,20 @@ fn spawn(scenario: &Scenario, relay: Option<NodeId>) -> SimRun {
     .expect("spawn")
 }
 
+/// TASK-420: plaintext bytes of a whole segment, at the chunk the harness
+/// seals with (`min_crypto::file_seal::FILE_CHUNK_LEN`, 64 KiB). Progress of a
+/// written segment ends on a multiple of it, or at the file's end; progress
+/// told while a segment crosses never does: it is short of the segment's end
+/// and past its start by a part at least.
+const SEGMENT_PLAIN: u64 = min_node::file_pull::SEGMENT_CHUNKS * 64 * 1024;
+
 /// What the recipient reported while it pulled.
 #[derive(Debug, Default)]
 struct Pulled {
     file_id: [u8; 32],
-    /// `received` of every progress event, in order.
+    /// `received` of every progress event of a written segment, in order.
+    /// TASK-420: progress while a segment crosses is not verified and starts
+    /// over from the segment's start when a try breaks, so it is not here.
     progress: Vec<u64>,
     /// The scene's ms of each progress event, beside `progress`.
     progress_ms: Vec<u64>,
@@ -130,10 +139,13 @@ async fn pull_until_done(
                         .await
                         .expect("recipient alive");
                 }
-                // TASK-420: a tap's own answer, or a failed try the pull
-                // retries by itself; no segment was written.
-                FileTransferStatus::Progress { eta_secs: None, .. }
+                // TASK-420: a try starting or waiting for a slot, a failed try
+                // the pull retries by itself, a segment still crossing; no
+                // segment was written.
+                FileTransferStatus::Connecting { .. }
+                | FileTransferStatus::Queued { .. }
                 | FileTransferStatus::Waiting { .. } => {}
+                FileTransferStatus::Progress { received, .. } if received % SEGMENT_PLAIN != 0 => {}
                 FileTransferStatus::Progress { received, .. } => {
                     pulled.progress.push(received);
                     pulled.progress_ms.push(at_ms);
@@ -334,6 +346,71 @@ async fn a_slow_segment_is_not_taken_for_a_stall() {
     );
     assert_never_back(&pulled.progress);
     assert_same_content(&run, from, to, &pulled.file_id, bytes);
+    run.shutdown().await;
+}
+
+/// TASK-420 (item 6): **a sender gone silent mid-file reads as waiting**.
+/// The wire breaks for good right after the first segment is written; the
+/// recipient's Link to the sender is left with nobody behind it. The
+/// bubble must not stand on its last progress: the pull is taken for
+/// stalled within `PULL_STALL` and the bubble is told it waits.
+#[tokio::test(start_paused = true)]
+async fn a_sender_gone_silent_reads_as_waiting() {
+    let bytes = 3 * MIB;
+    let (from, to) = (NodeId(0), NodeId(1));
+    let link = wired_link(1_000_000);
+    let scenario = scenario(2, link, from, to, bytes);
+    let mut run = spawn(&scenario, None);
+    let mut cut_ms = None;
+    let mut waiting_ms = None;
+    let drive = async {
+        loop {
+            let Some((node, at_ms, ev)) = run.next_event().await else {
+                panic!("the run's events closed before the pull was told anything");
+            };
+            let NodeEvent::FileTransfer { file_id, status } = ev else {
+                continue;
+            };
+            assert_eq!(node, to, "only the recipient pulls: {status:?}");
+            match status {
+                FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
+                    run.nodes[to.0 as usize]
+                        .cmd_tx
+                        .send(NodeCommand::FileDownload {
+                            file_id,
+                            accept_slow: true,
+                        })
+                        .await
+                        .expect("recipient alive");
+                }
+                FileTransferStatus::Progress { received, .. }
+                    if cut_ms.is_none() && received % SEGMENT_PLAIN == 0 =>
+                {
+                    run.net.disconnect(from, to);
+                    cut_ms = Some(at_ms);
+                }
+                FileTransferStatus::Waiting { .. } if cut_ms.is_some() => {
+                    waiting_ms = Some(at_ms);
+                    break;
+                }
+                FileTransferStatus::Done => panic!("the file crossed a dead wire"),
+                FileTransferStatus::Refused { reason } => panic!("refused: {reason:?}"),
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(900), drive)
+        .await
+        .expect("the silent sender is told before the deadline");
+    let cut_ms = cut_ms.expect("the wire broke after the first segment");
+    let waiting_ms = waiting_ms.expect("the bubble is told it waits");
+    let silent_ms = waiting_ms - cut_ms;
+    println!("silent sender: cut at {cut_ms} ms, waiting {silent_ms} ms later");
+    assert!(
+        Duration::from_millis(silent_ms)
+            <= min_node::file_pull::PULL_STALL + Duration::from_secs(5),
+        "the bubble stood on its last progress for {silent_ms} ms"
+    );
     run.shutdown().await;
 }
 
@@ -594,14 +671,14 @@ async fn an_auto_download_starts_when_the_reference_arrives() {
                     file_id: Some(_), ..
                 } => referenced_ms = Some(at_ms),
                 NodeEvent::FileTransfer {
-                    // TASK-420: `eta_secs: None` is a tap's answer, not a segment.
-                    status:
-                        FileTransferStatus::Progress {
-                            eta_secs: Some(_), ..
-                        }
-                        | FileTransferStatus::Done,
+                    status: FileTransferStatus::Done,
                     ..
                 } => break at_ms,
+                // TASK-420: a segment written, not one still crossing.
+                NodeEvent::FileTransfer {
+                    status: FileTransferStatus::Progress { received, .. },
+                    ..
+                } if received % SEGMENT_PLAIN == 0 => break at_ms,
                 _ => {}
             }
         }

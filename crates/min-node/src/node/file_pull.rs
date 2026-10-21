@@ -370,9 +370,26 @@ pub(super) async fn start_pulls<T: Transport>(
     };
     for t in pending {
         let from_holder = state.file_pulls.from_holder(&t.file_id, t.holder.is_some());
-        if !state.file_pulls.may_start(&t.file_id, from_holder, now)
-            || !may_download(&t, None, now_ms, events_tx, state)
-        {
+        let held = received_of(&t, t.next_segment);
+        match state.file_pulls.start_gate(&t.file_id, from_holder, now) {
+            fp::StartGate::Go => {}
+            // TASK-420: a pull that may download but has no slot is in the
+            // queue, and its bubble is told so once — not "connecting".
+            fp::StartGate::Full => {
+                if may_download(&t, None, now_ms, events_tx, state)
+                    && state.file_pulls.note_queued(t.file_id)
+                {
+                    let status = FileTransferStatus::Queued {
+                        received: held,
+                        size: t.size,
+                    };
+                    note(events_tx, t.file_id, status);
+                }
+                continue;
+            }
+            fp::StartGate::Running | fp::StartGate::Paused => continue,
+        }
+        if !may_download(&t, None, now_ms, events_tx, state) {
             continue;
         }
         let source = t.holder.filter(|_| from_holder).unwrap_or(t.peer);
@@ -400,9 +417,22 @@ pub(super) async fn start_pulls<T: Transport>(
         .await
         {
             Ok(link_id) => {
+                let shape = fp::FileShape {
+                    size: t.size,
+                    chunk_len: t.chunk_len,
+                };
                 state
                     .file_pulls
-                    .note_opened(link_id, t.file_id, source, from_holder, now);
+                    .note_opened(link_id, t.file_id, shape, source, from_holder, now);
+                // TASK-420: every try is told — the tap's, the automatic
+                // download's, the retry after `Waiting` — or the bubble
+                // stands on its last word through the Link and the first
+                // part.
+                let status = FileTransferStatus::Connecting {
+                    received: held,
+                    size: t.size,
+                };
+                note(events_tx, t.file_id, status);
                 info!(
                     file_id = %hex::encode(t.file_id),
                     peer = %hex::encode(source),
@@ -827,10 +857,12 @@ pub(super) async fn drive<T: Transport>(
 
 /// The user asked for `file_id`: a tap, or "continue" when `accept_slow`.
 ///
-/// TASK-420: the bubble is told at once that the pull runs, from what is
-/// held. Otherwise nothing reaches it before a whole segment is written, and
-/// its "continue" reads as dead through the Link, the upgrade and the first
-/// segment, or for good when one of them fails.
+/// TASK-420: the tap is answered at once. The caller runs [`start_pulls`]
+/// next, which tells the try it starts ([`FileTransferStatus::Connecting`]),
+/// the slot it waits for (`Queued`) or the try that failed on the spot
+/// (`Waiting`); the tap lifts the retry pause, so it never reads
+/// "connecting" while no try is under way. A pull still running (paused,
+/// then tapped before it noticed) goes on and is told here.
 pub(super) fn accept(
     file_id: FileId,
     accept_slow: bool,
@@ -843,13 +875,14 @@ pub(super) fn accept(
         .file_transfer_accept(&file_id, accept_slow, clock.unix_ms_i64())
     {
         Ok(true) => {
-            if let Ok(Some(t)) = state.store.file_transfer(&file_id) {
-                let status = FileTransferStatus::Progress {
-                    received: received_of(&t, t.next_segment),
-                    size: t.size,
-                    eta_secs: None,
-                };
-                note(events_tx, file_id, status);
+            if state.file_pulls.note_tapped(&file_id) {
+                if let Ok(Some(t)) = state.store.file_transfer(&file_id) {
+                    let status = FileTransferStatus::Connecting {
+                        received: received_of(&t, t.next_segment),
+                        size: t.size,
+                    };
+                    note(events_tx, file_id, status);
+                }
             }
             true
         }
@@ -876,6 +909,7 @@ pub(super) fn pause(
     {
         Ok(true) => {
             info!(file_id = %hex::encode(file_id), "TASK-334: download paused");
+            state.file_pulls.note_paused(&file_id);
             note(events_tx, file_id, FileTransferStatus::AskToDownload);
         }
         Ok(false) => {}

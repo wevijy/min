@@ -396,6 +396,14 @@ impl ResourceReceiver {
         self.declared_size
     }
 
+    /// TASK-420: the declared size of the data this Resource carries
+    /// (`adv.d`), before compression and the random prefix. A caller that
+    /// asked for an answer of a known length tells it from other Resources
+    /// on the same Link by this, before the data is assembled.
+    pub fn declared_data_size(&self) -> usize {
+        self.declared_data_size
+    }
+
     /// RNS-C2-S3b: override the part-rtx timeout (s) from the measured link RTT
     /// (the driver calls this right after `accept`, see [`crate::consts::
     /// part_rtx_timeout_for_rtt`]). Without the call — the conservative default.

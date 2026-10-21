@@ -121,9 +121,11 @@ impl From<CoreSendStatus> for SendStatus {
 /// referenced file's download stands.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FileTransferStatus {
-    /// `received` of `size` plaintext bytes are on disk, verified.
+    /// `received` of `size` plaintext bytes are here: verified on disk
+    /// after each segment, and (TASK-420) the segment in flight counted while
+    /// it crosses, told at most once a second.
     Progress {
-        /// Plaintext bytes verified so far.
+        /// Plaintext bytes held and arriving.
         received: u64,
         /// Plaintext size of the file.
         size: u64,
@@ -137,6 +139,22 @@ pub enum FileTransferStatus {
     AskSlow {
         /// Seconds to the end at the measured rate.
         eta_secs: u64,
+    },
+    /// TASK-420: a try starts — the tap's, the automatic download's, a
+    /// retry — and nothing of it has crossed yet: "connecting".
+    Connecting {
+        /// Plaintext bytes already on disk, verified.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
+    },
+    /// TASK-420: the download may run but waits for another one to end (at
+    /// most two run at once); it starts by itself.
+    Queued {
+        /// Plaintext bytes already on disk, verified.
+        received: u64,
+        /// Plaintext size of the file.
+        size: u64,
     },
     /// TASK-420: this try did not reach the source, or its Link broke; the
     /// pull tries again by itself. Still downloading: no tap is needed.
@@ -209,6 +227,8 @@ impl From<min_node::events::FileTransferStatus> for FileTransferStatus {
                 size,
                 eta_secs,
             },
+            S::Connecting { received, size } => Self::Connecting { received, size },
+            S::Queued { received, size } => Self::Queued { received, size },
             S::AskToDownload => Self::AskToDownload,
             S::AskSlow { eta_secs } => Self::AskSlow { eta_secs },
             S::Waiting { retry_in_secs } => Self::Waiting { retry_in_secs },

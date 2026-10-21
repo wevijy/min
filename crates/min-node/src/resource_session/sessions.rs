@@ -258,6 +258,7 @@ impl ResourceLinkState {
                 // The UI draws a placeholder per-rhash and removes it on LxmfReceived
                 // (completed_lxmf via the completion arm).
                 out.incoming_progress = Some((rh.clone(), rx.progress() as f32));
+                out.incoming_data_len = Some(rx.declared_data_size() as u64);
                 owner = Some((rh.clone(), outcome));
                 break;
             }

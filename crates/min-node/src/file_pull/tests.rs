@@ -4,6 +4,11 @@ use super::*;
 const MIB: u64 = 1 << 20;
 const ID: [u8; FILE_ID_LEN] = [0xF1; FILE_ID_LEN];
 const LINK: [u8; LINK_ID_LEN] = [0x11; LINK_ID_LEN];
+/// Three segments, the last one short.
+const SHAPE: FileShape = FileShape {
+    size: 2 * SEGMENT_CHUNKS * FILE_CHUNK_LEN as u64 + 12_345,
+    chunk_len: FILE_CHUNK_LEN,
+};
 
 /// The segments tile the sealed file exactly: contiguous, whole chunks,
 /// the last one short, none past it.
@@ -85,7 +90,7 @@ fn request_and_answer_round_trip_and_refuse_other_shapes() {
 fn an_answer_binds_to_the_outstanding_request_only() {
     let now = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, now);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, now);
     let seg3 = encode_segment(&ID, 3, b"x");
     assert_eq!(
         pulls.take_answer(&LINK, &seg3),
@@ -129,7 +134,7 @@ fn an_answer_binds_to_the_outstanding_request_only() {
 fn a_pull_claims_its_files_answers_only() {
     let now = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, now);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, now);
     let text = crate::ratchet_session::wrap_secure_resource(&[0xAB; 300]);
     let cases = [
         ("asked segment", LINK, encode_segment(&ID, 3, b"x"), true),
@@ -156,9 +161,16 @@ fn the_cap_the_retry_pause_and_the_stall() {
     let mut pulls = FilePulls::default();
     let other = [0xF2; FILE_ID_LEN];
     assert!(pulls.may_start(&ID, false, t0));
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
     assert!(!pulls.may_start(&ID, false, t0), "one pull per file");
-    pulls.note_opened([0x12; LINK_ID_LEN], other, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_opened(
+        [0x12; LINK_ID_LEN],
+        other,
+        SHAPE,
+        [0x22; ADDRESS_LEN],
+        false,
+        t0,
+    );
     assert!(!pulls.may_start(&[0xF3; FILE_ID_LEN], false, t0), "the cap");
 
     pulls.note_asked(&LINK, 0, t0);
@@ -192,7 +204,7 @@ fn the_cap_the_retry_pause_and_the_stall() {
 fn parts_keep_a_slow_segment_alive() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
     pulls.note_asked(&LINK, 0, t0);
     let mut t = t0;
     for _ in 0..4 {
@@ -218,7 +230,7 @@ fn an_unanswered_request_is_asked_again_and_still_stalls() {
     let after = Duration::from_secs(15);
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
     assert!(
         pulls.unanswered(t0 + after, |_| after).is_empty(),
         "not yet asked"
@@ -241,7 +253,7 @@ fn an_unanswered_request_is_asked_again_and_still_stalls() {
         "repeats are no answer"
     );
 
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
     pulls.note_asked(&LINK, 1, t0);
     pulls.note_alive(&LINK, t0 + after / 2);
     assert!(
@@ -281,7 +293,7 @@ fn reask_waits_past_the_advertisement_budget() {
 fn busy_asks_again_after_its_pause_and_rate_is_measured() {
     let t0 = Instant::now();
     let mut pulls = FilePulls::default();
-    pulls.note_opened(LINK, ID, [0x22; ADDRESS_LEN], false, t0);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
     assert!(pulls.due_again(t0 + BUSY_RETRY).is_empty(), "not yet asked");
     pulls.note_asked(&LINK, 0, t0);
     assert_eq!(pulls.get(&LINK).unwrap().rate(t0), None);
@@ -312,7 +324,7 @@ fn a_pull_alternates_between_sender_and_holder() {
 
     assert!(!pulls.may_start(&ID, false, t0), "the sender pauses");
     assert!(pulls.may_start(&ID, true, t0), "its holder does not");
-    pulls.note_opened(LINK, ID, [0x9A; ADDRESS_LEN], true, t0 + PULL_RETRY);
+    pulls.note_opened(LINK, ID, SHAPE, [0x9A; ADDRESS_LEN], true, t0 + PULL_RETRY);
     pulls.end(&LINK, Some(t0 + PULL_RETRY));
     assert!(!pulls.from_holder(&ID, true), "after the holder failed");
 
@@ -320,4 +332,117 @@ fn a_pull_alternates_between_sender_and_holder() {
     assert!(pulls.from_holder(&ID, true));
     assert!(pulls.note_refused(ID, true), "both refused");
     assert!(!pulls.from_holder(&ID, true), "forgotten once it ends");
+}
+
+/// TASK-420: the pull knows its answer by the length the sender's Resource
+/// declares, before the answer is assembled and its header read; another
+/// Resource on the same Link, or one before the question, is not its own.
+#[test]
+fn a_pull_knows_its_answer_by_length() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    let answer_len = |segment| SHAPE.answer_len(segment).unwrap();
+    assert!(!pulls.answers_asked(&LINK, answer_len(0)), "no pull");
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    assert!(
+        !pulls.answers_asked(&LINK, answer_len(0)),
+        "nothing asked yet: the Link comes up"
+    );
+    pulls.note_asked(&LINK, 2, t0);
+    assert!(
+        pulls.answers_asked(&LINK, answer_len(2)),
+        "the short last segment"
+    );
+    assert!(
+        !pulls.answers_asked(&LINK, answer_len(0)),
+        "a whole segment's length is not the last one's"
+    );
+    assert!(!pulls.answers_asked(&LINK, 400), "a long text");
+    assert!(
+        !pulls.answers_asked(&[0x12; LINK_ID_LEN], answer_len(2)),
+        "another Link"
+    );
+    assert_eq!(
+        answer_len(0),
+        (SEGMENT_HEADER_LEN as u64) + SEGMENT_CHUNKS * SEALED_CHUNK_LEN,
+        "a whole segment: the header and fifteen sealed chunks"
+    );
+}
+
+/// TASK-420: progress while a segment crosses — from what the earlier
+/// segments hold, never the segment's end before it is written, at most one
+/// a [`PROGRESS_EVERY`], none for a whole answer and none once paused.
+#[test]
+fn progress_of_a_segment_in_flight() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    let segment_plain = SEGMENT_CHUNKS * u64::from(FILE_CHUNK_LEN);
+    pulls.note_asked(&LINK, 0, t0);
+    pulls.note_written(&LINK, segment_plain, t0);
+    pulls.note_asked(&LINK, 1, t0);
+
+    let first = pulls
+        .part_progress(&LINK, 0.25, t0 + Duration::from_secs(10))
+        .expect("the first part is told at once");
+    assert_eq!(first.file_id, ID);
+    assert_eq!(first.size, SHAPE.size);
+    assert_eq!(first.received, segment_plain + segment_plain / 4);
+    assert!(first.eta_secs > 0);
+    assert_eq!(
+        pulls.part_progress(&LINK, 0.5, t0 + Duration::from_millis(10_999)),
+        None,
+        "within a second of the last"
+    );
+    let later = pulls
+        .part_progress(&LINK, 0.999_999_9, t0 + Duration::from_secs(11))
+        .expect("a second later");
+    assert_eq!(later.received, 2 * segment_plain - 1, "short of the end");
+    let t2 = t0 + Duration::from_secs(20);
+    assert_eq!(
+        pulls.part_progress(&LINK, 1.0, t2),
+        None,
+        "whole: the answer decides"
+    );
+
+    pulls.note_paused(&ID);
+    assert_eq!(pulls.part_progress(&LINK, 0.6, t2), None, "paused");
+    assert!(pulls.note_tapped(&ID), "a pull still runs");
+    assert!(
+        pulls.part_progress(&LINK, 0.6, t2).is_some(),
+        "tapped again"
+    );
+}
+
+/// TASK-420: why a pull may not start, the tap that lifts a retry pause,
+/// and the queue told once.
+#[test]
+fn the_start_gate_and_the_tap() {
+    let t0 = Instant::now();
+    let mut pulls = FilePulls::default();
+    let (second, third) = ([0xF2; FILE_ID_LEN], [0xF3; FILE_ID_LEN]);
+    pulls.note_failed(ID, false, t0);
+    assert_eq!(pulls.start_gate(&ID, false, t0), StartGate::Paused);
+    assert!(!pulls.note_tapped(&ID), "no pull runs");
+    assert_eq!(
+        pulls.start_gate(&ID, false, t0),
+        StartGate::Go,
+        "the tap does not wait out the pause"
+    );
+
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    assert_eq!(pulls.start_gate(&ID, false, t0), StartGate::Running);
+    let other_link = [0x12; LINK_ID_LEN];
+    pulls.note_opened(other_link, second, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    assert_eq!(pulls.start_gate(&third, false, t0), StartGate::Full);
+    assert!(pulls.note_queued(third), "told the first time");
+    assert!(!pulls.note_queued(third), "not at every tick");
+    assert!(!pulls.note_tapped(&third));
+    assert!(pulls.note_queued(third), "a tap is answered again");
+    pulls.end(&LINK, None);
+    pulls.note_opened(LINK, third, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    pulls.end(&LINK, None);
+    pulls.note_opened(LINK, ID, SHAPE, [0x22; ADDRESS_LEN], false, t0);
+    assert_eq!(pulls.start_gate(&third, false, t0), StartGate::Full);
+    assert!(pulls.note_queued(third), "it started since: told again");
 }

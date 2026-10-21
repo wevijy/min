@@ -262,6 +262,12 @@ pub(super) async fn on_resource_data<T: Transport>(
             "Receiver gave up on the transfer",
         );
     }
+    // TASK-420: whether the part this packet carried is of the pull's own
+    // answer — told before the answer is taken below, which clears the
+    // question.
+    let pull_part = is_file_pull
+        && r.incoming_data_len
+            .is_some_and(|len| state.file_pulls.answers_asked(&link_id, len));
     // TASK-333: an answer for the file this node pulls on the Link is the
     // pull's; one that answers no request is refused there. TASK-421: the
     // pull rides the chat Link, so whatever else completes on it — a long
@@ -1522,13 +1528,30 @@ pub(super) async fn on_resource_data<T: Transport>(
     // for each
     // new correspondent.
     if let Some((rh, p)) = r.incoming_progress {
-        // TASK-333: a pulled segment is alive while its parts arrive, and
-        // its progress is the pull's own (`FileTransfer`), not a file
-        // placeholder per segment.
+        let now = tokio::time::Instant::now();
+        // TASK-333: a pulled segment is alive while its parts arrive.
         if is_file_pull {
-            state
-                .file_pulls
-                .note_alive(&link_id, tokio::time::Instant::now());
+            state.file_pulls.note_alive(&link_id, now);
+        }
+        // TASK-333: the segment's progress is the pull's own
+        // (`FileTransfer`), not a file placeholder per segment. TASK-420:
+        // told by parts, so the bubble moves while a segment crosses;
+        // TASK-421: any other Resource on the pull's Link — a long text, a
+        // picture — gets its placeholder as on any Link.
+        if pull_part {
+            if let Some(progress) = state.file_pulls.part_progress(&link_id, f64::from(p), now) {
+                emit(
+                    events_tx,
+                    NodeEvent::FileTransfer {
+                        file_id: progress.file_id,
+                        status: crate::events::FileTransferStatus::Progress {
+                            received: progress.received,
+                            size: progress.size,
+                            eta_secs: Some(progress.eta_secs),
+                        },
+                    },
+                );
+            }
         } else if !is_bundle_link && !is_pn_upload {
             emit(
                 events_tx,

@@ -212,7 +212,7 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         match tokio::time::timeout(Duration::from_secs(60), evb_rx.recv()).await {
             // TASK-420: the tap's own answer, before anything is asked.
             Ok(Some(NodeEvent::FileTransfer {
-                status: FileTransferStatus::Progress { eta_secs: None, .. },
+                status: FileTransferStatus::Connecting { .. },
                 ..
             })) => continue,
             Ok(Some(NodeEvent::FileTransfer { file_id, status })) => {
@@ -270,6 +270,12 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
         })
         .await
         .unwrap();
+    // TASK-420: progress is also told while a segment crosses, at most once
+    // a second; what this scene counts is the segments written, whose
+    // progress ends on a segment's boundary. A part's never does: it is short
+    // of the segment's end and past its start by at least one part.
+    let segment_plain = min_node::file_pull::SEGMENT_CHUNKS * u64::from(sent.chunk_len);
+    let written = |received: u64| received % segment_plain == 0;
     let mut progress = Vec::new();
     // TASK-420: what each tap is answered with at once, before a segment.
     let mut tap_answers = Vec::new();
@@ -281,11 +287,10 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
             match evb_rx.recv().await {
                 Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent.file_id => {
                     match status {
-                        FileTransferStatus::Progress {
-                            received,
-                            eta_secs: None,
-                            ..
-                        } => tap_answers.push(received),
+                        FileTransferStatus::Connecting { received, .. } => {
+                            tap_answers.push(received)
+                        }
+                        FileTransferStatus::Progress { received, .. } if !written(received) => {}
                         FileTransferStatus::Progress { received, .. } => {
                             if progress.is_empty() {
                                 cmdb_tx
@@ -336,11 +341,10 @@ async fn a_referenced_file_is_pulled_on_tap_and_only_by_its_recipient() {
             match evb_rx.recv().await {
                 Some(NodeEvent::FileTransfer { file_id, status }) if file_id == sent.file_id => {
                     match status {
-                        FileTransferStatus::Progress {
-                            received,
-                            eta_secs: None,
-                            ..
-                        } => tap_answers.push(received),
+                        FileTransferStatus::Connecting { received, .. } => {
+                            tap_answers.push(received)
+                        }
+                        FileTransferStatus::Progress { received, .. } if !written(received) => {}
                         FileTransferStatus::Progress { received, .. } => progress.push(received),
                         FileTransferStatus::Done => break,
                         other => panic!("the resumed pull must finish, got {other:?}"),

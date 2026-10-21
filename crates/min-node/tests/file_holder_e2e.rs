@@ -248,6 +248,7 @@ async fn a_file_held_by_the_node_reaches_its_recipient_after_the_sender_left() {
                         // TASK-420: the try to the sender who left fails,
                         // and the next turns to C.
                         FileTransferStatus::Progress { .. }
+                        | FileTransferStatus::Connecting { .. }
                         | FileTransferStatus::Waiting { .. } => continue,
                         FileTransferStatus::Done => break,
                         other => panic!("the pull from C must finish, got {other:?}"),

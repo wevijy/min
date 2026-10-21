@@ -1203,15 +1203,21 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::PqBundleFailed { .. } => (Band::Droppable, "PqBundleFailed"),
         NodeEvent::ResourceSendProgress { .. } => (Band::Droppable, "ResourceSendProgress"),
         NodeEvent::ResourceReceiveProgress { .. } => (Band::Droppable, "ResourceReceiveProgress"),
-        // TASK-333: progress is redrawn by the next one; a wait, a refusal or
-        // the end is the only word the bubble gets until the app restarts.
+        // TASK-333: progress is redrawn by the next one, at most a second
+        // later while parts cross (TASK-420); a wait, a refusal or the end is
+        // the only word the bubble gets until the app restarts.
+        //
+        // TASK-420: so are `Connecting`, `Queued` and `Waiting`, and they are
+        // reliable. `Connecting` answers the tap and nothing follows it until
+        // the first part, or for good when the try fails; a lost one is the
+        // dead "continue" of the phone round. `Waiting` and `Queued` stand
+        // for 30 s or until a slot frees, and a lost one leaves "connecting"
+        // with no try under way. Bounded by this node's own schedule: one
+        // `Connecting` and at most one `Waiting` a try, a try per file at most
+        // every `PULL_RETRY` or tap, `Queued` once until the next start or tap.
+        // In one lane they also arrive in the order told.
         NodeEvent::FileTransfer {
             status: crate::events::FileTransferStatus::Progress { .. },
-            ..
-        } => (Band::Droppable, "FileTransfer"),
-        // TASK-420: told again at every failed try, so the next one redraws it.
-        NodeEvent::FileTransfer {
-            status: crate::events::FileTransferStatus::Waiting { .. },
             ..
         } => (Band::Droppable, "FileTransfer"),
         NodeEvent::FileTransfer { .. } => (Band::Reliable, "FileTransfer"),

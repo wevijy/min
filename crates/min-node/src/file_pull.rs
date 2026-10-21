@@ -26,7 +26,7 @@
 //! Sans-io: no transport, no clock, no store; time comes in as an argument.
 //! The node half is `crate::node::file_pull`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -74,6 +74,16 @@ pub const PULL_RETRY: Duration = Duration::from_secs(30);
 
 /// The pause before a request the sender called busy is asked again.
 pub const BUSY_RETRY: Duration = Duration::from_secs(1);
+
+/// TASK-420: the shortest span between two progress events of one pull told
+/// while a segment crosses. A segment is ≈ 960 KiB and BLE takes 35–55 s
+/// over one, so progress told only per segment left the bubble at 0 %; told
+/// per part it would be thousands of events a segment on a fast link, each
+/// one crossing the FFI and redrawing the chat. A time step, not a byte one,
+/// keeps the bubble moving at the same pace on every link and file size: a
+/// percent of a 1 GiB file is minutes on BLE, while a second is at most one
+/// event a second per pull, [`MAX_PULLS`] at once.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 /// TASK-437: how long a request nothing has answered waits before it is
 /// asked again on the same Link. A lost request has no ARQ of its own, and
@@ -191,11 +201,47 @@ impl Refusal {
     }
 }
 
+/// TASK-420: the size and chunking of the file pulled, from its store row:
+/// what turns the share of a segment received into bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileShape {
+    /// Plaintext bytes.
+    pub size: u64,
+    /// Plaintext bytes per chunk.
+    pub chunk_len: u32,
+}
+
+impl FileShape {
+    /// The length of the answer to `segment`: the header and its sealed
+    /// bytes, the data length the sender's Resource declares.
+    fn answer_len(self, segment: u32) -> Option<u64> {
+        segment_bytes(self.size, self.chunk_len, segment.into())
+            .map(|r| SEGMENT_HEADER_LEN as u64 + r.end - r.start)
+    }
+}
+
+/// TASK-420: what a pull tells its bubble while a segment crosses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartProgress {
+    /// The file.
+    pub file_id: [u8; FILE_ID_LEN],
+    /// Plaintext bytes: the segments written and the share of this one
+    /// received, never as much as the segment's end before it is written.
+    pub received: u64,
+    /// Plaintext bytes of the file.
+    pub size: u64,
+    /// Seconds left at the rate measured on this Link, the segment in
+    /// flight counted.
+    pub eta_secs: u64,
+}
+
 /// One pull in flight: the Link raised to the sender, and the segment asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pull {
     /// The file pulled.
     pub file_id: [u8; FILE_ID_LEN],
+    /// TASK-420: its size and chunking.
+    pub shape: FileShape,
     /// The sender, by its `lxmf.delivery` address; or the holder node, by
     /// its propagation address, when `from_holder`.
     pub peer: [u8; ADDRESS_LEN],
@@ -212,6 +258,12 @@ pub struct Pull {
     /// When the first segment was asked on this Link, and the sealed bytes
     /// written since: the measured rate.
     pub rate_from: Option<(Instant, u64)>,
+    /// TASK-420: when progress of a segment in flight was last told.
+    pub told_at: Option<Instant>,
+    /// TASK-420: the user paused the file while this pull ran; it ends at
+    /// its next step ([`Self::take_answer`]'s caller reads the row), and
+    /// tells no progress until then.
+    pub paused: bool,
 }
 
 impl Pull {
@@ -243,6 +295,19 @@ pub enum Answer<'a> {
     Unasked,
 }
 
+/// TASK-420: why a pull of a file may not start now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartGate {
+    /// It may start.
+    Go,
+    /// One already runs for the file.
+    Running,
+    /// The source's retry pause is not over.
+    Paused,
+    /// [`MAX_PULLS`] run: it waits in the queue.
+    Full,
+}
+
 /// The pulls in flight, by the Link that carries each.
 #[derive(Default)]
 pub struct FilePulls {
@@ -253,6 +318,9 @@ pub struct FilePulls {
     next_from_holder: HashMap<[u8; FILE_ID_LEN], bool>,
     /// TASK-336: which sources refused a file: `(sender, holder)`.
     refused: HashMap<[u8; FILE_ID_LEN], (bool, bool)>,
+    /// TASK-420: the files whose bubble was told they wait in the queue;
+    /// told once, not at every tick.
+    queued: HashSet<[u8; FILE_ID_LEN]>,
 }
 
 impl FilePulls {
@@ -261,12 +329,60 @@ impl FilePulls {
     /// retry pause is over. The pause is per source, so a sender that
     /// cannot be reached does not hold back its holder.
     pub fn may_start(&self, file_id: &[u8; FILE_ID_LEN], from_holder: bool, now: Instant) -> bool {
-        self.by_link.len() < MAX_PULLS
-            && !self.by_link.values().any(|p| &p.file_id == file_id)
-            && self
-                .retry_at
-                .get(&(*file_id, from_holder))
-                .is_none_or(|at| now >= *at)
+        self.start_gate(file_id, from_holder, now) == StartGate::Go
+    }
+
+    /// TASK-420: [`Self::may_start`] with the reason when not: a pull that
+    /// waits only for a slot is in the queue, and its bubble is told so.
+    pub fn start_gate(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        from_holder: bool,
+        now: Instant,
+    ) -> StartGate {
+        if self.by_link.values().any(|p| &p.file_id == file_id) {
+            StartGate::Running
+        } else if self
+            .retry_at
+            .get(&(*file_id, from_holder))
+            .is_some_and(|at| now < *at)
+        {
+            StartGate::Paused
+        } else if self.by_link.len() >= MAX_PULLS {
+            StartGate::Full
+        } else {
+            StartGate::Go
+        }
+    }
+
+    /// TASK-420: `file_id` waits for a slot. `true` the first time since it
+    /// last started or was tapped: the bubble is told once.
+    pub fn note_queued(&mut self, file_id: [u8; FILE_ID_LEN]) -> bool {
+        self.queued.insert(file_id)
+    }
+
+    /// TASK-420: the user asked for `file_id`. A tap does not wait out a
+    /// retry pause — the user is the one who knows the sender is back — and
+    /// is told again where the pull stands. `true` when a pull of it still
+    /// runs (a pause, then a tap before its Link noticed): it goes on.
+    pub fn note_tapped(&mut self, file_id: &[u8; FILE_ID_LEN]) -> bool {
+        self.retry_at.remove(&(*file_id, false));
+        self.retry_at.remove(&(*file_id, true));
+        self.queued.remove(file_id);
+        let mut running = false;
+        for pull in self.by_link.values_mut().filter(|p| &p.file_id == file_id) {
+            pull.paused = false;
+            running = true;
+        }
+        running
+    }
+
+    /// TASK-420: the user paused `file_id`; a pull of it still running tells
+    /// no more progress.
+    pub fn note_paused(&mut self, file_id: &[u8; FILE_ID_LEN]) {
+        for pull in self.by_link.values_mut().filter(|p| &p.file_id == file_id) {
+            pull.paused = true;
+        }
     }
 
     /// TASK-336: whether the next try of `file_id` goes to its holder. The
@@ -275,28 +391,86 @@ impl FilePulls {
         has_holder && self.next_from_holder.get(file_id).copied().unwrap_or(false)
     }
 
-    /// A Link `link_id` to `peer` is coming up for `file_id`.
+    /// A Link `link_id` to `peer` is coming up for `file_id` of `shape`.
     pub fn note_opened(
         &mut self,
         link_id: [u8; LINK_ID_LEN],
         file_id: [u8; FILE_ID_LEN],
+        shape: FileShape,
         peer: [u8; ADDRESS_LEN],
         from_holder: bool,
         now: Instant,
     ) {
         self.retry_at.remove(&(file_id, from_holder));
+        self.queued.remove(&file_id);
         self.by_link.insert(
             link_id,
             Pull {
                 file_id,
+                shape,
                 peer,
                 from_holder,
                 asked: None,
                 waiting_since: now,
                 asked_at: None,
                 rate_from: None,
+                told_at: None,
+                paused: false,
             },
         );
+    }
+
+    /// TASK-420: whether a Resource of declared data length `data_len`
+    /// arriving on `link_id` is the answer to the segment asked there. The
+    /// answer's header is inside the stream and is read only once it is
+    /// assembled, but its length is known from the question: the sender
+    /// serves exactly the asked segment's sealed bytes. Another Resource on
+    /// the Link — a long text, a picture (TASK-421) — is not the pull's.
+    pub fn answers_asked(&self, link_id: &[u8; LINK_ID_LEN], data_len: u64) -> bool {
+        self.by_link.get(link_id).is_some_and(|p| {
+            p.asked
+                .and_then(|segment| p.shape.answer_len(segment))
+                .is_some_and(|len| len == data_len)
+        })
+    }
+
+    /// TASK-420: `fraction` of the asked segment's answer has arrived on
+    /// `link_id`. The progress to tell, or `None` when it is not due: told
+    /// less than [`PROGRESS_EVERY`] ago, or the answer is whole and
+    /// [`Self::take_answer`] decides what it is. The caller has checked
+    /// [`Self::answers_asked`].
+    pub fn part_progress(
+        &mut self,
+        link_id: &[u8; LINK_ID_LEN],
+        fraction: f64,
+        now: Instant,
+    ) -> Option<PartProgress> {
+        let pull = self.by_link.get_mut(link_id)?;
+        let segment = u64::from(pull.asked?);
+        if pull.paused
+            || !(0.0..1.0).contains(&fraction)
+            || pull
+                .told_at
+                .is_some_and(|at| now.saturating_duration_since(at) < PROGRESS_EVERY)
+        {
+            return None;
+        }
+        let FileShape { size, chunk_len } = pull.shape;
+        let held = bytes_before(size, chunk_len, segment);
+        let plain = bytes_before(size, chunk_len, segment + 1) - held;
+        let sealed = segment_bytes(size, chunk_len, segment).map_or(0, |r| r.end - r.start);
+        let received = held + ((fraction * plain as f64) as u64).min(plain.saturating_sub(1));
+        let (from, written) = pull.rate_from?;
+        let crossed = written as f64 + fraction * sealed as f64;
+        let secs = now.saturating_duration_since(from).as_secs_f64().max(0.001);
+        let rate = (crossed / secs).max(1.0);
+        pull.told_at = Some(now);
+        Some(PartProgress {
+            file_id: pull.file_id,
+            received,
+            size,
+            eta_secs: ((size - received) as f64 / rate).ceil() as u64,
+        })
     }
 
     /// `segment` was asked on `link_id`.

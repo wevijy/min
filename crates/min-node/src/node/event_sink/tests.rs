@@ -584,3 +584,54 @@ fn own_message_timestamp_rides_the_reliable_lane() {
     let (band, kind) = event_band(&ev);
     assert_eq!(band, Band::Reliable, "{kind}");
 }
+
+/// TASK-420 (item 7): the words that answer a tap or stand until the next
+/// try — `Connecting`, `Queued`, `Waiting` — ride the reliable lane and get
+/// through a full droppable one; a lost `Connecting` is the dead "continue"
+/// of the phone round. `Progress` stays droppable, the positive control that
+/// the lane is full: the next one, a second later, redraws it.
+#[test]
+fn pull_words_survive_a_full_droppable_band() {
+    use crate::events::FileTransferStatus;
+    let file = |status| NodeEvent::FileTransfer {
+        file_id: [0x42; 32],
+        status,
+    };
+    let words = [
+        FileTransferStatus::Connecting {
+            received: 0,
+            size: 10,
+        },
+        FileTransferStatus::Queued {
+            received: 0,
+            size: 10,
+        },
+        FileTransferStatus::Waiting { retry_in_secs: 30 },
+    ];
+    let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
+    let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+    let metrics = Arc::new(Metrics::default());
+    let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
+    let progress = || {
+        file(FileTransferStatus::Progress {
+            received: 1,
+            size: 10,
+            eta_secs: Some(1),
+        })
+    };
+    emit(&sink, progress());
+    emit(&sink, progress());
+    assert_eq!(
+        metrics.snapshot().dropped,
+        1,
+        "execution proof: the band is full and progress is dropped"
+    );
+    for word in words {
+        emit(&sink, file(word.clone()));
+        match receipts_rx.try_recv() {
+            Ok(NodeEvent::FileTransfer { status, .. }) => assert_eq!(status, word),
+            other => panic!("{word:?} did not arrive on the reliable band: {other:?}"),
+        }
+    }
+    assert_eq!(metrics.snapshot().dropped, 1, "no word was dropped");
+}
