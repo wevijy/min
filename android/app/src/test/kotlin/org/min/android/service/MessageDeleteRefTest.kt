@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.MsgStatus
 import org.min.android.ui.chat.deleteRef
 import uniffi.min_ffi.ChatMessageRef
@@ -61,7 +62,7 @@ class MessageDeleteRefTest {
 
     private fun loaded(vararg rows: HistoryItem): List<ChatMsg> {
         val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
-        mergeHistory(rows.toList(), msgMap, linkedMapOf<String, ChatPreview>(), emptySet(), { it }, "Voice message")
+        mergeHistory(rows.toList(), msgMap, linkedMapOf<String, ChatPreview>(), emptySet(), { it }, PreviewLabels("Voice message", "Photo"))
         return msgMap.getValue(peer)
     }
 

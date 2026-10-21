@@ -627,7 +627,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
             mergeHistory(
                 items, msgMap, chatMap, blockedPeers, ::nameFor,
-                getApplication<Application>().getString(R.string.notif_preview_voice), only,
+                getApplication<Application>().previewLabels(), only,
             )
             // TASK-396: a contact who never wrote still has a row after a restart.
             if (only == null) seedContactChats(chatMap, stored, blockedContacts, ::nameFor)
@@ -765,7 +765,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         image = ev.image != null,
                         fileName = ev.files.firstOrNull()?.name,
                         voice = ev.voice,
-                        voiceLabel = getApplication<Application>().getString(R.string.notif_preview_voice),
+                        labels = getApplication<Application>().previewLabels(),
                     ),
                     lastMs = now,
                     // FT-net4 bug-4: a message into the OPEN chat is already read —
