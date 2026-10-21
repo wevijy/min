@@ -147,6 +147,9 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 bleBlocker?.let { BleBlockerRow(blocker = it, onFix = bleFix) }
             }
 
+            // ── BACKGROUND WORK ─────────────────────────────────────────
+            BackgroundWorkSection()
+
             // ── NETWORK HELP ─────────────────────────────────────────────
             SectionLabel(stringResource(R.string.net_relay_label))
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {

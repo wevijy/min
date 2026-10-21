@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.WindowManager
+import androidx.annotation.VisibleForTesting
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
@@ -43,11 +44,15 @@ import org.min.android.service.MinService
 import org.min.android.service.NodeViewModel
 import org.min.android.service.bleBlocker
 import org.min.android.service.bluetoothEnableRequest
+import org.min.android.service.isBatteryExempt
 import org.min.android.service.missingBlePermissions
+import org.min.android.service.openBatteryExemptionRequest
 import org.min.android.service.shouldAskBluetoothEnableAtStart
+import org.min.android.service.shouldOfferBatteryExemption
 import org.min.android.store.ContactStore
 import org.min.android.store.InterfaceStore
 import org.min.android.ui.applock.LockGateScreen
+import org.min.android.ui.components.BatteryExemptionSheet
 import org.min.android.ui.recovery.RecoveryGateScreen
 import org.min.android.ui.theme.MinTheme
 import timber.log.Timber
@@ -89,7 +94,14 @@ class MainActivity : FragmentActivity() {
     private val bluetoothEnable =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             MinApp.from(this).bluetoothEnableDeclined = result.resultCode != RESULT_OK
+            maybeOfferBatteryExemption()
         }
+
+    // TASK-451: the start's battery-optimization sheet is on screen.
+    private val batterySheet = mutableStateOf(false)
+
+    @VisibleForTesting
+    internal val batterySheetShown: Boolean get() = batterySheet.value
 
     /**
      * TASK-450: the questions after the permission chain run on a fresh
@@ -270,6 +282,14 @@ class MainActivity : FragmentActivity() {
                             deepLinkIntro = pendingIntroLink.value,
                             onDeepLinkIntroConsumed = { pendingIntroLink.value = null },
                         )
+                        // TASK-451: over the app, not over a gate — a locked Min
+                        // shows the sheet once it is unlocked.
+                        if (batterySheet.value) {
+                            BatteryExemptionSheet(
+                                onAllow = { answerBatterySheet(allow = true) },
+                                onLater = { answerBatterySheet(allow = false) },
+                            )
+                        }
                     }
                     }
                 }
@@ -555,12 +575,35 @@ class MainActivity : FragmentActivity() {
     private fun maybeAskBluetoothEnable() {
         val app = MinApp.from(this)
         if (!freshStart) return
-        if (!shouldAskBluetoothEnableAtStart(app.bleOn, bleBlocker(this), app.bluetoothEnableDeclined)) return
+        if (!shouldAskBluetoothEnableAtStart(app.bleOn, bleBlocker(this), app.bluetoothEnableDeclined)) {
+            maybeOfferBatteryExemption()
+            return
+        }
         try {
             bluetoothEnable.launch(bluetoothEnableRequest())
         } catch (e: ActivityNotFoundException) {
             Timber.w(e, "no Bluetooth enable activity")
+            maybeOfferBatteryExemption()
         }
+    }
+
+    /**
+     * TASK-451: the last start question — Min's own sheet before the system
+     * battery-optimization question ([shouldOfferBatteryExemption]). It comes
+     * after the Bluetooth answer, so it never covers a system question, and
+     * only once Min is onboarded: before that no node runs in the background.
+     */
+    private fun maybeOfferBatteryExemption() {
+        val app = MinApp.from(this)
+        if (!freshStart || !app.isOnboarded) return
+        if (shouldOfferBatteryExemption(isBatteryExempt(this), app.batteryAskDeclined)) batterySheet.value = true
+    }
+
+    /** Either answer closes the start sheet for good; "Allow" goes on to the system question. */
+    private fun answerBatterySheet(allow: Boolean) {
+        MinApp.from(this).batteryAskDeclined = true
+        batterySheet.value = false
+        if (allow) openBatteryExemptionRequest(this)
     }
 }
 

@@ -54,6 +54,16 @@
          bytes never land on disk. The user turns it on per app, in the system
          "Install unknown apps" switch, the first time. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- TASK-451: Min has no push server; a message arrives in the background
+         only while the node service runs, and Doze puts it to sleep. The start
+         offers the exemption once, the network settings keep a row for it. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- TASK-451: package visibility (targetSdk 30+) hides MIUI's security
+         center, and the autostart row looks its screen up before opening it. -->
+    <queries>
+        <package android:name="com.miui.securitycenter" />
+    </queries>
 
     <!-- UX-C: the camera is needed ONLY to scan a contact QR; pasting hex by hand
          works without it → required=false (Play does not filter devices out). -->

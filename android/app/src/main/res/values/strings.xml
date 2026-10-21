@@ -931,6 +931,16 @@
     <string name="nearby_hero_ble">Bluetooth is on, Wi-Fi is off. Someone new shows up here on their own.</string>
     <string name="nearby_hero_ble_down">Bluetooth is on in Min but not running. Tap to see why.</string>
     <string name="nearby_hero_ble_off">Bluetooth is off on this phone. Tap to turn it on.</string>
+    <string name="battery_sheet_title">Let Min work in the background</string>
+    <string name="battery_sheet_body">Min works without servers, so messages reach you in the background only while Min itself keeps running. Let it skip battery optimization, or the phone puts Min to sleep and messages wait until you open it.</string>
+    <string name="battery_sheet_allow">Allow</string>
+    <string name="battery_sheet_later">Not now</string>
+    <string name="net_background_label">Background work</string>
+    <string name="net_battery_title">Battery optimization</string>
+    <string name="net_battery_restricted">The phone may put Min to sleep, and messages wait until you open it. Tap to allow background work.</string>
+    <string name="net_battery_exempt">Min is not restricted: messages arrive in the background.</string>
+    <string name="net_autostart_title">Autostart</string>
+    <string name="net_autostart_sub">On Xiaomi, turn autostart on for Min, or the system closes it in the background. Tap to open.</string>
     <string name="ble_blocker_no_permission">Bluetooth is not running: Min has no permission. Tap to allow.</string>
     <string name="ble_blocker_off">Bluetooth is not running: it is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>

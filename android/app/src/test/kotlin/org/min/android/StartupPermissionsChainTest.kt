@@ -2,6 +2,7 @@
 package org.min.android
 
 import android.Manifest
+import android.app.Activity
 import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.service.blePermissions
@@ -123,5 +125,55 @@ class StartupPermissionsChainTest {
         MinApp.from(app).bluetoothEnableDeclined = true
         val activity = controller.create().get()
         assertEquals(emptyList<String?>(), startedActions(activity))
+    }
+
+    /**
+     * TASK-451: the battery sheet is the last start question — after the
+     * Bluetooth answer, never on top of the system question.
+     */
+    @Test
+    fun api35_the_battery_sheet_follows_the_bluetooth_answer() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val app = controller.get().application
+        bluetoothOffWithEverythingGranted(app, notifications = true)
+        MinApp.from(app).isOnboarded = true
+        val activity = controller.create().get()
+        val shadow = shadowOf(activity)
+        val question = shadow.nextStartedActivityForResult
+        assertEquals(BluetoothAdapter.ACTION_REQUEST_ENABLE, question?.intent?.action)
+        assertFalse("not over the system question", activity.batterySheetShown)
+
+        shadow.receiveResult(question!!.intent, Activity.RESULT_CANCELED, null)
+        controller.start()
+
+        assertTrue("a No is kept", MinApp.from(app).bluetoothEnableDeclined)
+        assertTrue(activity.batterySheetShown)
+    }
+
+    @Test
+    fun api35_with_nothing_to_ask_the_battery_sheet_comes_at_once() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val app = controller.get().application
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, *blePermissions(35))
+        MinApp.from(app).isOnboarded = true
+        assertTrue(controller.create().get().batterySheetShown)
+    }
+
+    @Test
+    fun api35_an_answered_battery_sheet_is_not_offered_again() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val app = controller.get().application
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, *blePermissions(35))
+        MinApp.from(app).isOnboarded = true
+        MinApp.from(app).batteryAskDeclined = true
+        assertFalse(controller.create().get().batterySheetShown)
+    }
+
+    @Test
+    fun api35_before_onboarding_there_is_no_battery_sheet() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        shadowOf(controller.get().application)
+            .grantPermissions(Manifest.permission.POST_NOTIFICATIONS, *blePermissions(35))
+        assertFalse(controller.create().get().batterySheetShown)
     }
 }

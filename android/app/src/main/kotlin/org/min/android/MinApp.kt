@@ -730,6 +730,15 @@ class MinApp : Application() {
         set(value) = prefs.edit().putBoolean(KEY_BT_ENABLE_DECLINED, value).apply()
 
     /**
+     * TASK-451: the start's battery-optimization sheet was answered, either
+     * way. The start does not offer it again; whether the exemption was
+     * granted is read from the system, and the network settings keep a row.
+     */
+    var batteryAskDeclined: Boolean
+        get() = prefs.getBoolean(KEY_BATTERY_ASK_DECLINED, false)
+        set(value) = prefs.edit().putBoolean(KEY_BATTERY_ASK_DECLINED, value).apply()
+
+    /**
      * ANDROID-TCP-CLIENT (additive): whether the outgoing TCP client to
      * [lastNodeAddress] is active. INDEPENDENT of [wifiOn]/[bleOn] — all three modes live in
      * one node_loop (`start_combined`), TCP connects ON TOP of the mesh and does not turn
@@ -785,6 +794,7 @@ class MinApp : Application() {
         const val KEY_WIFI_ON = "wifi_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BLE_ON = "ble_on" // FT-net4 bug-3 (default OFF)
         const val KEY_BT_ENABLE_DECLINED = "bt_enable_declined" // TASK-450 (default OFF)
+        const val KEY_BATTERY_ASK_DECLINED = "battery_ask_declined" // TASK-451 (default OFF)
         const val KEY_TCP_ON = "tcp_on" // ANDROID-TCP-CLIENT (default OFF)
         const val KEY_NODE_ADDRS = "node_addresses" // NET-REDESIGN (newline list)
         const val KEY_ACTIVE_NODES = "active_nodes" // several active nodes (newline list)
