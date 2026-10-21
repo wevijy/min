@@ -143,6 +143,14 @@ pub struct Metrics {
     /// `PKT-F20`: incoming Resources that gave up on `MAX_RETRIES` (we sent
     /// `RESOURCE_RCL` and threw away all accepted parts). The receiver side.
     pub resource_rx_gave_up: AtomicU64,
+    /// TASK-440: a part the receiver asked for again on its part timeout
+    /// that then arrived twice — the late original and the re-served copy —
+    /// so one serve was wasted air. Without it the air a shorter part
+    /// deadline costs cannot be told from the loss it repairs.
+    pub resource_rx_premature_after_timeout: AtomicU64,
+    /// TASK-440: the same, for a part asked again after progress — the early
+    /// re-request of TASK-437 or a hashmap continuation.
+    pub resource_rx_premature_after_progress: AtomicU64,
     /// `PKT-F20`: how many TIMES we started an outgoing Resource under a send-queue row
     /// (`start_send_tracked`). Together with
     /// [`Self::resource_tx_readvertised`] it lays out `resource_adv` on the
@@ -928,6 +936,12 @@ impl Metrics {
             resource_rx_timeout_requests: self.resource_rx_timeout_requests.load(Ordering::Relaxed),
             resource_rx_window_requests: self.resource_rx_window_requests.load(Ordering::Relaxed),
             resource_rx_gave_up: self.resource_rx_gave_up.load(Ordering::Relaxed),
+            resource_rx_premature_after_timeout: self
+                .resource_rx_premature_after_timeout
+                .load(Ordering::Relaxed),
+            resource_rx_premature_after_progress: self
+                .resource_rx_premature_after_progress
+                .load(Ordering::Relaxed),
             resource_tx_rejected: self.resource_tx_rejected.load(Ordering::Relaxed),
             resource_rx_refused_oversize: self.resource_rx_refused_oversize.load(Ordering::Relaxed),
             resource_rx_refused_sessions: self.resource_rx_refused_sessions.load(Ordering::Relaxed),
@@ -1266,6 +1280,10 @@ pub struct MetricsSnapshot {
     pub resource_rx_window_requests: u64,
     /// Incoming Resources abandoned after `MAX_RETRIES`, with a cancel sent to the sender.
     pub resource_rx_gave_up: u64,
+    /// Parts asked again on the part timeout that then arrived twice.
+    pub resource_rx_premature_after_timeout: u64,
+    /// Parts asked again after progress that then arrived twice.
+    pub resource_rx_premature_after_progress: u64,
     /// Outgoing Resources cancelled by the receiver.
     pub resource_tx_rejected: u64,
     /// Incoming Resources refused because the declared size exceeds what an honest sender can produce.

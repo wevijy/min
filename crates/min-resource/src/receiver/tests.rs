@@ -618,6 +618,61 @@ fn the_part_timeout_runs_from_the_last_part() {
     );
 }
 
+/// TASK-440: a part asked again on the part timeout that then arrives twice
+/// — the late original and the re-served copy — is a premature re-request,
+/// counted on the second copy. A copy of a part that was asked only once
+/// is not, whatever brought it.
+#[test]
+fn a_part_asked_again_on_timeout_and_arriving_twice_is_premature() {
+    let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.set_part_rtx_timeout(1.0);
+    rx.take_request_at(0.0).unwrap();
+    assert_eq!(rx.on_part_at(&parts[0], 0.1), PartOutcome::InFlight);
+
+    // Control arm: a copy of a part asked once is no re-request at all.
+    assert_eq!(rx.on_part_at(&parts[0], 0.2), PartOutcome::NoMatch);
+    assert_eq!(rx.premature_rerequests(), (0, 0));
+
+    // Parts 1.. are late, not lost: the timeout asks for them again.
+    let mut now = 0.2;
+    while !matches!(rx.tick(now), RxTick::Request(_)) {
+        now += 0.05;
+        assert!(now < 5.0, "no re-request on the part timeout");
+    }
+    assert_eq!(rx.on_part_at(&parts[1], now + 0.01), PartOutcome::InFlight);
+    assert_eq!(rx.premature_rerequests(), (0, 0), "one copy so far");
+    assert_eq!(rx.on_part_at(&parts[1], now + 0.02), PartOutcome::NoMatch);
+    assert_eq!(
+        rx.premature_rerequests(),
+        (1, 0),
+        "the second copy of a part asked again is the waste"
+    );
+    // Counted once per re-ask, not once per later copy.
+    assert_eq!(rx.on_part_at(&parts[1], now + 0.03), PartOutcome::NoMatch);
+    assert_eq!(rx.premature_rerequests(), (1, 0));
+}
+
+/// TASK-440, the other cause: a hole asked again early by the round's last
+/// part (TASK-437) that turns out to have been overtaken, not lost.
+#[test]
+fn a_hole_asked_again_early_and_arriving_twice_is_premature() {
+    let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();
+    let sdu = 128;
+    let (adv, parts) = make_plain(&payload, sdu);
+    let mut rx = ResourceReceiver::accept(&adv, sdu).unwrap();
+    rx.take_request().unwrap();
+    assert_eq!(rx.on_part(&parts[0]), PartOutcome::InFlight);
+    assert_eq!(rx.on_part(&parts[2]), PartOutcome::InFlight);
+    assert_eq!(rx.on_part(&parts[WINDOW - 1]), PartOutcome::NeedRequest);
+    rx.take_request().unwrap();
+    assert_ne!(rx.on_part(&parts[1]), PartOutcome::NoMatch);
+    assert_eq!(rx.on_part(&parts[1]), PartOutcome::NoMatch);
+    assert_eq!(rx.premature_rerequests(), (0, 1));
+}
+
 #[test]
 fn tick_rerequests_on_part_timeout() {
     let payload: Vec<u8> = (0..1000u32).map(|x| (x % 251) as u8).collect();

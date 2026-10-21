@@ -647,12 +647,15 @@ fn pull_breakdown(wire: Wire, label: &str, o: &Outcome, gap_ms: u64) {
         o.queue_drops,
     );
     println!(
-        "  rx: timeout_requests {} window_requests {} gave_up {} retransmits {} | \
+        "  rx: timeout_requests {} window_requests {} gave_up {} retransmits {} \
+         premature after timeout {} after progress {} | \
          tx: retransmits {} rejected {} readvertised {} started {} proof_knocks {}",
         rx.resource_rx_timeout_requests,
         rx.resource_rx_window_requests,
         rx.resource_rx_gave_up,
         rx.resource_retransmits,
+        rx.resource_rx_premature_after_timeout,
+        rx.resource_rx_premature_after_progress,
         tx.resource_retransmits,
         tx.resource_tx_rejected,
         tx.resource_tx_readvertised,

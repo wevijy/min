@@ -153,6 +153,10 @@ pub struct RouterOut {
     /// because there are many retransmits" is indistinguishable from "expensive, because
     /// we are idle", and their cures differ.
     pub window_requests: u64,
+    /// TASK-440: premature re-requests seen by this packet, `(after a part
+    /// timeout, after progress)` — see
+    /// `ResourceReceiver::premature_rerequests`.
+    pub premature_rerequests: (u64, u64),
     /// `RES-INCOMING-UNCAPPED`: refusals to accept an incoming Resource, BROKEN DOWN
     /// by cause. A single counter cannot tell them apart, yet they are cured differently:
     /// "announce above the cap" — a foreign or broken sender; "no room" —
@@ -299,6 +303,8 @@ pub struct ResourceRouteOutcome {
     pub proof_echo: bool,
     /// `PKT-F20`: a REQ in the course of reception (see [`RouterOut::window_requests`]).
     pub window_requests: u64,
+    /// TASK-440: see [`RouterOut::premature_rerequests`].
+    pub premature_rerequests: (u64, u64),
     /// `PKT-F20`: an arriving `RESOURCE_RCL` killed OUR outgoing Resource.
     ///
     /// Separate from [`Self::rejected`], which carries `(send_id, outbox_id)` and
@@ -1232,6 +1238,7 @@ impl ResourceLinkContext {
         }
         out.proof_echo = r.proof_echo;
         out.window_requests = r.window_requests;
+        out.premature_rerequests = r.premature_rerequests;
         out.refused_oversize = r.refused_oversize;
         out.refused_sessions = r.refused_sessions;
         out.refused_bytes = r.refused_bytes;

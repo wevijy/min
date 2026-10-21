@@ -245,7 +245,11 @@ impl ResourceLinkState {
         // requests for the same parts).
         let mut owner: Option<(Vec<u8>, PartOutcome)> = None;
         for (rh, rx) in self.incoming.iter_mut() {
+            let before = rx.premature_rerequests();
             let outcome = rx.on_part_at(part, now);
+            let after = rx.premature_rerequests();
+            out.premature_rerequests.0 += after.0 - before.0;
+            out.premature_rerequests.1 += after.1 - before.1;
             if outcome != PartOutcome::NoMatch {
                 // MSGR-ATTACH-progress-rx: a progress tick (rhash, [0.0..1.0]).
                 // The UI draws a placeholder per-rhash and removes it on LxmfReceived

@@ -282,6 +282,17 @@ pub struct ResourceReceiver {
     /// still missing that [`EARLY_REQUEST_PASSED_PARTS`] later parts have
     /// passed was lost, not overtaken.
     round: Vec<usize>,
+    /// TASK-440: which parts some REQ has already asked for — a second ask
+    /// for one of them is a re-ask (see [`Self::premature_rerequests`]).
+    asked: Vec<bool>,
+    /// TASK-440: the re-asks not yet answered by a second copy: the part
+    /// index, and whether the part timeout made the REQ.
+    reasked: Vec<(usize, bool)>,
+    /// TASK-440: set by [`Self::tick`] around its own REQ, so a re-ask can
+    /// name its cause.
+    asking_on_timeout: bool,
+    /// TASK-440: see [`Self::premature_rerequests`].
+    premature: (u64, u64),
 }
 
 impl ResourceReceiver {
@@ -351,6 +362,10 @@ impl ResourceReceiver {
             fast_rate_rounds: 0,
             very_slow_rate_rounds: 0,
             round: Vec::new(),
+            asked: vec![false; total_parts],
+            reasked: Vec::new(),
+            asking_on_timeout: false,
+            premature: (0, 0),
         };
         // accept → resource.hashmap_update(0, resource.hashmap_raw)
         r.absorb_hashmap(0, &adv.m);
@@ -483,6 +498,10 @@ impl ResourceReceiver {
                         requested_hashes.extend_from_slice(&ph);
                         self.outstanding_parts += 1;
                         self.round.push(pn);
+                        if self.asked[pn] {
+                            self.reasked.push((pn, self.asking_on_timeout));
+                        }
+                        self.asked[pn] = true;
                         i += 1;
                     }
                     None => exhausted = HASHMAP_IS_EXHAUSTED,
@@ -602,6 +621,7 @@ impl ResourceReceiver {
         }
 
         if !matched {
+            self.note_second_copy(&part_hash);
             return PartOutcome::NoMatch;
         }
 
@@ -633,6 +653,22 @@ impl ResourceReceiver {
             PartOutcome::NeedRequest
         } else {
             PartOutcome::InFlight
+        }
+    }
+
+    /// TASK-440: a part that matched no empty slot may be the second copy of
+    /// a part asked again; if so, that re-ask was premature.
+    fn note_second_copy(&mut self, part_hash: &[u8; MAPHASH_LEN]) {
+        let Some(at) = self.reasked.iter().position(|&(i, _)| {
+            self.hashmap[i].as_ref() == Some(part_hash) && self.parts[i].is_some()
+        }) else {
+            return;
+        };
+        let (_, on_timeout) = self.reasked.swap_remove(at);
+        if on_timeout {
+            self.premature.0 += 1;
+        } else {
+            self.premature.1 += 1;
         }
     }
 
@@ -973,7 +1009,10 @@ impl ResourceReceiver {
         // `:626` — the same `request_next` as on the normal path, so with a
         // clock: a round that closes with this re-request must be priced
         // (`RES-TICK-UNPRICED-ROUND`).
-        match self.take_request_at(now) {
+        self.asking_on_timeout = true;
+        let req = self.take_request_at(now);
+        self.asking_on_timeout = false;
+        match req {
             Some(req) => RxTick::Request(req),
             None => RxTick::Idle,
         }
@@ -1001,6 +1040,18 @@ impl ResourceReceiver {
     /// entry. A copy of either moves nothing; the tick's retry fuse reads it.
     pub fn progress_marker(&self) -> u64 {
         self.progress_marker
+    }
+
+    /// TASK-440: premature re-requests, `(after a part timeout, after
+    /// progress)` — a part this receiver asked for again that then arrived
+    /// twice, so one of its serves was wasted air. "After progress" is the
+    /// early re-request of TASK-437 or a hashmap continuation.
+    ///
+    /// Counted on the second copy, once per re-ask. A second copy that
+    /// arrives after assembly goes to the TIME_WAIT trace and is not seen
+    /// here: the count can fall short, never over.
+    pub fn premature_rerequests(&self) -> (u64, u64) {
+        self.premature
     }
 }
 
