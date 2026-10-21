@@ -100,6 +100,13 @@ class MinService : Service() {
     // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
 
+    /**
+     * TASK-395: the `ble://<hex>` the running node returned while its BLE
+     * transport is on, `null` otherwise. Outlives [bleRadio], which Bluetooth
+     * switched off drops: Bluetooth on again spawns a radio from it.
+     */
+    private var bleUrl: String? = null
+
     /** TASK-395: Bluetooth switched on or off under a running node. */
     private val bluetoothState = BluetoothStateReceiver { state ->
         scope.launch { followBluetoothStateLocked(state) }
@@ -198,6 +205,7 @@ class MinService : Service() {
         runCatching { bleRadio?.stop() }
             .onFailure { Timber.w(it, "ble radio stop failed") }
         bleRadio = null
+        bleUrl = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.w(it, "node stop failed") }
         // The node is stopped — multicast reception is not needed; do not leak the lock past
@@ -272,17 +280,21 @@ class MinService : Service() {
      * The radio lives in the Service (FGS) — it survives the background.
      */
     private fun spawnBleRadio(url: String) {
+        bleUrl = url
+        bleRadio = newBleRadio(url)
+    }
+
+    /** A fresh, started [BleRadioManager]; `null` on a malformed [url]. */
+    private fun newBleRadio(url: String): BleRadioManager? {
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: `ble://<hex>` is only validated
         // (diagnostics of an unexpected `start_ble*`); the address itself has nowhere
         // left to go — the radio does not accept it and does not send it over GATT.
         if (parseBleUrlId(url) == null) {
             Timber.w("start_ble* returned an unexpected url: %s", url)
-            return
+            return null
         }
         val pm = runCatching { nodeApi.blePowerMode() }.getOrDefault("balanced")
-        val radio = BleRadioManager(this, nodeApi, scope, pm)
-        bleRadio = radio
-        radio.start()
+        return BleRadioManager(this, nodeApi, scope, pm).also { it.start() }
     }
 
     /**
@@ -309,6 +321,7 @@ class MinService : Service() {
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
+        bleUrl = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.d(it, "node stop (switch) — probably NotRunning") }
         transportUp = false
@@ -427,13 +440,17 @@ class MinService : Service() {
      * TASK-395: [BleRadioManager.start] gives up while Bluetooth is off, so
      * Bluetooth switched on after the node started left BLE dead until the
      * next transport restart. The radio of a running node follows the
-     * adapter ([followBluetoothState]); with the BLE transport off there is
-     * no radio and nothing moves. Under [transportMutex], so a transport
-     * switch in flight does not race it.
+     * adapter ([followBluetoothState]): ON spawns a fresh radio, OFF stops
+     * and drops it; with the BLE transport off ([bleUrl] `null`) nothing
+     * moves. Under [transportMutex], so a transport switch in flight does
+     * not race it.
      */
     private suspend fun followBluetoothStateLocked(state: Int) = transportMutex.withLock {
-        val move = followBluetoothState(state, bleRadio)
-        if (move != BleRadioMove.NONE) Timber.i("BLE: Bluetooth state %d — radio %s", state, move)
+        if (shuttingDown) return@withLock
+        val url = bleUrl
+        val next = followBluetoothState(state, bleRadio, url != null) { url?.let(::newBleRadio) }
+        bleRadio = next.radio
+        if (next.move != BleRadioMove.NONE) Timber.i("BLE: Bluetooth state %d — radio %s", state, next.move)
     }
 
     /**

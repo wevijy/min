@@ -15,21 +15,42 @@ internal interface BleRadioSwitch {
 /** What the BLE radio does when the Bluetooth adapter changes state. */
 internal enum class BleRadioMove { START, STOP, NONE }
 
+/** The [move] taken and the radio the node holds after it. */
+internal data class BleRadioFollow<R : BleRadioSwitch>(val move: BleRadioMove, val radio: R?)
+
 /**
  * TASK-395: [BleRadioManager.start] gives up while Bluetooth is off, and
  * nothing called it again, so Bluetooth switched on after the node started
  * left BLE dead until the next transport restart (Redmi, phone round
- * 2026-10-21). [radio] is the radio of the running node, `null` when the
- * user has the BLE transport off — then the adapter's state moves nothing.
+ * 2026-10-21). [radio] is the radio the node holds; [bleTransportOn] is
+ * `false` when the user has the BLE transport off — then the adapter's
+ * state moves nothing.
+ *
+ * One instance lives one start/stop, as on a transport switch: OFF stops
+ * and drops the radio, ON stops whatever is held and takes a fresh one from
+ * [spawn]. [BleRadioManager.stop] keeps its challenge FSM, so a stopped
+ * radio started again would let an address authenticated before the cycle
+ * into ingest without a new challenge (security review of `43aea393`).
  */
-internal fun followBluetoothState(adapterState: Int, radio: BleRadioSwitch?): BleRadioMove {
-    if (radio == null) return BleRadioMove.NONE
+internal fun <R : BleRadioSwitch> followBluetoothState(
+    adapterState: Int,
+    radio: R?,
+    bleTransportOn: Boolean,
+    spawn: () -> R?,
+): BleRadioFollow<R> {
+    if (!bleTransportOn) return BleRadioFollow(BleRadioMove.NONE, radio)
     return when (adapterState) {
-        BluetoothAdapter.STATE_ON -> BleRadioMove.START.also { radio.start() }
+        BluetoothAdapter.STATE_ON -> {
+            radio?.stop()
+            BleRadioFollow(BleRadioMove.START, spawn())
+        }
         // Stop on TURNING_OFF too: scan and advertising are stopped while the
-        // adapter still answers; the repeat on OFF is a no-op.
-        BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> BleRadioMove.STOP.also { radio.stop() }
-        else -> BleRadioMove.NONE
+        // adapter still answers; OFF then finds no radio.
+        BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+            radio?.stop()
+            BleRadioFollow(BleRadioMove.STOP, null)
+        }
+        else -> BleRadioFollow(BleRadioMove.NONE, radio)
     }
 }
 
