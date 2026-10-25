@@ -334,11 +334,25 @@ const SITES: &[Site] = &[
         "seed derivation, not a signature",
     ),
     site(
-        "min-ffi/src/ble_auth.rs",
+        "min-transport/src/ble/auth.rs",
         Sign,
-        "ble_ephemeral_sign",
+        "ephemeral_sign",
         None,
         "a fresh ephemeral key signs, not the identity",
+    ),
+    site(
+        "min-transport/src/ble/handshake.rs",
+        Sign,
+        "check_response",
+        None,
+        "`HandshakeCrypto::sign` = `ephemeral_sign` (central proof), not the identity",
+    ),
+    site(
+        "min-transport/src/ble/handshake.rs",
+        Sign,
+        "on_challenge",
+        None,
+        "`HandshakeCrypto::sign` = `ephemeral_sign` (peripheral proof), not the identity",
     ),
     site(
         "min-transport/src/ifac.rs",

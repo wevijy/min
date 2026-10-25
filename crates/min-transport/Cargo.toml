@@ -29,6 +29,9 @@ bytes = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 sha2 = { workspace = true }
+# TASK-459: nonces and connection labels of the GATT handshake. Already in
+# `Cargo.lock` (min-identity, min-node), so no new crate.
+rand = { workspace = true }
 socket2 = "0.6.3"
 libc = "0.2.186"
 if-addrs = { version = "0.15.0", features = ["link-local"] }

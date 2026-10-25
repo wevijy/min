@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# TASK-459: the BLE GATT handshake, one corpus for two implementations.
+# Rust (min_transport::ble::{profile, auth, handshake}) and Kotlin
+# (BleRadioManager, BleChallengeStateMachine) both check themselves against
+# these lines; whichever drifts goes red. Hex is lowercase, no separators.
+#
+# The GATT profile.
+uuid.service=37145b00-442d-4a94-917f-8f42c5da28e3
+uuid.tx=37145b00-442d-4a94-917f-8f42c5da28e4
+uuid.rx=37145b00-442d-4a94-917f-8f42c5da28e5
+uuid.identity=37145b00-442d-4a94-917f-8f42c5da28e6
+uuid.auth_challenge=37145b00-442d-4a94-917f-8f42c5da28e7
+uuid.auth_response=37145b00-442d-4a94-917f-8f42c5da28e8
+uuid.auth_peer_response=37145b00-442d-4a94-917f-8f42c5da28e9
+uuid.cccd=00002902-0000-1000-8000-00805f9b34fb
+len.label=24
+len.nonce=32
+len.sig=64
+len.pub=32
+len.proof=128
+len.response=160
+# What is signed: sig.domain ‖ ed_pub ‖ x25519_pub ‖ nonce ("min-ble-auth-v1").
+sig.domain=6d696e2d626c652d617574682d7631
+# One exchange. The peripheral (its pair from seeds 0x11/0x12) signs
+# nonce.central and appends nonce.peripheral: response = sig ‖ ed ‖ x ‖ nonce.
+# The central (seeds 0x21/0x22) signs nonce.peripheral: proof = sig ‖ ed ‖ x.
+# Both signatures are real Ed25519 and verify.
+label=a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7
+nonce.central=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+nonce.peripheral=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+response=8760e60801daf59e7523ef99ec37fca5f864b16e0cd799bdb891137312794710c54b21c4f8ed187d3bd487cec34c881098fecd3fd098548194eaa95ca7755c0cd04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737052a50773ac8d91773f2dc9662e12f0defe915e415b8a1c8e20a5a3d6ab2b843202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+proof=fb85e1a609e31d9b56346b2766b8aee917b23edf7a76aaf1e77ec6a1b36a6601d21172592442cc243bfc3adcf7de3630bf7a4c168dc35957abaf7769666cc305884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20
+# The RX label in either order, against the desktop peripheral
+# (name:steps:outcomes). TASK-461: the order is not fixed between the two
+# Android roles, so the desktop side takes both.
+transcript=label_first:rx_label,challenge,peer_proof,rx_data:label,respond,authed,data
+transcript=challenge_first:challenge,peer_proof,rx_label,rx_data:respond,authed,label,data
+# What the Android peripheral does today with a challenge that comes before
+# the label (BleChallengeStateMachine.peripheralOnChallenge). TASK-461 owns
+# this line: a fix there flips it to `respond`.
+android.challenge_first=reject

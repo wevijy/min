@@ -1901,6 +1901,7 @@ dependencies = [
  "min-identity",
  "min-packet",
  "openssl",
+ "rand",
  "serde_json",
  "sha2 0.11.0",
  "socket2",

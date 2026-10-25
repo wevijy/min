@@ -227,6 +227,10 @@ android {
                 it.inputs.file(
                     rootProject.projectDir.parentFile.resolve("crates/min-node/src/intro_carrier/vectors.txt"),
                 ).withPropertyName("introCarrierVectors")
+                // TASK-459: `BleHandshakeVectorsTest` reads the desktop radio's corpus.
+                it.inputs.file(
+                    rootProject.projectDir.parentFile.resolve("crates/min-transport/src/ble/handshake_vectors.txt"),
+                ).withPropertyName("bleHandshakeVectors")
             }
         }
     }
