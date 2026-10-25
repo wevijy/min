@@ -38,7 +38,13 @@ import uniffi.min_ffi.BleEphemeralSignature
  *      it is our turn to prove the same about ourselves to the peripheral.
  *
  * Peripheral (accept connect via GATT-server):
- *   1) The first [ID_LEN]B WRITE to the RX char (legacy handshake) → [peripheralOnIdWrite]
+ *   1) The first [ID_LEN]B WRITE to the RX char (legacy handshake) → [peripheralOnIdWrite].
+ *      **TASK-461: in either order with the challenge.** The Android central up to
+ *      0.0.17 writes it after its proof (step 3), and the peripheral that waited for it
+ *      answered no challenge at all (desktop measurement: 0 of 6). The label's content
+ *      is never read — the key of the connection is the peripheral's OWN label,
+ *      [peripheralLabel] — so its order guards nothing: `Authed` comes from the proof
+ *      alone, and a label before or without it unlocks no data.
  *   2) WRITE to the AUTH_CHALLENGE char (32B nonce) → [peripheralOnChallenge]
  *      → inside: [ephemeralSign] (one-off pair + signature in one FFI call)
  *      + a fresh counter nonce → NOTIFY response =
@@ -90,6 +96,13 @@ class BleChallengeStateMachine(
     ) -> Boolean,
     /** RNG for the nonce. A test may replace it with a deterministic one. */
     private val rng: () -> ByteArray = { defaultNonce() },
+    /**
+     * TASK-461: the peripheral's own one-off label of the connection `deviceAddr`, the
+     * key a challenge that comes before the central's RX label opens the state under.
+     * The radio passes the label it serves on the Identity char, so the keys of the FSM,
+     * the routing map and the core agree; the default mints one, enough for a test.
+     */
+    private val peripheralLabel: (deviceAddr: String) -> ByteArray = { mintLinkLabel() },
 ) {
     /**
      * Central state — key is **the transport address**, not the claimed id.
@@ -106,6 +119,9 @@ class BleChallengeStateMachine(
 
     // --- peripheral state (by device address) ---
     private val peripheralStates = ConcurrentHashMap<String, PeripheralState>()
+
+    /** TASK-461: connections whose RX label has come, before or after the handshake. */
+    private val peripheralLabels = ConcurrentHashMap.newKeySet<String>()
 
     // TASK-306 B N-5: every transition after the entry is a compare-and-set
     // against the state it read (`replace(key, old, new)`): a `forget*` from
@@ -139,14 +155,12 @@ class BleChallengeStateMachine(
     fun centralOnResponse(deviceAddr: String, response: ByteArray): AuthResult {
         val state = centralStates[deviceAddr]
         if (state !is CentralState.AwaitingResponse) {
-            return AuthResult.Reject("unexpected response in state=$state")
+            return AuthResult.Reject(RejectReason.OUT_OF_ORDER, stateName(state))
         }
         val peerIdHashHex = state.claimedIdHex
         if (response.size != COMBINED_RESPONSE_LEN) {
             centralStates.replace(deviceAddr, state, CentralState.Failed)
-            return AuthResult.Reject(
-                "response len=${response.size}, expected $COMBINED_RESPONSE_LEN",
-            )
+            return AuthResult.Reject(RejectReason.RESPONSE_LEN, StateName.AWAITING_RESPONSE)
         }
         val sig = response.copyOfRange(0, 64)
         val edPub = response.copyOfRange(64, 96)
@@ -157,18 +171,18 @@ class BleChallengeStateMachine(
             verifyCallback(edPub, xPub, state.nonce, sig)
         } catch (t: Throwable) {
             centralStates.replace(deviceAddr, state, CentralState.Failed)
-            return AuthResult.Reject("verify threw: ${t.message}")
+            return AuthResult.Reject(RejectReason.VERIFY_THREW, StateName.AWAITING_RESPONSE)
         }
         if (!sigOk) {
             centralStates.replace(deviceAddr, state, CentralState.Failed)
-            return AuthResult.Reject("Ed25519 verify failed")
+            return AuthResult.Reject(RejectReason.BAD_SIGNATURE, StateName.AWAITING_RESPONSE)
         }
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the pair is one-off; there is no binding to
         // the declared address any more and there cannot be (nothing to check against
         // by construction). `addressVerified = false` always — recognition of the
         // permanent counterpart is decided by the layer above, not the BLE transport.
         if (!centralStates.replace(deviceAddr, state, CentralState.Authed(peerIdHashHex))) {
-            return AuthResult.Reject("connection forgotten during verify")
+            return AuthResult.Reject(RejectReason.FORGOTTEN, StateName.NONE)
         }
         return AuthResult.Ok(addressVerified = false)
     }
@@ -192,16 +206,24 @@ class BleChallengeStateMachine(
     }
 
     /**
-     * Peripheral: the first [ID_LEN]B WRITE to RX — the peer declared its identity-hash.
-     * State: → `PeripheralAwaitingChallenge`. Until the challenge ALL further
-     * WRITEs are dropped (see [peripheralOnDataChunk]).
+     * Peripheral: the first [ID_LEN]B WRITE to RX — the central's label. Before the
+     * challenge it opens the state: → `PeripheralAwaitingChallenge`. After it (TASK-461,
+     * the order of the Android central up to 0.0.17) it only marks the label as come:
+     * the state already has its key. `true` when this write is the label and so not data;
+     * `false` for a second one, which the caller treats as data. Until `Authed` every
+     * data WRITE is dropped (see [peripheralOnDataChunk]).
      */
-    fun peripheralOnIdWrite(deviceAddr: String, peerId: ByteArray) {
-        if (peerId.size != ID_LEN) return
+    fun peripheralOnIdWrite(deviceAddr: String, peerId: ByteArray): Boolean {
+        if (peerId.size != ID_LEN) return false
         // TASK-306 edge-6: the handshake starts once per connection; a second
         // id write does not restart it ([forgetPeripheral] ends it).
+        if (!peripheralLabels.add(deviceAddr)) return false
         peripheralStates.putIfAbsent(deviceAddr, PeripheralState.AwaitingChallenge(peerId))
+        return true
     }
+
+    /** TASK-461: whether the central's RX label has come on [deviceAddr] (for the log). */
+    fun peripheralLabelSeen(deviceAddr: String): Boolean = deviceAddr in peripheralLabels
 
     /**
      * Peripheral: WRITE to AUTH_CHALLENGE — a 32B nonce. We sign it, assembling
@@ -212,30 +234,35 @@ class BleChallengeStateMachine(
      * Returns [ChallengeOutcome]:
      * - [ChallengeOutcome.Respond] — the payload is ready for NOTIFY to AUTH_RESPONSE.
      * - [ChallengeOutcome.Reject] — preconditions violated (drop the connection).
+     *
+     * TASK-461: a challenge before the central's RX label opens the state under
+     * [peripheralLabel], the same key the label would have opened it under.
      */
     fun peripheralOnChallenge(deviceAddr: String, nonce: ByteArray): ChallengeOutcome {
         val state = peripheralStates[deviceAddr]
+            ?: PeripheralState.AwaitingChallenge(peripheralLabel(deviceAddr))
+                .let { fresh -> peripheralStates.putIfAbsent(deviceAddr, fresh) ?: fresh }
         if (state !is PeripheralState.AwaitingChallenge) {
-            return ChallengeOutcome.Reject("challenge in state=$state")
+            return ChallengeOutcome.Reject(RejectReason.OUT_OF_ORDER, stateName(state))
         }
         if (nonce.size != NONCE_LEN) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return ChallengeOutcome.Reject("nonce len=${nonce.size}, expected $NONCE_LEN")
+            return ChallengeOutcome.Reject(RejectReason.NONCE_LEN, StateName.AWAITING_CHALLENGE)
         }
         val es = try {
             ephemeralSign(nonce)
         } catch (t: Throwable) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return ChallengeOutcome.Reject("sign threw: ${t.message}")
+            return ChallengeOutcome.Reject(RejectReason.SIGN_THREW, StateName.AWAITING_CHALLENGE)
         }
         val (sig, edPub, xPub) = Triple(es.sig, es.edPub, es.x25519Pub)
         if (sig.size != SIG_LEN) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return ChallengeOutcome.Reject("sig len=${sig.size}, expected $SIG_LEN")
+            return ChallengeOutcome.Reject(RejectReason.SIG_LEN, StateName.AWAITING_CHALLENGE)
         }
         if (edPub.size != PUB_LEN || xPub.size != PUB_LEN) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return ChallengeOutcome.Reject("own pub keys bad len")
+            return ChallengeOutcome.Reject(RejectReason.OWN_KEY_LEN, StateName.AWAITING_CHALLENGE)
         }
         val peerNonce = rng()
         require(peerNonce.size == NONCE_LEN) { "peer nonce must be $NONCE_LEN bytes" }
@@ -246,7 +273,7 @@ class BleChallengeStateMachine(
         System.arraycopy(peerNonce, 0, response, RESPONSE_LEN, NONCE_LEN)
         val next = PeripheralState.AwaitingPeerProof(state.peerId, peerNonce)
         if (!peripheralStates.replace(deviceAddr, state, next)) {
-            return ChallengeOutcome.Reject("connection forgotten during sign")
+            return ChallengeOutcome.Reject(RejectReason.FORGOTTEN, StateName.NONE)
         }
         return ChallengeOutcome.Respond(response)
     }
@@ -267,11 +294,11 @@ class BleChallengeStateMachine(
     fun peripheralOnPeerProof(deviceAddr: String, proof: ByteArray): AuthResult {
         val state = peripheralStates[deviceAddr]
         if (state !is PeripheralState.AwaitingPeerProof) {
-            return AuthResult.Reject("peer proof in state=$state")
+            return AuthResult.Reject(RejectReason.OUT_OF_ORDER, stateName(state))
         }
         if (proof.size != RESPONSE_LEN) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return AuthResult.Reject("peer proof len=${proof.size}, expected $RESPONSE_LEN")
+            return AuthResult.Reject(RejectReason.PROOF_LEN, StateName.AWAITING_PEER_PROOF)
         }
         val sig = proof.copyOfRange(0, SIG_LEN)
         val edPub = proof.copyOfRange(SIG_LEN, SIG_LEN + PUB_LEN)
@@ -281,16 +308,16 @@ class BleChallengeStateMachine(
             verifyCallback(edPub, xPub, state.peerNonce, sig)
         } catch (t: Throwable) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return AuthResult.Reject("verify threw: ${t.message}")
+            return AuthResult.Reject(RejectReason.VERIFY_THREW, StateName.AWAITING_PEER_PROOF)
         }
         if (!sigOk) {
             peripheralStates.replace(deviceAddr, state, PeripheralState.Failed)
-            return AuthResult.Reject("Ed25519 verify failed")
+            return AuthResult.Reject(RejectReason.BAD_SIGNATURE, StateName.AWAITING_PEER_PROOF)
         }
         // `BLE-IDENTITY-CHAR-WORLD-READABLE`: see centralOnResponse — the pair is
         // one-off; there is no longer a binding to the claimed id.
         if (!peripheralStates.replace(deviceAddr, state, PeripheralState.Authed(state.peerId))) {
-            return AuthResult.Reject("connection forgotten during verify")
+            return AuthResult.Reject(RejectReason.FORGOTTEN, StateName.NONE)
         }
         return AuthResult.Ok(addressVerified = false)
     }
@@ -326,6 +353,7 @@ class BleChallengeStateMachine(
 
     fun forgetPeripheral(deviceAddr: String) {
         peripheralStates.remove(deviceAddr)
+        peripheralLabels.remove(deviceAddr)
     }
 
     /** Find out whether the peripheral peer is authorised (for UI/diagnostics). */
@@ -366,12 +394,58 @@ class BleChallengeStateMachine(
          * recognising the permanent counterpart is up to the layer above, not BLE transport.
          */
         data class Ok(val addressVerified: Boolean) : AuthResult
-        data class Reject(val reason: String) : AuthResult
+        data class Reject(val reason: RejectReason, val state: StateName) : AuthResult
     }
 
     sealed interface ChallengeOutcome {
         data class Respond(val payload: ByteArray) : ChallengeOutcome
-        data class Reject(val reason: String) : ChallengeOutcome
+        data class Reject(val reason: RejectReason, val state: StateName) : ChallengeOutcome
+    }
+
+    /**
+     * TASK-461: why a step was refused, as a name the bug-report journal keeps
+     * (`DiagTree` hides a free string). It used to be a string that could carry a
+     * state's `toString`, and `Authed`'s holds the peer id in hex.
+     */
+    enum class RejectReason {
+        /** The step came in a state that does not take it (the `state` field names it). */
+        OUT_OF_ORDER,
+        RESPONSE_LEN,
+        NONCE_LEN,
+        PROOF_LEN,
+        SIG_LEN,
+        OWN_KEY_LEN,
+        SIGN_THREW,
+        VERIFY_THREW,
+        BAD_SIGNATURE,
+
+        /** A disconnect forgot the connection while the step was running. */
+        FORGOTTEN,
+    }
+
+    /** TASK-461: a state by name only; the states' `toString` carries their bytes. */
+    enum class StateName {
+        NONE,
+        AWAITING_RESPONSE,
+        AWAITING_CHALLENGE,
+        AWAITING_PEER_PROOF,
+        AUTHED,
+        FAILED,
+    }
+
+    private fun stateName(state: CentralState?): StateName = when (state) {
+        null -> StateName.NONE
+        is CentralState.AwaitingResponse -> StateName.AWAITING_RESPONSE
+        is CentralState.Authed -> StateName.AUTHED
+        CentralState.Failed -> StateName.FAILED
+    }
+
+    private fun stateName(state: PeripheralState?): StateName = when (state) {
+        null -> StateName.NONE
+        is PeripheralState.AwaitingChallenge -> StateName.AWAITING_CHALLENGE
+        is PeripheralState.AwaitingPeerProof -> StateName.AWAITING_PEER_PROOF
+        is PeripheralState.Authed -> StateName.AUTHED
+        PeripheralState.Failed -> StateName.FAILED
     }
 
     sealed interface PeripheralIngestDecision {

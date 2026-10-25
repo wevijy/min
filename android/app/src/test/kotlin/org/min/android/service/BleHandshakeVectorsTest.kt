@@ -75,7 +75,7 @@ class BleHandshakeVectorsTest {
         // A corpus that lost its lines would compare nothing.
         assertEquals(8, lines.count { it.startsWith("uuid.") })
         assertEquals(6, lines.count { it.startsWith("len.") })
-        assertEquals(2, values("transcript").size)
+        assertEquals(3, values("transcript").size)
         assertEquals(value("len.response").toInt(), bytes("response").size)
         assertEquals(value("len.proof").toInt(), bytes("proof").size)
     }
@@ -150,8 +150,9 @@ class BleHandshakeVectorsTest {
 
     /**
      * The order the corpus records for the Android peripheral when the
-     * challenge comes before the label. TASK-461 owns the behaviour; a fix
-     * there flips both the line and this test.
+     * challenge comes before the label. TASK-461 flipped the line to
+     * `respond`: the Android central up to 0.0.17 sends the label after the
+     * proof.
      */
     @Test
     fun a_challenge_before_the_label_is_what_the_corpus_says() {
@@ -163,5 +164,51 @@ class BleHandshakeVectorsTest {
             is BleChallengeStateMachine.ChallengeOutcome.Reject -> "reject"
         }
         assertEquals(value("android.challenge_first"), seen)
+    }
+
+    /**
+     * TASK-461: both RX-label orders of the corpus, replayed on the Android peripheral
+     * the way `BleRadioManager` drives it: a label-sized RX write asks
+     * `peripheralOnIdWrite` first and is data only when that says no.
+     */
+    @Test
+    fun the_android_peripheral_takes_both_label_orders() {
+        val transcripts = values("transcript")
+        assertEquals(3, transcripts.size)
+        for (line in transcripts) {
+            val (name, steps, outcomes) = line.split(':')
+            val response = bytes("response")
+            val fsm = fsm(response.copyOfRange(0, proofLen), bytes("nonce.central"), bytes("nonce.peripheral"))
+            val addr = "AA:BB:CC:DD:EE:04"
+            val seen = steps.split(',').map { step ->
+                when (step) {
+                    "rx_label" -> if (fsm.peripheralOnIdWrite(addr, bytes("label"))) "label" else "data?"
+                    "challenge" -> when (fsm.peripheralOnChallenge(addr, bytes("nonce.central"))) {
+                        is BleChallengeStateMachine.ChallengeOutcome.Respond -> "respond"
+                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> "reject"
+                    }
+                    "peer_proof" -> when (fsm.peripheralOnPeerProof(addr, bytes("proof"))) {
+                        is BleChallengeStateMachine.AuthResult.Ok -> "authed"
+                        is BleChallengeStateMachine.AuthResult.Reject -> "reject"
+                    }
+                    "rx_data" -> when (fsm.peripheralOnDataChunk(addr)) {
+                        is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> "data"
+                        BleChallengeStateMachine.PeripheralIngestDecision.Drop -> "drop"
+                    }
+                    // A data chunk as long as a label: `BleRadioManager` asks the label
+                    // question first, as it does for every label-sized RX write.
+                    "rx_data_label_len" -> if (fsm.peripheralOnIdWrite(addr, ByteArray(value("len.label").toInt()))) {
+                        "label"
+                    } else {
+                        when (fsm.peripheralOnDataChunk(addr)) {
+                            is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> "data"
+                            BleChallengeStateMachine.PeripheralIngestDecision.Drop -> "drop"
+                        }
+                    }
+                    else -> error("unknown step $step in $name")
+                }
+            }
+            assertEquals(name, outcomes.split(','), seen)
+        }
     }
 }

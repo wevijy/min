@@ -46,6 +46,26 @@ class DiagTreeTest {
         assertEquals(listOf(Triple('I', "app", "kept")), lines)
     }
 
+    /**
+     * TASK-461: a MAC passed as [PseudonymHex] reaches the sink as one hex run (the Rust
+     * scrub then names it with a pseudonym); the same MAC as a string still hides, and so
+     * does anything that is not a MAC.
+     */
+    @Test
+    fun a_mac_pseudonym_passes_as_hex_and_a_raw_mac_does_not() {
+        tree.i(
+            "addr=%s raw=%s bad=%s none=%s",
+            PseudonymHex.ofMac("AA:BB:CC:0D:EE:01"),
+            "AA:BB:CC:0D:EE:01",
+            PseudonymHex.ofMac("not a mac"),
+            PseudonymHex.ofMac(null),
+        )
+        assertEquals(
+            listOf(Triple('I', "app", "addr=aabbcc0dee01 raw=<arg> bad=<arg> none=<arg>")),
+            lines,
+        )
+    }
+
     private enum class Leg {
         BLE,
         TCP {
