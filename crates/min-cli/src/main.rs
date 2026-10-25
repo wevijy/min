@@ -18,6 +18,7 @@
 
 mod card;
 mod chat;
+mod contacts;
 
 use min_identity::ADDRESS_LEN;
 use std::io::IsTerminal;
@@ -188,7 +189,8 @@ enum Command {
         /// or `--tls`: the client trusts it only after that key answers there.
         #[arg(long, requires = "listen")]
         public_endpoint: Option<std::net::SocketAddr>,
-        /// TASK-458: where files pulled from a peer are saved. Lines typed
+        /// TASK-458: where files pulled from a peer are saved: a `card-add`
+        /// contact's up to 16 MiB at once, any other on `/get`. Lines typed
         /// on stdin are sent (`/help` lists the commands).
         #[arg(long, default_value = "min-received")]
         files_dir: PathBuf,
@@ -430,7 +432,7 @@ async fn main() -> Result<()> {
 }
 
 /// `card-add`: the phone becomes a known, PQ-bound address in this node's
-/// store; a running `run` finds it there.
+/// store and a contact (`<name>.contacts`); a running `run` finds both.
 fn card_add(identity_name: &str, link: String) -> Result<()> {
     let link = if link == "-" {
         std::io::read_to_string(std::io::stdin()).context("read the link from stdin")?
@@ -439,8 +441,15 @@ fn card_add(identity_name: &str, link: String) -> Result<()> {
     };
     let store = open_node_store(identity_name)?;
     let bound = card::add_card(&store, &link, min_store::now_ms())?;
+    contacts::remember(
+        &contacts::path_for(&identity_path(identity_name)?),
+        &bound.dest_hash,
+    )?;
     println!("added       : {}", hex::encode(bound.dest_hash));
-    println!("card name   : {} (unverified label)", bound.display_name);
+    println!(
+        "card name   : {} (unverified label)",
+        chat::printable(&bound.display_name)
+    );
     println!(
         "chat        : `/to {}` in `min run`",
         hex::encode(bound.dest_hash)
@@ -460,8 +469,9 @@ async fn run_node_with_chat(
     ctx.events_tx = Some(EventSink::test(events_tx));
     ctx.commands = Some(commands_rx);
     let identity = ctx.identity_name.clone();
+    let contacts = contacts::path_for(&identity_path(&identity)?);
     let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&identity));
-    let chat = chat::Chat::new(commands_tx, open, files_dir);
+    let chat = chat::Chat::new(commands_tx, open, files_dir, contacts);
     chat.start().await?;
     println!("chat: type a line to send it, /help for commands");
     let chat = tokio::spawn(chat::run(chat, events_rx, chat::stdin_lines(), |line| {

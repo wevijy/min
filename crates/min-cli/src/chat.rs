@@ -8,6 +8,12 @@
 //! (the peer pulls the sealed file from this node), `SendVoice`, and the
 //! pull of a referenced file. This module only types the commands and reads
 //! the events.
+//!
+//! What a peer sends is not trusted to be shown or kept as is: its text is
+//! printed with terminal control characters escaped ([`printable`]); only a
+//! contact (`card-add`, [`crate::contacts`]) whose message verified becomes
+//! the peer by writing first, and only a contact's files are saved without
+//! `/get` — up to the phone's auto-download threshold.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +23,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use min_identity::ADDRESS_LEN;
 use min_node::events::FileTransferStatus;
-use min_node::file_policy::{FileLimits, INLINE_MAX_BYTES};
+use min_node::file_policy::{FileLimits, DEFAULT_AUTO_DOWNLOAD_BYTES, INLINE_MAX_BYTES};
 use min_node::{NodeCommand, NodeEvent, SendStatus};
 use min_store::files::FILE_READ_MAX;
 use tokio::sync::mpsc;
@@ -36,17 +42,44 @@ text            send to the current peer
 /to <address>   talk to this address (48 hex)
 /file <path>    send a file (the peer pulls it; video of any size)
 /voice <path>   send a voice note (an .ogg Opus file, as the phone records)
+/get <file id>  download a file that was offered, not taken at once
 /help           this list";
 
-/// The limits this peer runs with: every file up to the node's download
-/// cap is pulled at once, however slow — nobody is there to tap.
+/// A contact's file up to this size is downloaded without `/get`: the
+/// phone's own default threshold.
+pub(crate) const CONTACT_AUTO_DOWNLOAD_BYTES: u64 = DEFAULT_AUTO_DOWNLOAD_BYTES;
+
+/// The limits this peer runs with: the node downloads nothing by itself —
+/// the chat decides per sender ([`Chat::event`]) and taps for it. The cap
+/// on one file stays the phone's.
 pub(crate) fn cli_file_limits() -> FileLimits {
-    let limits = FileLimits::default();
     FileLimits {
-        auto_download_bytes: limits.max_download_bytes,
-        slow_eta_secs: u64::MAX,
-        ..limits
+        auto_download_bytes: 0,
+        ..FileLimits::default()
     }
+}
+
+/// A peer's text as it may reach the terminal: control characters (C0 but
+/// newline and tab, DEL, C1 with CSI `U+009B`) and the bidi overrides are
+/// escaped, so a message cannot move the cursor, clear the screen or
+/// reorder what is shown; a line it starts is indented, so it cannot pass
+/// for a line of the chat.
+pub(crate) fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\n  "),
+            '\t' => out.push('\t'),
+            c if is_display_control(c) => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What [`printable`] escapes and a saved file's name replaces.
+fn is_display_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Bytes per second of one pull, from the first report of it.
@@ -77,6 +110,8 @@ pub(crate) struct Chat {
     commands: mpsc::Sender<NodeCommand>,
     open_store: StoreOpener,
     files_dir: PathBuf,
+    /// The `card-add` contacts file ([`crate::contacts`]).
+    contacts: PathBuf,
     peer: Option<[u8; ADDRESS_LEN]>,
     /// Pulls of a peer's file by this node.
     pulls: HashMap<FileId, Meter>,
@@ -90,11 +125,13 @@ impl Chat {
         commands: mpsc::Sender<NodeCommand>,
         open_store: StoreOpener,
         files_dir: PathBuf,
+        contacts: PathBuf,
     ) -> Self {
         Self {
             commands,
             open_store,
             files_dir,
+            contacts,
             peer: None,
             pulls: HashMap::new(),
             served: HashMap::new(),
@@ -122,6 +159,36 @@ impl Chat {
         format!("cli-chat-{}-{}", std::process::id(), self.sent)
     }
 
+    /// Tap for `file_id`: the pull runs, however slow.
+    async fn download(&self, file_id: FileId) -> Result<()> {
+        self.command(NodeCommand::FileDownload {
+            file_id,
+            accept_slow: true,
+        })
+        .await
+    }
+
+    async fn is_contact(&self, address: [u8; ADDRESS_LEN]) -> Result<bool> {
+        let path = self.contacts.clone();
+        let contacts = tokio::task::spawn_blocking(move || crate::contacts::load(&path))
+            .await
+            .context("contacts task")??;
+        Ok(contacts.contains(&address))
+    }
+
+    /// Size and name of a file a message referred to, as recorded.
+    async fn offered(&self, file_id: FileId) -> Result<(u64, String)> {
+        let open = self.open_store.clone();
+        let info = tokio::task::spawn_blocking(move || -> Result<_> {
+            open()?
+                .file_info(&file_id)?
+                .context("the offered file is not recorded")
+        })
+        .await
+        .context("file info task")??;
+        Ok((info.size, info.name))
+    }
+
     fn peer(&self) -> Result<[u8; ADDRESS_LEN]> {
         self.peer
             .context("no peer yet: `/to <address>`, or wait for a message")
@@ -141,6 +208,11 @@ impl Chat {
                 Ok(vec![format!("talking to {}", hex::encode(peer))])
             }
             "/file" => self.send_file(Path::new(arg)).await,
+            "/get" => {
+                let file_id = parse_file_id(arg)?;
+                self.download(file_id).await?;
+                Ok(vec![format!("pulling file {}", hex::encode(&file_id[..8]))])
+            }
             "/voice" => self.send_voice(Path::new(arg)).await,
             v if v.starts_with('/') => anyhow::bail!("unknown command {v}; /help lists them"),
             _ => {
@@ -284,35 +356,61 @@ impl Chat {
         voice: bool,
     ) -> Result<Vec<String>> {
         let mut out = Vec::new();
-        if self.peer.is_none() {
+        // An unverified message names any address it likes: it is nobody's.
+        let contact = verified && self.is_contact(from).await?;
+        if self.peer.is_none() && contact {
             self.peer = Some(from);
             out.push(format!("talking to {} (/to changes it)", hex::encode(from)));
         }
-        let mark = if verified { "" } else { " (unverified)" };
+        let mark = match (verified, contact) {
+            (false, _) => " (unverified)",
+            (true, false) => " (not a contact)",
+            (true, true) => "",
+        };
         let who = hex::encode(&from[..4]);
         if !content.is_empty() {
             out.push(format!(
                 "← {who}{mark}: {}",
-                String::from_utf8_lossy(&content)
+                printable(&String::from_utf8_lossy(&content))
             ));
         }
         let inline = image
             .map(|(kind, bytes)| (format!("image.{kind}"), bytes))
             .into_iter()
             .chain(files);
+        let kind = if voice { "voice" } else { "attachment" };
         for (name, bytes) in inline {
+            if !contact {
+                out.push(format!(
+                    "← {who}{mark}: {kind} {} ({} B) not saved: not a contact",
+                    printable(&name),
+                    bytes.len()
+                ));
+                continue;
+            }
             let dir = self.files_dir.clone();
             let saved = tokio::task::spawn_blocking(move || save_bytes(&dir, &name, &bytes))
                 .await
                 .context("save task")??;
-            let kind = if voice { "voice" } else { "attachment" };
             out.push(format!("← {who}{mark}: {kind} saved {}", saved.display()));
         }
         if let Some(file_id) = file_id {
-            out.push(format!(
-                "← {who}{mark}: file {} offered, pulling",
-                hex::encode(&file_id[..8])
-            ));
+            let (size, name) = self.offered(file_id).await?;
+            let (short, name) = (hex::encode(&file_id[..8]), printable(&name));
+            if contact && size <= CONTACT_AUTO_DOWNLOAD_BYTES {
+                self.download(file_id).await?;
+                out.push(format!(
+                    "← {who}{mark}: file {short} {name} ({size} B) offered, pulling"
+                ));
+            } else {
+                out.push(format!(
+                    "← {who}{mark}: file {short} {name} ({size} B) offered: /get {} to download",
+                    hex::encode(file_id)
+                ));
+            }
+        }
+        if !contact && self.peer != Some(from) {
+            out.push(format!("  from {}: /to it to reply", hex::encode(from)));
         }
         Ok(out)
     }
@@ -341,14 +439,14 @@ impl Chat {
                 );
                 Ok(Vec::new())
             }
-            FileTransferStatus::AskToDownload | FileTransferStatus::AskSlow { .. } => {
-                self.command(NodeCommand::FileDownload {
-                    file_id,
-                    accept_slow: true,
-                })
-                .await?;
-                Ok(Vec::new())
-            }
+            // The message's line already said whether it is pulled or how
+            // to pull it; the node asks of every file, it downloads none
+            // by itself.
+            FileTransferStatus::AskToDownload => Ok(Vec::new()),
+            FileTransferStatus::AskSlow { eta_secs } => Ok(vec![format!(
+                "file {short} is slow (about {eta_secs} s left): /get {} to go on",
+                hex::encode(file_id)
+            )]),
             FileTransferStatus::Queued { .. } => Ok(Vec::new()),
             FileTransferStatus::Waiting { retry_in_secs } => {
                 info!(file = %short, retry_in_secs, "pull waits for the peer");
@@ -405,6 +503,18 @@ fn parse_address(raw: &str) -> Result<[u8; ADDRESS_LEN]> {
     })
 }
 
+/// A file id typed after `/get`, as the offer line prints it.
+fn parse_file_id(raw: &str) -> Result<FileId> {
+    let bytes = hex::decode(raw).context("the file id is not hex")?;
+    FileId::try_from(bytes.as_slice()).map_err(|_| {
+        anyhow::anyhow!(
+            "the file id is {} hex, got {}",
+            min_lxmf::FILE_REF_ID_LEN * 2,
+            raw.len()
+        )
+    })
+}
+
 /// The last component of a path, which is all a peer is told.
 fn file_name_of(path: &Path) -> String {
     path.file_name()
@@ -455,10 +565,14 @@ pub(crate) fn import_file(open: &StoreOpener, src: &Path) -> Result<(FileId, u64
     Ok((sealed.file_id, sealed.size))
 }
 
-/// A path in `dir` for `name` that is not taken: the name's last component
-/// only, a number added before the extension if needed.
+/// A path in `dir` for a peer's `name` that is not taken: the name's last
+/// component only, control characters replaced, a number added before the
+/// extension if needed.
 fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let name = file_name_of(Path::new(name));
+    let name: String = file_name_of(Path::new(name))
+        .chars()
+        .map(|c| if is_display_control(c) { '_' } else { c })
+        .collect();
     let candidate = dir.join(&name);
     if !candidate.exists() {
         return candidate;

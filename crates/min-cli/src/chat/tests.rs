@@ -49,11 +49,172 @@ fn meter_counts_bytes_since_its_start() {
     );
 }
 
+/// The node asks of every file; the chat taps per sender. The cap on one
+/// file is the phone's.
 #[test]
-fn the_cli_pulls_every_file_at_once_however_slow() {
+fn the_node_downloads_nothing_by_itself() {
     let limits = cli_file_limits();
-    assert_eq!(limits.auto_download_bytes, limits.max_download_bytes);
-    assert_eq!(limits.slow_eta_secs, u64::MAX);
+    assert_eq!(limits.auto_download_bytes, 0);
+    assert_eq!(
+        limits.max_download_bytes,
+        FileLimits::default().max_download_bytes
+    );
+}
+
+#[test]
+fn a_peers_text_cannot_drive_the_terminal() {
+    assert_eq!(
+        printable("a\x1b[2Jb\u{9b}31mc\x07\x7f\u{202e}d"),
+        "a\\u{1b}[2Jb\\u{9b}31mc\\u{7}\\u{7f}\\u{202e}d"
+    );
+    assert_eq!(
+        printable("one\n\ttwo"),
+        "one\n  \ttwo",
+        "a new line is indented"
+    );
+    assert_eq!(printable("Привет 👋"), "Привет 👋");
+    let dir = scratch_dir("disk-name");
+    assert_eq!(free_path(&dir, "a\x1b[2J.mp4"), dir.join("a_[2J.mp4"));
+}
+
+/// A chat over a store on disk, with `contact` as its one `card-add`
+/// contact, and the commands it sends.
+fn chat_with_contact(
+    test: &str,
+    contact: [u8; ADDRESS_LEN],
+) -> (Chat, mpsc::Receiver<NodeCommand>, PathBuf) {
+    let dir = scratch_dir(test);
+    let db = dir.join("pc.db");
+    Store::open(&db, None).unwrap();
+    let contacts = dir.join("desk.contacts");
+    crate::contacts::remember(&contacts, &contact).unwrap();
+    let open: StoreOpener = Arc::new(move || Ok(Store::open(&db, None)?));
+    let (tx, rx) = mpsc::channel(8);
+    let files_dir = dir.join("received");
+    let chat = Chat::new(tx, open, files_dir.clone(), contacts);
+    (chat, rx, files_dir)
+}
+
+/// A file a message referred to, recorded as the node records it, of the
+/// `size` the reference states.
+fn offered_file(chat: &Chat, size: u64) -> FileId {
+    let store = (chat.open_store)().unwrap();
+    let mut sealed =
+        min_store::files::seal_into_dir(&store.files_dir().unwrap(), &b"offer"[..]).unwrap();
+    sealed.size = size;
+    store
+        .file_insert(&sealed, "clip\x1b[2J.mp4", "video/mp4", 1)
+        .unwrap();
+    sealed.file_id
+}
+
+fn message(
+    from: [u8; ADDRESS_LEN],
+    verified: bool,
+    text: &str,
+    files: Vec<(String, Vec<u8>)>,
+    file_id: Option<FileId>,
+) -> NodeEvent {
+    NodeEvent::LxmfReceived {
+        source_hash: from,
+        timestamp: 0.0,
+        title: Vec::new(),
+        content: text.as_bytes().to_vec(),
+        verified,
+        reply_quote: None,
+        reply_to: None,
+        image: None,
+        files,
+        file_id,
+        voice: false,
+        resource_rhash_hex: None,
+        via_relay: false,
+    }
+}
+
+fn taps(rx: &mut mpsc::Receiver<NodeCommand>) -> Vec<FileId> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|c| match c {
+            NodeCommand::FileDownload { file_id, .. } => Some(file_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A stranger's message is shown, escaped, with how to answer it; the
+/// stranger does not become the peer, and neither its inline attachment
+/// nor its file is saved without `/get`. A message that names the contact's
+/// address but did not verify is a stranger's too.
+#[tokio::test]
+async fn a_stranger_neither_takes_the_chat_nor_gets_a_file_saved() {
+    let (contact, stranger) = ([0xC0; ADDRESS_LEN], [0x5E; ADDRESS_LEN]);
+    let (mut chat, mut rx, files_dir) = chat_with_contact("stranger", contact);
+    let file = offered_file(&chat, 1_000);
+    let attachment = vec![("note.txt".to_string(), b"x".to_vec())];
+
+    for (from, verified) in [(stranger, true), (contact, false)] {
+        let lines = chat
+            .event(message(
+                from,
+                verified,
+                "hi\x1b[2J",
+                attachment.clone(),
+                Some(file),
+            ))
+            .await
+            .unwrap();
+        let all = lines.join("\n");
+        assert!(!all.contains('\x1b'), "{all}");
+        assert!(all.contains("hi\\u{1b}[2J"), "{all}");
+        assert!(all.contains("not saved"), "{all}");
+        assert!(
+            all.contains(&format!("/get {}", hex::encode(file))),
+            "{all}"
+        );
+        assert!(
+            all.contains(&format!("from {}: /to", hex::encode(from))),
+            "{all}"
+        );
+        assert_eq!(chat.peer, None, "{all}");
+        assert_eq!(taps(&mut rx), Vec::<FileId>::new(), "{all}");
+        assert!(!files_dir.exists(), "{all}");
+    }
+
+    // `/get` is the user's tap.
+    chat.input(&format!("/get {}", hex::encode(file)))
+        .await
+        .unwrap();
+    assert_eq!(taps(&mut rx), vec![file]);
+}
+
+/// A contact's verified message makes it the peer; its file up to the
+/// phone's threshold is pulled at once, one over it waits for `/get`.
+#[tokio::test]
+async fn a_contacts_file_is_pulled_up_to_the_phones_threshold() {
+    let contact = [0xC0; ADDRESS_LEN];
+    let (mut chat, mut rx, files_dir) = chat_with_contact("contact", contact);
+    let small = offered_file(&chat, CONTACT_AUTO_DOWNLOAD_BYTES);
+    let big = offered_file(&chat, CONTACT_AUTO_DOWNLOAD_BYTES + 1);
+    let attachment = vec![("note.txt".to_string(), b"x".to_vec())];
+
+    let lines = chat
+        .event(message(contact, true, "hi", attachment, Some(small)))
+        .await
+        .unwrap();
+    assert_eq!(chat.peer, Some(contact), "{lines:?}");
+    assert_eq!(taps(&mut rx), vec![small]);
+    assert_eq!(std::fs::read(files_dir.join("note.txt")).unwrap(), b"x");
+    assert!(!lines.join("\n").contains("/to it"), "{lines:?}");
+
+    let lines = chat
+        .event(message(contact, true, "", Vec::new(), Some(big)))
+        .await
+        .unwrap();
+    assert!(
+        lines[0].contains(&format!("/get {}", hex::encode(big))),
+        "{lines:?}"
+    );
+    assert_eq!(taps(&mut rx), Vec::<FileId>::new());
 }
 
 #[test]
@@ -78,10 +239,12 @@ fn a_saved_file_never_overwrites_and_keeps_only_its_name() {
 async fn input_without_a_peer_or_with_a_bad_address_is_refused() {
     let (tx, mut rx) = mpsc::channel(4);
     let open: StoreOpener = Arc::new(|| Ok(Store::open_in_memory()?));
-    let mut chat = Chat::new(tx, open, scratch_dir("refused"));
+    let dir = scratch_dir("refused");
+    let mut chat = Chat::new(tx, open, dir.join("received"), dir.join("desk.contacts"));
     let err = chat.input("hello").await.unwrap_err().to_string();
     assert!(err.contains("/to"), "{err}");
     assert!(chat.input("/to abcd").await.is_err());
+    assert!(chat.input("/get abcd").await.is_err());
     assert!(chat.input("/frobnicate").await.is_err());
     assert!(rx.try_recv().is_err(), "nothing was sent");
 }
@@ -169,10 +332,11 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
     assert_eq!(on_phone.dest_hash, pc_dest);
     let on_pc = crate::card::add_card(&pc_store, &phone_link, now_ms).unwrap();
     assert_eq!(on_pc.dest_hash, phone_dest);
+    let contacts = dir.join("desk.contacts");
+    crate::contacts::remember(&contacts, &on_pc.dest_hash).unwrap();
 
     // The phone's video, imported as `file_import_fd` does. Over the
-    // default auto-download threshold, so the pull starts only because the
-    // CLI downloads without a tap.
+    // phone's auto-download threshold, so the CLI pulls it on `/get`.
     let video_len =
         usize::try_from(min_node::file_policy::DEFAULT_AUTO_DOWNLOAD_BYTES).unwrap() + 12_345;
     let video = content(0x458, video_len);
@@ -207,7 +371,7 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
     ));
     let open_db = pc_db.clone();
     let open: StoreOpener = Arc::new(move || Ok(Store::open(&open_db, None)?));
-    let chat = Chat::new(pc_cmd_tx, open, files_dir.clone());
+    let chat = Chat::new(pc_cmd_tx, open, files_dir.clone(), contacts);
     chat.start().await.unwrap();
     let (typed_tx, typed_rx) = mpsc::channel(16);
     let (lines_tx, mut lines) = mpsc::unbounded_channel();
@@ -282,7 +446,7 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
         .await;
     assert_eq!(reply, (b"hello phone".to_vec(), true));
 
-    // 4. The phone's video: the CLI pulls it at once and saves it.
+    // 4. The phone's video: offered, pulled on `/get`, saved.
     ph.commands
         .send(NodeCommand::SendFile {
             send_id: "ph-file".into(),
@@ -295,6 +459,14 @@ async fn the_cli_and_a_phone_swap_cards_then_text_and_files() {
         })
         .await
         .unwrap();
+    let offer = cli_line(&mut lines, "/get ").await;
+    let get = offer
+        .split_once("offered: ")
+        .unwrap()
+        .1
+        .trim_end_matches(" to download");
+    assert_eq!(get, format!("/get {}", hex::encode(sealed.file_id)));
+    typed_tx.send(get.to_owned()).await.unwrap();
     let saved = cli_line(&mut lines, "file saved").await;
     assert!(
         saved.contains("B/s"),
