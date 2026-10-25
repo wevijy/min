@@ -60,6 +60,8 @@ import org.min.android.security.NodeAnchorFile
 import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.diag.DiagJournal
+import org.min.android.diag.DiagLineGate
+import org.min.android.diag.DiagState
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -318,6 +320,8 @@ class MinService : Service() {
         device: String?,
         tcpPeers: List<TcpPeer>,
     ) = transportMutex.withLock {
+        // TASK-464: what was asked and what came up, for the bug report.
+        Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpPeers.size, device != null)
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
@@ -353,6 +357,7 @@ class MinService : Service() {
             transportUp = true
         }
         // else off: we stay stopped
+        Timber.i("transport applied up=%b wifi=%b ble=%b", transportUp, effectiveWifi, ble)
         // PROD-ANDROID-FGS: the FGS type = active work (BLE ⇒ +connectedDevice).
         updateForegroundType(ble)
         // FT-net4 bug-2/7: re-push the "Background delivery" toggle after the (re)start
@@ -398,11 +403,16 @@ class MinService : Service() {
     ) {
         // TASK-428: a start that revived a stopped instance waits for its stop.
         reviveJob?.join()
+        // TASK-464 bug 3: the node's first lines come from Rust and do not
+        // wait for the journal; the start waits for it instead, bounded.
+        DiagJournal.awaitStarted(JOURNAL_WAIT_MS)
         try {
             applyTransport(identity, wifi, ble, device, tcpPeersOf(tcpNodes))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // TASK-464: the journal takes the exception's class, never its text.
+            Timber.w(e, "transport start refused")
             transportErrorFanout.emit(e.message ?: "connecting to the node failed")
             throw e
         }
@@ -410,6 +420,7 @@ class MinService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
         val idle = getString(R.string.svc_notif_idle)
@@ -505,18 +516,40 @@ class MinService : Service() {
     /**
      * TASK-361: the node counters into the bug-report journal, once a
      * minute and only when they moved, so an idle phone does not fill it.
+     * TASK-464: the same for the phone's state ([DiagState]), first at once:
+     * the service start, a permission or battery exemption change and a
+     * new journal each get a line.
      */
     private suspend fun diagMetricsLoop() {
-        var last: String? = null
+        val gate = DiagLineGate()
+        val stateGate = DiagLineGate()
         while (scope.isActive) {
+            runCatching {
+                val state = diagState()
+                if (stateGate.pass(state.key, DiagJournal.generation())) state.note()
+            }
             delay(DIAG_METRICS_INTERVAL_MS)
             val line = runCatching { DiagJournal.metricsLine(MinApp.from(this).nodeApi.metrics()) }
                 .getOrNull()
-            if (line != null && line != last) {
+            if (line != null && gate.pass(line, DiagJournal.generation())) {
                 runCatching { diagNote("I", "metrics", line) }
-                last = line
             }
         }
+    }
+
+    /** TASK-464: the state the journal's `state` line reports. */
+    private fun diagState(): DiagState {
+        val app = MinApp.from(this)
+        return DiagState.of(
+            wifi = app.wifiOn,
+            ble = app.bleOn,
+            tcp = if (app.tcpOn) app.activeNodes.size else 0,
+            up = transportUp,
+            radio = bleRadio != null,
+            blocker = bleBlocker(this),
+            batteryExempt = isBatteryExempt(this),
+            links = peers.flow.value,
+        )
     }
 
     /**
@@ -647,7 +680,10 @@ class MinService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val identity = MinApp.from(this).activeIdentity
-        if (intent?.action != ACTION_STOP && stopGate.start()) revive()
+        val revived = intent?.action != ACTION_STOP && stopGate.start()
+        // TASK-464: a null intent is a sticky restart after a kill.
+        Timber.i("MinService start %s id=%d flags=%d revived=%b identity=%b", startKind(intent), startId, flags, revived, identity != null)
+        if (revived) revive()
         when (intent?.action) {
             ACTION_START_LISTEN -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
@@ -751,6 +787,10 @@ class MinService : Service() {
                 // reapply after a service restart runs the same fail-closed check.
                 val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
                 val wanted = wifi || ble || tcpNodes.isNotEmpty()
+                if (!wanted || identity == null || transportArmed || transportUp) {
+                    // TASK-464: why an actionless start brought nothing up.
+                    Timber.i("transport reapply skipped wanted=%b identity=%b armed=%b up=%b", wanted, identity != null, transportArmed, transportUp)
+                }
                 if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
@@ -804,6 +844,7 @@ class MinService : Service() {
         // with a hard timeout << budget (not an unbounded runBlocking). On ACTION_STOP
         // shutdown() has already run — shuttingDown makes this a no-op. nodeApi is app-scoped
         // (decision A) — NOT destroy().
+        Timber.i("MinService destroyed transport_up=%b", transportUp)
         runBlocking { withTimeoutOrNull(2_500) { shutdown() } }
         networkCallback?.let { cb ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
@@ -959,6 +1000,22 @@ class MinService : Service() {
         internal fun backoffDelayMs(attempt: Int): Long =
             minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
+
+        /** TASK-464: the most a transport start waits for the journal to open. */
+        private const val JOURNAL_WAIT_MS = 3_000L
+
+        /** TASK-464: what started the service, as a journal label. */
+        internal enum class StartKind { STICKY_RESTART, LISTEN, CLIENT, BLE, SET_TRANSPORT, STOP, REAPPLY }
+
+        internal fun startKind(intent: Intent?): StartKind = when (intent?.action) {
+            null -> if (intent == null) StartKind.STICKY_RESTART else StartKind.REAPPLY
+            ACTION_START_LISTEN -> StartKind.LISTEN
+            ACTION_START_CLIENT -> StartKind.CLIENT
+            ACTION_START_BLE -> StartKind.BLE
+            ACTION_SET_TRANSPORT -> StartKind.SET_TRANSPORT
+            ACTION_STOP -> StartKind.STOP
+            else -> StartKind.REAPPLY
+        }
         private const val MSGR_NOTIF_ID = 2
         private const val ASPECT = "delivery"
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"

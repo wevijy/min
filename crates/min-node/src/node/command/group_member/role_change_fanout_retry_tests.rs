@@ -144,6 +144,7 @@ async fn promote_bob_to_admin(s: &mut Scene) {
             path_answer_rl: IncomingPerSourceLimiter::new(),
             announce_app_data: Vec::new(),
             neighbour_announces: Default::default(),
+            diag: Default::default(),
         },
         nonce_tracker: crate::nonce_cache::NonceTracker::new(),
         bundles: crate::node::BundleState {

@@ -6,7 +6,9 @@
 //! - a hex run that looks like an address or a hash becomes a pseudonym;
 //! - IPv4 and IPv6 addresses become `<ip4>` / `<ip6>`, MAC addresses `<mac>`;
 //! - a double-quoted span becomes `<q>`: `Debug` of a string quotes it, so this
-//!   is where a name or a path inside an error lands.
+//!   is where a name or a path inside an error lands;
+//! - a bracketed list of decimal bytes becomes `<bytes>`: the derived `Debug`
+//!   of `[u8; N]` or `Vec<u8>` prints a key or an address that way (TASK-464).
 //!
 //! Everything else is kept: words, small numbers, ports, punctuation.
 
@@ -18,11 +20,25 @@ const HEX_ALWAYS: usize = 12;
 /// `deadbeef` is a hash prefix, `12345678` is a count.
 const HEX_WITH_LETTER: usize = 8;
 
+/// A list of this many decimal bytes is bytes, not a pair of ports: the
+/// shortest identifier the node logs is longer, and `[a, b]` stays legible.
+const BYTE_LIST_MIN: usize = 4;
+
+/// What a byte list becomes.
+const BYTES: &str = "<bytes>";
+
 /// Scrub `text`, naming hex identifiers with `pseudonym`.
 pub(crate) fn scrub(text: &str, pseudonym: &dyn Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        if c == '[' {
+            if let Some(len) = byte_list_len(rest) {
+                out.push_str(BYTES);
+                rest = &rest[len..];
+                continue;
+            }
+        }
         if c == '"' {
             match rest[1..].find('"') {
                 Some(end) => {
@@ -48,6 +64,18 @@ pub(crate) fn scrub(text: &str, pseudonym: &dyn Fn(&str) -> String) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+/// The length of the `[n, n, …]` list of at least [`BYTE_LIST_MIN`] values
+/// up to 255 that `s` starts with, or `None`.
+fn byte_list_len(s: &str) -> Option<usize> {
+    let end = s.find(']')?;
+    let items: Vec<&str> = s[1..end].split(',').map(str::trim).collect();
+    let bytes = items.len() >= BYTE_LIST_MIN
+        && items.iter().all(|i| {
+            !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()) && i.parse::<u8>().is_ok()
+        });
+    bytes.then_some(end + 1)
 }
 
 fn is_token_char(c: char) -> bool {

@@ -12,6 +12,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.BuildConfig
 import org.min.android.security.sealedContactPrefs
 import org.min.android.store.ContactPrefs
@@ -30,8 +33,10 @@ import uniffi.min_ffi.diagStop
  *
  * The app owns two values the journal runs on: a 32-byte secret that names
  * the pseudonyms, sealed in prefs by the Keystore, and the journal's start
- * time. Both are replaced, and the journal deleted, after every report that
- * leaves the phone, so two reports from one phone do not link.
+ * time. Both are replaced, and the journal deleted, when the user clears it
+ * on the About screen ([rotate]); until then two reports from one phone share
+ * their pseudonyms (TASK-464, decision 2026-10-25: sharing no longer
+ * clears it).
  *
  * Every call here does Keystore or file I/O: call it off the main thread.
  */
@@ -55,13 +60,54 @@ object DiagJournal {
 
     private val planted = AtomicBoolean(false)
 
+    /** TASK-464: how many journals this process started; see [generation]. */
+    private val started = AtomicLong(0)
+
+    /** Which journal of this process is running; grows on every start and rotation. */
+    fun generation(): Long = started.get()
+
+    /** TASK-464 bug 3: lines logged before the first start wait here. */
+    private const val EARLY_MAX = 256
+    private val early = EarlyLines(EARLY_MAX) { level, tag, text -> diagNote(level.toString(), tag, text) }
+
+    /** Completed when the first start attempt of this process has ended. */
+    private val firstStart = CompletableDeferred<Unit>()
+
+    /**
+     * Plant the journal's Timber tree now, on the main thread at app start;
+     * its lines wait in [early] until [start] opens the journal.
+     */
+    fun plant() {
+        if (planted.compareAndSet(false, true)) Timber.plant(DiagTree(early::note))
+    }
+
+    /**
+     * Wait, at most [timeoutMs], for the first start attempt to end, so the
+     * node's own lines (written from Rust, which does not wait) land in it.
+     */
+    suspend fun awaitStarted(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs) { firstStart.await() }
+    }
+
     fun dir(context: Context): File = File(context.filesDir, DIR).apply { mkdirs() }
 
     fun isEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_ENABLED, true)
 
     /** Start the journal if it is on; a no-op otherwise. */
     fun start(context: Context, prefs: SharedPreferences) {
-        if (!isEnabled(prefs)) return
+        try {
+            if (open(context, prefs)) {
+                plant()
+                early.open()
+            }
+        } finally {
+            firstStart.complete(Unit)
+        }
+    }
+
+    /** Whether the journal is now running. */
+    private fun open(context: Context, prefs: SharedPreferences): Boolean {
+        if (!isEnabled(prefs)) return false
         val sealed = sealedContactPrefs(prefs)
         var secret = sealed.getString(KEY_SECRET)
             ?.let { Base64.decode(it, Base64.NO_WRAP) }
@@ -80,9 +126,8 @@ object DiagJournal {
         } finally {
             secret.fill(0)
         }
-        if (planted.compareAndSet(false, true)) {
-            Timber.plant(DiagTree { level, tag, text -> diagNote(level.toString(), tag, text) })
-        }
+        started.incrementAndGet()
+        return true
     }
 
     /** Turn the journal on or off; off deletes it and its secret. */
@@ -96,7 +141,7 @@ object DiagJournal {
         }
     }
 
-    /** After a report left: a new journal under a new secret. */
+    /** The Clear button: a new journal under a new secret and start time. */
     fun rotate(context: Context, prefs: SharedPreferences) {
         forget(context, prefs)
         start(context, prefs)
@@ -133,20 +178,40 @@ object DiagJournal {
      * [metrics]. The model only — no serial, ANDROID_ID or IMEI (our
      * decision 2026-10-15). The journal's start is a date without the hour;
      * its lines carry offsets from it.
+     *
+     * TASK-464: the span of [journal]'s offsets and where the report itself
+     * stands on that scale, so a reader sees how much time the lines cover
+     * and how stale the last one is; and the process uptime, since the node
+     * counters count from the process start, not from the journal's.
      */
-    fun header(prefs: SharedPreferences, metrics: String?, paired: Boolean = false): String {
+    fun header(
+        prefs: SharedPreferences,
+        metrics: String?,
+        paired: Boolean = false,
+        journal: String = "",
+        uptimeMs: Long? = null,
+    ): String {
         val epochMs = prefs.getLong(KEY_EPOCH, 0L)
         val since = if (epochMs > 0L) utcDate(epochMs) else "-"
+        val offsets = lineOffsets(journal)
+        val nowMs = if (epochMs > 0L) (System.currentTimeMillis() - epochMs).coerceAtLeast(0L) else null
         return buildString {
             append("Min bug report\n")
             append("app: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) build ${BuildConfig.GIT_SHA}\n")
             append("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
             append("device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
             append("journal since: $since UTC; a line starts with ms since then\n")
+            val span = if (offsets.isEmpty()) "no lines" else "${offsets.first()}..${offsets.last()} ms, ${offsets.size} lines"
+            append("journal span: $span; report at ${nowMs ?: "-"} ms\n")
             if (paired) append("pair report: a #name is the same peer in the other side's report\n")
+            if (uptimeMs != null) append("process uptime: $uptimeMs ms; the counters below count from the process start\n")
             if (metrics != null) append(metrics).append('\n')
         }
     }
+
+    /** The leading offsets of [journal]'s lines, in file order. */
+    internal fun lineOffsets(journal: String): List<Long> =
+        journal.lineSequence().mapNotNull { it.substringBefore(' ').toLongOrNull() }.toList()
 
     private fun utcDate(ms: Long): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)

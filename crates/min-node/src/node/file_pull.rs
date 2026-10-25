@@ -638,8 +638,27 @@ pub(super) async fn on_answer<T: Transport>(
                 let _ = state
                     .store
                     .file_transfer_set(&file_id, TransferState::Done, now_ms);
+                // TASK-464: what this Link carried and how long it took; a
+                // pull resumed from an earlier Link counts only its own part.
+                let pull = state.file_pulls.get(&link_id);
+                let from_holder = pull.is_some_and(|p| p.from_holder);
+                let (link_ms, link_bytes) = pull
+                    .and_then(|p| p.rate_from)
+                    .map(|(from, bytes)| {
+                        let ms = now.saturating_duration_since(from).as_millis() as u64;
+                        (ms, bytes)
+                    })
+                    .unwrap_or_default();
                 state.file_pulls.end(&link_id, None);
-                info!(file_id = %hex::encode(file_id), "TASK-333: file pulled whole");
+                info!(
+                    file_id = %hex::encode(file_id),
+                    bytes = row.size,
+                    segments = fp::segment_count(row.size, row.chunk_len),
+                    elapsed_ms = link_ms,
+                    link_bytes,
+                    from_holder,
+                    "TASK-333: file pulled whole"
+                );
                 note(events_tx, file_id, FileTransferStatus::Done);
                 send_file_got(me, clock, transport, events_tx, state, row.peer, file_id).await;
                 return;

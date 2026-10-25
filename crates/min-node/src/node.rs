@@ -48,6 +48,7 @@ use crate::resource_session::{is_resource_context, ResourceLinkContext};
 use min_packet::ProofKind;
 use min_ratchet::pq_bundle::PqBundleWant;
 
+mod announce_diag;
 mod app_recv;
 mod bundle_relay;
 mod bundle_wait;
@@ -1215,6 +1216,7 @@ pub async fn node_loop<T: Transport>(
             path_answer_rl,
             announce_app_data,
             neighbour_announces: neighbour_announce::NeighbourAnnounces::default(),
+            diag: announce_diag::AnnounceDiag::default(),
         },
         nonce_tracker,
         bundles: BundleState {

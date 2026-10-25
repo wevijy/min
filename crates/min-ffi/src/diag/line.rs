@@ -21,9 +21,13 @@ use super::scrub::{is_hex_identifier, scrub};
 /// reason, an outcome. They are kept after [`scrub`]; a field outside this
 /// list is a value, and a value that is not a number or an identifier is
 /// dropped.
+///
+/// TASK-464: `event`, `code`, `leg` and `why` carry labels — a node event's
+/// variant name, a verdict byte as `0x..`, a client leg's name, a fixed
+/// explanation — and reached the journal as `<str>`.
 const TEXT_FIELDS: &[&str] = &[
     "error", "err", "reason", "outcome", "kind", "status", "state", "mode", "timeout", "ifname",
-    "peer", "addr", "phase", "cause", "verdict",
+    "peer", "addr", "phase", "cause", "verdict", "event", "code", "leg", "why",
 ];
 
 /// Longest line the journal writes, in bytes; the rest is cut at a char

@@ -46,6 +46,19 @@ class DiagTreeTest {
         assertEquals(listOf(Triple('I', "app", "kept")), lines)
     }
 
+    private enum class Leg {
+        BLE,
+        TCP {
+            override fun toString() = "Alice"
+        },
+    }
+
+    @Test
+    fun an_enum_leaves_its_name_and_null_reads_null() {
+        tree.i("leg %s then %s, peer %s, data %s", Leg.BLE, Leg.TCP, null, "Alice")
+        assertEquals(listOf(Triple('I', "app", "leg BLE then TCP, peer null, data <arg>")), lines)
+    }
+
     @Test
     fun a_template_that_wants_a_string_where_a_number_was_hidden_is_kept_bare() {
         tree.i("hash %x", "Alice")

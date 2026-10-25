@@ -2,6 +2,8 @@
 package org.min.android.ui.about
 
 import android.content.Intent
+import android.os.Process
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -25,8 +27,11 @@ internal class BugReportRequest(val code: ByteArray? = null)
 
 /**
  * The report for [request], shown exactly as it will leave (TASK-213); on
- * Share it goes to the share sheet and the journal starts anew under a new
- * secret, so the next report does not link to this one. [onDone] closes it.
+ * Share it goes to the share sheet. [onDone] closes it.
+ *
+ * TASK-464, decision 2026-10-25: sharing never clears the journal; it
+ * starts anew under a new secret only on the About screen's Clear button.
+ * Until then two reports from one phone share their pseudonyms.
  */
 @Composable
 internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
@@ -54,7 +59,8 @@ private fun load(app: MinApp, code: ByteArray?): Diagnostics {
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
     val journal = runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("")
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
-    val header = DiagJournal.header(app.prefs, counters, code != null)
+    val uptimeMs = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
+    val header = DiagJournal.header(app.prefs, counters, code != null, journal, uptimeMs)
     return Diagnostics(header = header, journal = journal)
 }
 
@@ -71,5 +77,4 @@ private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String
         }
         app.startActivity(Intent.createChooser(send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-    withContext(Dispatchers.IO) { runCatching { DiagJournal.rotate(app, app.prefs) } }
 }

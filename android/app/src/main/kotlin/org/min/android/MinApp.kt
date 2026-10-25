@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
 import org.min.android.diag.CrashLog
+import org.min.android.diag.DiagExits
 import org.min.android.diag.DiagJournal
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
@@ -65,11 +66,16 @@ class MinApp : Application() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             Timber.plant(Timber.DebugTree())
         }
-        // TASK-361: the bug-report journal, in every build; it plants its
-        // own Timber tree once it runs. Keystore + file I/O: off the main thread.
+        // TASK-361: the bug-report journal, in every build. Keystore + file
+        // I/O: off the main thread. TASK-464 bug 3: its tree is planted now,
+        // and lines logged before the start wait for it.
+        DiagJournal.plant()
         sec9Scope.launch(Dispatchers.IO) {
             runCatching { DiagJournal.start(this@MinApp, prefs) }
                 .onFailure { Timber.w(it, "diag journal start failed") }
+            // TASK-464: how the previous processes ended (a background kill
+            // leaves no line of its own).
+            runCatching { DiagExits.note(this@MinApp, prefs) }
         }
         // MSGR-APPLOCK A4: relock when the WHOLE process has gone to the background.
         // ProcessLifecycleOwner.ON_STOP fires only on a real
