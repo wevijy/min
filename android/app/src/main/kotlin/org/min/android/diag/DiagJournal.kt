@@ -31,8 +31,10 @@ import uniffi.min_ffi.diagStop
  *
  * The app owns two values the journal runs on: a 32-byte secret that names
  * the pseudonyms, sealed in prefs by the Keystore, and the journal's start
- * time. Both are replaced, and the journal deleted, after every report that
- * leaves the phone, so two reports from one phone do not link.
+ * time. Both are replaced, and the journal deleted, when the user clears it
+ * on the About screen ([rotate]); until then two reports from one phone share
+ * their pseudonyms (TASK-464, decision 2026-10-25: sharing no longer
+ * clears it).
  *
  * Every call here does Keystore or file I/O: call it off the main thread.
  */
@@ -104,7 +106,7 @@ object DiagJournal {
         }
     }
 
-    /** After a report left: a new journal under a new secret. */
+    /** The Clear button: a new journal under a new secret and start time. */
     fun rotate(context: Context, prefs: SharedPreferences) {
         forget(context, prefs)
         start(context, prefs)

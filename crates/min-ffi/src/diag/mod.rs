@@ -6,9 +6,9 @@
 //! - a line keeps a literal message, numbers, and identifiers replaced by
 //!   pseudonyms ([`line`]); free text passes only through [`scrub`];
 //! - a pseudonym is `HMAC(secret, value)` cut to [`PSEUDONYM_LEN`] bytes. The
-//!   secret stays on the device, sealed by the app, and is replaced after each
-//!   report together with the journal, so two reports from one phone do not
-//!   link;
+//!   secret stays on the device, sealed by the app, and is replaced together
+//!   with the journal when the user clears it, so reports from before and
+//!   after a clear do not link (TASK-464: sharing no longer clears it);
 //! - time is milliseconds since the journal began; the wall clock of an event
 //!   is not in the file.
 //!
@@ -238,8 +238,8 @@ where
 ///
 /// `secret` is 32 random bytes the app keeps sealed; it names the
 /// pseudonyms. `epoch_unix_ms` is when this journal began; lines carry
-/// their offset from it. Both are replaced, with [`diag_clear`], after a
-/// report is sent.
+/// their offset from it. Both are replaced, with [`diag_clear`], when the
+/// user clears the journal.
 #[uniffi::export]
 pub fn diag_start(dir: String, secret: Vec<u8>, epoch_unix_ms: u64) -> Result<(), FfiError> {
     let secret = secret_of(secret)?;

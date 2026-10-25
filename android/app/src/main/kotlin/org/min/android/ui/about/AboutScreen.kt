@@ -72,6 +72,14 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     var report by remember { mutableStateOf<BugReportRequest?>(null) }
     var journalOn by remember { mutableStateOf(DiagJournal.isEnabled(app.prefs)) }
 
+    // TASK-464, decision 2026-10-25: the only way the journal starts
+    // anew (new journal, secret and start time) while it stays on.
+    fun clearJournal() {
+        scope.launch(Dispatchers.IO) {
+            runCatching { DiagJournal.rotate(app, app.prefs) }
+        }
+    }
+
     fun switchJournal(on: Boolean) {
         journalOn = on
         scope.launch(Dispatchers.IO) {
@@ -173,6 +181,14 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.about_share_log))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = ::clearJournal,
+                enabled = journalOn,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.about_clear_log))
             }
         }
     }

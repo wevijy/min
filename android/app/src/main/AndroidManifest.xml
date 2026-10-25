@@ -176,12 +176,6 @@
             android:name=".service.ApkInstallReceiver"
             android:exported="false" />
 
-        <!-- TASK-464: the share sheet's answer that a bug report left; the
-             journal rotates only then. Not exported. -->
-        <receiver
-            android:name=".ui.about.ReportSharedReceiver"
-            android:exported="false" />
-
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
             tools:node="remove"

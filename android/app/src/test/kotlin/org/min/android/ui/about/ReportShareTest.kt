@@ -1,59 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.about
 
-import android.app.PendingIntent
-import android.content.Intent
-import android.content.IntentSender
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
 import org.min.android.MainSourceTree
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
-import org.robolectric.annotation.Config
 
 /**
  * TASK-464 bug 1: the journal rotated as soon as the share sheet opened, so
- * a share the user cancelled still lost the journal and its secret. The
- * rotation now waits for the sheet's answer that a target was chosen: the
- * chooser carries an [IntentSender] to [RECEIVER], and every rotation goes
- * through [ReportRotation] (its paths: `ReportRotationTest`).
+ * a share the user cancelled still lost the journal. Decision
+ * 2026-10-25: sharing never clears it; only the About screen's Clear button
+ * does. So the one call of `DiagJournal.rotate` in the app sits in that
+ * button's handler, and the share path holds none.
+ *
+ * Instrument: [MainSourceTree] (a text parser over masked source); the count
+ * of files read is the proof it ran.
  */
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
 class ReportShareTest {
 
     @Test
-    fun the_chooser_answers_a_chosen_target_to_the_receiver() {
-        val ctx = RuntimeEnvironment.getApplication()
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-        val chooser = reportChooser(ctx, send, "share")
-        @Suppress("DEPRECATION")
-        val sender = chooser.getParcelableExtra<IntentSender>(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER)
-        assertNotNull("the chooser reports the chosen target", sender)
-        val pending = PendingIntent.getBroadcast(
-            ctx,
-            0,
-            Intent().setClassName(ctx, RECEIVER),
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-        )
-        assertNotNull("the answer is a broadcast to $RECEIVER", pending)
-    }
-
-    /** Instrument: [MainSourceTree]; the count of files read is the proof it ran. */
-    @Test
-    fun every_rotation_goes_through_report_rotation() {
+    fun only_the_clear_button_rotates_the_journal() {
         val files = MainSourceTree.files()
-        val callers = files
-            .filter { MainSourceTree.masked(it.readText()).contains("DiagJournal.rotate(") }
-            .map { MainSourceTree.relative(it) }
+        val calls = sortedMapOf<String, Int>()
+        for (file in files) {
+            val n = MainSourceTree.countOf(MainSourceTree.masked(file.readText()), "DiagJournal.rotate(")
+            if (n > 0) calls[MainSourceTree.relative(file)] = n
+        }
         assertTrue("files read: ${files.size}", files.size > 100)
-        assertEquals(listOf("ui/about/ReportRotation.kt"), callers)
-    }
+        assertEquals(sortedMapOf("ui/about/AboutScreen.kt" to 1), calls)
 
-    private companion object {
-        const val RECEIVER = "org.min.android.ui.about.ReportSharedReceiver"
+        val about = MainSourceTree.masked(MainSourceTree.file("ui/about/AboutScreen.kt").readText())
+        val handler = about.indexOf("fun clearJournal()")
+        assertTrue("the Clear handler exists", handler >= 0)
+        val body = about.substring(handler, MainSourceTree.matching(about, about.indexOf('{', handler)))
+        assertTrue("the rotation is in the Clear handler", body.contains("DiagJournal.rotate("))
+        assertTrue("the Clear button calls it", about.contains("onClick = ::clearJournal"))
     }
 }

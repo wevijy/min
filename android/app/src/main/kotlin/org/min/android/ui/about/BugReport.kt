@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.about
 
-import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.os.Process
 import android.os.SystemClock
@@ -29,9 +27,11 @@ internal class BugReportRequest(val code: ByteArray? = null)
 
 /**
  * The report for [request], shown exactly as it will leave (TASK-213); on
- * Share it goes to the share sheet, and once a target is chosen the journal
- * starts anew under a new secret ([ReportSharedReceiver]), so the next
- * report does not link to this one. [onDone] closes it.
+ * Share it goes to the share sheet. [onDone] closes it.
+ *
+ * TASK-464, decision 2026-10-25: sharing never clears the journal; it
+ * starts anew under a new secret only on the About screen's Clear button.
+ * Until then two reports from one phone share their pseudonyms.
  */
 @Composable
 internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
@@ -56,11 +56,8 @@ internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
 }
 
 private fun load(app: MinApp, code: ByteArray?): Diagnostics {
-    // TASK-464: a report handed out without the sheet's answer rotates now;
-    // if that fails, the old journal stays out of this one (fail closed).
-    val fresh = runCatching { ReportRotation.of(app).beforeBuild() }.isSuccess
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
-    val journal = if (fresh) runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("") else ""
+    val journal = runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("")
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
     val uptimeMs = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
     val header = DiagJournal.header(app.prefs, counters, code != null, journal, uptimeMs)
@@ -69,9 +66,7 @@ private fun load(app: MinApp, code: ByteArray?): Diagnostics {
 
 private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String) {
     val file = withContext(Dispatchers.IO) {
-        runCatching {
-            DiagJournal.reportFile(app, report.text).also { ReportRotation.of(app).handedOut() }
-        }.getOrNull()
+        runCatching { DiagJournal.reportFile(app, report.text) }.getOrNull()
     } ?: return
     runCatching {
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
@@ -80,21 +75,6 @@ private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        app.startActivity(reportChooser(app, send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        app.startActivity(Intent.createChooser(send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-}
-
-/**
- * The share sheet for the report [send]. TASK-464: it tells
- * [ReportSharedReceiver] when a target is chosen, and the journal rotates
- * then; a cancelled sheet keeps it until the next report ([ReportRotation]).
- */
-internal fun reportChooser(context: Context, send: Intent, title: String): Intent {
-    val chosen = PendingIntent.getBroadcast(
-        context,
-        0,
-        Intent(context, ReportSharedReceiver::class.java),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-    return Intent.createChooser(send, title, chosen.intentSender)
 }
