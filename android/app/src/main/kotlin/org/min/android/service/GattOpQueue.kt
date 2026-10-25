@@ -2,6 +2,7 @@
 package org.min.android.service
 
 import java.util.UUID
+import kotlinx.coroutines.sync.Semaphore
 
 /** What a queued GATT operation is, and so which callback ends it. */
 internal enum class GattOpKind {
@@ -38,10 +39,15 @@ internal enum class GattOpKind {
  * Thread-safe: GATT callbacks come on binder threads, the outbound pump on a
  * coroutine. [Op.issue] and [Op.done] run outside the lock, so either may
  * enqueue again.
+ *
+ * [backlog] bounds what [enqueueWithRoom] lets wait on this link: the outbound
+ * pump serves every link from one loop, so it hands a chunk over and goes on,
+ * and only a link with [backlog] operations not yet ended holds it.
  */
 internal class GattOpQueue(
     private val timeoutMs: Long,
     private val timer: Timer,
+    backlog: Int = DEFAULT_BACKLOG,
 ) {
     /** Runs `action` after `delayMs`, unless the returned handle is cancelled. */
     fun interface Timer {
@@ -68,6 +74,7 @@ internal class GattOpQueue(
     )
 
     private val lock = Any()
+    private val room = Semaphore(backlog)
     private val pending = ArrayDeque<Op>()
     private var inFlight: Op? = null
     private var timeout: Cancel? = null
@@ -88,6 +95,20 @@ internal class GattOpQueue(
             return
         }
         pump()
+    }
+
+    /**
+     * [enqueue] once fewer than `backlog` operations queued this way are not yet
+     * ended; suspends until one ends otherwise. Order on the link is kept.
+     */
+    suspend fun enqueueWithRoom(op: Op) {
+        room.acquire()
+        enqueue(
+            Op(op.kind, op.target, op.issue) { status ->
+                room.release()
+                op.done(status)
+            },
+        )
     }
 
     /**
@@ -193,5 +214,13 @@ internal class GattOpQueue(
 
         /** The queue was closed before the operation ended. */
         const val CLOSED = -4
+
+        /**
+         * Operations [enqueueWithRoom] lets wait on one link: no less than one worst-case
+         * packet, the core's per-peer share (`PER_PEER_RESERVE` = `RNS_MTU` 500 over 18 B
+         * of a fragment at MTU 23 = 28 chunks), so a slow link holds the pump only once
+         * it is a whole packet behind.
+         */
+        const val DEFAULT_BACKLOG = 32
     }
 }

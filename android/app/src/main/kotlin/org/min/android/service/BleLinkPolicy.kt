@@ -3,6 +3,7 @@ package org.min.android.service
 
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentMap
 import org.min.android.identity.AddressWidth
@@ -254,3 +255,52 @@ internal fun <G : Any> claimCentralLabel(
     val holder = centralGatts.putIfAbsent(peerHex, gatt)
     return holder == null || holder === gatt
 }
+
+/**
+ * TASK-461: how a write request to the GATT server is answered — [status] for the ATT
+ * response — and what runs once it is sent ([after]: a notify, a disconnect, a report
+ * to the core).
+ */
+internal class WriteReply(val status: Int, val after: () -> Unit = {})
+
+/**
+ * TASK-461: answer the write first, then act on it. A notify issued before the write
+ * response reaches an Android central while its write is still in flight: AOSP
+ * `BluetoothGatt` clears its busy flag only on `onCharacteristicWrite`, so a 0.0.17
+ * central that writes the proof straight from `onCharacteristicChanged` is refused,
+ * and this side waits for a proof that never comes.
+ */
+internal fun answerThenAct(reply: WriteReply, responseNeeded: Boolean, respond: (status: Int) -> Unit) {
+    if (responseNeeded) respond(reply.status)
+    reply.after()
+}
+
+/**
+ * TASK-461: the ATT status of a handshake write: success when the step was taken, a
+ * write error when it was refused, so that a central reading the status does not
+ * announce a link this side is dropping. "Write not permitted", not "insufficient
+ * authentication": the latter makes an Android central start bonding.
+ */
+internal fun handshakeWriteStatus(accepted: Boolean): Int =
+    if (accepted) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_WRITE_NOT_PERMITTED
+
+/**
+ * TASK-461: the peer a TX notification on the central leg is ingested for, or `null`.
+ * `Authed` alone is not enough: TASK-277 lets a peripheral replaying an overheard
+ * label reach `Authed` and then refuses it the slot ([claimCentralLabel]); until the
+ * slot is this connection's, its data would be fed into the live peer's stream.
+ */
+internal fun <G : Any> centralIngressPeer(
+    authedPeer: String?,
+    centralGatts: Map<String, G>,
+    gatt: G,
+): String? = authedPeer?.takeIf { centralGatts[it] === gatt }
+
+/**
+ * TASK-461: whether the peripheral leg reports a central to the core now. Only once
+ * the link carries data both ways — the central is authenticated AND subscribed to
+ * TX — as the desktop peripheral does; otherwise the node routes to a central this
+ * side cannot notify (a 0.0.17 central never gets its TX CCCD through).
+ */
+internal fun peripheralAnnounceDue(authed: Boolean, txSubscribed: Boolean, announced: Boolean): Boolean =
+    authed && txSubscribed && !announced

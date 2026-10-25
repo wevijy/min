@@ -2,20 +2,27 @@
 package org.min.android.service
 
 import java.util.UUID
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * TASK-461: [GattOpQueue] keeps one GATT operation in flight. The scene is
- * the central's tail of the handshake that the desktop saw lost, 0 of 6:
- * the proof write, then the TX CCCD, then the RX label, issued in a row.
+ * TASK-461: [GattOpQueue] keeps one GATT operation in flight. Most hands use
+ * the scene the desktop saw lost, 0 of 6, in the 0.0.17 central's order: the
+ * proof write, then the TX CCCD, then the RX label, issued in a row. The
+ * order this build's central queues is its own hand
+ * ([the_central_order_of_this_build_goes_one_by_one]).
  *
  * Counterfactual arm (run by hand, recorded in the task file): with the
  * wait for the callback removed from `pump`, every test that checks what is
  * issued before a callback goes red.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class GattOpQueueTest {
 
     private class FakeTimer : GattOpQueue.Timer {
@@ -33,6 +40,8 @@ class GattOpQueueTest {
     }
 
     private val proofCh: UUID = BleRadioManager.AUTH_PEER_RESPONSE_CHAR_UUID
+    private val challengeCh: UUID = BleRadioManager.AUTH_CHALLENGE_CHAR_UUID
+    private val authRespCh: UUID = BleRadioManager.AUTH_RESPONSE_CHAR_UUID
     private val rxCh: UUID = BleRadioManager.RX_CHAR_UUID
     private val txCh: UUID = BleRadioManager.TX_CHAR_UUID
 
@@ -66,6 +75,70 @@ class GattOpQueueTest {
         queue.enqueue(op("proof", GattOpKind.WRITE_CHARACTERISTIC, proofCh))
         queue.enqueue(op("tx-cccd", GattOpKind.WRITE_DESCRIPTOR, txCh))
         queue.enqueue(op("label", GattOpKind.WRITE_CHARACTERISTIC, rxCh))
+    }
+
+    /**
+     * `BleRadioManager.beginCentralAuth`: label, both CCCDs, challenge. The peripheral's
+     * AUTH_RESPONSE may land before the challenge write's own callback; the proof queued
+     * then waits for that callback instead of meeting a busy stack.
+     */
+    @Test
+    fun the_central_order_of_this_build_goes_one_by_one() {
+        queue.enqueue(op("label", GattOpKind.WRITE_CHARACTERISTIC, rxCh))
+        queue.enqueue(op("auth-cccd", GattOpKind.WRITE_DESCRIPTOR, authRespCh))
+        queue.enqueue(op("tx-cccd", GattOpKind.WRITE_DESCRIPTOR, txCh))
+        queue.enqueue(op("challenge", GattOpKind.WRITE_CHARACTERISTIC, challengeCh))
+        assertEquals(listOf("label"), issued)
+        assertTrue(queue.complete(GattOpKind.WRITE_CHARACTERISTIC, rxCh, 0))
+        assertTrue(queue.complete(GattOpKind.WRITE_DESCRIPTOR, authRespCh, 0))
+        assertTrue(queue.complete(GattOpKind.WRITE_DESCRIPTOR, txCh, 0))
+        assertEquals(listOf("label", "auth-cccd", "tx-cccd", "challenge"), issued)
+
+        // AUTH_RESPONSE notify arrives first: the proof is queued, not issued.
+        queue.enqueue(op("proof", GattOpKind.WRITE_CHARACTERISTIC, proofCh))
+        assertEquals("the proof waits for the challenge's callback", 4, issued.size)
+        assertTrue(queue.complete(GattOpKind.WRITE_CHARACTERISTIC, challengeCh, 0))
+        assertEquals(listOf("label", "auth-cccd", "tx-cccd", "challenge", "proof"), issued)
+        assertTrue(queue.complete(GattOpKind.WRITE_CHARACTERISTIC, proofCh, 0))
+        assertEquals(5, ended.count { it.second == 0 })
+    }
+
+    /**
+     * TASK-461 review: the outbound pump serves every link from one loop. A link whose
+     * callbacks lag holds the pump only once its backlog is full, and a second link is
+     * served meanwhile.
+     */
+    @Test
+    fun a_full_link_holds_its_sender_and_no_other_link() = runTest {
+        val slow = GattOpQueue(timeoutMs = 1_000, timer = FakeTimer(), backlog = 2)
+        val other = GattOpQueue(timeoutMs = 1_000, timer = FakeTimer(), backlog = 2)
+        val handed = mutableListOf<String>()
+        launch {
+            for (name in listOf("s1", "s2", "s3")) {
+                slow.enqueueWithRoom(op(name, GattOpKind.WRITE_CHARACTERISTIC, rxCh))
+                handed += name
+            }
+        }
+        runCurrent()
+        assertEquals("two fit, the third waits for room", listOf("s1", "s2"), handed)
+
+        other.enqueueWithRoom(op("o1", GattOpKind.NOTIFY, null))
+        assertEquals("the other link is issued meanwhile", listOf("s1", "o1"), issued)
+
+        assertTrue(slow.complete(GattOpKind.WRITE_CHARACTERISTIC, rxCh, 0))
+        runCurrent()
+        assertEquals(listOf("s1", "s2", "s3"), handed)
+        assertEquals(listOf("s1", "o1", "s2"), issued)
+    }
+
+    @Test
+    fun a_closed_link_gives_its_room_back() = runTest {
+        val link = GattOpQueue(timeoutMs = 1_000, timer = FakeTimer(), backlog = 1)
+        link.enqueueWithRoom(op("a", GattOpKind.NOTIFY, null))
+        link.close()
+        // Room came back with CLOSED; a closed queue ends the next one at once.
+        link.enqueueWithRoom(op("b", GattOpKind.NOTIFY, null))
+        assertEquals(listOf("a" to GattOpQueue.CLOSED, "b" to GattOpQueue.CLOSED), ended)
     }
 
     @Test

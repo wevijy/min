@@ -75,7 +75,7 @@ class BleHandshakeVectorsTest {
         // A corpus that lost its lines would compare nothing.
         assertEquals(8, lines.count { it.startsWith("uuid.") })
         assertEquals(6, lines.count { it.startsWith("len.") })
-        assertEquals(2, values("transcript").size)
+        assertEquals(3, values("transcript").size)
         assertEquals(value("len.response").toInt(), bytes("response").size)
         assertEquals(value("len.proof").toInt(), bytes("proof").size)
     }
@@ -174,7 +174,7 @@ class BleHandshakeVectorsTest {
     @Test
     fun the_android_peripheral_takes_both_label_orders() {
         val transcripts = values("transcript")
-        assertEquals(2, transcripts.size)
+        assertEquals(3, transcripts.size)
         for (line in transcripts) {
             val (name, steps, outcomes) = line.split(':')
             val response = bytes("response")
@@ -194,6 +194,16 @@ class BleHandshakeVectorsTest {
                     "rx_data" -> when (fsm.peripheralOnDataChunk(addr)) {
                         is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> "data"
                         BleChallengeStateMachine.PeripheralIngestDecision.Drop -> "drop"
+                    }
+                    // A data chunk as long as a label: `BleRadioManager` asks the label
+                    // question first, as it does for every label-sized RX write.
+                    "rx_data_label_len" -> if (fsm.peripheralOnIdWrite(addr, ByteArray(value("len.label").toInt()))) {
+                        "label"
+                    } else {
+                        when (fsm.peripheralOnDataChunk(addr)) {
+                            is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> "data"
+                            BleChallengeStateMachine.PeripheralIngestDecision.Drop -> "drop"
+                        }
                     }
                     else -> error("unknown step $step in $name")
                 }
