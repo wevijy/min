@@ -595,6 +595,29 @@ impl ResourceSender {
     pub fn progress_marker(&self) -> u64 {
         self.progress_marker
     }
+
+    /// TASK-464: what the transfer cost, for the node's log line at its end.
+    pub fn stats(&self) -> SenderStats {
+        SenderStats {
+            parts: self.parts.len(),
+            resends: self.parts.iter().map(|p| u64::from(p.resends)).sum(),
+            adv_retries: self.adv_retries,
+            proof_knocks: self.proof_knocks,
+        }
+    }
+}
+
+/// What one transfer cost the sender ([`ResourceSender::stats`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SenderStats {
+    /// Parts of the transfer.
+    pub parts: usize,
+    /// Serves of a part after its first one.
+    pub resends: u64,
+    /// Repeats of the advertisement.
+    pub adv_retries: u32,
+    /// Proof knocks made while awaiting the proof.
+    pub proof_knocks: u32,
 }
 
 #[cfg(test)]

@@ -165,6 +165,11 @@ pub struct Upload {
     pub asked: bool,
     /// Since when the upload waits for something.
     pub waiting_since: Instant,
+    /// TASK-464: when the Link was asked for, and the segments started on
+    /// it since, for the journal line at the end.
+    pub opened_at: Instant,
+    /// See [`Self::opened_at`].
+    pub segments_sent: u32,
 }
 
 /// The uploads in flight, by the Link that carries each.
@@ -228,6 +233,8 @@ impl FileUploads {
                 sent: None,
                 asked: false,
                 waiting_since: now,
+                opened_at: now,
+                segments_sent: 0,
             },
         );
     }
@@ -247,6 +254,7 @@ impl FileUploads {
             up.sent = Some(segment);
             up.asked = false;
             up.waiting_since = now;
+            up.segments_sent = up.segments_sent.saturating_add(1);
         }
     }
 

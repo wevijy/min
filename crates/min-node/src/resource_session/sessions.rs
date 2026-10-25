@@ -303,6 +303,20 @@ impl ResourceLinkState {
                         // PKT-F1: the receiver moves into a TIME_WAIT trace. Its buffer
                         // of parts is released — the trace costs tens of bytes.
                         let rx = self.incoming.remove(&rh).expect("owner just matched");
+                        // TASK-464: as on the sender side, only a reception
+                        // that asked twice reaches the journal.
+                        let (_, parts) = rx.parts();
+                        let (after_timeout, after_progress) = rx.premature_rerequests();
+                        if after_timeout + after_progress > 0 {
+                            tracing::info!(
+                                parts = parts as u64,
+                                premature_after_timeout = after_timeout,
+                                premature_after_progress = after_progress,
+                                "Resource received with re-asks"
+                            );
+                        } else {
+                            tracing::debug!(parts = parts as u64, "Resource received");
+                        }
                         if self.proof_knocks > 0 {
                             if let Some(echo) = rx.into_proof_echo(a.proof_payload) {
                                 self.echoes.insert(rh.clone(), echo);
@@ -358,6 +372,21 @@ impl ResourceLinkState {
         let hash = plain[..RESOURCE_HASH_LEN].to_vec();
         if let Some(sender) = self.outgoing.get_mut(&hash) {
             if sender.on_proof(plain) {
+                let cost = sender.stats();
+                // TASK-464: a clean transfer is the file lines' business; one
+                // that paid in repeats reaches the journal.
+                let costly = cost.resends > 0 || cost.adv_retries > 0 || cost.proof_knocks > 0;
+                if costly {
+                    tracing::info!(
+                        parts = cost.parts as u64,
+                        resends = cost.resends,
+                        adv_retries = cost.adv_retries,
+                        proof_knocks = cost.proof_knocks,
+                        "Resource sent with repeats"
+                    );
+                } else {
+                    tracing::debug!(parts = cost.parts as u64, "Resource sent");
+                }
                 out.delivered = Some(hash.clone());
                 self.outgoing.remove(&hash);
             }
