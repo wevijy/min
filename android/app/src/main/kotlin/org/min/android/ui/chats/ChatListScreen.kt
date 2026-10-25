@@ -3,6 +3,7 @@ package org.min.android.ui.chats
 
 import org.min.android.ui.contacts.CardSheetMode
 import org.min.android.ui.contacts.CardSheetState
+import org.min.android.ui.nearby.contactRows
 import org.min.android.ui.contacts.ContactCardSheet
 import org.min.android.ui.components.searchKeys
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -86,7 +87,7 @@ import uniffi.min_ffi.SearchCursor
  * UX-unified: a Telegram-style main screen. One LazyColumn
  * showing 1:1 chats + MLS groups + channels / roster groups,
  * sorted by last activity. The new-conversation FAB
- * opens [NewConversationSheet] with three options.
+ * opens [NewConversationFlow]: the contacts and "Add contact" (TASK-455).
  *
  * Routing: a tap on an item is routed outwards through the
  * matching callback ([onOpenChat] / [onOpenGroup] /
@@ -110,9 +111,12 @@ fun ChatListScreen(
     // "Don't keep activities" / memory pressure MainActivity is recreated;
     // the dialog must reopen so that the re-registered launcher accepts the
     // re-delivered scan result (ActivityResultRegistry survives the recreate).
+    // TASK-455: nothing opens it since "+" lists the contacts. Kept, not deleted:
+    // NewChatDialog is the only scanner of a group-invite QR (`min://invite`),
+    // and groups are paused, not gone (GROUPS_AND_CHANNELS_IN_NEW_CONV).
     var showNewChat by rememberSaveable { mutableStateOf(false) }
     // UX-unified: bottom sheet for the FAB. Not saveable — recreation loses nothing
-    // (only three buttons inside).
+    // (a contact list and the card sheet, nothing typed).
     var showNewConv by remember { mutableStateOf(false) }
     // F10 S4b: pending invite, requires user confirmation before accept.
     var pendingInvite by remember { mutableStateOf<InviteUri?>(null) }
@@ -171,12 +175,17 @@ fun ChatListScreen(
         ScanCardSheet(nodeVm = nodeVm, onClose = { scanCard = false }, onOpenChat = onOpenChat)
     }
     if (showNewConv) {
-        NewConversationSheet(
-            onDismiss = { showNewConv = false },
-            onNewChat = {
+        // TASK-455: "+" lists the contacts and adds one through the Nearby card
+        // sheet; it no longer opens NewChatDialog.
+        NewConversationFlow(
+            contacts = contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = ""),
+            onClose = { showNewConv = false },
+            onOpenChat = { hash, name ->
                 showNewConv = false
-                showNewChat = true
+                onOpenChat(hash, name)
             },
+            onCardImported = nodeVm.contacts::addIntroducedChat,
+            onAddContact = nodeVm.contacts::addContact,
             onNewGroup = {
                 showNewConv = false
                 onOpenGroups()

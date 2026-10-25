@@ -661,8 +661,8 @@
     </plurals>
     <string name="search_more">Искать дальше</string>
     <string name="new_conv_title">Новый разговор</string>
-    <string name="new_conv_chat_title">Новый чат</string>
-    <string name="new_conv_chat_sub">Личный 1:1 чат с контактом</string>
+    <string name="new_conv_add_contact_sub">Показать свою карточку, отсканировать чужую или приложить телефоны</string>
+    <string name="new_conv_no_contacts">Контактов пока нет. Добавьте первого: покажите свою карточку или отсканируйте чужую.</string>
     <string name="new_conv_group_title">Новая группа</string>
     <string name="new_conv_group_sub">Приватная группа: пишут все, сквозное шифрование</string>
     <string name="new_conv_channel_title">Новый канал</string>

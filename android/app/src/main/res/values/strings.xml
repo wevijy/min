@@ -654,8 +654,8 @@
     </plurals>
     <string name="search_more">Search further</string>
     <string name="new_conv_title">New conversation</string>
-    <string name="new_conv_chat_title">New chat</string>
-    <string name="new_conv_chat_sub">Direct 1:1 chat with a contact</string>
+    <string name="new_conv_add_contact_sub">Show your card, scan a friend\'s, or tap phones</string>
+    <string name="new_conv_no_contacts">No contacts yet. Add the first one: show your card or scan a friend\'s.</string>
     <string name="new_conv_group_title">New group</string>
     <string name="new_conv_group_sub">Private group: everyone posts, end-to-end encrypted</string>
     <string name="new_conv_channel_title">New channel</string>
