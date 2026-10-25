@@ -22,6 +22,7 @@
 mod journal;
 mod line;
 mod names;
+mod panic_line;
 mod scrub;
 
 use std::path::{Path, PathBuf};
@@ -243,6 +244,7 @@ where
 pub fn diag_start(dir: String, secret: Vec<u8>, epoch_unix_ms: u64) -> Result<(), FfiError> {
     let secret = secret_of(secret)?;
     crate::init_android_tracing();
+    panic_line::install(&JOURNAL);
     JOURNAL
         .start(&PathBuf::from(dir), secret, epoch_unix_ms)
         .map_err(|e| FfiError::Io(format!("diag journal: {e}")))
@@ -311,3 +313,6 @@ mod names_tests;
 
 #[cfg(test)]
 mod error_text_tests;
+
+#[cfg(test)]
+mod panic_line_tests;
