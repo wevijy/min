@@ -570,6 +570,22 @@ private fun NearbyPanePreview() {
     }
 }
 
+/** TASK-462: a Wi-Fi pill tap that failed, with nobody heard yet. */
+@MinPreviews
+@Composable
+private fun NearbyPaneErrorPreview() {
+    MinPreviewSurface {
+        NearbyPane(
+            split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
+            hero = SearchHeroModel(PillState.OFF, PillState.ON, HeroHint.Searching),
+            onOpenChat = { _, _ -> },
+            onAdd = {},
+            onOpenNet = {},
+            error = R.string.err_wifi_iface_missing,
+        )
+    }
+}
+
 /** TASK-454: every state of the search card's pills and hint. */
 @MinPreviews
 @Composable
