@@ -45,11 +45,6 @@ internal fun ChatInputBar(
     onPickFile: () -> Unit,
     onVoice: () -> Unit,
     onSend: () -> Unit,
-    // Unit 12: attachments in the Saved chat are not supported — the image and
-    // file path goes through `send`, i.e. over the wire and through the node, but a note has
-    // neither an addressee nor a node. We hide the clip rather than leave a button
-    // that silently does nothing; attachment support is an honest remainder.
-    attachAllowed: Boolean,
     // Unit 12: input field label. In the Saved chat it is "Note to self…" —
     // the only visible sign that the text will go nowhere.
     hint: String,
@@ -64,7 +59,7 @@ internal fun ChatInputBar(
             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (attachAllowed) Box {
+        Box {
             IconButton(onClick = { onAttachMenu(true) }) {
                 Icon(
                     MinIcons.Paperclip,
@@ -119,9 +114,8 @@ internal fun ChatInputBar(
         val canSend = draft.isNotBlank()
         // TASK-182 item 9: an empty field turns send into mic (prototype
         // `.input-bar` without `has-text`), which opens the same voice
-        // recorder as the attach menu. The Saved chat has no voice path, so there
-        // the button stays a disabled send.
-        val voice = !canSend && attachAllowed
+        // recorder as the attach menu (TASK-457: in the Saved chat too).
+        val voice = !canSend
         val active = canSend || voice
         IconButton(
             onClick = if (voice) onVoice else onSend,

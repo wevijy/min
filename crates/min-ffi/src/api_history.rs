@@ -39,6 +39,101 @@ impl NodeApi {
         Ok(send_id)
     }
 
+    /// TASK-457: a note with a picture, a voice note or a small file inline,
+    /// kept in the note's own sealed columns as a sent message keeps them:
+    /// `image.name` is the picture's type tag and `file.name` the file's
+    /// name, as for [`Self::send_lxmf`]; `voice` marks `file` a voice note.
+    /// Store-direct, like [`Self::saved_add`]: no node, no wire.
+    pub fn saved_add_inline(
+        &self,
+        identity: String,
+        text: String,
+        image: Option<Attachment>,
+        file: Option<Attachment>,
+        voice: bool,
+    ) -> Result<String, FfiError> {
+        if text.trim().is_empty() && image.is_none() && file.is_none() {
+            return Err(FfiError::InvalidArgument("empty note".into()));
+        }
+        if voice && file.is_none() {
+            return Err(FfiError::InvalidArgument(
+                "voice note without a file".into(),
+            ));
+        }
+        let (store, me, send_id, now_ms) = self.note_scene(&identity)?;
+        store
+            .outbox_insert_note(min_store::outbox::NoteInsert {
+                send_id: &send_id,
+                dest_hash: me,
+                content: text.as_bytes(),
+                now_ms,
+                image_bytes: image.as_ref().map(|a| a.bytes.as_slice()),
+                image_type: image.as_ref().map(|a| a.name.as_str()),
+                file_name: file.as_ref().map(|a| a.name.as_bytes()),
+                file_bytes: file.as_ref().map(|a| a.bytes.as_slice()),
+                file_id: None,
+                voice,
+            })
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
+    /// TASK-457: a note naming a file of the files store: one imported with
+    /// [`Self::file_import_fd`], or one a chat holds, forwarded to Saved.
+    /// Nothing is copied: the note is one more reference to the same sealed
+    /// file, which then lives while any message or note names it. Refused
+    /// unless the file's content is on this device: a note cannot pull it.
+    pub fn saved_add_file(
+        &self,
+        identity: String,
+        text: String,
+        file_id_hex: String,
+    ) -> Result<String, FfiError> {
+        let file_id = super::api_files::parse_file_id(&file_id_hex)?;
+        let (store, me, send_id, now_ms) = self.note_scene(&identity)?;
+        if !store
+            .file_held(&file_id)
+            .map_err(|e| FfiError::Store(e.to_string()))?
+        {
+            return Err(FfiError::NotFound(format!(
+                "file {file_id_hex} is not on this device"
+            )));
+        }
+        store
+            .outbox_insert_note(min_store::outbox::NoteInsert {
+                send_id: &send_id,
+                dest_hash: me,
+                content: text.as_bytes(),
+                now_ms,
+                file_id: Some(&file_id),
+                ..Default::default()
+            })
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(send_id)
+    }
+
+    /// TASK-457: the inline attachment of the note `send_id`, for the
+    /// bubble's lazy read; a note has no wire timestamp for
+    /// [`Self::attachment_for`]. `Ok(None)` when there is no such note.
+    pub fn saved_attachment(
+        &self,
+        identity: String,
+        send_id: String,
+    ) -> Result<Option<AttachmentBlob>, FfiError> {
+        let store = self.open_store(&identity)?;
+        let row = store
+            .outbox_note_attachment(&send_id)
+            .map_err(|e| FfiError::Store(e.to_string()))?;
+        Ok(row.map(|a| AttachmentBlob {
+            image_bytes: a.image_bytes,
+            image_type: a.image_type,
+            file_name: a
+                .file_name
+                .map(|n| String::from_utf8_lossy(&n).into_owned()),
+            file_bytes: a.file_bytes,
+        }))
+    }
+
     /// Unit 12: delete a note by `send_id`. `false` = there is no such note
     /// (including when `send_id` points to a real message — the gate
     /// `status = 'local'` sits in the DELETE itself, not here).
@@ -343,6 +438,24 @@ impl NodeApi {
     }
 
     // ---- Lifecycle (async, Phase 2) ----
+}
+
+impl NodeApi {
+    /// TASK-457: what every note write needs: the store, the Saved chat's
+    /// address, a fresh note id and the time.
+    fn note_scene(
+        &self,
+        identity: &str,
+    ) -> Result<(min_store::Store, [u8; ADDRESS_LEN], String, i64), FfiError> {
+        let me = self.saved_dest_hash(identity)?;
+        let store = self.open_store(identity)?;
+        let send_id = format!("note-{}", generate_send_id());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Ok((store, me, send_id, now_ms))
+    }
 }
 
 /// TASK-433: the quote a history row shows. A reply that names its target

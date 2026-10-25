@@ -372,6 +372,33 @@ pub struct OutboxInsertFull<'a> {
     pub voice: bool,
 }
 
+/// TASK-457: arguments of [`Store::outbox_insert_note`]: a note's text and
+/// at most what a sent message carries with it. No wire fields: a note
+/// never travels.
+#[derive(Default)]
+pub struct NoteInsert<'a> {
+    /// Public identifier of the note; it is deleted by it.
+    pub send_id: &'a str,
+    /// The Saved chat: this device's own delivery address.
+    pub dest_hash: [u8; ADDRESS_LEN],
+    /// The note's text; may be empty when it carries an attachment.
+    pub content: &'a [u8],
+    /// epoch milliseconds.
+    pub now_ms: i64,
+    /// Bytes of the picture; `None` = no picture.
+    pub image_bytes: Option<&'a [u8]>,
+    /// Picture format tag ("png"/"jpg"/"webp"); `None` = no picture.
+    pub image_type: Option<&'a str>,
+    /// Name of the inline file (a voice note); `None` = none.
+    pub file_name: Option<&'a [u8]>,
+    /// Bytes of the inline file; `None` = none.
+    pub file_bytes: Option<&'a [u8]>,
+    /// A file of the files store the note names.
+    pub file_id: Option<&'a [u8; min_crypto::file_seal::FILE_ID_LEN]>,
+    /// The inline file is a voice note.
+    pub voice: bool,
+}
+
 impl Store {
     /// Insert a new outgoing message. Returns the row id.
     ///
@@ -815,22 +842,74 @@ impl Store {
         content: &[u8],
         now_ms: i64,
     ) -> Result<i64> {
-        let sealed_payload = self.seal_col(cells::OUTBOX_PAYLOAD, &[])?;
-        let sealed_content = self.seal_col(cells::OUTBOX_CONTENT, content)?;
-        self.conn.execute(
-            "INSERT INTO outbox (dest_hash, payload, status, attempts, created_at_ms, \
-             next_attempt_at_ms, send_id, content, payload_kind) \
-             VALUES (?1, ?2, 'local', 0, ?3, ?3, ?4, ?5, ?6)",
-            params![
-                &dest_hash[..],
-                sealed_payload,
-                now_ms,
-                send_id,
-                sealed_content,
-                PayloadKind::Empty.as_i64(),
-            ],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        self.outbox_insert_note(NoteInsert {
+            send_id,
+            dest_hash,
+            content,
+            now_ms,
+            ..NoteInsert::default()
+        })
+    }
+
+    /// TASK-457: a note with what a chat message carries besides its text: a
+    /// picture or a voice note in the row's own sealed columns, or a file of
+    /// the files store by reference, as a sent message keeps each. Status
+    /// [`Status::Local`] and an empty payload, as [`Self::outbox_insert_local_note`].
+    /// A note naming `file_id` is a reference like any message: the file
+    /// lives while the note does, and the drops that spare a sent file
+    /// spare it too (`files::storage`).
+    pub fn outbox_insert_note(&self, n: NoteInsert) -> Result<i64> {
+        self.outbox_insert_row(
+            OutboxInsertFull {
+                send_id: n.send_id,
+                dest_hash: n.dest_hash,
+                payload: &[],
+                payload_kind: PayloadKind::Empty,
+                title: None,
+                content: n.content,
+                now_ms: n.now_ms,
+                expires_at_ms: None,
+                reply_quote: None,
+                reply_to: None,
+                lxmf_timestamp_f64: None,
+                image_bytes: n.image_bytes,
+                image_type: n.image_type,
+                file_name: n.file_name,
+                file_bytes: n.file_bytes,
+                file_id: n.file_id,
+                voice: n.voice,
+            },
+            Status::Local,
+        )
+    }
+
+    /// TASK-457: the inline attachment of the note `send_id`, opened; `None`
+    /// when no note has that id. A note has no wire timestamp, so the lazy
+    /// read of a chat row ([`Self::outbox_get_attachment`]) cannot find it.
+    pub fn outbox_note_attachment(
+        &self,
+        send_id: &str,
+    ) -> Result<Option<crate::inbox::AttachmentRow>> {
+        use rusqlite::OptionalExtension;
+        let sealed = self
+            .conn
+            .query_row(
+                "SELECT image_bytes, CAST(image_type AS BLOB), file_name, file_bytes FROM outbox \
+                 WHERE send_id = ?1 AND status = ?2 LIMIT 1",
+                params![send_id, Status::Local.as_str()],
+                |r| {
+                    Ok(crate::inbox::SealedAttach {
+                        image_bytes: r.get(0)?,
+                        image_type: r.get(1)?,
+                        file_name: r.get(2)?,
+                        file_bytes: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        sealed
+            .map(|s| self.open_attachment(cells::OUTBOX_ATTACH, s))
+            .transpose()
     }
 
     /// Unit 12: delete a note by `send_id`. The `status = 'local'` gate is

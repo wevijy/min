@@ -93,10 +93,10 @@ fun Bubble(
     // MSGR-EDITDEL B5: callback for "Delete"; the chat asks for confirmation
     // (TASK-417, `DeleteMessageDialog`).
     onDelete: (() -> Unit)? = null,
-    // Unit 12: "Save to favourites" — put this row's text
-    // as a note to oneself. `null` ⇒ the item is hidden (saving a note into the
-    // Favourites themselves is meaningless, and there `onDelete` is already local).
-    onSave: (() -> Unit)? = null,
+    // TASK-457: "Forward" — open the chat picker for this row (Favourites
+    // first, then contacts). `null` ⇒ the item is hidden (FWD-POLICY, or
+    // nothing to forward).
+    onForward: (() -> Unit)? = null,
     // PROD-ANDROID-ATTACH-RAM: lazy loader of this row's attachment bytes
     // (ChatScreen binds it to nodeVm.messaging.loadAttachment(peer, mine, lxmfTs)).
     // `null` ⇒ there is no lazy path (legacy / no lxmfTs) — we render only the
@@ -339,7 +339,7 @@ fun Bubble(
                     onReact = onReact,
                     onEdit = onEdit,
                     onDelete = onDelete,
-                    onSave = onSave,
+                    onForward = onForward,
                 )
             }
         }

@@ -23,6 +23,7 @@ use rusqlite::{params, OptionalExtension};
 use super::{
     corrupt, pulling_file_path, remove_if_present, sealed_path, TransferState, UploadState,
 };
+use crate::outbox::Status;
 use crate::{Result, Store};
 
 /// Which held files a drop takes.
@@ -90,14 +91,17 @@ fn held() -> String {
 
 /// SQL condition: a live message younger than the hold (`?1` is its cutoff)
 /// carries `files` to a peer that has not acknowledged it, and no
-/// propagation node holds the file for that peer (TASK-336).
+/// propagation node holds the file for that peer (TASK-336). A note in
+/// Saved (TASK-457) goes to no peer, so it pins nothing; [`noted`] keeps
+/// its file.
 fn pinned() -> String {
     format!(
         "EXISTS (SELECT 1 FROM outbox o WHERE o.file_id = files.file_id \
-         AND o.deleted_at_ms IS NULL AND o.created_at_ms > ?1 AND NOT EXISTS \
+         AND o.deleted_at_ms IS NULL AND o.status != '{}' AND o.created_at_ms > ?1 AND NOT EXISTS \
          (SELECT 1 FROM file_acks a WHERE a.file_id = o.file_id AND a.peer = o.dest_hash) \
          AND NOT EXISTS (SELECT 1 FROM file_uploads u WHERE u.file_id = o.file_id \
          AND u.recipient = o.dest_hash AND u.state = {}))",
+        Status::Local.as_str(),
         UploadState::OnNode.code()
     )
 }
@@ -108,16 +112,28 @@ const CHATS_OF_FILES: &str = "SELECT file_id, from_hash AS peer FROM inbox \
      UNION SELECT file_id, dest_hash FROM outbox \
      WHERE file_id IS NOT NULL AND deleted_at_ms IS NULL";
 
+/// TASK-457: SQL condition: a note in Saved names `files`. A note's file
+/// has nowhere to be pulled again from, so only "free anyway" takes it. It
+/// is not pinned: pinned counts what waits for a peer.
+fn noted() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM outbox n WHERE n.file_id = files.file_id \
+         AND n.status = '{}' AND n.deleted_at_ms IS NULL)",
+        Status::Local.as_str()
+    )
+}
+
 /// The scopes' SQL condition, with `?1` the hold cutoff and `?2` the
 /// keep-files cutoff.
 fn scope_condition(scope: DropScope) -> String {
     match scope {
         DropScope::HeldSince(_) => format!(
-            "NOT {} AND COALESCE((SELECT t.updated_at_ms FROM file_transfers t \
+            "NOT {} AND NOT {} AND COALESCE((SELECT t.updated_at_ms FROM file_transfers t \
              WHERE t.file_id = files.file_id), files.created_at_ms) <= ?2",
-            pinned()
+            pinned(),
+            noted()
         ),
-        DropScope::Unpinned => format!("NOT {}", pinned()),
+        DropScope::Unpinned => format!("NOT {} AND NOT {}", pinned(), noted()),
         DropScope::All => "1".into(),
     }
 }
@@ -282,6 +298,20 @@ impl Store {
             remove_if_present(&pulling_file_path(&dir, id))?;
         }
         Ok(freed)
+    }
+
+    /// TASK-457: whether the content of `file_id` is on this device, so a
+    /// note naming it opens it. `Ok(false)` for an unknown file.
+    pub fn file_held(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT 1 FROM files WHERE file_id = ?1 AND {}", held()),
+                params![&file_id[..]],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// The held files, which a backup carries.

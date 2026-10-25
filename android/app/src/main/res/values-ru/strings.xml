@@ -328,7 +328,12 @@
     <!-- Единица 11: закрепление чата вверху ленты (device-local). -->
     <string name="saved_title">Избранное</string>
     <string name="saved_open">Избранное</string>
-    <string name="saved_save_message">Сохранить в избранное</string>
+    <!-- TASK-457: пересылка сообщения в Избранное или контакту. -->
+    <string name="chat_forward">Переслать</string>
+    <string name="forward_title">Переслать в</string>
+    <string name="forward_file_not_here">Сначала скачайте файл, чтобы переслать его</string>
+    <string name="forward_failed">Не удалось переслать сообщение</string>
+    <string name="forward_done">Переслано</string>
     <string name="chat_verify_cd">Сверка безопасности</string>
     <!-- Единица 13: поиск внутри чата -->
     <string name="chat_search_cd">Поиск в чате</string>

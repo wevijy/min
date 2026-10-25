@@ -1209,3 +1209,209 @@ fn a_preview_reads_back_sealed_and_only_for_a_known_file() {
     );
     assert!(!scene.store.file_set_preview(&[9; 32], &preview).unwrap());
 }
+
+// ── TASK-457: a file a note or a forward names ─────────────────────
+
+/// This device's own delivery address: the Saved chat.
+const SAVED: [u8; ADDRESS_LEN] = [0x5E; ADDRESS_LEN];
+/// A second chat the file was forwarded to.
+const FORWARDED_TO: [u8; ADDRESS_LEN] = [0x0F; ADDRESS_LEN];
+
+/// A note in Saved that names `id`, as forwarding to Saved writes it.
+fn note(scene: &Scene, id: &[u8; FILE_ID_LEN], send_id: &str) {
+    scene
+        .store
+        .outbox_insert_note(crate::outbox::NoteInsert {
+            send_id,
+            dest_hash: SAVED,
+            now_ms: NOW,
+            file_id: Some(id),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+/// What names a pulled file besides the message of the chat it came in.
+#[derive(Clone, Copy)]
+enum AlsoNamedBy {
+    Nothing,
+    Note,
+    ForwardToAnotherChat,
+}
+
+/// The chat the file came in is deleted, then the sweep runs well past the
+/// grace. `true` when the file outlives it.
+fn outlives_its_chat(also: AlsoNamedBy) -> bool {
+    let mut scene = Scene::new("fwd-del");
+    let got = pulled(&scene, 0xE1, 1.0);
+    match also {
+        AlsoNamedBy::Nothing => {}
+        AlsoNamedBy::Note => note(&scene, &got.file_id, "note-1"),
+        AlsoNamedBy::ForwardToAnotherChat => {
+            let mut row = outbox_row(&got.file_id, "sid-fwd", 2.0);
+            row.dest_hash = FORWARDED_TO;
+            scene.store.outbox_insert_full(row).unwrap();
+        }
+    }
+    scene.store.forget_contact(&SENT_BY).unwrap();
+    scene
+        .store
+        .files_gc(NOW + UNREFERENCED_GRACE_MS + 1)
+        .unwrap();
+    let on_disk = sealed_on_disk(&scene.dir(), &got.file_id);
+    assert_eq!(
+        on_disk,
+        scene.store.file_info(&got.file_id).unwrap().is_some(),
+        "the row and the content go together"
+    );
+    on_disk
+}
+
+/// ARM "NOTHING ELSE": deleting the chat takes its file. Without it the two
+/// arms below could not tell a kept file from a sweep that never ran.
+#[test]
+fn arm_a_file_only_its_chat_names_goes_with_the_chat() {
+    assert!(!outlives_its_chat(AlsoNamedBy::Nothing));
+}
+
+/// ARM "NOTE": a note naming the file keeps it after the chat is deleted.
+#[test]
+fn arm_a_file_a_note_names_outlives_the_chat_it_came_in() {
+    assert!(outlives_its_chat(AlsoNamedBy::Note));
+}
+
+/// ARM "FORWARD": a forward to another chat keeps it as well.
+#[test]
+fn arm_a_file_forwarded_to_another_chat_outlives_the_first() {
+    assert!(outlives_its_chat(AlsoNamedBy::ForwardToAnotherChat));
+}
+
+/// Deleting the one message the file came in, rather than the chat, spares
+/// it too: the erase drops a file at once only when nothing else names it.
+#[test]
+fn erasing_the_message_spares_a_file_a_note_names() {
+    let scene = Scene::new("fwd-erase");
+    let got = pulled(&scene, 0xE2, 1.0);
+    note(&scene, &got.file_id, "note-1");
+    scene
+        .store
+        .erase_direct(SENT_BY, &ChatMessage::ReceivedAt(1.0), false, NOW)
+        .unwrap();
+    assert!(sealed_on_disk(&scene.dir(), &got.file_id));
+    assert!(scene.store.outbox_delete_local("note-1").unwrap());
+    scene
+        .store
+        .files_gc(NOW + UNREFERENCED_GRACE_MS + 1)
+        .unwrap();
+    assert!(
+        !sealed_on_disk(&scene.dir(), &got.file_id),
+        "the note was the last reference"
+    );
+}
+
+/// Who names a file this device sealed, once the hold has passed.
+#[derive(Clone, Copy)]
+enum NamedBy {
+    /// A note in Saved.
+    Note,
+    /// A message to `SENT_TO`, who said it has the file.
+    AcknowledgedSend,
+}
+
+/// A drop under `scope` and `peer` with the hold over. `true` when the
+/// file's content is still on disk.
+fn kept_by_a_drop(named_by: NamedBy, scope: DropScope, peer: Option<&[u8; ADDRESS_LEN]>) -> bool {
+    let scene = Scene::new("note-keep");
+    let file = scene.import(&plaintext(1000), "photo.jpg");
+    match named_by {
+        NamedBy::Note => note(&scene, &file.file_id, "note-k"),
+        NamedBy::AcknowledgedSend => {
+            scene
+                .store
+                .outbox_insert_full(outbox_row(&file.file_id, "sid-k", 1.0))
+                .unwrap();
+            assert!(scene
+                .store
+                .file_ack_record(&file.file_id, &SENT_TO, NOW)
+                .unwrap());
+        }
+    }
+    scene.store.files_drop(scope, peer, NOW, NOW).unwrap();
+    sealed_on_disk(&scene.dir(), &file.file_id)
+}
+
+/// The keep-files period and "clear cache" spare a note's file: a note
+/// cannot pull its file again. COUNTERFACTUAL: the same file, named by a
+/// send its recipient acknowledged, is dropped by the same calls.
+#[test]
+fn the_keep_period_and_clear_cache_spare_a_notes_file() {
+    for scope in [DropScope::HeldSince(NOW), DropScope::Unpinned] {
+        assert!(kept_by_a_drop(NamedBy::Note, scope, None), "{scope:?}");
+        assert!(
+            !kept_by_a_drop(NamedBy::AcknowledgedSend, scope, None),
+            "counterfactual {scope:?}"
+        );
+    }
+    assert!(
+        kept_by_a_drop(NamedBy::Note, DropScope::Unpinned, Some(&SAVED)),
+        "clearing the Saved chat's cache"
+    );
+}
+
+/// "Free anyway" takes a note's file too: the user asked for everything.
+#[test]
+fn free_anyway_takes_a_notes_file() {
+    assert!(!kept_by_a_drop(NamedBy::Note, DropScope::All, None));
+}
+
+/// Clearing the cache of the chat a file came in spares it while a note
+/// names it.
+#[test]
+fn clearing_the_source_chat_spares_a_file_a_note_names() {
+    let scene = Scene::new("note-chat-clear");
+    let got = pulled(&scene, 0xE3, 1.0);
+    note(&scene, &got.file_id, "note-c");
+    let freed = scene
+        .store
+        .files_drop(DropScope::Unpinned, Some(&SENT_BY), HOLD_CUTOFF, NOW)
+        .unwrap();
+    assert_eq!(freed, tally(0, 0));
+    assert!(sealed_on_disk(&scene.dir(), &got.file_id));
+}
+
+/// A note's file does not count as pinned, even while the note is younger
+/// than the hold: pinned is what waits for a peer, and a note waits for none.
+#[test]
+fn a_notes_file_is_held_but_not_pinned() {
+    let scene = Scene::new("note-usage");
+    let file = scene.import(&plaintext(700), "n.bin");
+    note(&scene, &file.file_id, "note-u");
+    let usage = scene.store.files_usage(HOLD_CUTOFF).unwrap();
+    assert_eq!(usage.held, tally(700, 1));
+    assert_eq!(usage.pinned, tally(0, 0));
+}
+
+/// `file_held`: the content is here; a dropped file, a pull not done or an
+/// unknown id are not.
+#[test]
+fn file_held_answers_for_the_content_here() {
+    let scene = Scene::new("held-one");
+    let store = &scene.store;
+    let own = scene.import(&plaintext(10), "own");
+    let got = pulled(&scene, 0xE4, 1.0);
+    let waiting = reference(0xE5, 0x01);
+    store
+        .file_record_reference(&waiting, "later.bin", "application/octet-stream", NOW)
+        .unwrap();
+    store
+        .file_transfer_offer(&waiting.file_id, &SENT_BY, None, NOW)
+        .unwrap();
+    assert!(store.file_held(&own.file_id).unwrap());
+    assert!(store.file_held(&got.file_id).unwrap());
+    assert!(!store.file_held(&waiting.file_id).unwrap(), "pull not done");
+    assert!(!store.file_held(&[0xEE; FILE_ID_LEN]).unwrap(), "unknown");
+    store
+        .files_drop(DropScope::All, None, HOLD_CUTOFF, NOW)
+        .unwrap();
+    assert!(!store.file_held(&own.file_id).unwrap(), "dropped");
+}

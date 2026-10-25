@@ -38,7 +38,7 @@ internal fun MessageActionSheet(
     onReact: ((String) -> Unit)?,
     onEdit: (() -> Unit)?,
     onDelete: (() -> Unit)?,
-    onSave: (() -> Unit)?,
+    onForward: (() -> Unit)?,
 ) {
     // Every action closes the sheet first, then acts.
     fun act(action: () -> Unit): () -> Unit = {
@@ -89,12 +89,8 @@ internal fun MessageActionSheet(
         if (onEdit != null) {
             SheetAction(MinIcons.Edit, stringResource(R.string.chat_edit), onClick = act(onEdit))
         }
-        if (onSave != null) {
-            SheetAction(
-                MinIcons.Bookmark,
-                stringResource(R.string.saved_save_message),
-                onClick = act(onSave),
-            )
+        if (onForward != null) {
+            SheetAction(MinIcons.Forward, stringResource(R.string.chat_forward), onClick = act(onForward))
         }
         if (onDelete != null) {
             SheetAction(

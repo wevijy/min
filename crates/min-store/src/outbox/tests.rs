@@ -1772,6 +1772,95 @@ fn delete_local_refuses_a_real_message() {
     assert_eq!(left[0].send_id.as_deref(), Some("snd-1"));
 }
 
+/// TASK-457: a note with a picture or a voice note is a note like any: no
+/// queue engine sees it, the feed shows its attachment by size, and its
+/// bytes read back by `send_id`, which a real message's id does not open.
+#[test]
+fn a_note_keeps_its_attachment_and_reads_it_back_by_send_id() {
+    let path = std::env::temp_dir().join(format!(
+        "min-store-t457-note-{}-{:?}.db",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open(&path, Some([0x5D; 32])).unwrap();
+    let me = [0x5A; ADDRESS_LEN];
+    let photo = vec![0xC3; 4096];
+    store
+        .outbox_insert_note(NoteInsert {
+            send_id: "note-p",
+            dest_hash: me,
+            content: "чек".as_bytes(),
+            now_ms: 1000,
+            image_bytes: Some(&photo),
+            image_type: Some("webp"),
+            ..NoteInsert::default()
+        })
+        .unwrap();
+    store
+        .outbox_insert_note(NoteInsert {
+            send_id: "note-v",
+            dest_hash: me,
+            now_ms: 1001,
+            file_name: Some(b"voice_1.ogg"),
+            file_bytes: Some(b"opus"),
+            voice: true,
+            ..NoteInsert::default()
+        })
+        .unwrap();
+    store
+        .outbox_insert_with_send_id("snd-1", [0xBB; ADDRESS_LEN], b"wire", None, b"x", 1000)
+        .unwrap();
+
+    assert_eq!(
+        store.outbox_list_pending(2000, 10).unwrap().len(),
+        1,
+        "only the message"
+    );
+    let feed = store.outbox_list_lite(10).unwrap();
+    let photo_row = feed
+        .iter()
+        .find(|e| e.send_id.as_deref() == Some("note-p"))
+        .unwrap();
+    assert_eq!(photo_row.status, Status::Local);
+    // The lite feed gives `length(image_bytes)`, the sealed length under a
+    // DEK, as for every sent picture: at least the plaintext's.
+    assert!(photo_row.image_size.is_some_and(|n| n >= 4096));
+    assert_eq!(photo_row.image_type.as_deref(), Some("webp"));
+    let voice_row = feed
+        .iter()
+        .find(|e| e.send_id.as_deref() == Some("note-v"))
+        .unwrap();
+    assert!(voice_row.voice);
+    assert!(voice_row.file_size.is_some_and(|n| n >= 4));
+
+    let got = store.outbox_note_attachment("note-p").unwrap().unwrap();
+    assert_eq!(got.image_bytes.as_deref(), Some(photo.as_slice()));
+    let got = store.outbox_note_attachment("note-v").unwrap().unwrap();
+    assert_eq!(got.file_name.as_deref(), Some(&b"voice_1.ogg"[..]));
+    assert_eq!(got.file_bytes.as_deref(), Some(&b"opus"[..]));
+    assert!(
+        store.outbox_note_attachment("snd-1").unwrap().is_none(),
+        "not a note"
+    );
+    assert!(store.outbox_note_attachment("note-x").unwrap().is_none());
+
+    let stored: Vec<u8> = store
+        .conn
+        .query_row(
+            "SELECT image_bytes FROM outbox WHERE send_id = 'note-p'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !stored.windows(16).any(|w| w == [0xC3; 16]),
+        "the picture is sealed at rest"
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The status survives a 'row → row' round trip: if `parse` does not know
 /// `local`, reading the feed fails rather than silently losing the note.
 #[test]

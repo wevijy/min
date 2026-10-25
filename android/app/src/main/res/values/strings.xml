@@ -325,7 +325,12 @@
     <!-- Unit 11: pinning a chat to the top of the list (device-local). -->
     <string name="saved_title">Saved</string>
     <string name="saved_open">Saved messages</string>
-    <string name="saved_save_message">Save to Saved</string>
+    <!-- TASK-457: forwarding a message, to Saved or to a contact. -->
+    <string name="chat_forward">Forward</string>
+    <string name="forward_title">Forward to</string>
+    <string name="forward_file_not_here">Download the file first to forward it</string>
+    <string name="forward_failed">Could not forward the message</string>
+    <string name="forward_done">Forwarded</string>
     <string name="chat_verify_cd">Security check</string>
     <!-- Unit 13: in-chat search -->
     <string name="chat_search_cd">Search in chat</string>
