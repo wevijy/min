@@ -40,6 +40,10 @@ use min_node::{
     node_loop, CancellationToken, EventSink, NodeCommand, NodeContext, NodeEvent, SendStatus,
 };
 use min_packet::{AnnouncePacket, DataPacket};
+use min_transport::ble::bluez::{run_bluez_radio, BleRole, BluezRadioConfig};
+use min_transport::ble::central::CentralLinkConfig;
+use min_transport::ble::handshake::LabelOrder;
+use min_transport::start_ble_transport;
 use min_transport::tls::TlsIdentity;
 use min_transport::{
     ClientObfs, Iface, IncomingPacket, MultiTransport, ObfsParams, ServerObfs, TcpAnnounceClient,
@@ -52,6 +56,43 @@ fn xdg_config_path() -> Result<PathBuf> {
     let base =
         dirs::config_dir().ok_or_else(|| anyhow::anyhow!("failed to determine config dir"))?;
     Ok(base.join("min").join("config.toml"))
+}
+
+/// `run --ble-role`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum BleRoleArg {
+    Both,
+    Central,
+    Peripheral,
+}
+
+/// `run --ble-label-order`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum LabelOrderArg {
+    Before,
+    After,
+}
+
+/// `run --ble` and the flags that need it (TASK-459).
+#[derive(clap::Args, Debug)]
+struct BleArgs {
+    /// TASK-459: be a BLE neighbour of the Android app through BlueZ
+    /// (`bluetoothd`): advertise and serve the Min GATT profile, scan for
+    /// it and dial. Mutually exclusive with `--server`, `--listen`, `--auto`.
+    #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen", "auto"])]
+    ble: bool,
+    /// Which BLE roles to take (`both` by default). One role at a time
+    /// tells which of the phone's roles a field run exercised.
+    #[arg(long, value_enum, requires = "ble")]
+    ble_role: Option<BleRoleArg>,
+    /// The BlueZ adapter (`hci0`); the default adapter otherwise.
+    #[arg(long, requires = "ble")]
+    adapter: Option<String>,
+    /// When our central writes its RX label: `before` the challenge (the
+    /// default, which today's Android peripheral needs) or `after` the
+    /// proof (the Android central's order; the TASK-461 field arm).
+    #[arg(long, value_enum, requires = "ble")]
+    ble_label_order: Option<LabelOrderArg>,
 }
 
 #[derive(Parser, Debug)]
@@ -118,7 +159,8 @@ enum Command {
     ///
     /// One of `--server` (TCP client to a remote peer / rnsd), `--listen`
     /// (start our own TCP server) or `--auto --device <ifname>` (AutoInterface
-    /// multicast peer discovery + UDP data plane) is required.
+    /// multicast peer discovery + UDP data plane) or `--ble` (BLE through
+    /// BlueZ, TASK-459) is required.
     Run {
         /// Name of the persistent identity (`~/.config/min/<name>.identity`).
         #[arg(long)]
@@ -134,6 +176,10 @@ enum Command {
         /// Mutually exclusive with `--server` and `--listen`.
         #[arg(long, default_value_t = false, conflicts_with_all = ["server", "listen"])]
         auto: bool,
+        /// TASK-459: the BLE mode and its flags. Boxed: the variant is
+        /// large enough already (`clippy::large_enum_variant`).
+        #[command(flatten)]
+        ble: Box<BleArgs>,
         /// Network interface name for AutoInterface (for example, `wlan0`).
         /// `IFACE-AUTO-LIMITS` item 2: optional — without it every suitable
         /// interface is adopted (`iface::select_all_auto_interfaces`).
@@ -340,6 +386,7 @@ async fn main() -> Result<()> {
             server,
             listen,
             auto,
+            ble,
             device,
             aspect,
             seconds,
@@ -352,8 +399,8 @@ async fn main() -> Result<()> {
             sni,
             public_endpoint,
             files_dir,
-        } => match (server, listen, auto) {
-            (Some(s), None, false) => {
+        } => match (server, listen, auto, ble.ble) {
+            (Some(s), None, false, false) => {
                 let expect_id = parse_expect_id(expect_id)?;
                 let wrapper = wrapper
                     .map(|w| ClientObfs::parse(&w)?.with_tls_fields(pin.as_deref(), sni.as_deref()))
@@ -372,7 +419,7 @@ async fn main() -> Result<()> {
                 )
                 .await
             }
-            (None, Some(l), false) => {
+            (None, Some(l), false, false) => {
                 let wrap = if tls {
                     Some(load_wrap_state(&identity)?.with_tls(&load_tls_identity(&identity)?)?)
                 } else if wrap {
@@ -384,11 +431,21 @@ async fn main() -> Result<()> {
                 cfg.announce.endpoint = endpoint_hint(wrap.as_ref(), public_endpoint)?;
                 run_server(identity, l, aspect, seconds, cfg, wrap, files_dir).await
             }
-            (None, None, true) => {
+            (None, None, true, false) => {
                 run_auto(identity, device, aspect, seconds, cfg.clone(), files_dir).await
             }
-            (None, None, false) => Err(anyhow::anyhow!(
-                "one of --server, --listen or --auto is required"
+            (None, None, false, true) => {
+                let BleArgs {
+                    ble_role,
+                    adapter,
+                    ble_label_order,
+                    ..
+                } = *ble;
+                let radio = ble_radio_config(ble_role, adapter, ble_label_order);
+                run_ble(identity, aspect, seconds, cfg.clone(), files_dir, radio).await
+            }
+            (None, None, false, false) => Err(anyhow::anyhow!(
+                "one of --server, --listen, --auto or --ble is required"
             )),
             _ => unreachable!("clap conflicts_with_all prevents combinations"),
         },
@@ -1224,6 +1281,85 @@ async fn run_auto(
     .await
 }
 
+/// The radio settings that `run --ble`'s flags name.
+fn ble_radio_config(
+    role: Option<BleRoleArg>,
+    adapter: Option<String>,
+    order: Option<LabelOrderArg>,
+) -> BluezRadioConfig {
+    let role = match role.unwrap_or(BleRoleArg::Both) {
+        BleRoleArg::Both => BleRole::Both,
+        BleRoleArg::Central => BleRole::Central,
+        BleRoleArg::Peripheral => BleRole::Peripheral,
+    };
+    let label_order = match order.unwrap_or(LabelOrderArg::Before) {
+        LabelOrderArg::Before => LabelOrder::BeforeChallenge,
+        LabelOrderArg::After => LabelOrder::AfterProof,
+    };
+    BluezRadioConfig {
+        adapter,
+        role,
+        link: CentralLinkConfig {
+            label_order,
+            ..Default::default()
+        },
+    }
+}
+
+/// TASK-459: BLE mode — the PC is a BLE neighbour of the Android app over
+/// BlueZ, with the same terminal chat as `run_auto`.
+async fn run_ble(
+    identity_name: String,
+    aspect: String,
+    seconds: u64,
+    app_cfg: Config,
+    files_dir: PathBuf,
+    radio: BluezRadioConfig,
+) -> Result<()> {
+    let path = identity_path(&identity_name)?;
+    let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+    let my_pub = me.public();
+    let lxmf_aspects = [aspect.as_str()];
+    let my_lxmf_dest = Destination::single_input(&my_pub, LXMF_APP_NAME, &lxmf_aspects)?;
+    let store = open_node_store(&identity_name)?;
+
+    let (handle, port) = start_ble_transport();
+    // Held until the node loop ends: dropping it stops advertising and
+    // scanning.
+    let _radio = run_bluez_radio(port, radio)
+        .await
+        .context("start the BlueZ radio (is bluetoothd running and the adapter present?)")?;
+    info!(
+        identity = %my_pub.hex_hash(),
+        lxmf_destination = %my_lxmf_dest.hex_hash(),
+        "started run-ble loop"
+    );
+
+    let my_propagation_dest = if app_cfg.propagation.enabled {
+        Destination::single_input(&me.public(), LXMF_APP_NAME, &[PROPAGATION_ASPECT]).ok()
+    } else {
+        None
+    };
+    run_node_with_chat(
+        MultiTransport::new(vec![Iface::Ble(handle)]),
+        NodeContext {
+            clock: Default::default(),
+            identity_name,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest,
+            store,
+            seconds,
+            config: app_cfg,
+            events_tx: None,
+            shutdown: None,
+            commands: None,
+        },
+        files_dir,
+    )
+    .await
+}
+
 /// `PROP-NODE-STATS-ABSENT`: a human-readable snapshot of the propagation queue.
 /// Formatting is separated from I/O (like [`link_established_report`]) — the test
 /// does not open a Store. "Who is flooding" does not belong here and cannot:
@@ -1581,6 +1717,95 @@ async fn send_via_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_run(args: &[&str]) -> Result<Command, clap::Error> {
+        let argv = ["min", "run", "--identity", "a"].iter().chain(args);
+        Cli::try_parse_from(argv).map(|cli| cli.command)
+    }
+
+    /// TASK-459: `--ble` alone is a mode, with both roles and the label
+    /// before the challenge.
+    #[test]
+    fn ble_is_a_mode_with_both_roles_by_default() {
+        let Command::Run { ble, .. } = parse_run(&["--ble"]).unwrap() else {
+            panic!("not run");
+        };
+        let BleArgs {
+            ble,
+            ble_role,
+            adapter,
+            ble_label_order,
+        } = *ble;
+        assert!(ble);
+        let cfg = ble_radio_config(ble_role, adapter, ble_label_order);
+        assert_eq!(cfg.role, min_transport::ble::bluez::BleRole::Both);
+        assert_eq!(cfg.adapter, None);
+        assert_eq!(
+            cfg.link.label_order,
+            min_transport::ble::handshake::LabelOrder::BeforeChallenge
+        );
+    }
+
+    /// The field arms of plans/cli-ble-peer-linux.md §5.3 reach the radio.
+    #[test]
+    fn ble_flags_reach_the_radio_config() {
+        let Command::Run { ble, .. } = parse_run(&[
+            "--ble",
+            "--ble-role",
+            "central",
+            "--adapter",
+            "hci1",
+            "--ble-label-order",
+            "after",
+        ])
+        .unwrap() else {
+            panic!("not run");
+        };
+        let cfg = ble_radio_config(ble.ble_role, ble.adapter, ble.ble_label_order);
+        assert_eq!(cfg.role, min_transport::ble::bluez::BleRole::Central);
+        assert_eq!(cfg.adapter.as_deref(), Some("hci1"));
+        assert_eq!(
+            cfg.link.label_order,
+            min_transport::ble::handshake::LabelOrder::AfterProof
+        );
+        let peripheral = parse_run(&["--ble", "--ble-role", "peripheral"]).unwrap();
+        let Command::Run { ble, .. } = peripheral else {
+            panic!("not run");
+        };
+        assert_eq!(ble.ble_role, Some(BleRoleArg::Peripheral));
+    }
+
+    /// `--ble` is a fourth mode: it conflicts with the other three, and its
+    /// flags need it. Live control: each refused line parses without the
+    /// conflicting half.
+    #[test]
+    fn ble_conflicts_with_the_other_modes_and_its_flags_need_it() {
+        let refused: [&[&str]; 6] = [
+            &["--ble", "--auto"],
+            &["--ble", "--server", "127.0.0.1:4242"],
+            &["--ble", "--listen", "127.0.0.1:4242"],
+            &["--ble-role", "central"],
+            &["--adapter", "hci0"],
+            &["--ble-label-order", "after"],
+        ];
+        let controls: [&[&str]; 6] = [
+            &["--auto"],
+            &["--server", "127.0.0.1:4242"],
+            &["--listen", "127.0.0.1:4242"],
+            &["--ble", "--ble-role", "central"],
+            &["--ble", "--adapter", "hci0"],
+            &["--ble", "--ble-label-order", "after"],
+        ];
+        let mut refused_count = 0;
+        for args in refused {
+            refused_count += usize::from(parse_run(args).is_err());
+        }
+        let mut control_count = 0;
+        for args in controls {
+            control_count += usize::from(parse_run(args).is_ok());
+        }
+        assert_eq!((refused_count, control_count), (6, 6));
+    }
 
     /// The hint names the key of the served wrapper, and a
     /// plain node cannot announce one.

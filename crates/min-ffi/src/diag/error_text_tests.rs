@@ -43,6 +43,12 @@ const KNOWN: &[(&str, usize)] = &[
     ("min-resource/src/receiver.rs", 1),
     ("min-store/src/lib.rs", 2),
     ("min-store/src/roster_invite.rs", 2),
+    // TASK-459 (read 2026-10-25). `AuthInputError::InvalidPublicKey`: the
+    // key parser's own text about 32 bytes off the air, no names.
+    ("min-transport/src/ble/auth.rs", 1),
+    // `GattError`: a GATT backend's error text (BlueZ / D-Bus names and
+    // device paths, whose addresses are hex), no names.
+    ("min-transport/src/ble/central.rs", 1),
     ("min-transport/src/obfs.rs", 1),
 ];
 
