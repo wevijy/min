@@ -319,6 +319,8 @@ class MinService : Service() {
         device: String?,
         tcpPeers: List<TcpPeer>,
     ) = transportMutex.withLock {
+        // TASK-464: what was asked and what came up, for the bug report.
+        Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpPeers.size, device != null)
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
@@ -354,6 +356,7 @@ class MinService : Service() {
             transportUp = true
         }
         // else off: we stay stopped
+        Timber.i("transport applied up=%b wifi=%b ble=%b", transportUp, effectiveWifi, ble)
         // PROD-ANDROID-FGS: the FGS type = active work (BLE ⇒ +connectedDevice).
         updateForegroundType(ble)
         // FT-net4 bug-2/7: re-push the "Background delivery" toggle after the (re)start
@@ -411,6 +414,7 @@ class MinService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
         val idle = getString(R.string.svc_notif_idle)
@@ -647,7 +651,10 @@ class MinService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val identity = MinApp.from(this).activeIdentity
-        if (intent?.action != ACTION_STOP && stopGate.start()) revive()
+        val revived = intent?.action != ACTION_STOP && stopGate.start()
+        // TASK-464: a null intent is a sticky restart after a kill.
+        Timber.i("MinService start %s id=%d flags=%d revived=%b identity=%b", startKind(intent), startId, flags, revived, identity != null)
+        if (revived) revive()
         when (intent?.action) {
             ACTION_START_LISTEN -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
@@ -751,6 +758,10 @@ class MinService : Service() {
                 // reapply after a service restart runs the same fail-closed check.
                 val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
                 val wanted = wifi || ble || tcpNodes.isNotEmpty()
+                if (!wanted || identity == null || transportArmed || transportUp) {
+                    // TASK-464: why an actionless start brought nothing up.
+                    Timber.i("transport reapply skipped wanted=%b identity=%b armed=%b up=%b", wanted, identity != null, transportArmed, transportUp)
+                }
                 if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
                     val device = if (wifi) pickWifiInterface() else null
@@ -804,6 +815,7 @@ class MinService : Service() {
         // with a hard timeout << budget (not an unbounded runBlocking). On ACTION_STOP
         // shutdown() has already run — shuttingDown makes this a no-op. nodeApi is app-scoped
         // (decision A) — NOT destroy().
+        Timber.i("MinService destroyed transport_up=%b", transportUp)
         runBlocking { withTimeoutOrNull(2_500) { shutdown() } }
         networkCallback?.let { cb ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
@@ -959,6 +971,19 @@ class MinService : Service() {
         internal fun backoffDelayMs(attempt: Int): Long =
             minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
+
+        /** TASK-464: what started the service, as a journal label. */
+        internal enum class StartKind { STICKY_RESTART, LISTEN, CLIENT, BLE, SET_TRANSPORT, STOP, REAPPLY }
+
+        internal fun startKind(intent: Intent?): StartKind = when (intent?.action) {
+            null -> if (intent == null) StartKind.STICKY_RESTART else StartKind.REAPPLY
+            ACTION_START_LISTEN -> StartKind.LISTEN
+            ACTION_START_CLIENT -> StartKind.CLIENT
+            ACTION_START_BLE -> StartKind.BLE
+            ACTION_SET_TRANSPORT -> StartKind.SET_TRANSPORT
+            ACTION_STOP -> StartKind.STOP
+            else -> StartKind.REAPPLY
+        }
         private const val MSGR_NOTIF_ID = 2
         private const val ASPECT = "delivery"
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"

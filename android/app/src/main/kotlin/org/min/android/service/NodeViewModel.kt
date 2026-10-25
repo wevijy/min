@@ -1051,7 +1051,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      * wait the command names; the core's reason goes to the log only.
      */
     private fun onCommandRefused(ev: NodeEvent.CommandRefused) {
-        Timber.w("CommandRefused %s: %s", ev.command, ev.reason)
+        // TASK-464: the command's kind is code; the reason is free text and stays out.
+        Timber.w("CommandRefused ${ev.command.javaClass.simpleName}")
         when (val c = ev.command) {
             is RefusedCommand.CreateGroup -> {
                 // The name would otherwise label the next group created.
