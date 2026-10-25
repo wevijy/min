@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.di.AppContainer
 import org.min.android.diag.CrashLog
+import org.min.android.diag.DiagExits
 import org.min.android.diag.DiagJournal
 import org.min.android.nfc.MinCardHolder
 import org.min.android.node.NodeConfig
@@ -70,6 +71,9 @@ class MinApp : Application() {
         sec9Scope.launch(Dispatchers.IO) {
             runCatching { DiagJournal.start(this@MinApp, prefs) }
                 .onFailure { Timber.w(it, "diag journal start failed") }
+            // TASK-464: how the previous processes ended (a background kill
+            // leaves no line of its own).
+            runCatching { DiagExits.note(this@MinApp, prefs) }
         }
         // MSGR-APPLOCK A4: relock when the WHOLE process has gone to the background.
         // ProcessLifecycleOwner.ON_STOP fires only on a real
