@@ -40,7 +40,10 @@ pub const SEND_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// `Udp` stores `scope_id` (ifindex), because link-local IPv6 `fe80::*` without
 /// a scope is not routable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// `Debug` is written by hand (TASK-464): the derived one printed a BLE key
+/// as decimal bytes, which no log scrub recognises as an identifier.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportAddr {
     /// Remote socket address of a TCP connection.
     Tcp(SocketAddr),
@@ -55,6 +58,26 @@ pub enum TransportAddr {
     /// (D2: ble-reticulum keys `spawned_interfaces[id_hash]`;
     /// MAC rotation is handled on the Kotlin side and does not leak into Rust).
     Ble([u8; ADDRESS_LEN]),
+}
+
+/// The derived shape for `Tcp` and `Udp`; `Ble` as one hex run, so a log
+/// line's scrub turns it into a pseudonym like any other address.
+impl std::fmt::Debug for TransportAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(addr) => f.debug_tuple("Tcp").field(addr).finish(),
+            Self::Udp { addr, scope_id } => f
+                .debug_struct("Udp")
+                .field("addr", addr)
+                .field("scope_id", scope_id)
+                .finish(),
+            Self::Ble(key) => {
+                f.write_str("Ble(")?;
+                key.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
+                f.write_str(")")
+            }
+        }
+    }
 }
 
 /// An event that arrives up to `node_loop` from a transport.
