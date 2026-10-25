@@ -1379,13 +1379,14 @@ fn clearing_the_source_chat_spares_a_file_a_note_names() {
     assert!(sealed_on_disk(&scene.dir(), &got.file_id));
 }
 
-/// A note's file does not count as pinned: pinned is what waits for a peer.
+/// A note's file does not count as pinned, even while the note is younger
+/// than the hold: pinned is what waits for a peer, and a note waits for none.
 #[test]
 fn a_notes_file_is_held_but_not_pinned() {
     let scene = Scene::new("note-usage");
     let file = scene.import(&plaintext(700), "n.bin");
     note(&scene, &file.file_id, "note-u");
-    let usage = scene.store.files_usage(NOW).unwrap();
+    let usage = scene.store.files_usage(HOLD_CUTOFF).unwrap();
     assert_eq!(usage.held, tally(700, 1));
     assert_eq!(usage.pinned, tally(0, 0));
 }

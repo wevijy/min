@@ -115,7 +115,16 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// (min-node names only `outbox_mark_heard`); it inserts inbox rows with
 /// the column NULL and erases them straight through, so a mark that meets
 /// an erased row sets nothing and sends no receipt.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 49;
+///
+/// 2026-10-25, TASK-457: +2, notes with attachments. `note_scene` opens the
+/// store for `saved_add_inline` and `saved_add_file`, which insert a
+/// `local` outbox row as `saved_add` does; `saved_attachment` reads one.
+/// The loop never loads a `local` row (it is not pending, so neither the
+/// queue nor a retry sees it) and mirrors no `files` row. A file note
+/// names a file another message already names, so the loop's `files_gc`
+/// leaves it; its delete is one statement testing that no row names the
+/// file, so it and the insert are ordered by SQLite either way.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 51;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {

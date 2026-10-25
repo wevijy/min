@@ -91,14 +91,17 @@ fn held() -> String {
 
 /// SQL condition: a live message younger than the hold (`?1` is its cutoff)
 /// carries `files` to a peer that has not acknowledged it, and no
-/// propagation node holds the file for that peer (TASK-336).
+/// propagation node holds the file for that peer (TASK-336). A note in
+/// Saved (TASK-457) goes to no peer, so it pins nothing; [`noted`] keeps
+/// its file.
 fn pinned() -> String {
     format!(
         "EXISTS (SELECT 1 FROM outbox o WHERE o.file_id = files.file_id \
-         AND o.deleted_at_ms IS NULL AND o.created_at_ms > ?1 AND NOT EXISTS \
+         AND o.deleted_at_ms IS NULL AND o.status != '{}' AND o.created_at_ms > ?1 AND NOT EXISTS \
          (SELECT 1 FROM file_acks a WHERE a.file_id = o.file_id AND a.peer = o.dest_hash) \
          AND NOT EXISTS (SELECT 1 FROM file_uploads u WHERE u.file_id = o.file_id \
          AND u.recipient = o.dest_hash AND u.state = {}))",
+        Status::Local.as_str(),
         UploadState::OnNode.code()
     )
 }
