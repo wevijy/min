@@ -411,6 +411,8 @@ class MinService : Service() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // TASK-464: the journal takes the exception's class, never its text.
+            Timber.w(e, "transport start refused")
             transportErrorFanout.emit(e.message ?: "connecting to the node failed")
             throw e
         }
