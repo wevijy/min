@@ -643,6 +643,7 @@
     <string name="group_leave_confirm">Leave</string>
     <!-- UX-unified: empty main feed + new-conversation bottom sheet -->
     <string name="chats_empty">Your chats, groups and channels appear here. Tap + to start.</string>
+    <string name="chats_empty_direct">Your chats appear here. Tap + to start.</string>
     <!-- MSGR-SEARCH: global message search -->
     <string name="search_hint">Search messages</string>
     <string name="search_clear">Clear</string>

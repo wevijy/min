@@ -21,7 +21,7 @@ import org.robolectric.RuntimeEnvironment
  * TASK-455: the "+" of the chat list works as in Telegram — the contacts,
  * a tap opens the chat, and the first row adds a contact through the same
  * card sheet as Nearby. Groups and channels stay hidden while
- * [GROUPS_AND_CHANNELS_IN_NEW_CONV] is off.
+ * [GROUPS_AND_CHANNELS_SHOWN] is off.
  */
 @RunWith(RobolectricTestRunner::class)
 class NewConversationFlowTest {

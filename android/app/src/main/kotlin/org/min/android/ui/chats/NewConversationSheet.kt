@@ -44,12 +44,6 @@ import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
 /**
- * TASK-455: groups and channels are paused (decision 2026-10-22), so
- * their rows in "+" are hidden, not removed. Bringing them back is this line.
- */
-internal const val GROUPS_AND_CHANNELS_IN_NEW_CONV = false
-
-/**
  * TASK-455: what "+" of the chat list opens, as in Telegram — the contact
  * list, where a tap opens the chat, under an "Add contact" row that opens the
  * same card sheet as the Nearby FAB ([CardSheetState.ADD_CONTACT]). The two
@@ -88,7 +82,7 @@ internal fun NewConversationFlow(
 
 /**
  * UX-unified, TASK-455: the bottom sheet of the chat-list FAB. A dumb
- * component: "Add contact" first, then — while [GROUPS_AND_CHANNELS_IN_NEW_CONV]
+ * component: "Add contact" first, then — while [GROUPS_AND_CHANNELS_SHOWN]
  * is on — new group and new channel, then the contacts. With no contacts the
  * hint under "Add contact" leads to it too.
  *
@@ -130,7 +124,7 @@ fun NewConversationSheet(
                     onClick = onAdd,
                 )
             }
-            if (GROUPS_AND_CHANNELS_IN_NEW_CONV) {
+            if (GROUPS_AND_CHANNELS_SHOWN) {
                 item(key = "group") {
                     SheetOption(
                         icon = MinIcons.Nearby,

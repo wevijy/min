@@ -44,12 +44,29 @@ enum class ChatFolder(val labelRes: Int) {
     Channels(R.string.folder_channels),
 }
 
+/** TASK-455: the folders shown as tabs; "Groups" and "Channels" only with [GROUPS_AND_CHANNELS_SHOWN]. */
+internal fun chatFolders(groupsAndChannels: Boolean = GROUPS_AND_CHANNELS_SHOWN): List<ChatFolder> =
+    if (groupsAndChannels) ChatFolder.entries else listOf(ChatFolder.All, ChatFolder.Direct)
+
+/** The folder saved at [index], or "All" when that folder is not among [folders]. */
+internal fun shownFolder(index: Int, folders: List<ChatFolder>): ChatFolder =
+    ChatFolder.entries.getOrNull(index)?.takeIf { it in folders } ?: ChatFolder.All
+
+/** The feed under [folder]. "All" is the feed unfiltered, groups and channels included. */
+internal fun List<FeedItem>.inFolder(folder: ChatFolder): List<FeedItem> = when (folder) {
+    ChatFolder.All -> this
+    ChatFolder.Direct -> filterIsInstance<FeedItem.Direct>()
+    ChatFolder.Groups -> filterIsInstance<FeedItem.Group>()
+    ChatFolder.Channels -> filterIsInstance<FeedItem.Channel>()
+}
+
 @Composable
 fun ChatFolderTabs(
     selected: ChatFolder,
     onSelect: (ChatFolder) -> Unit,
     counts: Map<ChatFolder, Int>,
     modifier: Modifier = Modifier,
+    folders: List<ChatFolder> = chatFolders(),
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -60,7 +77,7 @@ fun ChatFolderTabs(
                 .selectableGroup(),
             verticalAlignment = Alignment.Bottom,
         ) {
-            ChatFolder.entries.forEach { folder ->
+            folders.forEach { folder ->
                 val active = folder == selected
                 val tint =
                     if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2
