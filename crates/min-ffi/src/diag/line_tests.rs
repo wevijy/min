@@ -101,6 +101,63 @@ fn a_text_field_is_scrubbed_and_any_other_string_dropped() {
     );
 }
 
+/// TASK-464 bug 4: `info!(?addr, "peer connected")` (`min-node` `node.rs`)
+/// with a BLE peer. The derived `Debug` printed the key as decimal bytes,
+/// which the scrub keeps as numbers.
+#[test]
+fn a_ble_peer_address_becomes_a_pseudonym() {
+    let key: [u8; min_identity::ADDRESS_LEN] = core::array::from_fn(|i| (i as u8) * 7 + 3);
+    let addr = min_transport::TransportAddr::Ble(key);
+    let line = one_line(|| tracing::info!(?addr, "peer connected"));
+    let decimal = format!("{}, {}, {}", key[0], key[1], key[2]);
+    assert!(!line.contains(&decimal), "{line}");
+    assert!(
+        line.contains(&format!("addr=Ble(@<{}>)", hex::encode(key))),
+        "{line}"
+    );
+}
+
+/// The other two kinds keep their shape; the scrub replaces the IP.
+#[test]
+fn tcp_and_udp_peer_addresses_lose_the_ip() {
+    let tcp = min_transport::TransportAddr::Tcp("10.0.0.7:4242".parse().unwrap());
+    let udp = min_transport::TransportAddr::Udp {
+        addr: "fe80::1c2b:3aff:fe4d:5e6f".parse().unwrap(),
+        scope_id: 3,
+    };
+    let line = one_line(|| tracing::info!(addr = ?tcp, peer = ?udp, "peer connected"));
+    assert!(line.contains("addr=Tcp(<ip4>:4242)"), "{line}");
+    assert!(
+        line.contains("peer=Udp { addr: <ip6>, scope_id: 3 }"),
+        "{line}"
+    );
+    assert!(
+        !line.contains("10.0.0.7") && !line.contains("fe80"),
+        "{line}"
+    );
+}
+
+/// TASK-464: labels under `event`, `code`, `leg`, `why` are kept; the
+/// counterfactual arm is the same label under a value name, still dropped.
+#[test]
+fn label_fields_pass_and_a_value_field_does_not() {
+    let line = one_line(|| {
+        tracing::warn!(
+            event = "LxmfReceived",
+            code = format!("0x{:02X}", 0x0Au8),
+            leg = "file-pull",
+            why = "link queues full",
+            name = "file-pull",
+            "labels"
+        )
+    });
+    assert!(line.contains(" event=LxmfReceived"), "{line}");
+    assert!(line.contains(" code=0x0A"), "{line}");
+    assert!(line.contains(" leg=file-pull"), "{line}");
+    assert!(line.contains(" why=link queues full"), "{line}");
+    assert!(line.contains(" name=<str>"), "{line}");
+}
+
 #[test]
 fn a_long_line_is_cut() {
     let long = "x".repeat(2 * LINE_MAX);
