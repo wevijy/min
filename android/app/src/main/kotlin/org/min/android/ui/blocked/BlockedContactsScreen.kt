@@ -67,6 +67,7 @@ fun BlockedContactsScreen(onBack: () -> Unit) {
                     MinRow(
                         title = name,
                         subtitle = hash.take(16),
+                        subtitleMaxLines = 1,
                         right = {
                             TextButton(onClick = { nodeVm.contacts.setContactBlocked(hash, false) }) {
                                 Text(stringResource(R.string.blocked_unblock))

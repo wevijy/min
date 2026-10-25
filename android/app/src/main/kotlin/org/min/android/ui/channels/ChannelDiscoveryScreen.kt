@@ -159,6 +159,7 @@ fun ChannelDiscoveryScreen(
                         title = node.name.takeIf { it.isNotBlank() }
                             ?: node.destinationHashHex.take(8),
                         subtitle = node.destinationHashHex.take(16),
+                        subtitleMaxLines = 1,
                         dense = true,
                         right = {
                             val asked = node.destinationHashHex in ui.channelDiscoveryFetching
