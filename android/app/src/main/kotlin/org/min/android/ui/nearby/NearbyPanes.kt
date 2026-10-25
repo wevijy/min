@@ -147,17 +147,23 @@ internal fun ContactsPane(
                 }
             }
             items(rows, key = { it.hash }) { row ->
-                PeerRow(
-                    name = row.name,
-                    subtitle = presenceLabel(row.presence),
-                    avatar = { Avatar(name = row.name, size = AVATAR) },
-                    action = null,
-                    onClick = { onOpenChat(row.hash, row.name) },
-                )
+                ContactListRow(row = row, onClick = { onOpenChat(row.hash, row.name) })
             }
             item { Spacer(Modifier.height(FAB_CLEARANCE)) }
         }
     }
+}
+
+/** One contact with where it is; the Contacts pane and the "+" sheet of the chat list (TASK-455). */
+@Composable
+internal fun ContactListRow(row: ContactRow, onClick: () -> Unit) {
+    PeerRow(
+        name = row.name,
+        subtitle = presenceLabel(row.presence),
+        avatar = { Avatar(name = row.name, size = AVATAR) },
+        action = null,
+        onClick = onClick,
+    )
 }
 
 @Composable
