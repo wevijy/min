@@ -60,6 +60,7 @@ import org.min.android.security.NodeAnchorFile
 import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.diag.DiagJournal
+import org.min.android.diag.DiagLineGate
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -507,14 +508,13 @@ class MinService : Service() {
      * minute and only when they moved, so an idle phone does not fill it.
      */
     private suspend fun diagMetricsLoop() {
-        var last: String? = null
+        val gate = DiagLineGate()
         while (scope.isActive) {
             delay(DIAG_METRICS_INTERVAL_MS)
             val line = runCatching { DiagJournal.metricsLine(MinApp.from(this).nodeApi.metrics()) }
                 .getOrNull()
-            if (line != null && line != last) {
+            if (line != null && gate.pass(line, DiagJournal.generation())) {
                 runCatching { diagNote("I", "metrics", line) }
-                last = line
             }
         }
     }

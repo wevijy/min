@@ -12,6 +12,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import org.min.android.BuildConfig
 import org.min.android.security.sealedContactPrefs
 import org.min.android.store.ContactPrefs
@@ -55,6 +56,12 @@ object DiagJournal {
 
     private val planted = AtomicBoolean(false)
 
+    /** TASK-464: how many journals this process started; see [generation]. */
+    private val started = AtomicLong(0)
+
+    /** Which journal of this process is running; grows on every start and rotation. */
+    fun generation(): Long = started.get()
+
     fun dir(context: Context): File = File(context.filesDir, DIR).apply { mkdirs() }
 
     fun isEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_ENABLED, true)
@@ -80,6 +87,7 @@ object DiagJournal {
         } finally {
             secret.fill(0)
         }
+        started.incrementAndGet()
         if (planted.compareAndSet(false, true)) {
             Timber.plant(DiagTree { level, tag, text -> diagNote(level.toString(), tag, text) })
         }
