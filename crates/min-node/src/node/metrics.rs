@@ -30,7 +30,9 @@ use crate::wire_ctx::WireCtx;
 pub struct Metrics {
     /// Incoming LXMF delivered to the application (live + drain from the spool).
     pub rx: AtomicU64,
-    /// Outgoing broadcasts on the wire (`SendStatus::Sending`, 1 per send).
+    /// Messages handed to the transport: one per `SendReceipt` with
+    /// `SendStatus::Sending`, counted in [`emit`]. Not frames on the wire;
+    /// those are `tx_by_ctx` (TASK-464).
     pub tx: AtomicU64,
     /// UI events lost when the bounded events lane overflowed.
     pub dropped: AtomicU64,
