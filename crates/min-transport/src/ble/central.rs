@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::ble::handshake::{CentralHandshake, HandshakeCrypto, HandshakeError, Label, LabelOrder};
 use crate::ble::link_policy::{chunk_capacity, identity_fits, mint_label};
@@ -167,10 +167,15 @@ where
         .await
         .map_err(|_| CentralLinkError::TransportClosed);
 
+    // Counted for the close line: the field proof that data moved, and that
+    // no write exceeded one ATT value.
+    let (mut chunks_in, mut chunks_out, mut max_out) = (0usize, 0usize, 0usize);
     while result.is_ok() {
         tokio::select! {
             note = notifications.recv() => match note {
                 Some(chunk) => {
+                    chunks_in += 1;
+                    debug!(%addr, len = chunk.len(), "BLE central: data in");
                     if inbound_tx.send(BleInbound::Chunk { from: peer, chunk }).await.is_err() {
                         result = Err(CentralLinkError::TransportClosed);
                     }
@@ -185,13 +190,17 @@ where
                 if let Err(e) = gatt.write_data(&out.chunk).await {
                     warn!(%addr, error = %e, "BLE central: data write failed");
                     result = Err(e.into());
+                } else {
+                    chunks_out += 1;
+                    max_out = max_out.max(out.chunk.len());
+                    debug!(%addr, len = out.chunk.len(), "BLE central: data out");
                 }
             }
         }
     }
 
     lock(&hub).release_central(&peer, &lane_tx);
-    info!(%addr, peer = %hex_label(&peer), "BLE central: link closed");
+    info!(%addr, peer = %hex_label(&peer), chunks_in, chunks_out, max_out, capacity, "BLE central: link closed");
     // Best effort: a gone transport has no peers to forget.
     let _ = inbound_tx.send(BleInbound::PeerDisconnected { peer }).await;
     result
@@ -222,6 +231,10 @@ async fn handshake<G: CentralGatt>(
     }
     let mut responses = gatt.subscribe(GattChar::AuthResponse).await?;
     info!(%addr, "BLE central: AUTH_RESPONSE subscribed");
+    // TX before the proof: the Android peripheral sends its first chunk as
+    // soon as the proof lands and drops it while our TX CCCD is off.
+    let notifications = gatt.subscribe(GattChar::Tx).await?;
+    info!(%addr, "BLE central: TX subscribed");
     gatt.write(GattChar::AuthChallenge, &nonce).await?;
     info!(%addr, len = nonce.len(), "BLE central: AUTH_CHALLENGE sent");
 
@@ -236,9 +249,8 @@ async fn handshake<G: CentralGatt>(
     if label_order == LabelOrder::AfterProof {
         write_label(gatt, addr, &own_label, label_order).await?;
     }
-    let notifications = gatt.subscribe(GattChar::Tx).await?;
     let limit = gatt.open_data().await?;
-    info!(%addr, limit, "BLE central: TX subscribed, data path open");
+    info!(%addr, limit, "BLE central: data path open");
     let capacity = chunk_capacity(att_mtu, Some(limit))
         .ok_or(CentralLinkError::NoFragmentRoom { att_mtu, limit })?;
     let peer = hs.authed_label().ok_or(CentralLinkError::Closed)?;
@@ -261,3 +273,6 @@ async fn write_label<G: CentralGatt>(
     info!(%addr, len = label.len(), ?order, "BLE central: RX label sent");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

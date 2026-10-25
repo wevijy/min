@@ -10,7 +10,7 @@
 //! same reason as the mock pair.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -53,7 +53,11 @@ pub struct MockGatt {
     att_mtu: u16,
     io_limit: usize,
     stats: Arc<AirStats>,
+    ops: GattOps,
 }
+
+/// The central's handshake writes and subscriptions, in the order made.
+pub type GattOps = Arc<Mutex<Vec<String>>>;
 
 fn att_err(e: AttError) -> GattError {
     GattError(format!("ATT error {e:?}"))
@@ -62,6 +66,13 @@ fn att_err(e: AttError) -> GattError {
 impl MockGatt {
     fn addr() -> String {
         MOCK_CENTRAL_ADDR.to_owned()
+    }
+
+    fn record(&self, op: &str, ch: GattChar) {
+        self.ops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("{op} {ch:?}"));
     }
 
     async fn deliver(&self, events: Vec<BleInbound>) -> Result<(), GattError> {
@@ -114,10 +125,12 @@ impl CentralGatt for MockGatt {
     }
 
     async fn write(&mut self, ch: GattChar, value: &[u8]) -> Result<(), GattError> {
+        self.record("write", ch);
         self.write_rx(ch, value).await
     }
 
     async fn subscribe(&mut self, ch: GattChar) -> Result<mpsc::Receiver<Vec<u8>>, GattError> {
+        self.record("subscribe", ch);
         let (tx, rx) = mpsc::channel(8);
         match ch {
             GattChar::AuthResponse => {
@@ -170,6 +183,8 @@ pub struct MockGattPair {
     pub stats: Arc<AirStats>,
     /// The central link; its result says why it ended.
     pub link: JoinHandle<Result<(), CentralLinkError>>,
+    /// The central's handshake writes and subscriptions.
+    pub ops: GattOps,
     _pumps: [JoinHandle<()>; 2],
 }
 
@@ -185,12 +200,14 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
         tokio::spawn(run_outbound_pump(port_b.outbound_rx, Arc::clone(&hub_b))),
     ];
     let stats = Arc::new(AirStats::default());
+    let ops = GattOps::default();
     let gatt = MockGatt {
         peer: hub_b,
         peer_inbound: port_b.inbound_tx,
         att_mtu,
         io_limit,
         stats: Arc::clone(&stats),
+        ops: Arc::clone(&ops),
     };
     let link = tokio::spawn(run_central_link(
         gatt,
@@ -205,6 +222,7 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
         b,
         stats,
         link,
+        ops,
         _pumps: pumps,
     }
 }
