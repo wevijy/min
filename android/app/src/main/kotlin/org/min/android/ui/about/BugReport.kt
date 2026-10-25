@@ -54,8 +54,11 @@ internal fun BugReportHost(request: BugReportRequest?, onDone: () -> Unit) {
 }
 
 private fun load(app: MinApp, code: ByteArray?): Diagnostics {
+    // TASK-464: a report handed out without the sheet's answer rotates now;
+    // if that fails, the old journal stays out of this one (fail closed).
+    val fresh = runCatching { ReportRotation.of(app).beforeBuild() }.isSuccess
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
-    val journal = runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("")
+    val journal = if (fresh) runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("") else ""
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
     val header = DiagJournal.header(app.prefs, counters, code != null)
     return Diagnostics(header = header, journal = journal)
@@ -63,7 +66,9 @@ private fun load(app: MinApp, code: ByteArray?): Diagnostics {
 
 private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String) {
     val file = withContext(Dispatchers.IO) {
-        runCatching { DiagJournal.reportFile(app, report.text) }.getOrNull()
+        runCatching {
+            DiagJournal.reportFile(app, report.text).also { ReportRotation.of(app).handedOut() }
+        }.getOrNull()
     } ?: return
     runCatching {
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
@@ -78,8 +83,8 @@ private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String
 
 /**
  * The share sheet for the report [send]. TASK-464: it tells
- * [ReportSharedReceiver] when a target is chosen, and only then does the
- * journal rotate; a cancelled sheet keeps it.
+ * [ReportSharedReceiver] when a target is chosen, and the journal rotates
+ * then; a cancelled sheet keeps it until the next report ([ReportRotation]).
  */
 internal fun reportChooser(context: Context, send: Intent, title: String): Intent {
     val chosen = PendingIntent.getBroadcast(

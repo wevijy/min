@@ -18,8 +18,8 @@ import org.robolectric.annotation.Config
  * TASK-464 bug 1: the journal rotated as soon as the share sheet opened, so
  * a share the user cancelled still lost the journal and its secret. The
  * rotation now waits for the sheet's answer that a target was chosen: the
- * chooser carries an [IntentSender] to [RECEIVER], and that receiver is the
- * only caller of `DiagJournal.rotate`.
+ * chooser carries an [IntentSender] to [RECEIVER], and every rotation goes
+ * through [ReportRotation] (its paths: `ReportRotationTest`).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -44,13 +44,13 @@ class ReportShareTest {
 
     /** Instrument: [MainSourceTree]; the count of files read is the proof it ran. */
     @Test
-    fun only_the_receiver_rotates_the_journal() {
+    fun every_rotation_goes_through_report_rotation() {
         val files = MainSourceTree.files()
         val callers = files
             .filter { MainSourceTree.masked(it.readText()).contains("DiagJournal.rotate(") }
             .map { MainSourceTree.relative(it) }
         assertTrue("files read: ${files.size}", files.size > 100)
-        assertEquals(listOf("ui/about/ReportSharedReceiver.kt"), callers)
+        assertEquals(listOf("ui/about/ReportRotation.kt"), callers)
     }
 
     private companion object {
