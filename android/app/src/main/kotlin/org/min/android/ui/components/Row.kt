@@ -19,12 +19,18 @@ import org.min.android.ui.theme.minColors
 /**
  * Min's universal list-row string, from Min.html: left | (title/sub) | right.
  * padding 12×16 (dense 10×16), gap 12, optional onClick.
+ *
+ * TASK-453: the title takes up to two lines and the subtitle wraps, as in
+ * the system settings — a cut explanation left a setting unreadable. A row
+ * whose subtitle is one line by meaning (an address, a hash) passes
+ * [subtitleMaxLines] = 1 itself.
  */
 @Composable
 fun MinRow(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
     dense: Boolean = false,
     onClick: (() -> Unit)? = null,
     left: (@Composable () -> Unit)? = null,
@@ -45,7 +51,7 @@ fun MinRow(
                 color = MaterialTheme.colorScheme.onSurface,
                 // TASK-190: type from the theme scale, not size literals.
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
+                maxLines = TITLE_MAX_LINES,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
@@ -53,7 +59,7 @@ fun MinRow(
                     text = subtitle,
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
+                    maxLines = subtitleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -61,3 +67,5 @@ fun MinRow(
         right?.invoke()
     }
 }
+
+private const val TITLE_MAX_LINES = 2
