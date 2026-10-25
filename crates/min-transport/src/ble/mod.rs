@@ -8,6 +8,10 @@
 //! only, never ported. GATT UUIDs live on the Android side (`BleRadioManager.kt`).
 
 pub mod auth;
+/// TASK-459: the desktop radio over BlueZ. Only `min-cli` enables the
+/// feature, so the Android `.so` never links `bluer`.
+#[cfg(all(feature = "bluez", target_os = "linux"))]
+pub mod bluez;
 pub mod central;
 pub mod fragment;
 pub mod handshake;
