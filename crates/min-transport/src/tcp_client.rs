@@ -16,12 +16,15 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::ifac::{apply_inbound, apply_outbound, IfacContext};
+
+mod attempt_log;
 use crate::obfs::{client_handshake, spawn_pump, spawn_pump_io, ClientObfs};
 use crate::tcp_server::{PEER_IDLE_TIMEOUT, PEER_WRITE_TIMEOUT};
 use crate::transport::SEND_ENQUEUE_TIMEOUT;
+use attempt_log::{Attempt, AttemptLog};
 
 /// Receive buffer size per read. 8192 is a compromise between latency and allocations.
 const READ_CHUNK: usize = 8192;
@@ -665,7 +668,9 @@ pub async fn connect_persistent(
     let stream = TcpStream::connect(addr).await?;
     stream.set_nodelay(true)?;
     let peer_addr = stream.peer_addr()?;
-    debug!(%peer_addr, ifac = ifac.is_some(), "TCP client connected (persistent)");
+    // TASK-464: one connection per call, so `info` cannot flood the journal;
+    // `addr` is scrubbed there to `<ip4>:port`.
+    info!(addr = %peer_addr, ifac = ifac.is_some(), "TCP client connected (persistent)");
 
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_CAPACITY);
     let (events_tx, events_rx) = mpsc::channel::<ClientEvent>(CLIENT_EVENTS_CAPACITY);
@@ -687,8 +692,8 @@ pub async fn connect_persistent(
         )
         .await;
         match exit {
-            Err(e) => debug!(%peer_addr, error = %e, "client connection ended"),
-            Ok(()) => debug!(%peer_addr, "client connection ended"),
+            Err(e) => info!(addr = %peer_addr, error = %e, "client connection ended"),
+            Ok(()) => info!(addr = %peer_addr, "client connection ended"),
         }
         let _ = events_tx_for_handler
             .send(ClientEvent::Disconnected { peer_addr })
@@ -777,10 +782,18 @@ async fn supervise_client(
     dropped: Arc<AtomicU64>,
 ) {
     let mut backoff = RECONNECT_BACKOFF_MIN;
+    // TASK-464: the journal hears the transitions and a thinning of repeats.
+    let mut attempts = AttemptLog::default();
     loop {
         match open_conn(peer_addr, obfs.as_ref()).await {
             Ok(stream) => {
                 let connected_at = tokio::time::Instant::now();
+                let (run, loud) = attempts.note(Attempt::Connected);
+                if loud {
+                    info!(addr = %peer_addr, run, "TCP client connected");
+                } else {
+                    debug!(addr = %peer_addr, run, "TCP client connected");
+                }
                 while out_rx.try_recv().is_ok() {
                     dropped.fetch_add(1, Ordering::Relaxed);
                 }
@@ -800,9 +813,18 @@ async fn supervise_client(
                 )
                 .await;
                 let Err(e) = exit else { return };
-                debug!(%peer_addr, error = %e, "supervised client connection ended");
-                if connected_at.elapsed() >= RECONNECT_STABLE_AFTER {
+                let lived_ms = connected_at.elapsed().as_millis() as u64;
+                let stable = connected_at.elapsed() >= RECONNECT_STABLE_AFTER;
+                // The end of a connection whose start was logged, or of one
+                // that lived: either is a transition the reader needs.
+                if loud || stable {
+                    info!(addr = %peer_addr, error = %e, lived_ms, run, "TCP client connection ended");
+                } else {
+                    debug!(addr = %peer_addr, error = %e, lived_ms, run, "TCP client connection ended");
+                }
+                if stable {
                     backoff = RECONNECT_BACKOFF_MIN;
+                    attempts.note_stable();
                 }
                 if events_tx
                     .send(ClientEvent::Disconnected { peer_addr })
@@ -812,7 +834,14 @@ async fn supervise_client(
                     return;
                 }
             }
-            Err(e) => debug!(%peer_addr, error = %e, "supervised client connect failed"),
+            Err(e) => {
+                let (run, loud) = attempts.note(Attempt::Failed);
+                if loud {
+                    info!(addr = %peer_addr, error = %e, run, backoff_ms = backoff.as_millis() as u64, "TCP client connect failed");
+                } else {
+                    debug!(addr = %peer_addr, error = %e, run, "TCP client connect failed");
+                }
+            }
         }
         let pause = tokio::time::sleep(backoff);
         tokio::pin!(pause);

@@ -95,6 +95,20 @@ pub(super) async fn on_announce<T: Transport>(
             state.paths.path_table.emitted(&outcome.destination_hash),
             tokio::time::Instant::now(),
         );
+        // TASK-464: the journal hears each verified address once a run.
+        match state.announce.diag.heard(outcome.destination_hash) {
+            super::announce_diag::Heard::First => tracing::info!(
+                dest = %hex::encode(outcome.destination_hash),
+                hops = announce.hops,
+                relayed = announce.transport_id.is_some(),
+                "first announce heard from this address"
+            ),
+            super::announce_diag::Heard::Full => tracing::info!(
+                max = super::announce_diag::HEARD_MAX as u64,
+                "first-heard addresses past the cap are not logged"
+            ),
+            super::announce_diag::Heard::Again => {}
+        }
         // TASK-395: a neighbour's own card ends its wait for a start hello.
         // One it sent as a hello gets one card back, so a side our transport
         // saw no new connection from (it restarted) hears us too.

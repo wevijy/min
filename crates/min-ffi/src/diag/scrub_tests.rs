@@ -62,6 +62,25 @@ fn quoted_text_is_replaced() {
     assert_eq!(s(r#"name "Bob"#), "name <q>");
 }
 
+/// TASK-464: the derived `Debug` of `[u8; N]` or `Vec<u8>` is a list of
+/// decimal bytes — an address the hex rule never sees.
+#[test]
+fn a_decimal_byte_list_is_replaced() {
+    assert_eq!(s("Ble([3, 10, 17, 24, 31, 38, 45, 52])"), "Ble(<bytes>)");
+    assert_eq!(s("key [255,0,  7, 128] gone"), "key <bytes> gone");
+    assert_eq!(s("Foo { id: [1, 2, 3, 4, 5] }"), "Foo { id: <bytes> }");
+}
+
+/// The counterfactual arms: short lists, non-bytes and empty lists stay.
+#[test]
+fn short_or_wide_lists_stay() {
+    assert_eq!(s("ports [4242, 4243]"), "ports [4242, 4243]");
+    assert_eq!(s("pair [1, 2]"), "pair [1, 2]");
+    assert_eq!(s("ids [300, 1, 2, 3]"), "ids [300, 1, 2, 3]");
+    assert_eq!(s("empty []"), "empty []");
+    assert_eq!(s("[link] up"), "[link] up");
+}
+
 #[test]
 fn words_times_and_versions_stay() {
     assert_eq!(s("link closed: timeout"), "link closed: timeout");

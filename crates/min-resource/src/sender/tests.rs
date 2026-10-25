@@ -609,3 +609,19 @@ fn a_raised_advertisement_cap_backs_off_past_the_rns_retries() {
         .collect();
     assert_eq!(windows, expected);
 }
+
+/// TASK-464: `stats` counts the parts and every serve past a part's first.
+/// The control is the first request, which serves without a resend.
+#[test]
+fn stats_count_parts_and_resends() {
+    let (mut sender, mut rx) = multipart_scene();
+    let req = unpack_resource_req(&rx.take_request().expect("first REQ")).expect("decode REQ");
+    let served = sender.on_request(&req).parts.len();
+    assert!(served > 0, "the first REQ serves parts");
+    let first = sender.stats();
+    assert!(first.parts > served, "{first:?}");
+    assert_eq!(first.resends, 0, "{first:?}");
+    let again = sender.on_request(&req).parts.len();
+    assert_eq!(sender.stats().resends, again as u64);
+    assert_eq!(again, served, "the replay serves the same parts once more");
+}

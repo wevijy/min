@@ -808,6 +808,10 @@ pub(super) async fn on_announce_tick<T: Transport>(
         let n = transport.broadcast(raw).await;
         // TASK-395: a neighbour found from now on gets a card of its own.
         state.announce.neighbour_announces.note_broadcast();
+        // TASK-464: the journal hears when the mesh around us empties or fills.
+        if let Some(receivers) = state.announce.diag.broadcast(n) {
+            tracing::info!(receivers = receivers as u64, "self-announce reach changed");
+        }
         if n > 0 {
             state.announce.announce_limiter.record_sent(now, bytes);
             tracing::debug!(receivers = n, "self-announce broadcast");

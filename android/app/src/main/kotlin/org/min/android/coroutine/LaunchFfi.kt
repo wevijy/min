@@ -17,10 +17,11 @@ import timber.log.Timber
  * for blocks with state rollback / markFailed / an on-success UI update the
  * call stays a "fat" launch — that is not fire-and-forget).
  *
- * @param label short name of the FFI operation for the log (`"%s failed"`).
+ * @param label short name of the FFI operation; TASK-464: it is the log
+ *   line's tag, since a string argument reaches the journal as `<arg>`.
  * @param block suspendable block with the FFI call.
  */
 internal fun CoroutineScope.launchFfi(label: String, block: suspend () -> Unit): Job =
     launch(Dispatchers.IO) {
-        runCatching { block() }.onFailure { Timber.w(it, "%s failed", label) }
+        runCatching { block() }.onFailure { Timber.tag(label).w(it, "FFI call failed") }
     }

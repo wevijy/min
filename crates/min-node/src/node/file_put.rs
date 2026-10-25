@@ -308,7 +308,28 @@ pub(super) async fn on_response<T: Transport>(
             return;
         }
         Some(PutAnswer::Complete) => {
-            info!(file_id = %hex::encode(file_id), "TASK-336: the node holds the file");
+            // TASK-464: the size, the segments this Link sent and how long
+            // it ran; segments sent before a resume are not in the count.
+            let bytes = state
+                .store
+                .file_info(&file_id)
+                .ok()
+                .flatten()
+                .map_or(0, |info| info.size);
+            let (segments_sent, elapsed_ms) =
+                state.file_uploads.get(&link_id).map_or((0, 0), |u| {
+                    let ms = tokio::time::Instant::now()
+                        .saturating_duration_since(u.opened_at)
+                        .as_millis() as u64;
+                    (u.segments_sent, ms)
+                });
+            info!(
+                file_id = %hex::encode(file_id),
+                bytes,
+                segments_sent,
+                elapsed_ms,
+                "TASK-336: the node holds the file"
+            );
             UploadState::OnNode
         }
         Some(PutAnswer::Refused(refusal)) => {

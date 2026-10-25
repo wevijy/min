@@ -676,7 +676,8 @@ fn init_android_tracing() {}
 pub struct NodeMetrics {
     /// Incoming LXMF delivered to the app (live + drain from the spool).
     pub rx_messages: u64,
-    /// Outgoing wire broadcasts.
+    /// Messages handed to the transport, one per `SendReceipt` with
+    /// `SendStatus::Sending`; not frames on the wire, see `tx_by_ctx`.
     pub tx_messages: u64,
     /// UI events lost on overflow of the bounded lane.
     pub dropped_events: u64,

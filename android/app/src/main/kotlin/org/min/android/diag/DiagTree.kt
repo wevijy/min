@@ -11,8 +11,8 @@ import timber.log.Timber
  * build; it writes nothing to logcat.
  *
  * A Timber call is `template` + `args`, and only the template is code: an
- * argument that is not a number or a boolean becomes [HIDDEN_ARG] before the
- * template is filled. A throwable adds its class name, never its message —
+ * argument that is not a number, a boolean, an enum (by its `name`, which is
+ * code too) or `null` becomes [HIDDEN_ARG] before the template is filled. A throwable adds its class name, never its message —
  * an exception message is free text and can carry an address or a name.
  * The line then goes to [sink] (the Rust journal), which scrubs it once more
  * and replaces identifiers with pseudonyms.
@@ -42,9 +42,19 @@ class DiagTree(private val sink: (level: Char, tag: String, text: String) -> Uni
         /** Target of the app's lines when the call names no tag. */
         const val APP_TAG = "app"
 
-        /** [template] filled with the numbers and booleans of [args] only. */
+        /**
+         * [template] filled with the numbers, booleans, enum names and nulls
+         * of [args] only. TASK-464: an enum's `toString` may be overridden,
+         * so its `name` is taken.
+         */
         fun safeFormat(template: String, args: Array<out Any?>): String {
-            val kept = args.map { if (it is Number || it is Boolean) it else HIDDEN_ARG }
+            val kept = args.map {
+                when (it) {
+                    null, is Number, is Boolean -> it
+                    is Enum<*> -> it.name
+                    else -> HIDDEN_ARG
+                }
+            }
             return runCatching { template.format(*kept.toTypedArray()) }.getOrDefault(template)
         }
 
