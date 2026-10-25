@@ -227,6 +227,51 @@ fn a_refused_tcp_connect_is_logged_without_the_ip() {
     assert!(!line.contains("127.0.0.1"), "{line}");
 }
 
+/// TASK-464: the node's new info lines, in the field shapes of their sites
+/// (`recv_announce.rs`, `ticks.rs`, `file_pull.rs`, `file_put.rs`,
+/// `resource_session/sessions.rs`): ids become pseudonyms, counts pass.
+#[test]
+fn the_new_node_lines_carry_only_counts_and_pseudonyms() {
+    let id = "00112233445566778899aabbccddeeff";
+    let lines = lines_of(|| {
+        tracing::info!(dest = %id, hops = 3u8, relayed = true, "first announce heard from this address");
+        tracing::info!(receivers = 2u64, "self-announce reach changed");
+        tracing::info!(
+            file_id = %id, bytes = 70_000u64, segments = 2u64, elapsed_ms = 900u64,
+            link_bytes = 35_000u64, from_holder = false, "TASK-333: file pulled whole"
+        );
+        tracing::info!(
+            file_id = %id, bytes = 70_000u64, segments_sent = 2u32, elapsed_ms = 900u64,
+            "TASK-336: the node holds the file"
+        );
+        tracing::info!(
+            parts = 40u64,
+            resends = 3u64,
+            adv_retries = 0u32,
+            proof_knocks = 1u32,
+            "Resource sent with repeats"
+        );
+        tracing::info!(
+            parts = 40u64,
+            premature_after_timeout = 1u64,
+            premature_after_progress = 0u64,
+            "Resource received with re-asks"
+        );
+    });
+    let expected = [
+        format!("first announce heard from this address dest=@<{id}> hops=3 relayed=true"),
+        "self-announce reach changed receivers=2".to_string(),
+        format!("TASK-333: file pulled whole file_id=@<{id}> bytes=70000 segments=2 elapsed_ms=900 link_bytes=35000 from_holder=false"),
+        format!("TASK-336: the node holds the file file_id=@<{id}> bytes=70000 segments_sent=2 elapsed_ms=900"),
+        "Resource sent with repeats parts=40 resends=3 adv_retries=0 proof_knocks=1".to_string(),
+        "Resource received with re-asks parts=40 premature_after_timeout=1 premature_after_progress=0".to_string(),
+    ];
+    assert_eq!(lines.len(), expected.len(), "{lines:?}");
+    for (line, want) in lines.iter().zip(&expected) {
+        assert!(line.trim_end().ends_with(want.as_str()), "{line} / {want}");
+    }
+}
+
 #[test]
 fn a_long_line_is_cut() {
     let long = "x".repeat(2 * LINE_MAX);
