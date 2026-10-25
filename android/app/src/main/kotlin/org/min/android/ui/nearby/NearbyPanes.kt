@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.nearby
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,14 +42,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.service.BleBlocker
 import org.min.android.service.NearbyPeer
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.components.Avatar
@@ -57,7 +69,10 @@ import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
+import org.min.android.ui.theme.softFill
 import uniffi.min_ffi.PeerLink
+
+private const val NO_BREAK_SPACE = ' '
 
 /** Room at the end of a list so the last row clears the FAB. */
 private val FAB_CLEARANCE = 88.dp
@@ -66,17 +81,23 @@ private val FAB_CLEARANCE = 88.dp
 @Composable
 internal fun NearbyPane(
     split: NearbySplit,
-    wifiOn: Boolean,
-    bleOn: Boolean,
+    hero: SearchHeroModel,
     onOpenChat: (String, String) -> Unit,
     onAdd: (String) -> Unit,
     onOpenNet: () -> Unit,
-    bleDown: Boolean = false,
-    bleOff: Boolean = false,
+    onToggleWifi: () -> Unit = {},
+    onToggleBle: () -> Unit = {},
+    onFixBle: () -> Unit = {},
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
-            SearchHero(wifiOn = wifiOn, bleOn = bleOn, bleDown = bleDown, bleOff = bleOff, onOpenNet = onOpenNet)
+            SearchHero(
+                hero = hero,
+                onOpenNet = onOpenNet,
+                onToggleWifi = onToggleWifi,
+                onToggleBle = onToggleBle,
+                onFixBle = onFixBle,
+            )
         }
         items(split.contacts, key = { "c" + it.hashHex }) { p ->
             PeerRow(
@@ -228,56 +249,152 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
 }
 
 /**
- * "Searching nearby": a still radar (artboard `Segmented`) and what the radios do.
- * TASK-395: [bleDown] — BLE is on but its radio did not come up; the hero says
- * so and opens the network settings, where the reason is named. TASK-450:
- * [bleOff] — the reason is Bluetooth switched off, and the tap asks to turn
- * it on.
+ * "Searching nearby": a still radar (artboard `Segmented`), what the radios
+ * do, and a pill per transport (TASK-454, variant A). A pill tap switches its
+ * transport in place; a tap anywhere else opens the network settings, in
+ * every state. Bluetooth that is on but blocked (TASK-395) shows "not
+ * working": a tap removes the blocker (TASK-450: the system question to turn
+ * Bluetooth on), a long tap turns Bluetooth off in Min.
  */
 @Composable
 private fun SearchHero(
-    wifiOn: Boolean,
-    bleOn: Boolean,
-    bleDown: Boolean,
-    bleOff: Boolean,
+    hero: SearchHeroModel,
     onOpenNet: () -> Unit,
+    onToggleWifi: () -> Unit,
+    onToggleBle: () -> Unit,
+    onFixBle: () -> Unit,
 ) {
-    val off = !wifiOn && !bleOn
-    val tappable = off || (bleOn && bleDown)
-    Row(
+    Column(
         modifier = Modifier
             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
             .fillMaxWidth()
             .clip(MinShapes.transportCard)
             .background(MaterialTheme.colorScheme.surface)
-            .then(if (tappable) Modifier.clickable(role = Role.Button, onClick = onOpenNet) else Modifier)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Radar(color = if (off) MaterialTheme.minColors.text3 else MaterialTheme.minColors.accent)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                stringResource(if (off) R.string.nearby_hero_off_title else R.string.nearby_hero_title),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleSmall,
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.nearby_hero_open_net),
+                onClick = onOpenNet,
             )
-            Text(
-                stringResource(
-                    when {
-                        off -> R.string.nearby_hero_off_hint
-                        bleOn && bleOff -> R.string.nearby_hero_ble_off
-                        bleOn && bleDown -> R.string.nearby_hero_ble_down
-                        wifiOn && bleOn -> R.string.nearby_hero_both
-                        wifiOn -> R.string.nearby_hero_wifi
-                        else -> R.string.nearby_hero_ble
-                    },
-                ),
-                color = MaterialTheme.minColors.text2,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 2.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Radar(color = if (hero.searching) MaterialTheme.minColors.accent else MaterialTheme.minColors.text3)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    stringResource(if (hero.off) R.string.nearby_hero_off_title else R.string.nearby_hero_title),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    heroHint(hero.hint),
+                    color = MaterialTheme.minColors.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Icon(MinIcons.Chevron, contentDescription = null, tint = MaterialTheme.minColors.text3, modifier = Modifier.size(20.dp))
+        }
+        // Equal widths, and equal heights when one label wraps at a large font.
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TransportPill(
+                icon = MinIcons.Wifi,
+                name = R.string.nearby_link_wifi,
+                state = hero.wifi,
+                blocker = null,
+                onTap = onToggleWifi,
+                onLongTap = null,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            // Nothing to fix about a missing adapter: the tap turns Bluetooth off.
+            val fixable = hero.bleBlocker != null && hero.bleBlocker != BleBlocker.NO_ADAPTER
+            TransportPill(
+                icon = MinIcons.Bluetooth,
+                name = R.string.nearby_link_ble,
+                state = hero.ble,
+                blocker = hero.bleBlocker,
+                onTap = if (fixable) onFixBle else onToggleBle,
+                onLongTap = if (fixable) onToggleBle else null,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
+    }
+}
+
+/**
+ * TASK-454: one transport as a switch — "Wi-Fi · on". [onLongTap] is set only
+ * while a tap does something else than switching (a blocker to remove).
+ */
+@Composable
+private fun TransportPill(
+    icon: ImageVector,
+    @StringRes name: Int,
+    state: PillState,
+    blocker: BleBlocker?,
+    onTap: () -> Unit,
+    onLongTap: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val label = stringResource(name)
+    val fill = when (state) {
+        PillState.ON -> softFill(MaterialTheme.minColors.accent)
+        PillState.OFF -> MaterialTheme.minColors.surface2
+        PillState.DOWN -> softFill(MaterialTheme.colorScheme.error)
+    }
+    val ink = when (state) {
+        PillState.ON -> MaterialTheme.minColors.accentInk
+        PillState.OFF -> MaterialTheme.minColors.text2
+        PillState.DOWN -> MaterialTheme.minColors.errorInk
+    }
+    val shown = stringResource(
+        when (state) {
+            PillState.ON -> R.string.nearby_pill_on
+            PillState.OFF -> R.string.nearby_pill_off
+            PillState.DOWN -> R.string.nearby_pill_down
+        },
+    )
+    val spoken = blocker?.takeIf { state == PillState.DOWN }
+        ?.let { stringResource(R.string.nearby_pill_down_state, stringResource(bleReason(it))) }
+        ?: shown
+    val fixLabel = if (onLongTap != null) stringResource(R.string.nearby_pill_fix) else null
+    val offLabel = if (onLongTap != null) stringResource(R.string.nearby_pill_turn_off) else null
+    val stateStyle = MaterialTheme.typography.labelMedium.toSpanStyle()
+    val separator = stringResource(R.string.nearby_pill_separator)
+    Row(
+        modifier = modifier
+            .heightIn(min = MinDimens.touchTarget)
+            .clip(CircleShape)
+            .background(fill)
+            .combinedClickable(
+                role = Role.Switch,
+                onClickLabel = fixLabel,
+                onLongClickLabel = offLabel,
+                onLongClick = onLongTap,
+                onClick = onTap,
+            )
+            .semantics {
+                contentDescription = label
+                stateDescription = spoken
+                toggleableState = ToggleableState(state != PillState.OFF)
+            }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+        Text(
+            buildAnnotatedString {
+                append(label)
+                // The state never splits across lines ("not / working").
+                withStyle(stateStyle) { append(separator + shown.replace(' ', NO_BREAK_SPACE)) }
+            },
+            color = ink,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -294,6 +411,25 @@ private fun Radar(color: Color) {
                 drawCircle(color, radius = size.minDimension / 2 - 23.dp.toPx())
             },
     )
+}
+
+@Composable
+private fun heroHint(hint: HeroHint): String = when (hint) {
+    HeroHint.Off -> stringResource(R.string.nearby_hero_hint_off)
+    HeroHint.Searching -> stringResource(R.string.nearby_hero_hint_on)
+    is HeroHint.BleDown -> stringResource(
+        if (hint.viaWifi) R.string.nearby_hero_hint_ble_down_wifi else R.string.nearby_hero_hint_ble_down,
+        stringResource(bleReason(hint.blocker)),
+    )
+}
+
+/** TASK-454: why the BLE radio is down, as the tail of a sentence. */
+@StringRes
+private fun bleReason(blocker: BleBlocker): Int = when (blocker) {
+    BleBlocker.NO_ADAPTER -> R.string.nearby_ble_reason_no_adapter
+    BleBlocker.ADAPTER_OFF -> R.string.nearby_ble_reason_off
+    BleBlocker.NO_PERMISSION -> R.string.nearby_ble_reason_no_permission
+    BleBlocker.LOCATION_OFF -> R.string.nearby_ble_reason_location_off
 }
 
 @Composable
@@ -410,8 +546,7 @@ private fun NearbyPanePreview() {
                 ),
                 strangers = listOf(NearbyPeer("7c02e91a44d5bb02", "Pixel 7", listOf(PeerLink.WIFI))),
             ),
-            wifiOn = true,
-            bleOn = true,
+            hero = SearchHeroModel(PillState.ON, PillState.ON, HeroHint.Searching),
             onOpenChat = { _, _ -> },
             onAdd = {},
             onOpenNet = {},
@@ -419,20 +554,29 @@ private fun NearbyPanePreview() {
     }
 }
 
-/** TASK-395: BLE is on, its radio is not running. */
+/** TASK-454: every state of the search card's pills and hint. */
 @MinPreviews
 @Composable
-private fun NearbyPaneBleDownPreview() {
+private fun SearchHeroStatesPreview() {
     MinPreviewSurface {
-        NearbyPane(
-            split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
-            wifiOn = true,
-            bleOn = true,
-            onOpenChat = { _, _ -> },
-            onAdd = {},
-            onOpenNet = {},
-            bleDown = true,
-        )
+        Column {
+            listOf(
+                SearchHeroModel(PillState.ON, PillState.OFF, HeroHint.Searching),
+                SearchHeroModel(PillState.OFF, PillState.OFF, HeroHint.Off),
+                SearchHeroModel(
+                    PillState.ON,
+                    PillState.DOWN,
+                    HeroHint.BleDown(BleBlocker.NO_PERMISSION, viaWifi = true),
+                    BleBlocker.NO_PERMISSION,
+                ),
+                SearchHeroModel(
+                    PillState.OFF,
+                    PillState.DOWN,
+                    HeroHint.BleDown(BleBlocker.LOCATION_OFF, viaWifi = false),
+                    BleBlocker.LOCATION_OFF,
+                ),
+            ).forEach { SearchHero(hero = it, onOpenNet = {}, onToggleWifi = {}, onToggleBle = {}, onFixBle = {}) }
+        }
     }
 }
 

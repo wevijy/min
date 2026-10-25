@@ -2,6 +2,7 @@
 package org.min.android.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -121,5 +122,37 @@ class ThemeContrastTest {
             }
         }
         assertTrue("below 3:1: $failures", failures.isEmpty())
+    }
+
+    /**
+     * TASK-454: the transport pills of the Nearby card — accent ink on the
+     * accent's soft fill for every pick, error ink on the error's soft fill,
+     * text2 on surface2 — laid on the card's surface. The light amber accent
+     * read under 3:1 on its own soft fill.
+     */
+    @Test
+    fun the_transport_pills_are_readable() {
+        val failures = mutableListOf<String>()
+        var considered = 0
+        for (dark in listOf(false, true)) {
+            val count = (if (dark) AccentChoicesDark else AccentChoicesLight).size
+            for (index in 0 until count) {
+                val scheme = minColorScheme(dark, index)
+                val palette = minPalette(dark, index)
+                val checks = listOf(
+                    "accentInk on soft accent" to
+                        contrast(palette.accentInk, softFill(palette.accent).compositeOver(scheme.surface)),
+                    "errorInk on soft error" to
+                        contrast(palette.errorInk, softFill(scheme.error).compositeOver(scheme.surface)),
+                    "text2 on surface2" to contrast(palette.text2, palette.surface2),
+                )
+                for ((name, ratio) in checks) {
+                    considered++
+                    if (ratio < aa) failures += "dark=$dark accent=$index $name %.2f".format(ratio)
+                }
+            }
+        }
+        assertTrue("no pills considered", considered > 0)
+        assertTrue("below AA: $failures", failures.isEmpty())
     }
 }

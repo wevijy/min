@@ -27,7 +27,6 @@ import org.min.android.R
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
-import org.min.android.service.BleBlocker
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.contacts.CardSheetMode
@@ -96,19 +95,16 @@ fun NearbyScreen(
                 if (pane == PANE_NEARBY) {
                     NearbyPane(
                         split = split,
-                        wifiOn = ui.wifiOn,
-                        bleOn = ui.bleOn,
+                        hero = searchHero(ui.wifiOn, ui.bleOn, bleBlocker),
                         onOpenChat = onOpenChat,
                         onAdd = nodeVm.contacts::addContact,
-                        // TASK-450: with Bluetooth off the hero asks to turn it on
-                        // at once; any other blocker is named in the network settings.
-                        onOpenNet = if (bleBlocker == BleBlocker.ADAPTER_OFF) {
-                            { bleFix(BleBlocker.ADAPTER_OFF) }
-                        } else {
-                            onOpenNet
-                        },
-                        bleDown = bleBlocker != null,
-                        bleOff = bleBlocker == BleBlocker.ADAPTER_OFF,
+                        onOpenNet = onOpenNet,
+                        // TASK-454: the same calls as the toggles of the network screen.
+                        onToggleWifi = { nodeVm.transport.setTransport(wifi = !ui.wifiOn, ble = ui.bleOn) },
+                        onToggleBle = { nodeVm.transport.setTransport(wifi = ui.wifiOn, ble = !ui.bleOn) },
+                        // TASK-450: the system question, the permission dialog or the
+                        // location settings — what the network screen's blocker row does.
+                        onFixBle = { bleBlocker?.let(bleFix) },
                     )
                 } else {
                     ContactsPane(

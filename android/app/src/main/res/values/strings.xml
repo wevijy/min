@@ -926,11 +926,6 @@
     <string name="nearby_pane_nearby">Nearby · %1$d</string>
     <string name="nearby_pane_contacts">Contacts · %1$d</string>
     <string name="nearby_hero_title">Looking for people nearby</string>
-    <string name="nearby_hero_both">Wi-Fi and Bluetooth are on. Someone new shows up here on their own.</string>
-    <string name="nearby_hero_wifi">Wi-Fi is on, Bluetooth is off. Someone new shows up here on their own.</string>
-    <string name="nearby_hero_ble">Bluetooth is on, Wi-Fi is off. Someone new shows up here on their own.</string>
-    <string name="nearby_hero_ble_down">Bluetooth is on in Min but not running. Tap to see why.</string>
-    <string name="nearby_hero_ble_off">Bluetooth is off on this phone. Tap to turn it on.</string>
     <string name="battery_sheet_title">Let Min work in the background</string>
     <string name="battery_sheet_body">Min works without servers, so messages reach you in the background only while Min itself keeps running. Let it skip battery optimization, or the phone puts Min to sleep and messages wait until you open it.</string>
     <string name="battery_sheet_allow">Allow</string>
@@ -946,7 +941,24 @@
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>
     <string name="ble_blocker_location_off">Bluetooth cannot find anyone: location is off on this phone. Tap to turn it on.</string>
     <string name="nearby_hero_off_title">Search is off</string>
-    <string name="nearby_hero_off_hint">Wi-Fi and Bluetooth are off. Tap to open network settings.</string>
+    <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
+    <string name="nearby_hero_hint_off">Turn on Wi-Fi or Bluetooth so people can find you.</string>
+    <string name="nearby_hero_hint_on">Someone new shows up here on their own.</string>
+    <string name="nearby_hero_hint_ble_down_wifi">Searching over Wi-Fi. Bluetooth is not working: %1$s.</string>
+    <string name="nearby_hero_hint_ble_down">Bluetooth is not working: %1$s.</string>
+    <string name="nearby_ble_reason_no_permission">no permission</string>
+    <string name="nearby_ble_reason_off">it is off on this phone</string>
+    <string name="nearby_ble_reason_location_off">location is off</string>
+    <string name="nearby_ble_reason_no_adapter">this phone has none</string>
+    <!-- Breaks only before the dot: the state wraps whole, "Bluetooth" / "· not working". -->
+    <string name="nearby_pill_separator" translatable="false">" · "</string>
+    <string name="nearby_pill_on">on</string>
+    <string name="nearby_pill_off">off</string>
+    <string name="nearby_pill_down">not working</string>
+    <string name="nearby_pill_down_state">not working: %1$s</string>
+    <string name="nearby_pill_fix">fix</string>
+    <string name="nearby_pill_turn_off">turn off</string>
+    <string name="nearby_hero_open_net">open network settings</string>
     <string name="nearby_not_in_contacts">Not in contacts</string>
     <string name="nearby_add">Add</string>
     <string name="nearby_contacts_search">Search by name</string>

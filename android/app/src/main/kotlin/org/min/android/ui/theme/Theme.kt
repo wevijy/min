@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 /**
  * Palette extension: keys of Min.html that the Material3 ColorScheme does not
@@ -44,7 +45,27 @@ data class MinColors(
     val okInk: Color,
     // TASK-190: error text on the mine bubble ("not sent").
     val bubbleMeErrInk: Color,
+    // TASK-454: text and glyphs in the accent's tone on its soft fill
+    // ([softFill]); follows the pick like [accent].
+    val accentInk: Color,
+    // TASK-454: text and glyphs in the error's tone on its soft fill.
+    val errorInk: Color,
 )
+
+/** TASK-454: the soft fill of a tone — an "on" pill, an error pill — under its ink. */
+fun softFill(tone: Color): Color = tone.copy(alpha = SOFT_FILL_ALPHA)
+
+private const val SOFT_FILL_ALPHA = 0.14f
+
+/**
+ * TASK-454: a tone pulled toward the page text, so it reads at AA on its own
+ * soft fill; the plain light amber read under 3:1 there, the dark error 4.25:1.
+ */
+private fun inkOf(tone: Color, dark: Boolean): Color =
+    if (dark) lerp(tone, PalADarkText, INK_PULL_DARK) else lerp(tone, PalALightText, INK_PULL_LIGHT)
+
+private const val INK_PULL_LIGHT = 0.45f
+private const val INK_PULL_DARK = 0.4f
 
 private val LightMinColors = MinColors(
     accent = PalALightAccent,
@@ -62,6 +83,8 @@ private val LightMinColors = MinColors(
     bubbleMeMeta = PalALightBubbleMeMeta,
     okInk = PalALightOkInk,
     bubbleMeErrInk = PalALightBubbleMeErrInk,
+    accentInk = inkOf(PalALightAccent, dark = false),
+    errorInk = inkOf(PalALightErr, dark = false),
 )
 
 private val DarkMinColors = MinColors(
@@ -80,6 +103,8 @@ private val DarkMinColors = MinColors(
     bubbleMeMeta = PalADarkText2,
     okInk = PalADarkOk,
     bubbleMeErrInk = PalADarkBubbleMeErrInk,
+    accentInk = inkOf(PalADarkAccent, dark = true),
+    errorInk = inkOf(PalADarkErr, dark = true),
 )
 
 val LocalMinColors = staticCompositionLocalOf { LightMinColors }
@@ -207,7 +232,7 @@ internal fun minPalette(dark: Boolean, accentIndex: Int = 0): MinColors {
     val base = if (dark) DarkMinColors else LightMinColors
     val accents = if (dark) AccentChoicesDark else AccentChoicesLight
     val accent = accents.getOrNull(accentIndex)?.takeIf { accentIndex != 0 } ?: return base
-    return base.copy(accent = accent)
+    return base.copy(accent = accent, accentInk = inkOf(accent, dark))
 }
 
 /**
