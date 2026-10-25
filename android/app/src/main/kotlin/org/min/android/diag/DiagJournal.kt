@@ -141,20 +141,40 @@ object DiagJournal {
      * [metrics]. The model only — no serial, ANDROID_ID or IMEI (our
      * decision 2026-10-15). The journal's start is a date without the hour;
      * its lines carry offsets from it.
+     *
+     * TASK-464: the span of [journal]'s offsets and where the report itself
+     * stands on that scale, so a reader sees how much time the lines cover
+     * and how stale the last one is; and the process uptime, since the node
+     * counters count from the process start, not from the journal's.
      */
-    fun header(prefs: SharedPreferences, metrics: String?, paired: Boolean = false): String {
+    fun header(
+        prefs: SharedPreferences,
+        metrics: String?,
+        paired: Boolean = false,
+        journal: String = "",
+        uptimeMs: Long? = null,
+    ): String {
         val epochMs = prefs.getLong(KEY_EPOCH, 0L)
         val since = if (epochMs > 0L) utcDate(epochMs) else "-"
+        val offsets = lineOffsets(journal)
+        val nowMs = if (epochMs > 0L) (System.currentTimeMillis() - epochMs).coerceAtLeast(0L) else null
         return buildString {
             append("Min bug report\n")
             append("app: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) build ${BuildConfig.GIT_SHA}\n")
             append("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
             append("device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
             append("journal since: $since UTC; a line starts with ms since then\n")
+            val span = if (offsets.isEmpty()) "no lines" else "${offsets.first()}..${offsets.last()} ms, ${offsets.size} lines"
+            append("journal span: $span; report at ${nowMs ?: "-"} ms\n")
             if (paired) append("pair report: a #name is the same peer in the other side's report\n")
+            if (uptimeMs != null) append("process uptime: $uptimeMs ms; the counters below count from the process start\n")
             if (metrics != null) append(metrics).append('\n')
         }
     }
+
+    /** The leading offsets of [journal]'s lines, in file order. */
+    internal fun lineOffsets(journal: String): List<Long> =
+        journal.lineSequence().mapNotNull { it.substringBefore(' ').toLongOrNull() }.toList()
 
     private fun utcDate(ms: Long): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)

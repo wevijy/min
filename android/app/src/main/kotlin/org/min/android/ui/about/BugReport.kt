@@ -4,6 +4,8 @@ package org.min.android.ui.about
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Process
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -60,7 +62,8 @@ private fun load(app: MinApp, code: ByteArray?): Diagnostics {
     val metrics = runCatching { app.nodeRepository.metrics() }.getOrNull()
     val journal = if (fresh) runCatching { DiagJournal.journal(app, app.prefs, code) }.getOrDefault("") else ""
     val counters = metrics?.let { DiagJournal.metricsLine(it) + "\n" + DiagJournal.txCtxLine(it) }
-    val header = DiagJournal.header(app.prefs, counters, code != null)
+    val uptimeMs = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
+    val header = DiagJournal.header(app.prefs, counters, code != null, journal, uptimeMs)
     return Diagnostics(header = header, journal = journal)
 }
 
