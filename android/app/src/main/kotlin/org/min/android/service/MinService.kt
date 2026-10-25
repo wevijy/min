@@ -403,6 +403,9 @@ class MinService : Service() {
     ) {
         // TASK-428: a start that revived a stopped instance waits for its stop.
         reviveJob?.join()
+        // TASK-464 bug 3: the node's first lines come from Rust and do not
+        // wait for the journal; the start waits for it instead, bounded.
+        DiagJournal.awaitStarted(JOURNAL_WAIT_MS)
         try {
             applyTransport(identity, wifi, ble, device, tcpPeersOf(tcpNodes))
         } catch (e: CancellationException) {
@@ -995,6 +998,9 @@ class MinService : Service() {
         internal fun backoffDelayMs(attempt: Int): Long =
             minOf(1000L shl (attempt - 1), MAX_BACKOFF_MS)
         private const val NOTIF_ID = 1
+
+        /** TASK-464: the most a transport start waits for the journal to open. */
+        private const val JOURNAL_WAIT_MS = 3_000L
 
         /** TASK-464: what started the service, as a journal label. */
         internal enum class StartKind { STICKY_RESTART, LISTEN, CLIENT, BLE, SET_TRANSPORT, STOP, REAPPLY }

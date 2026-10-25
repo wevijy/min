@@ -66,8 +66,10 @@ class MinApp : Application() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             Timber.plant(Timber.DebugTree())
         }
-        // TASK-361: the bug-report journal, in every build; it plants its
-        // own Timber tree once it runs. Keystore + file I/O: off the main thread.
+        // TASK-361: the bug-report journal, in every build. Keystore + file
+        // I/O: off the main thread. TASK-464 bug 3: its tree is planted now,
+        // and lines logged before the start wait for it.
+        DiagJournal.plant()
         sec9Scope.launch(Dispatchers.IO) {
             runCatching { DiagJournal.start(this@MinApp, prefs) }
                 .onFailure { Timber.w(it, "diag journal start failed") }

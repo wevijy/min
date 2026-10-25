@@ -40,8 +40,11 @@ class DiagExitsTest {
             )
         }
         val prefs = app.getSharedPreferences("diag-exits-test", Context.MODE_PRIVATE)
+        // MinApp starts the journal and notes the exits on its own thread
+        // meanwhile; only this thread's lines are the test's.
+        val self = Thread.currentThread()
         val lines = mutableListOf<String>()
-        val tree = DiagTree { _, _, text -> lines += text }
+        val tree = DiagTree { _, _, text -> if (Thread.currentThread() === self) lines += text }
         Timber.plant(tree)
         try {
             DiagExits.note(app, prefs)

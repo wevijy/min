@@ -13,6 +13,8 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import org.min.android.BuildConfig
 import org.min.android.security.sealedContactPrefs
 import org.min.android.store.ContactPrefs
@@ -64,13 +66,48 @@ object DiagJournal {
     /** Which journal of this process is running; grows on every start and rotation. */
     fun generation(): Long = started.get()
 
+    /** TASK-464 bug 3: lines logged before the first start wait here. */
+    private const val EARLY_MAX = 256
+    private val early = EarlyLines(EARLY_MAX) { level, tag, text -> diagNote(level.toString(), tag, text) }
+
+    /** Completed when the first start attempt of this process has ended. */
+    private val firstStart = CompletableDeferred<Unit>()
+
+    /**
+     * Plant the journal's Timber tree now, on the main thread at app start;
+     * its lines wait in [early] until [start] opens the journal.
+     */
+    fun plant() {
+        if (planted.compareAndSet(false, true)) Timber.plant(DiagTree(early::note))
+    }
+
+    /**
+     * Wait, at most [timeoutMs], for the first start attempt to end, so the
+     * node's own lines (written from Rust, which does not wait) land in it.
+     */
+    suspend fun awaitStarted(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs) { firstStart.await() }
+    }
+
     fun dir(context: Context): File = File(context.filesDir, DIR).apply { mkdirs() }
 
     fun isEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_ENABLED, true)
 
     /** Start the journal if it is on; a no-op otherwise. */
     fun start(context: Context, prefs: SharedPreferences) {
-        if (!isEnabled(prefs)) return
+        try {
+            if (open(context, prefs)) {
+                plant()
+                early.open()
+            }
+        } finally {
+            firstStart.complete(Unit)
+        }
+    }
+
+    /** Whether the journal is now running. */
+    private fun open(context: Context, prefs: SharedPreferences): Boolean {
+        if (!isEnabled(prefs)) return false
         val sealed = sealedContactPrefs(prefs)
         var secret = sealed.getString(KEY_SECRET)
             ?.let { Base64.decode(it, Base64.NO_WRAP) }
@@ -90,9 +127,7 @@ object DiagJournal {
             secret.fill(0)
         }
         started.incrementAndGet()
-        if (planted.compareAndSet(false, true)) {
-            Timber.plant(DiagTree { level, tag, text -> diagNote(level.toString(), tag, text) })
-        }
+        return true
     }
 
     /** Turn the journal on or off; off deletes it and its secret. */
