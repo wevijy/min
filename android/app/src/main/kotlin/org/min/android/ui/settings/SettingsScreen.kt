@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -76,7 +78,9 @@ fun SettingsScreen(
             style = MaterialTheme.typography.displaySmall,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
         )
-        Column(modifier = Modifier.weight(1f)) {
+        // TASK-453: wrapped subtitles make the hub taller than a 360 dp screen
+        // at font 1.3; it scrolls, so the last rows stay reachable.
+        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             SettingsProfileHeader(name = name, own = myAvatar, onClick = onOpenIdentity)
             NotificationsOffRow()
             Column(modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.surface)) {
