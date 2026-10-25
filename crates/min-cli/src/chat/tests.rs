@@ -49,12 +49,29 @@ fn meter_counts_bytes_since_its_start() {
     );
 }
 
-/// The node asks of every file; the chat taps per sender. The cap on one
-/// file is the phone's.
+/// What the node's own gate does with the CLI's limits: every file but an
+/// empty one waits for a tap — 0 is no "off", and nothing reads it as "no
+/// limit". The empty one is what `Chat` must not save unasked. The cap on
+/// one file is the phone's.
 #[test]
-fn the_node_downloads_nothing_by_itself() {
+fn the_nodes_gate_at_zero_asks_of_every_file_but_an_empty_one() {
+    use min_node::file_policy::{file_policy, FileDecision, FileQuery};
     let limits = cli_file_limits();
-    assert_eq!(limits.auto_download_bytes, 0);
+    let untapped = |size| FileQuery::Download {
+        size,
+        remaining: size,
+        rate_bytes_per_sec: None,
+        tapped: false,
+        slow_accepted: false,
+    };
+    assert_eq!(file_policy(untapped(0), &limits), FileDecision::Allow);
+    for size in [1, CONTACT_AUTO_DOWNLOAD_BYTES, limits.max_download_bytes] {
+        assert_eq!(
+            file_policy(untapped(size), &limits),
+            FileDecision::AskToDownload,
+            "{size}"
+        );
+    }
     assert_eq!(
         limits.max_download_bytes,
         FileLimits::default().max_download_bytes
@@ -96,16 +113,29 @@ fn chat_with_contact(
 }
 
 /// A file a message referred to, recorded as the node records it, of the
-/// `size` the reference states.
+/// `size` the reference states (its content is not read).
 fn offered_file(chat: &Chat, size: u64) -> FileId {
+    stored_file(chat, b"offer", Some(size))
+}
+
+/// A file the store holds whole, as a pull leaves it.
+fn stored_file(chat: &Chat, content: &[u8], size: Option<u64>) -> FileId {
     let store = (chat.open_store)().unwrap();
-    let mut sealed =
-        min_store::files::seal_into_dir(&store.files_dir().unwrap(), &b"offer"[..]).unwrap();
-    sealed.size = size;
+    let mut sealed = min_store::files::seal_into_dir(&store.files_dir().unwrap(), content).unwrap();
+    if let Some(size) = size {
+        sealed.size = size;
+    }
     store
         .file_insert(&sealed, "clip\x1b[2J.mp4", "video/mp4", 1)
         .unwrap();
     sealed.file_id
+}
+
+fn done(file_id: FileId) -> NodeEvent {
+    NodeEvent::FileTransfer {
+        file_id,
+        status: FileTransferStatus::Done,
+    }
 }
 
 fn message(
@@ -180,6 +210,15 @@ async fn a_stranger_neither_takes_the_chat_nor_gets_a_file_saved() {
         assert!(!files_dir.exists(), "{all}");
     }
 
+    // A pull the chat did not ask for ends unsaved — an empty file, which
+    // the node's gate lets through, and any other.
+    let empty = stored_file(&chat, b"", None);
+    for id in [empty, stored_file(&chat, b"pulled", None)] {
+        let lines = chat.event(done(id)).await.unwrap();
+        assert!(lines[0].contains("not saved"), "{lines:?}");
+        assert!(!files_dir.exists(), "{lines:?}");
+    }
+
     // `/get` is the user's tap.
     chat.input(&format!("/get {}", hex::encode(file)))
         .await
@@ -215,6 +254,19 @@ async fn a_contacts_file_is_pulled_up_to_the_phones_threshold() {
         "{lines:?}"
     );
     assert_eq!(taps(&mut rx), Vec::<FileId>::new());
+
+    // A file it asked for is saved when its pull is done.
+    let asked = stored_file(&chat, b"asked for", None);
+    chat.event(message(contact, true, "", Vec::new(), Some(asked)))
+        .await
+        .unwrap();
+    assert_eq!(taps(&mut rx), vec![asked]);
+    let lines = chat.event(done(asked)).await.unwrap();
+    assert!(lines[0].contains("file saved"), "{lines:?}");
+    assert_eq!(
+        std::fs::read(files_dir.join("clip_[2J.mp4")).unwrap(),
+        b"asked for"
+    );
 }
 
 #[test]

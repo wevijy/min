@@ -15,7 +15,7 @@
 //! the peer by writing first, and only a contact's files are saved without
 //! `/get` — up to the phone's auto-download threshold.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,7 +25,7 @@ use min_identity::ADDRESS_LEN;
 use min_node::events::FileTransferStatus;
 use min_node::file_policy::{FileLimits, DEFAULT_AUTO_DOWNLOAD_BYTES, INLINE_MAX_BYTES};
 use min_node::{NodeCommand, NodeEvent, SendStatus};
-use min_store::files::FILE_READ_MAX;
+use min_store::files::{TransferState, FILE_READ_MAX};
 use tokio::sync::mpsc;
 use tracing::info;
 
@@ -49,9 +49,12 @@ text            send to the current peer
 /// phone's own default threshold.
 pub(crate) const CONTACT_AUTO_DOWNLOAD_BYTES: u64 = DEFAULT_AUTO_DOWNLOAD_BYTES;
 
-/// The limits this peer runs with: the node downloads nothing by itself —
-/// the chat decides per sender ([`Chat::event`]) and taps for it. The cap
-/// on one file stays the phone's.
+/// The limits this peer runs with. The chat decides per sender
+/// ([`Chat::event`]) and taps for it; the node has no "off", and 0 is not
+/// one: its gate (`size > auto_download_bytes`) asks of every file but an
+/// empty one, which the chat does not save unasked ([`Chat::get`]). 0 is
+/// kept over the phone's default so a stranger's file up to 16 MiB is not
+/// pulled into the store. The cap on one file stays the phone's.
 pub(crate) fn cli_file_limits() -> FileLimits {
     FileLimits {
         auto_download_bytes: 0,
@@ -113,6 +116,9 @@ pub(crate) struct Chat {
     /// The `card-add` contacts file ([`crate::contacts`]).
     contacts: PathBuf,
     peer: Option<[u8; ADDRESS_LEN]>,
+    /// Files this chat asked for (a contact's at once, or `/get`): the only
+    /// ones written into `files_dir` when their pull is done.
+    requested: HashSet<FileId>,
     /// Pulls of a peer's file by this node.
     pulls: HashMap<FileId, Meter>,
     /// Pulls of this node's file by a peer.
@@ -133,6 +139,7 @@ impl Chat {
             files_dir,
             contacts,
             peer: None,
+            requested: HashSet::new(),
             pulls: HashMap::new(),
             served: HashMap::new(),
             sent: 0,
@@ -159,13 +166,34 @@ impl Chat {
         format!("cli-chat-{}-{}", std::process::id(), self.sent)
     }
 
-    /// Tap for `file_id`: the pull runs, however slow.
-    async fn download(&self, file_id: FileId) -> Result<()> {
+    /// Tap for `file_id`: the pull runs, however slow, and its file is
+    /// saved when done.
+    async fn download(&mut self, file_id: FileId) -> Result<()> {
+        self.requested.insert(file_id);
         self.command(NodeCommand::FileDownload {
             file_id,
             accept_slow: true,
         })
         .await
+    }
+
+    /// `/get`: pull an offered file, or save one the node already holds
+    /// (pulled before this run, or before it was asked for).
+    async fn get(&mut self, file_id: FileId) -> Result<Vec<String>> {
+        let open = self.open_store.clone();
+        let done = tokio::task::spawn_blocking(move || -> Result<bool> {
+            Ok(open()?
+                .file_transfer(&file_id)?
+                .is_some_and(|t| t.state == TransferState::Done))
+        })
+        .await
+        .context("file state task")??;
+        if done {
+            self.requested.insert(file_id);
+            return self.pull(file_id, FileTransferStatus::Done).await;
+        }
+        self.download(file_id).await?;
+        Ok(vec![format!("pulling file {}", hex::encode(&file_id[..8]))])
     }
 
     async fn is_contact(&self, address: [u8; ADDRESS_LEN]) -> Result<bool> {
@@ -208,11 +236,7 @@ impl Chat {
                 Ok(vec![format!("talking to {}", hex::encode(peer))])
             }
             "/file" => self.send_file(Path::new(arg)).await,
-            "/get" => {
-                let file_id = parse_file_id(arg)?;
-                self.download(file_id).await?;
-                Ok(vec![format!("pulling file {}", hex::encode(&file_id[..8]))])
-            }
+            "/get" => self.get(parse_file_id(arg)?).await,
             "/voice" => self.send_voice(Path::new(arg)).await,
             v if v.starts_with('/') => anyhow::bail!("unknown command {v}; /help lists them"),
             _ => {
@@ -455,6 +479,15 @@ impl Chat {
             FileTransferStatus::Refused { reason } => {
                 self.pulls.remove(&file_id);
                 Ok(vec![format!("✗ file {short} refused: {reason:?}")])
+            }
+            // Only what this chat asked for reaches `files_dir`: the node's
+            // gate lets an empty file through unasked (`size > 0` is false).
+            FileTransferStatus::Done if !self.requested.remove(&file_id) => {
+                self.pulls.remove(&file_id);
+                Ok(vec![format!(
+                    "file {short} came in unasked, not saved: /get {} saves it",
+                    hex::encode(file_id)
+                )])
             }
             FileTransferStatus::Done => {
                 let open = self.open_store.clone();
