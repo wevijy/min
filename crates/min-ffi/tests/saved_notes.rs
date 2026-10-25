@@ -7,7 +7,7 @@
 //! A note must survive this state, therefore its path is store-direct,
 //! as for `history`, not command-based.
 
-use min_ffi::{MsgStatus, NodeApi};
+use min_ffi::{Attachment, MsgStatus, NodeApi};
 use std::path::PathBuf;
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -105,6 +105,120 @@ fn delete_removes_the_note_and_refuses_a_foreign_id() {
     let left = api.history("alice".to_string(), 50).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].text, "вторая");
+}
+
+fn photo() -> Attachment {
+    Attachment {
+        name: "webp".into(),
+        bytes: vec![0xC3; 2048],
+    }
+}
+
+fn voice_note() -> Attachment {
+    Attachment {
+        name: "voice_1.ogg".into(),
+        bytes: b"opus frames".to_vec(),
+    }
+}
+
+/// TASK-457: a picture and a voice note go into Saved without a node and
+/// come back as a chat shows them: by size in the history, by bytes on the
+/// bubble's lazy read.
+#[test]
+fn a_note_with_a_picture_or_a_voice_note_reads_back() {
+    let (api, _dir) = api_with_identity("inline");
+    let me = api.saved_chat_hash("alice".to_string()).unwrap();
+    let pid = api
+        .saved_add_inline("alice".into(), "чек".into(), Some(photo()), None, false)
+        .unwrap();
+    let vid = api
+        .saved_add_inline(
+            "alice".into(),
+            String::new(),
+            None,
+            Some(voice_note()),
+            true,
+        )
+        .unwrap();
+    assert!(pid.starts_with("note-") && vid.starts_with("note-"));
+
+    let hist = api.history("alice".to_string(), 50).unwrap();
+    assert_eq!(hist.len(), 2);
+    let p = hist
+        .iter()
+        .find(|i| i.send_id.as_deref() == Some(pid.as_str()))
+        .unwrap();
+    assert_eq!(p.peer_hash_hex, me);
+    assert_eq!(p.status, MsgStatus::Local);
+    assert_eq!(p.text, "чек");
+    assert_eq!(p.image_type.as_deref(), Some("webp"));
+    assert_eq!(p.image_size, Some(2048));
+    assert_eq!(p.lxmf_timestamp_f64, None, "a note has no wire timestamp");
+    let v = hist
+        .iter()
+        .find(|i| i.send_id.as_deref() == Some(vid.as_str()))
+        .unwrap();
+    assert!(v.voice);
+    assert_eq!(v.file_name.as_deref(), Some("voice_1.ogg"));
+
+    let got = api.saved_attachment("alice".into(), pid).unwrap().unwrap();
+    assert_eq!(got.image_bytes, Some(photo().bytes));
+    let got = api.saved_attachment("alice".into(), vid).unwrap().unwrap();
+    assert_eq!(got.file_bytes, Some(voice_note().bytes));
+    assert!(api
+        .saved_attachment("alice".into(), "snd-x".into())
+        .unwrap()
+        .is_none());
+}
+
+/// TASK-457: nothing to keep, or a voice mark with no file, is refused
+/// before any row.
+#[test]
+fn an_empty_inline_note_or_a_voice_without_a_file_is_refused() {
+    let (api, _dir) = api_with_identity("inline-bad");
+    assert!(api
+        .saved_add_inline("alice".into(), "  ".into(), None, None, false)
+        .is_err());
+    assert!(api
+        .saved_add_inline("alice".into(), "x".into(), None, None, true)
+        .is_err());
+    assert!(api.history("alice".to_string(), 50).unwrap().is_empty());
+}
+
+/// Seal `plain` into alice's files store, as `file_import_fd` does.
+fn import(dir: &std::path::Path, plain: &[u8]) -> [u8; 32] {
+    let db = dir.join("alice").join("messages.db");
+    let store = min_store::Store::open(&db, None).unwrap();
+    let sealed =
+        min_store::files::seal_into_dir(&min_store::files::files_dir_for(&db), plain).unwrap();
+    store
+        .file_insert(&sealed, "clip.mp4", "video/mp4", min_store::now_ms())
+        .unwrap();
+    sealed.file_id
+}
+
+/// TASK-457: a note names a file of the files store; the history shows it
+/// by id as a chat's file. A file not on this device is refused, as a note
+/// could never pull it.
+#[test]
+fn a_note_names_a_held_file_and_refuses_one_not_here() {
+    let (api, dir) = api_with_identity("file");
+    let id = import(&dir, b"a short video");
+    let send_id = api
+        .saved_add_file("alice".into(), "трейлер".into(), hex::encode(id))
+        .unwrap();
+    let hist = api.history("alice".to_string(), 50).unwrap();
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].send_id.as_deref(), Some(send_id.as_str()));
+    assert_eq!(
+        hist[0].file_id_hex.as_deref(),
+        Some(hex::encode(id).as_str())
+    );
+    assert_eq!(hist[0].status, MsgStatus::Local);
+
+    let unknown = api.saved_add_file("alice".into(), String::new(), hex::encode([0xEE; 32]));
+    assert!(matches!(unknown, Err(min_ffi::FfiError::NotFound(_))));
+    assert_eq!(api.history("alice".to_string(), 50).unwrap().len(), 1);
 }
 
 /// An empty note is rejected on input, otherwise a tap beside the button creates an

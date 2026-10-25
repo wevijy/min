@@ -63,11 +63,13 @@ import org.min.android.R
 import org.min.android.node.connStatusOf
 import org.min.android.policy.peerTypingVisible
 import org.min.android.media.readAtMost
-import org.min.android.policy.saveOutOfChatAllowed
+import org.min.android.service.MessageActions
 import org.min.android.service.pictureExport
 import org.min.android.service.NodeViewModel
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.FollowNewest
+import org.min.android.ui.nearby.ContactRow
+import org.min.android.ui.nearby.contactRows
 import org.min.android.ui.nearby.presenceOf
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -162,9 +164,12 @@ fun ChatScreen(
     // and show a dialog before the 1st send. After "Send" we set the ack and
     // run the action; verified/ack make the flag stale (the dialog disappears).
     var pendingSend by remember(peerHashHex) { mutableStateOf<(() -> Unit)?>(null) }
+    // TASK-457: a note in Saved goes to nobody, so nothing to confirm.
     val guardedSend: (() -> Unit) -> Unit = { action ->
-        if (nodeVm.contacts.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
+        if (!isSaved && nodeVm.contacts.needsUnverifiedConfirm(peerHashHex)) pendingSend = action else action()
     }
+    // TASK-457: the message whose "Forward" picks a chat.
+    var forwarding by remember(peerHashHex) { mutableStateOf<ChatMsg?>(null) }
     // MEDIA-IMAGE-RECOMPRESS: a photo no longer goes out byte-for-byte as the
     // camera wrote it. We shrink it before sending (two orders of magnitude in packet count),
     // but the choice stays with the person — the decision of 2026-08-22: silent
@@ -194,8 +199,8 @@ fun ChatScreen(
                     encoded == null -> Unit
                     // The original is already smaller than the compressed one: nothing to ask.
                     !encoded.recompressed -> guardedSend {
-                        nodeVm.messaging.send(
-                            peerHashHex, draft.trim(), pendingReply,
+                        nodeVm.messaging.attach(
+                            peerHashHex, isSaved, draft.trim(), pendingReply,
                             image = encoded.type to encoded.bytes,
                         )
                         draft = ""
@@ -213,7 +218,12 @@ fun ChatScreen(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) guardedSend {
-            nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
+            // TASK-457: in Saved the file is sealed the same way and a note names it.
+            if (isSaved) {
+                nodeVm.messaging.saveNoteFile(peerHashHex, uri, draft.trim())
+            } else {
+                nodeVm.messaging.sendFile(peerHashHex, uri, draft.trim(), pendingReply)
+            }
             draft = ""
             pendingReply = null
         }
@@ -479,7 +489,9 @@ fun ChatScreen(
                                 FileRefChip(
                                     fileIdHex = id,
                                     fallbackName = msg.fileName,
-                                    mine = msg.mine,
+                                    // TASK-457: a note's file went to nobody; no
+                                    // "the peer has it" or upload lines.
+                                    mine = msg.mine && !isSaved,
                                     live = ui.fileTransfers[id],
                                     peerReceived = ui.filePeerProgress[id],
                                     peerHasIt = id in ui.filesPeerHas,
@@ -524,31 +536,26 @@ fun ChatScreen(
                             // stamp) or the peer's, after a confirmation.
                             else -> msg.deleteRef()?.let { { deletingMsg = msg } }
                         },
-                        // Unit 12: "Save to Saved" — in any chat,
-                        // except the Saved chat itself, and only on a row with
-                        // text (there is nothing to save on an empty row with an attachment).
-                        // Unit 15 (FWD-POLICY): "Save to Saved" forwards
-                        // a FOREIGN message into another chat; a file's
-                        // "Share" and "Save to Downloads" are not covered
-                        // (TASK-429, decided 2026-10-20). If the counterpart
-                        // asked not to forward (`min:nofwd`), the item is hidden
-                        // for THEIR messages; the person always saves their own
-                        // messages — their request does not apply to them.
-                        onSave = if (!isSaved && msg.text.isNotBlank() &&
-                            saveOutOfChatAllowed(
-                                mine = msg.mine,
-                                peerAskedNoForward = peerHashHex in ui.noForwardPeers,
-                            )
-                        ) {
-                            { nodeVm.messaging.saveNote(msg.text) }
+                        // TASK-457: "Forward" to Saved or a contact, in any
+                        // chat. Unit 15 (FWD-POLICY): if the counterpart asked
+                        // not to forward (`min:nofwd`), the item is hidden for
+                        // THEIR messages; one's own always go. A file's "Share"
+                        // and "Save to Downloads" are not covered (TASK-429).
+                        onForward = if (forwardOffered(msg, peerHashHex in ui.noForwardPeers)) {
+                            { forwarding = msg }
                         } else null,
                         // PROD-ANDROID-ATTACH-RAM: lazy loader of bytes
                         // of an attachment (Bubble calls it only when there is an attachment
                         // without
                         // bytes = history). Row key = lxmfTimestampF64;
                         // null ⇒ no lazy path (Bubble falls back to live bytes).
-                        loadAttachment = msg.lxmfTimestampF64?.let { ts ->
-                            { nodeVm.messaging.loadAttachment(peerHashHex, msg.mine, ts) }
+                        // TASK-457: a note has no stamp; it reads by its send id.
+                        loadAttachment = if (isSaved) {
+                            msg.sendId?.let { sid -> { nodeVm.messaging.loadNoteAttachment(sid) } }
+                        } else {
+                            msg.lxmfTimestampF64?.let { ts ->
+                                { nodeVm.messaging.loadAttachment(peerHashHex, msg.mine, ts) }
+                            }
                         },
                     )
                 }
@@ -625,7 +632,6 @@ fun ChatScreen(
                 },
                 onPickFile = { pickFile.launch("*/*") },
                 onVoice = { showVoiceDialog = true },
-                attachAllowed = !isSaved,
                 hint = if (isSaved) {
                     stringResource(R.string.saved_hint)
                 } else {
@@ -706,7 +712,9 @@ fun ChatScreen(
             VoiceRecordDialog(
                 onSend = { filename, bytes ->
                     guardedSend {
-                        nodeVm.messaging.send(peerHashHex, "", pendingReply, file = filename to bytes, voice = true)
+                        nodeVm.messaging.attach(
+                            peerHashHex, isSaved, "", pendingReply, file = filename to bytes, voice = true,
+                        )
                         pendingReply = null
                     }
                 },
@@ -735,7 +743,7 @@ fun ChatScreen(
                 onSend = { type, bytes ->
                     pendingImage = null
                     guardedSend {
-                        nodeVm.messaging.send(peerHashHex, draft.trim(), pendingReply, image = type to bytes)
+                        nodeVm.messaging.attach(peerHashHex, isSaved, draft.trim(), pendingReply, image = type to bytes)
                         draft = ""
                         pendingReply = null
                     }
@@ -762,7 +770,80 @@ fun ChatScreen(
                 onDismiss = { pendingSend = null },
             )
         }
+
+        forwarding?.let { m ->
+            ForwardHost(nodeVm, peerHashHex, isSaved, m, onDone = { forwarding = null })
+        }
     }
+}
+
+/**
+ * TASK-457: the composer's picture or voice note goes to the peer, or in
+ * Saved into a note kept in its own row; nothing reaches the wire from Saved.
+ */
+private fun MessageActions.attach(
+    peerHashHex: String,
+    isSaved: Boolean,
+    text: String,
+    reply: PendingReply?,
+    image: Pair<String, ByteArray>? = null,
+    file: Pair<String, ByteArray>? = null,
+    voice: Boolean = false,
+) {
+    if (isSaved) {
+        saveNoteInline(text, image = image, file = file, voice = voice)
+    } else {
+        send(peerHashHex, text, reply, image = image, file = file, voice = voice)
+    }
+}
+
+/**
+ * TASK-457: "Forward" of [msg] from the chat [fromPeer]: the chat picker,
+ * then, for a contact not yet verified and not yet confirmed, the SEC-15
+ * question before the first send — a forward is a send like any other.
+ */
+@Composable
+private fun ForwardHost(
+    nodeVm: NodeViewModel,
+    fromPeer: String,
+    fromSaved: Boolean,
+    msg: ChatMsg,
+    onDone: () -> Unit,
+) {
+    val ui by nodeVm.state.collectAsStateWithLifecycle()
+    var confirming by remember(msg.id) { mutableStateOf<ContactRow?>(null) }
+    val saved = ui.savedChatHash
+    val go: (String, Boolean) -> Unit = { to, toSaved ->
+        nodeVm.messaging.forward(fromPeer, fromSaved, msg, to, toSaved)
+        onDone()
+    }
+    val target = confirming
+    if (target != null) {
+        UnverifiedSendDialog(
+            peerName = target.name,
+            onSendAnyway = {
+                nodeVm.contacts.ackUnverified(target.hash)
+                go(target.hash, false)
+            },
+            onVerify = null,
+            onDismiss = onDone,
+        )
+        return
+    }
+    val contacts = remember(saved, ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats) {
+        forwardTargets(saved, contactRows(ui.contacts, ui.blocked, ui.nearby, ui.farContacts, ui.chats, query = "")) {
+            it.hash
+        }
+    }
+    ForwardSheet(
+        showSaved = !fromSaved && saved != null,
+        contacts = contacts,
+        onDismiss = onDone,
+        onSaved = { saved?.let { go(it, true) } },
+        onContact = { row ->
+            if (nodeVm.contacts.needsUnverifiedConfirm(row.hash)) confirming = row else go(row.hash, false)
+        },
+    )
 }
 
 /**
@@ -815,7 +896,9 @@ private fun ChatTrustBanner(collision: Boolean, onVerify: () -> Unit) {
 private fun UnverifiedSendDialog(
     peerName: String,
     onSendAnyway: () -> Unit,
-    onVerify: () -> Unit,
+    // TASK-457: `null` for a forward, whose target's check is not this
+    // chat's; the button then cancels.
+    onVerify: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     MinDialog(
@@ -828,8 +911,8 @@ private fun UnverifiedSendDialog(
             }
         },
         dismissButton = {
-            DialogGhostButton(onClick = onVerify) {
-                Text(stringResource(R.string.sec_verify_now))
+            DialogGhostButton(onClick = onVerify ?: onDismiss) {
+                Text(stringResource(if (onVerify != null) R.string.sec_verify_now else R.string.rosters_cancel))
             }
         },
     )

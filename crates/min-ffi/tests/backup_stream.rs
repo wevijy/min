@@ -129,6 +129,76 @@ fn files_go_round_and_open_under_the_restored_key() {
     assert!(dropped(&store, &src.lost), "not delivered, marked dropped");
 }
 
+/// TASK-457: Saved's attachments go round a backup. A note cannot pull its
+/// file again, so the backup is its only second copy: the note names the
+/// held file and its picture lives in its row; both come back.
+/// COUNTERFACTUAL: the same backup without the files keeps the note and its
+/// picture but not the file, which the restore marks dropped: the arm shows
+/// the test can see the file go missing.
+struct RestoredNotes {
+    store: min_store::Store,
+    /// The file the source's note named, by id.
+    file_id: [u8; 32],
+    /// Its plaintext at the source.
+    plain: Vec<u8>,
+}
+
+fn notes_after_a_restore(with_files: bool) -> RestoredNotes {
+    let src = Source::new();
+    let api = NodeApi::new(src.dir.to_string_lossy().into_owned(), Some(DEK.to_vec())).unwrap();
+    api.saved_add_file(NAME.into(), "видео".into(), hex::encode(src.kept.file_id))
+        .unwrap();
+    let photo = min_ffi::Attachment {
+        name: "webp".into(),
+        bytes: vec![0xC3; 2048],
+    };
+    let pid = api
+        .saved_add_inline(NAME.into(), String::new(), Some(photo.clone()), None, false)
+        .unwrap();
+    drop(api);
+    let backup = src.export(with_files);
+    let (dst, _) = src.restore(&backup);
+    let restored = NodeApi::new(dst.to_string_lossy().into_owned(), Some(DEK.to_vec())).unwrap();
+    let hist = restored.history(NAME.into(), 50).unwrap();
+    assert_eq!(hist.len(), 2, "both notes come back");
+    let got = restored
+        .saved_attachment(NAME.into(), pid)
+        .unwrap()
+        .expect("the picture's note");
+    assert_eq!(
+        got.image_bytes,
+        Some(photo.bytes),
+        "the picture rides in the database"
+    );
+    let named = hist
+        .iter()
+        .find_map(|i| i.file_id_hex.clone())
+        .expect("the file note comes back");
+    assert_eq!(named, hex::encode(src.kept.file_id));
+    RestoredNotes {
+        store: restored_store(&dst),
+        file_id: src.kept.file_id,
+        plain: src.kept_plain.clone(),
+    }
+}
+
+#[test]
+fn a_notes_file_survives_a_backup_with_the_files() {
+    let r = notes_after_a_restore(true);
+    assert!(r.store.file_held(&r.file_id).unwrap());
+    let read = r
+        .store
+        .file_read(&r.file_id, 0, r.plain.len() as u64)
+        .unwrap();
+    assert_eq!(read, r.plain, "the note's file reads back whole");
+}
+
+#[test]
+fn counterfactual_a_backup_without_the_files_loses_the_notes_file() {
+    let r = notes_after_a_restore(false);
+    assert!(!r.store.file_held(&r.file_id).unwrap(), "marked dropped");
+}
+
 #[test]
 fn without_the_files_every_file_is_marked_dropped() {
     let src = Source::new();

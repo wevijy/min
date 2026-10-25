@@ -21,7 +21,10 @@ import org.min.android.ui.chat.PendingReply
 import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.chatPreviewText
+import org.min.android.ui.chat.carriesInline
 import org.min.android.ui.chat.deleteRef
+import org.min.android.ui.chat.forwardText
+import org.min.android.ui.chat.heldHere
 import org.min.android.ui.chat.previewText
 import org.min.android.ui.components.PagedHits
 import timber.log.Timber
@@ -341,6 +344,22 @@ class MessageActions internal constructor(
         )
     }
 
+    /**
+     * TASK-457: the picked file behind [uri] into "Favorites": sealed into
+     * the files store as a chat's file is, then a note names it. The bubble
+     * shows "preparing" in the Saved chat [savedHashHex] meanwhile.
+     */
+    fun saveNoteFile(savedHashHex: String, uri: android.net.Uri, content: String) {
+        val identity = app.activeIdentity ?: return
+        pickedFiles.start(
+            savedHashHex,
+            PendingFileSend(identity, content, null, null, null, note = true),
+            open = { openPicked(uri) },
+            seal = { pick -> sealPicked(identity, uri, pick) },
+            close = { it.close() },
+        )
+    }
+
     /** TASK-442: what [sendFile] sends besides the file, once it is sealed. */
     private class PendingFileSend(
         val identity: String,
@@ -348,6 +367,8 @@ class MessageActions internal constructor(
         val quote: String?,
         val target: ReplyTarget?,
         val ttlSecs: UInt?,
+        // TASK-457: the file goes into a note, not to a peer.
+        val note: Boolean = false,
     )
 
     private val pickedFiles = PickedFileSends(
@@ -361,7 +382,13 @@ class MessageActions internal constructor(
             ): String = showPreparingFile(peerHashHex, pick.name, pick.size, send)
 
             override fun sealed(peerHashHex: String, bubbleId: String, fileIdHex: String, send: PendingFileSend) {
-                scope.launch { sendSealed(peerHashHex, bubbleId, fileIdHex, send) }
+                scope.launch {
+                    if (send.note) {
+                        noteSealed(peerHashHex, bubbleId, fileIdHex, send)
+                    } else {
+                        sendSealed(peerHashHex, bubbleId, fileIdHex, send)
+                    }
+                }
             }
 
             override fun dropped(peerHashHex: String, bubbleId: String) {
@@ -508,6 +535,148 @@ class MessageActions internal constructor(
     }
 
     /**
+     * TASK-457: the preparing bubble [bubbleId] in the Saved chat becomes a
+     * note naming the sealed file; a refused note takes the bubble back.
+     */
+    private suspend fun noteSealed(savedHashHex: String, bubbleId: String, fileIdHex: String, send: PendingFileSend) {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                app.nodeRepository.savedAddFile(send.identity, send.content, fileIdHex)
+            }
+        }
+            .onSuccess { noteId ->
+                preparingPreviews.remove(bubbleId)
+                val list = msgMap.getOrPut(savedHashHex) { mutableListOf() }
+                val i = list.indexOfFirst { it.id == bubbleId }
+                if (i >= 0) {
+                    list[i] = list[i].copy(
+                        sendId = noteId,
+                        fileIdHex = fileIdHex,
+                        preparing = false,
+                        status = MsgStatus.LOCAL,
+                    )
+                }
+                publish()
+            }
+            .onFailure { e ->
+                Timber.w(e, "savedAddFile failed")
+                dropPreparingFile(savedHashHex, bubbleId)
+                app.toast(R.string.err_saved_failed)
+            }
+    }
+
+    /**
+     * TASK-457: forward [msg] of the chat [fromPeer] to the chat [toPeer]
+     * ([toSaved] when that is "Favorites"). Nothing new goes on the wire: to
+     * a contact it is an ordinary send, a sealed file is offered again by
+     * its id through the file send, and into Saved it is a note; neither
+     * copies a sealed file. A file whose content is not on this device is
+     * refused: nobody could pull it from here.
+     */
+    fun forward(fromPeer: String, fromSaved: Boolean, msg: ChatMsg, toPeer: String, toSaved: Boolean) {
+        val identity = app.activeIdentity ?: return
+        scope.launch {
+            // A failure later on, in the send or the note, has its own word.
+            app.toast(forwardNow(identity, fromPeer, fromSaved, msg, toPeer, toSaved))
+        }
+    }
+
+    /** [forward]'s work; the notice to show. */
+    private suspend fun forwardNow(
+        identity: String,
+        fromPeer: String,
+        fromSaved: Boolean,
+        msg: ChatMsg,
+        toPeer: String,
+        toSaved: Boolean,
+    ): Int {
+        val text = msg.forwardText()
+        val fileIdHex = msg.fileIdHex
+        when {
+            fileIdHex != null -> {
+                if (!fileHeldHere(identity, fileIdHex)) return R.string.forward_file_not_here
+                if (toSaved) {
+                    saveNoteFileById(fileIdHex, text, msg.fileName)
+                } else {
+                    forwardSealedFile(identity, toPeer, text, msg.fileName, fileIdHex)
+                }
+            }
+            !msg.carriesInline() -> if (toSaved) saveNote(text) else send(toPeer, text)
+            else -> {
+                val blob = if (msg.imageBytes != null || msg.fileBytes != null) {
+                    null
+                } else {
+                    inlineOf(fromPeer, fromSaved, msg) ?: return R.string.forward_failed
+                }
+                val image = (msg.imageBytes ?: blob?.imageBytes)?.let { bytes ->
+                    (msg.imageType ?: blob?.imageType ?: "webp") to bytes
+                }
+                val file = (msg.fileBytes ?: blob?.fileBytes)?.let { bytes ->
+                    (msg.fileName ?: blob?.fileName ?: "file") to bytes
+                }
+                if (image == null && file == null) return R.string.forward_failed
+                if (toSaved) {
+                    saveNoteInline(text, image = image, file = file, voice = msg.voice)
+                } else {
+                    send(toPeer, text, image = image, file = file, voice = msg.voice)
+                }
+            }
+        }
+        return R.string.forward_done
+    }
+
+    /** TASK-457: is the content of [fileIdHex] whole on this device, as the store says. */
+    private suspend fun fileHeldHere(identity: String, fileIdHex: String): Boolean {
+        val meta = withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.fileInfo(identity, fileIdHex) }
+                .onFailure { Timber.w(it, "fileInfo failed") }
+                .getOrNull()
+        } ?: return false
+        return heldHere(meta.dropped, meta.pull?.state)
+    }
+
+    /** TASK-457: the inline bytes of a history row, by the key its chat reads them with. */
+    private suspend fun inlineOf(fromPeer: String, fromSaved: Boolean, msg: ChatMsg): AttachmentBlob? = when {
+        fromSaved -> msg.sendId?.let { loadNoteAttachment(it) }
+        else -> msg.lxmfTimestampF64?.let { loadAttachment(fromPeer, msg.mine, it) }
+    }
+
+    /**
+     * TASK-457: offer the sealed file [fileIdHex] to [toPeer] again: a new
+     * bubble, then the ordinary file send by id, which also lets the peer
+     * pull it from here.
+     */
+    private suspend fun forwardSealedFile(
+        identity: String,
+        toPeer: String,
+        text: String,
+        fileName: String?,
+        fileIdHex: String,
+    ) {
+        val now = System.currentTimeMillis()
+        val sendId = "snd-$now-${(0 until 0xFFFFFF).random().toString(16)}"
+        msgMap.getOrPut(toPeer) { mutableListOf() }.add(
+            ChatMsg(
+                id = sendId,
+                mine = true,
+                text = text,
+                timeMs = now,
+                sendId = sendId,
+                status = MsgStatus.SENDING,
+                fileName = fileName,
+                fileIdHex = fileIdHex,
+            ),
+        )
+        chatMap[toPeer] = ChatPreview(
+            toPeer, nameFor(toPeer), text.ifBlank { "📎 ${fileName ?: ""}" }, now,
+            chatMap[toPeer]?.unread ?: 0,
+        )
+        publish()
+        val ttlSecs = contactStore.ttlSeconds(toPeer)?.toUInt()
+        sendSealed(toPeer, sendId, fileIdHex, PendingFileSend(identity, text, null, null, ttlSecs))
+    }
+
+    /**
      * SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: put the message into the
      * "waiting for transport" queue.
      *
@@ -566,6 +735,60 @@ class MessageActions internal constructor(
      */
     fun saveNote(text: String) {
         if (text.isBlank()) return
+        addNote(ChatMsg(id = "", mine = true, text = text, timeMs = 0)) { api, identity ->
+            api.savedAdd(identity, text)
+        }
+    }
+
+    /**
+     * TASK-457: a picture, a voice note or a small file into "Favorites",
+     * kept in the note's own row as a sent message keeps it. Store-direct,
+     * as [saveNote]: nothing goes on the wire.
+     */
+    fun saveNoteInline(
+        text: String,
+        image: Pair<String, ByteArray>? = null,
+        file: Pair<String, ByteArray>? = null,
+        voice: Boolean = false,
+    ) {
+        if (text.isBlank() && image == null && file == null) return
+        val shown = ChatMsg(
+            id = "",
+            mine = true,
+            text = text,
+            timeMs = 0,
+            imageBytes = image?.second,
+            imageType = image?.first,
+            fileName = file?.first,
+            fileBytes = file?.second,
+            voice = voice && file != null,
+        )
+        addNote(shown) { api, identity ->
+            api.savedAddInline(
+                identity,
+                text,
+                image?.let { (type, bytes) -> Attachment(type, bytes) },
+                file?.let { (name, bytes) -> Attachment(name, bytes) },
+                voice && file != null,
+            )
+        }
+    }
+
+    /**
+     * TASK-457: a note naming a file of the files store, by its id: nothing
+     * is copied, the note is one more reference to the sealed file. Refused
+     * by the core unless the content is on this device.
+     */
+    private fun saveNoteFileById(fileIdHex: String, text: String, fileName: String?) {
+        val shown = ChatMsg(id = "", mine = true, text = text, timeMs = 0, fileName = fileName, fileIdHex = fileIdHex)
+        addNote(shown) { api, identity -> api.savedAddFile(identity, text, fileIdHex) }
+    }
+
+    /**
+     * Unit 12 / TASK-457: write a note with [write], then show [shown] in the
+     * Saved feed under the note's id.
+     */
+    private fun addNote(shown: ChatMsg, write: (NodeRepository, String) -> String) {
         val identity = app.activeIdentity ?: return
         scope.launch {
             runCatching {
@@ -575,7 +798,7 @@ class MessageActions internal constructor(
                     // arrives asynchronously and can be empty on the first note, and
                     // a wrong address = diverting the note into a chat that is not
                     // on the screen.
-                    api.savedAdd(identity, text) to api.savedChatHash(identity)
+                    write(api, identity) to api.savedChatHash(identity)
                 }
             }
                 .onSuccess { (sendId, me) ->
@@ -583,20 +806,12 @@ class MessageActions internal constructor(
                     // `loadHistory()` is not allowed here: it does not clear `msgMap` but
                     // appends, which would double the whole conversation.
                     val now = System.currentTimeMillis()
-                    msgMap.getOrPut(me) { mutableListOf() }.add(
-                        ChatMsg(
-                            id = sendId,
-                            mine = true,
-                            text = text,
-                            timeMs = now,
-                            sendId = sendId,
-                            status = MsgStatus.LOCAL,
-                        ),
-                    )
+                    val note = shown.copy(id = sendId, timeMs = now, sendId = sendId, status = MsgStatus.LOCAL)
+                    msgMap.getOrPut(me) { mutableListOf() }.add(note)
                     chatMap[me] = ChatPreview(
                         me,
                         app.getString(R.string.saved_title),
-                        text,
+                        note.previewText(app.previewLabels()),
                         now,
                         0,
                     )
@@ -604,8 +819,20 @@ class MessageActions internal constructor(
                 }
                 .onFailure { e ->
                     Timber.w(e, "savedAdd failed")
-                    state.update { it.copy(error = R.string.err_saved_failed) }
+                    app.toast(
+                        if (e is FfiException.NotFound) R.string.forward_file_not_here else R.string.err_saved_failed,
+                    )
                 }
+        }
+    }
+
+    /** TASK-457: the inline attachment of the note [sendId], off the main thread. */
+    suspend fun loadNoteAttachment(sendId: String): AttachmentBlob? {
+        val identity = app.activeIdentity ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { app.nodeRepository.savedAttachment(identity, sendId) }
+                .onFailure { Timber.w(it, "note attachment load failed") }
+                .getOrNull()
         }
     }
 

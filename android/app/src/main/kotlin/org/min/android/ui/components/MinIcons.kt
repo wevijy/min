@@ -385,6 +385,13 @@ object MinIcons {
         arcToRelative(7f, 7f, 0f, false, true, 7f, 7f); verticalLineToRelative(1f)
     }
 
+    /** TASK-457: "Forward", the mirror of [Reply]. */
+    val Forward: ImageVector = stroke("forward") {
+        moveTo(15f, 7f); lineTo(20f, 12f); lineToRelative(-5f, 5f)
+        moveTo(20f, 12f); horizontalLineToRelative(-9f)
+        arcToRelative(7f, 7f, 0f, false, false, -7f, 7f); verticalLineToRelative(1f)
+    }
+
     val Retry: ImageVector = stroke("retry") {
         moveTo(4f, 12f); arcToRelative(8f, 8f, 0f, true, false, 2.3f, -5.7f)
         moveTo(4f, 4f); verticalLineToRelative(5f); horizontalLineToRelative(5f)

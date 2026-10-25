@@ -164,7 +164,7 @@ fun NewConversationSheet(
 }
 
 @Composable
-private fun SheetOption(
+internal fun SheetOption(
     icon: ImageVector,
     title: String,
     subtitle: String,
