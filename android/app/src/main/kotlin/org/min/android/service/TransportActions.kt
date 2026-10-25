@@ -23,6 +23,13 @@ import uniffi.min_ffi.TcpPeer
 import uniffi.min_ffi.probeNode
 
 /**
+ * The errors [TransportActions.setTransport] leaves in [NodeUiState.error];
+ * a screen with transport switches shows these and not the failures of
+ * other actions that share the slot (TASK-462).
+ */
+val SET_TRANSPORT_ERRORS = setOf(R.string.err_service_connecting, R.string.err_wifi_iface_missing)
+
+/**
  * Transport actions of [NodeViewModel] (TASK-323, the row-K pattern): the
  * Wi-Fi, BLE and TCP node set sent to [MinService], and the endpoint hints
  * a saved node announces. The state they change is the view model's

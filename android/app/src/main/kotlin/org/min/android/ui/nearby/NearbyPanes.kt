@@ -45,8 +45,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
@@ -88,6 +90,7 @@ internal fun NearbyPane(
     onToggleWifi: () -> Unit = {},
     onToggleBle: () -> Unit = {},
     onFixBle: () -> Unit = {},
+    @StringRes error: Int? = null,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
@@ -98,6 +101,19 @@ internal fun NearbyPane(
                 onToggleBle = onToggleBle,
                 onFixBle = onFixBle,
             )
+        }
+        // TASK-462: the error line of the network screen, announced when it appears.
+        error?.let {
+            item {
+                Text(
+                    stringResource(it),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
         items(split.contacts, key = { "c" + it.hashHex }) { p ->
             PeerRow(
@@ -550,6 +566,22 @@ private fun NearbyPanePreview() {
             onOpenChat = { _, _ -> },
             onAdd = {},
             onOpenNet = {},
+        )
+    }
+}
+
+/** TASK-462: a Wi-Fi pill tap that failed, with nobody heard yet. */
+@MinPreviews
+@Composable
+private fun NearbyPaneErrorPreview() {
+    MinPreviewSurface {
+        NearbyPane(
+            split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
+            hero = SearchHeroModel(PillState.OFF, PillState.ON, HeroHint.Searching),
+            onOpenChat = { _, _ -> },
+            onAdd = {},
+            onOpenNet = {},
+            error = R.string.err_wifi_iface_missing,
         )
     }
 }
