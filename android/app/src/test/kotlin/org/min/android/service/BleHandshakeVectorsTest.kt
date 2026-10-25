@@ -165,4 +165,40 @@ class BleHandshakeVectorsTest {
         }
         assertEquals(value("android.challenge_first"), seen)
     }
+
+    /**
+     * TASK-461: both RX-label orders of the corpus, replayed on the Android peripheral
+     * the way `BleRadioManager` drives it: a label-sized RX write asks
+     * `peripheralOnIdWrite` first and is data only when that says no.
+     */
+    @Test
+    fun the_android_peripheral_takes_both_label_orders() {
+        val transcripts = values("transcript")
+        assertEquals(2, transcripts.size)
+        for (line in transcripts) {
+            val (name, steps, outcomes) = line.split(':')
+            val response = bytes("response")
+            val fsm = fsm(response.copyOfRange(0, proofLen), bytes("nonce.central"), bytes("nonce.peripheral"))
+            val addr = "AA:BB:CC:DD:EE:04"
+            val seen = steps.split(',').map { step ->
+                when (step) {
+                    "rx_label" -> if (fsm.peripheralOnIdWrite(addr, bytes("label"))) "label" else "data?"
+                    "challenge" -> when (fsm.peripheralOnChallenge(addr, bytes("nonce.central"))) {
+                        is BleChallengeStateMachine.ChallengeOutcome.Respond -> "respond"
+                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> "reject"
+                    }
+                    "peer_proof" -> when (fsm.peripheralOnPeerProof(addr, bytes("proof"))) {
+                        is BleChallengeStateMachine.AuthResult.Ok -> "authed"
+                        is BleChallengeStateMachine.AuthResult.Reject -> "reject"
+                    }
+                    "rx_data" -> when (fsm.peripheralOnDataChunk(addr)) {
+                        is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> "data"
+                        BleChallengeStateMachine.PeripheralIngestDecision.Drop -> "drop"
+                    }
+                    else -> error("unknown step $step in $name")
+                }
+            }
+            assertEquals(name, outcomes.split(','), seen)
+        }
+    }
 }

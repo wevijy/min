@@ -191,6 +191,10 @@ class BleIdentityLeakTest {
     /**
      * Question 1 with a count of what was examined: the peripheral requires EXACTLY two lengths
      * and nothing else. Both axes are swept in full, not selectively.
+     *
+     * TASK-461: the RX label no longer gates the challenge (a 0.0.17 central writes it after
+     * the proof), so the id axis asks two things — which lengths are taken as the label
+     * (only the address width), and which ones still get the challenge answered (all of them).
      */
     @Test
     fun peripheralDemandsExactlyTwoLengthsAndNothingElse() {
@@ -202,18 +206,19 @@ class BleIdentityLeakTest {
         assertTrue("the axis must cover the nonce length", BleChallengeStateMachine.NONCE_LEN in sweep)
 
         val idLensAccepted = mutableListOf<Int>()
+        val idLensAnswered = mutableListOf<Int>()
         var idLensExamined = 0
         for (n in sweep) {
             idLensExamined++
             val probe = Probe()
             val fsm = machine(probe)
             val addr = "AA:BB:CC:01:00:%02x".format(n)
-            fsm.peripheralOnIdWrite(addr, ByteArray(n) { 0x33 })
+            if (fsm.peripheralOnIdWrite(addr, ByteArray(n) { 0x33 })) idLensAccepted += n
             val outcome = fsm.peripheralOnChallenge(
                 addr,
                 ByteArray(BleChallengeStateMachine.NONCE_LEN) { 0x77 },
             )
-            if (outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) idLensAccepted += n
+            if (outcome is BleChallengeStateMachine.ChallengeOutcome.Respond) idLensAnswered += n
         }
 
         val nonceLensAccepted = mutableListOf<Int>()
@@ -229,15 +234,21 @@ class BleIdentityLeakTest {
         }
 
         println(
-            "[LEAK] id lengths examined: $idLensExamined, accepted: $idLensAccepted; " +
+            "[LEAK] id lengths examined: $idLensExamined, accepted: $idLensAccepted, " +
+                "answered: $idLensAnswered; " +
                 "nonce lengths examined: $nonceLensExamined, accepted: $nonceLensAccepted",
         )
         assertEquals("the whole id-length axis was swept", sweep.count(), idLensExamined)
         assertEquals("the whole nonce-length axis was swept", sweep.count(), nonceLensExamined)
         assertEquals(
-            "the only requirement on id is the address width",
+            "the only id length taken as the label is the address width",
             listOf(AddressWidth.BYTES),
             idLensAccepted,
+        )
+        assertEquals(
+            "TASK-461: the challenge is answered whatever came before it on RX",
+            sweep.toList(),
+            idLensAnswered,
         )
         assertEquals(
             "the only requirement on nonce is 32 bytes",

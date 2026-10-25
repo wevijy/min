@@ -21,7 +21,7 @@ import java.security.MessageDigest
  * - bad signature → Reject
  * - any peer whose signature is valid → Ok, `addressVerified` always `false`
  * - bad response length → Reject
- * - challenge before identity-write → Reject
+ * - challenge before identity-write → Respond (TASK-461, the radio order of the Android central)
  * - forget after disconnect (a repeated handshake is possible)
  *
  * **The address equation is not computed here, and there is no longer a binding to it.**
@@ -528,14 +528,74 @@ class BleChallengeStateMachineTest {
         assertTrue(sm.centralIsAuthed(victimLink))
     }
 
+    /**
+     * A short id write is not the label. Before TASK-461 the test read that off a
+     * refused challenge; a challenge is now answered with or without a label, so the
+     * write's own verdict says it, and the next full-width write is still the label.
+     */
     @Test
     fun bad_id_write_length_ignored() {
         val own = fakeIdentity(0x33, 0x44)
         val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
-        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN - 1))
-        // State must not move to AwaitingChallenge → challenge will give Reject.
-        val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
-        assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Reject)
+        assertFalse(sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN - 1)))
+        assertFalse(sm.peripheralLabelSeen(PEER_ADDR))
+        assertTrue(sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN)))
+        assertTrue(sm.peripheralLabelSeen(PEER_ADDR))
+    }
+
+    /**
+     * TASK-461: the label is consumed once per connection, in either order; the second
+     * label-sized write is data. A late label does not reopen the handshake, and the
+     * state keeps the key the challenge opened it under ([peripheralLabel] of the FSM).
+     */
+    @Test
+    fun a_late_label_is_taken_once_and_keeps_the_challenge_key() {
+        val own = fakeIdentity(0x33, 0x44)
+        val secret = byteArrayOf(2, 7, 1)
+        val served = ByteArray(BleChallengeStateMachine.ID_LEN) { 0x5A }
+        val sm = BleChallengeStateMachine(
+            ephemeralSign = { nonce ->
+                BleEphemeralSignature(edPub = own.edPub, x25519Pub = own.xPub, sig = fakeSign(secret, nonce))
+            },
+            verifyCallback = { _, _, nonce, sig -> sig.contentEquals(fakeSign(secret, nonce)) },
+            rng = { FIXED_NONCE.copyOf() },
+            peripheralLabel = { served.copyOf() },
+        )
+        assertTrue(sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE) is BleChallengeStateMachine.ChallengeOutcome.Respond)
+        assertTrue(sm.peripheralOnPeerProof(PEER_ADDR, fakeSign(secret, FIXED_NONCE) + own.edPub + own.xPub) is BleChallengeStateMachine.AuthResult.Ok)
+
+        assertTrue("the late label is the label", sm.peripheralOnIdWrite(PEER_ADDR, served))
+        assertFalse("a second one is data", sm.peripheralOnIdWrite(PEER_ADDR, served))
+        val d = sm.peripheralOnDataChunk(PEER_ADDR)
+        assertTrue(d is BleChallengeStateMachine.PeripheralIngestDecision.Forward)
+        assertArrayEquals(served, (d as BleChallengeStateMachine.PeripheralIngestDecision.Forward).peerId)
+
+        sm.forgetPeripheral(PEER_ADDR)
+        assertFalse("forget clears the label", sm.peripheralLabelSeen(PEER_ADDR))
+    }
+
+    /** TASK-461: a refusal names its reason and state by enum, never by a state's bytes. */
+    @Test
+    fun a_refusal_names_reason_and_state() {
+        val own = fakeIdentity(0x33, 0x44)
+        val secret = byteArrayOf(3, 3, 3)
+        val sm = fsm(own, signSecret = secret, verifySecret = secret)
+        sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
+        sm.peripheralOnPeerProof(PEER_ADDR, fakeSign(secret, FIXED_NONCE) + own.edPub + own.xPub)
+        assertEquals(
+            BleChallengeStateMachine.ChallengeOutcome.Reject(
+                BleChallengeStateMachine.RejectReason.OUT_OF_ORDER,
+                BleChallengeStateMachine.StateName.AUTHED,
+            ),
+            sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE),
+        )
+        assertEquals(
+            BleChallengeStateMachine.AuthResult.Reject(
+                BleChallengeStateMachine.RejectReason.OUT_OF_ORDER,
+                BleChallengeStateMachine.StateName.NONE,
+            ),
+            sm.centralOnResponse(PEER_ADDR, ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN)),
+        )
     }
 
     /**
