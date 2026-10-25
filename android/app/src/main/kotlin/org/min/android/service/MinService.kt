@@ -61,6 +61,7 @@ import org.min.android.security.RollbackAnchor
 import org.min.android.di.AppContainer
 import org.min.android.diag.DiagJournal
 import org.min.android.diag.DiagLineGate
+import org.min.android.diag.DiagState
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.NodeApi
@@ -510,10 +511,18 @@ class MinService : Service() {
     /**
      * TASK-361: the node counters into the bug-report journal, once a
      * minute and only when they moved, so an idle phone does not fill it.
+     * TASK-464: the same for the phone's state ([DiagState]), first at once:
+     * the service start, a permission or battery exemption change and a
+     * new journal each get a line.
      */
     private suspend fun diagMetricsLoop() {
         val gate = DiagLineGate()
+        val stateGate = DiagLineGate()
         while (scope.isActive) {
+            runCatching {
+                val state = diagState()
+                if (stateGate.pass(state.key, DiagJournal.generation())) state.note()
+            }
             delay(DIAG_METRICS_INTERVAL_MS)
             val line = runCatching { DiagJournal.metricsLine(MinApp.from(this).nodeApi.metrics()) }
                 .getOrNull()
@@ -521,6 +530,21 @@ class MinService : Service() {
                 runCatching { diagNote("I", "metrics", line) }
             }
         }
+    }
+
+    /** TASK-464: the state the journal's `state` line reports. */
+    private fun diagState(): DiagState {
+        val app = MinApp.from(this)
+        return DiagState.of(
+            wifi = app.wifiOn,
+            ble = app.bleOn,
+            tcp = if (app.tcpOn) app.activeNodes.size else 0,
+            up = transportUp,
+            radio = bleRadio != null,
+            blocker = bleBlocker(this),
+            batteryExempt = isBatteryExempt(this),
+            links = peers.flow.value,
+        )
     }
 
     /**
