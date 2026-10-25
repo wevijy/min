@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.widget.RemoteViews
+import androidx.annotation.DrawableRes
+import androidx.annotation.LayoutRes
 import androidx.annotation.StringRes
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.min.android.MainActivity
 import org.min.android.R
+import org.min.android.ui.nearby.PillState
 import org.min.android.ui.nearby.pillStateText
 import org.min.android.ui.nearby.searchHero
 
@@ -21,8 +26,17 @@ sealed interface ShadeTap {
     data class FixBle(val blocker: BleBlocker) : ShadeTap
 }
 
-/** TASK-456: one transport button of the service notification, "Wi-Fi · on". */
-data class ShadeButton(@StringRes val name: Int, @StringRes val state: Int, val tap: ShadeTap)
+/**
+ * TASK-456: one transport button of the service notification: an [icon]
+ * whose shape tells the state, and "Wi-Fi · on" ([name] and [state]) for
+ * TalkBack.
+ */
+data class ShadeButton(
+    @StringRes val name: Int,
+    @StringRes val state: Int,
+    @DrawableRes val icon: Int,
+    val tap: ShadeTap,
+)
 
 /** TASK-456: what the service notification shows: its text and the transport buttons. */
 internal data class ServiceNotice(val text: String, val buttons: List<ShadeButton>)
@@ -37,9 +51,22 @@ fun shadeButtons(wifiOn: Boolean, bleOn: Boolean, bleBlocker: BleBlocker?): List
     val blocker = hero.bleBlocker
     val bleTap = if (hero.bleFixable && blocker != null) ShadeTap.FixBle(blocker) else ShadeTap.ToggleBle
     return listOf(
-        ShadeButton(R.string.nearby_link_wifi, pillStateText(hero.wifi), ShadeTap.ToggleWifi),
-        ShadeButton(R.string.nearby_link_ble, pillStateText(hero.ble), bleTap),
+        ShadeButton(R.string.nearby_link_wifi, pillStateText(hero.wifi), wifiIcon(hero.wifi), ShadeTap.ToggleWifi),
+        ShadeButton(R.string.nearby_link_ble, pillStateText(hero.ble), bleIcon(hero.ble), bleTap),
     )
+}
+
+// The state shows in the shape, not only in a colour: struck through when
+// off, with a "!" when on but not working (Wi-Fi never is).
+@DrawableRes
+private fun wifiIcon(state: PillState): Int =
+    if (state == PillState.OFF) R.drawable.ic_shade_wifi_off else R.drawable.ic_shade_wifi_on
+
+@DrawableRes
+private fun bleIcon(state: PillState): Int = when (state) {
+    PillState.ON -> R.drawable.ic_shade_ble_on
+    PillState.OFF -> R.drawable.ic_shade_ble_off
+    PillState.DOWN -> R.drawable.ic_shade_ble_down
 }
 
 /**
@@ -52,6 +79,29 @@ fun shadeToggle(wifi: Boolean, wifiOn: Boolean, bleOn: Boolean): Pair<Boolean, B
 /** The button's text, as the pill writes it: "Wi-Fi · on". */
 fun shadeLabel(context: Context, button: ShadeButton): String =
     context.getString(button.name) + context.getString(R.string.nearby_pill_separator) + context.getString(button.state)
+
+/** TASK-456: the notification's [layout] (collapsed or expanded) filled from [notice]. */
+internal fun shadeViews(
+    context: Context,
+    @LayoutRes layout: Int,
+    notice: ServiceNotice,
+    tapIntent: (ShadeTap) -> PendingIntent,
+    stopIntent: PendingIntent,
+): RemoteViews = RemoteViews(context.packageName, layout).apply {
+    // Every text from here, none from the layout: the system inflates it in
+    // its own locale, and Min's per-app one would be lost. A view the
+    // collapsed layout lacks (the title) is skipped by the system.
+    setTextViewText(R.id.notif_title, context.getString(R.string.svc_notif_title))
+    setTextViewText(R.id.notif_text, notice.text)
+    val (wifi, ble) = notice.buttons
+    for ((id, button) in listOf(R.id.notif_wifi to wifi, R.id.notif_ble to ble)) {
+        setImageViewResource(id, button.icon)
+        setContentDescription(id, shadeLabel(context, button))
+        setOnClickPendingIntent(id, tapIntent(button.tap))
+    }
+    setContentDescription(R.id.notif_stop, context.getString(R.string.svc_stop))
+    setOnClickPendingIntent(R.id.notif_stop, stopIntent)
+}
 
 /**
  * TASK-456: where a tap removes [blocker], as the Nearby pill does

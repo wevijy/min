@@ -6,4 +6,8 @@
     <color name="ic_launcher_ground">#0A0E16</color> <!-- PalADarkBg (brand-kit ground) -->
     <color name="ic_launcher_stroke_left">#E8EBF2</color> <!-- PalADarkText (brand-kit text) -->
     <color name="ic_launcher_stroke_right">#E8944A</color> <!-- PalADarkPrimary (brand-kit signal) -->
+    <!-- TASK-456: the service notification's icon buttons, as its text. A theme
+         attribute does not work: the system inflates the row with Min's always
+         light XML theme, so the night value comes from values-night. -->
+    <color name="notif_icon">#DE000000</color>
 </resources>

@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.res.Configuration
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.TextView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 /**
  * TASK-456: the Wi-Fi and Bluetooth buttons of the service notification
@@ -23,8 +32,14 @@ class ShadeTransportTest {
     @Test
     fun both_off_read_off_and_switch() {
         val (wifi, ble) = shadeButtons(wifiOn = false, bleOn = false, bleBlocker = null)
-        assertEquals(ShadeButton(R.string.nearby_link_wifi, R.string.nearby_pill_off, ShadeTap.ToggleWifi), wifi)
-        assertEquals(ShadeButton(R.string.nearby_link_ble, R.string.nearby_pill_off, ShadeTap.ToggleBle), ble)
+        assertEquals(
+            ShadeButton(R.string.nearby_link_wifi, R.string.nearby_pill_off, R.drawable.ic_shade_wifi_off, ShadeTap.ToggleWifi),
+            wifi,
+        )
+        assertEquals(
+            ShadeButton(R.string.nearby_link_ble, R.string.nearby_pill_off, R.drawable.ic_shade_ble_off, ShadeTap.ToggleBle),
+            ble,
+        )
     }
 
     @Test
@@ -32,6 +47,8 @@ class ShadeTransportTest {
         val (wifi, ble) = shadeButtons(wifiOn = true, bleOn = true, bleBlocker = null)
         assertEquals(R.string.nearby_pill_on, wifi.state)
         assertEquals(R.string.nearby_pill_on, ble.state)
+        assertEquals(R.drawable.ic_shade_wifi_on, wifi.icon)
+        assertEquals(R.drawable.ic_shade_ble_on, ble.icon)
         assertEquals(ShadeTap.ToggleBle, ble.tap)
     }
 
@@ -40,6 +57,7 @@ class ShadeTransportTest {
         for (blocker in listOf(BleBlocker.ADAPTER_OFF, BleBlocker.NO_PERMISSION, BleBlocker.LOCATION_OFF)) {
             val ble = shadeButtons(wifiOn = true, bleOn = true, bleBlocker = blocker)[1]
             assertEquals(blocker.name, R.string.nearby_pill_down, ble.state)
+            assertEquals(blocker.name, R.drawable.ic_shade_ble_down, ble.icon)
             assertEquals(blocker.name, ShadeTap.FixBle(blocker), ble.tap)
         }
     }
@@ -48,6 +66,7 @@ class ShadeTransportTest {
     fun no_adapter_has_nothing_to_fix_so_a_tap_switches() {
         val ble = shadeButtons(wifiOn = false, bleOn = true, bleBlocker = BleBlocker.NO_ADAPTER)[1]
         assertEquals(R.string.nearby_pill_down, ble.state)
+        assertEquals(R.drawable.ic_shade_ble_down, ble.icon)
         assertEquals(ShadeTap.ToggleBle, ble.tap)
     }
 
@@ -81,5 +100,39 @@ class ShadeTransportTest {
         val (wifi, ble) = shadeButtons(wifiOn = false, bleOn = true, bleBlocker = null)
         assertEquals("Wi-Fi ·\u00A0выкл", shadeLabel(context, wifi))
         assertEquals("Bluetooth ·\u00A0вкл", shadeLabel(context, ble))
+    }
+
+    @Test
+    fun both_notification_layouts_show_the_states_as_icons_and_say_them() {
+        val notice = ServiceNotice("Waiting for connection", shadeButtons(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF))
+        val tap = PendingIntent.getService(context, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        for (layout in listOf(R.layout.notif_service, R.layout.notif_service_big)) {
+            val root = shadeViews(context, layout, notice, { tap }, tap).apply(context, FrameLayout(context))
+            val wifi = root.findViewById<ImageButton>(R.id.notif_wifi)
+            val ble = root.findViewById<ImageButton>(R.id.notif_ble)
+            val stop = root.findViewById<ImageButton>(R.id.notif_stop)
+            assertEquals("Waiting for connection", root.findViewById<TextView>(R.id.notif_text).text.toString())
+            assertEquals("Wi-Fi ·\u00A0on", wifi.contentDescription)
+            assertEquals("Bluetooth ·\u00A0not working", ble.contentDescription)
+            assertEquals("Stop", stop.contentDescription)
+            assertEquals(R.drawable.ic_shade_wifi_on, shadowOf(wifi.drawable).createdFromResId)
+            assertEquals(R.drawable.ic_shade_ble_down, shadowOf(ble.drawable).createdFromResId)
+            for (button in listOf(wifi, ble, stop)) assertTrue(button.hasOnClickListeners())
+        }
+    }
+
+    // The system inflates the row in its own locale; Min's per-app one
+    // reaches it only through texts set from code.
+    @Test
+    fun the_notification_speaks_mins_language_not_the_systems() {
+        val ru = context.createConfigurationContext(
+            Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag("ru")) },
+        )
+        val notice = ServiceNotice("Ожидание подключения", shadeButtons(wifiOn = false, bleOn = true, bleBlocker = null))
+        val tap = PendingIntent.getService(context, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        val root = shadeViews(ru, R.layout.notif_service_big, notice, { tap }, tap).apply(context, FrameLayout(context))
+        assertEquals("Min работает", root.findViewById<TextView>(R.id.notif_title).text.toString())
+        assertEquals("Bluetooth ·\u00A0вкл", root.findViewById<ImageButton>(R.id.notif_ble).contentDescription)
+        assertEquals("Остановить", root.findViewById<ImageButton>(R.id.notif_stop).contentDescription)
     }
 }

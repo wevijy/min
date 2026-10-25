@@ -1011,9 +1011,15 @@ class MinService : Service() {
         val builder = MinNotifications.serviceBuilder(this)
             .setContentTitle(getString(R.string.svc_notif_title))
             .setContentText(notice.text)
-        // TASK-456: Wi-Fi and Bluetooth as the Nearby pills, then "Stop".
-        for (button in notice.buttons) builder.addAction(0, shadeLabel(this, button), shadeTapIntent(button.tap))
-        return builder.addAction(0, getString(R.string.svc_stop), stopIntent).build()
+        // TASK-456: Wi-Fi, Bluetooth and "Stop" as icon buttons (decided
+        // 2026-10-25: three text actions got cut short). An action's icon is
+        // not drawn since Android 7, so the row is a custom view, and since
+        // Android 12 a custom view must sit in the decorated style.
+        return builder
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(shadeViews(this, R.layout.notif_service, notice, ::shadeTapIntent, stopIntent))
+            .setCustomBigContentView(shadeViews(this, R.layout.notif_service_big, notice, ::shadeTapIntent, stopIntent))
+            .build()
     }
 
     /**
