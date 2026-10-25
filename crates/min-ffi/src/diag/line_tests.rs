@@ -158,6 +158,41 @@ fn label_fields_pass_and_a_value_field_does_not() {
     assert!(line.contains(" name=<str>"), "{line}");
 }
 
+/// TASK-464: the supervised TCP client's own line, from the real site — a
+/// server that refuses — reaches the journal with the port and no IP.
+#[test]
+fn a_refused_tcp_connect_is_logged_without_the_ip() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let lines = lines_of(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let client = min_transport::connect_supervised(&format!("127.0.0.1:{port}"), None)
+                .await
+                .unwrap();
+            // The first attempt is made at once; the pause after it is 500 ms.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            drop(client);
+        });
+    });
+    let failed: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("TCP client connect failed"))
+        .collect();
+    assert_eq!(failed.len(), 1, "{lines:?}");
+    let line = failed[0];
+    assert!(line.contains(" I "), "{line}");
+    assert!(line.contains(&format!(" addr=<ip4>:{port} ")), "{line}");
+    assert!(line.contains(" run=1"), "{line}");
+    assert!(!line.contains("127.0.0.1"), "{line}");
+}
+
 #[test]
 fn a_long_line_is_cut() {
     let long = "x".repeat(2 * LINE_MAX);
