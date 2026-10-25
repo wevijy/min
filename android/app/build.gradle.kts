@@ -222,6 +222,11 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperties["robolectric.pixelCopyRenderMode"] = "hardware"
+                // TASK-458: `IntroCarrierVectorsTest` reads the Rust side's corpus;
+                // without the input a corpus change leaves the test UP-TO-DATE.
+                it.inputs.file(
+                    rootProject.projectDir.parentFile.resolve("crates/min-node/src/intro_carrier/vectors.txt"),
+                ).withPropertyName("introCarrierVectors")
             }
         }
     }

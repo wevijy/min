@@ -43,6 +43,7 @@ pub mod file_put;
 pub mod group;
 pub mod handlers;
 pub mod held_inbound;
+pub mod intro_carrier;
 pub mod link;
 pub(crate) mod member_pull;
 pub mod node;
