@@ -137,6 +137,40 @@ fn tcp_and_udp_peer_addresses_lose_the_ip() {
     );
 }
 
+/// TASK-464 security review: a text field takes `Debug` of anything, and a
+/// derived `Debug` prints bytes as a decimal list. Every text field is tried.
+#[test]
+fn a_debug_byte_array_never_reaches_a_text_field() {
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct Event {
+        dest: [u8; 16],
+    }
+    let event = Event {
+        dest: core::array::from_fn(|i| (i as u8) * 13 + 1),
+    };
+    let bytes: Vec<u8> = vec![9, 8, 7, 6, 5, 4, 3, 2];
+    let line = one_line(|| {
+        tracing::warn!(
+            ?event,
+            code = ?bytes,
+            leg = ?event.dest,
+            why = ?bytes,
+            peer = ?event,
+            addr = ?bytes,
+            error = ?event,
+            reason = ?bytes,
+            "debug values"
+        )
+    });
+    for (i, w) in event.dest.windows(3).enumerate().take(3) {
+        let list = format!("{}, {}, {}", w[0], w[1], w[2]);
+        assert!(!line.contains(&list), "window {i}: {line}");
+    }
+    assert!(!line.contains("9, 8, 7"), "{line}");
+    assert_eq!(line.matches("<bytes>").count(), 8, "{line}");
+}
+
 /// TASK-464: labels under `event`, `code`, `leg`, `why` are kept; the
 /// counterfactual arm is the same label under a value name, still dropped.
 #[test]
