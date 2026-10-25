@@ -24,10 +24,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.min.android.R
+import org.min.android.service.BleBlocker
+import org.min.android.service.NodeUiState
 import org.min.android.service.NodeViewModel
+import org.min.android.service.SET_TRANSPORT_ERRORS
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
-import org.min.android.service.BleBlocker
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.contacts.CardSheetMode
@@ -67,6 +69,8 @@ fun NearbyScreen(
         }
     }
 
+    // TASK-462: an error left from before is not this visit's; the network screen does the same.
+    LaunchedEffect(Unit) { nodeVm.clearError() }
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val bleFix = rememberBleFix()
     val split = splitNearby(ui.nearby, ui.contacts)
@@ -94,21 +98,17 @@ fun NearbyScreen(
             )
             Box(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
                 if (pane == PANE_NEARBY) {
-                    NearbyPane(
+                    NearbyTransportPane(
+                        ui = ui,
                         split = split,
-                        wifiOn = ui.wifiOn,
-                        bleOn = ui.bleOn,
+                        bleBlocker = bleBlocker,
+                        setTransport = nodeVm.transport::setTransport,
                         onOpenChat = onOpenChat,
                         onAdd = nodeVm.contacts::addContact,
-                        // TASK-450: with Bluetooth off the hero asks to turn it on
-                        // at once; any other blocker is named in the network settings.
-                        onOpenNet = if (bleBlocker == BleBlocker.ADAPTER_OFF) {
-                            { bleFix(BleBlocker.ADAPTER_OFF) }
-                        } else {
-                            onOpenNet
-                        },
-                        bleDown = bleBlocker != null,
-                        bleOff = bleBlocker == BleBlocker.ADAPTER_OFF,
+                        onOpenNet = onOpenNet,
+                        // TASK-450: the system question, the permission dialog or the
+                        // location settings — what the network screen's blocker row does.
+                        onFixBle = { bleBlocker?.let(bleFix) },
                     )
                 } else {
                     ContactsPane(
@@ -151,6 +151,36 @@ fun NearbyScreen(
             )
         }
     }
+}
+
+/**
+ * The Nearby pane wired to the node state: the pills call [setTransport]
+ * (TASK-454: the same call as the toggles of the network screen), and the
+ * error it leaves shows under the card.
+ */
+@Composable
+internal fun NearbyTransportPane(
+    ui: NodeUiState,
+    split: NearbySplit,
+    bleBlocker: BleBlocker?,
+    setTransport: (wifi: Boolean, ble: Boolean) -> Unit,
+    onOpenChat: (String, String) -> Unit,
+    onAdd: (String) -> Unit,
+    onOpenNet: () -> Unit,
+    onFixBle: () -> Unit,
+) {
+    NearbyPane(
+        split = split,
+        hero = searchHero(ui.wifiOn, ui.bleOn, bleBlocker),
+        onOpenChat = onOpenChat,
+        onAdd = onAdd,
+        onOpenNet = onOpenNet,
+        onToggleWifi = { setTransport(!ui.wifiOn, ui.bleOn) },
+        onToggleBle = { setTransport(ui.wifiOn, !ui.bleOn) },
+        onFixBle = onFixBle,
+        // TASK-462: a failed pill tap says why, as the network screen does.
+        error = ui.error?.takeIf { it in SET_TRANSPORT_ERRORS },
+    )
 }
 
 private const val PANE_NEARBY = 0

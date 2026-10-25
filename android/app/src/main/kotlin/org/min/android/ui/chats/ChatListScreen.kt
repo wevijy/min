@@ -113,7 +113,7 @@ fun ChatListScreen(
     // re-delivered scan result (ActivityResultRegistry survives the recreate).
     // TASK-455: nothing opens it since "+" lists the contacts. Kept, not deleted:
     // NewChatDialog is the only scanner of a group-invite QR (`min://invite`),
-    // and groups are paused, not gone (GROUPS_AND_CHANNELS_IN_NEW_CONV).
+    // and groups are paused, not gone (GROUPS_AND_CHANNELS_SHOWN).
     var showNewChat by rememberSaveable { mutableStateOf(false) }
     // UX-unified: bottom sheet for the FAB. Not saveable — recreation loses nothing
     // (a contact list and the card sheet, nothing typed).
@@ -308,11 +308,15 @@ fun ChatListScreen(
                 },
             )
         }
+        // TASK-455: a saved index of a hidden folder falls back to "All".
+        val folders = chatFolders()
+        val folder = shownFolder(folderIdx, folders)
         // Folder tabs are hidden while the search-results mode is active.
         if (searchQuery.isBlank()) {
             ChatFolderTabs(
-                selected = ChatFolder.entries[folderIdx],
+                selected = folder,
                 onSelect = { folderIdx = it.ordinal },
+                folders = folders,
                 counts = mapOf(
                     ChatFolder.All to feed.size,
                     ChatFolder.Direct to feed.count { it is FeedItem.Direct },
@@ -321,12 +325,7 @@ fun ChatListScreen(
                 ),
             )
         }
-        val filteredFeed = when (ChatFolder.entries[folderIdx]) {
-            ChatFolder.All -> feed
-            ChatFolder.Direct -> feed.filterIsInstance<FeedItem.Direct>()
-            ChatFolder.Groups -> feed.filterIsInstance<FeedItem.Group>()
-            ChatFolder.Channels -> feed.filterIsInstance<FeedItem.Channel>()
-        }
+        val filteredFeed = feed.inFolder(folder)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (searchQuery.isNotBlank()) {
                 // MSGR-SEARCH: results mode. Each match → open the chat.
@@ -349,7 +348,7 @@ fun ChatListScreen(
             } else if (!chatListHasRows(filteredFeed.size, ui.pendingGroupInvites.size, ui.refusedGroupInvites)) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        stringResource(R.string.chats_empty),
+                        stringResource(chatsEmptyText()),
                         color = MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(32.dp),

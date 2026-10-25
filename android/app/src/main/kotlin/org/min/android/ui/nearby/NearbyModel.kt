@@ -2,6 +2,7 @@
 package org.min.android.ui.nearby
 
 import java.text.Collator
+import org.min.android.service.BleBlocker
 import org.min.android.service.NearbyPeer
 import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.PeerLink
@@ -79,3 +80,64 @@ fun contactRows(
 
 /** The address as people read it aloud: the first three groups of four. */
 fun shortId(hash: String): String = hash.take(12).chunked(4).joinToString(" ")
+
+/** TASK-454: what a transport pill of the search card shows. */
+enum class PillState {
+    /** On in Min and running. */
+    ON,
+
+    /** Off in Min. */
+    OFF,
+
+    /** On in Min, but the radio cannot run (Bluetooth only); see [SearchHeroModel.bleBlocker]. */
+    DOWN,
+}
+
+/** TASK-454: the line under the search card's title. */
+sealed interface HeroHint {
+    /** Both transports are off: ask to turn one on. */
+    data object Off : HeroHint
+
+    /** Something listens: a newcomer shows up on their own. */
+    data object Searching : HeroHint
+
+    /** Bluetooth is on but [blocker] stops it; [viaWifi] — Wi-Fi still searches. */
+    data class BleDown(val blocker: BleBlocker, val viaWifi: Boolean) : HeroHint
+}
+
+/**
+ * TASK-454: the search card of the Nearby tab. [bleBlocker] is set only
+ * while [ble] is [PillState.DOWN].
+ */
+data class SearchHeroModel(
+    val wifi: PillState,
+    val ble: PillState,
+    val hint: HeroHint,
+    val bleBlocker: BleBlocker? = null,
+) {
+    /** Both transports are off in Min. */
+    val off: Boolean get() = wifi == PillState.OFF && ble == PillState.OFF
+
+    /** Some radio actually listens: the radar is lit. */
+    val searching: Boolean get() = wifi == PillState.ON || ble == PillState.ON
+}
+
+/**
+ * The search card for the transport toggles and [bleBlocker], what stops
+ * the BLE radio (ignored while [bleOn] is false).
+ */
+fun searchHero(wifiOn: Boolean, bleOn: Boolean, bleBlocker: BleBlocker?): SearchHeroModel {
+    val wifi = if (wifiOn) PillState.ON else PillState.OFF
+    val blocker = bleBlocker?.takeIf { bleOn }
+    val ble = when {
+        !bleOn -> PillState.OFF
+        blocker != null -> PillState.DOWN
+        else -> PillState.ON
+    }
+    val hint = when {
+        blocker != null -> HeroHint.BleDown(blocker, viaWifi = wifiOn)
+        !wifiOn && !bleOn -> HeroHint.Off
+        else -> HeroHint.Searching
+    }
+    return SearchHeroModel(wifi, ble, hint, blocker)
+}

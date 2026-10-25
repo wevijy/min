@@ -16,6 +16,7 @@ import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.ui.nearby.NearbyPane
 import org.min.android.ui.nearby.NearbySplit
+import org.min.android.ui.nearby.searchHero
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
@@ -94,16 +95,15 @@ class BleBlockerRowTest {
             MinTheme {
                 NearbyPane(
                     split = NearbySplit(contacts = emptyList(), strangers = emptyList()),
-                    wifiOn = true,
-                    bleOn = true,
+                    hero = searchHero(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.LOCATION_OFF),
                     onOpenChat = { _, _ -> },
                     onAdd = {},
                     onOpenNet = { opened++ },
-                    bleDown = true,
                 )
             }
         }
-        compose.onNodeWithText(str(R.string.nearby_hero_ble_down))
+        val reason = str(R.string.nearby_ble_reason_location_off)
+        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.nearby_hero_hint_ble_down_wifi, reason))
             .assertHasClickAction()
             .performClick()
         assertEquals(1, opened)

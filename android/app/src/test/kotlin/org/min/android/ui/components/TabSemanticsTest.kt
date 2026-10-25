@@ -58,7 +58,13 @@ class TabSemanticsTest {
         compose.setContent {
             MinTheme {
                 var selected by remember { mutableStateOf(ChatFolder.All) }
-                ChatFolderTabs(selected = selected, onSelect = { selected = it }, counts = emptyMap())
+                // All four folders: the semantics hold whether or not groups are shown (TASK-455).
+                ChatFolderTabs(
+                    selected = selected,
+                    onSelect = { selected = it },
+                    counts = emptyMap(),
+                    folders = ChatFolder.entries,
+                )
             }
         }
         compose.onAllNodes(isTab).assertCountEquals(ChatFolder.entries.size)
