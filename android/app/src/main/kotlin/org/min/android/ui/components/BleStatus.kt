@@ -2,9 +2,11 @@
 package org.min.android.ui.components
 
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,10 +28,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.BleBlocker
+import org.min.android.service.BluetoothStateReceiver
 import org.min.android.service.bleBlocker
 import org.min.android.service.bluetoothEnableRequest
 import org.min.android.service.missingBlePermissions
@@ -44,6 +49,10 @@ import timber.log.Timber
  * time the screen resumes (back from the permission dialog or the system
  * Bluetooth settings). Restarting the radio once the blocker is gone is
  * `MainActivity`'s job, not the screen's.
+ *
+ * TASK-462: also re-read on every adapter state change while the screen is
+ * started — Bluetooth switched from the system shade does not pause the
+ * activity, and the screen kept saying "on" until the next resume.
  */
 @Composable
 fun rememberBleBlocker(bleOn: Boolean): BleBlocker? {
@@ -52,6 +61,17 @@ fun rememberBleBlocker(bleOn: Boolean): BleBlocker? {
     LifecycleResumeEffect(bleOn) {
         blocker = if (bleOn) bleBlocker(context) else null
         onPauseOrDispose {}
+    }
+    LifecycleStartEffect(bleOn) {
+        val receiver = BluetoothStateReceiver { blocker = if (bleOn) bleBlocker(context) else null }
+        // A protected system broadcast, registered as `MinService` does.
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        onStopOrDispose { context.unregisterReceiver(receiver) }
     }
     return blocker
 }
