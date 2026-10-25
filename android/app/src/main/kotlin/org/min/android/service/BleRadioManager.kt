@@ -1150,6 +1150,7 @@ class BleRadioManager(
      * closes the queue and drops the link, since the handshake cannot get through
      * without the step (the old code issued these without reading any code).
      */
+    @SuppressLint("MissingPermission")
     private fun centralStep(
         gatt: BluetoothGatt,
         queue: GattOpQueue,
