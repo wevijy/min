@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.about
 
+import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,7 +70,11 @@ private suspend fun share(app: MinApp, report: Diagnostics, chooserTitle: String
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        app.startActivity(Intent.createChooser(send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        app.startActivity(reportChooser(app, send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
     withContext(Dispatchers.IO) { runCatching { DiagJournal.rotate(app, app.prefs) } }
 }
+
+/** The share sheet for the report [send]. */
+internal fun reportChooser(context: Context, send: Intent, title: String): Intent =
+    Intent.createChooser(send, title)
