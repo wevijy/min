@@ -108,6 +108,8 @@ pub(super) struct AnnounceState {
     pub(super) announce_app_data: Vec<u8>,
     /// TASK-395: when each neighbour last got our card on meeting.
     pub(super) neighbour_announces: super::neighbour_announce::NeighbourAnnounces,
+    /// TASK-464: the announce lines the bug-report journal takes.
+    pub(super) diag: super::announce_diag::AnnounceDiag,
 }
 
 /// PQ bundles: pulls in flight, what was served, the relay and serve budgets.

@@ -200,6 +200,7 @@ mod queue1_blocked_send_drops {
                 path_answer_rl: super::IncomingPerSourceLimiter::new(),
                 announce_app_data: Vec::new(),
                 neighbour_announces: Default::default(),
+                diag: Default::default(),
             },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
             bundles: crate::node::BundleState {
@@ -948,6 +949,7 @@ mod node_helper_tests {
                 path_answer_rl: super::IncomingPerSourceLimiter::new(),
                 announce_app_data: Vec::new(),
                 neighbour_announces: Default::default(),
+                diag: Default::default(),
             },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
             bundles: crate::node::BundleState {
@@ -5091,6 +5093,7 @@ mod delivery_tick_establish_tests {
                 path_answer_rl: super::IncomingPerSourceLimiter::new(),
                 announce_app_data: Vec::new(),
                 neighbour_announces: Default::default(),
+                diag: Default::default(),
             },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
             bundles: crate::node::BundleState {
@@ -5571,6 +5574,7 @@ mod prekey_rotation_tick_tests {
                 path_answer_rl: super::IncomingPerSourceLimiter::new(),
                 announce_app_data: Vec::new(),
                 neighbour_announces: Default::default(),
+                diag: Default::default(),
             },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
             bundles: crate::node::BundleState {
@@ -5934,6 +5938,7 @@ pub(in crate::node) mod queue_rebuild_refuses_multi_file {
                 path_answer_rl: IncomingPerSourceLimiter::new(),
                 announce_app_data: Vec::new(),
                 neighbour_announces: Default::default(),
+                diag: Default::default(),
             },
             nonce_tracker: crate::nonce_cache::NonceTracker::new(),
             bundles: crate::node::BundleState {
