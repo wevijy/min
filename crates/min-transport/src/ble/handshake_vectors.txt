@@ -32,10 +32,17 @@ response=8760e60801daf59e7523ef99ec37fca5f864b16e0cd799bdb891137312794710c54b21c
 proof=fb85e1a609e31d9b56346b2766b8aee917b23edf7a76aaf1e77ec6a1b36a6601d21172592442cc243bfc3adcf7de3630bf7a4c168dc35957abaf7769666cc305884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20
 # The RX label in either order, against the desktop peripheral
 # (name:steps:outcomes). TASK-461: the order is not fixed between the two
-# Android roles, so the desktop side takes both.
+# Android roles, so the desktop side takes both. `challenge_first` is the
+# order a 0.0.17 Android central means to send, and the one the desktop
+# central's `--ble-label-order after` sends; from a 0.0.17 phone the late label
+# does not arrive at all (its write is refused while the proof is in flight),
+# which is `no_label`: the first label-sized data chunk after the proof is
+# taken as the label and lost, the next one is data.
 transcript=label_first:rx_label,challenge,peer_proof,rx_data:label,respond,authed,data
 transcript=challenge_first:challenge,peer_proof,rx_label,rx_data:respond,authed,label,data
-# What the Android peripheral does today with a challenge that comes before
-# the label (BleChallengeStateMachine.peripheralOnChallenge). TASK-461 owns
-# this line: a fix there flips it to `respond`.
-android.challenge_first=reject
+transcript=no_label:challenge,peer_proof,rx_data_label_len,rx_data_label_len:respond,authed,label,data
+# What the Android peripheral does with a challenge that comes before the
+# label (BleChallengeStateMachine.peripheralOnChallenge). TASK-461 flipped it
+# from `reject`: up to 0.0.17 the Android central sends the label after the
+# proof, so a peripheral that waits for it never answers.
+android.challenge_first=respond

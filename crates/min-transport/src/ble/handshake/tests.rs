@@ -190,6 +190,7 @@ fn run_transcript(steps: &str) -> Vec<String> {
                 }
             }
             "rx_data" => p.on_rx_write(&[0u8; 7]).to_string(),
+            "rx_data_label_len" => p.on_rx_write(&[0u8; profile::LABEL_LEN]).to_string(),
             other => panic!("unknown step `{other}`"),
         };
         out.push(outcome);
@@ -203,7 +204,7 @@ fn run_transcript(steps: &str) -> Vec<String> {
 #[test]
 fn both_label_orders_reach_authed_on_the_desktop_peripheral() {
     let lines = values("transcript");
-    assert_eq!(lines.len(), 2, "the corpus lost a transcript");
+    assert_eq!(lines.len(), 3, "the corpus lost a transcript");
     for line in lines {
         let mut parts = line.split(':');
         let (name, steps, expect) = (

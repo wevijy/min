@@ -28,7 +28,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.min.android.diag.PseudonymHex
 import org.min.android.identity.AddressWidth
 import timber.log.Timber
 import uniffi.min_ffi.NodeApi
@@ -68,6 +70,9 @@ class BleRadioManager(
         verifyCallback = { peerEd, peerX, nonce, sig ->
             uniffi.min_ffi.identityVerifyBleAuth(peerEd, peerX, nonce, sig)
         },
+        // TASK-461: a challenge before the central's RX label keys the connection by the
+        // label this side serves on the Identity char — the key the label would bring.
+        peripheralLabel = { addr -> linkLabel(addr, ::mintLinkLabel, serverLabelByAddr) },
     )
     /** Scan mode per battery profile (D7 mapping). */
     private fun scanMode(): Int = when (powerMode) {
@@ -114,6 +119,29 @@ class BleRadioManager(
     // simultaneous links; there is no MAC arbitration here any more — see
     // `BLE-MAC-ARBITRATION-DEAD` in `scanCallback`.
     private val dialing = ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * TASK-461: one GATT operation in flight per connection ([GattOpQueue]), by device
+     * address. A queue is born with the handshake of its connection and closed by the
+     * disconnect; the outbound pump only uses one that exists.
+     */
+    private val centralQueues = ConcurrentHashMap<String, GattOpQueue>()
+    private val serverQueues = ConcurrentHashMap<String, GattOpQueue>()
+
+    /** TASK-461 review: centrals the core was told about ([announceIfDue]), by address. */
+    private val serverAnnounced: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** TASK-461 review: the wait for a central's proof after our AUTH_RESPONSE, by address. */
+    private val serverProofTimeouts = ConcurrentHashMap<String, Job>()
+
+    /** TASK-461 review: RX writes dropped before auth, by address — logged once, counted. */
+    private val serverPreAuthDrops = ConcurrentHashMap<String, Int>()
+
+    /** TASK-461 review: links whose "TX not subscribed" drop is already in the log. */
+    private val serverTxDropLogged: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** TASK-461 review: central links whose pre-claim TX drop is already in the log. */
+    private val centralPreClaimDropLogged: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Volatile
     private var started = false
@@ -186,6 +214,16 @@ class BleRadioManager(
         dialing.clear()
         pendingChallengeNonce.clear()
         pendingPeerId.clear()
+        centralQueues.values.forEach { it.close() }
+        centralQueues.clear()
+        serverQueues.values.forEach { it.close() }
+        serverQueues.clear()
+        serverProofTimeouts.values.forEach { it.cancel() }
+        serverProofTimeouts.clear()
+        serverAnnounced.clear()
+        serverPreAuthDrops.clear()
+        serverTxDropLogged.clear()
+        centralPreClaimDropLogged.clear()
         Timber.i("BLE radio stopped")
     }
 
@@ -202,12 +240,25 @@ class BleRadioManager(
                 // ownership of the key. Both legs ask the FSM the same question
                 // that receiving does.
                 // central path: write into the RX of the remote peripheral.
+                // TASK-461: each chunk waits for its write's callback (one GATT operation
+                // in flight); the old pump issued them in a row and lost those the busy
+                // stack refused, without reading the code.
                 val gatt = centralGatts[idHex]
                 if (gatt != null && egressToLinkedPeripheralAllowed(auth, gatt.device.address)) {
                     val svc = gatt.getService(SERVICE_UUID)
                     val rx = svc?.getCharacteristic(RX_CHAR_UUID)
-                    if (rx != null) {
-                        writeChar(gatt, rx, out.chunk)
+                    val queue = centralQueues[gatt.device.address]
+                    if (rx != null && queue != null) {
+                        // TASK-461 review: waits only when THIS link is a whole backlog behind.
+                        queue.enqueueWithRoom(
+                            GattOpQueue.Op(GattOpKind.WRITE_CHARACTERISTIC, RX_CHAR_UUID, {
+                                writeChar(gatt, rx, out.chunk, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+                            }) { status ->
+                                dataEnded(BleStep.RX_DATA, gatt.device.address, out.chunk.size, status) {
+                                    dropCentralLinkOf(gatt, queue)
+                                }
+                            },
+                        )
                         continue
                     }
                 }
@@ -224,36 +275,99 @@ class BleRadioManager(
                     )
                 ) {
                     val ch = srv.getService(SERVICE_UUID)?.getCharacteristic(TX_CHAR_UUID)
-                    if (ch != null) {
-                        notifyChar(srv, dev, ch, out.chunk)
+                    val queue = serverQueues[dev.address]
+                    if (ch != null && queue != null) {
+                        queue.enqueueWithRoom(
+                            GattOpQueue.Op(GattOpKind.NOTIFY, null, { notifyChar(srv, dev, ch, out.chunk) }) { status ->
+                                dataEnded(BleStep.TX_DATA, dev.address, out.chunk.size, status) {
+                                    dropServerLinkOf(dev, queue)
+                                }
+                            },
+                        )
                         continue
                     }
+                }
+                if (dev != null && serverSubscribed[dev.address] != true && serverTxDropLogged.add(dev.address)) {
+                    Timber.i("BLE peripheral: TX not subscribed, chunks dropped addr=%s", pseud(dev.address))
                 }
                 Timber.d("BLE: no connection for %s — chunk dropped", idHex)
             }
         }
     }
 
+    /**
+     * TASK-461: a data chunk's write or notification ended with [status]. A failure is
+     * logged with its code, which used to go unread. A timeout means the stack lost a
+     * callback on this link and the queue closed itself; a closed queue (review) means
+     * the link is dead either way: [drop] ends it, without a line per chunk.
+     */
+    private fun dataEnded(step: BleStep, addr: String, len: Int, status: Int, drop: () -> Unit) {
+        when (status) {
+            BluetoothGatt.GATT_SUCCESS -> Unit
+            GattOpQueue.CLOSED -> drop()
+            GattOpQueue.TIMEOUT -> {
+                Timber.w("BLE: %s timed out addr=%s len=%d — drop the link", step, pseud(addr), len)
+                drop()
+            }
+            else -> Timber.w("BLE: %s failed addr=%s len=%d status=%d", step, pseud(addr), len, status)
+        }
+    }
+
+    /** TASK-461 review: drop a central link whose queue died, once (the queue leaves the map). */
+    @SuppressLint("MissingPermission")
+    private fun dropCentralLinkOf(gatt: BluetoothGatt, queue: GattOpQueue) {
+        if (!centralQueues.remove(gatt.device.address, queue)) return
+        queue.close()
+        runCatching { gatt.disconnect() }
+    }
+
+    /** TASK-461: a queue whose timeout runs on [scope]. */
+    private fun newQueue(): GattOpQueue = GattOpQueue(
+        timeoutMs = GATT_OP_TIMEOUT_MS,
+        timer = { delayMs, action ->
+            val job = scope.launch {
+                delay(delayMs)
+                action()
+            }
+            GattOpQueue.Cancel { job.cancel() }
+        },
+    )
+
+    /** TASK-461: the stack's code for a write; [GattOpQueue.ISSUED] when a callback follows. */
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     private fun writeChar(
         gatt: BluetoothGatt,
         ch: BluetoothGattCharacteristic,
         data: ByteArray,
-    ) {
+        writeType: Int,
+    ): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(
-                ch,
-                data,
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
-            )
+            gatt.writeCharacteristic(ch, data, writeType)
         } else {
-            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            ch.writeType = writeType
             ch.value = data
-            gatt.writeCharacteristic(ch)
+            issuedOrRefused(gatt.writeCharacteristic(ch))
+        }
+
+    /** TASK-461: enable notifications locally and write the CCCD; the stack's code. */
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun enableNotify(
+        gatt: BluetoothGatt,
+        ch: BluetoothGattCharacteristic,
+        cccd: BluetoothGattDescriptor,
+    ): Int {
+        if (!gatt.setCharacteristicNotification(ch, true)) return GattOpQueue.REFUSED
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } else {
+            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            issuedOrRefused(gatt.writeDescriptor(cccd))
         }
     }
 
+    /** TASK-461: the stack's code for a notification. */
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     private fun notifyChar(
@@ -261,14 +375,19 @@ class BleRadioManager(
         dev: BluetoothDevice,
         ch: BluetoothGattCharacteristic,
         data: ByteArray,
-    ) {
+    ): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             srv.notifyCharacteristicChanged(dev, ch, false, data)
         } else {
             ch.value = data
-            srv.notifyCharacteristicChanged(dev, ch, false)
+            issuedOrRefused(srv.notifyCharacteristicChanged(dev, ch, false))
         }
-    }
+
+    private fun issuedOrRefused(issued: Boolean): Int =
+        if (issued) GattOpQueue.ISSUED else GattOpQueue.REFUSED
+
+    /** TASK-461: a device address as the journal's pseudonym, never the raw MAC. */
+    private fun pseud(addr: String?): Any = PseudonymHex.ofMac(addr)
 
     // ---- peripheral: GATT server + advertise ----
 
@@ -375,28 +494,23 @@ class BleRadioManager(
             status: Int,
             newState: Int,
         ) {
-            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                // `BLE-PEER-DISCONNECT-UNAUTHENTICATED`: the guard was watching the wrong
-                // pair — the comment promised "only if the peer was authenticated", while the
-                // condition checked only `peer != null`, i.e. what the neighbour itself
-                // wrote first with a 24-byte write. We ask the FSM BEFORE
-                // `forgetPeripheral`, otherwise the answer is already erased.
-                val peer = serverDisconnectCleanup(
-                    device.address,
-                    device,
-                    auth,
-                    serverPeerByAddr,
-                    serverSubscribed,
-                    serverAuthRespSubscribed,
-                    serverMtu,
-                    serverDeviceById,
+            Timber.i(
+                "BLE peripheral: connection state=%d status=%d addr=%s",
+                newState, status, pseud(device.address),
+            )
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                serverQueues.put(device.address, newQueue())?.close()
+            }
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) serverLinkGone(device)
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            // TASK-461: the callback the next notification to this central waits for.
+            if (serverQueues[device.address]?.complete(GattOpKind.NOTIFY, null, status) != true) {
+                Timber.w(
+                    "BLE peripheral: notification callback with nothing in flight addr=%s status=%d",
+                    pseud(device.address), status,
                 )
-                serverLabelByAddr.remove(device.address)
-                if (peer != null) {
-                    scope.launch {
-                        runCatching { nodeApi.blePeerDisconnected(peer) }
-                    }
-                }
             }
         }
 
@@ -410,6 +524,7 @@ class BleRadioManager(
             // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the Identity-char READ returns a
             // one-off connection label, NOT the node's real identity hash.
             val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
+                Timber.i("BLE peripheral: IDENTITY read addr=%s offset=%d", pseud(device.address), offset)
                 linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
             } else {
                 ByteArray(0)
@@ -446,7 +561,7 @@ class BleRadioManager(
             // EXECUTE nobody answered. Our protocol does not use long writes: we refuse
             // explicitly so that the stack does not wait.
             if (preparedWriteDisposition(preparedWrite) == BleWriteDisposition.REJECT_UNSUPPORTED) {
-                Timber.w("BLE peripheral: prepared write rejected (addr=%s)", device.address)
+                Timber.w("BLE peripheral: prepared write rejected (addr=%s)", pseud(device.address))
                 if (responseNeeded) {
                     gattServer?.sendResponse(
                         device,
@@ -458,45 +573,12 @@ class BleRadioManager(
                 }
                 return
             }
-            when (characteristic.uuid) {
+            // TASK-461 review: the write is answered first, then acted on ([answerThenAct]);
+            // the AUTH_RESPONSE notify used to go out ahead of the challenge's write response.
+            val reply = when (characteristic.uuid) {
                 RX_CHAR_UUID -> {
-                    val known = serverPeerByAddr[device.address]
-                    if (known == null && value.size == ID_LEN) {
-                        // identity handshake: the first 24B write. Its length still
-                        // gates recognition of the step (compatibility with an older
-                        // build that sends the real `ownId` of the same
-                        // length) — but `BLE-IDENTITY-CHAR-WORLD-READABLE`:
-                        // the CONTENT of `value` is no longer read or stored, nothing to claim.
-                        // The key is THIS connection's own label (the same one handed to the
-                        // Identity-char READ).
-                        //
-                        // SEC-BLE: we do NOT call `blePeerConnected` now —
-                        // only after a successful challenge/response. Otherwise
-                        // the core would see the peer BEFORE proof-of-possession.
-                        //
-                        // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: the map
-                        // `serverDeviceById` is filled AFTER auth (see the branch
-                        // AUTH_PEER_RESPONSE — with `SEC-BLE-SYMMETRIC-AUTH` this is
-                        // now the SECOND round, not the first).
-                        val label = linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
-                        serverPeerByAddr[device.address] = label
-                        auth.peripheralOnIdWrite(device.address, label)
-                    } else if (known != null) {
-                        // SEC-BLE gate: while the FSM is not Authed — drop the data.
-                        when (val d = auth.peripheralOnDataChunk(device.address)) {
-                            is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
-                                scope.launch {
-                                    runCatching { nodeApi.ingestBleChunk(d.peerId, value) }
-                                }
-                            }
-                            BleChallengeStateMachine.PeripheralIngestDecision.Drop -> {
-                                Timber.d(
-                                    "BLE peripheral: drop data chunk pre-auth from %s",
-                                    device.address,
-                                )
-                            }
-                        }
-                    }
+                    onRxWrite(device, value)
+                    WriteReply(BluetoothGatt.GATT_SUCCESS)
                 }
                 AUTH_CHALLENGE_CHAR_UUID -> {
                     // SEC-BLE: the central sent a 32B nonce. We sign the bound
@@ -505,31 +587,27 @@ class BleRadioManager(
                     // central's: `Authed` and registration in
                     // `serverDeviceById` wait for AUTH_PEER_RESPONSE below
                     // (`SEC-BLE-SYMMETRIC-AUTH`).
+                    Timber.i(
+                        "BLE peripheral: AUTH_CHALLENGE received addr=%s len=%d label_seen=%b",
+                        pseud(device.address), value.size, auth.peripheralLabelSeen(device.address),
+                    )
                     when (val outcome = auth.peripheralOnChallenge(device.address, value)) {
-                        is BleChallengeStateMachine.ChallengeOutcome.Respond -> {
-                            val srv = gattServer
-                            val ch = srv?.getService(SERVICE_UUID)
-                                ?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
-                            if (srv != null && ch != null &&
-                                serverAuthRespSubscribed[device.address] == true
-                            ) {
-                                notifyChar(srv, device, ch, outcome.payload)
-                            } else {
-                                Timber.w(
-                                    "BLE peripheral: AUTH_RESPONSE subscriber missing " +
-                                        "(addr=%s, sub=%s)",
-                                    device.address,
-                                    serverAuthRespSubscribed[device.address],
-                                )
-                            }
-                        }
-                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> {
-                            Timber.w(
-                                "BLE peripheral: challenge rejected (addr=%s): %s",
+                        is BleChallengeStateMachine.ChallengeOutcome.Respond -> WriteReply(handshakeWriteStatus(true)) {
+                            // TASK-461: a challenge before the label — the routing key is
+                            // our own label of the connection either way.
+                            serverPeerByAddr.putIfAbsent(
                                 device.address,
-                                outcome.reason,
+                                linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr),
                             )
-                            runCatching { gattServer?.cancelConnection(device) }
+                            sendAuthResponse(device, outcome.payload)
+                            armProofTimeout(device)
+                        }
+                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> WriteReply(handshakeWriteStatus(false)) {
+                            Timber.w(
+                                "BLE peripheral: challenge rejected addr=%s reason=%s state=%s",
+                                pseud(device.address), outcome.reason, outcome.state,
+                            )
+                            dropServerLink(device)
                         }
                     }
                 }
@@ -542,45 +620,86 @@ class BleRadioManager(
                     // a second round before registration — but not by binding to the
                     // claimed id: `BLE-IDENTITY-CHAR-WORLD-READABLE`
                     // removed the binding itself, `addressVerified` is now always `false`).
+                    Timber.i(
+                        "BLE peripheral: AUTH_PEER_RESPONSE received addr=%s len=%d",
+                        pseud(device.address), value.size,
+                    )
                     when (val outcome = auth.peripheralOnPeerProof(device.address, value)) {
-                        is BleChallengeStateMachine.AuthResult.Ok -> {
-                            val peer = serverPeerByAddr[device.address]
-                            if (peer != null) {
-                                registerAuthedServerPeer(peer.toHex(), device, serverDeviceById)
-                                scope.launch {
-                                    runCatching {
-                                        nodeApi.blePeerConnected(
-                                            peer,
-                                            negotiatedMtu(device).toUShort(),
-                                        )
-                                    }
-                                }
-                            } else {
-                                Timber.w(
-                                    "BLE peripheral: peer proof ok, but claimed id is empty (addr=%s)",
-                                    device.address,
-                                )
-                            }
+                        is BleChallengeStateMachine.AuthResult.Ok -> WriteReply(handshakeWriteStatus(true)) {
+                            onCentralAuthenticated(device)
                         }
-                        is BleChallengeStateMachine.AuthResult.Reject -> {
+                        // TASK-461 review: an error, not success — a central that reads the
+                        // status must not announce a link this side drops.
+                        is BleChallengeStateMachine.AuthResult.Reject -> WriteReply(handshakeWriteStatus(false)) {
                             Timber.w(
-                                "BLE peripheral: peer proof rejected (addr=%s): %s",
-                                device.address,
-                                outcome.reason,
+                                "BLE peripheral: peer proof rejected addr=%s reason=%s state=%s",
+                                pseud(device.address), outcome.reason, outcome.state,
                             )
-                            runCatching { gattServer?.cancelConnection(device) }
+                            dropServerLink(device)
                         }
                     }
                 }
+                else -> WriteReply(BluetoothGatt.GATT_SUCCESS)
             }
-            if (responseNeeded) {
-                gattServer?.sendResponse(
-                    device,
-                    requestId,
-                    BluetoothGatt.GATT_SUCCESS,
-                    offset,
-                    null,
+            answerThenAct(reply, responseNeeded) { status ->
+                gattServer?.sendResponse(device, requestId, status, offset, null)
+            }
+        }
+
+        /**
+         * A write to RX: the label once (TASK-461: the first ID_LEN write in ANY state —
+         * before the challenge from this build's central, after the proof from the desktop's
+         * `--ble-label-order after`), otherwise data, which passes only once `Authed`.
+         */
+        private fun onRxWrite(device: BluetoothDevice, value: ByteArray) {
+            val label = if (value.size == ID_LEN) {
+                linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
+            } else {
+                null
+            }
+            if (label != null && auth.peripheralOnIdWrite(device.address, label)) {
+                // identity handshake: the first 24B write. Its length still
+                // gates recognition of the step (compatibility with an older
+                // build that sends the real `ownId` of the same
+                // length) — but `BLE-IDENTITY-CHAR-WORLD-READABLE`:
+                // the CONTENT of `value` is no longer read or stored, nothing to claim.
+                // The key is THIS connection's own label (the same one handed to the
+                // Identity-char READ).
+                //
+                // SEC-BLE: we do NOT call `blePeerConnected` now —
+                // only after a successful challenge/response. Otherwise
+                // the core would see the peer BEFORE proof-of-possession.
+                //
+                // `BLE-SERVER-DEVICE-MAP-CROSS-PEER-EVICTION`: the map
+                // `serverDeviceById` is filled AFTER auth (see the branch
+                // AUTH_PEER_RESPONSE — with `SEC-BLE-SYMMETRIC-AUTH` this is
+                // now the SECOND round, not the first).
+                serverPeerByAddr[device.address] = label
+                Timber.i(
+                    "BLE peripheral: RX label received addr=%s len=%d authed=%b",
+                    pseud(device.address), value.size, auth.peripheralIsAuthed(device.address),
                 )
+                return
+            }
+            // SEC-BLE gate: while the FSM is not Authed — drop the data.
+            when (val d = auth.peripheralOnDataChunk(device.address)) {
+                is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
+                    scope.launch {
+                        runCatching { nodeApi.ingestBleChunk(d.peerId, value) }
+                            .onFailure { Timber.w(it, "BLE peripheral: ingestBleChunk failed") }
+                    }
+                }
+                BleChallengeStateMachine.PeripheralIngestDecision.Drop -> {
+                    // TASK-461: not silent — a wrong-length label lands here. Once per link:
+                    // a central that thinks it is connected keeps writing (review), and the
+                    // count goes out with the disconnect.
+                    if (serverPreAuthDrops.merge(device.address, 1, Int::plus) == 1) {
+                        Timber.w(
+                            "BLE peripheral: RX write dropped before auth addr=%s len=%d label_seen=%b",
+                            pseud(device.address), value.size, auth.peripheralLabelSeen(device.address),
+                        )
+                    }
+                }
             }
         }
 
@@ -609,12 +728,21 @@ class BleRadioManager(
             }
             if (descriptor.uuid == CCCD_UUID) {
                 val enabled = value.isNotEmpty() && value[0].toInt() != 0
-                when (descriptor.characteristic?.uuid) {
-                    TX_CHAR_UUID -> serverSubscribed[device.address] = enabled
-                    AUTH_RESPONSE_CHAR_UUID ->
+                val step = when (descriptor.characteristic?.uuid) {
+                    TX_CHAR_UUID -> {
+                        serverSubscribed[device.address] = enabled
+                        BleStep.TX_CCCD
+                    }
+                    AUTH_RESPONSE_CHAR_UUID -> {
                         serverAuthRespSubscribed[device.address] = enabled
-                    else -> Unit
+                        BleStep.AUTH_RESPONSE_CCCD
+                    }
+                    else -> null
                 }
+                Timber.i(
+                    "BLE peripheral: %s received addr=%s enabled=%b authed=%b",
+                    step, pseud(device.address), enabled, auth.peripheralIsAuthed(device.address),
+                )
             }
             if (responseNeeded) {
                 gattServer?.sendResponse(
@@ -624,6 +752,11 @@ class BleRadioManager(
                     offset,
                     null,
                 )
+            }
+            // TASK-461 review: a TX subscription after the proof is when the core hears of
+            // the central (this build's central subscribes before the challenge).
+            if (descriptor.uuid == CCCD_UUID && descriptor.characteristic?.uuid == TX_CHAR_UUID) {
+                announceIfDue(device)
             }
         }
 
@@ -636,7 +769,162 @@ class BleRadioManager(
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            Timber.i("BLE peripheral: MTU mtu=%d addr=%s", mtu, pseud(device.address))
             serverMtu[device.address] = mtu
+        }
+    }
+
+    /**
+     * SEC-BLE: NOTIFY the combined response on AUTH_RESPONSE, through the connection's
+     * queue (TASK-461: its code and its `onNotificationSent` status reach the log; a
+     * failure drops the central, which would otherwise wait for its handshake timeout).
+     */
+    @SuppressLint("MissingPermission")
+    private fun sendAuthResponse(device: BluetoothDevice, payload: ByteArray) {
+        val srv = gattServer
+        val ch = srv?.getService(SERVICE_UUID)?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
+        if (srv == null || ch == null || serverAuthRespSubscribed[device.address] != true) {
+            Timber.w(
+                "BLE peripheral: AUTH_RESPONSE subscriber missing (addr=%s, sub=%b)",
+                pseud(device.address), serverAuthRespSubscribed[device.address] == true,
+            )
+            return
+        }
+        // Born on connect; a connect callback missed (a radio restarted under a live link)
+        // still gets one.
+        val queue = serverQueues.computeIfAbsent(device.address) { newQueue() }
+        queue.enqueue(
+            GattOpQueue.Op(GattOpKind.NOTIFY, null, { notifyChar(srv, device, ch, payload) }) { status ->
+                when (status) {
+                    BluetoothGatt.GATT_SUCCESS -> Timber.i(
+                        "BLE peripheral: AUTH_RESPONSE sent addr=%s len=%d",
+                        pseud(device.address), payload.size,
+                    )
+                    // The queue died under the handshake: the link with it (review).
+                    GattOpQueue.CLOSED -> dropServerLinkOf(device, queue)
+                    else -> {
+                        Timber.w(
+                            "BLE peripheral: AUTH_RESPONSE failed addr=%s status=%d — disconnect",
+                            pseud(device.address), status,
+                        )
+                        dropServerLinkOf(device, queue)
+                    }
+                }
+            },
+        )
+    }
+
+    /**
+     * TASK-461 review: the peripheral had no handshake timeout. A central whose proof
+     * never lands (a 0.0.17 central whose write met a busy stack) left this side in
+     * `AwaitingPeerProof` for the life of the link.
+     */
+    private fun armProofTimeout(device: BluetoothDevice) {
+        val addr = device.address
+        val job = scope.launch {
+            delay(PROOF_TIMEOUT_MS)
+            if (!auth.peripheralIsAuthed(addr)) {
+                Timber.w(
+                    "BLE peripheral: no proof within %d ms addr=%s label_seen=%b — disconnect",
+                    PROOF_TIMEOUT_MS, pseud(addr), auth.peripheralLabelSeen(addr),
+                )
+                dropServerLink(device)
+            }
+        }
+        serverProofTimeouts.put(addr, job)?.cancel()
+    }
+
+    /** The central proved its pair: route to it, and tell the core once it can be notified. */
+    private fun onCentralAuthenticated(device: BluetoothDevice) {
+        serverProofTimeouts.remove(device.address)?.cancel()
+        val peer = serverPeerByAddr[device.address]
+        if (peer == null) {
+            Timber.w("BLE peripheral: peer proof ok, but claimed id is empty (addr=%s)", pseud(device.address))
+            return
+        }
+        registerAuthedServerPeer(peer.toHex(), device, serverDeviceById)
+        Timber.i(
+            "BLE peripheral: central authenticated addr=%s mtu=%d label_seen=%b tx_sub=%b",
+            pseud(device.address), negotiatedMtu(device), auth.peripheralLabelSeen(device.address),
+            serverSubscribed[device.address] == true,
+        )
+        announceIfDue(device)
+    }
+
+    /**
+     * TASK-461 review: `blePeerConnected` once the central is authenticated AND subscribed
+     * to TX ([peripheralAnnounceDue]), as the desktop peripheral does. A 0.0.17 central's
+     * TX CCCD write meets a busy stack after its proof, so it is never announced: the node
+     * does not route to a link that cannot carry its traffic; what that central writes
+     * still reaches the core.
+     */
+    private fun announceIfDue(device: BluetoothDevice) {
+        val addr = device.address
+        val peer = serverPeerByAddr[addr] ?: return
+        val authed = auth.peripheralIsAuthed(addr)
+        val subscribed = serverSubscribed[addr] == true
+        if (authed && !subscribed) {
+            Timber.i("BLE peripheral: authenticated, TX not subscribed — not announced yet addr=%s", pseud(addr))
+        }
+        if (!peripheralAnnounceDue(authed, subscribed, addr in serverAnnounced)) return
+        if (!serverAnnounced.add(addr)) return
+        val mtu = negotiatedMtu(device)
+        Timber.i("BLE peripheral: peer connected addr=%s mtu=%d", pseud(addr), mtu)
+        scope.launch {
+            runCatching { nodeApi.blePeerConnected(peer, mtu.toUShort()) }
+                .onFailure { Timber.w(it, "BLE peripheral: blePeerConnected failed") }
+        }
+    }
+
+    /** [dropServerLink], if [queue] is still this link's (a closed, removed queue means it is gone). */
+    private fun dropServerLinkOf(device: BluetoothDevice, queue: GattOpQueue) {
+        if (serverQueues[device.address] === queue) dropServerLink(device)
+    }
+
+    /**
+     * TASK-461 review: this side gives up on the link. `cancelConnection` on a link the
+     * central opened may not end it (measured 2026-10-25, the phone never dropped), so
+     * the link is also forgotten here and the core told, not left to a DISCONNECTED
+     * that may not come.
+     */
+    @SuppressLint("MissingPermission")
+    private fun dropServerLink(device: BluetoothDevice) {
+        runCatching { gattServer?.cancelConnection(device) }
+        serverLinkGone(device)
+    }
+
+    /** Forget a server-side link. Idempotent: a second call finds nothing to report. */
+    private fun serverLinkGone(device: BluetoothDevice) {
+        val addr = device.address
+        serverQueues.remove(addr)?.close()
+        serverProofTimeouts.remove(addr)?.cancel()
+        serverTxDropLogged.remove(addr)
+        serverPreAuthDrops.remove(addr)?.let { n ->
+            if (n > 1) Timber.i("BLE peripheral: RX writes dropped before auth addr=%s count=%d", pseud(addr), n)
+        }
+        // `BLE-PEER-DISCONNECT-UNAUTHENTICATED`: the guard was watching the wrong
+        // pair — the comment promised "only if the peer was authenticated", while the
+        // condition checked only `peer != null`, i.e. what the neighbour itself
+        // wrote first with a 24-byte write. We ask the FSM BEFORE
+        // `forgetPeripheral`, otherwise the answer is already erased.
+        val peer = serverDisconnectCleanup(
+            addr,
+            device,
+            auth,
+            serverPeerByAddr,
+            serverSubscribed,
+            serverAuthRespSubscribed,
+            serverMtu,
+            serverDeviceById,
+        )
+        serverLabelByAddr.remove(addr)
+        // TASK-461 review: only a peer the core was told about is reported gone.
+        val announced = serverAnnounced.remove(addr)
+        if (peer != null && announced) {
+            scope.launch {
+                runCatching { nodeApi.blePeerDisconnected(peer) }
+                    .onFailure { Timber.w(it, "BLE peripheral: blePeerDisconnected failed") }
+            }
         }
     }
 
@@ -696,9 +984,11 @@ class BleRadioManager(
                 return
             }
             if (dialing.putIfAbsent(addr, true) != null) return
+            Timber.i("BLE central: dial addr=%s links=%d", pseud(addr), dialing.size + centralGatts.size)
             // TASK-277: a dial the stack refused leaves no callback to clear
             // its `dialing` entry, which would hold a link slot for good.
             if (device.connectGatt(context, false, gattClientCallback) == null) {
+                Timber.w("BLE central: connectGatt refused addr=%s", pseud(addr))
                 dialing.remove(addr)
             }
         }
@@ -718,10 +1008,19 @@ class BleRadioManager(
             status: Int,
             newState: Int,
         ) {
+            // TASK-461: `status` is where 133 (GATT_ERROR) shows; it was never written.
+            Timber.i(
+                "BLE central: connection state=%d status=%d addr=%s",
+                newState, status, pseud(gatt.device.address),
+            )
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED ->
-                    gatt.requestMtu(MAX_MTU)
+                    if (!gatt.requestMtu(MAX_MTU)) {
+                        Timber.w("BLE central: requestMtu refused addr=%s", pseud(gatt.device.address))
+                    }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    centralQueues.remove(gatt.device.address)?.close()
+                    centralPreClaimDropLogged.remove(gatt.device.address)
                     val peerHex = centralDisconnectCleanup(
                         gatt.device.address,
                         gatt,
@@ -739,6 +1038,7 @@ class BleRadioManager(
                         hexToBytes(peerHex)?.let { pid ->
                             scope.launch {
                                 runCatching { nodeApi.blePeerDisconnected(pid) }
+                                    .onFailure { Timber.w(it, "BLE central: blePeerDisconnected failed") }
                             }
                         }
                     }
@@ -749,6 +1049,7 @@ class BleRadioManager(
 
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            Timber.i("BLE central: MTU mtu=%d status=%d addr=%s", mtu, status, pseud(gatt.device.address))
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 pendingMtu[gatt.device.address] = mtu.coerceIn(MIN_MTU, MAX_MTU)
                 gatt.discoverServices()
@@ -845,29 +1146,32 @@ class BleRadioManager(
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
-            // SEC-BLE: after subscribing to AUTH_RESPONSE NOTIFY (the CCCD WRITE
-            // ACK) we write the nonce to AUTH_CHALLENGE. Subscribing BEFORE the write
-            // closes a race: the peripheral may answer instantly, and without the
-            // subscription the notify would be lost.
-            if (descriptor.uuid != CCCD_UUID) return
-            val char = descriptor.characteristic ?: return
-            if (char.uuid != AUTH_RESPONSE_CHAR_UUID) return
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                // The subscription to AUTH_RESPONSE did not take — the handshake will not
-                // get through; we honestly drop the connection rather than a silent hang.
-                Timber.w("BLE central: CCCD write failed status=%d — disconnect", status)
-                pendingChallengeNonce.remove(gatt.device.address)
-                runCatching { gatt.disconnect() }
-                return
+            // TASK-461: every CCCD write goes through the connection's queue, which hands
+            // the status to the step that issued it (and that step decides on a disconnect).
+            val target = descriptor.characteristic?.uuid
+            if (centralQueues[gatt.device.address]?.complete(GattOpKind.WRITE_DESCRIPTOR, target, status) != true) {
+                Timber.w(
+                    "BLE central: descriptor callback with nothing in flight addr=%s status=%d",
+                    pseud(gatt.device.address), status,
+                )
             }
-            val nonce = pendingChallengeNonce.remove(gatt.device.address) ?: return
-            val svc = gatt.getService(SERVICE_UUID) ?: return
-            val authCh = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID) ?: run {
-                Timber.w("BLE central: peripheral without AUTH_CHALLENGE — disconnect")
-                runCatching { gatt.disconnect() }
-                return
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            // TASK-461: the callback the next write on this connection waits for. There
+            // was no override at all: the proof, the TX CCCD and the RX label went out in
+            // a row, and the busy stack refused the last two (desktop: 0 of 6 arrived).
+            val target = characteristic.uuid
+            if (centralQueues[gatt.device.address]?.complete(GattOpKind.WRITE_CHARACTERISTIC, target, status) != true) {
+                Timber.w(
+                    "BLE central: write callback with nothing in flight addr=%s status=%d",
+                    pseud(gatt.device.address), status,
+                )
             }
-            writeCharWithResponse(gatt, authCh, nonce)
         }
 
         @SuppressLint("MissingPermission")
@@ -897,7 +1201,7 @@ class BleRadioManager(
         }
     }
 
-    /** Map device.address → the pending WRITE nonce (after the CCCD-ACK on AUTH_RESPONSE). */
+    /** Map device.address → the nonce the queued AUTH_CHALLENGE write takes. */
     private val pendingChallengeNonce = ConcurrentHashMap<String, ByteArray>()
     /** Map device.address → claimed peer identity-hash ([ID_LEN] bytes, the address width). */
     private val pendingPeerId = ConcurrentHashMap<String, ByteArray>()
@@ -906,44 +1210,98 @@ class BleRadioManager(
 
     /**
      * SEC-BLE central step 1 — after the READ of the Identity char: stash the claimed
-     * peer id, generate a 32B nonce, subscribe to AUTH_RESPONSE NOTIFY.
-     * The WRITE of the nonce to AUTH_CHALLENGE is sent from `onDescriptorWrite`,
-     * when the CCCD-ACK arrives — otherwise the peripheral could notify before
-     * we have subscribed.
+     * peer id, generate a 32B nonce and queue the steps up to the challenge.
+     *
+     * TASK-461: the order is the desktop central's, measured to pass against a 0.0.17
+     * phone 3 of 3 — RX label, AUTH_RESPONSE CCCD, TX CCCD, AUTH_CHALLENGE — each issued
+     * only after the previous one's callback ([GattOpQueue]):
+     * - the label BEFORE the challenge, because the 0.0.17 peripheral refuses a challenge
+     *   that comes first (0 of 6 answered); this build's peripheral takes either order;
+     * - AUTH_RESPONSE before the challenge, otherwise the instant notify is lost;
+     * - TX before the proof, because the peripheral may notify its first chunk as soon as
+     *   the proof lands. A CCCD proves nothing, so this opens nothing before `Authed`.
      */
     @SuppressLint("MissingPermission")
-    @Suppress("DEPRECATION")
     private fun beginCentralAuth(gatt: BluetoothGatt, peerId: ByteArray) {
-        val svc = gatt.getService(SERVICE_UUID) ?: run {
+        val addr = gatt.device.address
+        Timber.i(
+            "BLE central: IDENTITY read addr=%s len=%d mtu=%d",
+            pseud(addr), peerId.size, pendingMtu[addr] ?: MIN_MTU,
+        )
+        val svc = gatt.getService(SERVICE_UUID)
+        val rx = svc?.getCharacteristic(RX_CHAR_UUID)
+        val tx = svc?.getCharacteristic(TX_CHAR_UUID)
+        val authResp = svc?.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
+        val authChal = svc?.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID)
+        val authRespCccd = authResp?.getDescriptor(CCCD_UUID)
+        val txCccd = tx?.getDescriptor(CCCD_UUID)
+        if (rx == null || tx == null || authResp == null || authChal == null ||
+            authRespCccd == null || txCccd == null
+        ) {
+            Timber.w("BLE central: peripheral without the Min GATT profile addr=%s — disconnect", pseud(addr))
             runCatching { gatt.disconnect() }
             return
         }
-        val authResp = svc.getCharacteristic(AUTH_RESPONSE_CHAR_UUID)
-        val authChal = svc.getCharacteristic(AUTH_CHALLENGE_CHAR_UUID)
-        if (authResp == null || authChal == null) {
-            Timber.w("BLE central: peripheral without AUTH characteristics — disconnect")
-            runCatching { gatt.disconnect() }
-            return
-        }
-        val peerHex = peerId.toHex()
-        pendingPeerId[gatt.device.address] = peerId
-        val nonce = auth.centralOnIdentityClaimed(gatt.device.address, peerHex)
-        pendingChallengeNonce[gatt.device.address] = nonce
+        pendingPeerId[addr] = peerId
+        pendingChallengeNonce[addr] = auth.centralOnIdentityClaimed(addr, peerId.toHex())
+        val queue = newQueue().also { centralQueues.put(addr, it)?.close() }
 
-        // Subscribe to AUTH_RESPONSE NOTIFY BEFORE the WRITE of the challenge.
-        gatt.setCharacteristicNotification(authResp, true)
-        val cccd = authResp.getDescriptor(CCCD_UUID) ?: run {
-            Timber.w("BLE central: AUTH_RESPONSE without CCCD — disconnect")
-            runCatching { gatt.disconnect() }
-            return
+        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the write to RX carries a one-off label
+        // of this connection, not the real `ownId`. With response: the queue moves on
+        // its callback, and a refusal is seen.
+        val label = linkLabel(addr, ::mintLinkLabel, centralLabelByAddr)
+        centralStep(gatt, queue, BleStep.RX_LABEL, GattOpKind.WRITE_CHARACTERISTIC, RX_CHAR_UUID, label.size) {
+            writeChar(gatt, rx, label, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-        } else {
-            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            gatt.writeDescriptor(cccd)
+        centralStep(gatt, queue, BleStep.AUTH_RESPONSE_CCCD, GattOpKind.WRITE_DESCRIPTOR, AUTH_RESPONSE_CHAR_UUID, CCCD_LEN) {
+            enableNotify(gatt, authResp, authRespCccd)
         }
-        // → onDescriptorWrite(AUTH_RESPONSE) → write the nonce to AUTH_CHALLENGE.
+        centralStep(gatt, queue, BleStep.TX_CCCD, GattOpKind.WRITE_DESCRIPTOR, TX_CHAR_UUID, CCCD_LEN) {
+            enableNotify(gatt, tx, txCccd)
+        }
+        centralStep(
+            gatt, queue, BleStep.AUTH_CHALLENGE, GattOpKind.WRITE_CHARACTERISTIC, AUTH_CHALLENGE_CHAR_UUID,
+            BleChallengeStateMachine.NONCE_LEN,
+        ) {
+            val nonce = pendingChallengeNonce.remove(addr) ?: return@centralStep GattOpQueue.REFUSED
+            writeChar(gatt, authChal, nonce, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+        }
+        // → AUTH_RESPONSE NOTIFY → handleAuthResponse.
+    }
+
+    /**
+     * TASK-461: queue one handshake step. Its end is logged with the status; a failure
+     * closes the queue and drops the link, since the handshake cannot get through
+     * without the step (the old code issued these without reading any code).
+     */
+    @SuppressLint("MissingPermission")
+    private fun centralStep(
+        gatt: BluetoothGatt,
+        queue: GattOpQueue,
+        step: BleStep,
+        kind: GattOpKind,
+        target: UUID,
+        len: Int,
+        onOk: () -> Unit = {},
+        issue: () -> Int,
+    ) {
+        val addr = gatt.device.address
+        queue.enqueue(
+            GattOpQueue.Op(kind, target, issue) { status ->
+                when (status) {
+                    BluetoothGatt.GATT_SUCCESS -> {
+                        Timber.i("BLE central: %s written addr=%s len=%d", step, pseud(addr), len)
+                        onOk()
+                    }
+                    GattOpQueue.CLOSED -> Unit
+                    else -> {
+                        Timber.w("BLE central: %s failed addr=%s status=%d — disconnect", step, pseud(addr), status)
+                        queue.close()
+                        runCatching { gatt.disconnect() }
+                    }
+                }
+            },
+        )
     }
 
     /**
@@ -951,23 +1309,24 @@ class BleRadioManager(
      * [BleChallengeStateMachine.COMBINED_RESPONSE_LEN]B). Verify
      * sig + identity hash through the FSM. On success the peripheral proved ITSELF — but we
      * have not yet proved ourselves TO IT (`SEC-BLE-SYMMETRIC-AUTH`): we sign
-     * the trailing peer_nonce and WRITE it to AUTH_PEER_RESPONSE before
-     * finishCentralHandshake. On failure — disconnect.
+     * the trailing peer_nonce and WRITE it to AUTH_PEER_RESPONSE; finishCentralHandshake
+     * runs on that write's callback (TASK-461). On failure — disconnect.
      */
     @SuppressLint("MissingPermission")
     private fun handleAuthResponse(gatt: BluetoothGatt, payload: ByteArray) {
-        val peerId = pendingPeerId[gatt.device.address] ?: run {
-            Timber.w("BLE central: AUTH_RESPONSE without pending peer (addr=%s)", gatt.device.address)
+        val addr = gatt.device.address
+        Timber.i("BLE central: AUTH_RESPONSE received addr=%s len=%d", pseud(addr), payload.size)
+        val peerId = pendingPeerId[addr] ?: run {
+            Timber.w("BLE central: AUTH_RESPONSE without pending peer (addr=%s)", pseud(addr))
             runCatching { gatt.disconnect() }
             return
         }
-        val peerHex = peerId.toHex()
-        when (val r = auth.centralOnResponse(gatt.device.address, payload)) {
+        when (val r = auth.centralOnResponse(addr, payload)) {
             is BleChallengeStateMachine.AuthResult.Ok -> {
                 // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the pair is one-off,
                 // `r.addressVerified` is always `false` — recognising the permanent
                 // counterpart is decided by the layer above (contact card / bundle), not by BLE.
-                pendingChallengeNonce.remove(gatt.device.address)
+                pendingChallengeNonce.remove(addr)
 
                 // `SEC-BLE-SYMMETRIC-AUTH`: the peripheral put a counter-nonce
                 // into the tail of the combined response — now it is our turn to prove to it
@@ -979,27 +1338,37 @@ class BleRadioManager(
                 val proof = try {
                     auth.buildPeerProof(peerNonce)
                 } catch (t: Throwable) {
-                    Timber.w("BLE central: could not sign peer proof: %s", t.message)
+                    Timber.w(t, "BLE central: could not sign peer proof addr=%s", pseud(addr))
                     runCatching { gatt.disconnect() }
                     return
                 }
-                val svc = gatt.getService(SERVICE_UUID)
-                val peerRespCh = svc?.getCharacteristic(AUTH_PEER_RESPONSE_CHAR_UUID)
-                if (peerRespCh == null) {
-                    Timber.w("BLE central: peripheral without AUTH_PEER_RESPONSE — disconnect")
+                val peerRespCh = gatt.getService(SERVICE_UUID)?.getCharacteristic(AUTH_PEER_RESPONSE_CHAR_UUID)
+                val queue = centralQueues[addr]
+                if (peerRespCh == null || queue == null) {
+                    Timber.w(
+                        "BLE central: no AUTH_PEER_RESPONSE or no queue addr=%s char=%b — disconnect",
+                        pseud(addr), peerRespCh != null,
+                    )
                     runCatching { gatt.disconnect() }
                     return
                 }
-                writeCharWithResponse(gatt, peerRespCh, proof)
-                finishCentralHandshake(gatt, peerId)
+                // TASK-461: the peer is connected only once the proof is written —
+                // the old code announced it right after issuing the write.
+                centralStep(
+                    gatt, queue, BleStep.AUTH_PEER_RESPONSE, GattOpKind.WRITE_CHARACTERISTIC,
+                    AUTH_PEER_RESPONSE_CHAR_UUID, proof.size,
+                    onOk = { finishCentralHandshake(gatt, peerId) },
+                ) {
+                    writeChar(gatt, peerRespCh, proof, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                }
             }
             is BleChallengeStateMachine.AuthResult.Reject -> {
                 Timber.w(
-                    "BLE central: auth rejected for peer=%s addr=%s: %s",
-                    peerHex, gatt.device.address, r.reason,
+                    "BLE central: auth rejected addr=%s reason=%s state=%s",
+                    pseud(addr), r.reason, r.state,
                 )
-                pendingPeerId.remove(gatt.device.address)
-                pendingChallengeNonce.remove(gatt.device.address)
+                pendingPeerId.remove(addr)
+                pendingChallengeNonce.remove(addr)
                 runCatching { gatt.disconnect() }
             }
         }
@@ -1022,76 +1391,37 @@ class BleRadioManager(
         if (got == fits && fits < ID_LEN) {
             Timber.w(
                 "BLE central: Identity-char truncated by MTU (%d B at MTU=%d, need %d), addr=%s",
-                got, mtu, ID_LEN, gatt.device.address,
+                got, mtu, ID_LEN, pseud(gatt.device.address),
             )
         } else {
             Timber.w(
                 "BLE central: Identity-char length %d B instead of %d (MTU=%d) — disconnect, addr=%s",
-                got, ID_LEN, mtu, gatt.device.address,
+                got, ID_LEN, mtu, pseud(gatt.device.address),
             )
         }
     }
 
+    /**
+     * The proof is written (TASK-461: called from its write's callback): take the slot
+     * of the label, open the data path and tell the core. The RX label and the TX CCCD
+     * went before the challenge ([beginCentralAuth]).
+     */
     @SuppressLint("MissingPermission")
-    @Suppress("DEPRECATION")
     private fun finishCentralHandshake(gatt: BluetoothGatt, peerId: ByteArray) {
-        val svc = gatt.getService(SERVICE_UUID) ?: return
-        val tx = svc.getCharacteristic(TX_CHAR_UUID) ?: return
-        val rx = svc.getCharacteristic(RX_CHAR_UUID) ?: return
+        val tx = gatt.getService(SERVICE_UUID)?.getCharacteristic(TX_CHAR_UUID) ?: return
         val peerHex = peerId.toHex()
         if (!claimCentralLabel(centralGatts, peerHex, gatt)) {
-            Timber.w("BLE central: label already held by a live link — drop %s", gatt.device.address)
+            Timber.w("BLE central: label already held by a live link — drop %s", pseud(gatt.device.address))
             runCatching { gatt.disconnect() }
             return
         }
         centralTx[peerHex] = tx
         val mtu = pendingMtu[gatt.device.address] ?: DEFAULT_MTU
         centralMtu[peerHex] = mtu
-
-        // subscribe TX-notify (CCCD).
-        gatt.setCharacteristicNotification(tx, true)
-        tx.getDescriptor(CCCD_UUID)?.let { cccd ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(
-                    cccd,
-                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
-                )
-            } else {
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                gatt.writeDescriptor(cccd)
-            }
-        }
-        // `BLE-IDENTITY-CHAR-WORLD-READABLE`: the write to RX (handshake to the
-        // peripheral) carries a one-off label of this connection, not the
-        // real `ownId`.
-        writeChar(gatt, rx, linkLabel(gatt.device.address, ::mintLinkLabel, centralLabelByAddr))
+        Timber.i("BLE central: peer connected addr=%s mtu=%d", pseud(gatt.device.address), mtu)
         scope.launch {
             runCatching { nodeApi.blePeerConnected(peerId, mtu.toUShort()) }
-        }
-    }
-
-    /**
-     * SEC-BLE: a write with ACK. For AUTH_CHALLENGE we must know that the peripheral
-     * really received the nonce (a write-no-response can be lost without a
-     * GATT notification, so here auth must not sink silently).
-     */
-    @SuppressLint("MissingPermission")
-    @Suppress("DEPRECATION")
-    private fun writeCharWithResponse(
-        gatt: BluetoothGatt,
-        ch: BluetoothGattCharacteristic,
-        data: ByteArray,
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(
-                ch,
-                data,
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
-            )
-        } else {
-            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            ch.value = data
-            gatt.writeCharacteristic(ch)
+                .onFailure { Timber.w(it, "BLE central: blePeerConnected failed") }
         }
     }
 
@@ -1099,16 +1429,39 @@ class BleRadioManager(
         // SEC-BLE gate: the identity is taken from the state of THIS connection. The former
         // reverse lookup in `centralGatts` went through the key "claimed id"
         // (`BLE-CENTRAL-FSM-KEYED-BY-CLAIMED-ID`).
-        val peerHex = auth.centralAuthedPeer(gatt.device.address) ?: run {
-            Timber.d("BLE central: drop pre-auth chunk from %s", gatt.device.address)
+        // TASK-461 review: and only once this connection holds the label's slot
+        // ([centralIngressPeer]); `Authed` comes at the response, the claim at the
+        // proof's write callback, and the TX CCCD is on from before the challenge.
+        val authed = auth.centralAuthedPeer(gatt.device.address)
+        val peerHex = centralIngressPeer(authed, centralGatts, gatt) ?: run {
+            if (centralPreClaimDropLogged.add(gatt.device.address)) {
+                Timber.i(
+                    "BLE central: TX data before the link is ours dropped addr=%s authed=%b",
+                    pseud(gatt.device.address), authed != null,
+                )
+            }
             return
         }
         hexToBytes(peerHex)?.let { pid ->
-            scope.launch { runCatching { nodeApi.ingestBleChunk(pid, data) } }
+            scope.launch {
+                runCatching { nodeApi.ingestBleChunk(pid, data) }
+                    .onFailure { Timber.w(it, "BLE central: ingestBleChunk failed") }
+            }
         }
     }
 
     // ---- utilities ----
+
+    /** TASK-461: a GATT step by name, for the log (the journal keeps enum names). */
+    private enum class BleStep {
+        RX_LABEL,
+        AUTH_RESPONSE_CCCD,
+        TX_CCCD,
+        AUTH_CHALLENGE,
+        AUTH_PEER_RESPONSE,
+        RX_DATA,
+        TX_DATA,
+    }
 
     private fun ByteArray.toHex(): String =
         joinToString("") { "%02x".format(it) }
@@ -1165,6 +1518,23 @@ class BleRadioManager(
          */
         val ID_LEN = AddressWidth.BYTES
         const val DEFAULT_MTU = 185 // ble-reticulum BLEFragmenter default
+
+        /**
+         * TASK-461: how long a queued GATT operation waits for its callback. Android's own
+         * ATT timeout is 30 s; a local write or notification ends within connection
+         * intervals, so a callback still missing after this is lost, and the link is dropped.
+         */
+        const val GATT_OP_TIMEOUT_MS = 10_000L
+
+        /**
+         * TASK-461 review: how long the peripheral waits for the central's proof after its
+         * AUTH_RESPONSE. The desktop central gives the whole handshake 15 s; the proof
+         * itself follows the response within a connection interval or two.
+         */
+        const val PROOF_TIMEOUT_MS = 15_000L
+
+        /** Bytes of a CCCD value (`ENABLE_NOTIFICATION_VALUE`), for the log. */
+        private const val CCCD_LEN = 2
 
         /**
          * `BLE-UNBOUNDED-CONCURRENT-DIAL`: the cap on simultaneous central links.

@@ -12,7 +12,7 @@ import timber.log.Timber
  *
  * A Timber call is `template` + `args`, and only the template is code: an
  * argument that is not a number, a boolean, an enum (by its `name`, which is
- * code too) or `null` becomes [HIDDEN_ARG] before the template is filled. A throwable adds its class name, never its message —
+ * code too), a [PseudonymHex] or `null` becomes [HIDDEN_ARG] before the template is filled. A throwable adds its class name, never its message —
  * an exception message is free text and can carry an address or a name.
  * The line then goes to [sink] (the Rust journal), which scrubs it once more
  * and replaces identifiers with pseudonyms.
@@ -52,6 +52,8 @@ class DiagTree(private val sink: (level: Char, tag: String, text: String) -> Uni
                 when (it) {
                     null, is Number, is Boolean -> it
                     is Enum<*> -> it.name
+                    // TASK-461: a hex run the Rust scrub turns into a pseudonym.
+                    is PseudonymHex -> it.toString()
                     else -> HIDDEN_ARG
                 }
             }
