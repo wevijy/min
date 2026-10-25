@@ -8,11 +8,16 @@
 //! - `listen` — connect to a server, print incoming announces.
 //! - `run` — long-lived process: announce + listen + decrypt incoming LXMF.
 //! - `send` — one-shot sending of an LXMF message to a destination.
+//! - `card-show` / `card-add` — the contact card a phone scans, and a phone's
+//!   card taken in (TASK-458).
 
 // Printing to stdout/stderr here is the PURPOSE of this file (binary/example/test), not a
 // debug trace. The rule "only tracing in libraries" (workspace lint
 // print_stdout) does not apply to it, so it is lifted locally, not globally.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
+
+mod card;
+mod chat;
 
 use min_identity::ADDRESS_LEN;
 use std::io::IsTerminal;
@@ -183,6 +188,37 @@ enum Command {
         /// or `--tls`: the client trusts it only after that key answers there.
         #[arg(long, requires = "listen")]
         public_endpoint: Option<std::net::SocketAddr>,
+        /// TASK-458: where files pulled from a peer are saved. Lines typed
+        /// on stdin are sent (`/help` lists the commands).
+        #[arg(long, default_value = "min-received")]
+        files_dir: PathBuf,
+    },
+    /// TASK-458: show this node's contact card — the QR frames a phone
+    /// scans in "Add contact → Scan", in a loop until Ctrl-C, or the
+    /// `min://intro` link with `--link`.
+    CardShow {
+        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
+        #[arg(long)]
+        identity: String,
+        /// The name the card carries; the identity name by default. An
+        /// unverified label, at most 64 bytes, as on the phone.
+        #[arg(long)]
+        name: Option<String>,
+        /// Print the link on stdout instead of the QR loop.
+        #[arg(long, default_value_t = false)]
+        link: bool,
+        /// How long each QR frame stays on screen, in milliseconds.
+        #[arg(long, default_value_t = 300)]
+        frame_ms: u64,
+    },
+    /// TASK-458: take a phone's contact card in — the link its "Link" button
+    /// copies (`min://intro?c=…`); `-` reads it from stdin.
+    CardAdd {
+        /// Name of the persistent identity (`~/.config/min/<name>.identity`).
+        #[arg(long)]
+        identity: String,
+        /// The card link, or `-` for stdin.
+        link: String,
     },
     /// NET-RENDEZVOUS item 1: prints a link `min://node?h=&p=&id=&n=` (§3.8)
     /// for the current node — to hand out to those who want to connect.
@@ -313,6 +349,7 @@ async fn main() -> Result<()> {
             pin,
             sni,
             public_endpoint,
+            files_dir,
         } => match (server, listen, auto) {
             (Some(s), None, false) => {
                 let expect_id = parse_expect_id(expect_id)?;
@@ -329,6 +366,7 @@ async fn main() -> Result<()> {
                     expect_id,
                     Duration::from_secs(id_timeout),
                     wrapper,
+                    files_dir,
                 )
                 .await
             }
@@ -342,9 +380,11 @@ async fn main() -> Result<()> {
                 };
                 let mut cfg = cfg.clone();
                 cfg.announce.endpoint = endpoint_hint(wrap.as_ref(), public_endpoint)?;
-                run_server(identity, l, aspect, seconds, cfg, wrap).await
+                run_server(identity, l, aspect, seconds, cfg, wrap, files_dir).await
             }
-            (None, None, true) => run_auto(identity, device, aspect, seconds, cfg.clone()).await,
+            (None, None, true) => {
+                run_auto(identity, device, aspect, seconds, cfg.clone(), files_dir).await
+            }
             (None, None, false) => Err(anyhow::anyhow!(
                 "one of --server, --listen or --auto is required"
             )),
@@ -373,8 +413,70 @@ async fn main() -> Result<()> {
             wrap,
             tls,
         } => node_link(identity, host, port, label, wrap, tls, &cfg),
+        Command::CardShow {
+            identity,
+            name,
+            link,
+            frame_ms,
+        } => {
+            let path = identity_path(&identity)?;
+            let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
+            let store = open_node_store(&identity)?;
+            let label = name.unwrap_or_else(|| identity.clone());
+            card::show(&me, &store, &label, link, Duration::from_millis(frame_ms)).await
+        }
+        Command::CardAdd { identity, link } => card_add(&identity, link),
     }
 }
+
+/// `card-add`: the phone becomes a known, PQ-bound address in this node's
+/// store; a running `run` finds it there.
+fn card_add(identity_name: &str, link: String) -> Result<()> {
+    let link = if link == "-" {
+        std::io::read_to_string(std::io::stdin()).context("read the link from stdin")?
+    } else {
+        link
+    };
+    let store = open_node_store(identity_name)?;
+    let bound = card::add_card(&store, &link, min_store::now_ms())?;
+    println!("added       : {}", hex::encode(bound.dest_hash));
+    println!("card name   : {} (unverified label)", bound.display_name);
+    println!(
+        "chat        : `/to {}` in `min run`",
+        hex::encode(bound.dest_hash)
+    );
+    Ok(())
+}
+
+/// Run the node with the terminal chat on it (TASK-458): stdin lines go
+/// out as messages and commands, the node's events are printed.
+async fn run_node_with_chat(
+    transport: MultiTransport,
+    mut ctx: NodeContext,
+    files_dir: PathBuf,
+) -> Result<()> {
+    let (events_tx, events_rx) = tokio::sync::mpsc::channel(CHAT_EVENTS_BUFFER);
+    let (commands_tx, commands_rx) = tokio::sync::mpsc::channel(CHAT_COMMANDS_BUFFER);
+    ctx.events_tx = Some(EventSink::test(events_tx));
+    ctx.commands = Some(commands_rx);
+    let identity = ctx.identity_name.clone();
+    let open: chat::StoreOpener = std::sync::Arc::new(move || open_node_store(&identity));
+    let chat = chat::Chat::new(commands_tx, open, files_dir);
+    chat.start().await?;
+    println!("chat: type a line to send it, /help for commands");
+    let chat = tokio::spawn(chat::run(chat, events_rx, chat::stdin_lines(), |line| {
+        println!("{line}")
+    }));
+    let result = node_loop(transport, ctx).await;
+    chat.abort();
+    Ok(result?)
+}
+
+/// The chat's event lane; the node drops on overflow rather than wait.
+const CHAT_EVENTS_BUFFER: usize = 1024;
+
+/// Commands queued from the chat to the node.
+const CHAT_COMMANDS_BUFFER: usize = 64;
 
 /// Path to the persistent identity file by name.
 fn identity_path(name: &str) -> Result<PathBuf> {
@@ -881,6 +983,7 @@ async fn run_client(
     expect_id: Option<[u8; ADDRESS_LEN]>,
     id_timeout: Duration,
     wrapper: Option<ClientObfs>,
+    files_dir: PathBuf,
 ) -> Result<()> {
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -938,7 +1041,7 @@ async fn run_client(
     } else {
         None
     };
-    Ok(node_loop(
+    run_node_with_chat(
         MultiTransport::new(vec![Iface::Client(client)]),
         NodeContext {
             clock: Default::default(),
@@ -953,8 +1056,9 @@ async fn run_client(
             shutdown: None,
             commands: None,
         },
+        files_dir,
     )
-    .await?)
+    .await
 }
 
 /// Long-lived process in TCP server mode (our node listens, peers connect to us).
@@ -965,6 +1069,7 @@ async fn run_server(
     seconds: u64,
     cfg: Config,
     wrap: Option<ServerObfs>,
+    files_dir: PathBuf,
 ) -> Result<()> {
     let path = identity_path(&identity_name)?;
     let me = load_identity(&path).with_context(|| format!("load {}", path.display()))?;
@@ -993,7 +1098,7 @@ async fn run_server(
     } else {
         None
     };
-    Ok(node_loop(
+    run_node_with_chat(
         MultiTransport::new(vec![Iface::Server(server)]),
         NodeContext {
             clock: Default::default(),
@@ -1008,8 +1113,9 @@ async fn run_server(
             shutdown: None,
             commands: None,
         },
+        files_dir,
     )
-    .await?)
+    .await
 }
 
 /// AutoInterface mode: peer discovery via IPv6 link-local multicast + unicast UDP data plane.
@@ -1026,6 +1132,7 @@ async fn run_auto(
     aspect: String,
     seconds: u64,
     app_cfg: Config,
+    files_dir: PathBuf,
 ) -> Result<()> {
     use min_transport::auto_iface::{
         discovery_config_for, find_all_auto_interfaces, find_link_local, start_auto_interface,
@@ -1087,7 +1194,7 @@ async fn run_auto(
     } else {
         None
     };
-    Ok(node_loop(
+    run_node_with_chat(
         MultiTransport::new(vec![Iface::Auto(handle)]),
         NodeContext {
             clock: Default::default(),
@@ -1102,8 +1209,9 @@ async fn run_auto(
             shutdown: None,
             commands: None,
         },
+        files_dir,
     )
-    .await?)
+    .await
 }
 
 /// `PROP-NODE-STATS-ABSENT`: a human-readable snapshot of the propagation queue.
