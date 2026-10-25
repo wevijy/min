@@ -16,7 +16,7 @@ min-identity = { path = "../min-identity" }
 min-packet = { path = "../min-packet" }
 min-crypto = { path = "../min-crypto" }
 min-lxmf = { path = "../min-lxmf" }
-min-transport = { path = "../min-transport", features = ["tls"] }
+min-transport = { path = "../min-transport", features = ["tls", "bluez"] }
 min-store = { path = "../min-store" }
 min-node = { path = "../min-node" }
 tokio = { workspace = true }

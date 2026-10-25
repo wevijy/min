@@ -15,13 +15,18 @@
 //! (without a Resource over a Link) — the focus is "BLE carries packets", not
 //! the Resource (that one is proven by `attachment_e2e`, transport-agnostic).
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use min_identity::{Destination, PrivateIdentity};
 use min_node::config::Config;
 use min_node::{node_loop, NodeCommand, NodeContext, NodeEvent};
 use min_store::Store;
-use min_transport::{mock_ble_pair, Iface, MultiTransport};
+use min_transport::ble::central::CentralLinkConfig;
+use min_transport::ble::handshake::LabelOrder;
+use min_transport::ble::link_policy::ATT_VALUE_OVERHEAD;
+use min_transport::ble::mock_gatt::{mock_gatt_pair, MockGattPair};
+use min_transport::{mock_ble_pair, BleTransportHandle, Iface, MultiTransport};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -41,16 +46,52 @@ enum BMsg {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lxmf_over_ble_2node_mock_pair() {
+    // Mock-BLE pair: a↔b already "see" each other as connected peers
+    // (PeerConnected is emitted by the relay at once); fragmentation is real.
+    let pair = mock_ble_pair();
+    lxmf_both_ways(pair.a, pair.b).await;
+}
+
+/// TASK-459 step 0: the same exchange over two desktop radios joined by a
+/// mock GATT link — no injected `PeerConnected`, each side learns the other
+/// only through the real handshake, in both RX-label orders. The chunks on
+/// the mock air never exceed one ATT value (`ATT_MTU − 3`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lxmf_over_a_mock_gatt_link_in_both_label_orders() {
+    const ATT_MTU: u16 = 185;
+    let one_value = usize::from(ATT_MTU - ATT_VALUE_OVERHEAD);
+    for label_order in [LabelOrder::BeforeChallenge, LabelOrder::AfterProof] {
+        let cfg = CentralLinkConfig {
+            label_order,
+            ..CentralLinkConfig::default()
+        };
+        let MockGattPair {
+            a, b, stats, link, ..
+        } = mock_gatt_pair(ATT_MTU, 4096, cfg);
+        lxmf_both_ways(a, b).await;
+        let max_write = stats.max_write.load(Ordering::Relaxed);
+        let max_notify = stats.max_notify.load(Ordering::Relaxed);
+        assert!(
+            max_write > 0 && max_notify > 0,
+            "{label_order:?}: both directions carried chunks (write {max_write}, notify {max_notify})"
+        );
+        assert!(
+            max_write <= one_value && max_notify <= one_value,
+            "{label_order:?}: a chunk exceeded one ATT value {one_value}: write {max_write}, notify {max_notify}"
+        );
+        link.abort();
+    }
+}
+
+/// Two full `node_loop`s over `a` and `b`: announces both ways, then LXMF
+/// A→B byte for byte and verified.
+async fn lxmf_both_ways(a: BleTransportHandle, b: BleTransportHandle) {
     let alice = PrivateIdentity::generate();
     let bob = PrivateIdentity::generate();
     let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
     let alice_dest_hash = alice_lxmf.hash;
     let bob_dest_hash = bob_lxmf.hash;
-
-    // Mock-BLE pair: a↔b already "see" each other as connected peers
-    // (PeerConnected is emitted by the relay at once); fragmentation is real.
-    let pair = mock_ble_pair();
 
     // --- node-B (responder) over Iface::Ble(b) ---
     let store_b = Store::open(tmp_db("b"), None).unwrap();
@@ -69,7 +110,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         shutdown: Some(cancel_b.clone()),
         commands: None,
     };
-    let transport_b = MultiTransport::new(vec![Iface::Ble(pair.b)]);
+    let transport_b = MultiTransport::new(vec![Iface::Ble(b)]);
     let join_b = tokio::spawn(async move { node_loop(transport_b, ctx_b).await });
 
     let (b_tx, mut b_rx) = mpsc::channel::<BMsg>(16);
@@ -109,7 +150,7 @@ async fn lxmf_over_ble_2node_mock_pair() {
         shutdown: Some(cancel_a.clone()),
         commands: Some(cmd_rx),
     };
-    let transport_a = MultiTransport::new(vec![Iface::Ble(pair.a)]);
+    let transport_a = MultiTransport::new(vec![Iface::Ble(a)]);
     let join_a = tokio::spawn(async move { node_loop(transport_a, ctx_a).await });
 
     // 1. node-A learns the path to bob (B→A announce over BLE = HIT).

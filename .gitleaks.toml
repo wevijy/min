@@ -28,5 +28,12 @@ paths = [
 ]
 
 [[allowlists]]
+description = """TASK-459: the BLE handshake corpus. Its `uuid.auth_*` lines are
+the public GATT UUIDs of the Min service (the `auth` in the key name trips
+generic-api-key), and its signatures come from one-off test pairs built
+from fixed seeds. No secret material."""
+paths = ['''crates/min-transport/src/ble/handshake_vectors\.txt''']
+
+[[allowlists]]
 description = "Cargo.lock holds dependency checksums, not credentials."
 paths = ['''Cargo\.lock''']

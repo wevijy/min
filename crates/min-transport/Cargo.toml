@@ -18,6 +18,10 @@ test-support = []
 # engine is Conscrypt behind `tls_client::TlsConnector`, and the `.so` must
 # not grow a second TLS stack.
 tls = ["dep:openssl", "dep:tokio-openssl"]
+# TASK-459: the desktop BLE radio over BlueZ (`ble::bluez`), Linux only.
+# Enabled by `min-cli` only: the Android `.so` must not link `bluer` or
+# `libdbus` (checked: `cargo tree -p min-ffi -e normal`).
+bluez = ["dep:bluer", "dep:futures"]
 
 [dependencies]
 min-identity = { path = "../min-identity" }
@@ -29,11 +33,21 @@ bytes = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 sha2 = { workspace = true }
+# TASK-459: nonces and connection labels of the GATT handshake. Already in
+# `Cargo.lock` (min-identity, min-node), so no new crate.
+rand = { workspace = true }
 socket2 = "0.6.3"
 libc = "0.2.186"
 if-addrs = { version = "0.15.0", features = ["link-local"] }
 openssl = { version = "0.10", optional = true }
 tokio-openssl = { version = "0.6", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# BSD-2-Clause (NOTICE). User consent 2026-10-25 covers exactly this version
+# and the transitive crates listed in `plans/cli-ble-peer-linux.md` §2.4.
+bluer = { version = "=0.17.4", features = ["bluetoothd"], optional = true }
+# Already a dependency of `bluer` (§2.4); used directly for its streams.
+futures = { version = "0.3", optional = true }
 
 [dev-dependencies]
 hex = { workspace = true }

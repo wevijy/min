@@ -7,7 +7,15 @@
 //! License boundary: the AGPL-3.0 `torlando-tech/columba` is read for ideas
 //! only, never ported. GATT UUIDs live on the Android side (`BleRadioManager.kt`).
 
+pub mod auth;
+/// TASK-459: the desktop radio over BlueZ. Only `min-cli` enables the
+/// feature, so the Android `.so` never links `bluer`.
+#[cfg(all(feature = "bluez", target_os = "linux"))]
+pub mod bluez;
+pub mod central;
 pub mod fragment;
+pub mod handshake;
+pub mod link_policy;
 /// `BLE-MOCK-PAIR-IN-PRODUCTION-BUILD`: the mock pair is a test tool, not part of the
 /// transport. Without a gate in the release library a public function remained that,
 /// in one call, raised a pair of handles and emitted `PeerConnected` to both sides
@@ -18,6 +26,13 @@ pub mod fragment;
 /// integration tests of `min-node`, which are separate crates.
 #[cfg(any(test, feature = "test-support"))]
 pub mod mock;
+/// TASK-459: two desktop radios joined by a mock GATT link (the real
+/// handshake, no air). A test tool, gated like `mock`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod mock_gatt;
+pub mod peripheral;
+pub mod profile;
+pub mod radio;
 pub mod transport_handle;
 
 pub use fragment::{

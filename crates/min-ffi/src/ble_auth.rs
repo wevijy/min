@@ -2,29 +2,20 @@
 //! BLE authentication: the signed payload binding a BLE session to an identity, its verification and the ephemeral signature exports.
 //!
 //! Moved out of `lib.rs` verbatim (TASK-167 row J); only visibility changed.
+//! TASK-459: the bodies moved on to `min_transport::ble::auth`, where the desktop
+//! radio reaches them too; the exports here are thin wrappers with the old names.
 
 use super::*;
 
-/// SEC-BLE: domain separator for the challenge-response signature.
-/// Binds the sig to the min/BLE/v1 context, so that a signature from this channel cannot be
-/// replayed as valid in any other protocol where the Ed25519 key of the same identity
-/// signs something else (announce, MLS, …).
-pub(super) const BLE_AUTH_SIG_DOMAIN: &[u8] = b"min-ble-auth-v1";
-
 /// Signature payload: `domain || ed_pub(32) || x25519_pub(32) || nonce(32)`.
-/// Binds the keys inside, so an attacker cannot move the sig into a scenario with another
-/// claimed identity (relay-style). The length is fixed: dom_len + 32+32+nonce_len.
+/// TASK-459: the owner is [`min_transport::ble::auth::sig_payload`]; this name stays
+/// for the long-lived [`NodeApi::identity_sign_ble_auth`].
 pub(super) fn ble_auth_sig_payload(
     ed_pub: &[u8; 32],
     x25519_pub: &[u8; 32],
     nonce: &[u8],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(BLE_AUTH_SIG_DOMAIN.len() + 32 + 32 + nonce.len());
-    out.extend_from_slice(BLE_AUTH_SIG_DOMAIN);
-    out.extend_from_slice(ed_pub);
-    out.extend_from_slice(x25519_pub);
-    out.extend_from_slice(nonce);
-    out
+    min_transport::ble::auth::sig_payload(ed_pub, x25519_pub, nonce)
 }
 
 /// SEC-BLE: stateless Ed25519 verify for the challenge-response handshake.
@@ -57,40 +48,8 @@ pub fn identity_verify_ble_auth(
     nonce: Vec<u8>,
     signature: Vec<u8>,
 ) -> Result<bool, FfiError> {
-    let ed = <[u8; 32]>::try_from(peer_ed25519_pub.as_slice()).map_err(|_| {
-        FfiError::InvalidArgument(format!(
-            "peer_ed25519_pub must be 32 bytes (got {})",
-            peer_ed25519_pub.len()
-        ))
-    })?;
-    let xk = <[u8; 32]>::try_from(peer_x25519_pub.as_slice()).map_err(|_| {
-        FfiError::InvalidArgument(format!(
-            "peer_x25519_pub must be 32 bytes (got {})",
-            peer_x25519_pub.len()
-        ))
-    })?;
-    if nonce.len() != 32 {
-        return Err(FfiError::InvalidArgument(format!(
-            "nonce must be 32 bytes (got {})",
-            nonce.len()
-        )));
-    }
-    let sig = <[u8; 64]>::try_from(signature.as_slice()).map_err(|_| {
-        FfiError::InvalidArgument(format!(
-            "signature must be 64 bytes (got {})",
-            signature.len()
-        ))
-    })?;
-
-    // Recover the PublicIdentity from (X25519 || Ed25519) — the only
-    // path to Ed25519 verify through the crate API (PublicIdentity::verify
-    // builds verify_strict under the hood). Any parse error = invalid input.
-    let pub_bytes = min_identity::join_core_public(&xk, &ed);
-    let public = PublicIdentity::from_bytes(&pub_bytes)
-        .map_err(|e| FfiError::InvalidArgument(format!("invalid public key: {e}")))?;
-
-    let payload = ble_auth_sig_payload(&ed, &xk, &nonce);
-    Ok(public.verify(&payload, &sig))
+    min_transport::ble::auth::verify(&peer_ed25519_pub, &peer_x25519_pub, &nonce, &signature)
+        .map_err(|e| FfiError::InvalidArgument(e.to_string()))
 }
 
 /// `BLE-IDENTITY-CHAR-WORLD-READABLE` arm (b): the pub part of the ephemeral pair +
@@ -128,22 +87,14 @@ pub struct BleEphemeralSignature {
 /// `UnknownPeer` and is never called on the Kotlin side at all.
 #[uniffi::export]
 pub fn ble_ephemeral_sign(nonce: Vec<u8>) -> Result<BleEphemeralSignature, FfiError> {
-    if nonce.len() != 32 {
-        return Err(FfiError::InvalidArgument(format!(
-            "nonce must be 32 bytes (got {})",
-            nonce.len()
-        )));
-    }
-    let id = PrivateIdentity::generate();
-    let pub_id = id.public();
-    let ed_pub = pub_id.sign_pub_bytes();
-    let x25519_pub = pub_id.encryption_pub_bytes();
-    let payload = ble_auth_sig_payload(&ed_pub, &x25519_pub, &nonce);
-    let sig = id.sign(&payload);
+    let nonce = <[u8; 32]>::try_from(nonce.as_slice()).map_err(|_| {
+        FfiError::InvalidArgument(format!("nonce must be 32 bytes (got {})", nonce.len()))
+    })?;
+    let signed = min_transport::ble::auth::ephemeral_sign(&nonce);
     Ok(BleEphemeralSignature {
-        ed_pub: ed_pub.to_vec(),
-        x25519_pub: x25519_pub.to_vec(),
-        sig: sig.to_vec(),
+        ed_pub: signed.ed_pub.to_vec(),
+        x25519_pub: signed.x25519_pub.to_vec(),
+        sig: signed.sig.to_vec(),
     })
 }
 
