@@ -215,6 +215,8 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // TASK-456: Wi-Fi / Bluetooth switched from the service notification.
+        viewModelScope.launch { ShadeTransport.applied.collect(transport::onShadeApplied) }
         // Unit 11: pins are read as ONE value before the first
         // frame of the feed — otherwise after a restart the chat would drop down and jump
         // up once hydration arrives.

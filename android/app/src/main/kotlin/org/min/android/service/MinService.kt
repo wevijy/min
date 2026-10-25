@@ -111,7 +111,11 @@ class MinService : Service() {
 
     /** TASK-395: Bluetooth switched on or off under a running node. */
     private val bluetoothState = BluetoothStateReceiver { state ->
-        scope.launch { followBluetoothStateLocked(state) }
+        scope.launch {
+            followBluetoothStateLocked(state)
+            // TASK-456: the Bluetooth button reads "not working" while the adapter is off.
+            updateNotification()
+        }
     }
 
     // FT-net2 bug-2-discovery: Wi-Fi link-local multicast reception is filtered in hardware
@@ -158,11 +162,16 @@ class MinService : Service() {
     private var reconnecting = false
 
     /**
-     * TASK-353: the text the service notification shows now. Every node event
+     * TASK-353: what the service notification shows now. Every node event
      * used to post the notification again with the same text, ~78 times an
      * hour on an idle stand; a post is made only when the text changes.
+     * TASK-456: or its transport buttons.
      */
-    private var shownText: String? = null
+    private var shownNotice: ServiceNotice? = null
+
+    // TASK-456: notification-button taps one at a time, each reading the
+    // transports the previous one left.
+    private val shadeMutex = Mutex()
 
     /** FT-net4 bug-3: a guard against duplicate reapply on a series of actionless intents. */
     @Volatile
@@ -423,14 +432,14 @@ class MinService : Service() {
         Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
-        val idle = getString(R.string.svc_notif_idle)
+        val idle = notice(getString(R.string.svc_notif_idle))
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
             buildNotification(idle),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
-        shownText = idle
+        shownNotice = idle
         eventsJob = scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
@@ -748,6 +757,9 @@ class MinService : Service() {
                     }
                 }
             }
+            ACTION_SHADE_WIFI, ACTION_SHADE_BLE -> {
+                if (identity != null) toggleFromShade(identity, wifiTap = intent.action == ACTION_SHADE_WIFI)
+            }
             ACTION_STOP -> {
                 // TASK-428 (decision 2026-10-20): "Stop" holds until Min
                 // is opened again — a process start without the UI (an NFC
@@ -829,14 +841,14 @@ class MinService : Service() {
             shuttingDown = false
             eventsJob = scope.launch { superviseEvents() }
         }
-        val idle = getString(R.string.svc_notif_idle)
+        val idle = notice(getString(R.string.svc_notif_idle))
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
             buildNotification(idle),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
-        synchronized(this) { shownText = idle }
+        synchronized(this) { shownNotice = idle }
     }
 
     override fun onDestroy() {
@@ -949,13 +961,24 @@ class MinService : Service() {
         else -> getString(R.string.svc_peers, peers.size)
     }
 
+    /**
+     * TASK-456: the notification as it should read now — the text and the
+     * Wi-Fi / Bluetooth buttons for the persisted transports and what stops
+     * the BLE radio.
+     */
+    private fun notice(text: String = notifText()): ServiceNotice {
+        val app = MinApp.from(this)
+        val bleOn = app.bleOn
+        return ServiceNotice(text, shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null))
+    }
+
     @Synchronized
     private fun updateNotification() {
-        val text = notifText()
-        if (text == shownText) return
-        shownText = text
+        val notice = notice()
+        if (notice == shownNotice) return
+        shownNotice = notice
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIF_ID, buildNotification(text))
+            .notify(NOTIF_ID, buildNotification(notice))
     }
 
     /**
@@ -969,14 +992,14 @@ class MinService : Service() {
     private fun updateForegroundType(ble: Boolean) {
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
             if (ble) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        val text = notifText()
+        val notice = notice()
         runCatching {
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
-        }.onSuccess { synchronized(this) { shownText = text } }
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(notice), type)
+        }.onSuccess { synchronized(this) { shownNotice = notice } }
             .onFailure { Timber.w(it, "startForeground FGS-type update failed") }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(notice: ServiceNotice): Notification {
         val stopIntent = PendingIntent.getService(
             this,
             0,
@@ -985,11 +1008,63 @@ class MinService : Service() {
         )
         // TASK-428: never on the lock screen and never grouped with the
         // messages ([MinNotifications]).
-        return MinNotifications.serviceBuilder(this)
+        val builder = MinNotifications.serviceBuilder(this)
             .setContentTitle(getString(R.string.svc_notif_title))
-            .setContentText(text)
-            .addAction(0, getString(R.string.svc_stop), stopIntent)
-            .build()
+            .setContentText(notice.text)
+        // TASK-456: Wi-Fi and Bluetooth as the Nearby pills, then "Stop".
+        for (button in notice.buttons) builder.addAction(0, shadeLabel(this, button), shadeTapIntent(button.tap))
+        return builder.addAction(0, getString(R.string.svc_stop), stopIntent).build()
+    }
+
+    /**
+     * TASK-456: a switch comes back to this service as [ACTION_SHADE_WIFI] /
+     * [ACTION_SHADE_BLE]; a blocker is removed where the Nearby pill removes
+     * it ([shadeFixIntent]).
+     */
+    private fun shadeTapIntent(tap: ShadeTap): PendingIntent = when (tap) {
+        ShadeTap.ToggleWifi, ShadeTap.ToggleBle -> PendingIntent.getService(
+            this,
+            if (tap == ShadeTap.ToggleWifi) SHADE_WIFI_REQUEST else SHADE_BLE_REQUEST,
+            Intent(this, MinService::class.java)
+                .setAction(if (tap == ShadeTap.ToggleWifi) ACTION_SHADE_WIFI else ACTION_SHADE_BLE),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        // CANCEL_CURRENT: UPDATE_CURRENT would swap only the extras and keep
+        // the launch flags of a record left from an older build (seen on the
+        // emulator after a reinstall).
+        is ShadeTap.FixBle -> PendingIntent.getActivity(
+            this,
+            SHADE_FIX_REQUEST,
+            shadeFixIntent(this, tap.blocker),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
+        )
+    }
+
+    /**
+     * TASK-456: a notification button switched one transport. The same set
+     * [TransportActions.setTransport] sends — the other transport and the
+     * TCP nodes stay — persisted and applied as [ACTION_SET_TRANSPORT] does.
+     * Wi-Fi without an interface is refused as there: nothing changes.
+     */
+    private fun toggleFromShade(identity: String, wifiTap: Boolean) {
+        scope.launchFfi("shadeTransport") {
+            shadeMutex.withLock {
+                val app = MinApp.from(this)
+                val (wifi, ble) = shadeToggle(wifiTap, app.wifiOn, app.bleOn)
+                val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
+                val device = if (wifi) pickWifiInterface() else null
+                Timber.i("shade transport wifi=%b ble=%b", wifi, ble)
+                if (wifi && device == null) {
+                    Timber.w("shade transport: no Wi-Fi interface, nothing changed")
+                    return@withLock
+                }
+                app.wifiOn = wifi
+                app.bleOn = ble
+                ShadeTransport.applied.tryEmit(ShadeTransport.Applied(wifi, ble))
+                updateNotification()
+                applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+            }
+        }
     }
 
     companion object {
@@ -1005,7 +1080,7 @@ class MinService : Service() {
         private const val JOURNAL_WAIT_MS = 3_000L
 
         /** TASK-464: what started the service, as a journal label. */
-        internal enum class StartKind { STICKY_RESTART, LISTEN, CLIENT, BLE, SET_TRANSPORT, STOP, REAPPLY }
+        internal enum class StartKind { STICKY_RESTART, LISTEN, CLIENT, BLE, SET_TRANSPORT, SHADE, STOP, REAPPLY }
 
         internal fun startKind(intent: Intent?): StartKind = when (intent?.action) {
             null -> if (intent == null) StartKind.STICKY_RESTART else StartKind.REAPPLY
@@ -1013,6 +1088,7 @@ class MinService : Service() {
             ACTION_START_CLIENT -> StartKind.CLIENT
             ACTION_START_BLE -> StartKind.BLE
             ACTION_SET_TRANSPORT -> StartKind.SET_TRANSPORT
+            ACTION_SHADE_WIFI, ACTION_SHADE_BLE -> StartKind.SHADE
             ACTION_STOP -> StartKind.STOP
             else -> StartKind.REAPPLY
         }
@@ -1025,6 +1101,13 @@ class MinService : Service() {
         // FT-net bug-2: independent transport toggles (off/wifi/ble/both).
         const val ACTION_SET_TRANSPORT = "org.min.android.SET_TRANSPORT"
         const val ACTION_STOP = "org.min.android.STOP"
+
+        // TASK-456: a Wi-Fi / Bluetooth button of this service's notification.
+        const val ACTION_SHADE_WIFI = "org.min.android.SHADE_WIFI"
+        const val ACTION_SHADE_BLE = "org.min.android.SHADE_BLE"
+        private const val SHADE_WIFI_REQUEST = 1
+        private const val SHADE_BLE_REQUEST = 2
+        private const val SHADE_FIX_REQUEST = 3
         const val EXTRA_ADDR = "addr"
         const val EXTRA_DEVICE = "device"
         const val EXTRA_WIFI = "wifi"

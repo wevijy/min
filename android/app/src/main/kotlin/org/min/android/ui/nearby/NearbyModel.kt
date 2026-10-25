@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.nearby
 
+import androidx.annotation.StringRes
 import java.text.Collator
+import org.min.android.R
 import org.min.android.service.BleBlocker
 import org.min.android.service.NearbyPeer
 import org.min.android.ui.chat.ChatPreview
@@ -120,6 +122,20 @@ data class SearchHeroModel(
 
     /** Some radio actually listens: the radar is lit. */
     val searching: Boolean get() = wifi == PillState.ON || ble == PillState.ON
+
+    /**
+     * A tap on the Bluetooth pill removes [bleBlocker] rather than switching;
+     * nothing removes a missing adapter, so that tap switches.
+     */
+    val bleFixable: Boolean get() = bleBlocker != null && bleBlocker != BleBlocker.NO_ADAPTER
+}
+
+/** The state half of a pill's text: "on", "off", "not working". */
+@StringRes
+fun pillStateText(state: PillState): Int = when (state) {
+    PillState.ON -> R.string.nearby_pill_on
+    PillState.OFF -> R.string.nearby_pill_off
+    PillState.DOWN -> R.string.nearby_pill_down
 }
 
 /**
