@@ -417,12 +417,37 @@ class BleChallengeStateMachineTest {
     private fun hexToBytes(hex: String): ByteArray =
         ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
+    /**
+     * TASK-461: the order the Android central puts on the radio up to 0.0.17 —
+     * challenge, proof, and only then the RX label. Measured against the
+     * desktop: a peripheral that waits for the label first answers 0 of 6
+     * such challenges. The peripheral answers the challenge before any label
+     * and reaches `Authed` on the proof; data waits for `Authed`, not for the
+     * label.
+     */
     @Test
-    fun peripheral_rejects_challenge_before_id_write() {
+    fun peripheral_in_radio_order_answers_a_challenge_before_the_label() {
         val own = fakeIdentity(0x33, 0x44)
-        val sm = fsm(own, signSecret = byteArrayOf(1), verifySecret = byteArrayOf(1))
+        val secret = byteArrayOf(4, 6, 1)
+        val sm = fsm(own, signSecret = secret, verifySecret = secret)
+
         val outcome = sm.peripheralOnChallenge(PEER_ADDR, FIXED_NONCE)
-        assertTrue(outcome is BleChallengeStateMachine.ChallengeOutcome.Reject)
+        assertTrue("a challenge before the label: $outcome", outcome is BleChallengeStateMachine.ChallengeOutcome.Respond)
+        assertEquals(
+            "data before the proof is still dropped",
+            BleChallengeStateMachine.PeripheralIngestDecision.Drop,
+            sm.peripheralOnDataChunk(PEER_ADDR),
+        )
+        val proof = fakeSign(secret, FIXED_NONCE) + own.edPub + own.xPub
+        assertEquals(
+            BleChallengeStateMachine.AuthResult.Ok(addressVerified = false),
+            sm.peripheralOnPeerProof(PEER_ADDR, proof),
+        )
+        sm.peripheralOnIdWrite(PEER_ADDR, ByteArray(BleChallengeStateMachine.ID_LEN) { 7 })
+        assertTrue("the late label keeps Authed", sm.peripheralIsAuthed(PEER_ADDR))
+        assertTrue(
+            sm.peripheralOnDataChunk(PEER_ADDR) is BleChallengeStateMachine.PeripheralIngestDecision.Forward,
+        )
     }
 
     @Test

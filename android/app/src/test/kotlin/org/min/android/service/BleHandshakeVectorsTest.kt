@@ -150,8 +150,9 @@ class BleHandshakeVectorsTest {
 
     /**
      * The order the corpus records for the Android peripheral when the
-     * challenge comes before the label. TASK-461 owns the behaviour; a fix
-     * there flips both the line and this test.
+     * challenge comes before the label. TASK-461 flipped the line to
+     * `respond`: the Android central up to 0.0.17 sends the label after the
+     * proof.
      */
     @Test
     fun a_challenge_before_the_label_is_what_the_corpus_says() {

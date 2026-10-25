@@ -35,7 +35,8 @@ proof=fb85e1a609e31d9b56346b2766b8aee917b23edf7a76aaf1e77ec6a1b36a6601d211725924
 # Android roles, so the desktop side takes both.
 transcript=label_first:rx_label,challenge,peer_proof,rx_data:label,respond,authed,data
 transcript=challenge_first:challenge,peer_proof,rx_label,rx_data:respond,authed,label,data
-# What the Android peripheral does today with a challenge that comes before
-# the label (BleChallengeStateMachine.peripheralOnChallenge). TASK-461 owns
-# this line: a fix there flips it to `respond`.
-android.challenge_first=reject
+# What the Android peripheral does with a challenge that comes before the
+# label (BleChallengeStateMachine.peripheralOnChallenge). TASK-461 flipped it
+# from `reject`: up to 0.0.17 the Android central sends the label after the
+# proof, so a peripheral that waits for it never answers.
+android.challenge_first=respond
