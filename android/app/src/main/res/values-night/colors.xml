@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TASK-456: the service notification's icon buttons on a dark shade. -->
+    <color name="notif_icon">#FFFFFFFF</color>
+</resources>

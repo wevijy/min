@@ -138,6 +138,21 @@ class TransportActions internal constructor(
     }
 
     /**
+     * TASK-456: a notification button set [applied] in [MinService]; the
+     * pills and the network screen show it as their own [setTransport].
+     */
+    internal fun onShadeApplied(applied: ShadeTransport.Applied) {
+        state.update {
+            it.copy(
+                wifiOn = applied.wifi,
+                bleOn = applied.ble,
+                nodeRunning = applied.wifi || applied.ble || it.activeNodes.isNotEmpty(),
+                error = null,
+            )
+        }
+    }
+
+    /**
      * A node announced where it listens now. The saved link
      * with that key moves there only after [probeNode] shows the key answers
      * at the new address, so a forged hint costs one probe, not the node.

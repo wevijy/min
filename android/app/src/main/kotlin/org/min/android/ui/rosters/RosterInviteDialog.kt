@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.chats.shownRosterInvite
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
@@ -35,7 +36,8 @@ import timber.log.Timber
 @Composable
 fun RosterInviteDialog(nodeVm: NodeViewModel) {
     val ui by nodeVm.state.collectAsState()
-    val invite = ui.pendingRosterInvites.firstOrNull() ?: return
+    // TASK-455: no prompt while groups and channels are hidden.
+    val invite = shownRosterInvite(ui.pendingRosterInvites) ?: return
     val ctx = LocalContext.current
     val app = remember { MinApp.from(ctx) }
     RosterInvitePrompt(

@@ -3,4 +3,21 @@
     <!-- Compose draws the whole UI; the XML theme is only a container without an ActionBar.
          Brand palette A arrives in Phase 4c (MinTheme/MinColors). -->
     <style name="Theme.Min" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!-- TASK-456: an icon button of the service notification (RemoteViews),
+         tinted as the notification text (@color/notif_icon). 40dp fits the collapsed 48dp. -->
+    <style name="ShadeButton">
+        <item name="android:layout_width">40dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:padding">8dp</item>
+        <item name="android:scaleType">fitCenter</item>
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+        <item name="android:tint">@color/notif_icon</item>
+    </style>
+
+    <style name="ShadeButton.Big">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">12dp</item>
+    </style>
 </resources>

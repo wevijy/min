@@ -326,7 +326,7 @@ private fun SearchHero(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             // Nothing to fix about a missing adapter: the tap turns Bluetooth off.
-            val fixable = hero.bleBlocker != null && hero.bleBlocker != BleBlocker.NO_ADAPTER
+            val fixable = hero.bleFixable
             TransportPill(
                 icon = MinIcons.Bluetooth,
                 name = R.string.nearby_link_ble,
@@ -365,13 +365,7 @@ private fun TransportPill(
         PillState.OFF -> MaterialTheme.minColors.text2
         PillState.DOWN -> MaterialTheme.minColors.errorInk
     }
-    val shown = stringResource(
-        when (state) {
-            PillState.ON -> R.string.nearby_pill_on
-            PillState.OFF -> R.string.nearby_pill_off
-            PillState.DOWN -> R.string.nearby_pill_down
-        },
-    )
+    val shown = stringResource(pillStateText(state))
     val spoken = blocker?.takeIf { state == PillState.DOWN }
         ?.let { stringResource(R.string.nearby_pill_down_state, stringResource(bleReason(it))) }
         ?: shown

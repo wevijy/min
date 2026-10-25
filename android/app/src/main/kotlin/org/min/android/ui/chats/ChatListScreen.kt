@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -326,6 +327,7 @@ fun ChatListScreen(
             )
         }
         val filteredFeed = feed.inFolder(folder)
+        val invites = shownGroupInvites(ui.pendingGroupInvites, ui.refusedGroupInvites)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (searchQuery.isNotBlank()) {
                 // MSGR-SEARCH: results mode. Each match → open the chat.
@@ -345,7 +347,7 @@ fun ChatListScreen(
                         item(key = "search-more") { SearchMoreLine(search) }
                     }
                 }
-            } else if (!chatListHasRows(filteredFeed.size, ui.pendingGroupInvites.size, ui.refusedGroupInvites)) {
+            } else if (!chatListHasRows(filteredFeed.size, invites.pending.size, invites.refused)) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(chatsEmptyText()),
@@ -362,20 +364,11 @@ fun ChatListScreen(
                     // raise no notification, deliberately: otherwise a
                     // stranger would own the notification shade for the price
                     // of one message.
-                    items(ui.pendingGroupInvites, key = { "invite:" + it.senderHex }) { invite ->
-                        GroupInviteRow(
-                            invite = invite,
-                            onAnswer = { accept -> nodeVm.groups.answerGroupInvite(invite.senderHex, accept) },
-                        )
-                    }
-                    if (ui.refusedGroupInvites > 0L) {
-                        item(key = "group-invites-refused") {
-                            RefusedInvitesRow(
-                                count = ui.refusedGroupInvites,
-                                onClear = { nodeVm.groups.clearRefusedGroupInvites() },
-                            )
-                        }
-                    }
+                    groupInviteItems(
+                        invites = invites,
+                        onAnswer = nodeVm.groups::answerGroupInvite,
+                        onClearRefused = nodeVm.groups::clearRefusedGroupInvites,
+                    )
                     items(filteredFeed, key = { it.stableKey }) { item ->
                         when (item) {
                             is FeedItem.Direct -> DirectRow(
@@ -431,6 +424,28 @@ fun ChatListScreen(
             }
         }
         BottomTabBar(current = current, onTab = onTab)
+    }
+}
+
+/**
+ * The held group invitations and the count of turned-away ones, at the top
+ * of the list; [invites] is already what [shownGroupInvites] lets through.
+ */
+internal fun LazyListScope.groupInviteItems(
+    invites: ShownGroupInvites,
+    onAnswer: (senderHex: String, accept: Boolean) -> Unit,
+    onClearRefused: () -> Unit,
+) {
+    items(invites.pending, key = { "invite:" + it.senderHex }) { invite ->
+        GroupInviteRow(
+            invite = invite,
+            onAnswer = { accept -> onAnswer(invite.senderHex, accept) },
+        )
+    }
+    if (invites.refused > 0L) {
+        item(key = "group-invites-refused") {
+            RefusedInvitesRow(count = invites.refused, onClear = onClearRefused)
+        }
     }
 }
 

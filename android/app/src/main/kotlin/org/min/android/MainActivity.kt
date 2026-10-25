@@ -97,6 +97,11 @@ class MainActivity : FragmentActivity() {
             maybeOfferBatteryExemption()
         }
 
+    // TASK-456: the BLE grant asked for from the notification's Bluetooth
+    // button; as for the Nearby pill, the resume reads the answer.
+    private val shadeBlePermission =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+
     // TASK-451: the start's battery-optimization sheet is on screen.
     private val batterySheet = mutableStateOf(false)
 
@@ -171,6 +176,20 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         consumeChatExtra()
         consumeIntroLink()
+        consumeBleFix(ask = true)
+    }
+
+    /**
+     * TASK-456: the notification's "Bluetooth · not working" without the
+     * grant opens Min to ask for it — what a tap on the Nearby pill does.
+     * Stripped from the intent at once, as the extras above.
+     */
+    private fun consumeBleFix(ask: Boolean) {
+        val i = intent ?: return
+        if (!i.getBooleanExtra(EXTRA_FIX_BLE, false)) return
+        i.removeExtra(EXTRA_FIX_BLE)
+        val perms = missingBlePermissions(this)
+        if (ask && perms.isNotEmpty()) shadeBlePermission.launch(perms.toTypedArray())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -191,6 +210,8 @@ class MainActivity : FragmentActivity() {
         lockEnabled.value = appLockVault.isEnabled()
         consumeChatExtra()
         consumeIntroLink()
+        // A fresh start asks for the BLE grant anyway (above).
+        consumeBleFix(ask = false)
         setContent {
             // IFACE-BACKING: theme / accent / text size from InterfaceStore
             // (snapshot-state) → the whole UI recomposes when the setting changes.
@@ -604,6 +625,11 @@ class MainActivity : FragmentActivity() {
         MinApp.from(this).batteryAskDeclined = true
         batterySheet.value = false
         if (allow) openBatteryExemptionRequest(this)
+    }
+
+    companion object {
+        /** TASK-456: ask for the BLE grant ([org.min.android.service.shadeFixIntent]). */
+        const val EXTRA_FIX_BLE = "fix_ble"
     }
 }
 
