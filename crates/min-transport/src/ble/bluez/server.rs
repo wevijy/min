@@ -8,8 +8,9 @@
 //!
 //! AUTH_RESPONSE notifies through `Fun` instead. TASK-459 field run against
 //! the Redmi as central: over `Io` the 160-byte response was handed to BlueZ
-//! and the phone never answered with its proof (3 runs of 3); over `Fun` it
-//! proved itself within 0.4 s. Why `Io` did not reach the phone is not known
+//! and the phone never answered with its proof (0 proofs in the 2 runs that
+//! reached the challenge); over `Fun` it proved itself in 4 runs of 4, within
+//! 0.5 s. Why `Io` did not reach the phone is not known
 //! (BlueZ 5.87, no `btmon` without root). The broadcast costs availability,
 //! not safety: a central handshaking at the same moment receives a response
 //! signed over another nonce, fails it and redials.
