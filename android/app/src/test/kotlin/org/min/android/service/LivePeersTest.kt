@@ -43,6 +43,22 @@ class LivePeersTest {
     }
 
     /**
+     * TASK-473: "Stop" and a lost node count as a node down, which takes
+     * every link off Nearby; a transport switch only clears.
+     */
+    @Test
+    fun a_node_down_is_counted_and_a_switch_is_not() {
+        val peers = LivePeers()
+        peers.onEvent(NodeEvent.PeerConnected(TCP))
+        peers.clear()
+        assertEquals("a switch is not a node down", 0L, peers.nodeDowns.value)
+        peers.onEvent(NodeEvent.PeerConnected(TCP))
+        peers.nodeDown()
+        assertEquals(emptySet<String>(), peers.flow.value)
+        assertEquals("a stop is a node down", 1L, peers.nodeDowns.value)
+    }
+
+    /**
      * TASK-410: AutoInterface connects a peer with its scope id and reports
      * it gone with scope 0 (`min_transport::transport`).
      */

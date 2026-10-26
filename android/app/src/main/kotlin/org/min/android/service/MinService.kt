@@ -662,7 +662,7 @@ class MinService : Service() {
         // Reset peers: the link died, old entries are stale; after the reconnect
         // PeerConnected refills the set (otherwise the notif counter lies if
         // the new connection arrives from another addr — NAT / host change).
-        peers.clear()
+        peers.nodeDown()
         updateNotification()
         for (attempt in 1..MAX_RECONNECT) {
             if (shuttingDown || !scope.isActive) return false
@@ -778,7 +778,7 @@ class MinService : Service() {
                 // reader binding the card service) does not bring the node up.
                 MinApp.from(this).nodeStoppedByUser = true
                 stopGate.stop()
-                peers.clear()
+                peers.nodeDown()
                 // Single teardown: wait for shutdown(), then remove the foreground and
                 // stopSelf — without a race of async-stop vs onDestroy scope.cancel().
                 // A start that came meanwhile cancels the tail ([StopGate]);
@@ -836,7 +836,7 @@ class MinService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, peers.flow, this)
+    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, peers.flow, peers.nodeDowns, this)
 
     /**
      * TASK-428: bring back an instance whose node "Stop" shut down — Min was

@@ -38,4 +38,19 @@ internal class LivePeers {
     fun clear() {
         links.value = emptySet()
     }
+
+    private val downs = MutableStateFlow(0L)
+
+    /**
+     * TASK-473: how many times the node went down without a switch ("Stop",
+     * a lost node). Nearby drops every link when it changes; a switch only
+     * [clear]s, and Nearby keeps the links of the transports still up.
+     */
+    val nodeDowns: StateFlow<Long> = downs
+
+    /** The node stopped or was lost, and no switch brings it back. */
+    fun nodeDown() {
+        clear()
+        downs.update { it + 1 }
+    }
 }

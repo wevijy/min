@@ -225,6 +225,21 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 if (nearbyRoster.keepLinksOf(up)) publish()
             }
         }
+        // TASK-473: "Stop" in the shade and a lost node change no toggle; the
+        // service counts them, and a change of the count takes every link off.
+        viewModelScope.launch {
+            var seen: Long? = null
+            AppContainer.binder.collectLatest { binder ->
+                if (binder == null) return@collectLatest
+                binder.nodeDowns.collect { downs ->
+                    if (seen != null && downs != seen) {
+                        nearbyRoster.clear()
+                        publish()
+                    }
+                    seen = downs
+                }
+            }
+        }
         // Unit 11: pins are read as ONE value before the first
         // frame of the feed — otherwise after a restart the chat would drop down and jump
         // up once hydration arrives.
