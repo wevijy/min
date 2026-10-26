@@ -809,8 +809,9 @@ fn the_group_message_lost_to_an_offline_peer_arrives_on_return() {
         let out = run_scene(seed, &toml, |_| {});
         let a = &out.metrics[A as usize];
         println!(
-            "seed {seed}: delivered={} pair_dead={} resent={} confirmed={} carry direct={}",
+            "seed {seed}: delivered={} at={:?} pair_dead={} resent={} confirmed={} carry direct={}",
             out.delivered,
+            out.delivered_at,
             a.pair_dead,
             a.pair_resent,
             a.pair_ack_confirmed,
