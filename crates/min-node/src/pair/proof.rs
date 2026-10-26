@@ -124,6 +124,23 @@ pub(crate) struct Dead {
     pub(crate) peer: Address,
     pub(crate) resend: Vec<WaitPayload>,
     pub(crate) lost: usize,
+    /// TASK-475: every message the verdict took, for its debug line.
+    pub(crate) taken: Vec<Taken>,
+}
+
+/// TASK-475: one message a dead pair took, as the verdict names it.
+#[derive(Debug)]
+pub(crate) struct Taken {
+    /// The message: a hash of its signed LXMF.
+    pub(crate) key: [u8; 32],
+    /// Its packets still unproven at the verdict.
+    pub(crate) packets: Vec<PacketHash>,
+    /// How long before the verdict it was sent.
+    pub(crate) sent_ago: Duration,
+    /// How long before the verdict B first showed life after it.
+    pub(crate) life_ago: Option<Duration>,
+    /// Past the wait itself, not only taken along with one that was.
+    pub(crate) judged: bool,
 }
 
 /// An SPK found stale: what its transfers send again once B gives part B.
@@ -577,8 +594,18 @@ impl ProofWait {
                 peer,
                 resend: Vec::new(),
                 lost: 0,
+                taken: Vec::with_capacity(taken.len()),
             };
             for entry in taken {
+                out.taken.push(Taken {
+                    key: entry.key,
+                    packets: entry.packets.clone(),
+                    sent_ago: now.saturating_duration_since(entry.sent_at),
+                    life_ago: entry
+                        .alive_at
+                        .map(|life| now.saturating_duration_since(life)),
+                    judged: entry.unproven_past_wait(now),
+                });
                 match &entry.resend {
                     Some(payload) => out.resend.push(payload.clone()),
                     None => out.lost += 1,

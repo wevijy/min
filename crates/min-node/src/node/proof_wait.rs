@@ -15,13 +15,18 @@ pub(super) fn note_unproven(
     packets: Vec<[u8; min_identity::TRUNCATED_HASH_LEN]>,
     need: usize,
 ) {
-    let recorded = push.pairs.proofs.record(
-        dest_hash,
-        min_identity::full_hash(signed_lxmf),
-        packets,
+    let key = min_identity::full_hash(signed_lxmf);
+    debug!(
+        dest = %hex::encode(dest_hash),
+        key = %hex::encode(&key[..8]),
+        packets = ?packets.iter().map(hex::encode).collect::<Vec<_>>(),
         need,
-        tokio::time::Instant::now(),
+        "TASK-475: sent under the pair, waits for its proof"
     );
+    let recorded =
+        push.pairs
+            .proofs
+            .record(dest_hash, key, packets, need, tokio::time::Instant::now());
     if let Some(sink) = events_tx {
         sink.note_unproven(&recorded, push.pairs.proofs.bytes());
     }
@@ -66,7 +71,13 @@ pub(super) fn prove_unproven(
         debug!(peer = %hex::encode(peer), "TASK-170: a proof not by its peer — ignored");
         return;
     }
-    state.pairs.proofs.on_proof(&proof.packet_hash);
+    let proved = state.pairs.proofs.on_proof(&proof.packet_hash);
+    debug!(
+        peer = %hex::encode(peer),
+        packet = %hex::encode(proof.packet_hash),
+        proved,
+        "TASK-475: proof of a packet under the pair"
+    );
     if let Some(sink) = events_tx {
         sink.set_unproven_bytes(state.pairs.proofs.bytes());
     }
@@ -146,6 +157,17 @@ pub(super) async fn drive_proof_wait<T: Transport>(
             lost = dead.lost,
             "TASK-170: the pair is dead, dropped; its messages go again"
         );
+        for taken in &dead.taken {
+            debug!(
+                dest = %hex::encode(dead.peer),
+                key = %hex::encode(&taken.key[..8]),
+                packets = ?taken.packets.iter().map(hex::encode).collect::<Vec<_>>(),
+                sent_ago_ms = taken.sent_ago.as_millis(),
+                life_ago_ms = ?taken.life_ago.map(|d| d.as_millis()),
+                judged = taken.judged,
+                "TASK-475: taken by the dead pair"
+            );
+        }
         if dead.resend.is_empty() {
             continue;
         }
