@@ -36,12 +36,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import org.min.android.store.InterfaceStore
@@ -265,19 +267,18 @@ internal fun SegmentRow(
     selected: Int,
     onSelect: (Int) -> Unit,
 ) {
-    Row(
+    TitleBesideOrAbove(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        title = {
+            Text(
+                title,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        },
     ) {
-        Text(
-            title,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-        )
         // TASK-190: segments are radio buttons; the 3 dp inset lives inside each
         // one, so the touch target spans the full 48 dp height of the strip.
         Row(
@@ -305,6 +306,45 @@ internal fun SegmentRow(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * TASK-453: [title] stands beside [control] while it fits there on one line,
+ * and above it otherwise. With a weighted title the control took its full width
+ * first, and on a narrow screen with a large font the title broke inside a word
+ * («wallpape / r», Russian one letter per line). Two lines beside the strip read
+ * worse than one above it, so the test is the whole title, not its longest word.
+ */
+@Composable
+private fun TitleBesideOrAbove(
+    modifier: Modifier = Modifier,
+    title: @Composable () -> Unit,
+    control: @Composable () -> Unit,
+) {
+    Layout(contents = listOf(title, control), modifier = modifier) { (titles, controls), constraints ->
+        val titleItem = titles.single()
+        val controlItem = controls.single()
+        val width = constraints.maxWidth
+        val gap = 12.dp.roundToPx()
+        val controlWidth = controlItem.maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(width)
+        if (titleItem.maxIntrinsicWidth(Constraints.Infinity) + gap + controlWidth <= width) {
+            val controlPlaced = controlItem.measure(Constraints(maxWidth = controlWidth))
+            val titlePlaced = titleItem.measure(Constraints(maxWidth = width - gap - controlPlaced.width))
+            val height = maxOf(titlePlaced.height, controlPlaced.height)
+            layout(width, height) {
+                titlePlaced.place(0, (height - titlePlaced.height) / 2)
+                controlPlaced.place(width - controlPlaced.width, (height - controlPlaced.height) / 2)
+            }
+        } else {
+            val titlePlaced = titleItem.measure(Constraints(maxWidth = width))
+            val controlPlaced = controlItem.measure(Constraints(maxWidth = width))
+            val below = titlePlaced.height + 8.dp.roundToPx()
+            layout(width, below + controlPlaced.height) {
+                titlePlaced.place(0, 0)
+                controlPlaced.place(0, below)
             }
         }
     }

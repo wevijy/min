@@ -22,8 +22,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * TASK-453: settings rows cut both lines to one with an ellipsis, so the
- * explanation under a setting could not be read. The subtitle now wraps,
- * the title takes up to two lines, and a row that needs one line by meaning
+ * explanation under a setting could not be read. The subtitle and the title
+ * now wrap, and a row that needs one line by meaning
  * (a hash) asks for it explicitly.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -68,9 +68,11 @@ class MinRowWrapTest {
     }
 
     @Test
-    fun a_long_title_takes_two_lines_at_most() {
+    fun a_long_title_wraps_and_is_not_cut() {
         row()
-        assertEquals(2, layoutOf(longTitle).lineCount)
+        val title = layoutOf(longTitle)
+        assertTrue("title took ${title.lineCount} line(s)", title.lineCount > 2)
+        assertFalse("title is ellipsized", title.isLineEllipsized(title.lineCount - 1))
     }
 
     @Test

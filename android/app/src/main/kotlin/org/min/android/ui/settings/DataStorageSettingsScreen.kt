@@ -36,7 +36,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.min.android.MinApp
 import org.min.android.R
@@ -330,7 +333,7 @@ internal fun ChoiceRow(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        Row(
+        ChoiceStrip(
             modifier = Modifier
                 .padding(top = 8.dp)
                 .fillMaxWidth()
@@ -342,7 +345,6 @@ internal fun ChoiceRow(
                 val active = i == selected
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .heightIn(min = MinDimens.touchTarget)
                         .selectable(
                             selected = active,
@@ -360,10 +362,42 @@ internal fun ChoiceRow(
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.minColors.text2,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * TASK-453: the segments of [ChoiceRow] in one row. Each gets the width of its
+ * longest word and the rest is shared equally, so a strip whose labels fit
+ * looks as with equal weights, while a long label («Кроме BLE», «Никогда» in
+ * Russian at font 1.3) takes a second line between words instead of being
+ * clipped or split. All segments take the height of the tallest, so every
+ * selection paints the same height.
+ */
+@Composable
+private fun ChoiceStrip(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { segments, constraints ->
+        val width = constraints.maxWidth
+        val words = segments.map { it.minIntrinsicWidth(Constraints.Infinity) }
+        val spare = width - words.sum()
+        val widths = if (spare >= 0) {
+            words.map { it + spare / segments.size }
+        } else {
+            // Not even the longest words fit: equal shares, as before.
+            List(segments.size) { width / segments.size }
+        }
+        val height = segments.indices.maxOf { segments[it].minIntrinsicHeight(widths[it]) }
+        val placed = segments.mapIndexed { i, segment ->
+            segment.measure(Constraints.fixed(widths[i], height))
+        }
+        layout(width, height) {
+            var x = 0
+            placed.forEach { it.place(x, 0); x += it.width }
         }
     }
 }
