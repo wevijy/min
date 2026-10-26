@@ -173,6 +173,14 @@ class MinService : Service() {
     // transports the previous one left.
     private val shadeMutex = Mutex()
 
+    /**
+     * TASK-471: the last notification button was refused because the key
+     * was locked; the notification says to open Min until Min starts the
+     * service again or a later tap applies.
+     */
+    @Volatile
+    private var shadeKeyLocked = false
+
     /** FT-net4 bug-3: a guard against duplicate reapply on a series of actionless intents. */
     @Volatile
     private var transportArmed = false
@@ -693,6 +701,10 @@ class MinService : Service() {
         // TASK-464: a null intent is a sticky restart after a kill.
         Timber.i("MinService start %s id=%d flags=%d revived=%b identity=%b", startKind(intent), startId, flags, revived, identity != null)
         if (revived) revive()
+        if (shadeKeyLocked && startKind(intent) != StartKind.SHADE) {
+            shadeKeyLocked = false
+            updateNotification()
+        }
         when (intent?.action) {
             ACTION_START_LISTEN -> {
                 val addr = intent.getStringExtra(EXTRA_ADDR) ?: DEFAULT_LISTEN
@@ -956,6 +968,7 @@ class MinService : Service() {
     }
 
     private fun notifText(): String = when {
+        shadeKeyLocked -> getString(R.string.svc_shade_locked)
         reconnecting -> getString(R.string.svc_reconnecting)
         peers.size == 0 -> getString(R.string.svc_notif_idle)
         else -> getString(R.string.svc_peers, peers.size)
@@ -1051,27 +1064,57 @@ class MinService : Service() {
      * [TransportActions.setTransport] sends — the other transport and the
      * TCP nodes stay — persisted and applied as [ACTION_SET_TRANSPORT] does.
      * Wi-Fi without an interface is refused as there: nothing changes.
+     * TASK-471: so is a tap while the device key is locked ([ShadeToggle]).
      */
     private fun toggleFromShade(identity: String, wifiTap: Boolean) {
         scope.launchFfi("shadeTransport") {
             shadeMutex.withLock {
                 val app = MinApp.from(this)
-                val (wifi, ble) = shadeToggle(wifiTap, app.wifiOn, app.bleOn)
-                val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
-                val device = if (wifi) pickWifiInterface() else null
-                Timber.i("shade transport wifi=%b ble=%b", wifi, ble)
-                if (wifi && device == null) {
-                    Timber.w("shade transport: no Wi-Fi interface, nothing changed")
-                    return@withLock
+                // TASK-471: a lock that comes during the tap (Min sent to the
+                // background) waits for it, so an apply the probe let through
+                // does not stop the node and then find the key gone.
+                val hold = app.dekHold.acquire(SHADE_DEK_HOLD_MS)
+                try {
+                    val outcome = ShadeToggle(
+                        persisted = { app.wifiOn to app.bleOn },
+                        wifiInterface = { pickWifiInterface() },
+                        keyLocked = { keyLocked(identity) },
+                        persist = { wifi, ble ->
+                            Timber.i("shade transport wifi=%b ble=%b", wifi, ble)
+                            app.wifiOn = wifi
+                            app.bleOn = ble
+                            shadeKeyLocked = false
+                            ShadeTransport.applied.tryEmit(ShadeTransport.Applied(wifi, ble))
+                            updateNotification()
+                        },
+                        apply = { wifi, ble, device ->
+                            val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
+                            applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                        },
+                    ).tap(wifiTap)
+                    when (outcome) {
+                        ShadeOutcome.APPLIED -> Unit
+                        ShadeOutcome.NO_WIFI_INTERFACE ->
+                            Timber.w("shade transport: no Wi-Fi interface, nothing changed")
+                        ShadeOutcome.KEY_LOCKED -> {
+                            Timber.w("shade transport refused: key locked, transports kept")
+                            shadeKeyLocked = true
+                            updateNotification()
+                        }
+                    }
+                } finally {
+                    hold.release()
                 }
-                app.wifiOn = wifi
-                app.bleOn = ble
-                ShadeTransport.applied.tryEmit(ShadeTransport.Applied(wifi, ble))
-                updateNotification()
-                applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
             }
         }
     }
+
+    /**
+     * TASK-471: the device key is locked, so a node start would be refused.
+     * Asked of the store the start opens, read-only.
+     */
+    private fun keyLocked(identity: String): Boolean =
+        runCatching { nodeApi.rollbackAnchor(identity) }.exceptionOrNull() is FfiException.DekLocked
 
     companion object {
         private const val MAX_RECONNECT = 5
@@ -1084,6 +1127,9 @@ class MinService : Service() {
 
         /** TASK-464: the most a transport start waits for the journal to open. */
         private const val JOURNAL_WAIT_MS = 3_000L
+
+        /** TASK-471: the most a shade tap holds the device key open against a lock. */
+        private const val SHADE_DEK_HOLD_MS = 15_000L
 
         /** TASK-464: what started the service, as a journal label. */
         internal enum class StartKind { STICKY_RESTART, LISTEN, CLIENT, BLE, SET_TRANSPORT, SHADE, STOP, REAPPLY }
