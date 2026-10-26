@@ -113,6 +113,9 @@ fun VerifyScreen(
                                 .padding(vertical = 18.dp, horizontal = 12.dp),
                         )
                     }
+                    // TASK-470: which node the contact is, comparable with the CLI.
+                    Spacer(Modifier.height(12.dp))
+                    VerifyAddresses(peerHashHex = peerHashHex, ownHashHex = s.ownDestHashHex)
                     Spacer(Modifier.height(20.dp))
                     Text(
                         stringResource(R.string.verify_qr_hint),

@@ -187,6 +187,7 @@
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
     <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
+    <string name="net_wifi_vpn_hint">Включён VPN — из-за него Min не находит соседей по Wi-Fi. Откройте приложение VPN (им бывает и блокировщик рекламы) и исключите в нём Min из списка приложений.</string>
 
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>
@@ -232,6 +233,7 @@
     <string name="svc_notif_idle">Ожидание подключения</string>
     <string name="svc_peers">Рядом: %1$d</string>
     <string name="svc_reconnecting">Переподключение…</string>
+    <string name="svc_shade_locked">Откройте Min, чтобы переключить</string>
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
     <string name="perm_notif_rationale">Min работает как фоновый узел mesh-сети. Уведомление обязательно, чтобы доставка сообщений не прерывалась в фоне.</string>
@@ -755,6 +757,8 @@
     <string name="verify_qr_hint">Ваша карточка — при встрече пусть собеседник откроет «Рядом» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (это подтвердит контакт автоматически):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
+    <string name="verify_peer_address">Адрес контакта</string>
+    <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>

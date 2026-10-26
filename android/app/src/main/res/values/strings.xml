@@ -187,6 +187,7 @@
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
+    <string name="net_wifi_vpn_hint">A VPN is on, and it keeps Min from finding people nearby over Wi-Fi. Open the VPN app (an ad blocker can be one too) and exclude Min in its list of apps.</string>
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>
@@ -232,6 +233,7 @@
     <string name="svc_notif_idle">Waiting for connection</string>
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_reconnecting">Reconnecting…</string>
+    <string name="svc_shade_locked">Open Min to switch</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
 
@@ -744,6 +746,8 @@
     <string name="verify_qr_hint">Your contact card — when you meet, have the other person film it from Nearby → Add contact → Scan and hold until all frames are collected (this confirms the contact automatically):</string>
     <string name="verify_mark_verified">Mark as verified</string>
     <string name="verify_mark_verified_sub">After you have compared the number by hand</string>
+    <string name="verify_peer_address">Contact\'s address</string>
+    <string name="verify_own_address">Your address</string>
     <string name="msg_status_stored_on_node">On a node, not picked up yet</string>
     <string name="pq_core_only">Key still arriving — will work once we meet</string>
     <string name="pq_unknown">This address is unknown yet — waiting for it to show up on the network</string>
