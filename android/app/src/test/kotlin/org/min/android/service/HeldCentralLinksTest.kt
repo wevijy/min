@@ -7,10 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * TASK-472: a second connection from a central the GATT server already holds
- * must not take the held link down. Android names both connections by the same
- * device address; [HeldCentralLinks] tells them apart by the signs a new
- * connection makes. The phone's journal of 2026-10-26 (`phone-diag-5.log`,
+ * TASK-472: a second handshake from a central the GATT server already holds
+ * must not take the held link down; a disconnect does (review of `9dee951d`).
+ * Android names both connections by the same device address; [HeldCentralLinks]
+ * tells them apart by the signs a new connection makes. The phone's journal of 2026-10-26 (`phone-diag-5.log`,
  * phone ms) is replayed where it has the numbers.
  */
 class HeldCentralLinksTest {
@@ -23,6 +23,37 @@ class HeldCentralLinksTest {
     }
 
     private fun heldAt(nowMs: Long) = HeldCentralLinks(QUIET).also { it.onAuthenticated(PC, nowMs) }
+
+    /** `STATE_DISCONNECTED` on [addr], as `BleRadioManager` handles it. */
+    private fun HeldCentralLinks.disconnect(addr: String) = forget(addr)
+
+    /**
+     * Review of `9dee951d`, finding 1 (fail-open): connect, MTU and Identity read come
+     * from anyone who can use the central's address, so they must not keep an `Authed`
+     * link through a disconnect.
+     */
+    @Test
+    fun no_unauthenticated_sign_keeps_a_link_through_a_disconnect() {
+        val links = heldAt(T0)
+        links.onInbound(PC, T0 + 500)
+        assertTrue("control: the MTU exchange marked a second connection", links.onConnectionSign(PC))
+        links.disconnect(PC)
+        assertFalse("held after a disconnect", links.holds(PC))
+    }
+
+    /** Review of `9dee951d`, finding 2: inbound bytes after a disconnect must not renew trust. */
+    @Test
+    fun inbound_after_a_disconnect_does_not_renew_the_trust_window() {
+        val links = heldAt(T0)
+        links.onRehandshake(PC, T0 + 500)
+        links.disconnect(PC)
+        links.onInbound(PC, T0 + 2_000)
+        assertEquals(
+            "a challenge after the disconnect and the bytes",
+            HeldCentralLinks.Rehandshake.DROP_HELD,
+            links.onRehandshake(PC, T0 + 2_500),
+        )
+    }
 
     /** 08:25:15 UTC: authenticated 55300233, MTU 55498057, Identity read 55499566, challenge 55500204. */
     @Test
@@ -44,43 +75,6 @@ class HeldCentralLinksTest {
         assertEquals(HeldCentralLinks.Rehandshake.DROP_HELD, links.onRehandshake(PC, T0 + 1 + QUIET))
     }
 
-    /** 08:16:11 UTC: the second connection died (`0x08`) and its disconnect dropped the held link. */
-    @Test
-    fun the_second_connections_disconnect_keeps_the_held_link() {
-        val links = heldAt(T0)
-        links.onConnectionSign(PC)
-        assertEquals(
-            "the first disconnect after a second connection",
-            HeldCentralLinks.Gone.SECOND_CONNECTION,
-            links.onDisconnected(PC, T0 + 1_000),
-        )
-        assertTrue("still held", links.holds(PC))
-        assertEquals(
-            "the next one, with no second connection, is the held link's",
-            HeldCentralLinks.Gone.HELD_LINK,
-            links.onDisconnected(PC, T0 + 2_000),
-        )
-    }
-
-    @Test
-    fun a_disconnect_with_no_second_connection_ends_the_held_link() {
-        assertEquals(HeldCentralLinks.Gone.HELD_LINK, heldAt(T0).onDisconnected(PC, T0 + 1))
-    }
-
-    @Test
-    fun the_refused_second_connections_disconnect_is_its_own() {
-        val links = heldAt(T0)
-        assertEquals(HeldCentralLinks.Rehandshake.KEEP_HELD, links.onRehandshake(PC, T0 + 1_000))
-        assertEquals(HeldCentralLinks.Gone.SECOND_CONNECTION, links.onDisconnected(PC, T0 + 3_600))
-    }
-
-    @Test
-    fun a_quiet_held_link_goes_with_the_disconnect() {
-        val links = heldAt(T0)
-        links.onConnectionSign(PC)
-        assertEquals(HeldCentralLinks.Gone.HELD_LINK, links.onDisconnected(PC, T0 + QUIET))
-    }
-
     /** Today the second connection's 24-byte label went to the core as the held peer's data. */
     @Test
     fun the_second_connections_label_is_not_data() {
@@ -92,22 +86,9 @@ class HeldCentralLinksTest {
     }
 
     @Test
-    fun the_held_link_must_carry_data_after_an_ambiguous_disconnect() {
-        val links = heldAt(T0)
-        links.onConnectionSign(PC)
-        val at = T0 + 1_000
-        links.onDisconnected(PC, at)
-        assertTrue("no data since: the held link is dropped when the wait ends", links.silentSince(PC, at))
-        assertTrue("data on the held link ends the wait", links.onInbound(PC, at + 5_000))
-        assertFalse(links.silentSince(PC, at))
-        assertFalse("only once", links.onInbound(PC, at + 6_000))
-    }
-
-    @Test
     fun an_address_not_held_marks_nothing() {
         val links = heldAt(T0)
         assertFalse("a first connection's MTU exchange", links.onConnectionSign(OTHER))
-        assertEquals(HeldCentralLinks.Gone.HELD_LINK, links.onDisconnected(OTHER, T0))
         links.forget(PC)
         assertFalse("a forgotten link", links.onConnectionSign(PC))
     }

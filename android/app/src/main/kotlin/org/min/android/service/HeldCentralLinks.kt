@@ -20,14 +20,20 @@ package org.min.android.service
  * ATT allows once per connection (the other 1115 MTU lines each follow a
  * `STATE_CONNECTED`), then reads the Identity char and writes its RX label — signs
  * a held link never gives again
- * ([onConnectionSign], [takeSecondLabel]). A disconnect carries no such sign, so
- * one that follows a second connection is taken as the second connection's only
- * while the held link's data still flows ([quietMs]), and the held link then has
- * to carry data again within [quietMs] or it is dropped ([silentSince]).
- * Whether Android still delivers the held connection's traffic after a disconnect
- * of the same device is UNCONFIRMED: after the one of 08:16:11 the next connection
- * came with a `STATE_CONNECTED`, as if the stack had let the device go. The wait
- * bounds the cost if it did: a link reported up for at most [quietMs] too long.
+ * ([onConnectionSign], [takeSecondLabel]). Those signs only ever refuse or drop
+ * something; none keeps a link. Only the held link's own traffic, which reaches
+ * [onInbound] once its address is `Authed`, keeps it through a second handshake
+ * ([onRehandshake]).
+ *
+ * A disconnect always ends the held link (the radio calls [forget]): review of
+ * `9dee951d`. The signs above come from anyone who can use the central's address,
+ * so taking a disconnect as the second connection's would leave the address
+ * `Authed` for whoever comes next, against the rule of `43aea393` (see
+ * `followBluetoothState`): no address reaches ingest again without a new challenge.
+ * A probation that refuses ingest until a new proof buys nothing either: the
+ * desktop central never re-handshakes a live link (`min-transport` `ble/central.rs`,
+ * the data loop after `PeerConnected`), so the held link would carry nothing until
+ * it reconnects anyway.
  *
  * Thread-safe: GATT callbacks arrive on binder threads.
  */
@@ -36,13 +42,9 @@ internal class HeldCentralLinks(private val quietMs: Long) {
     /** What a second handshake from a held central does to the held link. */
     enum class Rehandshake { KEEP_HELD, DROP_HELD }
 
-    /** Whose end a disconnect of a held central's address is taken as. */
-    enum class Gone { SECOND_CONNECTION, HELD_LINK }
-
     private class Held(var lastInboundMs: Long) {
         var second = false
         var secondLabelTaken = false
-        var probationSinceMs: Long? = null
     }
 
     private val held = HashMap<String, Held>()
@@ -78,20 +80,16 @@ internal class HeldCentralLinks(private val quietMs: Long) {
         return true
     }
 
-    /** Data from [addr] reached the core; `true` when it ends the wait begun by an ambiguous disconnect. */
+    /** Data from the `Authed` [addr] reached the core at [nowMs]. */
     @Synchronized
-    fun onInbound(addr: String, nowMs: Long): Boolean {
-        val link = held[addr] ?: return false
-        link.lastInboundMs = nowMs
-        val waited = link.probationSinceMs != null
-        link.probationSinceMs = null
-        return waited
+    fun onInbound(addr: String, nowMs: Long) {
+        held[addr]?.lastInboundMs = nowMs
     }
 
     /**
      * A challenge on [addr] while its link is `Authed`: a second connection's. The held
-     * link stays while its data flows, and that connection's end is then its own; a
-     * held link quiet for [quietMs] gives way, as before TASK-472.
+     * link stays while its data flows; a held link quiet for [quietMs] gives way, as
+     * before TASK-472. The second connection's end then ends the held link too.
      */
     @Synchronized
     fun onRehandshake(addr: String, nowMs: Long): Rehandshake {
@@ -101,24 +99,7 @@ internal class HeldCentralLinks(private val quietMs: Long) {
         return Rehandshake.KEEP_HELD
     }
 
-    /**
-     * `STATE_DISCONNECTED` for [addr]: the second connection's while one is up and the
-     * held link's data flows; the held link then waits for data ([silentSince]).
-     */
-    @Synchronized
-    fun onDisconnected(addr: String, nowMs: Long): Gone {
-        val link = held[addr] ?: return Gone.HELD_LINK
-        if (!link.second || !flows(link, nowMs)) return Gone.HELD_LINK
-        link.second = false
-        link.secondLabelTaken = false
-        link.probationSinceMs = nowMs
-        return Gone.SECOND_CONNECTION
-    }
-
-    /** Whether [addr] still waits, with no data since, on the ambiguous disconnect of [sinceMs]. */
-    @Synchronized
-    fun silentSince(addr: String, sinceMs: Long): Boolean = held[addr]?.probationSinceMs == sinceMs
-
+    /** The link on [addr] is gone: disconnected or dropped. */
     @Synchronized
     fun forget(addr: String) {
         held.remove(addr)

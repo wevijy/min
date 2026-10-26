@@ -521,19 +521,8 @@ class BleRadioManager(
                     serverQueues.put(device.address, newQueue())?.close()
                 }
             }
-            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                val now = SystemClock.elapsedRealtime()
-                when (heldLinks.onDisconnected(device.address, now)) {
-                    HeldCentralLinks.Gone.HELD_LINK -> serverLinkGone(device)
-                    HeldCentralLinks.Gone.SECOND_CONNECTION -> {
-                        Timber.i(
-                            "BLE peripheral: disconnect taken as the second connection's, held link kept addr=%s",
-                            pseud(device.address),
-                        )
-                        awaitHeldLinkData(device, now)
-                    }
-                }
-            }
+            // TASK-472 review: every disconnect ends the held link, a second connection or not.
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) serverLinkGone(device)
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
@@ -736,9 +725,7 @@ class BleRadioManager(
             // SEC-BLE gate: while the FSM is not Authed — drop the data.
             when (val d = auth.peripheralOnDataChunk(device.address)) {
                 is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
-                    if (heldLinks.onInbound(device.address, SystemClock.elapsedRealtime())) {
-                        Timber.i("BLE peripheral: held link carries data again addr=%s", pseud(device.address))
-                    }
+                    heldLinks.onInbound(device.address, SystemClock.elapsedRealtime())
                     scope.launch {
                         runCatching { nodeApi.ingestBleChunk(d.peerId, value) }
                             .onFailure { Timber.w(it, "BLE peripheral: ingestBleChunk failed") }
@@ -938,22 +925,6 @@ class BleRadioManager(
     private fun secondConnectionSeen(device: BluetoothDevice, sign: String) {
         if (heldLinks.onConnectionSign(device.address)) {
             Timber.i("BLE peripheral: second connection from a held central addr=%s sign=%s", pseud(device.address), sign)
-        }
-    }
-
-    /**
-     * TASK-472: a disconnect was taken as a second connection's; the held link must
-     * carry data within [HELD_LINK_QUIET_MS], or it went down with that disconnect.
-     */
-    private fun awaitHeldLinkData(device: BluetoothDevice, sinceMs: Long) {
-        scope.launch {
-            delay(HELD_LINK_QUIET_MS)
-            if (!heldLinks.silentSince(device.address, sinceMs)) return@launch
-            Timber.w(
-                "BLE peripheral: held link silent %d ms after an ambiguous disconnect — drop addr=%s",
-                HELD_LINK_QUIET_MS, pseud(device.address),
-            )
-            dropServerLink(device)
         }
     }
 
