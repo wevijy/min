@@ -16,12 +16,14 @@
         android:maxLines="1"
         android:textAppearance="@style/TextAppearance.Compat.Notification.Title" />
 
+    <!-- TASK-480: two lines, so a reason why a button did not take reads
+         whole once expanded; the collapsed row has room for one. -->
     <TextView
         android:id="@+id/notif_text"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:ellipsize="end"
-        android:maxLines="1"
+        android:maxLines="2"
         android:textAppearance="@style/TextAppearance.Compat.Notification" />
 
     <!-- No negative start margin to line the first glyph up with the text:

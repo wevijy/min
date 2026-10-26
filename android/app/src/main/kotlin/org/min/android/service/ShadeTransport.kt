@@ -80,6 +80,20 @@ fun shadeToggle(wifi: Boolean, wifiOn: Boolean, bleOn: Boolean): Pair<Boolean, B
 fun shadeLabel(context: Context, button: ShadeButton): String =
     context.getString(button.name) + context.getString(R.string.nearby_pill_separator) + context.getString(button.state)
 
+/**
+ * The service notification's line. TASK-471 / TASK-480: a refused or failed
+ * notification-button tap says why ([refusal], see [shadeRefusalText]) until
+ * a later tap applies or Min is opened; otherwise the link state.
+ */
+internal fun serviceNoticeLine(context: Context, refusal: ShadeOutcome?, reconnecting: Boolean, peers: Int): String {
+    shadeRefusalText(refusal)?.let { return context.getString(it) }
+    return when {
+        reconnecting -> context.getString(R.string.svc_reconnecting)
+        peers == 0 -> context.getString(R.string.svc_notif_idle)
+        else -> context.getString(R.string.svc_peers, peers)
+    }
+}
+
 /** TASK-456: the notification's [layout] (collapsed or expanded) filled from [notice]. */
 internal fun shadeViews(
     context: Context,

@@ -234,6 +234,8 @@
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_shade_locked">Open Min to switch</string>
+    <string name="svc_shade_wifi_failed">Wi-Fi did not turn on: the phone is not connected to a Wi-Fi network</string>
+    <string name="svc_shade_start_failed">Did not turn on. Open Min and try again</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
 

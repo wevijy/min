@@ -135,4 +135,23 @@ class ShadeTransportTest {
         assertEquals("Bluetooth ·\u00A0вкл", root.findViewById<ImageButton>(R.id.notif_ble).contentDescription)
         assertEquals("Остановить", root.findViewById<ImageButton>(R.id.notif_stop).contentDescription)
     }
+
+    /**
+     * TASK-480: after a failed tap the notification line says why in plain
+     * words, not the FFI message, until a tap applies.
+     */
+    @Test
+    @Config(qualifiers = "ru")
+    fun a_failed_tap_puts_its_reason_in_the_notification() {
+        assertEquals(
+            "Wi-Fi не включился: телефон не подключён к сети Wi-Fi",
+            serviceNoticeLine(context, ShadeOutcome.WIFI_FAILED, reconnecting = false, peers = 2),
+        )
+        assertEquals(
+            "Не включилось. Откройте Min и попробуйте ещё раз",
+            serviceNoticeLine(context, ShadeOutcome.START_FAILED, reconnecting = false, peers = 2),
+        )
+        assertEquals("Рядом: 2", serviceNoticeLine(context, null, reconnecting = false, peers = 2))
+        assertEquals("Рядом: 2", serviceNoticeLine(context, ShadeOutcome.APPLIED, reconnecting = false, peers = 2))
+    }
 }

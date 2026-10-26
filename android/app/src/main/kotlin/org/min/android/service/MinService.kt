@@ -190,10 +190,12 @@ class MinService : Service() {
     /**
      * TASK-471: the last notification button was refused because the key
      * was locked; the notification says to open Min until Min starts the
-     * service again or a later tap applies.
+     * service again or a later tap applies. TASK-480: or its apply failed,
+     * and the notification says why ([serviceNoticeLine]). `null` when the
+     * last tap took.
      */
     @Volatile
-    private var shadeKeyLocked = false
+    private var shadeRefusal: ShadeOutcome? = null
 
     /** FT-net4 bug-3: a guard against duplicate reapply on a series of actionless intents. */
     @Volatile
@@ -776,8 +778,8 @@ class MinService : Service() {
         // TASK-464: a null intent is a sticky restart after a kill.
         Timber.i("MinService start %s id=%d flags=%d revived=%b identity=%b", startKind(intent), startId, flags, revived, identity != null)
         if (revived) revive()
-        if (shadeKeyLocked && startKind(intent) != StartKind.SHADE) {
-            shadeKeyLocked = false
+        if (shadeRefusal != null && startKind(intent) != StartKind.SHADE) {
+            shadeRefusal = null
             updateNotification()
         }
         when (intent?.action) {
@@ -1042,12 +1044,7 @@ class MinService : Service() {
             ?.name
     }
 
-    private fun notifText(): String = when {
-        shadeKeyLocked -> getString(R.string.svc_shade_locked)
-        reconnecting -> getString(R.string.svc_reconnecting)
-        peers.size == 0 -> getString(R.string.svc_notif_idle)
-        else -> getString(R.string.svc_peers, peers.size)
-    }
+    private fun notifText(): String = serviceNoticeLine(this, shadeRefusal, reconnecting, peers.size)
 
     /**
      * TASK-456: the notification as it should read now — the text and the
@@ -1141,6 +1138,8 @@ class MinService : Service() {
      * Wi-Fi without an interface is refused as there: nothing changes.
      * TASK-471: so is a tap while the device key is locked ([ShadeToggle]),
      * TASK-477: unless the running node switches to the new set.
+     * TASK-480: an apply that fails puts the buttons back to what runs, and
+     * the notification says why.
      */
     private fun toggleFromShade(identity: String, wifiTap: Boolean) {
         scope.launchFfi("shadeTransport") {
@@ -1164,7 +1163,7 @@ class MinService : Service() {
                             Timber.i("shade transport wifi=%b ble=%b", wifi, ble)
                             app.wifiOn = wifi
                             app.bleOn = ble
-                            shadeKeyLocked = false
+                            shadeRefusal = null
                             ShadeTransport.applied.tryEmit(ShadeTransport.Applied(wifi, ble))
                             updateNotification()
                         },
@@ -1172,16 +1171,22 @@ class MinService : Service() {
                             val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
                             applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
                         },
+                        // TASK-480: what a failed apply leaves running, for the rollback.
+                        running = { runningTransport()?.set?.let { it.wifi to it.ble } ?: (false to false) },
                     ).tap(wifiTap)
                     when (outcome) {
                         ShadeOutcome.APPLIED -> Unit
                         ShadeOutcome.NO_WIFI_INTERFACE ->
                             Timber.w("shade transport: no Wi-Fi interface, nothing changed")
-                        ShadeOutcome.KEY_LOCKED -> {
+                        ShadeOutcome.KEY_LOCKED ->
                             Timber.w("shade transport refused: key locked, transports kept")
-                            shadeKeyLocked = true
-                            updateNotification()
-                        }
+                        ShadeOutcome.WIFI_FAILED, ShadeOutcome.START_FAILED ->
+                            Timber.w("shade transport failed (%s), buttons back to what runs", outcome)
+                    }
+                    // TASK-480: the notification says why a tap did not take.
+                    if (outcome != ShadeOutcome.APPLIED) {
+                        shadeRefusal = outcome
+                        updateNotification()
                     }
                 } finally {
                     hold.release()

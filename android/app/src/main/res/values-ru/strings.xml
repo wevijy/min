@@ -234,6 +234,8 @@
     <string name="svc_peers">Рядом: %1$d</string>
     <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_shade_locked">Откройте Min, чтобы переключить</string>
+    <string name="svc_shade_wifi_failed">Wi-Fi не включился: телефон не подключён к сети Wi-Fi</string>
+    <string name="svc_shade_start_failed">Не включилось. Откройте Min и попробуйте ещё раз</string>
     <string name="svc_stop">Остановить</string>
     <string name="svc_channel">Фоновая работа Min</string>
     <string name="perm_notif_rationale">Min работает как фоновый узел mesh-сети. Уведомление обязательно, чтобы доставка сообщений не прерывалась в фоне.</string>
