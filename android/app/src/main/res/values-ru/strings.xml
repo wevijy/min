@@ -757,6 +757,8 @@
     <string name="verify_qr_hint">Ваша карточка — при встрече пусть собеседник откроет «Рядом» → «Добавить контакт» → «Сканировать» и подержит камеру, пока не соберутся все кадры (это подтвердит контакт автоматически):</string>
     <string name="verify_mark_verified">Отметить проверенным</string>
     <string name="verify_mark_verified_sub">После успешной сверки числа вручную</string>
+    <string name="verify_peer_address">Адрес контакта</string>
+    <string name="verify_own_address">Ваш адрес</string>
     <string name="msg_status_stored_on_node">На узле, адресат ещё не забрал</string>
     <!-- ONBOARD-PQ-BOUND-NOT-IN-UI: состояние знакомства, а не связи. -->
     <string name="pq_core_only">Ключ ещё подтягивается — напишет, когда сойдёмся</string>
