@@ -24,6 +24,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
+import android.os.SystemClock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -143,6 +144,9 @@ class BleRadioManager(
     /** TASK-461 review: central links whose pre-claim TX drop is already in the log. */
     private val centralPreClaimDropLogged: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** TASK-472: held central links, against a second connection from the same central. */
+    private val heldLinks = HeldCentralLinks(HELD_LINK_QUIET_MS)
+
     @Volatile
     private var started = false
 
@@ -234,6 +238,7 @@ class BleRadioManager(
         serverPreAuthDrops.clear()
         serverTxDropLogged.clear()
         centralPreClaimDropLogged.clear()
+        heldLinks.clear()
         Timber.i("BLE radio stopped peers_down=%d", down.size)
     }
 
@@ -509,9 +514,26 @@ class BleRadioManager(
                 newState, status, pseud(device.address),
             )
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                serverQueues.put(device.address, newQueue())?.close()
+                // TASK-472: a second connection from a held central keeps the held queue.
+                if (heldLinks.holds(device.address)) {
+                    secondConnectionSeen(device, "connect")
+                } else {
+                    serverQueues.put(device.address, newQueue())?.close()
+                }
             }
-            if (newState == BluetoothProfile.STATE_DISCONNECTED) serverLinkGone(device)
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                val now = SystemClock.elapsedRealtime()
+                when (heldLinks.onDisconnected(device.address, now)) {
+                    HeldCentralLinks.Gone.HELD_LINK -> serverLinkGone(device)
+                    HeldCentralLinks.Gone.SECOND_CONNECTION -> {
+                        Timber.i(
+                            "BLE peripheral: disconnect taken as the second connection's, held link kept addr=%s",
+                            pseud(device.address),
+                        )
+                        awaitHeldLinkData(device, now)
+                    }
+                }
+            }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
@@ -535,6 +557,7 @@ class BleRadioManager(
             // one-off connection label, NOT the node's real identity hash.
             val full = if (characteristic.uuid == IDENTITY_CHAR_UUID) {
                 Timber.i("BLE peripheral: IDENTITY read addr=%s offset=%d", pseud(device.address), offset)
+                if (offset == 0) secondConnectionSeen(device, "identity read")
                 linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
             } else {
                 ByteArray(0)
@@ -612,12 +635,26 @@ class BleRadioManager(
                             sendAuthResponse(device, outcome.payload)
                             armProofTimeout(device)
                         }
-                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> WriteReply(handshakeWriteStatus(false)) {
-                            Timber.w(
-                                "BLE peripheral: challenge rejected addr=%s reason=%s state=%s",
-                                pseud(device.address), outcome.reason, outcome.state,
-                            )
-                            dropServerLink(device)
+                        is BleChallengeStateMachine.ChallengeOutcome.Reject -> {
+                            // TASK-472: a challenge on an `Authed` address is a second
+                            // connection's; only that attempt is refused.
+                            val keepHeld = outcome.state == BleChallengeStateMachine.StateName.AUTHED &&
+                                heldLinks.onRehandshake(device.address, SystemClock.elapsedRealtime()) ==
+                                HeldCentralLinks.Rehandshake.KEEP_HELD
+                            WriteReply(handshakeWriteStatus(false)) {
+                                Timber.w(
+                                    "BLE peripheral: challenge rejected addr=%s reason=%s state=%s",
+                                    pseud(device.address), outcome.reason, outcome.state,
+                                )
+                                if (keepHeld) {
+                                    Timber.i(
+                                        "BLE peripheral: second connection refused, held link kept addr=%s",
+                                        pseud(device.address),
+                                    )
+                                } else {
+                                    dropServerLink(device)
+                                }
+                            }
                         }
                     }
                 }
@@ -662,6 +699,11 @@ class BleRadioManager(
          * `--ble-label-order after`), otherwise data, which passes only once `Authed`.
          */
         private fun onRxWrite(device: BluetoothDevice, value: ByteArray) {
+            // TASK-472: a second connection's label would be fed to the held peer as data.
+            if (value.size == ID_LEN && heldLinks.takeSecondLabel(device.address)) {
+                Timber.i("BLE peripheral: second connection's RX label not taken as data addr=%s", pseud(device.address))
+                return
+            }
             val label = if (value.size == ID_LEN) {
                 linkLabel(device.address, ::mintLinkLabel, serverLabelByAddr)
             } else {
@@ -694,6 +736,9 @@ class BleRadioManager(
             // SEC-BLE gate: while the FSM is not Authed — drop the data.
             when (val d = auth.peripheralOnDataChunk(device.address)) {
                 is BleChallengeStateMachine.PeripheralIngestDecision.Forward -> {
+                    if (heldLinks.onInbound(device.address, SystemClock.elapsedRealtime())) {
+                        Timber.i("BLE peripheral: held link carries data again addr=%s", pseud(device.address))
+                    }
                     scope.launch {
                         runCatching { nodeApi.ingestBleChunk(d.peerId, value) }
                             .onFailure { Timber.w(it, "BLE peripheral: ingestBleChunk failed") }
@@ -780,6 +825,8 @@ class BleRadioManager(
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
             Timber.i("BLE peripheral: MTU mtu=%d addr=%s", mtu, pseud(device.address))
+            // TASK-472: ATT exchanges the MTU once per connection.
+            secondConnectionSeen(device, "mtu")
             serverMtu[device.address] = mtu
         }
     }
@@ -853,6 +900,7 @@ class BleRadioManager(
             return
         }
         registerAuthedServerPeer(peer.toHex(), device, serverDeviceById)
+        heldLinks.onAuthenticated(device.address, SystemClock.elapsedRealtime())
         Timber.i(
             "BLE peripheral: central authenticated addr=%s mtu=%d label_seen=%b tx_sub=%b",
             pseud(device.address), negotiatedMtu(device), auth.peripheralLabelSeen(device.address),
@@ -886,6 +934,29 @@ class BleRadioManager(
         }
     }
 
+    /** TASK-472: a sign of a new connection from [device]; logged when it marks a second one. */
+    private fun secondConnectionSeen(device: BluetoothDevice, sign: String) {
+        if (heldLinks.onConnectionSign(device.address)) {
+            Timber.i("BLE peripheral: second connection from a held central addr=%s sign=%s", pseud(device.address), sign)
+        }
+    }
+
+    /**
+     * TASK-472: a disconnect was taken as a second connection's; the held link must
+     * carry data within [HELD_LINK_QUIET_MS], or it went down with that disconnect.
+     */
+    private fun awaitHeldLinkData(device: BluetoothDevice, sinceMs: Long) {
+        scope.launch {
+            delay(HELD_LINK_QUIET_MS)
+            if (!heldLinks.silentSince(device.address, sinceMs)) return@launch
+            Timber.w(
+                "BLE peripheral: held link silent %d ms after an ambiguous disconnect — drop addr=%s",
+                HELD_LINK_QUIET_MS, pseud(device.address),
+            )
+            dropServerLink(device)
+        }
+    }
+
     /** [dropServerLink], if [queue] is still this link's (a closed, removed queue means it is gone). */
     private fun dropServerLinkOf(device: BluetoothDevice, queue: GattOpQueue) {
         if (serverQueues[device.address] === queue) dropServerLink(device)
@@ -906,6 +977,7 @@ class BleRadioManager(
     /** Forget a server-side link. Idempotent: a second call finds nothing to report. */
     private fun serverLinkGone(device: BluetoothDevice) {
         val addr = device.address
+        heldLinks.forget(addr)
         serverQueues.remove(addr)?.close()
         serverProofTimeouts.remove(addr)?.cancel()
         serverTxDropLogged.remove(addr)
@@ -1542,6 +1614,15 @@ class BleRadioManager(
          * itself follows the response within a connection interval or two.
          */
         const val PROOF_TIMEOUT_MS = 15_000L
+
+        /**
+         * TASK-472: how long a held central link may carry no data and still count as
+         * up when a second connection from its central shows up. A Min node announces
+         * every 240 s ± 10 %, and the desktop central of 2026-10-26 wrote to the phone
+         * at most 252 s apart on a link (314 gaps, `field-ble-central-{1,2}.log`); two
+         * such gaps, as Nearby's lifetime.
+         */
+        const val HELD_LINK_QUIET_MS = NEARBY_LIFETIME_MS
 
         /** Bytes of a CCCD value (`ENABLE_NOTIFICATION_VALUE`), for the log. */
         private const val CCCD_LEN = 2
