@@ -38,8 +38,8 @@ data class ShadeButton(
     val tap: ShadeTap,
 )
 
-/** TASK-456: what the service notification shows: its text and the transport buttons. */
-internal data class ServiceNotice(val text: String, val buttons: List<ShadeButton>)
+/** TASK-456: what the service notification shows: its title, its text and the transport buttons. */
+internal data class ServiceNotice(val title: String, val text: String, val buttons: List<ShadeButton>)
 
 /**
  * TASK-456: the Wi-Fi and Bluetooth buttons, read off the same model as the
@@ -80,6 +80,36 @@ fun shadeToggle(wifi: Boolean, wifiOn: Boolean, bleOn: Boolean): Pair<Boolean, B
 fun shadeLabel(context: Context, button: ShadeButton): String =
     context.getString(button.name) + context.getString(R.string.nearby_pill_separator) + context.getString(button.state)
 
+/**
+ * TASK-479: the service notification's title. With nothing on ([anyOn]
+ * false: no Wi-Fi, no Bluetooth, no TCP node) the node may run, but Min is
+ * connected to nothing, and the title says that rather than "running".
+ */
+internal fun serviceNoticeTitle(context: Context, anyOn: Boolean): String =
+    context.getString(if (anyOn) R.string.svc_notif_title else R.string.svc_notif_title_off)
+
+/**
+ * The service notification's line. TASK-471 / TASK-480: a refused or failed
+ * notification-button tap says why ([refusal], see [shadeRefusalText]) until
+ * a later tap applies or Min is opened; otherwise the link state, and with
+ * nothing on (TASK-479) what to turn on.
+ */
+internal fun serviceNoticeLine(
+    context: Context,
+    anyOn: Boolean,
+    refusal: ShadeOutcome?,
+    reconnecting: Boolean,
+    peers: Int,
+): String {
+    shadeRefusalText(refusal)?.let { return context.getString(it) }
+    return when {
+        !anyOn -> context.getString(R.string.svc_notif_off)
+        reconnecting -> context.getString(R.string.svc_reconnecting)
+        peers == 0 -> context.getString(R.string.svc_notif_idle)
+        else -> context.getString(R.string.svc_peers, peers)
+    }
+}
+
 /** TASK-456: the notification's [layout] (collapsed or expanded) filled from [notice]. */
 internal fun shadeViews(
     context: Context,
@@ -91,7 +121,7 @@ internal fun shadeViews(
     // Every text from here, none from the layout: the system inflates it in
     // its own locale, and Min's per-app one would be lost. A view the
     // collapsed layout lacks (the title) is skipped by the system.
-    setTextViewText(R.id.notif_title, context.getString(R.string.svc_notif_title))
+    setTextViewText(R.id.notif_title, notice.title)
     setTextViewText(R.id.notif_text, notice.text)
     val (wifi, ble) = notice.buttons
     for ((id, button) in listOf(R.id.notif_wifi to wifi, R.id.notif_ble to ble)) {

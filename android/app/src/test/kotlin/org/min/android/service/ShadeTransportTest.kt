@@ -104,7 +104,7 @@ class ShadeTransportTest {
 
     @Test
     fun both_notification_layouts_show_the_states_as_icons_and_say_them() {
-        val notice = ServiceNotice("Waiting for connection", shadeButtons(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF))
+        val notice = ServiceNotice("Min is running", "Waiting for connection", shadeButtons(wifiOn = true, bleOn = true, bleBlocker = BleBlocker.ADAPTER_OFF))
         val tap = PendingIntent.getService(context, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
         for (layout in listOf(R.layout.notif_service, R.layout.notif_service_big)) {
             val root = shadeViews(context, layout, notice, { tap }, tap).apply(context, FrameLayout(context))
@@ -128,11 +128,51 @@ class ShadeTransportTest {
         val ru = context.createConfigurationContext(
             Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag("ru")) },
         )
-        val notice = ServiceNotice("Ожидание подключения", shadeButtons(wifiOn = false, bleOn = true, bleBlocker = null))
+        val notice = ServiceNotice(
+            serviceNoticeTitle(ru, anyOn = true),
+            "Ожидание подключения",
+            shadeButtons(wifiOn = false, bleOn = true, bleBlocker = null),
+        )
         val tap = PendingIntent.getService(context, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
         val root = shadeViews(ru, R.layout.notif_service_big, notice, { tap }, tap).apply(context, FrameLayout(context))
         assertEquals("Min работает", root.findViewById<TextView>(R.id.notif_title).text.toString())
         assertEquals("Bluetooth ·\u00A0вкл", root.findViewById<ImageButton>(R.id.notif_ble).contentDescription)
         assertEquals("Остановить", root.findViewById<ImageButton>(R.id.notif_stop).contentDescription)
+    }
+
+    /**
+     * TASK-480: after a failed tap the notification line says why in plain
+     * words, not the FFI message, until a tap applies.
+     */
+    @Test
+    @Config(qualifiers = "ru")
+    fun a_failed_tap_puts_its_reason_in_the_notification() {
+        assertEquals(
+            "Wi-Fi не включился: телефон не подключён к сети Wi-Fi",
+            serviceNoticeLine(context, anyOn = true, ShadeOutcome.WIFI_FAILED, reconnecting = false, peers = 2),
+        )
+        assertEquals(
+            "Не включилось. Откройте Min и попробуйте ещё раз",
+            serviceNoticeLine(context, anyOn = true, ShadeOutcome.START_FAILED, reconnecting = false, peers = 2),
+        )
+        assertEquals("Рядом: 2", serviceNoticeLine(context, anyOn = true, null, reconnecting = false, peers = 2))
+        assertEquals("Рядом: 2", serviceNoticeLine(context, anyOn = true, ShadeOutcome.APPLIED, reconnecting = false, peers = 2))
+    }
+
+    /**
+     * TASK-479 AC#3: with Wi-Fi, Bluetooth and the TCP nodes all off, the node
+     * may run but is connected to nothing, and the notification says that
+     * instead of "running"; a failed tap still says why.
+     */
+    @Test
+    @Config(qualifiers = "ru")
+    fun nothing_on_reads_not_connected_not_running() {
+        assertEquals("Min ни к чему не подключён", serviceNoticeTitle(context, anyOn = false))
+        assertEquals("Не подключён — включите Wi-Fi или Bluetooth", serviceNoticeLine(context, anyOn = false, null, reconnecting = false, peers = 0))
+        assertEquals(
+            "Wi-Fi не включился: телефон не подключён к сети Wi-Fi",
+            serviceNoticeLine(context, anyOn = false, ShadeOutcome.WIFI_FAILED, reconnecting = false, peers = 0),
+        )
+        assertEquals("Min работает", serviceNoticeTitle(context, anyOn = true))
     }
 }

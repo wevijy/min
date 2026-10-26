@@ -248,6 +248,9 @@ impl NodeApi {
     /// goes reports each of its peers down once (`PeerDisconnected`); the
     /// node's other interfaces and their links are not touched.
     ///
+    /// Both off leaves the node running with no local interface (TCP aside):
+    /// it waits for a later attach rather than ending (TASK-479).
+    ///
     /// Wi-Fi that does not come up (`device` missing, no link-local
     /// address) is refused before anything changes. `NotRunning` without a
     /// node. Each change is recorded the moment it is handed to the node

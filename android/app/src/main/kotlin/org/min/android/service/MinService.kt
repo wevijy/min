@@ -190,10 +190,12 @@ class MinService : Service() {
     /**
      * TASK-471: the last notification button was refused because the key
      * was locked; the notification says to open Min until Min starts the
-     * service again or a later tap applies.
+     * service again or a later tap applies. TASK-480: or its apply failed,
+     * and the notification says why ([serviceNoticeLine]). `null` when the
+     * last tap took.
      */
     @Volatile
-    private var shadeKeyLocked = false
+    private var shadeRefusal: ShadeOutcome? = null
 
     /** FT-net4 bug-3: a guard against duplicate reapply on a series of actionless intents. */
     @Volatile
@@ -338,11 +340,12 @@ class MinService : Service() {
      * off→stop · any non-empty combination (tcp/wifi/ble)→`start_combined`
      * with independent flags.
      *
-     * TASK-477: a running node that keeps its identity and its TCP nodes,
-     * and keeps something on, takes the new Wi-Fi/BLE set by a switch
+     * TASK-477: a running node that keeps its identity and its TCP nodes
+     * takes the new Wi-Fi/BLE set by a switch
      * ([switchTransport]) instead of the stop and the start below. The start
      * reads the sealed identity and so needs the device key; the switch does
-     * not, and the other transport's links stay up.
+     * not, and the other transport's links stay up. TASK-479: that includes
+     * the last transport off — the node keeps running with no interface.
      *
      * Otherwise = **bare-stop** of the current mode (`bleRadio.stop` + `nodeApi.stop`)
      * then start of the target. NOT via [shutdown] — it sets `shuttingDown=true`
@@ -446,6 +449,10 @@ class MinService : Service() {
      * node keeps its loop state, so the re-pushes after a start are not
      * needed. A Wi-Fi that does not start changes nothing and throws.
      *
+     * TASK-479: [target] may have nothing on: the node then runs with no
+     * interface (and the FGS keeps only `dataSync`, as a Wi-Fi-only node),
+     * until a later switch or "Stop".
+     *
      * @return `false` if the node turned out not to be running: the caller
      *   starts it.
      */
@@ -512,7 +519,7 @@ class MinService : Service() {
         Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
-        val idle = notice(getString(R.string.svc_notif_idle))
+        val idle = notice()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
@@ -776,8 +783,8 @@ class MinService : Service() {
         // TASK-464: a null intent is a sticky restart after a kill.
         Timber.i("MinService start %s id=%d flags=%d revived=%b identity=%b", startKind(intent), startId, flags, revived, identity != null)
         if (revived) revive()
-        if (shadeKeyLocked && startKind(intent) != StartKind.SHADE) {
-            shadeKeyLocked = false
+        if (shadeRefusal != null && startKind(intent) != StartKind.SHADE) {
+            shadeRefusal = null
             updateNotification()
         }
         when (intent?.action) {
@@ -928,7 +935,7 @@ class MinService : Service() {
             shuttingDown = false
             eventsJob = scope.launch { superviseEvents() }
         }
-        val idle = notice(getString(R.string.svc_notif_idle))
+        val idle = notice()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
@@ -1042,22 +1049,21 @@ class MinService : Service() {
             ?.name
     }
 
-    private fun notifText(): String = when {
-        shadeKeyLocked -> getString(R.string.svc_shade_locked)
-        reconnecting -> getString(R.string.svc_reconnecting)
-        peers.size == 0 -> getString(R.string.svc_notif_idle)
-        else -> getString(R.string.svc_peers, peers.size)
-    }
-
     /**
-     * TASK-456: the notification as it should read now — the text and the
-     * Wi-Fi / Bluetooth buttons for the persisted transports and what stops
-     * the BLE radio.
+     * TASK-456: the notification as it should read now — the title, the text
+     * and the Wi-Fi / Bluetooth buttons for the persisted transports and what
+     * stops the BLE radio. TASK-479: with nothing on, the node may run but is
+     * connected to nothing, and the notification says so.
      */
-    private fun notice(text: String = notifText()): ServiceNotice {
+    private fun notice(): ServiceNotice {
         val app = MinApp.from(this)
         val bleOn = app.bleOn
-        return ServiceNotice(text, shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null))
+        val anyOn = app.wifiOn || bleOn || app.tcpOn
+        return ServiceNotice(
+            serviceNoticeTitle(this, anyOn),
+            serviceNoticeLine(this, anyOn, shadeRefusal, reconnecting, peers.size),
+            shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null),
+        )
     }
 
     @Synchronized
@@ -1097,7 +1103,7 @@ class MinService : Service() {
         // TASK-428: never on the lock screen and never grouped with the
         // messages ([MinNotifications]).
         val builder = MinNotifications.serviceBuilder(this)
-            .setContentTitle(getString(R.string.svc_notif_title))
+            .setContentTitle(notice.title)
             .setContentText(notice.text)
         // TASK-456: Wi-Fi, Bluetooth and "Stop" as icon buttons (decided
         // 2026-10-25: three text actions got cut short). An action's icon is
@@ -1141,6 +1147,8 @@ class MinService : Service() {
      * Wi-Fi without an interface is refused as there: nothing changes.
      * TASK-471: so is a tap while the device key is locked ([ShadeToggle]),
      * TASK-477: unless the running node switches to the new set.
+     * TASK-480: an apply that fails puts the buttons back to what runs, and
+     * the notification says why.
      */
     private fun toggleFromShade(identity: String, wifiTap: Boolean) {
         scope.launchFfi("shadeTransport") {
@@ -1164,7 +1172,7 @@ class MinService : Service() {
                             Timber.i("shade transport wifi=%b ble=%b", wifi, ble)
                             app.wifiOn = wifi
                             app.bleOn = ble
-                            shadeKeyLocked = false
+                            shadeRefusal = null
                             ShadeTransport.applied.tryEmit(ShadeTransport.Applied(wifi, ble))
                             updateNotification()
                         },
@@ -1172,16 +1180,22 @@ class MinService : Service() {
                             val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
                             applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
                         },
+                        // TASK-480: what a failed apply leaves running, for the rollback.
+                        running = { runningTransport()?.set?.let { it.wifi to it.ble } ?: (false to false) },
                     ).tap(wifiTap)
                     when (outcome) {
                         ShadeOutcome.APPLIED -> Unit
                         ShadeOutcome.NO_WIFI_INTERFACE ->
                             Timber.w("shade transport: no Wi-Fi interface, nothing changed")
-                        ShadeOutcome.KEY_LOCKED -> {
+                        ShadeOutcome.KEY_LOCKED ->
                             Timber.w("shade transport refused: key locked, transports kept")
-                            shadeKeyLocked = true
-                            updateNotification()
-                        }
+                        ShadeOutcome.WIFI_FAILED, ShadeOutcome.START_FAILED ->
+                            Timber.w("shade transport failed (%s), buttons back to what runs", outcome)
+                    }
+                    // TASK-480: the notification says why a tap did not take.
+                    if (outcome != ShadeOutcome.APPLIED) {
+                        shadeRefusal = outcome
+                        updateNotification()
                     }
                 } finally {
                     hold.release()
