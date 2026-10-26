@@ -26,8 +26,8 @@ use crate::config::{Config, PathfinderConfig, TransportMode, PATH_GC_INTERVAL_SE
 use crate::events::{NodeCommand, NodeEvent, RefusedCommand, SendStatus};
 use crate::handlers::{
     build_path_response_announce, build_self_announce, handle_incoming_announce,
-    handle_incoming_data_paired, handle_incoming_link_data, handle_incoming_link_request,
-    handle_incoming_proof, warm_up_path_table,
+    handle_incoming_data_paired, handle_incoming_link_data, handle_incoming_proof,
+    warm_up_path_table,
 };
 use crate::link::state::{LinkRegistry, WATCHDOG_MAX_SLEEP};
 use crate::pathfinder::random_tag;
@@ -666,7 +666,11 @@ fn lp_matches_pending_handshake(
         return verifies(&pq.link);
     }
     if let Some(prl) = pending_ratchet_links.get(&lp.link_id) {
-        return verifies(&prl.pending);
+        // TASK-469: a restore-LR may also be answered by a refusal.
+        return verifies(&prl.pending)
+            || (prl.restore.is_some()
+                && crate::link::initiator::complete_refused_restore_link(&prl.pending, lp)
+                    .is_some());
     }
     if let Some(pending) = carry.awaiting(&lp.link_id) {
         return verifies(pending);

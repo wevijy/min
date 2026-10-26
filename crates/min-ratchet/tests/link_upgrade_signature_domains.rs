@@ -97,12 +97,15 @@ use Call::{MldsaSign, PrivateBytes, Sign, SignDeterministic, SignKeyBytes};
 /// Rows 1–13 are the design's table (revision 4, frame `36657373`); 14–16 are
 /// this upgrade.
 const SITES: &[Site] = &[
+    // TASK-469: the same call also signs the restore refusal, the LP
+    // transcript (fixed length) followed by `RESTORE_REFUSED_PROOF_TAG`, so
+    // neither verifies as the other.
     site(
         "min-node/src/handlers/link_request.rs",
         Sign,
-        "handle_incoming_link_request_for",
+        "answer_link_request",
         Some(1),
-        "LP",
+        "LP, and its restore refusal",
     ),
     site(
         "min-node/src/link/state.rs",

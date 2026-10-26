@@ -101,7 +101,8 @@ pub enum CentralLinkError {
     /// The connection closed during the handshake.
     #[error("connection closed during the handshake")]
     Closed,
-    /// Another live link holds the label (`claimCentralLabel`).
+    /// Another live link holds the label: seen at the IDENTITY read, before
+    /// any handshake step (TASK-476), or at the claim (`claimCentralLabel`).
     #[error("label already held by a live link")]
     LabelHeld,
     /// The transport is gone.
@@ -137,7 +138,7 @@ where
     let addr = addr.to_string();
     let established = match tokio::time::timeout(
         cfg.handshake_timeout,
-        handshake(&mut gatt, &addr, &mut crypto, cfg.label_order),
+        handshake(&mut gatt, &addr, &mut crypto, cfg.label_order, &hub),
     )
     .await
     {
@@ -206,12 +207,18 @@ where
     result
 }
 
-async fn handshake<G: CentralGatt>(
+async fn handshake<G, A, HC>(
     gatt: &mut G,
     addr: &str,
     crypto: &mut impl HandshakeCrypto,
     label_order: LabelOrder,
-) -> Result<Established, CentralLinkError> {
+    hub: &SharedHub<A, HC>,
+) -> Result<Established, CentralLinkError>
+where
+    G: CentralGatt,
+    A: Clone + Eq + Hash + fmt::Display,
+    HC: HandshakeCrypto,
+{
     let att_mtu = gatt.att_mtu();
     if !identity_fits(att_mtu) {
         warn!(%addr, att_mtu, "BLE central: MTU too small for the IDENTITY read");
@@ -222,6 +229,17 @@ async fn handshake<G: CentralGatt>(
     let (mut hs, nonce) = CentralHandshake::start(&identity, crypto).inspect_err(|e| {
         warn!(%addr, error = %e, "BLE central: IDENTITY value refused");
     })?;
+    // TASK-476: a live link's label here is the same peer under a new
+    // address (the phone rotated its own and keys its GATT state by ours) —
+    // or a replay: the label is read in clear and no handshake step binds it
+    // (one-off signing pairs). Either way only this connection is dropped,
+    // before it is sent anything: a challenge resets the phone's state for
+    // our address and kills the held link (`OUT_OF_ORDER`), and the held
+    // link is never closed on a signal an outsider can forge.
+    if lock(hub).central_held(&hs.peer_label()) {
+        info!(%addr, peer = %hex_label(&hs.peer_label()), "BLE central: IDENTITY label held by a live link, dropping the new connection");
+        return Err(CentralLinkError::LabelHeld);
+    }
     // `BLE-IDENTITY-CHAR-WORLD-READABLE`: our RX label is a one-off of this
     // connection, never the node's address.
     let own_label = mint_label();

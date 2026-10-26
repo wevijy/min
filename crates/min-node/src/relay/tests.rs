@@ -1247,6 +1247,54 @@ fn genuine_proof_is_accepted_by_both_transit_and_initiator() {
     );
 }
 
+/// TASK-469: the responder's refusal of a restore-LR is an LP whose signature
+/// covers the refusal transcript. Transit must forward it (its signer is the
+/// responder, as for a plain LP), the restore initiator must read it as a
+/// refusal, and an initiator without the refusal code must reject it, so that
+/// it falls back on its LP window instead of resuming a session the responder
+/// did not resume.
+#[test]
+fn restore_refusal_is_forwarded_and_read_only_as_a_refusal() {
+    let responder = PrivateIdentity::generate();
+    let built = crate::link::initiator::build_restore_link_request(
+        RESPONDER_DEST,
+        responder.public().to_bytes(),
+        min_ratchet::StateFingerprint {
+            epoch: 1,
+            fingerprint: [0x5C; 16],
+        },
+    );
+    let mut lp = genuine_classic_lp(&built.lr, &responder);
+    let signalling = lp.signalling.expect("the genuine LP carries signalling");
+    lp.signature = responder.sign(&crate::link::restore::refused_proof_signed_data(
+        &lp.link_id,
+        &lp.responder_x25519_pub,
+        &responder.public().sign_pub_bytes(),
+        &signalling,
+    ));
+    let transit = LinkTransit {
+        via: 7u8,
+        dest_hash: RESPONDER_DEST,
+    };
+    assert!(matches!(
+        relay_link_proof(&lp, Some(&transit), Some(&responder.public())),
+        LinkProofRelay::Send { .. }
+    ));
+    assert!(
+        crate::link::initiator::complete_refused_restore_link(&built.pending, &lp).is_some(),
+        "the restore initiator reads the refusal"
+    );
+    assert!(
+        crate::link::initiator::complete_initiated_link(&built.pending, &lp).is_none(),
+        "a refusal must not pass as a plain proof: that initiator would resume"
+    );
+    let plain = genuine_classic_lp(&built.lr, &responder);
+    assert!(
+        crate::link::initiator::complete_refused_restore_link(&built.pending, &plain).is_none(),
+        "a plain proof (a match) must not read as a refusal"
+    );
+}
+
 /// A PQ-LP (S6-A4/S8c-6) carries an ML-KEM ciphertext; its signature covers a DIFFERENT
 /// transcript. Transit chooses the variant from the packet itself — the endpoint
 /// by which Link it opened.

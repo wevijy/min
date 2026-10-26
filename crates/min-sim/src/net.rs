@@ -356,6 +356,17 @@ impl SimNet {
             .insert((from, to));
     }
 
+    /// TASK-475: undo [`Self::block_direction`]; frames from `from` reach
+    /// `to` again. A silent block that lifts — a VPN on the phone that drops
+    /// Wi-Fi neighbours and is then switched off — not an edge torn down.
+    pub fn unblock_direction(&self, from: NodeId, to: NodeId) {
+        self.inner
+            .lock()
+            .expect("SimNet mutex poisoned")
+            .blocked_directions
+            .remove(&(from, to));
+    }
+
     /// `ANNOUNCE-CAP-BANDWIDTH`: the NARROWEST bandwidth among the node's edges, bit/s.
     ///
     /// `None` if the node has no edges at all: "unknown", not zero,

@@ -18,8 +18,10 @@
 //! diverged', and `ResetRatchet` from this dialog tears down a session that is fine.
 //! That is, a HEALTHY session.
 //!
-//! Therefore the test now asserts the opposite: B stays silent — neither on the
-//! wire (no LP is sent), nor in the UI (no event).
+//! Therefore the test now asserts the opposite: B raises nothing in the UI (no
+//! event) and keeps its session. On the wire B no longer stays silent: since
+//! TASK-469 it answers with a refusal LP, the answer any vanilla LR gets plus
+//! "no resume" (`link::restore` module docs); this test does not read the wire.
 //!
 //! ## Scenario
 //!

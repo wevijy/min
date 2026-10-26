@@ -63,6 +63,13 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
         }
     }
 
+    /// Whether a live central link holds `label`.
+    pub fn central_held(&self, label: &Label) -> bool {
+        self.central_links
+            .get(label)
+            .is_some_and(|held| !held.is_closed())
+    }
+
     /// Release the slot — only if `lane` is the one holding it.
     pub fn release_central(&mut self, label: &Label, lane: &mpsc::Sender<BleOutbound>) {
         if self
