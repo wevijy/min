@@ -247,7 +247,7 @@ entry has no call.
 
 | # | Format | Algorithms |
 |---|---|---|
-| 1 | Classical LinkProof | Ed25519 |
+| 1 | Classical LinkProof, and its restore refusal: the same fixed-length transcript followed by `"min-restore-refused-v1"` (TASK-469) | Ed25519 |
 | 2 | LINKIDENTIFY | Ed25519 |
 | 3 | LXMF message | Ed25519 |
 | 4 | Channel author (group channel message) | Ed25519 |
