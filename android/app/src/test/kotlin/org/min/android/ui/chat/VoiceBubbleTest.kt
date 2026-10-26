@@ -63,6 +63,19 @@ class VoiceBubbleTest {
         VoiceInfos.remember(VoiceInfo(voiceKey(bytes), durationMs, FloatArray(8) { it / 8f }))
     }
 
+    /**
+     * TASK-467: the chip hashes its clip on [Dispatchers.Default], which the
+     * rule's idling does not track, so until the hash lands the button is the
+     * Loading one (no Play node) and the duration reads 0:00. On a loaded JVM,
+     * as in the full gate, `waitForIdle` returned before it; wait for the
+     * settled buttons instead.
+     */
+    private fun awaitButtons(cd: Int = R.string.voice_play, count: Int = 1) {
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithContentDescription(str(cd)).fetchSemanticsNodes().size == count
+        }
+    }
+
     private fun content(shown: () -> Boolean = { true }): @androidx.compose.runtime.Composable () -> Unit = {
         MinTheme {
             CompositionLocalProvider(LocalVoicePlayback provides playback) {
@@ -77,7 +90,7 @@ class VoiceBubbleTest {
     fun the_bubble_shows_duration_and_size_but_no_file_name() {
         known(94_000)
         compose.setContent(content())
-        compose.waitForIdle()
+        awaitButtons()
         compose.onNodeWithText("1:34, 324.8 KB").assertIsDisplayed()
         compose.onAllNodesWithText("voice_", substring = true).assertCountEquals(0)
     }
@@ -101,7 +114,7 @@ class VoiceBubbleTest {
                 }
             }
         }
-        compose.waitForIdle()
+        awaitButtons(count = 2)
         compose.onAllNodesWithContentDescription(str(R.string.voice_unheard)).assertCountEquals(1)
         compose.onNodeWithContentDescription(str(R.string.voice_unheard)).assertIsDisplayed()
         compose.onAllNodesWithContentDescription(str(R.string.voice_play))[0].performClick()
@@ -121,6 +134,7 @@ class VoiceBubbleTest {
                 }
             }
         }
+        awaitButtons()
         compose.onNodeWithContentDescription(str(R.string.voice_play)).performClick()
         compose.waitForIdle()
         compose.onNodeWithContentDescription(str(R.string.voice_pause)).performClick()
@@ -135,6 +149,7 @@ class VoiceBubbleTest {
         known(10_000)
         var shown by mutableStateOf(true)
         compose.setContent(content { shown })
+        awaitButtons()
         compose.onNodeWithContentDescription(str(R.string.voice_play)).performClick()
         compose.waitForIdle()
         engine.position = 5_000
@@ -142,7 +157,7 @@ class VoiceBubbleTest {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(200)
         shown = true
-        compose.waitForIdle()
+        awaitButtons(R.string.voice_pause)
         assertEquals("the bubble leaving did not stop the clip", 0, engine.stops)
         compose.onNodeWithText("0:05 / 0:10").assertIsDisplayed()
         compose.onNodeWithContentDescription(str(R.string.voice_pause)).assertIsDisplayed()
@@ -152,12 +167,13 @@ class VoiceBubbleTest {
     fun playback_survives_the_activity_being_recreated() {
         known(10_000)
         compose.setContent(content())
+        awaitButtons()
         compose.onNodeWithContentDescription(str(R.string.voice_play)).performClick()
         compose.waitForIdle()
         engine.position = 7_000
         compose.activityRule.scenario.recreate()
         compose.activityRule.scenario.onActivity { it.setContent(content = content()) }
-        compose.waitForIdle()
+        awaitButtons(R.string.voice_pause)
         compose.mainClock.advanceTimeBy(200)
         compose.waitForIdle()
         assertEquals("recreating the activity did not restart the clip", 1, engine.starts)
@@ -180,7 +196,7 @@ class VoiceBubbleTest {
                 }
             }
         }
-        compose.waitForIdle()
+        awaitButtons(count = 2)
         compose.onAllNodesWithContentDescription(str(R.string.voice_play))[0].performClick()
         compose.waitForIdle()
         // The first plays; the only play button left is the second bubble's.
