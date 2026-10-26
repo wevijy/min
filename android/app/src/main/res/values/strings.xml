@@ -233,7 +233,7 @@
     <string name="svc_notif_idle">Waiting for connection</string>
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_reconnecting">Reconnecting…</string>
-    <string name="svc_shade_locked">Open Min to switch Wi-Fi or Bluetooth</string>
+    <string name="svc_shade_locked">Open Min to switch</string>
     <string name="svc_stop">Stop</string>
     <string name="svc_channel">Min background activity</string>
 
