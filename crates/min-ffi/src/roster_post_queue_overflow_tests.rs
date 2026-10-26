@@ -77,6 +77,7 @@ async fn stall_node_with_queue_holding(
         cancel: CancellationToken::new(),
         join: tokio::spawn(std::future::pending::<Result<(), std::convert::Infallible>>()),
         commands_tx,
+        local: None,
     });
     commands_rx
 }

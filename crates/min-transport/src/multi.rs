@@ -11,7 +11,7 @@
 //! N=1 ⇒ a transparent forwarder (wire-neutral — proven by
 //! the green `attachment_e2e`/`ifac_e2e`/`resource_e2e`/`propagation_*`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::{poll_fn, Future};
 use std::io;
 use std::sync::Mutex;
@@ -23,6 +23,10 @@ use sha2::{Digest, Sha256};
 use crate::iface::Iface;
 use crate::interface_kind::InterfaceSet;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
+
+mod switch;
+pub use switch::{Applied, IfaceSwitch, TransportGone};
+use switch::{IfaceChange, SwitchRequest};
 
 /// LRU cap of the table (BLE rate is slow — memory is not under pressure).
 const TUNNEL_CAP: usize = 256;
@@ -230,6 +234,25 @@ pub struct MultiTransport {
     /// BRIEFLY (sync hash+check), the guard is dropped BEFORE the async fan-out —
     /// no holding across an await.
     tunnel: Mutex<TunnelTable>,
+    /// TASK-477: the peers each interface has reported up and not yet down,
+    /// in the order of `ifaces`. A detached interface reports nothing more,
+    /// so these are the peers its detach reports down for it.
+    peers: Vec<HashSet<TransportAddr>>,
+    /// TASK-477: the `PeerDisconnected`s of a detach, handed up before
+    /// anything else.
+    pending: VecDeque<TransportEvent>,
+    /// TASK-477: requests of the [`IfaceSwitch`], if one was made.
+    switch_rx: Option<tokio::sync::mpsc::UnboundedReceiver<SwitchRequest>>,
+}
+
+/// What one poll of [`MultiTransport::recv`] found.
+enum Polled {
+    /// A switch request, or `None` once every [`IfaceSwitch`] is dropped.
+    Switch(Option<SwitchRequest>),
+    /// An event of the interface at this index.
+    Event(usize, TransportEvent),
+    /// Nothing can come any more.
+    End,
 }
 
 impl MultiTransport {
@@ -251,10 +274,121 @@ impl MultiTransport {
         );
         Self {
             closed: vec![false; ifaces.len()],
+            peers: vec![HashSet::new(); ifaces.len()],
             ifaces,
             next: 0,
             tunnel: Mutex::new(TunnelTable::default()),
+            pending: VecDeque::new(),
+            switch_rx: None,
         }
+    }
+
+    /// TASK-477: a handle that adds and removes interfaces while the node
+    /// loop runs on this transport. The requests are applied by
+    /// [`Transport::recv`], which the node loop polls every turn.
+    ///
+    /// While a switch lives the transport does not end for want of
+    /// interfaces: with none left, `recv` waits for the next attach. It ends
+    /// as before once every interface it has ended by itself, and with none
+    /// left once every switch is dropped.
+    pub fn switch(&mut self) -> IfaceSwitch {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.switch_rx = Some(rx);
+        IfaceSwitch { tx }
+    }
+
+    /// Apply one switch request, then acknowledge it. A detached handle is
+    /// dropped before the acknowledgement, so its sockets and channels are
+    /// closed by the time the caller builds the next one.
+    fn apply(&mut self, request: SwitchRequest) {
+        match request.change {
+            IfaceChange::Attach(iface) => {
+                self.ifaces.push(*iface);
+                self.closed.push(false);
+                self.peers.push(HashSet::new());
+            }
+            IfaceChange::Detach(kind) => {
+                let mut idx = 0;
+                while idx < self.ifaces.len() {
+                    if self.ifaces[idx].kind() != kind {
+                        idx += 1;
+                        continue;
+                    }
+                    drop(self.ifaces.remove(idx));
+                    self.closed.remove(idx);
+                    let gone = self.peers.remove(idx);
+                    self.pending
+                        .extend(gone.into_iter().map(TransportEvent::PeerDisconnected));
+                }
+                if self.next >= self.ifaces.len() {
+                    self.next = 0;
+                }
+            }
+        }
+        // The caller gave up waiting: the change stands all the same.
+        let _ = request.applied.send(());
+    }
+
+    /// TASK-477: whether an interface of `kind` is in the set.
+    pub fn has_kind(&self, kind: crate::interface_kind::InterfaceKind) -> bool {
+        self.ifaces.iter().any(|i| i.kind() == kind)
+    }
+
+    /// Keep the per-interface peer set in step with what goes up.
+    fn note_peer(&mut self, idx: usize, event: &TransportEvent) {
+        match event {
+            TransportEvent::PeerConnected(addr) => {
+                self.peers[idx].insert(*addr);
+            }
+            TransportEvent::PeerDisconnected(addr) => {
+                self.peers[idx].remove(addr);
+            }
+            TransportEvent::Packet { .. } => {}
+        }
+    }
+
+    /// One poll over the switch and every interface still open; see
+    /// [`Transport::recv`] for the order and the end.
+    async fn poll_once(&mut self) -> Polled {
+        let len = self.ifaces.len();
+        let start = self.next;
+        if len > 0 {
+            self.next = (self.next + 1) % len;
+        }
+
+        let closed = &mut self.closed;
+        let switch_rx = &mut self.switch_rx;
+        let mut futs: Vec<_> = self.ifaces.iter_mut().map(|i| Box::pin(i.recv())).collect();
+
+        poll_fn(|cx| {
+            if let Some(rx) = switch_rx.as_mut() {
+                if let Poll::Ready(request) = rx.poll_recv(cx) {
+                    return Poll::Ready(Polled::Switch(request));
+                }
+            }
+            for off in 0..len {
+                let idx = (start + off) % len;
+                if closed[idx] {
+                    continue;
+                }
+                match futs[idx].as_mut().poll(cx) {
+                    Poll::Ready(Some(ev)) => return Poll::Ready(Polled::Event(idx, ev)),
+                    Poll::Ready(None) => closed[idx] = true,
+                    Poll::Pending => {}
+                }
+            }
+            let ended = if len == 0 {
+                switch_rx.is_none()
+            } else {
+                closed.iter().all(|c| *c)
+            };
+            if ended {
+                Poll::Ready(Polled::End)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
     }
 }
 
@@ -490,32 +624,25 @@ impl Transport for MultiTransport {
         //
         // TASK-269: one interface ending is not the node ending — its `None`
         // takes it off the poll, and `None` goes up only once all have ended.
-        let len = self.ifaces.len();
-        let start = self.next;
-        self.next = (self.next + 1) % len;
-
-        let closed = &mut self.closed;
-        let mut futs: Vec<_> = self.ifaces.iter_mut().map(|i| Box::pin(i.recv())).collect();
-
-        poll_fn(|cx| {
-            for off in 0..len {
-                let idx = (start + off) % len;
-                if closed[idx] {
-                    continue;
-                }
-                match futs[idx].as_mut().poll(cx) {
-                    Poll::Ready(Some(ev)) => return Poll::Ready(Some(ev)),
-                    Poll::Ready(None) => closed[idx] = true,
-                    Poll::Pending => {}
-                }
+        //
+        // TASK-477: the disconnects of a detach go up first, and a switch
+        // request is applied before the interfaces are polled. Neither
+        // awaits between taking the request and applying it, so a cancelled
+        // `recv` loses no request.
+        loop {
+            if let Some(ev) = self.pending.pop_front() {
+                return Some(ev);
             }
-            if closed.iter().all(|c| *c) {
-                Poll::Ready(None)
-            } else {
-                Poll::Pending
+            match self.poll_once().await {
+                Polled::Switch(Some(request)) => self.apply(request),
+                Polled::Switch(None) => self.switch_rx = None,
+                Polled::Event(idx, ev) => {
+                    self.note_peer(idx, &ev);
+                    return Some(ev);
+                }
+                Polled::End => return None,
             }
-        })
-        .await
+        }
     }
 }
 
@@ -570,3 +697,6 @@ mod join_tests {
         assert_eq!(join_sum(futs).await, 0);
     }
 }
+
+#[cfg(test)]
+mod hot_switch_tests;

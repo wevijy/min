@@ -13,7 +13,7 @@ use std::io;
 
 use crate::auto_iface::AutoInterfaceHandle;
 use crate::ble::BleTransportHandle;
-use crate::interface_kind::InterfaceSet;
+use crate::interface_kind::{InterfaceKind, InterfaceSet};
 use crate::tcp_client::TcpClientHandle;
 use crate::tcp_server::ServerHandle;
 use crate::transport::{Transport, TransportAddr, TransportEvent};
@@ -33,6 +33,17 @@ pub enum Iface {
     Auto(AutoInterfaceHandle),
     /// A BLE transport fed by the platform radio.
     Ble(BleTransportHandle),
+}
+
+impl Iface {
+    /// TASK-477: the kind of this interface, the unit a switch adds or removes.
+    pub fn kind(&self) -> InterfaceKind {
+        match self {
+            Iface::Server(_) | Iface::Client(_) => InterfaceKind::Tcp,
+            Iface::Auto(_) => InterfaceKind::Auto,
+            Iface::Ble(_) => InterfaceKind::Ble,
+        }
+    }
 }
 
 impl Transport for Iface {

@@ -89,6 +89,7 @@ fn recv_event_reports_node_loop_death_before_stop() {
             cancel,
             join,
             commands_tx,
+            local: None,
         });
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), api.recv_event())

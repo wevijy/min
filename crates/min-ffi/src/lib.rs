@@ -56,8 +56,8 @@ use min_packet::ProofKind as CoreProofKind;
 use min_store::roster::{RosterPolicy, RosterRole, RosterRow};
 use min_store::roster_invite;
 use min_transport::{
-    start_ble_transport, BleInbound, BleRadioPort, ClientObfs, Iface, MultiTransport,
-    TcpAnnounceClient, TransportAddr, MAX_BLE_MTU, MIN_BLE_MTU,
+    start_ble_transport, BleInbound, BleRadioPort, ClientObfs, Iface, IfaceSwitch, InterfaceKind,
+    MultiTransport, TcpAnnounceClient, TransportAddr, MAX_BLE_MTU, MIN_BLE_MTU,
 };
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
@@ -485,6 +485,24 @@ struct RunState {
     /// Command channel → `node_loop`. `send_lxmf` pushes `NodeCommand::SendLxmf`
     /// via `try_send`.
     commands_tx: mpsc::Sender<CoreCommand>,
+    /// TASK-477: the Wi-Fi/BLE switch of the running node. `None` only in
+    /// tests that stand a fake `RunState` up.
+    local: Option<LocalTransports>,
+}
+
+/// TASK-477: what [`NodeApi::set_local_transports`] needs of the running
+/// node. Nothing here is a key or reads one: a switch works with the device
+/// key locked.
+struct LocalTransports {
+    /// Adds and removes interfaces of the node's transport.
+    switch: IfaceSwitch,
+    /// The AutoInterface (Wi-Fi) is up.
+    wifi: bool,
+    /// The BLE transport is up.
+    ble: bool,
+    /// The config the node started with: a Wi-Fi brought up later takes
+    /// its peering group and IFAC from it, as one up from the start does.
+    config: min_node::config::Config,
 }
 
 impl RunState {
@@ -876,7 +894,7 @@ impl NodeApi {
         my_lxmf_dest: Destination,
         store: min_store::Store,
         config: min_node::config::Config,
-        transport: MultiTransport,
+        mut transport: MultiTransport,
         ble_port: Option<BleRadioPort>,
     ) -> Result<(), FfiError> {
         // `config.power.platform` is `#[serde(skip)]` — a platform fact, not
@@ -884,6 +902,12 @@ impl NodeApi {
         // funnels through here, so this is the single point that forces it;
         // see [`force_android_battery_platform`] for why it is `cfg`-split.
         let config = force_android_battery_platform(config);
+        let local = LocalTransports {
+            switch: transport.switch(),
+            wifi: transport.has_kind(InterfaceKind::Auto),
+            ble: transport.has_kind(InterfaceKind::Ble),
+            config: config.clone(),
+        };
         let cancel = CancellationToken::new();
         let (events_tx, events_rx) = mpsc::channel::<CoreEvent>(EVENTS_BUFFER);
         let (receipts_tx, receipts_rx) = mpsc::unbounded_channel::<CoreEvent>();
@@ -952,6 +976,7 @@ impl NodeApi {
             cancel,
             join,
             commands_tx,
+            local: Some(local),
         });
         Ok(())
     }

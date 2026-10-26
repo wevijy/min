@@ -181,10 +181,6 @@ impl NodeApi {
         device: Option<String>,
         aspect: String,
     ) -> Result<String, FfiError> {
-        use min_transport::auto_iface::{
-            discovery_config_for, find_link_local, start_auto_interface,
-        };
-
         let mut guard = self.state.lock().await;
         if guard.is_some() {
             return Err(FfiError::AlreadyRunning);
@@ -208,29 +204,7 @@ impl NodeApi {
         }
 
         if wifi {
-            let device = device.as_deref().ok_or_else(|| {
-                FfiError::InvalidArgument("start_combined: wifi=true requires device".into())
-            })?;
-            let (own_addr, ifindex) = find_link_local(device)
-                .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
-            // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: the group from `[auto_iface]`.
-            let cfg = discovery_config_for(
-                &config.auto_iface_group_id(),
-                device.to_string(),
-                ifindex,
-                own_addr,
-            );
-            let ifac = config
-                .resolve_ifac()
-                .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
-            // `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `start_auto_interface` takes
-            // `Vec<DiscoveryConfig>`, but `device` here is ALWAYS explicit (see the guard
-            // above) — auto-detection of all suitable ones, unlike `run_auto`
-            // (min-cli), is not part of this path: the FFI caller (Android UI)
-            // names the interface itself, and one explicit `cfg` remains one.
-            let handle = start_auto_interface(vec![cfg], ifac)
-                .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))?;
-            ifaces.push(Iface::Auto(handle));
+            ifaces.push(Iface::Auto(start_wifi(device.as_deref(), &config)?));
         }
 
         // BLE (infallible) — last, so that the port is created only on success.
@@ -261,6 +235,80 @@ impl NodeApi {
         )
         .await?;
         Ok(format!("ble://{own_id_hex}"))
+    }
+
+    /// TASK-477: switch Wi-Fi (AutoInterface) and BLE on the running node,
+    /// without a stop and a start. `wifi`/`ble` are the wanted set;
+    /// `device` names the Wi-Fi interface, needed when Wi-Fi comes up. TCP
+    /// is left as it is.
+    ///
+    /// The start reads the sealed identity and opens the store, so it needs
+    /// the device key; this call does neither — it takes only the config the
+    /// node started with — and works with the key locked. An interface that
+    /// goes reports each of its peers down once (`PeerDisconnected`); the
+    /// node's other interfaces and their links are not touched.
+    ///
+    /// Wi-Fi that does not come up (`device` missing, no link-local
+    /// address) is refused before anything changes. `NotRunning` without a
+    /// node. Each change is recorded the moment it is handed to the node
+    /// loop, so a caller cancelled midway leaves the record true.
+    pub async fn set_local_transports(
+        &self,
+        wifi: bool,
+        ble: bool,
+        device: Option<String>,
+    ) -> Result<(), FfiError> {
+        let mut guard = self.state.lock().await;
+        let local = guard
+            .as_mut()
+            .and_then(|run| run.local.as_mut())
+            .ok_or(FfiError::NotRunning)?;
+        let gone = |_| FfiError::NotRunning;
+
+        // The fallible part first: a Wi-Fi that does not start changes nothing.
+        let wifi_up = if wifi && !local.wifi {
+            Some(start_wifi(device.as_deref(), &local.config)?)
+        } else {
+            None
+        };
+
+        if !wifi && local.wifi {
+            let applied = local.switch.detach(InterfaceKind::Auto);
+            local.wifi = false;
+            applied.wait().await.map_err(gone)?;
+        }
+        if let Some(handle) = wifi_up {
+            let applied = local.switch.attach(Iface::Auto(handle));
+            local.wifi = true;
+            applied.wait().await.map_err(gone)?;
+        }
+
+        if !ble && local.ble {
+            let applied = local.switch.detach(InterfaceKind::Ble);
+            local.ble = false;
+            // The radio's reports are refused from here on.
+            *self.ble_inbound.lock().await = None;
+            applied.wait().await.map_err(gone)?;
+            // The handle is dropped, so the radio's outbound long-poll has
+            // had its `None` and let go of the receiver.
+            *self.ble_outbound.lock().await = None;
+        }
+        if ble && !local.ble {
+            let (handle, port) = start_ble_transport();
+            // The port before the interface: the radio Kotlin starts after
+            // this call finds its outbound in place.
+            *self.ble_inbound.lock().await = Some(port.inbound_tx);
+            *self.ble_outbound.lock().await = Some(port.outbound_rx);
+            let applied = local.switch.attach(Iface::Ble(handle));
+            local.ble = true;
+            applied.wait().await.map_err(gone)?;
+        }
+        tracing::info!(
+            wifi = local.wifi,
+            ble = local.ble,
+            "local transports switched"
+        );
+        Ok(())
     }
 
     /// Step 6 S5 (D7): BLE battery profile from the config
@@ -358,4 +406,37 @@ impl NodeApi {
             Err(e) => Err(FfiError::Transport(format!("node_loop panicked: {e}"))),
         }
     }
+}
+
+/// Start the AutoInterface (Wi-Fi) on `device` with the peering group and
+/// IFAC of `config`: the start and the hot switch (TASK-477) bring it up
+/// the same way.
+fn start_wifi(
+    device: Option<&str>,
+    config: &min_node::config::Config,
+) -> Result<min_transport::auto_iface::AutoInterfaceHandle, FfiError> {
+    use min_transport::auto_iface::{discovery_config_for, find_link_local, start_auto_interface};
+
+    let device = device.ok_or_else(|| {
+        FfiError::InvalidArgument("start_combined: wifi=true requires device".into())
+    })?;
+    let (own_addr, ifindex) = find_link_local(device)
+        .map_err(|e| FfiError::Transport(format!("link-local on {device}: {e}")))?;
+    // `AUTOIFACE-GROUP-ID-NOT-CONFIGURABLE`: the group from `[auto_iface]`.
+    let cfg = discovery_config_for(
+        &config.auto_iface_group_id(),
+        device.to_string(),
+        ifindex,
+        own_addr,
+    );
+    let ifac = config
+        .resolve_ifac()
+        .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
+    // `IFACE-AUTO-SINGLE-INTERFACE-ONLY`: `start_auto_interface` takes
+    // `Vec<DiscoveryConfig>`, but `device` here is ALWAYS explicit (see the guard
+    // above) — auto-detection of all suitable ones, unlike `run_auto`
+    // (min-cli), is not part of this path: the FFI caller (Android UI)
+    // names the interface itself, and one explicit `cfg` remains one.
+    start_auto_interface(vec![cfg], ifac)
+        .map_err(|e| FfiError::Transport(format!("start_auto_interface: {e}")))
 }
