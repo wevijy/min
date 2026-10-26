@@ -16,6 +16,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.min.android.ui.theme.minColors
 
+/** [MinRow]'s titleMaxLines for a name someone else chose. */
+const val FOREIGN_NAME_MAX_LINES = 2
+
 /**
  * Min's universal list-row string, from Min.html: left | (title/sub) | right.
  * padding 12×16 (dense 10×16), gap 12, optional onClick.
@@ -24,12 +27,15 @@ import org.min.android.ui.theme.minColors
  * cut explanation left a setting unreadable, and a two-line cap still cut a
  * Russian title at font 1.3 («Просить не пересылать мои сооб…»). A row
  * whose subtitle is one line by meaning (an address, a hash) passes
- * [subtitleMaxLines] = 1 itself.
+ * [subtitleMaxLines] = 1 itself, and a row titled by a name someone else
+ * chose (a contact, a channel, a node) passes [FOREIGN_NAME_MAX_LINES], so a long
+ * name cannot take over the screen.
  */
 @Composable
 fun MinRow(
     title: String,
     modifier: Modifier = Modifier,
+    titleMaxLines: Int = Int.MAX_VALUE,
     subtitle: String? = null,
     subtitleMaxLines: Int = Int.MAX_VALUE,
     dense: Boolean = false,
@@ -52,6 +58,8 @@ fun MinRow(
                 color = MaterialTheme.colorScheme.onSurface,
                 // TASK-190: type from the theme scale, not size literals.
                 style = MaterialTheme.typography.labelLarge,
+                maxLines = titleMaxLines,
+                overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Text(

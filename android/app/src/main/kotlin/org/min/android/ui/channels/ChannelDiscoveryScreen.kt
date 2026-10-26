@@ -35,6 +35,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.service.messageFor
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.MinDialog
+import org.min.android.ui.components.FOREIGN_NAME_MAX_LINES
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.QrImage
 import org.min.android.ui.components.ScreenHeader
@@ -91,6 +92,7 @@ fun ChannelDiscoveryScreen(
             items(ui.hostedChannels, key = { "mine-" + it.channelHex }) { channel ->
                 MinRow(
                     title = channel.name,
+                    titleMaxLines = FOREIGN_NAME_MAX_LINES,
                     subtitle = buildList {
                         if (channel.isPrivate) add(stringResource(R.string.channels_private))
                         add(channel.channelHex.take(16))
@@ -158,6 +160,7 @@ fun ChannelDiscoveryScreen(
                     MinRow(
                         title = node.name.takeIf { it.isNotBlank() }
                             ?: node.destinationHashHex.take(8),
+                        titleMaxLines = FOREIGN_NAME_MAX_LINES,
                         subtitle = node.destinationHashHex.take(16),
                         subtitleMaxLines = 1,
                         dense = true,
@@ -184,6 +187,7 @@ fun ChannelDiscoveryScreen(
             items(channels, key = { it.channelHex }) { channel ->
                 MinRow(
                     title = channel.name.ifBlank { channel.channelHex.take(8) },
+                    titleMaxLines = FOREIGN_NAME_MAX_LINES,
                     subtitle = channelSubtitle(channel),
                     onClick = if (channel.hasCard) {
                         { onOpenChannel(channel.channelHex) }

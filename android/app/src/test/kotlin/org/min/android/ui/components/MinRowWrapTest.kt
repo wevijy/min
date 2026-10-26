@@ -80,4 +80,20 @@ class MinRowWrapTest {
         row(subtitleMaxLines = 1)
         assertEquals(1, layoutOf(longSub).lineCount)
     }
+
+    @Test
+    fun a_foreign_name_stays_within_its_lines() {
+        // A contact or channel name is up to 256 bytes and may hold line breaks.
+        val name = "Name\n".repeat(6) + longTitle
+        compose.setContent {
+            MinTheme {
+                Box(Modifier.width(240.dp)) {
+                    MinRow(title = name, titleMaxLines = FOREIGN_NAME_MAX_LINES, subtitle = longSub)
+                }
+            }
+        }
+        val title = layoutOf(name)
+        assertEquals(FOREIGN_NAME_MAX_LINES, title.lineCount)
+        assertTrue("a cut name shows no ellipsis", title.isLineEllipsized(title.lineCount - 1))
+    }
 }

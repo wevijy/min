@@ -47,6 +47,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.store.FileLimitsStore
 import org.min.android.ui.chat.humanSize
 import org.min.android.ui.components.ConfirmStopDialog
+import org.min.android.ui.components.FOREIGN_NAME_MAX_LINES
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.MinDimens
@@ -225,6 +226,7 @@ private fun StorageSection(nodeVm: NodeViewModel) {
                 val name = names[chat.peerHashHex] ?: chat.peerHashHex.take(8)
                 MinRow(
                     title = name,
+                    titleMaxLines = FOREIGN_NAME_MAX_LINES,
                     subtitle = chatUsageLine(chat),
                     onClick = if (busy) null else {
                         { confirm = StorageClear(FilesClearScope.CACHE, chat.peerHashHex, name) }

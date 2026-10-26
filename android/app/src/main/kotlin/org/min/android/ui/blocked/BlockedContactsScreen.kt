@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.ui.components.FOREIGN_NAME_MAX_LINES
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 
@@ -66,6 +67,7 @@ fun BlockedContactsScreen(onBack: () -> Unit) {
                     val name = nodeVm.contacts.contactName(hash) ?: hash.take(8)
                     MinRow(
                         title = name,
+                        titleMaxLines = FOREIGN_NAME_MAX_LINES,
                         subtitle = hash.take(16),
                         subtitleMaxLines = 1,
                         right = {
