@@ -601,6 +601,9 @@ pub enum NodeEvent {
         /// TASK-332: the file this message refers to, hex; its name, type
         /// and size come from `file_info`. `None` means none.
         file_id_hex: Option<String>,
+        /// TASK-468: the name of the file `file_id_hex` refers to, for the
+        /// chat list and a reply's quote; `None` when there is no reference.
+        file_name: Option<String>,
         /// TASK-332: the one entry of `files` is a voice note, as the
         /// sender marked it — never guessed from the file name.
         voice: bool,

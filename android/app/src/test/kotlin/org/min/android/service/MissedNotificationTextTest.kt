@@ -119,6 +119,7 @@ class MissedNotificationTextTest {
         image = image,
         files = files,
         fileIdHex = null,
+        fileName = null,
         voice = voice,
         resourceRhashHex = null,
         viaRelay = false,

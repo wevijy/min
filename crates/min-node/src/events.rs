@@ -143,6 +143,9 @@ pub enum NodeEvent {
         /// TASK-332: the file this message refers to, recorded in `files`;
         /// its content is pulled separately. `None` when there is none.
         file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+        /// TASK-468: the name of the file `file_id` refers to, as the files
+        /// store records it; `None` when there is no reference.
+        file_name: Option<String>,
         /// TASK-332: the one entry of `files` is a voice note, as the
         /// sender marked it.
         voice: bool,

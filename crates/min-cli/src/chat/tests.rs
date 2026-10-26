@@ -156,6 +156,7 @@ fn message(
         image: None,
         files,
         file_id,
+        file_name: None,
         voice: false,
         resource_rhash_hex: None,
         via_relay: false,

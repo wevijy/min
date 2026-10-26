@@ -332,6 +332,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             image: lxmf.image,
             files: lxmf.files,
             file_id: lxmf.file_id,
+            file_name: referenced_file_name(store, lxmf.file_id),
             voice: lxmf.voice,
             resource_rhash_hex: lxmf.resource_rhash_hex,
             via_relay: lxmf.via_relay,
@@ -340,6 +341,20 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     if let Some(ev) = held_edit {
         emit(tx, ev);
     }
+}
+
+/// TASK-468: the name of the file a received message refers to, as the
+/// files store recorded it on receipt; the event names it so the chat list
+/// and a reply's quote have it without a store read of their own.
+pub(super) fn referenced_file_name(
+    store: &min_store::Store,
+    file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+) -> Option<String> {
+    let info = store.file_info(&file_id?).unwrap_or_else(|e| {
+        warn!(error = %e, "TASK-468: referenced file unreadable");
+        None
+    });
+    info.map(|f| f.name)
 }
 
 /// TASK-436: the edit a just-stored message of `peer` carries, as the event

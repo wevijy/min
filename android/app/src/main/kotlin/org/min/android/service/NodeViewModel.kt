@@ -760,8 +760,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         imageBytes = ev.image?.bytes,
                         imageType = ev.image?.name,
                         // R4d: file from wire fields[0x05] (we take the first one;
-                        // the wire list is supported, UX — one file).
-                        fileName = ev.files.firstOrNull()?.name,
+                        // the wire list is supported, UX — one file). TASK-468: a file
+                        // by reference is named by the event.
+                        fileName = ev.files.firstOrNull()?.name ?: ev.fileName,
                         fileBytes = ev.files.firstOrNull()?.bytes,
                         voice = ev.voice,
                         fileIdHex = ev.fileIdHex,
@@ -788,7 +789,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     lastText = chatPreviewText(
                         ev.content,
                         image = ev.image != null,
-                        fileName = ev.files.firstOrNull()?.name,
+                        fileName = ev.files.firstOrNull()?.name ?: ev.fileName,
                         voice = ev.voice,
                         labels = getApplication<Application>().previewLabels(),
                     ),

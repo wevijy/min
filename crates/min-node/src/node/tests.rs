@@ -1041,6 +1041,7 @@ mod node_helper_tests {
             resource_rhash_hex: None,
             via_relay: false,
             file_id: None,
+            file_name: None,
             voice: false,
         };
 

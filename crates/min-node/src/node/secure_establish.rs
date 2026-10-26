@@ -443,6 +443,7 @@ pub(super) fn drain_inbound_spool_sync(
                     image: rec.image,
                     files: rec.file.map(|f| vec![f]).unwrap_or_default(),
                     file_id,
+                    file_name: super::app_recv::referenced_file_name(store, file_id),
                     voice: rec.voice,
                     resource_rhash_hex: None,
                     // via_relay was not saved in the spool (cosmetic UX-D-3).

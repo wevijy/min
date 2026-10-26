@@ -339,7 +339,8 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
                 Some("file-1".to_string()),
                 Some(imported.file_id_hex),
                 false,
-                None
+                // TASK-468: a reference is named by its row in the files store.
+                Some("report.pdf".to_string())
             ),
             (
                 Some("voice-1".to_string()),

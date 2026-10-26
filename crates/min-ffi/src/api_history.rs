@@ -244,9 +244,7 @@ impl NodeApi {
                 // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
                 // are loaded lazily via attachment_for (lite-list without blob).
                 image_type: e.image_type,
-                file_name: e
-                    .file_name
-                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                file_name: file_name_of(&store, e.file_name, e.file_id),
                 image_size: e.image_size,
                 file_size: e.file_size,
                 file_id_hex: e.file_id.map(hex::encode),
@@ -284,9 +282,7 @@ impl NodeApi {
                 // PROD-ANDROID-ATTACH-RAM: only metadata + size; bytes
                 // are loaded lazily via attachment_for (lite-list without blob).
                 image_type: e.image_type,
-                file_name: e
-                    .file_name
-                    .map(|n| String::from_utf8_lossy(&n).into_owned()),
+                file_name: file_name_of(&store, e.file_name, e.file_id),
                 image_size: e.image_size,
                 file_size: e.file_size,
                 file_id_hex: e.file_id.map(hex::encode),
@@ -456,6 +452,24 @@ impl NodeApi {
             .unwrap_or(0);
         Ok((store, me, send_id, now_ms))
     }
+}
+
+/// TASK-468: the file name a history row shows. A row keeps the name of an
+/// inline file itself; a file sent by reference is named by its row in the
+/// files store, and by nothing once that row is gone.
+fn file_name_of(
+    store: &min_store::Store,
+    inline: Option<Vec<u8>>,
+    file_id: Option<[u8; min_crypto::file_seal::FILE_ID_LEN]>,
+) -> Option<String> {
+    if let Some(name) = inline {
+        return Some(String::from_utf8_lossy(&name).into_owned());
+    }
+    let info = store.file_info(&file_id?).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "TASK-468: referenced file unreadable");
+        None
+    });
+    info.map(|f| f.name)
 }
 
 /// TASK-433: the quote a history row shows. A reply that names its target

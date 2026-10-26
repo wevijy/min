@@ -107,6 +107,7 @@ class MissedSourceTest {
         resourceRhashHex = null,
         viaRelay = false,
         fileIdHex = null,
+        fileName = null,
         voice = false,
     )
 

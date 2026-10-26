@@ -48,6 +48,7 @@ struct Received {
     content: Vec<u8>,
     files: Vec<(String, Vec<u8>)>,
     file_id: Option<[u8; 32]>,
+    file_name: Option<String>,
     voice: bool,
 }
 
@@ -117,6 +118,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
                     content,
                     files,
                     file_id,
+                    file_name,
                     voice,
                     ..
                 } => {
@@ -125,6 +127,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
                             content,
                             files,
                             file_id,
+                            file_name,
                             voice,
                         })
                         .await;
@@ -224,6 +227,12 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
         .expect("collector alive");
     assert_eq!(by_ref.content, b"the report");
     assert_eq!(by_ref.file_id, Some(file_id), "{by_ref:?}");
+    // TASK-468: the event names the referenced file, as the chat list shows it.
+    assert_eq!(
+        by_ref.file_name.as_deref(),
+        Some("report.pdf"),
+        "{by_ref:?}"
+    );
     assert!(by_ref.files.is_empty() && !by_ref.voice, "{by_ref:?}");
 
     // 3. The voice note, marked.
@@ -247,6 +256,7 @@ async fn a_file_goes_by_reference_and_a_voice_note_goes_marked() {
     assert!(voice.voice, "{voice:?}");
     assert_eq!(voice.files, vec![note]);
     assert_eq!(voice.file_id, None);
+    assert_eq!(voice.file_name, None);
 
     cancel_a.cancel();
     cancel_b.cancel();

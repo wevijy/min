@@ -306,6 +306,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             image,
             files,
             file_id,
+            file_name,
             voice,
             resource_rhash_hex,
             via_relay,
@@ -323,6 +324,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
                 .map(|(name, bytes)| Attachment { name, bytes })
                 .collect(),
             file_id_hex: file_id.map(hex::encode),
+            file_name,
             voice,
             resource_rhash_hex,
             via_relay,
