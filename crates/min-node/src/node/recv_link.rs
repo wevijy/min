@@ -234,7 +234,8 @@ pub(super) async fn on_link_request<T: Transport>(
                                 "LR received");
     // A-S1 S3b: pre-dispatch for restore-LR. The match
     // fast path (resume without BUNDLE) = carry [A-S1-
-    // resume-fast-path]; no match — silent drop.
+    // resume-fast-path]; no match — a refusal LP (TASK-469,
+    // `link::restore` module docs).
     // Vanilla LR (marker=None) → the existing flow.
     //
     // A-S1-RESTORE-SCAN-PREAUTH: the addressee is checked
@@ -276,7 +277,7 @@ pub(super) async fn on_link_request<T: Transport>(
                     tracing::debug!(
                         ?from,
                         "restore-LR match non-16B key \
-                                                     — drop"
+                                                     — refused"
                     );
                     None
                 }
@@ -291,8 +292,8 @@ pub(super) async fn on_link_request<T: Transport>(
                 // docs of link::restore).
                 tracing::debug!(
                     ?from,
-                    "restore-LR no-match — silent drop \
-                                                 (initiator falls back to vanilla)"
+                    "restore-LR no-match — refused in the LP \
+                                                 (initiator runs the BUNDLE on this Link)"
                 );
                 None
             }
@@ -305,67 +306,68 @@ pub(super) async fn on_link_request<T: Transport>(
         );
         // RestoreOutcome (Box<Session>) is already dropped —
         // now it is safe to await.
-        if let Some(peer_dest) = resume_peer {
-            // A-S1 S3c: full resume. Reuse vanilla
-            // responder crypto (LP build+send+register),
-            // then the resume session bound to the Link — without
-            // BUNDLE.
-            if let Some(outcome) = handle_incoming_link_request(
-                clock,
-                &lr,
-                me,
-                my_lxmf_dest,
-                my_propagation_dest.as_ref(),
-                transport,
-                from,
-                &mut state.link_registry,
-            )
-            .await
-            {
-                // `LINK-COUNT-UNCAPPED`: see
-                // the vanilla arm below — a restore-LR
-                // raises the same unsolicited
-                // session and likewise may evict
-                // someone else's.
-                if let Some(ev) = outcome.evicted_link_id {
-                    if let Some(sink) = events_tx.as_ref() {
-                        sink.note_responder_link_evicted();
-                    }
-                    forget_link_satellites(
-                        &ev,
-                        &mut state.resources.resource_links,
-                        &mut state.resources.resource_budget,
-                        &mut state.bundles.bundle_served,
-                        &mut state.propagation.sync_links,
-                        &mut state.resources.tracked_uploads,
-                        &mut state.ratchet_registry,
-                        &mut state.link_pq,
-                        &state.store,
-                        events_tx,
-                        "responder cap eviction",
-                    );
+        //
+        // A-S1 S3c: full resume. Reuse vanilla responder crypto
+        // (LP build+send+register), then the resume session bound to
+        // the Link — without BUNDLE. TASK-469: without a match the
+        // same Link comes up under a refusal LP, and the initiator
+        // runs the BUNDLE on it instead of waiting out its LP window.
+        if let Some(outcome) = crate::handlers::handle_incoming_restore_link_request(
+            clock,
+            &lr,
+            me,
+            my_lxmf_dest,
+            my_propagation_dest.as_ref(),
+            resume_peer.is_some(),
+            transport,
+            from,
+            &mut state.link_registry,
+        )
+        .await
+        {
+            // `LINK-COUNT-UNCAPPED`: see
+            // the vanilla arm below — a restore-LR
+            // raises the same unsolicited
+            // session and likewise may evict
+            // someone else's.
+            if let Some(ev) = outcome.evicted_link_id {
+                if let Some(sink) = events_tx.as_ref() {
+                    sink.note_responder_link_evicted();
                 }
-                if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
-                    // R4b-integ symmetry: the peer may
-                    // send a Resource over the Link.
-                    state
-                        .resources
-                        .resource_links
-                        .entry(outcome.link_id)
-                        .or_insert_with(|| {
-                            ResourceLinkContext::new(dk, outcome.link_id, outcome.role)
-                        });
-                    emit(
-                        events_tx,
-                        NodeEvent::LinkEstablished {
-                            link_id: outcome.link_id,
-                            role: outcome.role,
-                        },
-                    );
-                    // §16.6 D6: nothing goes over this Link before its
-                    // upgrade (I6), and the marker is not authenticated —
-                    // the session waits for the address the upgrade proves
-                    // (`pq_upgrade::on_m3`).
+                forget_link_satellites(
+                    &ev,
+                    &mut state.resources.resource_links,
+                    &mut state.resources.resource_budget,
+                    &mut state.bundles.bundle_served,
+                    &mut state.propagation.sync_links,
+                    &mut state.resources.tracked_uploads,
+                    &mut state.ratchet_registry,
+                    &mut state.link_pq,
+                    &state.store,
+                    events_tx,
+                    "responder cap eviction",
+                );
+            }
+            if let Some(dk) = state.link_registry.derived_key(&outcome.link_id) {
+                // R4b-integ symmetry: the peer may
+                // send a Resource over the Link.
+                state
+                    .resources
+                    .resource_links
+                    .entry(outcome.link_id)
+                    .or_insert_with(|| ResourceLinkContext::new(dk, outcome.link_id, outcome.role));
+                emit(
+                    events_tx,
+                    NodeEvent::LinkEstablished {
+                        link_id: outcome.link_id,
+                        role: outcome.role,
+                    },
+                );
+                // §16.6 D6: nothing goes over this Link before its
+                // upgrade (I6), and the marker is not authenticated —
+                // the session waits for the address the upgrade proves
+                // (`pq_upgrade::on_m3`).
+                if let Some(peer_dest) = resume_peer {
                     state
                         .link_registry
                         .defer_restore(&outcome.link_id, peer_dest);

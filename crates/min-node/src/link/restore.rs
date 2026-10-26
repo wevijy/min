@@ -10,9 +10,42 @@
 //! - **Match** — `(epoch, blinded)` matched one of the responder's persisted MLS states
 //!   (after blinding its `fingerprint` with the same `salt`) →
 //!   reply with LP, resume the session without `BUNDLE_REQUEST`.
-//! - **NoMatch** — no match → silent drop; the initiator falls back to
-//!   vanilla-LR on the LP timeout (or a vanilla peer rejects the 104/107 payload
-//!   as `BadPayloadLen` — the same path).
+//! - **NoMatch** — no match → the responder answers the LR as a vanilla one, with
+//!   a *refusal* proof ([`refused_proof_signed_data`]): the same LP, signed over
+//!   the vanilla transcript plus [`RESTORE_REFUSED_PROOF_TAG`]. The initiator
+//!   drops its resume and runs the BUNDLE handshake on this same Link, with no
+//!   wait. A vanilla RNS peer still rejects the 104/107 payload as
+//!   `BadPayloadLen`, and that initiator falls back on the LP timeout.
+//!
+//! ## TASK-469: why NoMatch is answered, not dropped
+//!
+//! The drop cost the initiator the whole LP wait (10 s, and with no end while
+//! the peer keeps announcing: each announce restarts the window, SIM-FIND-9)
+//! on every NoMatch, and one NoMatch is routine: a locked store (APPLOCK,
+//! `Store::Locked`) cannot be read, so a phone in the background never
+//! matches. The field round of 2026-10-26 paid exactly that.
+//!
+//! The answer leaks nothing a silent drop would not:
+//! - **To the sender of the LR.** It gets the LP a vanilla LR to the same
+//!   address gets, which anyone can ask for, plus one bit, "no resume". The
+//!   bit is the same for every cause (locked, no row, another epoch, a
+//!   guessed or garbage marker), so it does not tell a locked store from an
+//!   empty one: answering only the locked case would have.
+//! - **To a passive observer.** Match vs no match was visible before as LP vs
+//!   silence; it is visible now as two kinds of LP. Same bit, same observer.
+//! - **Work and state.** The responder spends what a vanilla LR costs it (one
+//!   ephemeral, one signature, one responder Link under the same cap), so a
+//!   marker buys an attacker no amplification over a vanilla LR.
+//! - **Forgery.** The refusal is signed by the responder's long-term key over
+//!   this `link_id`, so no neighbour can refuse on its behalf. A classical
+//!   forger who could would only force a fresh BUNDLE handshake, which is
+//!   PQ-hybrid: no "record now, decrypt later" opens.
+//!
+//! The tag goes into the signed transcript rather than into a mode bit so that
+//! an initiator without this code fails the signature and falls back on its
+//! timeout, as before. A mode bit it ignores would make it resume a session
+//! the responder never resumed. The same holds for a relay without this code:
+//! it drops the refusal, and the initiator falls back on its timeout.
 //!
 //! Scope v1: only 1:1 sessions from `mls_state`; groups (see `mls_groups`)
 //! are isolated in their own table and do not take part in the lookup.
@@ -52,6 +85,34 @@ use min_packet::link::{blind_restore_fingerprint, RestoreMarker};
 use min_ratchet::Session;
 use min_store::Store;
 
+/// TASK-469: the domain tag a refusal proof's transcript ends with. ASCII
+/// `min-restore-refused-v1`, written as bytes so that no editor or tool can
+/// change it unseen.
+pub const RESTORE_REFUSED_PROOF_TAG: [u8; 22] = [
+    0x6d, 0x69, 0x6e, 0x2d, 0x72, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x2d, 0x72, 0x65, 0x66, 0x75,
+    0x73, 0x65, 0x64, 0x2d, 0x76, 0x31,
+];
+
+/// TASK-469: what the responder signs when it answers a restore-LR it cannot
+/// resume: the vanilla LP transcript (`signed_data_for_proof`) followed by
+/// [`RESTORE_REFUSED_PROOF_TAG`]. The vanilla transcript has a fixed length,
+/// so no vanilla LP signature verifies as a refusal, nor the other way round.
+pub fn refused_proof_signed_data(
+    link_id: &[u8; min_packet::LINK_ID_LEN],
+    responder_x25519_pub: &[u8; 32],
+    responder_ed25519_pub: &[u8; 32],
+    signalling: &[u8; min_packet::link::SIGNALLING_LEN],
+) -> Vec<u8> {
+    let mut signed = min_packet::signed_data_for_proof(
+        link_id,
+        responder_x25519_pub,
+        responder_ed25519_pub,
+        Some(signalling),
+    );
+    signed.extend_from_slice(&RESTORE_REFUSED_PROOF_TAG);
+    signed
+}
+
 /// Decision result of [`resolve_restore_marker`]. The caller (node_loop / S3b)
 /// decides what to do with the `Session` (`Match`).
 pub enum RestoreOutcome {
@@ -69,9 +130,10 @@ pub enum RestoreOutcome {
         /// The restored MLS session.
         session: Box<Session>,
     },
-    /// No match → silent drop; the initiator falls back to vanilla-LR on
-    /// timeout. This also covers `Store::Locked` / a corrupt snapshot / a row
-    /// without an index (written before schema v24) — fail-closed.
+    /// No match → the caller answers with a refusal proof (see the module
+    /// docs). This also covers `Store::Locked` / a corrupt snapshot / a row
+    /// without an index (written before schema v24) — fail-closed: nothing
+    /// is resumed.
     NoMatch,
 }
 
@@ -130,7 +192,7 @@ pub fn resolve_restore_marker(marker: &RestoreMarker, store: &Store) -> (Restore
         // A miss is enough: there is no further work at all (zero unseals —
         // the comparison inside `mls_state_find_by_marker` is already cheap).
         Ok(None) => return (RestoreOutcome::NoMatch, cost),
-        // Store::Locked / IO — fail-closed, silently.
+        // Store::Locked / IO — fail-closed: no resume, the caller refuses.
         Err(_) => return (RestoreOutcome::NoMatch, cost),
     };
     cost.rows_examined = 1;
@@ -210,6 +272,25 @@ mod tests {
                 }),
             )
             .unwrap();
+    }
+
+    /// TASK-469: the refusal transcript is the plain one plus the tag, and
+    /// the tag is the ASCII it is documented as. The expected bytes are
+    /// spelled independently of the constant, so an edit to it shows here.
+    #[test]
+    fn refusal_transcript_is_the_plain_one_plus_the_documented_tag() {
+        let link_id = [0x11u8; 16];
+        let x25519 = [0x22u8; 32];
+        let ed25519 = [0x33u8; 32];
+        let signalling = [0x44u8; 3];
+        let plain =
+            min_packet::signed_data_for_proof(&link_id, &x25519, &ed25519, Some(&signalling));
+        let refused = refused_proof_signed_data(&link_id, &x25519, &ed25519, &signalling);
+        assert_eq!(&refused[..plain.len()], plain.as_slice());
+        assert_eq!(
+            &refused[plain.len()..],
+            b"min-restore-refused-v1".as_slice()
+        );
     }
 
     #[test]

@@ -53,7 +53,6 @@ BASELINE_UNREAD = {
     "delivery_redrive_backoff",
     "held_inbound_refused_depth",
     "held_inbound_refused_senders",
-    "link_proof_timeout",
     "offline_wait_surfaced",
     "path_evictions",
     "pending_secure_send_evicted",

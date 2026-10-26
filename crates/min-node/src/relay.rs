@@ -1183,22 +1183,39 @@ fn link_proof_authentic(lp: &LinkProof, responder: &min_identity::PublicIdentity
         return false;
     };
     let responder_ed25519 = responder.sign_pub_bytes();
-    let signed = match &lp.responder_mlkem_ct {
-        Some(ct) => min_packet::link::signed_data_for_proof_pq(
-            &lp.link_id,
-            &lp.responder_x25519_pub,
-            &responder_ed25519,
-            Some(&signalling),
-            ct,
+    match &lp.responder_mlkem_ct {
+        Some(ct) => responder.verify(
+            &min_packet::link::signed_data_for_proof_pq(
+                &lp.link_id,
+                &lp.responder_x25519_pub,
+                &responder_ed25519,
+                Some(&signalling),
+                ct,
+            ),
+            &lp.signature,
         ),
-        None => min_packet::signed_data_for_proof(
-            &lp.link_id,
-            &lp.responder_x25519_pub,
-            &responder_ed25519,
-            Some(&signalling),
-        ),
-    };
-    responder.verify(&signed, &lp.signature)
+        // TASK-469: a classical LP is either a plain proof or the
+        // responder's refusal of a restore-LR; its key signs both.
+        None => {
+            responder.verify(
+                &min_packet::signed_data_for_proof(
+                    &lp.link_id,
+                    &lp.responder_x25519_pub,
+                    &responder_ed25519,
+                    Some(&signalling),
+                ),
+                &lp.signature,
+            ) || responder.verify(
+                &crate::link::restore::refused_proof_signed_data(
+                    &lp.link_id,
+                    &lp.responder_x25519_pub,
+                    &responder_ed25519,
+                    &signalling,
+                ),
+                &lp.signature,
+            )
+        }
+    }
 }
 
 /// SIM-FIND-1: prepare a relayed copy of a `ProofPacket`. Returns `None` if

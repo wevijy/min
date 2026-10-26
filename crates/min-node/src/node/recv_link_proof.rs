@@ -6,6 +6,51 @@
 
 use super::*;
 
+/// TASK-469: the responder refused the resume a restore-LR asked for, so the
+/// Link it proved carries a fresh handshake instead. `false` when no
+/// handshake may start on it: one is already in flight to `peer`, or the
+/// registry refused.
+fn start_vanilla_after_refusal(
+    peer: [u8; ADDRESS_LEN],
+    me: &Arc<PrivateIdentity>,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) -> bool {
+    info!(
+        dest = %hex::encode(peer),
+        "TASK-469: restore-LR refused by the responder → BUNDLE on the same Link"
+    );
+    // SIM-FIND-9, as `initiate_ratchet_link` does it: with no LR left in
+    // flight to `peer`, a pre-LP `PendingInitiator` is an orphan.
+    let lr_in_flight = state
+        .pending_ratchet_links
+        .values()
+        .any(|p| p.peer_dest_hash == peer);
+    if !lr_in_flight {
+        state.ratchet_registry.clear_orphaned_initiator(&peer);
+    }
+    match state.ratchet_registry.start_initiator(peer, me) {
+        Ok(crate::ratchet_session::StartInitiator::Started) => true,
+        Ok(crate::ratchet_session::StartInitiator::AlreadyInFlight) => {
+            tracing::debug!(
+                dest = %hex::encode(peer),
+                "handshake already in flight — the refused restore's Link is left unused"
+            );
+            false
+        }
+        Err(e) => {
+            emit(
+                events_tx,
+                NodeEvent::SecureSessionFailed {
+                    dest_hash: peer,
+                    reason: format!("start_initiator: {e}"),
+                },
+            );
+            false
+        }
+    }
+}
+
 /// `IncomingPacket::LinkProof`: verifies the proof against a pending handshake and completes the
 /// Link we initiated.
 #[allow(clippy::too_many_arguments)]
@@ -44,8 +89,21 @@ pub(super) async fn on_link_proof<T: Transport>(
         super::pq_upgrade::on_link_proof(pending, &lp, clock, me, transport, events_tx, state)
             .await;
     // A-S4c2: ratchet-Link LP.
-    } else if let Some(prl) = state.pending_ratchet_links.remove(&lp.link_id) {
-        match crate::link::initiator::complete_initiated_link(&prl.pending, &lp) {
+    } else if let Some(mut prl) = state.pending_ratchet_links.remove(&lp.link_id) {
+        let mut proved = crate::link::initiator::complete_initiated_link(&prl.pending, &lp);
+        if proved.is_none() && prl.restore.is_some() {
+            // TASK-469: the responder came up on this Link but cannot resume
+            // (no match, or its store is locked). The BUNDLE runs here and
+            // now, not after the LP window.
+            proved = crate::link::initiator::complete_refused_restore_link(&prl.pending, &lp);
+            if proved.is_some() {
+                if !start_vanilla_after_refusal(prl.peer_dest_hash, me, events_tx, state) {
+                    return;
+                }
+                prl.restore = None;
+            }
+        }
+        match proved {
             Some(dk) => {
                 // §16.5 D5: the chat's Link is upgraded before it carries
                 // anything. The BUNDLE (or restore's resume) is the leg's

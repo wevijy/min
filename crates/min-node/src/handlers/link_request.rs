@@ -51,6 +51,66 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
     from: TransportAddr,
     link_registry: &mut LinkRegistry,
 ) -> Option<LinkOutcome> {
+    answer_link_request(
+        clock,
+        lr,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        channel_key,
+        false,
+        transport,
+        from,
+        link_registry,
+    )
+    .await
+}
+
+/// TASK-469: [`handle_incoming_link_request`] for a restore-LR. `resume`
+/// says whether the marker matched a session this node can resume; when it
+/// did not, the LP is a refusal (`link::restore::refused_proof_signed_data`)
+/// and the initiator runs the BUNDLE handshake on this Link instead of
+/// waiting out its LP window.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_incoming_restore_link_request<T: Transport>(
+    clock: Clock,
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: Option<&Destination>,
+    resume: bool,
+    transport: &T,
+    from: TransportAddr,
+    link_registry: &mut LinkRegistry,
+) -> Option<LinkOutcome> {
+    answer_link_request(
+        clock,
+        lr,
+        me,
+        my_lxmf_dest,
+        my_propagation_dest,
+        None,
+        !resume,
+        transport,
+        from,
+        link_registry,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn answer_link_request<T: Transport>(
+    clock: Clock,
+    lr: &LinkRequest,
+    me: &PrivateIdentity,
+    my_lxmf_dest: &Destination,
+    my_propagation_dest: Option<&Destination>,
+    channel_key: Option<&PrivateIdentity>,
+    refuse_restore: bool,
+    transport: &T,
+    from: TransportAddr,
+    link_registry: &mut LinkRegistry,
+) -> Option<LinkOutcome> {
     // Step 4.5 Phase 2b: LR may be addressed to a delivery or propagation destination
     // (one identity keypair, different name_hash). Tag the session for dispatch of
     // link data. The same `me` for DH/LP signature — RNS allows several
@@ -122,12 +182,21 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         Zeroizing::new(min_crypto::derive_session_key(&shared, &link_id));
 
     let signalling = signalling_bytes(RNS_MTU, SIGNALLING_MODE);
-    let signed = signed_data_for_proof(
-        &link_id,
-        &my_x25519_pub,
-        &my_long_term_ed25519_pub,
-        Some(&signalling),
-    );
+    let signed = if refuse_restore {
+        crate::link::restore::refused_proof_signed_data(
+            &link_id,
+            &my_x25519_pub,
+            &my_long_term_ed25519_pub,
+            &signalling,
+        )
+    } else {
+        signed_data_for_proof(
+            &link_id,
+            &my_x25519_pub,
+            &my_long_term_ed25519_pub,
+            Some(&signalling),
+        )
+    };
     let signature = me.sign(&signed);
 
     let lp = LinkProof {
@@ -195,6 +264,7 @@ pub async fn handle_incoming_link_request_for<T: Transport>(
         link_id = %hex::encode(link_id),
         live_links = link_registry.len(),
         peer = ?from,
+        refuse_restore,
         "Link established (responder side) — sending LRPROOF to initiator"
     );
 

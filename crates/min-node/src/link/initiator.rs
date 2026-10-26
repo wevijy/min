@@ -20,7 +20,7 @@ use min_identity::ADDRESS_LEN;
 use min_identity::{PrivateIdentity, PublicIdentity};
 use min_packet::link::{
     blind_restore_fingerprint, compute_link_id, signalling_bytes, signed_data_for_proof, LinkProof,
-    LinkRequest, RestoreMarker, RNS_MTU, SIGNALLING_MODE,
+    LinkRequest, RestoreMarker, LINK_ID_LEN, RNS_MTU, SIGNALLING_LEN, SIGNALLING_MODE,
 };
 use min_ratchet::StateFingerprint;
 use rand::Rng;
@@ -142,16 +142,35 @@ pub fn build_restore_link_request(
 /// `link_id` / no signalling / signature or identity invalid) —
 /// keep-link semantics: the caller simply ignores it (not a teardown).
 pub fn complete_initiated_link(pending: &PendingLink, lp: &LinkProof) -> Option<[u8; 64]> {
+    complete_with(pending, lp, |link_id, x25519, ed25519, signalling| {
+        signed_data_for_proof(link_id, x25519, ed25519, Some(signalling))
+    })
+}
+
+/// TASK-469: [`complete_initiated_link`] for the responder's refusal of a
+/// restore-LR (`link::restore::refused_proof_signed_data`). `Some` = the
+/// responder, by its long-term key, came up on this Link but resumes nothing;
+/// the caller runs the BUNDLE handshake on it. A plain LP is `None` here, as
+/// a refusal is `None` in [`complete_initiated_link`].
+pub fn complete_refused_restore_link(pending: &PendingLink, lp: &LinkProof) -> Option<[u8; 64]> {
+    complete_with(pending, lp, crate::link::restore::refused_proof_signed_data)
+}
+
+fn complete_with(
+    pending: &PendingLink,
+    lp: &LinkProof,
+    transcript: impl Fn(&[u8; LINK_ID_LEN], &[u8; 32], &[u8; 32], &[u8; SIGNALLING_LEN]) -> Vec<u8>,
+) -> Option<[u8; 64]> {
     if lp.link_id != pending.expected_link_id {
         return None;
     }
     let signalling = lp.signalling?;
     let responder_pub = PublicIdentity::from_bytes(&pending.responder_long_term_pub).ok()?;
-    let signed = signed_data_for_proof(
+    let signed = transcript(
         &pending.expected_link_id,
         &lp.responder_x25519_pub,
         &responder_pub.sign_pub_bytes(),
-        Some(&signalling),
+        &signalling,
     );
     if !responder_pub.verify(&signed, &lp.signature) {
         return None;

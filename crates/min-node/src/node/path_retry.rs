@@ -433,9 +433,9 @@ pub(super) async fn on_path_retry<T: Transport>(
                 "PKT-F16: LinkProof wait window expired"
             );
             if prl.restore.is_some() {
-                // A-S1 S3c: the restore-LR did not get an LP — the responder has no
-                // matching persisted state (wiped / vanilla peer) and it
-                // silently dropped. Fallback to a fresh vanilla BUNDLE
+                // A-S1 S3c: the restore-LR did not get an LP — lost, or the
+                // responder predates the refusal LP (TASK-469) and dropped
+                // it silently. Fallback to a fresh vanilla BUNDLE
                 // (allow_restore=false ⇒ no repeated restore → no
                 // loop; a vanilla timeout gives an honest Failed).
                 match PublicIdentity::from_bytes(&prl.pending.responder_long_term_pub) {

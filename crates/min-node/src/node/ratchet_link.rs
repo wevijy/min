@@ -501,8 +501,10 @@ pub(super) async fn initiate_ratchet_link<T: Transport>(
     let lp_wait = crate::link::budget::link_proof_wait(RATCHET_LINK_TTL_BASE, hops);
     // A-S1 S3c: if a persisted MLS session with the peer exists, try a resume without
     // a BUNDLE, via restore-LR (epoch + fingerprint marker). The responder looks for
-    // a match through `resolve_restore_marker`; no match ⇒ silent drop ⇒ no LP ⇒
-    // the RATCHET_LINK_TTL falls back to vanilla (allow_restore=false). A locked
+    // a match through `resolve_restore_marker`; no match ⇒ a refusal LP ⇒ the
+    // BUNDLE runs on that Link at once (TASK-469, `recv_link_proof`). Only a peer
+    // without the refusal (or a lost answer) leaves the RATCHET_LINK_TTL to fall
+    // back to vanilla (allow_restore=false). A locked
     // store or a broken snapshot ⇒ silently vanilla. We do NOT call start_initiator
     // in restore mode (the BUNDLE handshake is not used; on the LP the
     // `restore_established`).
