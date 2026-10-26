@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -217,6 +218,13 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
         // TASK-456: Wi-Fi / Bluetooth switched from the service notification.
         viewModelScope.launch { ShadeTransport.applied.collect(transport::onShadeApplied) }
+        // TASK-473: a transport switched off sends no disconnects, so its links leave
+        // Nearby here, from the toggles the switch sets (in the app or in the shade).
+        viewModelScope.launch {
+            _state.map(::linksUp).distinctUntilChanged().collect { up ->
+                if (nearbyRoster.keepLinksOf(up)) publish()
+            }
+        }
         // Unit 11: pins are read as ONE value before the first
         // frame of the feed — otherwise after a restart the chat would drop down and jump
         // up once hydration arrives.

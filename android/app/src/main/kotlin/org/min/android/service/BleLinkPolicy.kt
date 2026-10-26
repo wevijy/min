@@ -304,3 +304,27 @@ internal fun <G : Any> centralIngressPeer(
  */
 internal fun peripheralAnnounceDue(authed: Boolean, txSubscribed: Boolean, announced: Boolean): Boolean =
     authed && txSubscribed && !announced
+
+/**
+ * TASK-473: the peers a radio stop reports down to the core, each taken out of the map
+ * the disconnect callbacks read, so a callback that still lands reports nothing: a
+ * central once the core heard of it ([peripheralAnnounceDue]), a peripheral once its
+ * link holds the label's slot ([claimCentralLabel]).
+ */
+internal fun <G : Any> takePeersDownOnStop(
+    serverAnnounced: MutableSet<String>,
+    serverPeerByAddr: Map<String, ByteArray>,
+    centralGatts: ConcurrentMap<String, G>,
+): List<ByteArray> {
+    val server = serverAnnounced.toList().mapNotNull { addr ->
+        serverPeerByAddr[addr]?.takeIf { serverAnnounced.remove(addr) }
+    }
+    val central = centralGatts.entries.toList().mapNotNull { (hex, gatt) ->
+        hex.bleIdBytes()?.takeIf { centralGatts.remove(hex, gatt) }
+    }
+    return server + central
+}
+
+/** The inverse of [bleIdHex]; `null` for a string that is not hex of whole bytes. */
+internal fun String.bleIdBytes(): ByteArray? =
+    if (length % 2 != 0) null else runCatching { chunked(2).map { it.toInt(16).toByte() }.toByteArray() }.getOrNull()

@@ -226,4 +226,62 @@ class NearbyRosterTest {
         roster.hear(announce(ANYA, 2, NODE, PeerLink.TCP), T0 + NEARBY_LIFETIME_MS * 2)
         assertEquals("listed after its link went down", 0, roster.listed(ANYA))
     }
+
+    // --- TASK-473: a stopped transport sends no disconnects ---------------
+
+    /**
+     * Field 2026-10-26: BLE off in the app, and `bob`'s row kept «Wi-Fi ·
+     * Bluetooth» for ≈9 min — the lifetime — because nothing took the BLE link off.
+     */
+    @Test
+    fun a_transport_switched_off_takes_its_links_off_at_once() {
+        val roster = NearbyRoster()
+        roster.hear(announce(ANYA, 0, BLE, PeerLink.BLE), T0)
+        roster.hear(announce(ANYA, 0, WIFI, PeerLink.WIFI), T0)
+        roster.hear(announce(MISHA, 0, BLE_2, PeerLink.BLE), T0)
+        assertEquals("execution proof: both listed", 2, roster.peers().size)
+        assertTrue("the switch changed the list", roster.keepLinksOf(setOf(PeerLink.WIFI)))
+        assertEquals("a neighbour on both keeps the Wi-Fi link", listOf(PeerLink.WIFI), roster.peers().single().links)
+        assertEquals("a BLE-only neighbour is listed", 0, roster.listed(MISHA))
+        assertEquals("a second call changes nothing", false, roster.keepLinksOf(setOf(PeerLink.WIFI)))
+    }
+
+    /** A card the old node emitted just before it stopped must not bring the link back. */
+    @Test
+    fun a_card_over_a_transport_not_up_lists_nothing() {
+        val roster = NearbyRoster()
+        roster.keepLinksOf(setOf(PeerLink.WIFI))
+        roster.hear(announce(MISHA, 0, BLE_2, PeerLink.BLE), T0)
+        assertEquals("listed over BLE while BLE is off", 0, roster.listed(MISHA))
+        // Control: once BLE is up, the same card lists him.
+        roster.keepLinksOf(setOf(PeerLink.WIFI, PeerLink.BLE))
+        roster.hear(announce(MISHA, 0, BLE_2, PeerLink.BLE), T0 + 1)
+        assertEquals(1, roster.listed(MISHA))
+    }
+
+    @Test
+    fun a_contact_heard_through_a_node_leaves_when_tcp_stops() {
+        val roster = NearbyRoster()
+        roster.hearContact(announce(MISHA, 2, NODE, PeerLink.TCP), T0)
+        assertEquals("execution proof: online through the node", setOf(MISHA), roster.farKeys)
+        roster.keepLinksOf(setOf(PeerLink.WIFI, PeerLink.BLE))
+        assertTrue("far after TCP stopped", roster.farKeys.isEmpty())
+    }
+
+    @Test
+    fun the_links_up_follow_the_transport_toggles() {
+        assertEquals(
+            setOf(PeerLink.WIFI),
+            linksUp(NodeUiState(wifiOn = true, bleOn = false, nodeRunning = true)),
+        )
+        assertEquals(
+            setOf(PeerLink.BLE, PeerLink.TCP),
+            linksUp(NodeUiState(bleOn = true, tcpOn = true, activeNodes = listOf(NODE), nodeRunning = true)),
+        )
+        assertEquals(
+            "nothing while the node is off",
+            emptySet<PeerLink>(),
+            linksUp(NodeUiState(wifiOn = true, bleOn = true, nodeRunning = false)),
+        )
+    }
 }

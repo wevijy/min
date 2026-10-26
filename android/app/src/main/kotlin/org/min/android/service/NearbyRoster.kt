@@ -36,6 +36,19 @@ const val NEARBY_LIFETIME_MS: Long =
 const val NEARBY_SWEEP_MS: Long = 30_000L
 
 /**
+ * TASK-473: the transports [state] has up, as the links Nearby may list: the
+ * Wi-Fi and Bluetooth toggles and the TCP nodes, none while the node is off.
+ */
+internal fun linksUp(state: NodeUiState): Set<PeerLink> {
+    if (!state.nodeRunning) return emptySet()
+    return buildSet {
+        if (state.wifiOn) add(PeerLink.WIFI)
+        if (state.bleOn) add(PeerLink.BLE)
+        if (state.activeNodes.isNotEmpty()) add(PeerLink.TCP)
+    }
+}
+
+/**
  * TASK-406: who Nearby lists. Before it every verified announce heard in the
  * session was listed and stayed until the last transport stopped, so a
  * network behind a TCP node flooded the list and a neighbour who left never
@@ -69,6 +82,9 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
     /** TASK-410: contacts heard through the network, by the links they came over. */
     private val far = linkedMapOf<String, Heard>()
 
+    /** TASK-473: the transports up now ([keepLinksOf]); a card over another one lists nothing. */
+    private var linksUp: Set<PeerLink> = PeerLink.entries.toSet()
+
     /** The hashes listed now. */
     val keys: Set<String> get() = heard.keys
 
@@ -87,6 +103,8 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
      * ([isContact]), keeps it as heard through the network.
      */
     fun onAnnounce(ev: NodeEvent.AnnounceReceived, name: String, nowMs: Long, isContact: Boolean = false) {
+        // TASK-473: the old node's last card, read after the switch that stopped it.
+        if (ev.link !in linksUp) return
         val hash = ev.destinationHashHex
         val link = linkKey(ev.heardFrom) to Link(ev.link, nowMs)
         if (ev.hops.toInt() == 0 && ev.link != PeerLink.TCP) {
@@ -111,6 +129,16 @@ class NearbyRoster(private val lifetimeMs: Long = NEARBY_LIFETIME_MS) {
     fun clear() {
         heard.clear()
         far.clear()
+    }
+
+    /**
+     * TASK-473: the transports up now are [up]. A stopped transport sends no
+     * disconnects, so its links leave here at once instead of by the
+     * lifetime; `true` if the list changed.
+     */
+    fun keepLinksOf(up: Set<PeerLink>): Boolean {
+        linksUp = up
+        return dropLinks { _, link -> link.kind !in up }
     }
 
     /** The listed peers, each with its links, Wi-Fi first. */

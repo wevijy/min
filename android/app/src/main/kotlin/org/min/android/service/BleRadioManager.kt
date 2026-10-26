@@ -197,7 +197,17 @@ class BleRadioManager(
         outboundJob = null
         runCatching { scanner?.stopScan(scanCallback) }
         runCatching { advertiser?.stopAdvertising(advCallback) }
-        centralGatts.values.forEach { runCatching { it.close() } }
+        // TASK-473: the node may outlive the radio (Bluetooth off in the system), and a
+        // closed GATT sends no disconnect, so the core is told here, once per peer.
+        val gatts = centralGatts.values.toList()
+        val down = takePeersDownOnStop(serverAnnounced, serverPeerByAddr, centralGatts)
+        down.forEach { peer ->
+            scope.launch {
+                runCatching { nodeApi.blePeerDisconnected(peer) }
+                    .onFailure { Timber.w(it, "BLE: blePeerDisconnected on stop failed") }
+            }
+        }
+        gatts.forEach { runCatching { it.close() } }
         centralGatts.clear()
         centralTx.clear()
         centralMtu.clear()
@@ -224,7 +234,7 @@ class BleRadioManager(
         serverPreAuthDrops.clear()
         serverTxDropLogged.clear()
         centralPreClaimDropLogged.clear()
-        Timber.i("BLE radio stopped")
+        Timber.i("BLE radio stopped peers_down=%d", down.size)
     }
 
     // ---- outbound: core → radio ----
