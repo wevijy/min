@@ -109,6 +109,20 @@ class MinService : Service() {
      */
     private var bleUrl: String? = null
 
+    /**
+     * TASK-477: the `ble://<hex>` the node [applyTransport] started returned,
+     * whatever its transports: BLE switched on later spawns its radio from
+     * it. `null` while no such node runs.
+     */
+    private var nodeUrl: String? = null
+
+    /**
+     * TASK-477: what the node [applyTransport] started runs on now; `null`
+     * when no such node runs. Read through [runningTransport].
+     */
+    @Volatile
+    private var applied: AppliedTransport? = null
+
     /** TASK-395: Bluetooth switched on or off under a running node. */
     private val bluetoothState = BluetoothStateReceiver { state ->
         scope.launch {
@@ -225,6 +239,8 @@ class MinService : Service() {
             .onFailure { Timber.w(it, "ble radio stop failed") }
         bleRadio = null
         bleUrl = null
+        nodeUrl = null
+        applied = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.w(it, "node stop failed") }
         // The node is stopped — multicast reception is not needed; do not leak the lock past
@@ -322,7 +338,13 @@ class MinService : Service() {
      * off→stop · any non-empty combination (tcp/wifi/ble)→`start_combined`
      * with independent flags.
      *
-     * Switch = **bare-stop** of the current mode (`bleRadio.stop` + `nodeApi.stop`)
+     * TASK-477: a running node that keeps its identity and its TCP nodes,
+     * and keeps something on, takes the new Wi-Fi/BLE set by a switch
+     * ([switchTransport]) instead of the stop and the start below. The start
+     * reads the sealed identity and so needs the device key; the switch does
+     * not, and the other transport's links stay up.
+     *
+     * Otherwise = **bare-stop** of the current mode (`bleRadio.stop` + `nodeApi.stop`)
      * then start of the target. NOT via [shutdown] — it sets `shuttingDown=true`
      * and [superviseEvents] would exit; bare-stop keeps the event loop alive
      * (`recv_event` returns `None` on a closed channel → idle-poll 250ms until
@@ -335,14 +357,20 @@ class MinService : Service() {
         wifi: Boolean,
         ble: Boolean,
         device: String?,
-        tcpPeers: List<TcpPeer>,
+        tcpNodes: List<String>,
     ) = transportMutex.withLock {
         // TASK-464: what was asked and what came up, for the bug report.
-        Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpPeers.size, device != null)
+        Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpNodes.size, device != null)
+        val target = TransportSet(wifi && device != null, ble, tcpNodes)
+        if (switchesHot(runningTransport(), identity, target) && switchTransport(identity, target, device)) {
+            return@withLock
+        }
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
         bleRadio = null
         bleUrl = null
+        nodeUrl = null
+        applied = null
         runCatching { nodeApi.stop() }
             .onFailure { Timber.d(it, "node stop (switch) — probably NotRunning") }
         transportUp = false
@@ -361,17 +389,20 @@ class MinService : Service() {
         if (wifi && device == null) {
             Timber.w("applyTransport wifi without device — skipping the Wi-Fi half")
         }
-        val effectiveWifi = wifi && device != null
+        val effectiveWifi = target.wifi
         // Every active node at once; a node that is down does not
         // stop the start, its client keeps reconnecting in the background.
-        if (tcpPeers.isNotEmpty() || effectiveWifi || ble) {
+        if (!target.isEmpty) {
             checkRollbackAnchor(identity)
             val result =
-                nodeApi.startCombined(identity, tcpPeers, effectiveWifi, ble, device, ASPECT)
-            // The return of "ble://<hex>" is needed only by the BLE side (advertise).
+                nodeApi.startCombined(identity, tcpPeersOf(tcpNodes), effectiveWifi, ble, device, ASPECT)
+            // The return of "ble://<hex>" is needed only by the BLE side (advertise),
+            // now or when a switch turns BLE on (TASK-477).
+            nodeUrl = result
             if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
             transportUp = true
+            applied = AppliedTransport(identity, target)
         }
         // else off: we stay stopped
         Timber.i("transport applied up=%b wifi=%b ble=%b", transportUp, effectiveWifi, ble)
@@ -400,6 +431,47 @@ class MinService : Service() {
             ?.let { MinApp.from(this).setPowerStateAsync(it) }
     }
 
+    /** TASK-477: what the running node runs on; `null` while no [applyTransport] start is up. */
+    private fun runningTransport(): AppliedTransport? = applied?.takeIf { transportUp }
+
+    /**
+     * TASK-477: move the running node to [target] by `setLocalTransports`.
+     * No stop and no start, so nothing reads the sealed identity, and it
+     * works with the device key locked (Min in the background).
+     *
+     * The BLE radio and the MulticastLock follow the set. [peers] is not
+     * cleared: the core reports the switched transport's peers down, once
+     * each (TASK-473), and the other transport's links stay. The radio stops
+     * after the core has dropped BLE, so its own reports are refused. The
+     * node keeps its loop state, so the re-pushes after a start are not
+     * needed. A Wi-Fi that does not start changes nothing and throws.
+     *
+     * @return `false` if the node turned out not to be running: the caller
+     *   starts it.
+     */
+    private suspend fun switchTransport(identity: String, target: TransportSet, device: String?): Boolean {
+        val was = applied?.set ?: return false
+        try {
+            nodeApi.setLocalTransports(target.wifi, target.ble, device)
+        } catch (e: FfiException.NotRunning) {
+            Timber.w("transport switch: the node is not running — starting it")
+            return false
+        }
+        if (was.ble && !target.ble) {
+            runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
+            bleRadio = null
+            bleUrl = null
+        }
+        if (target.ble && !was.ble) nodeUrl?.let(::spawnBleRadio)
+        if (target.wifi) acquireMulticast() else releaseMulticast()
+        applied = AppliedTransport(identity, target)
+        Timber.i("transport switched wifi=%b ble=%b", target.wifi, target.ble)
+        // PROD-ANDROID-FGS: the FGS type follows BLE.
+        updateForegroundType(target.ble)
+        updateNotification()
+        return true
+    }
+
     /**
      * NET-RENDEZVOUS item 3: a wrapper over [applyTransport] for both
      * launch sites (`ACTION_SET_TRANSPORT` and the actionless reapply) — on
@@ -424,7 +496,7 @@ class MinService : Service() {
         // wait for the journal; the start waits for it instead, bounded.
         DiagJournal.awaitStarted(JOURNAL_WAIT_MS)
         try {
-            applyTransport(identity, wifi, ble, device, tcpPeersOf(tcpNodes))
+            applyTransport(identity, wifi, ble, device, tcpNodes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -659,6 +731,9 @@ class MinService : Service() {
         val addr = app.lastNodeAddress
         if (identity == null || addr == null || !app.canRunNode()) return false
         reconnecting = true
+        // TASK-477: the node comes back as a TCP client only, not as the set it ran.
+        applied = null
+        nodeUrl = null
         // Reset peers: the link died, old entries are stale; after the reconnect
         // PeerConnected refills the set (otherwise the notif counter lies if
         // the new connection arrives from another addr — NAT / host change).
@@ -1064,7 +1139,8 @@ class MinService : Service() {
      * [TransportActions.setTransport] sends — the other transport and the
      * TCP nodes stay — persisted and applied as [ACTION_SET_TRANSPORT] does.
      * Wi-Fi without an interface is refused as there: nothing changes.
-     * TASK-471: so is a tap while the device key is locked ([ShadeToggle]).
+     * TASK-471: so is a tap while the device key is locked ([ShadeToggle]),
+     * TASK-477: unless the running node switches to the new set.
      */
     private fun toggleFromShade(identity: String, wifiTap: Boolean) {
         scope.launchFfi("shadeTransport") {
@@ -1079,6 +1155,11 @@ class MinService : Service() {
                         persisted = { app.wifiOn to app.bleOn },
                         wifiInterface = { pickWifiInterface() },
                         keyLocked = { keyLocked(identity) },
+                        // TASK-477: the same test [applyTransport] makes; Wi-Fi here has its interface.
+                        hot = { wifi, ble ->
+                            val tcpNodes = if (app.tcpOn) app.activeNodes else emptyList()
+                            switchesHot(runningTransport(), identity, TransportSet(wifi, ble, tcpNodes))
+                        },
                         persist = { wifi, ble ->
                             Timber.i("shade transport wifi=%b ble=%b", wifi, ble)
                             app.wifiOn = wifi
