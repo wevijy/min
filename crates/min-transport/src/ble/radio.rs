@@ -13,7 +13,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tracing::{debug, warn};
 
 use crate::ble::handshake::{HandshakeCrypto, Label, SystemCrypto};
@@ -29,7 +29,14 @@ pub const LINK_LANE_DEPTH: usize = 8;
 pub struct RadioHub<A, C = SystemCrypto> {
     /// The GATT server.
     pub peripheral: PeripheralCore<A, C>,
-    central_links: HashMap<Label, mpsc::Sender<BleOutbound>>,
+    central_links: HashMap<Label, CentralSlot>,
+}
+
+/// One central link's slot: its outbound lane, and the signal that tells it
+/// to close because a newer connection reached the same peer.
+struct CentralSlot {
+    lane: mpsc::Sender<BleOutbound>,
+    superseded: Arc<Notify>,
 }
 
 /// The hub behind a lock that is never held across an `.await`.
@@ -52,14 +59,36 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
     /// TASK-277 `claimCentralLabel`: take the central slot for `label`. The
     /// label is the peripheral's to mint, so a second connection presenting a
     /// label overheard on the air must not take a live link's slot: `false`
-    /// tells the caller to drop the newcomer.
-    pub fn claim_central(&mut self, label: Label, lane: mpsc::Sender<BleOutbound>) -> bool {
+    /// tells the caller to drop the newcomer. `superseded` is how
+    /// [`Self::supersede_central`] tells this link to close.
+    pub fn claim_central(
+        &mut self,
+        label: Label,
+        lane: mpsc::Sender<BleOutbound>,
+        superseded: Arc<Notify>,
+    ) -> bool {
         match self.central_links.get(&label) {
-            Some(held) if !held.is_closed() => false,
+            Some(held) if !held.lane.is_closed() => false,
             _ => {
-                self.central_links.insert(label, lane);
+                self.central_links
+                    .insert(label, CentralSlot { lane, superseded });
                 true
             }
+        }
+    }
+
+    /// TASK-476: a new connection read `label` from IDENTITY while a live
+    /// link holds it — the same peer under another address. Tell the held
+    /// link to close; `false` if no live link holds the label. The slot stays
+    /// with the held link until it releases it, so the newcomer still has to
+    /// win it through the handshake.
+    pub fn supersede_central(&self, label: &Label) -> bool {
+        match self.central_links.get(label) {
+            Some(held) if !held.lane.is_closed() => {
+                held.superseded.notify_one();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -68,7 +97,7 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
         if self
             .central_links
             .get(label)
-            .is_some_and(|held| held.same_channel(lane))
+            .is_some_and(|held| held.lane.same_channel(lane))
         {
             self.central_links.remove(label);
         }
@@ -84,7 +113,7 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
     pub fn route(&self, label: &Label) -> Option<mpsc::Sender<BleOutbound>> {
         self.central_links
             .get(label)
-            .cloned()
+            .map(|held| held.lane.clone())
             .or_else(|| self.peripheral.route(label))
     }
 }

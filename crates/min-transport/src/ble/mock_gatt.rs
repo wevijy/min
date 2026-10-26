@@ -56,7 +56,7 @@ pub struct MockGatt {
     ops: GattOps,
 }
 
-/// The central's handshake writes and subscriptions, in the order made.
+/// The central's handshake reads, writes and subscriptions, in the order made.
 pub type GattOps = Arc<Mutex<Vec<String>>>;
 
 fn att_err(e: AttError) -> GattError {
@@ -115,6 +115,7 @@ impl CentralGatt for MockGatt {
     }
 
     async fn read(&mut self, ch: GattChar) -> Result<Vec<u8>, GattError> {
+        self.record("read", ch);
         match ch {
             GattChar::Identity => lock(&self.peer)
                 .peripheral
@@ -183,9 +184,51 @@ pub struct MockGattPair {
     pub stats: Arc<AirStats>,
     /// The central link; its result says why it ended.
     pub link: JoinHandle<Result<(), CentralLinkError>>,
-    /// The central's handshake writes and subscriptions.
+    /// The central's handshake reads, writes and subscriptions.
     pub ops: GattOps,
+    /// The central's radio.
+    pub hub_a: SharedHub<String>,
+    /// The peripheral's radio.
+    pub hub_b: SharedHub<String>,
+    redial: Redial,
     _pumps: [JoinHandle<()>; 2],
+}
+
+/// What a second connection of the same central needs.
+struct Redial {
+    inbound_a: mpsc::Sender<BleInbound>,
+    inbound_b: mpsc::Sender<BleInbound>,
+    att_mtu: u16,
+    io_limit: usize,
+    cfg: CentralLinkConfig,
+}
+
+impl MockGattPair {
+    /// Dial the peripheral again over a second mock connection, while the
+    /// first may still be up. The peripheral sees it under the same central
+    /// address, as a phone sees the PC when the PC dials the phone's rotated
+    /// address (TASK-476): its per-address state answers the IDENTITY read
+    /// with the label it gave the first connection.
+    pub fn redial(&self) -> (JoinHandle<Result<(), CentralLinkError>>, GattOps) {
+        let ops = GattOps::default();
+        let gatt = MockGatt {
+            peer: Arc::clone(&self.hub_b),
+            peer_inbound: self.redial.inbound_b.clone(),
+            att_mtu: self.redial.att_mtu,
+            io_limit: self.redial.io_limit,
+            stats: Arc::clone(&self.stats),
+            ops: Arc::clone(&ops),
+        };
+        let link = tokio::spawn(run_central_link(
+            gatt,
+            MOCK_PERIPHERAL_ADDR,
+            SystemCrypto,
+            self.redial.cfg,
+            self.redial.inbound_a.clone(),
+            Arc::clone(&self.hub_a),
+        ));
+        (link, ops)
+    }
 }
 
 /// Raise a pair over a link with this ATT MTU and data path limit, with the
@@ -201,8 +244,15 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
     ];
     let stats = Arc::new(AirStats::default());
     let ops = GattOps::default();
+    let redial = Redial {
+        inbound_a: port_a.inbound_tx.clone(),
+        inbound_b: port_b.inbound_tx.clone(),
+        att_mtu,
+        io_limit,
+        cfg,
+    };
     let gatt = MockGatt {
-        peer: hub_b,
+        peer: Arc::clone(&hub_b),
         peer_inbound: port_b.inbound_tx,
         att_mtu,
         io_limit,
@@ -215,7 +265,7 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
         SystemCrypto,
         cfg,
         port_a.inbound_tx,
-        hub_a,
+        Arc::clone(&hub_a),
     ));
     MockGattPair {
         a,
@@ -223,6 +273,9 @@ pub fn mock_gatt_pair(att_mtu: u16, io_limit: usize, cfg: CentralLinkConfig) -> 
         stats,
         link,
         ops,
+        hub_a,
+        hub_b,
+        redial,
         _pumps: pumps,
     }
 }
