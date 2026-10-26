@@ -2,7 +2,9 @@
 use std::time::Duration;
 
 use super::*;
-use crate::ble::mock_gatt::mock_gatt_pair;
+use std::sync::Arc;
+
+use crate::ble::mock_gatt::{mock_gatt_pair, GattOps};
 
 /// The Android peripheral routes its first chunk to a central the moment the
 /// proof lands (`blePeerConnected`, then its TASK-395 card) and drops it if
@@ -45,16 +47,20 @@ async fn tx_is_subscribed_before_the_proof_in_both_label_orders() {
 /// TASK-476: the PC dials a phone it already holds under the phone's rotated
 /// address. The phone's GATT server keeps one state per central address
 /// (`serverLabelByAddr`), so the new connection reads the label of the held
-/// link. Field (TASK-472): the challenge on it reset the phone's auth state
-/// (`OUT_OF_ORDER`, 3 of 3) and the held link died; closing the new
-/// connection instead fires the phone's per-address `state=0`, which also
-/// drops the held link while the PC keeps it (the 14-minute stale link of
-/// 08:16). So the held link is closed, the new connection waits for a fresh
-/// label and runs the handshake: one link up, the other gone.
+/// link. Field (TASK-472): the challenge on it reset the phone's state and
+/// the held link died (`OUT_OF_ORDER`, 3 of 3). The new connection is now
+/// dropped after the IDENTITY read, with nothing sent to it.
+///
+/// What follows is the peripheral's: this mock, like the phone, keeps its
+/// state per address, so the newcomer's disconnect forgets the held link
+/// too. The mock also closes its TX stream, so the held link ends and
+/// nothing is left half open. The phone does not close that stream, so in
+/// the field the PC keeps a link the phone forgot (TASK-472 AC#2, phone
+/// side).
 #[tokio::test]
-async fn a_second_address_of_a_held_peer_leaves_one_link() {
+async fn a_second_address_of_a_held_peer_gets_no_handshake_step() {
     for label_order in [LabelOrder::BeforeChallenge, LabelOrder::AfterProof] {
-        let mut pair = mock_gatt_pair(
+        let pair = mock_gatt_pair(
             185,
             4096,
             CentralLinkConfig {
@@ -67,54 +73,35 @@ async fn a_second_address_of_a_held_peer_leaves_one_link() {
             .unwrap_or_else(|| panic!("{label_order:?}: the first link did not come up"));
 
         let (second, ops) = pair.redial();
-        let old_finished = tokio::time::timeout(Duration::from_secs(5), async {
-            while !pair.link.is_finished() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await;
-        assert!(
-            old_finished.is_ok(),
-            "{label_order:?}: the held link is still running"
-        );
-        let old = (&mut pair.link).await.expect("the held link panicked");
-        assert!(
-            matches!(old, Err(CentralLinkError::Superseded)),
-            "{label_order:?}: {old:?}"
-        );
-        let up = wait_for(|| async {
-            pair.a.peer_count().await == 1
-                && pair.b.peer_count().await == 1
-                && lock(&pair.hub_a).central_count() == 1
-        })
-        .await;
+        let second = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .unwrap_or_else(|_| panic!("{label_order:?}: the new connection is still running"))
+            .expect("the new connection panicked");
         let ops = ops.lock().unwrap().clone();
         assert!(
-            up.is_some() && !second.is_finished(),
-            "{label_order:?}: one link must be up on the new connection: a {} b {} centrals {} second finished {}, ops {ops:?}",
-            pair.a.peer_count().await,
-            pair.b.peer_count().await,
-            lock(&pair.hub_a).central_count(),
-            second.is_finished(),
+            matches!(second, Err(CentralLinkError::LabelHeld)),
+            "{label_order:?}: {second:?}"
         );
-        assert_eq!(lock(&pair.hub_b).peripheral.len(), 1, "{label_order:?}");
-        // The challenge went only after the label changed: at least two
-        // IDENTITY reads before any handshake step.
-        let first_step = ops.iter().position(|o| !o.starts_with("read")).unwrap();
-        assert!(first_step >= 2, "{label_order:?}: {ops:?}");
         assert_eq!(
-            ops.iter().filter(|o| *o == "write AuthChallenge").count(),
-            1,
-            "{label_order:?}: {ops:?}"
+            ops,
+            ["read Identity"],
+            "{label_order:?}: nothing sent to the newcomer"
         );
-        second.abort();
+        wait_for(|| async {
+            pair.a.peer_count().await == 0
+                && pair.b.peer_count().await == 0
+                && lock(&pair.hub_a).central_count() == 0
+        })
+        .await
+        .unwrap_or_else(|| panic!("{label_order:?}: a half-open link is left"));
+        assert!(lock(&pair.hub_b).peripheral.is_empty(), "{label_order:?}");
     }
 }
 
 /// TASK-476 AC#2, the half the mock reaches: a link the peer closes ends
 /// `run_central_link`, and the backend's connection goes with it (the mock
 /// drops it; `bluez::client::dial` disconnects the device once the link
-/// returns). Our own close is the superseded link above.
+/// returns). Our own close of a newcomer is in the tests above.
 #[tokio::test]
 async fn a_link_the_peer_closes_ends_the_central_link() {
     let mut pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
@@ -130,6 +117,96 @@ async fn a_link_the_peer_closes_ends_the_central_link() {
     wait_for(|| async { pair.a.peer_count().await == 0 && lock(&pair.hub_a).central_count() == 0 })
         .await
         .expect("the central still counts the closed link");
+}
+
+/// TASK-476 security review: the IDENTITY label is an unauthenticated read
+/// in clear on the air, and the BLE auth signs with one-off pairs, so no
+/// handshake step binds it to the peer. A device nearby that overheard the
+/// label of a held link can advertise Min, get dialled and present that
+/// label. It must not cost the held link: only the newcomer is closed, and
+/// before it is sent anything.
+#[tokio::test]
+async fn a_newcomer_presenting_the_held_label_leaves_the_held_link_up() {
+    let pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+    wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+        .await
+        .expect("the held link did not come up");
+    let held = lock(&pair.hub_b)
+        .peripheral
+        .read_identity(&crate::ble::mock_gatt::MOCK_CENTRAL_ADDR.to_owned(), 0, 185)
+        .expect("the held link's label");
+    let ops = GattOps::default();
+    let replay = pair.central_link(ReplayGatt {
+        label: held,
+        ops: Arc::clone(&ops),
+        _auth: Vec::new(),
+    });
+
+    let newcomer = tokio::time::timeout(Duration::from_secs(2), replay).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let ops = ops.lock().unwrap().clone();
+    assert!(
+        !pair.link.is_finished(),
+        "the held link was closed by an unauthenticated label: newcomer {newcomer:?}, ops {ops:?}"
+    );
+    assert_eq!(pair.a.peer_count().await, 1);
+    assert_eq!(pair.b.peer_count().await, 1);
+    assert_eq!(lock(&pair.hub_a).central_count(), 1);
+    assert!(
+        matches!(newcomer, Ok(Ok(Err(CentralLinkError::LabelHeld)))),
+        "the newcomer must be refused at once: {newcomer:?}"
+    );
+    assert_eq!(
+        ops,
+        ["read Identity", "dropped"],
+        "nothing sent to the newcomer"
+    );
+}
+
+/// A peripheral that answers IDENTITY with a replayed label and never
+/// answers the challenge.
+struct ReplayGatt {
+    label: Vec<u8>,
+    ops: GattOps,
+    /// The AUTH_RESPONSE senders, kept so the channels never close.
+    _auth: Vec<mpsc::Sender<Vec<u8>>>,
+}
+
+impl Drop for ReplayGatt {
+    fn drop(&mut self) {
+        self.ops.lock().unwrap().push("dropped".into());
+    }
+}
+
+impl CentralGatt for ReplayGatt {
+    fn att_mtu(&self) -> u16 {
+        185
+    }
+
+    async fn read(&mut self, ch: GattChar) -> Result<Vec<u8>, GattError> {
+        self.ops.lock().unwrap().push(format!("read {ch:?}"));
+        Ok(self.label.clone())
+    }
+
+    async fn write(&mut self, ch: GattChar, _value: &[u8]) -> Result<(), GattError> {
+        self.ops.lock().unwrap().push(format!("write {ch:?}"));
+        Ok(())
+    }
+
+    async fn subscribe(&mut self, ch: GattChar) -> Result<mpsc::Receiver<Vec<u8>>, GattError> {
+        self.ops.lock().unwrap().push(format!("subscribe {ch:?}"));
+        let (tx, rx) = mpsc::channel(1);
+        self._auth.push(tx);
+        Ok(rx)
+    }
+
+    async fn open_data(&mut self) -> Result<usize, GattError> {
+        Ok(4096)
+    }
+
+    async fn write_data(&mut self, _chunk: &[u8]) -> Result<(), GattError> {
+        Ok(())
+    }
 }
 
 /// Poll `cond` for up to 5 s; `Some(())` once it holds.

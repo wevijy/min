@@ -219,15 +219,23 @@ impl MockGattPair {
             stats: Arc::clone(&self.stats),
             ops: Arc::clone(&ops),
         };
-        let link = tokio::spawn(run_central_link(
+        (self.central_link(gatt), ops)
+    }
+
+    /// Run another central link of `a` over any backend, such as a fake
+    /// peripheral in a test.
+    pub fn central_link<G: CentralGatt + 'static>(
+        &self,
+        gatt: G,
+    ) -> JoinHandle<Result<(), CentralLinkError>> {
+        tokio::spawn(run_central_link(
             gatt,
             MOCK_PERIPHERAL_ADDR,
             SystemCrypto,
             self.redial.cfg,
             self.redial.inbound_a.clone(),
             Arc::clone(&self.hub_a),
-        ));
-        (link, ops)
+        ))
     }
 }
 
