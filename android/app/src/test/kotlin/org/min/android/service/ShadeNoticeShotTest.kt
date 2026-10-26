@@ -47,12 +47,30 @@ class ShadeNoticeShotTest {
         shot("shade_wifi_failed_light_font1.3", wifiOn = false, bleOn = true, ShadeOutcome.WIFI_FAILED)
     }
 
+    /** TASK-479 AC#3: the node runs with nothing on: not connected, and how to connect. */
+    @Test
+    @Config(qualifiers = "ru-w360dp-notnight")
+    fun nothing_on_light() = shot("shade_nothing_on_light", wifiOn = false, bleOn = false, refusal = null)
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-night")
+    fun nothing_on_dark() = shot("shade_nothing_on_dark", wifiOn = false, bleOn = false, refusal = null)
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-night")
+    fun nothing_on_dark_font_1_3() {
+        RuntimeEnvironment.setFontScale(FONT_SCALE)
+        shot("shade_nothing_on_dark_font1.3", wifiOn = false, bleOn = false, refusal = null)
+    }
+
     private fun shot(name: String, wifiOn: Boolean, bleOn: Boolean, refusal: ShadeOutcome?) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
+        val anyOn = wifiOn || bleOn
         val notice = ServiceNotice(
-            serviceNoticeLine(activity, refusal, reconnecting = false, peers = 0),
+            serviceNoticeTitle(activity, anyOn),
+            serviceNoticeLine(activity, anyOn, refusal, reconnecting = false, peers = 0),
             shadeButtons(wifiOn, bleOn, bleBlocker = null),
         )
         val tap = PendingIntent.getService(activity, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)

@@ -186,7 +186,7 @@
     <string name="net_peer_hint">127.0.0.1:4242 или 192.168.1.5:4242</string>
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
-    <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
+    <string name="net_transport_off_hint">Min ни к чему не подключён. Включите Wi-Fi или Bluetooth, чтобы находить людей рядом.</string>
     <string name="net_wifi_vpn_hint">Включён VPN — из-за него Min не находит соседей по Wi-Fi. Откройте приложение VPN (им бывает и блокировщик рекламы) и исключите в нём Min из списка приложений.</string>
 
     <string name="net_relay_label">Помощь сети</string>
@@ -231,6 +231,8 @@
     <!-- foreground service -->
     <string name="svc_notif_title">Min работает</string>
     <string name="svc_notif_idle">Ожидание подключения</string>
+    <string name="svc_notif_title_off">Min ни к чему не подключён</string>
+    <string name="svc_notif_off">Не подключён — включите Wi-Fi или Bluetooth</string>
     <string name="svc_peers">Рядом: %1$d</string>
     <string name="svc_reconnecting">Переподключение…</string>
     <string name="svc_shade_locked">Откройте Min, чтобы переключить</string>

@@ -37,9 +37,15 @@ class ShadeToggleTest {
     ) {
         var persisted: Pair<Boolean, Boolean> = running ?: (false to false)
         var applies = 0
+        var starts = 0
         var keyProbes = 0
 
-        fun switchesHot(wifi: Boolean, ble: Boolean) = running != null && (wifi || ble)
+        /** The test [MinService] makes; [running] `(false, false)` is a node up with no interface. */
+        fun switchesHot(wifi: Boolean, ble: Boolean) = switchesHot(
+            running?.let { (w, b) -> AppliedTransport(IDENTITY, TransportSet(w, b, emptyList())) },
+            IDENTITY,
+            TransportSet(wifi, ble, emptyList()),
+        )
 
         fun toggle(wifiInterface: String? = "wlan0") = ShadeToggle(
             persisted = { persisted },
@@ -57,6 +63,7 @@ class ShadeToggleTest {
                     running = wifi to ble
                 } else {
                     running = null
+                    starts++
                     if (keyLocked) throw FfiException.DekLocked("device DEK is locked")
                     startFails?.let { throw it }
                     running = if (wifi || ble) wifi to ble else null
@@ -84,15 +91,26 @@ class ShadeToggleTest {
         assertEquals(2, taps)
     }
 
-    /** The last transport off would stop the node, which the shade could not start again. */
+    /**
+     * TASK-479 AC#1: the last transport goes off and comes back from the
+     * notification with the key locked: the node keeps running with no
+     * interface in between, so neither tap needs a start or the key.
+     */
     @Test
-    fun locked_key_refuses_a_tap_that_would_stop_the_node() = runTest {
-        val node = FakeNode(running = true to false, keyLocked = true)
-        val outcome = runCatching { node.toggle().tap(wifiTap = true) }.getOrNull()
-        assertEquals(ShadeOutcome.KEY_LOCKED, outcome)
-        assertEquals("still running as before", true to false, node.running)
-        assertEquals("buttons read what runs", true to false, node.persisted)
-        assertEquals(0, node.applies)
+    fun locked_key_takes_the_last_transport_off_and_on_again() = runTest {
+        for (wifiTap in listOf(true, false)) {
+            val only = if (wifiTap) true to false else false to true
+            val node = FakeNode(running = only, keyLocked = true)
+            assertEquals("off: $only", ShadeOutcome.APPLIED, node.toggle().tap(wifiTap))
+            assertEquals("the node runs with no interface", false to false, node.running)
+            assertEquals("buttons read what runs", false to false, node.persisted)
+            assertEquals("on: $only", ShadeOutcome.APPLIED, node.toggle().tap(wifiTap))
+            assertEquals(only, node.running)
+            assertEquals(only, node.persisted)
+            assertEquals(2, node.applies)
+            assertEquals("no start", 0, node.starts)
+            assertEquals("no key probe", 0, node.keyProbes)
+        }
     }
 
     /** No node running: every tap needs a start, which needs the key. */
@@ -186,5 +204,9 @@ class ShadeToggleTest {
         assertEquals(ShadeOutcome.KEY_LOCKED, toggle.tap(wifiTap = false))
         assertEquals(false to false, node.persisted)
         assertEquals(R.string.svc_shade_locked, shadeRefusalText(ShadeOutcome.KEY_LOCKED))
+    }
+
+    private companion object {
+        const val IDENTITY = "alice"
     }
 }

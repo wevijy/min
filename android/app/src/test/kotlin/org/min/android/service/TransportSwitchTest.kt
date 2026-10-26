@@ -27,11 +27,15 @@ class TransportSwitchTest {
         assertEquals(4, checked)
     }
 
+    /** TASK-479: the last transport off keeps the node, with no interface, so it can come back without a start. */
     @Test
-    fun the_last_transport_off_is_a_stop() {
+    fun the_last_transport_off_keeps_the_node_running() {
         val bleOnly = AppliedTransport("alice", TransportSet(wifi = false, ble = true, tcpNodes = emptyList()))
         assertTrue("scene", switchesHot(bleOnly, "alice", TransportSet(true, true, emptyList())))
-        assertFalse(switchesHot(bleOnly, "alice", TransportSet(false, false, emptyList())))
+        assertTrue("off", switchesHot(bleOnly, "alice", TransportSet(false, false, emptyList())))
+        val deaf = AppliedTransport("alice", TransportSet(wifi = false, ble = false, tcpNodes = emptyList()))
+        assertTrue("on again", switchesHot(deaf, "alice", TransportSet(false, true, emptyList())))
+        assertFalse("nothing runs: nothing to switch", switchesHot(null, "alice", TransportSet(false, false, emptyList())))
     }
 
     @Test

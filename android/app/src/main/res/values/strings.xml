@@ -186,7 +186,7 @@
     <string name="net_peer_hint">127.0.0.1:4242 or 192.168.1.5:4242</string>
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
-    <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
+    <string name="net_transport_off_hint">Min is not connected to anything. Turn on Wi-Fi or Bluetooth to find people nearby.</string>
     <string name="net_wifi_vpn_hint">A VPN is on, and it keeps Min from finding people nearby over Wi-Fi. Open the VPN app (an ad blocker can be one too) and exclude Min in its list of apps.</string>
 
     <string name="net_relay_label">Help the network</string>
@@ -231,6 +231,8 @@
     <!-- foreground service -->
     <string name="svc_notif_title">Min is running</string>
     <string name="svc_notif_idle">Waiting for connection</string>
+    <string name="svc_notif_title_off">Min is not connected to anything</string>
+    <string name="svc_notif_off">Not connected — turn on Wi-Fi or Bluetooth</string>
     <string name="svc_peers">Nearby: %1$d</string>
     <string name="svc_reconnecting">Reconnecting…</string>
     <string name="svc_shade_locked">Open Min to switch</string>

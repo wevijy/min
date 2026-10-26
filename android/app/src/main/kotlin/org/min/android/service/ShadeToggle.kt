@@ -19,8 +19,8 @@ internal enum class ShadeOutcome {
 
     /**
      * TASK-471: the device key is locked and the new set needs a node start
-     * (TASK-477: the node is not running, or nothing would be left on):
-     * nothing is stopped, persisted or applied.
+     * (TASK-477: the node is not running): nothing is stopped, persisted or
+     * applied.
      */
     KEY_LOCKED,
 

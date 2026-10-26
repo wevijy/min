@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.settings
 
+import android.content.res.Configuration
+import androidx.compose.ui.tooling.preview.Preview
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -151,6 +153,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                 )
                 // TASK-395: the toggle alone said "on" while the radio gave up.
                 bleBlocker?.let { BleBlockerRow(blocker = it, onFix = bleFix) }
+                // TASK-479: the node may still run, but on nothing.
+                if (!ui.wifiOn && !ui.bleOn && !ui.tcpOn) NoTransportHintRow()
             }
 
             // ── BACKGROUND WORK ─────────────────────────────────────────
@@ -668,6 +672,38 @@ private fun TransportRow(
             modifier = Modifier.weight(1f),
         )
         Toggle(on = on)
+    }
+}
+
+/**
+ * TASK-479: under the transport toggles when Wi-Fi, Bluetooth and every
+ * TCP node are off: Min is connected to nothing, and what to turn on. A
+ * normal state, not an error, so in the quiet colour.
+ */
+@Composable
+private fun NoTransportHintRow() {
+    Text(
+        stringResource(R.string.net_transport_off_hint),
+        color = MaterialTheme.minColors.text2,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+}
+
+/** TASK-479: the transports block with everything off. */
+@MinPreviews
+@Preview(name = "ru-light", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_NO)
+@Preview(name = "ru-dark", widthDp = 360, locale = "ru", uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun TransportsAllOffPreview() {
+    MinPreviewSurface {
+        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+            TransportRow(MinIcons.Wifi, "Wi-Fi", on = false, onToggle = {})
+            TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, onToggle = {})
+            NoTransportHintRow()
+        }
     }
 }
 

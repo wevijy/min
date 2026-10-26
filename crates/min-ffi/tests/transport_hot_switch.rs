@@ -244,3 +244,82 @@ fn a_wifi_that_does_not_start_changes_nothing() {
     });
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// How long a node with no interface is watched for staying up: longer
+/// than [`QUIET`], so the loop's own timers get their turn with nothing to
+/// send on.
+const DEAF_WINDOW: Duration = Duration::from_secs(3);
+
+/// TASK-479 AC#2: the last interface going off leaves the node running
+/// with none, with the key locked (the notification buttons in the
+/// background); BLE on again brings its peer back, with no start.
+#[test]
+fn the_last_interface_off_keeps_the_node_running() {
+    let dir = temp_dir("deaf");
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), Some(vec![0x11u8; 32])).unwrap();
+    api.identity_create("alice".into(), false).unwrap();
+
+    runtime().block_on(async {
+        // BLE is the only interface: no TCP node, no Wi-Fi.
+        api.start_combined("alice".into(), vec![], false, true, None, "delivery".into())
+            .await
+            .expect("start_combined");
+        api.ble_peer_connected(PEER.to_vec(), MTU)
+            .await
+            .expect("ble peer up");
+        wait_for(&api, |e| is_up(e, &ble_addr())).await;
+        api.lock_dek().await.expect("lock");
+        assert!(
+            matches!(
+                api.rollback_anchor("alice".into()),
+                Err(FfiError::DekLocked)
+            ),
+            "scene: the key is locked"
+        );
+
+        api.set_local_transports(false, false, None)
+            .await
+            .expect("the last interface off");
+        // The node stays: its event stream neither ends (`Ok(None)`, a
+        // stop) nor fails (`Err`, the loop gone on its own).
+        let mut after_off = Vec::new();
+        let ended = timeout(DEAF_WINDOW, async {
+            loop {
+                match api.recv_event().await {
+                    Ok(Some(ev)) => after_off.push(ev),
+                    other => return other,
+                }
+            }
+        })
+        .await;
+        assert!(
+            ended.is_err(),
+            "the node ended with no interface: {ended:?}; events {after_off:?}"
+        );
+        assert_eq!(
+            downs(&after_off, &ble_addr()),
+            1,
+            "the BLE peer goes down exactly once: {after_off:?}"
+        );
+        assert!(
+            !ble_outbound_open(&api).await,
+            "no interface: the radio's outbound answers at once"
+        );
+
+        // BLE on again, still locked: a switch, not a start.
+        api.set_local_transports(false, true, None)
+            .await
+            .expect("BLE on from no interface, with the key locked");
+        assert!(
+            ble_outbound_open(&api).await,
+            "BLE on: the radio's outbound waits for traffic"
+        );
+        api.ble_peer_connected(PEER.to_vec(), MTU)
+            .await
+            .expect("the radio reports the peer to the new BLE");
+        wait_for(&api, |e| is_up(e, &ble_addr())).await;
+
+        api.stop().await.expect("stop");
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

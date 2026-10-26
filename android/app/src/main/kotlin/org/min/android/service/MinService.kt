@@ -340,11 +340,12 @@ class MinService : Service() {
      * off→stop · any non-empty combination (tcp/wifi/ble)→`start_combined`
      * with independent flags.
      *
-     * TASK-477: a running node that keeps its identity and its TCP nodes,
-     * and keeps something on, takes the new Wi-Fi/BLE set by a switch
+     * TASK-477: a running node that keeps its identity and its TCP nodes
+     * takes the new Wi-Fi/BLE set by a switch
      * ([switchTransport]) instead of the stop and the start below. The start
      * reads the sealed identity and so needs the device key; the switch does
-     * not, and the other transport's links stay up.
+     * not, and the other transport's links stay up. TASK-479: that includes
+     * the last transport off — the node keeps running with no interface.
      *
      * Otherwise = **bare-stop** of the current mode (`bleRadio.stop` + `nodeApi.stop`)
      * then start of the target. NOT via [shutdown] — it sets `shuttingDown=true`
@@ -448,6 +449,10 @@ class MinService : Service() {
      * node keeps its loop state, so the re-pushes after a start are not
      * needed. A Wi-Fi that does not start changes nothing and throws.
      *
+     * TASK-479: [target] may have nothing on: the node then runs with no
+     * interface (and the FGS keeps only `dataSync`, as a Wi-Fi-only node),
+     * until a later switch or "Stop".
+     *
      * @return `false` if the node turned out not to be running: the caller
      *   starts it.
      */
@@ -514,7 +519,7 @@ class MinService : Service() {
         Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
-        val idle = notice(getString(R.string.svc_notif_idle))
+        val idle = notice()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
@@ -930,7 +935,7 @@ class MinService : Service() {
             shuttingDown = false
             eventsJob = scope.launch { superviseEvents() }
         }
-        val idle = notice(getString(R.string.svc_notif_idle))
+        val idle = notice()
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
@@ -1044,17 +1049,21 @@ class MinService : Service() {
             ?.name
     }
 
-    private fun notifText(): String = serviceNoticeLine(this, shadeRefusal, reconnecting, peers.size)
-
     /**
-     * TASK-456: the notification as it should read now — the text and the
-     * Wi-Fi / Bluetooth buttons for the persisted transports and what stops
-     * the BLE radio.
+     * TASK-456: the notification as it should read now — the title, the text
+     * and the Wi-Fi / Bluetooth buttons for the persisted transports and what
+     * stops the BLE radio. TASK-479: with nothing on, the node may run but is
+     * connected to nothing, and the notification says so.
      */
-    private fun notice(text: String = notifText()): ServiceNotice {
+    private fun notice(): ServiceNotice {
         val app = MinApp.from(this)
         val bleOn = app.bleOn
-        return ServiceNotice(text, shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null))
+        val anyOn = app.wifiOn || bleOn || app.tcpOn
+        return ServiceNotice(
+            serviceNoticeTitle(this, anyOn),
+            serviceNoticeLine(this, anyOn, shadeRefusal, reconnecting, peers.size),
+            shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null),
+        )
     }
 
     @Synchronized
@@ -1094,7 +1103,7 @@ class MinService : Service() {
         // TASK-428: never on the lock screen and never grouped with the
         // messages ([MinNotifications]).
         val builder = MinNotifications.serviceBuilder(this)
-            .setContentTitle(getString(R.string.svc_notif_title))
+            .setContentTitle(notice.title)
             .setContentText(notice.text)
         // TASK-456: Wi-Fi, Bluetooth and "Stop" as icon buttons (decided
         // 2026-10-25: three text actions got cut short). An action's icon is
