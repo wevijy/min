@@ -187,6 +187,7 @@
     <string name="net_connect">Подключиться</string>
     <string name="net_disconnect">Отключить</string>
     <string name="net_transport_off_hint">Включите Wi-Fi или Bluetooth, чтобы находить устройства рядом</string>
+    <string name="net_wifi_vpn_hint">Включён VPN — из-за него Min не находит соседей по Wi-Fi. Откройте приложение VPN (им бывает и блокировщик рекламы) и исключите в нём Min из списка приложений.</string>
 
     <string name="net_relay_label">Помощь сети</string>
     <string name="net_relay_title">Передавать чужие сообщения</string>

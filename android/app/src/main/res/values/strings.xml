@@ -187,6 +187,7 @@
     <string name="net_connect">Connect</string>
     <string name="net_disconnect">Disconnect</string>
     <string name="net_transport_off_hint">Turn on Wi-Fi or Bluetooth to find nearby devices</string>
+    <string name="net_wifi_vpn_hint">A VPN is on, and it keeps Min from finding people nearby over Wi-Fi. Open the VPN app (an ad blocker can be one too) and exclude Min in its list of apps.</string>
 
     <string name="net_relay_label">Help the network</string>
     <string name="net_relay_title">Relay other people\'s messages</string>

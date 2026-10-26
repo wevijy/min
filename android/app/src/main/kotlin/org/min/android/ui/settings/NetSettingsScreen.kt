@@ -61,6 +61,7 @@ import org.min.android.uri.nodeIsVerified
 import org.min.android.uri.endpointHostPort
 import org.min.android.uri.tcpPeerIs
 import org.min.android.service.NodeViewModel
+import org.min.android.service.wifiVpnHint
 import org.min.android.ui.components.BleBlockerRow
 import org.min.android.ui.components.DialogGhostButton
 import org.min.android.ui.components.DialogPrimaryButton
@@ -72,6 +73,8 @@ import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.components.Toggle
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.theme.MinDimens
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 
@@ -120,6 +123,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { nodeVm.clearError() }
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val bleFix = rememberBleFix()
+    val vpnCovers = rememberVpnCoversApp()
 
     Column(
         modifier = Modifier
@@ -137,6 +141,8 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     on = ui.wifiOn,
                     onToggle = { nodeVm.transport.setTransport(wifi = it, ble = ui.bleOn) },
                 )
+                // TASK-474: a VPN over Min drops what the Wi-Fi neighbours send.
+                if (wifiVpnHint(ui.wifiOn, vpnCovers)) WifiVpnHintRow()
                 TransportRow(
                     MinIcons.Bluetooth,
                     "Bluetooth",
@@ -662,6 +668,19 @@ private fun TransportRow(
             modifier = Modifier.weight(1f),
         )
         Toggle(on = on)
+    }
+}
+
+/** TASK-474: the transports block as a VPN over Min leaves it. */
+@MinPreviews
+@Composable
+private fun TransportsWithVpnPreview() {
+    MinPreviewSurface {
+        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+            TransportRow(MinIcons.Wifi, "Wi-Fi", on = true, onToggle = {})
+            WifiVpnHintRow()
+            TransportRow(MinIcons.Bluetooth, "Bluetooth", on = false, onToggle = {})
+        }
     }
 }
 
