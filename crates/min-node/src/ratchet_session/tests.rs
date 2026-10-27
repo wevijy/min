@@ -3247,6 +3247,149 @@ fn an_app_frame_that_overtakes_the_welcome_opens_after_it() {
     assert_eq!(opened, vec![&b"first"[..]], "the held frame opened once");
 }
 
+/// TASK-485: the field round 2026-10-27. The phone held an established
+/// session with the PC on an old Link; the PC restarted, its restore-LR found
+/// no match, so it ran a BUNDLE on a new Link and the phone opened a rekey
+/// slot. The PC's first app frame overtook its WELCOME (a Resource) and was
+/// refused as a frame on a Link the session is not bound to — the message was
+/// lost on every attempt. Returns what the early frame and then the WELCOME
+/// produced on the phone, and both sides after it.
+fn frame_overtaking_a_rekey_welcome(lock: bool) -> (Acts, Acts, Side, Side) {
+    let mut phone = side();
+    let mut pc = side();
+    phone.store.unlock(REKEY_DEK);
+    let (link1, key1) = ([0x48u8; 16], [0x58u8; 64]);
+    run_handshake(&mut pc, &mut phone, link1, key1);
+    exchange(
+        &mut pc,
+        &mut phone,
+        link1,
+        key1,
+        min_crypto::LINK_DIR_INITIATOR,
+        b"before",
+    );
+
+    // The PC restarts: its registry is empty; the phone keeps the session.
+    pc.reg = RatchetRegistry::new(pc.dest);
+    if lock {
+        phone.store.lock();
+    }
+    let (link2, key2) = (REKEY_LINK, REKEY_KEY);
+    let deliver = |to: &mut Side, from: &Side, plain: &[u8], dir: u8, flags: u8| {
+        let wire = wrap_for_ratchet(plain, &link2, dir, flags, &key2);
+        to.reg.on_link_message(
+            link2,
+            key2,
+            dir,
+            &wire,
+            Some(from.dest),
+            &to.pid,
+            lookup_for(from),
+            &mut to.store,
+        )
+    };
+    pc.reg.start_initiator(phone.dest, &pc.pid).expect("start");
+    let acts = pc
+        .reg
+        .on_link_established_as_initiator(phone.dest, link2)
+        .expect("lp");
+    let RatchetAction::SendOnLink { plain: bundle, .. } = &acts[0] else {
+        panic!()
+    };
+    let racts = deliver(
+        &mut phone,
+        &pc,
+        bundle,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_HANDSHAKE,
+    )
+    .expect("bundle → rekey slot");
+    let RatchetAction::SendOnLink {
+        plain: response, ..
+    } = &racts[0]
+    else {
+        panic!()
+    };
+    let iacts = deliver(
+        &mut pc,
+        &phone,
+        response,
+        min_crypto::LINK_DIR_RESPONDER,
+        F_MLS_HANDSHAKE,
+    )
+    .expect("response");
+    let RatchetAction::SendOnLink { plain: welcome, .. } = &iacts[0] else {
+        panic!()
+    };
+    let RatchetAction::SendOnLink { plain: ct, .. } = pc
+        .reg
+        .encrypt_app(&phone.dest, b"first", &mut pc.store)
+        .expect("encrypt")
+    else {
+        panic!()
+    };
+
+    let early = deliver(
+        &mut phone,
+        &pc,
+        &ct,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_APP_MESSAGE,
+    );
+    let wacts = deliver(
+        &mut phone,
+        &pc,
+        welcome,
+        min_crypto::LINK_DIR_INITIATOR,
+        F_MLS_HANDSHAKE,
+    );
+    (early, wacts, phone, pc)
+}
+
+type Acts = Result<Vec<RatchetAction>, RatchetSessionError>;
+
+const REKEY_DEK: [u8; 32] = [0x85; 32];
+const REKEY_LINK: [u8; 16] = [0x49; 16];
+const REKEY_KEY: [u8; 64] = [0x59; 64];
+
+fn assert_held_then_opened(early: Acts, wacts: Acts) {
+    let early = early.expect("the early frame is held, not refused");
+    assert!(
+        early.is_empty(),
+        "nothing opens before the WELCOME: {early:?}"
+    );
+    let wacts = wacts.expect("welcome");
+    let opened: Vec<&[u8]> = wacts
+        .iter()
+        .filter_map(|act| match act {
+            RatchetAction::DecryptedApp { plaintext, .. } => Some(plaintext.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        vec![&b"first"[..]],
+        "the held frame opened once: {wacts:?}"
+    );
+}
+
+#[test]
+fn an_app_frame_that_overtakes_a_rekey_welcome_opens_after_it() {
+    let (early, wacts, ..) = frame_overtaking_a_rekey_welcome(false);
+    assert_held_then_opened(early, wacts);
+}
+
+#[test]
+fn an_app_frame_that_overtakes_a_rekey_welcome_opens_while_locked() {
+    let (early, wacts, mut phone, mut pc) = frame_overtaking_a_rekey_welcome(true);
+    assert_held_then_opened(early, wacts);
+    // The rotated session reaches the disk at unlock and goes on working.
+    phone.store.unlock(REKEY_DEK);
+    assert_eq!(phone.reg.persist_unsaved(&mut phone.store), 1);
+    let after = try_exchange(&mut pc, &mut phone, REKEY_LINK, REKEY_KEY, b"after");
+    assert!(opened(&after, b"after"), "after the unlock: {after:?}");
+}
+
 /// Feeds `b`'s delivery-ACK frame of `hashes` to `a` over (`link_id`, `link_key`).
 fn deliver_acks(
     a: &mut Side,

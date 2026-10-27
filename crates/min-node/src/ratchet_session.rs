@@ -430,6 +430,9 @@ struct PendingRekey {
     bundle_hash: [u8; 32],
     /// RESPONSE_AND_KP plain for an idempotent re-send on a duplicate bundle.
     response_plain: Vec<u8>,
+    /// TASK-485: app frames on this Link that overtook its WELCOME, opened
+    /// once the rotate completes (at most [`EARLY_APP_FRAMES_MAX`]).
+    early_app: Vec<Vec<u8>>,
 }
 
 /// SIM-FIND-6: retransmit state of the WELCOME at the Established initiator. WELCOME
@@ -1019,6 +1022,20 @@ impl RatchetRegistry {
                 && early_app.len() < EARLY_APP_FRAMES_MAX
             {
                 early_app.push(plain.to_vec());
+                return Ok(vec![]);
+            }
+        }
+        // TASK-485: the same race on a rotate — the frame rides the rekey
+        // Link, which the session is not bound to until the WELCOME lands.
+        if let Entry::Established {
+            rekey: Some(rk), ..
+        } = entry
+        {
+            if rk.link_id == link_id
+                && plain.len() <= min_packet::mtu::LINK_MDU
+                && rk.early_app.len() < EARLY_APP_FRAMES_MAX
+            {
+                rk.early_app.push(plain.to_vec());
                 return Ok(vec![]);
             }
         }

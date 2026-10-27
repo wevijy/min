@@ -122,6 +122,7 @@ impl RatchetRegistry {
                         started_at: self.clock.now(),
                         bundle_hash,
                         response_plain: response_plain.clone(),
+                        early_app: Vec::new(),
                     }));
                     self.link_to_dest.insert(link_id, peer_dest);
                     return Ok(vec![RatchetAction::SendOnLink {
@@ -373,6 +374,7 @@ impl RatchetRegistry {
         let PendingRekey {
             mut handshake,
             link_id: rk_lid,
+            early_app,
             ..
         } = *rk;
         // Errors below (on_welcome/into_session) ⇒ the slot is already dropped, the old
@@ -401,10 +403,20 @@ impl RatchetRegistry {
                 // MSGR-DELIVERY: the caller clears stale retry frames on
                 // `RatchetAction::Established` — one point for both rotate and the
                 // ordinary (re)establishment of a session.
-                Ok(vec![RatchetAction::Established {
+                let mut actions = vec![RatchetAction::Established {
                     dest_hash: peer_dest,
                     role: LinkRole::Responder,
-                }])
+                }];
+                for frame in early_app {
+                    match self.dispatch_app(rk_lid, &frame, store) {
+                        Ok(opened) => actions.extend(opened),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "app frame that overtook the rekey WELCOME did not open"
+                        ),
+                    }
+                }
+                Ok(actions)
             }
             Err(reason) => {
                 if rk_lid != est_lid {
