@@ -359,6 +359,11 @@ pub(super) async fn start_pulls<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // TASK-483: a locked store cannot open a file key, so a segment pulled
+    // now would be dropped and asked for again; the pulls wait for unlock.
+    if state.store.is_locked() {
+        return;
+    }
     let now = tokio::time::Instant::now();
     let now_ms = clock.unix_ms_i64();
     let pending = match state.store.file_transfers_pending() {
@@ -472,6 +477,14 @@ async fn send_request<T: Transport>(
 ) -> Option<u32> {
     let now = tokio::time::Instant::now();
     let file_id = state.file_pulls.get(&link_id).map(|p| p.file_id)?;
+    if state.store.is_locked() {
+        info!(
+            file_id = %hex::encode(file_id),
+            "TASK-483: store locked — the pull waits for unlock"
+        );
+        state.file_pulls.end(&link_id, None);
+        return None;
+    }
     let row = match state.store.file_transfer(&file_id) {
         Ok(Some(row)) if row.state == TransferState::Downloading => row,
         _ => {
@@ -611,13 +624,25 @@ pub(super) async fn on_answer<T: Transport>(
             return;
         }
     };
-    let (Ok(Some(row)), Ok(Some(key)), Ok(dir)) = (
-        state.store.file_transfer(&file_id),
-        state.store.file_key(&file_id),
-        state.store.files_dir(),
-    ) else {
+    let (Ok(Some(row)), Ok(dir)) = (state.store.file_transfer(&file_id), state.store.files_dir())
+    else {
         state.file_pulls.end(&link_id, None);
         return;
+    };
+    // TASK-483: the key is sealed under the DEK; the segment it cannot open
+    // was dropped silently, so a locked store's spinning went unseen.
+    let key = match state.store.file_key(&file_id) {
+        Ok(Some(key)) => key,
+        found => {
+            warn!(
+                file_id = %hex::encode(file_id),
+                segment,
+                error = ?found.err(),
+                "TASK-483: segment dropped — its file key does not open"
+            );
+            state.file_pulls.end(&link_id, None);
+            return;
+        }
     };
     if row.state != TransferState::Downloading || row.next_segment != segment {
         state.file_pulls.end(&link_id, None);
