@@ -35,6 +35,10 @@
 # (the RustSec advisory DB, api.osv.dev), and offline they would go red for no reason.
 # Their place is before a release and in CI, not in pre-commit.
 #
+# The run ends with a step x status matrix and `gate: N/M steps ok (<mode>)`:
+# M counts every stage of the mode, including the ones a failure kept from
+# running, so a partial run cannot pass for a whole one by its last line.
+#
 # Exit code is the result. Note it is captured directly and never through a
 # pipe: `cmd | tail` reports the status of `tail`, which turns a home-made
 # gate permanently green.
@@ -113,6 +117,12 @@ case "$(stat -f -c %T "$probe" 2>/dev/null || echo unknown)" in
     ;;
 esac
 
+# One row per step: status, name, wall time. A file rather than an array,
+# because some steps run in a subshell (`( cd ... && step ... )`).
+STEP_LOG="$(mktemp)" || { echo "gate: cannot create the step log" >&2; exit 2; }
+trap 'rm -f "$STEP_LOG"' EXIT
+record() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$STEP_LOG"; }
+
 # Every step reports its wall time, so a slow gate names its slow stage
 # instead of inviting a guess.
 step() {
@@ -125,9 +135,11 @@ step() {
   local took=$((SECONDS - started))
   if [ $rc -ne 0 ]; then
     echo "── FAIL: $name (exit $rc, ${took}s)" >&2
+    record FAIL "$name" "${took}s"
     return $rc
   fi
   echo "── ok: $name (${took}s)"
+  record ok "$name" "${took}s"
   return 0
 }
 
@@ -148,7 +160,8 @@ rust_fmt()    { step "cargo fmt --check"   cargo fmt --manifest-path "$MANIFEST"
 rust_fmt_staged() {
   local files
   files="$(git -C "$TREE" diff --cached --name-only --diff-filter=ACM -- '*.rs')" || return 1
-  [ -n "$files" ] || { echo "── ok: cargo fmt --check (no .rs staged)"; return 0; }
+  [ -n "$files" ] || { echo "── ok: cargo fmt --check (no .rs staged)"
+                       record ok "cargo fmt --check (no .rs staged)" "0s"; return 0; }
   # shellcheck disable=SC2086
   ( cd "$TREE" && step "cargo fmt --check (staged)" rustfmt --edition 2021 --check $files )
 }
@@ -163,7 +176,8 @@ rust_test() {
     echo "── FAIL: cargo nextest (cargo-nextest is not installed)" >&2
     return 1
   fi
-  step "cargo nextest" cargo nextest run --manifest-path "$MANIFEST" --workspace --no-fail-fast &&
+  step "cargo nextest" cargo nextest run --manifest-path "$MANIFEST" --workspace --no-fail-fast || {
+    local rc=$?; record "not run" "cargo test --doc" ""; return $rc; }
   step "cargo test --doc" cargo test --manifest-path "$MANIFEST" --workspace --doc
 }
 # Checks the git INDEX, not the disk: a declared module whose file was never
@@ -178,6 +192,7 @@ spdx_check()  { step "check-spdx"           python3 "$TREE/scripts/check-spdx.py
 tasks_check() {
   if [ ! -d "$TREE/tasks" ]; then
     echo "── skip: check-tasks (no task files in this tree)"
+    record skip "check-tasks" ""
     return 0
   fi
   step "check-tasks"          python3 "$TREE/scripts/check-tasks.py" "$TREE"
@@ -318,6 +333,29 @@ write_pass_marker() {
   echo "gate: marker $MODE tree=$tree_at_end head=$head clean=$clean"
 }
 
+# Stages in order, stopping at the first failure like `a && b`, but each stage
+# the failure kept from running gets a row: the count must see them. A stage
+# that failed without a step of its own (a missing tool) gets a FAIL row.
+run_plan() {
+  local stage rows rc=0
+  for stage in "$@"; do
+    if [ $rc -ne 0 ]; then record "not run" "$stage" ""; continue; fi
+    rows=$(wc -l < "$STEP_LOG")
+    "$stage" || rc=$?
+    if [ $rc -ne 0 ] && [ "$(wc -l < "$STEP_LOG")" -eq "$rows" ]; then
+      record FAIL "$stage" ""
+    fi
+  done
+  return $rc
+}
+
+summarize_steps() {
+  [ -s "$STEP_LOG" ] || return 0
+  echo "gate: steps"
+  awk -F'\t' '{ printf "  %-8s %s%s\n", $1, $2, ($3 == "" ? "" : " (" $3 ")") }' "$STEP_LOG"
+  echo "gate: $(awk -F'\t' '$1 == "ok"' "$STEP_LOG" | wc -l)/$(wc -l < "$STEP_LOG") steps ok ($MODE)"
+}
+
 if [ "$MODE" = tree-id ]; then tree_id; exit $?; fi
 TREE_AT_START="$(tree_id)" || { echo "gate: cannot compute the tree id" >&2; exit 2; }
 
@@ -331,20 +369,21 @@ case "$MODE" in
   temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    rust_fmt_staged && rust_mods && spdx_check && tasks_check && metrics_asserted && scripts_tests && licenses_check && secrets_staged ;;
+  fast)    run_plan rust_fmt_staged rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
-  rust)    temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && metrics_asserted && scripts_tests && licenses_check && secrets_staged && rust_clippy && rust_test ;;
+  rust)    temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged rust_clippy rust_test ;;
   android) android_gate ;;
   deny)    cargo_deny ;;
   maven)    maven_cve ;;
   coverage) sim_coverage ;;
   metrics)  metrics_asserted ;;
-  supply)  cargo_deny && maven_cve ;;
-  all)     temp_sweep; rust_fmt && rust_mods && spdx_check && tasks_check && metrics_asserted && scripts_tests && licenses_check && secrets_staged && rust_clippy && rust_test && android_gate ;;
+  supply)  run_plan cargo_deny maven_cve ;;
+  all)     temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged rust_clippy rust_test android_gate ;;
   *) echo "usage: scripts/gate.sh {fmt|mods|spdx|tasks|scripts|licenses|temp|secrets|history|fast|clippy|test|rust|android|deny|maven|supply|coverage|metrics|all|tree-id}" >&2; exit 2 ;;
 esac
 RC=$?
 
+summarize_steps
 if [ $RC -eq 0 ]; then write_pass_marker; echo "gate: PASS ($MODE)"; else echo "gate: FAIL ($MODE), exit $RC" >&2; fi
 exit $RC

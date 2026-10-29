@@ -130,6 +130,29 @@ class PassMarker(MarkerCase):
         self.assertIn("tree changed during the run", run.stderr)
 
 
+class StepMatrix(MarkerCase):
+    """The closing count says how many instruments ran out of how many the mode
+    has: `gate: PASS (fast)` alone was read as the full gate (2026-08-26)."""
+
+    def test_single_step_mode_counts_one_of_one(self):
+        self.stub("check-mods.py", "pass")
+        run = self.gate("mods")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("gate: 1/1 steps ok (mods)", run.stdout)
+
+    def test_failed_step_lists_the_stages_it_kept_from_running(self):
+        for name in ("check-mods.py", "check-metrics-asserted.py", "licenses.py"):
+            self.stub(name, "pass")
+        self.stub("check-spdx.py", "raise SystemExit(1)")
+        run = self.gate("fast")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("gate: 2/8 steps ok (fast)", run.stdout)
+        self.assertRegex(run.stdout, r"FAIL\s+check-spdx")
+        for stage in ("tasks_check", "metrics_asserted", "scripts_tests",
+                      "licenses_check", "secrets_staged"):
+            self.assertRegex(run.stdout, rf"not run\s+{stage}")
+
+
 class InsideACommitHook(MarkerCase):
     """pre-commit runs with GIT_INDEX_FILE naming the commit's temporary index.
     Inherited by these tests, their scratch repo's `git add -A` wrote its blobs
