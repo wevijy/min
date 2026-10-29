@@ -12,7 +12,7 @@
 #   scripts/gate.sh temp     sweep test debris out of the temp dir (instant)
 #   scripts/gate.sh secrets  gitleaks over the staged diff      (~0.1s)
 #   scripts/gate.sh history  gitleaks over the whole history    (~30s)
-#   scripts/gate.sh fast     fmt + mods + spdx + tasks + metrics + scripts + licenses + secrets — compiles nothing, ~4s
+#   scripts/gate.sh fast     fmt + mods + spdx + tasks + metrics + scripts + licenses + secrets + test-weaken — compiles nothing, ~4s
 #   scripts/gate.sh clippy   lint, warnings are errors
 #   scripts/gate.sh test     cargo nextest run --workspace + doctests
 #   scripts/gate.sh rust     all of the above, in that order   (default)
@@ -262,6 +262,17 @@ sim_coverage() { step "check-sim-coverage" python3 "$TREE/scripts/check-sim-cove
 # of currently unread ones is pinned in the script and may only shrink.
 # Not in `rust`: a tree scan, rarely edited.
 metrics_asserted() { step "check-metrics-asserted" python3 "$TREE/scripts/check-metrics-asserted.py"; }
+# Staged diff only, warn-only (never fails): removed asserts or added skip
+# markers go to the near-miss log; blocking waits for a replay over history.
+# The script is internal process (export-ignore), so the public snapshot skips it.
+test_weaken() {
+  if [ ! -f "$TREE/scripts/check-test-weaken.py" ]; then
+    echo "── skip: test-weaken (not in this tree)"
+    record skip "test-weaken" ""
+    return 0
+  fi
+  step "test-weaken" python3 "$TREE/scripts/check-test-weaken.py" --staged
+}
 
 android_gate() {
   if [ ! -x "$TREE/android/gradlew" ]; then
@@ -369,7 +380,7 @@ case "$MODE" in
   temp)    temp_sweep ;;
   secrets) secrets_staged ;;
   history) secrets_history ;;
-  fast)    run_plan rust_fmt_staged rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged ;;
+  fast)    run_plan rust_fmt_staged rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged test_weaken ;;
   clippy)  rust_clippy ;;
   test)    rust_test ;;
   rust)    temp_sweep; run_plan rust_fmt rust_mods spdx_check tasks_check metrics_asserted scripts_tests licenses_check secrets_staged rust_clippy rust_test ;;
