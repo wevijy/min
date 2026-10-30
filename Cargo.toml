@@ -143,7 +143,8 @@ debug = "line-tables-only"
 # **zero** — the cost is cryptographic, not in storage.
 #
 # **What does not change here.** There is no `"*"` stanza, so the workspace members
-# (`crates/min-*`) build as before; `debug_assertions` and
+# (`crates/min-*`) build at opt-level 0, except `min-crypto` (TASK-486, at the
+# end of the list); `debug_assertions` and
 # `overflow-checks` are not touched anywhere — `opt-level` does not toggle them.
 #
 # **How to maintain it — and what the list CANNOT do.** The rule "packages that
@@ -165,9 +166,9 @@ debug = "line-tables-only"
 # whoever computes (`chacha20`, `poly1305`), not whoever's name stands in
 # `[dependencies]`. Second: **the 80-fold debug cost of XChaCha20-Poly1305 is
 # unreachable by this list in principle** — it sits in `min-crypto`, and is removed
-# only by a stanza on the member itself (`[profile.dev.package.min-crypto]`), which
-# is deliberately absent here. Do not add a list line for it: that is a different edit
-# with a different cold-build cost.
+# only by a stanza on the member itself (`[profile.dev.package.min-crypto]`). That
+# is a different edit with its own cost and its own measurement — see TASK-486 at
+# the end of the list.
 #
 # `argon2` is the opposite case and is therefore on the list: its hot loop
 # is not generic and lives in the crate itself, 216.5 → 10.9 ms (20×). `blake2` (the hash
@@ -235,6 +236,12 @@ opt-level = 2
 opt-level = 2
 # IDEXPORT #1: Argon2id KEK. 20× — the largest single stanza on the list.
 [profile.dev.package.argon2]
+opt-level = 2
+# TASK-486: the one workspace member on the list. The seal/open generics above
+# are monomorphised here, so only this stanza reaches them. The slowest gate
+# test (`file_pull_sim a_large_pull_resumes_after_the_relay_edge_breaks`, run
+# alone, arms interleaved A B B A): 129.2, 131.4 s as is → 53.8, 51.6 s with it.
+[profile.dev.package.min-crypto]
 opt-level = 2
 
 [profile.release]

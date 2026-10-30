@@ -1,0 +1,14 @@
+# TASK-486: start the long simulation binaries first. nextest runs tests in
+# parallel, so the gate's wall is bounded by its slowest test; started late,
+# that test also competes with thousands of short ones for the cores. The list
+# is by binary, not by test name: a renamed test would silently drop out of a
+# name list, while a new long test in these binaries is covered as it is.
+# Source: tests at or over 60 s in three `gate.sh rust` logs of 2026-10-30.
+[[profile.default.overrides]]
+filter = """
+binary(file_pull_sim) | binary(group_store_forward_sim) | binary(pair_acceptance_sim)
+| binary(file_holder_sim) | binary(file_pull_memory) | binary(random_graph_invariants)
+| binary(capacity_gate) | binary(secure_resource_refused_e2e)
+| binary(group_roles_are_state) | binary(prop_offer_2node_e2e)
+"""
+priority = 100
