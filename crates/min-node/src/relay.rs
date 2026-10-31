@@ -414,6 +414,11 @@ impl<A> ReversePathTable<A> {
             .retain(|_, (_, t)| now.saturating_duration_since(*t) <= ttl);
     }
 
+    /// TASK-488: keep only the entries whose value `keep` accepts.
+    pub fn retain(&mut self, mut keep: impl FnMut(&A) -> bool) {
+        self.entries.retain(|_, (via, _)| keep(via));
+    }
+
     /// Number of reverse paths held, expired ones included until GC.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -468,6 +473,9 @@ pub struct LinkPathTable<A> {
 struct LinkPath<A> {
     toward_initiator: Option<A>,
     toward_responder: Option<A>,
+    /// A LinkProof passed: the initiator side is frozen (TASK-195), and
+    /// stays so when a neighbour's label goes (TASK-488).
+    confirmed: bool,
     last_seen: Instant,
 }
 
@@ -504,12 +512,16 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         let path = self.entries.entry(link_id).or_insert_with(|| LinkPath {
             toward_initiator: None,
             toward_responder: None,
+            confirmed: false,
             last_seen: now,
         });
         match side {
-            LinkSide::Initiator if path.toward_responder.is_some() => return,
+            LinkSide::Initiator if path.confirmed => return,
             LinkSide::Initiator => path.toward_initiator = Some(via),
-            LinkSide::Responder => path.toward_responder = Some(via),
+            LinkSide::Responder => {
+                path.toward_responder = Some(via);
+                path.confirmed = true;
+            }
         }
         path.last_seen = now;
     }
@@ -558,11 +570,7 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         if now.saturating_duration_since(path.last_seen) > self.ttl {
             return false;
         }
-        path.toward_responder.is_some()
-            && path
-                .toward_initiator
-                .as_ref()
-                .is_some_and(|side| side != from)
+        path.confirmed && path.toward_initiator.as_ref() != Some(from)
     }
 
     /// Delete Link paths that carried no packet for longer than the TTL.
@@ -570,6 +578,25 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         let ttl = self.ttl;
         self.entries
             .retain(|_, p| now.saturating_duration_since(p.last_seen) <= ttl);
+    }
+
+    /// TASK-488: clear `via` from every Link path, side by side. A
+    /// confirmed path keeps its entry until its TTL even with a side gone:
+    /// the entry is what refuses the initiator slot to anyone else
+    /// (TASK-195), and `link_id` is public to whoever heard the LR, so a
+    /// dropped entry would let a replay of that LR from another label take
+    /// the slot. An unconfirmed path with no side left goes: before the LP
+    /// any LR copy moves the path anyway.
+    pub fn forget_neighbour(&mut self, via: &A) {
+        self.entries.retain(|_, p| {
+            if p.toward_initiator.as_ref() == Some(via) {
+                p.toward_initiator = None;
+            }
+            if p.toward_responder.as_ref() == Some(via) {
+                p.toward_responder = None;
+            }
+            p.confirmed || p.toward_initiator.is_some() || p.toward_responder.is_some()
+        });
     }
 
     /// Number of Link paths held, expired ones included until GC.
@@ -897,6 +924,11 @@ impl<A> DiscoveryPathRequests<A> {
     pub fn take(&mut self, target: &[u8; ADDRESS_LEN], now: Instant) -> Option<A> {
         let (via, deadline) = self.entries.remove(target)?;
         (now <= deadline).then_some(via)
+    }
+
+    /// TASK-488: keep only the requests whose neighbour `keep` accepts.
+    pub fn retain(&mut self, mut keep: impl FnMut(&A) -> bool) {
+        self.entries.retain(|_, (via, _)| keep(via));
     }
 
     /// Number of waiting requests, expired ones included until the cap clears them.
@@ -1636,6 +1668,66 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
                 .record(*link_id, LinkSide::Initiator, from, now);
         }
         decision
+    }
+}
+
+impl<A: PartialEq + Clone> RelayState<A> {
+    /// TASK-488: forget neighbour `via`: its side of the Link paths through
+    /// it, and the answers (LinkProof, Proof, path) waiting to go to it.
+    /// For an address that never comes back — a BLE label names one
+    /// connection, and a reconnect brings a new one — so nothing kept under
+    /// it can match again. Not moved to the new label: the radio gives no
+    /// tie between the two by design, and guessing one from traffic is the
+    /// unsigned path takeover TASK-195 closed; for the same reason a
+    /// confirmed path keeps refusing its initiator slot to other labels
+    /// ([`LinkPathTable::forget_neighbour`]).
+    pub fn forget_neighbour(&mut self, via: &A) {
+        self.link_paths.forget_neighbour(via);
+        self.link_table.retain(|t| t.via != *via);
+        self.reverse_table.retain(|t| t.via != *via);
+        self.discovery.retain(|asked| asked != via);
+    }
+}
+
+/// TASK-487: the ends of traffic this node is itself — the addresses it
+/// answers for and the Links it holds or is raising.
+pub trait OwnEnds {
+    /// Whether `dest` is an address of this node.
+    fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool;
+    /// Whether `link_id` is a Link this node is an end of, raised or pending.
+    fn is_our_link(&self, link_id: &[u8; min_packet::LINK_ID_LEN]) -> bool;
+}
+
+/// TASK-487: whether `packet` ends at this node, so the relay leaves it to
+/// the local handlers: a request for our path, a single packet or a
+/// `LinkRequest` to our address, and any packet of one of our own Links
+/// (its `LinkRequest` coming back to us round a loop included). The rule of
+/// python-rns, which forwards only a packet whose `transport_id` names it
+/// (`Transport.py:1546`); ours never does.
+///
+/// Before it, the relay ran on every packet ahead of the local dispatch:
+/// a `LinkRequest` to us was flooded on and laid a transit path for our own
+/// Link, a single packet to us was flooded on, and our own `LinkRequest`
+/// that came back by a second connection was taken for someone else's, so
+/// the peer's Link traffic was sent back the way it came. Announces have
+/// their own gate in the receive path, with the same addresses.
+pub fn ends_here(packet: &min_transport::IncomingPacket, own: &impl OwnEnds) -> bool {
+    use min_packet::DataTarget;
+    use min_transport::IncomingPacket;
+    match packet {
+        IncomingPacket::Data(d) => match &d.target {
+            DataTarget::Single(dest) => own.is_our_address(dest),
+            DataTarget::Link(link_id) => own.is_our_link(link_id),
+        },
+        IncomingPacket::LinkRequest(lr) => {
+            own.is_our_address(&lr.destination_hash)
+                || own.is_our_link(&min_packet::compute_link_id(lr))
+        }
+        IncomingPacket::LinkProof(lp) => own.is_our_link(&lp.link_id),
+        IncomingPacket::PathRequest(pr) => own.is_our_address(&pr.target_hash),
+        IncomingPacket::Announce(_)
+        | IncomingPacket::Proof(_)
+        | IncomingPacket::PreauthFragment(_) => false,
     }
 }
 

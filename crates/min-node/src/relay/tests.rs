@@ -1777,3 +1777,285 @@ fn waiting_path_requests_are_bounded_by_cap() {
         Some(1)
     );
 }
+
+/// TASK-487: what this node is the end of, as a fixed set.
+struct Ends {
+    addresses: Vec<[u8; ADDRESS_LEN]>,
+    links: Vec<[u8; min_packet::LINK_ID_LEN]>,
+}
+
+impl OwnEnds for Ends {
+    fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
+        self.addresses.contains(dest)
+    }
+    fn is_our_link(&self, link_id: &[u8; min_packet::LINK_ID_LEN]) -> bool {
+        self.links.contains(link_id)
+    }
+}
+
+/// TASK-487: the relay pass `relay_packet` makes, behind the gate the
+/// receive path puts in front of it: the gate, then what the relay state
+/// does with a `LinkRequest`, a `LinkProof` and a Link `Data`. `true` =
+/// the packet would leave this node.
+fn relay_pass(
+    r: &mut RelayState<u8>,
+    own: &Ends,
+    packet: &min_transport::IncomingPacket,
+    from: u8,
+    now: Instant,
+) -> bool {
+    use min_transport::IncomingPacket;
+    if ends_here(packet, own) {
+        return false;
+    }
+    match packet {
+        IncomingPacket::LinkRequest(lr) => {
+            matches!(
+                r.admit_link_request(lr, from, now),
+                LinkRequestRelay::Send { .. }
+            )
+        }
+        IncomingPacket::LinkProof(lp) => {
+            let Some(transit) = r.link_table.take(&lp.link_id, now) else {
+                return false;
+            };
+            r.link_paths
+                .record(lp.link_id, LinkSide::Responder, from, now);
+            transit.via != from
+        }
+        IncomingPacket::Data(d) => match d.target.as_link() {
+            Some(link_id) => r.link_paths.next_hop(link_id, &from, now).is_some(),
+            None => true,
+        },
+        _ => true,
+    }
+}
+
+/// TASK-487: a `LinkRequest` to our address, our own `LinkRequest` come back
+/// round a loop, and the proof and data of our own Link lay no transit and
+/// leave no copy. The same packets addressed past us still do (controls).
+#[test]
+fn relay_ignores_link_traffic_of_our_own_links() {
+    use min_transport::IncomingPacket;
+    let t0 = Instant::now();
+    let to_us = LinkRequest {
+        destination_hash: [0xA1; ADDRESS_LEN],
+        ..fake_link_request(1)
+    };
+    // Our own LinkRequest to a peer, heard back from neighbour 2.
+    let echo = fake_link_request(2);
+    let ours = Ends {
+        addresses: vec![to_us.destination_hash],
+        links: vec![
+            min_packet::compute_link_id(&to_us),
+            min_packet::compute_link_id(&echo),
+        ],
+    };
+    let echo_link = min_packet::compute_link_id(&echo);
+    let proof = LinkProof {
+        link_id: echo_link,
+        ..fake_link_proof(1)
+    };
+    let link_data = DataPacket::new_for_link(echo_link, vec![0xAB; 64], 0x00);
+    let single_to_us = DataPacket::new(to_us.destination_hash, vec![0xAB; 64], 0x00);
+    let path_to_us = PathRequest {
+        target_hash: to_us.destination_hash,
+        tag: [7; TAG_LEN],
+        transport_id: None,
+        hops: 1,
+    };
+    let scene: [(&str, IncomingPacket, u8); 6] = [
+        (
+            "LR to our address",
+            IncomingPacket::LinkRequest(to_us.clone()),
+            1,
+        ),
+        (
+            "our own LR come back",
+            IncomingPacket::LinkRequest(echo.clone()),
+            2,
+        ),
+        (
+            "LP of our own Link",
+            IncomingPacket::LinkProof(proof.clone()),
+            1,
+        ),
+        (
+            "Data of our own Link",
+            IncomingPacket::Data(link_data.clone()),
+            1,
+        ),
+        (
+            "single Data to our address",
+            IncomingPacket::Data(single_to_us),
+            1,
+        ),
+        (
+            "path request for our address",
+            IncomingPacket::PathRequest(path_to_us),
+            1,
+        ),
+    ];
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let left: Vec<&str> = scene
+        .iter()
+        .filter(|(_, packet, from)| relay_pass(&mut r, &ours, packet, *from, t0))
+        .map(|(what, _, _)| *what)
+        .collect();
+    assert!(left.is_empty(), "relayed although it ends here: {left:?}");
+    assert!(
+        r.link_paths.is_empty(),
+        "a transit path was laid for our own Link"
+    );
+    assert!(
+        r.link_table.is_empty(),
+        "an LP return path was laid for our own Link"
+    );
+
+    // Controls: the same Link traffic of a node past us is relayed.
+    let past = Ends {
+        addresses: vec![],
+        links: vec![],
+    };
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    assert!(
+        relay_pass(&mut r, &past, &IncomingPacket::LinkRequest(echo), 2, t0),
+        "control: LR"
+    );
+    assert!(
+        relay_pass(&mut r, &past, &IncomingPacket::LinkProof(proof), 1, t0),
+        "control: LP"
+    );
+    assert!(
+        relay_pass(&mut r, &past, &IncomingPacket::Data(link_data), 1, t0),
+        "control: Data"
+    );
+    assert_eq!(r.link_paths.len(), 1, "control: the transit path is laid");
+}
+
+/// TASK-488: a BLE neighbour's address is a one-off label of one
+/// connection, so after it reconnects (label 1 → label 4) nothing the relay
+/// keeps under label 1 can match again. The choice: drop it at the
+/// disconnect. Moving it to label 4 would need a tie between the two labels,
+/// which the radio deliberately does not give, and guessing it from traffic
+/// is the unsigned path takeover TASK-195 closed. So the confirmed Link's
+/// initiator slot stays refused, to label 4 as to anyone (the review arm
+/// is `a_relabel_does_not_free_the_initiator_slot`): the initiator raises
+/// a new Link, and that one passes. The answers waiting for label 1 are
+/// not sent into a gone connection.
+#[test]
+fn link_path_survives_or_drops_on_ble_relabel() {
+    const GONE: u8 = 1;
+    const RESPONDER: u8 = 7;
+    const NEW_LABEL: u8 = 4;
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    r.admit_link_request(&lr, GONE, t0);
+    pass_link_proof(&mut r, link_id, RESPONDER, t0 + Duration::from_millis(3));
+    // A second Link through two other neighbours: the control that stays.
+    let other = LinkRequest {
+        destination_hash: [0x12; ADDRESS_LEN],
+        ..fake_link_request(2)
+    };
+    let other_id = min_packet::compute_link_id(&other);
+    r.admit_link_request(&other, 5, t0);
+    pass_link_proof(&mut r, other_id, 6, t0 + Duration::from_millis(3));
+    // Answers waiting for the gone label: a proof's and a path's.
+    let proof_key = [0x31; TRUNCATED_HASH_LEN];
+    r.reverse_table.record(
+        proof_key,
+        ProofTransit {
+            via: GONE,
+            dest_hash: [0x32; ADDRESS_LEN],
+        },
+        t0,
+    );
+    let target = [0x33; ADDRESS_LEN];
+    r.discovery.record(target, GONE, t0);
+
+    r.forget_neighbour(&GONE);
+
+    let t1 = t0 + crate::node::RATCHET_LR_RETRANSMIT_BASE;
+    assert_eq!(
+        r.link_paths.next_hop(&link_id, &RESPONDER, t1),
+        None,
+        "the responder's traffic still goes to the gone label"
+    );
+    assert!(
+        r.reverse_table.peek(&proof_key, t0).is_none(),
+        "a proof would go to the gone label"
+    );
+    assert!(
+        r.discovery.take(&target, t0).is_none(),
+        "a path answer would go to the gone label"
+    );
+    assert!(
+        !matches!(
+            r.admit_link_request(&lr, NEW_LABEL, t1),
+            LinkRequestRelay::Send { .. }
+        ),
+        "the confirmed Link's initiator slot went to another label"
+    );
+    // The initiator's new Link through its new label passes.
+    let fresh = LinkRequest {
+        initiator_x25519_pub: [0x23; 32],
+        ..fake_link_request(2)
+    };
+    assert!(
+        matches!(
+            r.admit_link_request(&fresh, NEW_LABEL, t1),
+            LinkRequestRelay::Send { .. }
+        ),
+        "a new Link through the new label is refused"
+    );
+    assert_eq!(
+        r.link_paths.next_hop(&other_id, &6, t1),
+        Some(5),
+        "control: a Link through other neighbours is kept"
+    );
+}
+
+/// TASK-488 security review: losing one side's label must not free the
+/// initiator slot TASK-195 froze. `link_id` is public to anyone who heard
+/// the LR, so a replay of that LR from another label would otherwise become
+/// the initiator side, and a replayed (genuinely signed) LP would complete
+/// a path through the replayer. Two arms: the responder's label goes, and
+/// the initiator's label goes; in both the same LR from a third label is
+/// refused, and in the first the initiator keeps its side.
+#[test]
+fn a_relabel_does_not_free_the_initiator_slot() {
+    const INITIATOR: u8 = 1;
+    const RESPONDER: u8 = 7;
+    const REPLAYER: u8 = 9;
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    let mut refused = Vec::new();
+    for gone in [RESPONDER, INITIATOR] {
+        let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+        let t0 = Instant::now();
+        r.admit_link_request(&lr, INITIATOR, t0);
+        pass_link_proof(&mut r, link_id, RESPONDER, t0 + Duration::from_millis(3));
+
+        r.forget_neighbour(&gone);
+
+        let t1 = t0 + Duration::from_secs(1);
+        let replay = r.admit_link_request(&lr, REPLAYER, t1);
+        if matches!(replay, LinkRequestRelay::Send { .. })
+            || !r.link_paths.refuses_initiator(&link_id, &REPLAYER, t1)
+        {
+            refused.push(gone);
+        }
+        if gone == RESPONDER {
+            assert!(
+                !r.link_paths.refuses_initiator(&link_id, &INITIATOR, t1),
+                "the initiator lost its side when the responder's label went"
+            );
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "a replayed LR took the initiator slot after label {refused:?} went (1 = initiator, 7 = responder)"
+    );
+}

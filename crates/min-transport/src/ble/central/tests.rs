@@ -163,6 +163,51 @@ async fn a_newcomer_presenting_the_held_label_leaves_the_held_link_up() {
     );
 }
 
+/// TASK-488 security review: the label a central link is keyed by is the
+/// remote's IDENTITY value, so the remote picks it; the label of a central
+/// connected to OUR GATT server is minted by us, and travels in clear on
+/// that connection. A device that overheard it could present it as its own
+/// IDENTITY and get dialled: two live connections under one label, and the
+/// impostor's disconnect would be reported as the honest one's —
+/// `PeerDisconnected` wipes the node's Link routes and relay state for that
+/// label. The central refuses a label our peripheral holds, at once and
+/// with nothing sent, as it refuses one a central link holds.
+#[tokio::test]
+async fn a_central_link_cannot_take_a_label_our_peripheral_holds() {
+    let pair = mock_gatt_pair(185, 4096, CentralLinkConfig::default());
+    wait_for(|| async { pair.a.peer_count().await == 1 && pair.b.peer_count().await == 1 })
+        .await
+        .expect("the pair did not come up");
+    // A central of its own connected to `a`'s GATT server; this is its label.
+    let honest = lock(&pair.hub_a)
+        .peripheral
+        .read_identity(&"honest-central".to_owned(), 0, 185)
+        .expect("our label of that connection");
+    let ops = GattOps::default();
+    let impostor = pair.central_link(ReplayGatt {
+        label: honest.clone(),
+        ops: Arc::clone(&ops),
+        _auth: Vec::new(),
+    });
+    let impostor = tokio::time::timeout(Duration::from_secs(2), impostor).await;
+    let ops = ops.lock().unwrap().clone();
+    assert!(
+        matches!(impostor, Ok(Ok(Err(CentralLinkError::LabelHeld)))),
+        "a central link went on under a label our peripheral holds: {impostor:?}, ops {ops:?}"
+    );
+    assert_eq!(
+        ops,
+        ["read Identity", "dropped"],
+        "nothing sent to the impostor"
+    );
+    let label: Label = honest.as_slice().try_into().unwrap();
+    let (lane, _rx) = mpsc::channel(1);
+    assert!(
+        !lock(&pair.hub_a).claim_central(label, lane),
+        "the hub gave the central slot for a label our peripheral holds"
+    );
+}
+
 /// A peripheral that answers IDENTITY with a replayed label and never
 /// answers the challenge.
 struct ReplayGatt {

@@ -189,6 +189,33 @@ pub(super) async fn on_path_request<T: Transport>(
     }
 }
 
+/// TASK-487: this node's own ends, as the relay gate and the announce gate
+/// ask for them.
+struct NodeEnds<'a> {
+    lxmf: [u8; ADDRESS_LEN],
+    propagation: Option<[u8; ADDRESS_LEN]>,
+    state: &'a NodeLoopState,
+}
+
+impl crate::relay::OwnEnds for NodeEnds<'_> {
+    /// Our delivery and propagation addresses and the channels we host.
+    fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool {
+        *dest == self.lxmf || self.propagation == Some(*dest) || self.state.channels.hosts(dest)
+    }
+
+    /// A Link in the registry, or one we are raising: the same pending
+    /// records `lp_matches_pending_handshake` checks an LP against.
+    fn is_our_link(&self, link_id: &[u8; min_packet::LINK_ID_LEN]) -> bool {
+        let s = self.state;
+        s.link_registry.get(link_id).is_some()
+            || s.pending_ratchet_links.contains_key(link_id)
+            || s.bundles.bundle_pulls.contains_key(link_id)
+            || s.link_pq.pending.contains_key(link_id)
+            || s.channels.awaits_fetch(link_id)
+            || s.pairs.carry.awaiting(link_id).is_some()
+    }
+}
+
 /// `TransportEvent::Packet` from `node_loop`: the announce gates, the relay,
 /// then the dispatch by packet kind to the leaf handlers.
 pub(super) async fn on_packet<T: Transport>(
@@ -211,6 +238,8 @@ pub(super) async fn on_packet<T: Transport>(
         events_tx,
         ..
     } = *env;
+    let lxmf = my_lxmf_dest.hash;
+    let propagation = my_propagation_dest.as_ref().map(|d| d.hash);
     // SEC-10: pre-verify rate limit on announces per transport source. It stops the
     // CPU vector (Ed25519 verify) and the IO vector (relay broadcast) before
     // dispatch.
@@ -242,12 +271,13 @@ pub(super) async fn on_packet<T: Transport>(
         // path request about our address is not affected by this: it lives in the
         // `PathRequest` arm, not here (checked by hand with
         // `path_request_answer_2node`).
-        let ours = a.destination_hash == my_lxmf_dest.hash
-            || my_propagation_dest
-                .as_ref()
-                .is_some_and(|d| d.hash == a.destination_hash)
-            || state.channels.hosts(&a.destination_hash);
-        if ours {
+        // TASK-487: the same addresses the relay gate below asks for.
+        let ours = NodeEnds {
+            lxmf,
+            propagation,
+            state,
+        };
+        if crate::relay::OwnEnds::is_our_address(&ours, &a.destination_hash) {
             tracing::debug!(
                 ?from,
                 destination = %hex::encode(a.destination_hash),
@@ -301,7 +331,18 @@ pub(super) async fn on_packet<T: Transport>(
         Duration::from_secs(config.power.stale_after_mins * 60),
         clock.now(),
     );
-    if !egress.is_empty() {
+    // TASK-487: what ends here is left to the handlers below.
+    let ends_here = crate::relay::ends_here(
+        &packet,
+        &NodeEnds {
+            lxmf,
+            propagation,
+            state,
+        },
+    );
+    if ends_here {
+        tracing::trace!(?from, "relay: the packet ends at this node, not relayed");
+    } else if !egress.is_empty() {
         relay_packet(
             transport,
             events_tx,
