@@ -52,22 +52,25 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> RadioHub<A, C> {
     /// TASK-277 `claimCentralLabel`: take the central slot for `label`. The
     /// label is the peripheral's to mint, so a second connection presenting a
     /// label overheard on the air must not take a live link's slot: `false`
-    /// tells the caller to drop the newcomer.
+    /// tells the caller to drop the newcomer. Nor a label our own GATT
+    /// server minted for a connected central (TASK-488): one label, one
+    /// connection, so a `PeerDisconnected` names only the link that ends.
     pub fn claim_central(&mut self, label: Label, lane: mpsc::Sender<BleOutbound>) -> bool {
-        match self.central_links.get(&label) {
-            Some(held) if !held.is_closed() => false,
-            _ => {
-                self.central_links.insert(label, lane);
-                true
-            }
+        if self.central_held(&label) {
+            return false;
         }
+        self.central_links.insert(label, lane);
+        true
     }
 
-    /// Whether a live central link holds `label`.
+    /// Whether `label` is taken: by a live central link, or by a
+    /// connection to our GATT server (TASK-488).
     pub fn central_held(&self, label: &Label) -> bool {
-        self.central_links
-            .get(label)
-            .is_some_and(|held| !held.is_closed())
+        self.peripheral.holds_label(label)
+            || self
+                .central_links
+                .get(label)
+                .is_some_and(|held| !held.is_closed())
     }
 
     /// Release the slot — only if `lane` is the one holding it.

@@ -1938,10 +1938,11 @@ fn relay_ignores_link_traffic_of_our_own_links() {
 /// keeps under label 1 can match again. The choice: drop it at the
 /// disconnect. Moving it to label 4 would need a tie between the two labels,
 /// which the radio deliberately does not give, and guessing it from traffic
-/// is the unsigned path takeover TASK-195 closed. What the drop buys: the
-/// initiator's LR retry through the new label passes again instead of
-/// being refused as off the path (TASK-380), and the answers waiting for
-/// label 1 are not sent into a gone connection.
+/// is the unsigned path takeover TASK-195 closed. So the confirmed Link's
+/// initiator slot stays refused, to label 4 as to anyone (the review arm
+/// is `a_relabel_does_not_free_the_initiator_slot`): the initiator raises
+/// a new Link, and that one passes. The answers waiting for label 1 are
+/// not sent into a gone connection.
 #[test]
 fn link_path_survives_or_drops_on_ble_relabel() {
     const GONE: u8 = 1;
@@ -1977,9 +1978,10 @@ fn link_path_survives_or_drops_on_ble_relabel() {
     r.forget_neighbour(&GONE);
 
     let t1 = t0 + crate::node::RATCHET_LR_RETRANSMIT_BASE;
-    assert!(
-        !r.link_paths.carries(&link_id, t1),
-        "the transit via the gone label stayed"
+    assert_eq!(
+        r.link_paths.next_hop(&link_id, &RESPONDER, t1),
+        None,
+        "the responder's traffic still goes to the gone label"
     );
     assert!(
         r.reverse_table.peek(&proof_key, t0).is_none(),
@@ -1990,19 +1992,70 @@ fn link_path_survives_or_drops_on_ble_relabel() {
         "a path answer would go to the gone label"
     );
     assert!(
-        matches!(
+        !matches!(
             r.admit_link_request(&lr, NEW_LABEL, t1),
             LinkRequestRelay::Send { .. }
         ),
-        "the initiator's retry through the new label is refused as off the path"
+        "the confirmed Link's initiator slot went to another label"
     );
-    assert_eq!(
-        r.link_table.peek(&link_id, t1).map(|t| t.via),
-        Some(NEW_LABEL)
+    // The initiator's new Link through its new label passes.
+    let fresh = LinkRequest {
+        initiator_x25519_pub: [0x23; 32],
+        ..fake_link_request(2)
+    };
+    assert!(
+        matches!(
+            r.admit_link_request(&fresh, NEW_LABEL, t1),
+            LinkRequestRelay::Send { .. }
+        ),
+        "a new Link through the new label is refused"
     );
     assert_eq!(
         r.link_paths.next_hop(&other_id, &6, t1),
         Some(5),
         "control: a Link through other neighbours is kept"
+    );
+}
+
+/// TASK-488 security review: losing one side's label must not free the
+/// initiator slot TASK-195 froze. `link_id` is public to anyone who heard
+/// the LR, so a replay of that LR from another label would otherwise become
+/// the initiator side, and a replayed (genuinely signed) LP would complete
+/// a path through the replayer. Two arms: the responder's label goes, and
+/// the initiator's label goes; in both the same LR from a third label is
+/// refused, and in the first the initiator keeps its side.
+#[test]
+fn a_relabel_does_not_free_the_initiator_slot() {
+    const INITIATOR: u8 = 1;
+    const RESPONDER: u8 = 7;
+    const REPLAYER: u8 = 9;
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    let mut refused = Vec::new();
+    for gone in [RESPONDER, INITIATOR] {
+        let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+        let t0 = Instant::now();
+        r.admit_link_request(&lr, INITIATOR, t0);
+        pass_link_proof(&mut r, link_id, RESPONDER, t0 + Duration::from_millis(3));
+
+        r.forget_neighbour(&gone);
+
+        let t1 = t0 + Duration::from_secs(1);
+        let replay = r.admit_link_request(&lr, REPLAYER, t1);
+        if matches!(replay, LinkRequestRelay::Send { .. })
+            || !r.link_paths.refuses_initiator(&link_id, &REPLAYER, t1)
+        {
+            refused.push(gone);
+        }
+        if gone == RESPONDER {
+            assert!(
+                !r.link_paths.refuses_initiator(&link_id, &INITIATOR, t1),
+                "the initiator lost its side when the responder's label went"
+            );
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "a replayed LR took the initiator slot after label {refused:?} went (1 = initiator, 7 = responder)"
     );
 }

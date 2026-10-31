@@ -274,6 +274,11 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> PeripheralCore<A, 
         self.conns.keys().cloned().collect()
     }
 
+    /// TASK-488: whether a connection here, announced or not, holds `label`.
+    pub fn holds_label(&self, label: &Label) -> bool {
+        self.conns.values().any(|c| c.handshake.label() == *label)
+    }
+
     /// Whether the address has a connection here.
     pub fn knows(&self, addr: &A) -> bool {
         self.conns.contains_key(addr)
