@@ -124,7 +124,12 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// names a file another message already names, so the loop's `files_gc`
 /// leaves it; its delete is one statement testing that no row names the
 /// file, so it and the insert are ordered by SQLite either way.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 51;
+///
+/// 2026-11-01, TASK-492 (1): +1, `forget_contact`, as `delete_message`:
+/// the store is opened only when no node runs, under the `state` lock a
+/// start takes, held through the wipe, so no `NodeLoopState` exists to
+/// cross; with a node it stays the `ForgetContact` command.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 52;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {
