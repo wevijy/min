@@ -79,6 +79,50 @@ pub enum ClientError {
 pub(crate) trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Conn for T {}
 
+/// TASK-489: how long a connect may wait for the server's answer. It covers
+/// the kernel's first three SYN retransmissions (sent 1, 3 and 7 s in), so
+/// one lost SYN on a lossy link does not fail the attempt; past it the
+/// attempt is failed and waits out the reconnect pause.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The socket of a client connection: connected within [`CONNECT_TIMEOUT`],
+/// `TCP_NODELAY` set, unacknowledged data bounded (`TCP_USER_TIMEOUT`).
+async fn connect_tcp(addr: impl tokio::net::ToSocketAddrs) -> Result<TcpStream, ClientError> {
+    let Ok(connected) = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await
+    else {
+        return Err(ClientError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("no answer to connect within {}s", CONNECT_TIMEOUT.as_secs()),
+        )));
+    };
+    let stream = connected?;
+    stream.set_nodelay(true)?;
+    bound_unacknowledged_data(&stream);
+    Ok(stream)
+}
+
+/// TASK-489: data the server does not acknowledge within
+/// [`PEER_WRITE_TIMEOUT`] ends the connection in the kernel, the bound the
+/// handler keeps on a write the server does not take. A server gone without
+/// a FIN otherwise holds the client for the kernel's retransmissions (about
+/// fifteen minutes by default): the node's announce every 240 s fits the
+/// socket buffer, so no write of ours ever blocks. Costs no traffic, unlike
+/// keepalive probes, which python-rns also sets (5 s idle, 2 s apart): on a
+/// phone those wake the radio every few seconds of silence, and the idle
+/// limit already ends a server that sends nothing.
+///
+/// Best effort: a refused option leaves the idle and write limits in charge.
+/// `set_tcp_user_timeout` is behind socket2's `all` feature, which tokio's
+/// `net` feature turns on.
+fn bound_unacknowledged_data(stream: &TcpStream) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Err(e) = socket2::SockRef::from(stream).set_tcp_user_timeout(Some(PEER_WRITE_TIMEOUT)) {
+        debug!(error = %e, "TCP_USER_TIMEOUT not set");
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = stream;
+}
+
 /// Open a connection to `addr`, wrapped when `obfs` is given. With a wrapper
 /// the handshake is part of the connect: a node that does not answer as the
 /// node of the link is a failed connect, never a plain fallback.
@@ -86,8 +130,7 @@ pub(crate) async fn open_conn(
     addr: impl tokio::net::ToSocketAddrs,
     obfs: Option<&ClientObfs>,
 ) -> Result<Box<dyn Conn>, ClientError> {
-    let mut stream = TcpStream::connect(addr).await?;
-    stream.set_nodelay(true)?;
+    let mut stream = connect_tcp(addr).await?;
     let Some(obfs) = obfs else {
         return Ok(Box::new(stream));
     };
@@ -665,8 +708,7 @@ pub async fn connect_persistent(
     addr: &str,
     ifac: Option<IfacContext>,
 ) -> Result<TcpClientHandle, ClientError> {
-    let stream = TcpStream::connect(addr).await?;
-    stream.set_nodelay(true)?;
+    let stream = connect_tcp(addr).await?;
     let peer_addr = stream.peer_addr()?;
     // TASK-464: one connection per call, so `info` cannot flood the journal;
     // `addr` is scrubbed there to `<ip4>:port`.
@@ -893,8 +935,10 @@ async fn handle_client<S: AsyncRead + AsyncWrite + Unpin>(
                     Err(e) => return Err(ClientError::Io(e)),
                 }
             }
+            // TASK-489: only the server's bytes move the idle deadline, as on
+            // the server side (`PEER_IDLE_TIMEOUT`): our announce every 240 s
+            // kept moving it, so a server gone without a FIN never ended.
             out_res = out_rx.recv() => {
-                idle_deadline = tokio::time::Instant::now() + PEER_IDLE_TIMEOUT;
                 match out_res {
                     Some(raw) => {
                         let Some(wrapped) = apply_outbound(ifac.as_ref(), &raw) else {
@@ -1023,6 +1067,102 @@ mod tests {
             "{exit:?}"
         );
         assert_eq!(started.elapsed(), PEER_IDLE_TIMEOUT);
+    }
+
+    /// TASK-489: a server gone without a FIN while the node keeps announcing
+    /// (every 240 s, a frame that fits the kernel's buffer) ends the client
+    /// at the idle limit. Our writes used to move the deadline, so the
+    /// client never got there; the server side fixed the same thing before.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_ends_the_client_even_while_we_write() {
+        const ANNOUNCE_EVERY: Duration = Duration::from_secs(240);
+        let (client_side, _server_side) = tokio::io::duplex(64 * 1024);
+        let (events_tx, _events_rx) = mpsc::channel(4);
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(4);
+        let sent = Arc::new(AtomicU64::new(0));
+        let feeder_sent = sent.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(ANNOUNCE_EVERY).await;
+                if out_tx.send(vec![0x5A; 200]).await.is_err() {
+                    return;
+                }
+                feeder_sent.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let peer: SocketAddr = "127.0.0.1:4242".parse().unwrap();
+        let started = tokio::time::Instant::now();
+        let exit = tokio::time::timeout(
+            PEER_IDLE_TIMEOUT * 3,
+            handle_client(client_side, peer, events_tx, &mut out_rx, None),
+        )
+        .await;
+        let sent = sent.load(Ordering::Relaxed);
+        assert!(
+            sent >= 2,
+            "control: the client wrote while waiting ({sent})"
+        );
+        assert!(
+            matches!(exit, Ok(Err(ClientError::IdleTimeout { .. }))),
+            "still connected to a silent server after {}s and {sent} writes: {exit:?}",
+            started.elapsed().as_secs()
+        );
+        assert_eq!(started.elapsed(), PEER_IDLE_TIMEOUT);
+    }
+
+    /// TASK-489: a server that never answers the SYN costs a connect attempt
+    /// at most [`CONNECT_TIMEOUT`], not the kernel's SYN retries (about two
+    /// minutes) on top of the reconnect pause. The scene: a listener whose
+    /// accept queue is full, so the kernel drops every further SYN.
+    #[tokio::test]
+    async fn a_connect_to_a_server_that_never_answers_gives_up() {
+        let listener =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        listener
+            .bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap().into())
+            .unwrap();
+        listener.listen(0).unwrap();
+        let addr = listener.local_addr().unwrap().as_socket().unwrap();
+        let mut held = Vec::new();
+        let dropped_syn = loop {
+            match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+                Ok(s) if held.len() < 16 => held.push(s),
+                Ok(_) => break false,
+                Err(e) => break e.kind() == std::io::ErrorKind::TimedOut,
+            }
+        };
+        assert!(
+            dropped_syn,
+            "control: the scene did not stop answering SYNs"
+        );
+
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let exit = tokio::time::timeout(CONNECT_TIMEOUT * 4, open_conn(addr, None)).await;
+        assert!(
+            matches!(&exit, Ok(Err(ClientError::Io(e))) if e.kind() == std::io::ErrorKind::TimedOut),
+            "connect still waiting after {}s: {:?}",
+            started.elapsed().as_secs(),
+            exit.as_ref()
+                .map(|r| r.as_ref().err().map(ToString::to_string))
+        );
+        // The timer wheel rounds a deadline up to the next millisecond.
+        let late = started.elapsed() - CONNECT_TIMEOUT;
+        assert!(late < Duration::from_millis(10), "gave up {late:?} late");
+    }
+
+    /// TASK-489: data the server never acknowledges ends the connection in
+    /// the kernel after [`PEER_WRITE_TIMEOUT`], the same bound the handler
+    /// keeps on a write the server never takes, instead of the kernel's
+    /// default of about fifteen minutes of retransmissions.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test]
+    async fn a_client_socket_bounds_unacknowledged_data() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stream = connect_tcp(addr).await.unwrap();
+        let bound = socket2::SockRef::from(&stream).tcp_user_timeout().unwrap();
+        assert_eq!(bound, Some(PEER_WRITE_TIMEOUT));
     }
 
     /// AUDIT-4: a server that stopped reading holds the client's write for at
