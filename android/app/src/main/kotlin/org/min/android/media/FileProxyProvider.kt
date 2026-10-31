@@ -134,6 +134,11 @@ class FileProxyProvider : ContentProvider() {
          * [grant]: a sealed file's hold on the key, told of every descriptor.
          */
         fun uriFor(ctx: Context, entry: ExportItem, grant: SealedFileHandOut.Grant? = null): Uri {
+            // TASK-492 (2): the URIs past their hold leave the map here too,
+            // so it does not grow for the life of the process.
+            entries.forEach { (old, served) ->
+                if (served.grant?.expired() == true) entries.remove(old)?.grant?.forget()
+            }
             val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
             entries[token] = Served(entry, grant)
             return Uri.Builder()
@@ -158,6 +163,13 @@ class FileProxyProvider : ContentProvider() {
         internal fun reader(uri: Uri): Reader? =
             served(uri)?.let { Reader(it.item, it.grant, it.grant?.opened()) }
 
-        private fun served(uri: Uri): Served? = uri.pathSegments.firstOrNull()?.let(entries::get)
+        /** What [uri] serves; TASK-492 (2): nothing once its sealed file's hold is over. */
+        private fun served(uri: Uri): Served? {
+            val token = uri.pathSegments.firstOrNull() ?: return null
+            val served = entries[token] ?: return null
+            if (served.grant?.expired() != true) return served
+            entries.remove(token)?.grant?.forget()
+            return null
+        }
     }
 }

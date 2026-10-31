@@ -66,6 +66,12 @@ class SealedFileHandOut(
             lease.release()
         }
 
+        /**
+         * TASK-492 (2): past [HOLD_MS] after the hand-out the URI is revoked:
+         * a descriptor still open reads on, a new one is refused.
+         */
+        fun expired(): Boolean = now() >= until
+
         /** The URI no longer serves anything: every hold it took ends. */
         @Synchronized
         fun forget() {

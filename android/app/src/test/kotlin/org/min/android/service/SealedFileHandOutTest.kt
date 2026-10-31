@@ -66,6 +66,22 @@ class SealedFileHandOutTest {
         runCurrent()
     }
 
+    /**
+     * TASK-492 (2): the hold on the key ended at [SealedFileHandOut.HOLD_MS],
+     * but the URI itself kept serving: any app it was granted to could read
+     * the file again whenever the key was unlocked, for the whole process.
+     * Past the hold it serves nothing.
+     */
+    @Test
+    fun a_sealed_file_uri_is_revoked_after_its_hold() = runTest {
+        val (_, uri) = handOut()
+        val first = FileProxyProvider.reader(uri)
+        assertTrue("control: served within the hold", first != null)
+        first?.onRelease()
+        advance(SealedFileHandOut.HOLD_MS)
+        assertEquals("past the hold the URI serves nothing", null, FileProxyProvider.reader(uri))
+    }
+
     @Test
     fun control_without_the_hold_a_read_after_backgrounding_fails() = runTest {
         val hold = DekHold(backgroundScope) { locked = true }
