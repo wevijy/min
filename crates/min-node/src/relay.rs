@@ -1639,5 +1639,47 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
     }
 }
 
+/// TASK-487: the ends of traffic this node is itself — the addresses it
+/// answers for and the Links it holds or is raising.
+pub trait OwnEnds {
+    /// Whether `dest` is an address of this node.
+    fn is_our_address(&self, dest: &[u8; ADDRESS_LEN]) -> bool;
+    /// Whether `link_id` is a Link this node is an end of, raised or pending.
+    fn is_our_link(&self, link_id: &[u8; min_packet::LINK_ID_LEN]) -> bool;
+}
+
+/// TASK-487: whether `packet` ends at this node, so the relay leaves it to
+/// the local handlers: a request for our path, a single packet or a
+/// `LinkRequest` to our address, and any packet of one of our own Links
+/// (its `LinkRequest` coming back to us round a loop included). The rule of
+/// python-rns, which forwards only a packet whose `transport_id` names it
+/// (`Transport.py:1546`); ours never does.
+///
+/// Before it, the relay ran on every packet ahead of the local dispatch:
+/// a `LinkRequest` to us was flooded on and laid a transit path for our own
+/// Link, a single packet to us was flooded on, and our own `LinkRequest`
+/// that came back by a second connection was taken for someone else's, so
+/// the peer's Link traffic was sent back the way it came. Announces have
+/// their own gate in the receive path, with the same addresses.
+pub fn ends_here(packet: &min_transport::IncomingPacket, own: &impl OwnEnds) -> bool {
+    use min_packet::DataTarget;
+    use min_transport::IncomingPacket;
+    match packet {
+        IncomingPacket::Data(d) => match &d.target {
+            DataTarget::Single(dest) => own.is_our_address(dest),
+            DataTarget::Link(link_id) => own.is_our_link(link_id),
+        },
+        IncomingPacket::LinkRequest(lr) => {
+            own.is_our_address(&lr.destination_hash)
+                || own.is_our_link(&min_packet::compute_link_id(lr))
+        }
+        IncomingPacket::LinkProof(lp) => own.is_our_link(&lp.link_id),
+        IncomingPacket::PathRequest(pr) => own.is_our_address(&pr.target_hash),
+        IncomingPacket::Announce(_)
+        | IncomingPacket::Proof(_)
+        | IncomingPacket::PreauthFragment(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests;
