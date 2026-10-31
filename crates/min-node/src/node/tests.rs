@@ -4230,13 +4230,60 @@ mod node_helper_tests {
             .file_insert(&young, "young", "text/plain", now)
             .unwrap();
 
-        super::on_files_gc(crate::clock::Clock::real(), &mut state).await;
+        super::on_files_gc(crate::clock::Clock::real(), &None, &mut state).await;
 
         let store = &state.store;
         assert!(store.file_info(&old.file_id).unwrap().is_none());
         assert!(store.file_info(&young.file_id).unwrap().is_some());
         let left = std::fs::read_dir(&dir).unwrap().count();
         assert_eq!(left, 1, "only the young file is on disk");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    /// TASK-492 (3): the keep-files period drops a held file's content on
+    /// the GC tick. Before the fix it only logged, and a bubble that had
+    /// shown "downloaded" from a live `FileTransfer(Done)` kept showing it
+    /// over a file that was gone. The tick now tells the UI.
+    #[tokio::test]
+    async fn files_gc_by_age_tells_the_ui() {
+        use min_store::files::{seal_into_dir, UNREFERENCED_GRACE_MS};
+        let db = std::env::temp_dir().join(format!(
+            "min-node-files-keep-{}-{}.db",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let mut state = sync_scene_state([0x14; ADDRESS_LEN]);
+        state.store = min_store::Store::open(&db, None).unwrap();
+        state.device.file_limits.keep_files_secs = 60;
+        let dir = state.store.files_dir().unwrap();
+        let now = min_store::now_ms();
+        // Older than the keep period, younger than the unreferenced grace:
+        // the keep period takes it, not the sweep of unnamed files.
+        let held = seal_into_dir(&dir, &b"held a while"[..]).unwrap();
+        let held_since = now - 120_000;
+        assert!(now - held_since < UNREFERENCED_GRACE_MS, "scene");
+        state
+            .store
+            .file_insert(&held, "held", "text/plain", held_since)
+            .unwrap();
+        let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(8);
+        let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+        let sink = Some(EventSink::new(events_tx, receipts_tx));
+
+        super::on_files_gc(crate::clock::Clock::real(), &sink, &mut state).await;
+
+        assert!(
+            !state.store.file_held(&held.file_id).unwrap(),
+            "control: the keep period dropped it"
+        );
+        match receipts_rx.try_recv() {
+            Ok(NodeEvent::FilesDropped { files, bytes }) => {
+                assert_eq!((files, bytes), (1, held.size));
+            }
+            other => panic!("expected FilesDropped, got {other:?}"),
+        }
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&db);
@@ -4270,7 +4317,7 @@ mod node_helper_tests {
         reserve(0xF1, now);
         reserve(0xF2, now - ttl - 1);
 
-        super::on_files_gc(clock, &mut state).await;
+        super::on_files_gc(clock, &None, &mut state).await;
 
         let store = &state.store;
         assert!(store.pn_file(&[0xF1; 32]).unwrap().is_some(), "fresh");

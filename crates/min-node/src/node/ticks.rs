@@ -431,7 +431,11 @@ pub(super) fn on_proof_gc(clock: Clock, config: &Config, state: &mut NodeLoopSta
 /// TASK-336: and a propagation node lets go of the files it held for
 /// recipients past their TTL or an hour after they were served, on the
 /// `clock` axis it dates them by (`super::pn_files`).
-pub(super) async fn on_files_gc(clock: Clock, state: &mut NodeLoopState) {
+pub(super) async fn on_files_gc(
+    clock: Clock,
+    events_tx: &Option<EventSink>,
+    state: &mut NodeLoopState,
+) {
     let store = std::mem::take(&mut state.store);
     let limits = state.device.file_limits;
     let pn_now = clock.unix_ms_i64();
@@ -471,7 +475,15 @@ pub(super) async fn on_files_gc(clock: Clock, state: &mut NodeLoopState) {
                 files = freed.files,
                 bytes = freed.bytes,
                 "keep-files period"
-            )
+            );
+            // TASK-492 (3): a bubble's live "downloaded" no longer stands.
+            emit(
+                events_tx,
+                NodeEvent::FilesDropped {
+                    files: freed.files,
+                    bytes: freed.bytes,
+                },
+            );
         }
         Some(Err(e)) => warn!(error = %e, "keep-files period failed"),
         _ => {}

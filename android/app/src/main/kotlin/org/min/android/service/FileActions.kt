@@ -248,6 +248,14 @@ class FileActions internal constructor(
             is NodeEvent.FileUpload -> state.update { s ->
                 s.copy(fileUploads = s.fileUploads + (ev.fileIdHex to ev.status))
             }
+            // TASK-492 (3): the keep-files period dropped files; as after a clear,
+            // a live "downloaded" no longer holds and the bubbles read the store.
+            is NodeEvent.FilesDropped -> state.update { s ->
+                s.copy(
+                    fileTransfers = FileTransferReducer.afterClear(s.fileTransfers),
+                    filesEpoch = s.filesEpoch + 1,
+                )
+            }
             else -> return false
         }
         return true

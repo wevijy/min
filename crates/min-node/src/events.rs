@@ -399,6 +399,15 @@ pub enum NodeEvent {
         /// The recipient.
         peer: [u8; ADDRESS_LEN],
     },
+    /// TASK-492 (3): the keep-files period dropped the content of `files`
+    /// files on the GC tick. The rows stay as "dropped"; a "downloaded"
+    /// the UI holds from a live event no longer stands.
+    FilesDropped {
+        /// Files whose content went.
+        files: u64,
+        /// Their plaintext bytes.
+        bytes: u64,
+    },
     /// TASK-336: where the upload of a file this node sent to the
     /// propagation node stands.
     FileUpload {

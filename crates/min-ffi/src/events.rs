@@ -723,6 +723,13 @@ pub enum NodeEvent {
         /// Where its upload stands.
         status: FileUploadStatus,
     },
+    /// TASK-492: files dropped by age.
+    FilesDropped {
+        /// Files.
+        files: u64,
+        /// Bytes.
+        bytes: u64,
+    },
     /// TASK-338: the recipient of a file this device sent has it whole
     /// ("downloaded", signed by that recipient); keyed by the `file_id_hex`
     /// the sent message named.
