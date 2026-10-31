@@ -833,6 +833,7 @@
     <string name="file_progress_no_eta">%1$d%%</string>
     <string name="file_starting">Подключаемся к отправителю…</string>
     <string name="file_preparing">Готовится к отправке…</string>
+    <string name="file_preparing_cancel">Отменить отправку</string>
     <string name="file_waiting_sender">Отправитель недоступен. Повторим через %1$d с</string>
     <string name="file_queued">В очереди за другой загрузкой</string>
     <string name="file_ask_slow">Медленно: осталось около %1$s. Продолжить?</string>

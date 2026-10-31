@@ -396,6 +396,17 @@ class MessageActions internal constructor(
                 app.toast(R.string.err_file_unreadable)
             }
 
+            override fun stillShown(peerHashHex: String, bubbleId: String): Boolean =
+                msgMap[peerHashHex]?.any { it.id == bubbleId } == true
+
+            override fun discarded(peerHashHex: String, bubbleId: String, fileIdHex: String?, send: PendingFileSend) {
+                preparingPreviews.remove(bubbleId)
+                fileIdHex ?: return
+                // A file no message names; the files GC sweeps it after the
+                // grace if this delete does not get through (a locked key).
+                scope.launchFfi("fileDelete") { app.nodeRepository.fileDelete(send.identity, fileIdHex) }
+            }
+
             override fun refused(why: PickRefusal) {
                 app.toast(
                     when (why) {
@@ -482,6 +493,16 @@ class MessageActions internal constructor(
         chatMap[peerHashHex] = line
         publish()
         return sendId
+    }
+
+    /**
+     * TASK-491: the user cancelled the preparing bubble [bubbleId]. It goes
+     * now; the seal cannot be stopped midway, so when it ends the file is
+     * let go instead of sent ([PickedFileSends.Ui.discarded]).
+     */
+    fun cancelPreparingFile(peerHashHex: String, bubbleId: String) {
+        if (msgMap[peerHashHex]?.any { it.id == bubbleId && it.preparing } != true) return
+        dropPreparingFile(peerHashHex, bubbleId)
     }
 
     // TASK-442: per preparing bubble, the chat-list line it replaced and its own.

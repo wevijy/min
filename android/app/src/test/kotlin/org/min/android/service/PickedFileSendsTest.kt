@@ -24,6 +24,9 @@ class PickedFileSendsTest {
     private val seals = mutableListOf<CompletableDeferred<String>>()
     private val closed = mutableListOf<Int>()
 
+    // TASK-491: bubbles taken out of their chat while their file is sealed.
+    private val gone = mutableSetOf<String>()
+
     private val ui = object : PickedFileSends.Ui<Int, String> {
         private var next = 0
         override fun showPreparing(peerHashHex: String, pick: OpenedPick<Int>, send: String): String {
@@ -37,6 +40,10 @@ class PickedFileSendsTest {
         }
         override fun dropped(peerHashHex: String, bubbleId: String) {
             events += "dropped $bubbleId"
+        }
+        override fun stillShown(peerHashHex: String, bubbleId: String): Boolean = bubbleId !in gone
+        override fun discarded(peerHashHex: String, bubbleId: String, fileIdHex: String?, send: String) {
+            events += "discarded $bubbleId $fileIdHex"
         }
         override fun refused(why: PickRefusal) {
             events += "refused $why"
@@ -143,6 +150,35 @@ class PickedFileSendsTest {
         )
         seals[1].complete("f1")
         runCurrent()
+    }
+
+    /**
+     * TASK-491: the chat was forgotten (or blocked, or the bubble cancelled)
+     * while a big file was sealed. The send went anyway once the seal ended
+     * and its outbox row brought part of the forgotten chat back. Now nothing
+     * goes and the sealed file is let go; a seal that failed meanwhile says
+     * nothing either.
+     */
+    @Test
+    fun a_file_sealed_after_its_chat_is_gone_is_not_sent() = runTest {
+        val sends = sends()
+        sends.pick(peer, opened("content://v/1"))
+        sends.pick(peer, opened("content://v/2", name = "other.mp4"))
+        runCurrent()
+        gone += listOf("b0", "b1")
+        seals[0].complete("f0")
+        seals[1].completeExceptionally(IllegalStateException("import failed"))
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                "shown b0 clip.mp4 198000000",
+                "shown b1 other.mp4 198000000",
+                "discarded b0 f0",
+                "discarded b1 null",
+            ),
+            events,
+        )
     }
 
     @Test

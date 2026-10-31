@@ -46,6 +46,8 @@ import org.min.android.service.FileLive
 import org.min.android.service.FilePhase
 import org.min.android.service.FileTransferReducer
 import org.min.android.ui.components.MinIcons
+import org.min.android.ui.theme.MinPreviewSurface
+import org.min.android.ui.theme.MinPreviews
 import org.min.android.ui.theme.MinShapes
 import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.FileMeta
@@ -170,10 +172,11 @@ fun FileRefChip(
 
 /**
  * TASK-442: a picked file the core is still sealing — the name and size
- * the [FileRefChip] will show, with "preparing" under them.
+ * the [FileRefChip] will show, with "preparing" under them. TASK-491: a
+ * cross cancels it, as the upload line's does.
  */
 @Composable
-fun PreparingFileChip(name: String, sizeBytes: Long, modifier: Modifier = Modifier) {
+fun PreparingFileChip(name: String, sizeBytes: Long, onCancel: () -> Unit, modifier: Modifier = Modifier) {
     val secondary = MaterialTheme.minColors.text2
     Column(
         modifier = modifier
@@ -192,17 +195,34 @@ fun PreparingFileChip(name: String, sizeBytes: Long, modifier: Modifier = Modifi
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
-        LinearProgressIndicator(
-            color = MaterialTheme.minColors.ok,
-            trackColor = MaterialTheme.minColors.border,
-            modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
-        )
-        Text(
-            text = stringResource(R.string.file_preparing),
-            color = secondary,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(top = 4.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                LinearProgressIndicator(
+                    color = MaterialTheme.minColors.ok,
+                    trackColor = MaterialTheme.minColors.border,
+                    modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp),
+                )
+                Text(
+                    text = stringResource(R.string.file_preparing),
+                    color = secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            IconButton(onClick = onCancel) {
+                Icon(MinIcons.X, stringResource(R.string.file_preparing_cancel), tint = secondary)
+            }
+        }
+    }
+}
+
+@MinPreviews
+@Composable
+private fun PreparingFileChipPreview() {
+    MinPreviewSurface {
+        Column(modifier = Modifier.padding(16.dp)) {
+            PreparingFileChip("holiday-video-from-the-mountains.mp4", 198_000_000, onCancel = {})
+        }
     }
 }
 

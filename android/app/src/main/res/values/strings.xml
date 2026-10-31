@@ -821,6 +821,7 @@
     <string name="file_progress_no_eta">%1$d%%</string>
     <string name="file_starting">Connecting to the sender…</string>
     <string name="file_preparing">Preparing to send…</string>
+    <string name="file_preparing_cancel">Cancel sending</string>
     <string name="file_waiting_sender">The sender is out of reach. Next try in %1$d s</string>
     <string name="file_queued">Queued behind another download</string>
     <string name="file_ask_slow">Slow: about %1$s left. Continue?</string>

@@ -504,7 +504,12 @@ fun ChatScreen(
                         } ?: msg.takeIf { it.preparing }?.let { m ->
                             // TASK-442: the bubble shows before the core has sealed the file.
                             { chipModifier ->
-                                PreparingFileChip(m.fileName.orEmpty(), (m.fileSize ?: 0).toLong(), chipModifier)
+                                PreparingFileChip(
+                                    m.fileName.orEmpty(),
+                                    (m.fileSize ?: 0).toLong(),
+                                    onCancel = { nodeVm.messaging.cancelPreparingFile(peerHashHex, m.id) },
+                                    modifier = chipModifier,
+                                )
                             }
                         },
                         onReply = {

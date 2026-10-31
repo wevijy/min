@@ -56,6 +56,18 @@ internal class PickedFileSends<H, T>(
         /** The seal failed: the bubble goes and the user is told. */
         fun dropped(peerHashHex: String, bubbleId: String)
 
+        /**
+         * TASK-491: whether the bubble is still in its chat. The chat may be
+         * forgotten or blocked, or the bubble cancelled, while the seal runs.
+         */
+        fun stillShown(peerHashHex: String, bubbleId: String): Boolean
+
+        /**
+         * TASK-491: the seal ended for a bubble no longer shown: nothing goes,
+         * and the sealed file ([fileIdHex], `null` when the seal failed) is let go.
+         */
+        fun discarded(peerHashHex: String, bubbleId: String, fileIdHex: String?, send: T)
+
         /** No bubble was shown, for [why]. */
         fun refused(why: PickRefusal)
     }
@@ -109,6 +121,11 @@ internal class PickedFileSends<H, T>(
         } finally {
             preparing -= entry
         }
-        if (fileIdHex == null) ui.dropped(peerHashHex, bubbleId) else ui.sealed(peerHashHex, bubbleId, fileIdHex, send)
+        when {
+            // TASK-491: the chat went (forget, block) or the bubble was cancelled meanwhile.
+            !ui.stillShown(peerHashHex, bubbleId) -> ui.discarded(peerHashHex, bubbleId, fileIdHex, send)
+            fileIdHex == null -> ui.dropped(peerHashHex, bubbleId)
+            else -> ui.sealed(peerHashHex, bubbleId, fileIdHex, send)
+        }
     }
 }
