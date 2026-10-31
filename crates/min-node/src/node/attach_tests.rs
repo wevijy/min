@@ -366,3 +366,47 @@ fn the_spool_drain_records_the_reference_and_keeps_the_voice_mark() {
     assert_eq!(rows.len(), 2);
     assert!(rows.contains(&(Some([1; 32]), false)) && rows.contains(&(None, true)));
 }
+
+/// TASK-490: a spooled message the user erased before the drain (the
+/// tombstone stands with no row yet) brings no file out of the spool.
+#[test]
+fn the_spool_drain_records_no_file_for_an_erased_message() {
+    let disk = DiskStore::new("drain-erased");
+    let me = PrivateIdentity::generate();
+    let rec = crate::spool::SpoolRecord {
+        source_hash: [4; ADDRESS_LEN],
+        title: None,
+        content: b"see file".to_vec(),
+        received_at: NOW_MS,
+        ttl_secs: None,
+        reply_to: None,
+        reply_quote: None,
+        lxmf_timestamp: 1.0,
+        image: None,
+        file: None,
+        msg_hash: Some([1; min_identity::TRUNCATED_HASH_LEN]),
+        voice: false,
+        file_ref: Some(Box::new(reference(9_000))),
+    };
+    let sealed = crate::spool::seal_to_self(&me, &rec).unwrap();
+    disk.store.spool_append(&sealed, NOW_MS).unwrap();
+    disk.store
+        .erase_direct(
+            rec.source_hash,
+            &min_store::erase::ChatMessage::ReceivedAt(rec.lxmf_timestamp),
+            false,
+            NOW_MS,
+        )
+        .unwrap();
+
+    let events = drain_inbound_spool_sync(&disk.store, &me);
+    assert!(events.is_empty(), "an erased message is not shown");
+    assert_eq!(
+        disk.store.spool_count().unwrap(),
+        0,
+        "its spool row is dealt with"
+    );
+    assert!(disk.store.file_info(&[1; 32]).unwrap().is_none());
+    assert!(disk.store.file_transfer(&[1; 32]).unwrap().is_none());
+    assert!(!disk.store.take_file_offered());
+}

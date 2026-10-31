@@ -44,7 +44,7 @@ pub use announce::{
     drop_unverified_slot, generate_random_hash, handle_incoming_announce, random_hash_at,
     warm_up_path_table,
 };
-pub(crate) use data::record_file_reference;
+pub(crate) use data::insert_with_file_reference;
 use data::*;
 pub use data::{handle_incoming_data, handle_incoming_data_paired};
 pub use link_data::{
@@ -200,3 +200,7 @@ mod noncontributory_link_tests;
 /// RAM then disk, as `prove_unproven` checks a pair proof.
 #[cfg(test)]
 mod proof_identity_tests;
+
+/// TASK-490: a copy of a message erased here brings back nothing it named.
+#[cfg(test)]
+mod erased_redelivery_tests;

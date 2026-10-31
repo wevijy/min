@@ -196,6 +196,54 @@ fn same_msg_hash_inserts_once() {
     assert_eq!(store.inbox_list(10).unwrap()[0].content, b"hello");
 }
 
+/// TASK-490: the receive paths ask `inbox_refuses` before they record the
+/// file a row will name, so it must answer exactly as the insert then
+/// does: each refusal reason, and a fresh row as the control.
+#[test]
+fn inbox_refuses_exactly_what_the_insert_refuses() {
+    let store = Store::open_in_memory().unwrap();
+    let oversized = vec![0u8; crate::MAX_ATTACH_BYTES + 1];
+    store
+        .erase_direct(
+            [3; ADDRESS_LEN],
+            &crate::erase::ChatMessage::ReceivedAt(9.0),
+            false,
+            1000,
+        )
+        .unwrap();
+    let fresh = || dedup_row(b"fresh", Some(&[0xC1; 16]));
+    let erased = || InboxInsertFull {
+        lxmf_timestamp_f64: Some(9.0),
+        ..dedup_row(b"erased", Some(&[0xC2; 16]))
+    };
+    let big = || InboxInsertFull {
+        file_name: Some(b"big.bin"),
+        file_bytes: Some(&oversized),
+        ..dedup_row(b"big", Some(&[0xC3; 16]))
+    };
+    type Row<'a> = &'a dyn Fn() -> InboxInsertFull<'a>;
+    // The duplicate is the fresh row asked again, after it went in.
+    let cases: [(&str, Row, bool); 4] = [
+        ("fresh", &fresh, false),
+        ("duplicate", &fresh, true),
+        ("erased", &erased, true),
+        ("oversized", &big, true),
+    ];
+    for (case, row, refused) in cases {
+        assert_eq!(
+            store.inbox_refuses(&row()).unwrap(),
+            refused,
+            "{case}: predicate"
+        );
+        let inserted = store.inbox_insert_full(row());
+        assert_eq!(
+            !matches!(inserted, Ok(Some(_))),
+            refused,
+            "{case}: the insert disagrees with the predicate: {inserted:?}"
+        );
+    }
+}
+
 /// Different messages (different hash) — two rows. A counterfactual to the test above:
 /// without it, "dedup" could collapse everything from one peer.
 #[test]

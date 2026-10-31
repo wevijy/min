@@ -592,13 +592,45 @@ const _: () = assert!(min_lxmf::FILE_REF_ID_LEN == min_crypto::file_seal::FILE_I
 const _: () = assert!(min_lxmf::FILE_REF_KEY_LEN == min_crypto::file_seal::FILE_KEY_LEN);
 const _: () = assert!(min_lxmf::FILE_REF_CHUNK_LEN == min_crypto::file_seal::FILE_CHUNK_LEN);
 
+/// Insert a verified incoming DM, `row` with no file named, together with
+/// the file `file` refers to. Returns the file the row names and the
+/// insert's own result.
+///
+/// TASK-490: the reference is recorded only for a row the inbox will take.
+/// A copy it refuses (erased here, already stored, oversized) used to
+/// bring the file back first: the row, the key, the preview and an offered
+/// pull of a message the user deleted. The order stays reference first,
+/// so a refused reference leaves the row naming no file.
+pub(crate) fn insert_with_file_reference(
+    store: &min_store::Store,
+    file: Option<&min_lxmf::FileRef>,
+    row: min_store::inbox::InboxInsertFull<'_>,
+) -> (
+    Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+    min_store::Result<Option<i64>>,
+) {
+    let file_id = match store.inbox_refuses(&row) {
+        Ok(false) => record_file_reference(store, file, &row.from_hash, row.received_at_ms),
+        Ok(true) => None,
+        Err(e) => {
+            tracing::debug!(error = %e, "TASK-490: inbox admission unknown, no file recorded");
+            None
+        }
+    };
+    let inserted = store.inbox_insert_full(min_store::inbox::InboxInsertFull {
+        file_id: file_id.as_ref(),
+        ..row
+    });
+    (file_id, inserted)
+}
+
 /// TASK-332: record the file a verified message refers to, before its
 /// inbox row names it. `None` when the message refers to none, or when the
 /// store refuses: a different file already holds the id (the reference is
 /// dropped and the message kept: a peer naming an id it does not own gets
 /// no link to it), or the store is locked (the spool carries the reference,
 /// and the drain records it).
-pub(crate) fn record_file_reference(
+fn record_file_reference(
     store: &min_store::Store,
     file: Option<&min_lxmf::FileRef>,
     peer: &[u8; ADDRESS_LEN],
@@ -699,25 +731,29 @@ fn store_verified_single(
             // left a partial row).
             let img = lxmf.image.as_ref();
             let f0 = lxmf.files.first();
-            file_id =
-                record_file_reference(s, lxmf.file_ref.as_ref(), &lxmf.source_hash, received_at);
-            match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
-                from_hash: lxmf.source_hash,
-                title,
-                content: &lxmf.content,
-                received_at_ms: received_at,
-                expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
-                reply_to: lxmf.reply_to.map(crate::reply_ref::of_incoming),
-                reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
-                lxmf_timestamp_f64: Some(lxmf.timestamp),
-                image_bytes: img.map(|(_, b)| b.as_slice()),
-                image_type: img.map(|(t, _)| t.as_str()),
-                file_name: f0.map(|(n, _)| n.as_bytes()),
-                file_bytes: f0.map(|(_, b)| b.as_slice()),
-                msg_hash: Some(&msg_hash),
-                file_id: file_id.as_ref(),
-                voice: lxmf.voice,
-            }) {
+            let (recorded, inserted) = insert_with_file_reference(
+                s,
+                lxmf.file_ref.as_ref(),
+                min_store::inbox::InboxInsertFull {
+                    from_hash: lxmf.source_hash,
+                    title,
+                    content: &lxmf.content,
+                    received_at_ms: received_at,
+                    expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
+                    reply_to: lxmf.reply_to.map(crate::reply_ref::of_incoming),
+                    reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
+                    lxmf_timestamp_f64: Some(lxmf.timestamp),
+                    image_bytes: img.map(|(_, b)| b.as_slice()),
+                    image_type: img.map(|(t, _)| t.as_str()),
+                    file_name: f0.map(|(n, _)| n.as_bytes()),
+                    file_bytes: f0.map(|(_, b)| b.as_slice()),
+                    msg_hash: Some(&msg_hash),
+                    file_id: None,
+                    voice: lxmf.voice,
+                },
+            );
+            file_id = recorded;
+            match inserted {
                 Ok(Some(_inbox_id)) => {}
                 // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
                 // inbox. PROOF below goes out — and that is correct:

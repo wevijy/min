@@ -213,29 +213,29 @@ fn store_verified_carried(
                 // in this branch.
                 let img = lxmf.image.as_ref();
                 let f0 = lxmf.files.first();
-                file_id = record_file_reference(
+                let (recorded, inserted) = insert_with_file_reference(
                     s,
                     lxmf.file_ref.as_ref(),
-                    &lxmf.source_hash,
-                    received_at,
+                    min_store::inbox::InboxInsertFull {
+                        from_hash: lxmf.source_hash,
+                        title,
+                        content: &lxmf.content,
+                        received_at_ms: received_at,
+                        expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
+                        reply_to: lxmf.reply_to.map(crate::reply_ref::of_incoming),
+                        reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
+                        lxmf_timestamp_f64: Some(lxmf.timestamp),
+                        image_bytes: img.map(|(_, b)| b.as_slice()),
+                        image_type: img.map(|(t, _)| t.as_str()),
+                        file_name: f0.map(|(n, _)| n.as_bytes()),
+                        file_bytes: f0.map(|(_, b)| b.as_slice()),
+                        msg_hash: Some(&msg_hash),
+                        file_id: None,
+                        voice: lxmf.voice,
+                    },
                 );
-                match s.inbox_insert_full(min_store::inbox::InboxInsertFull {
-                    from_hash: lxmf.source_hash,
-                    title,
-                    content: &lxmf.content,
-                    received_at_ms: received_at,
-                    expires_at_ms: ttl_deadline(received_at, lxmf.ttl_secs),
-                    reply_to: lxmf.reply_to.map(crate::reply_ref::of_incoming),
-                    reply_quote: lxmf.reply_quote.as_deref().map(|q| q.as_bytes()),
-                    lxmf_timestamp_f64: Some(lxmf.timestamp),
-                    image_bytes: img.map(|(_, b)| b.as_slice()),
-                    image_type: img.map(|(t, _)| t.as_str()),
-                    file_name: f0.map(|(n, _)| n.as_bytes()),
-                    file_bytes: f0.map(|(_, b)| b.as_slice()),
-                    msg_hash: Some(&msg_hash),
-                    file_id: file_id.as_ref(),
-                    voice: lxmf.voice,
-                }) {
+                file_id = recorded;
+                match inserted {
                     Ok(Some(_inbox_id)) => {}
                     // A copy is already in the inbox (direct delivery + an offline envelope from
                     // the node on top of it). The delivery receipt still goes out

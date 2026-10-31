@@ -370,32 +370,32 @@ pub(super) fn drain_inbound_spool_sync(
             }
         };
         let title: Option<&[u8]> = rec.title.as_deref();
-        // TASK-332: the reference is recorded now, as on a live receive.
-        let file_id = crate::handlers::record_file_reference(
-            store,
-            rec.file_ref.as_deref(),
-            &rec.source_hash,
-            rec.received_at,
-        );
+        // TASK-332: the reference is recorded now, as on a live receive,
+        // and only for a row the inbox takes (TASK-490).
         // PROD-STORE-TX: atomic insert. FT-net4 follow-up: inline attachments
         // (SpoolRecord v2) are restored by the same insert as the live receive.
-        match store.inbox_insert_full(min_store::inbox::InboxInsertFull {
-            from_hash: rec.source_hash,
-            title,
-            content: &rec.content,
-            received_at_ms: rec.received_at,
-            expires_at_ms: ttl_deadline(rec.received_at, rec.ttl_secs),
-            reply_to: rec.reply_to.map(crate::reply_ref::of_incoming),
-            reply_quote: rec.reply_quote.as_deref(),
-            lxmf_timestamp_f64: Some(rec.lxmf_timestamp),
-            image_bytes: rec.image.as_ref().map(|(_, b)| b.as_slice()),
-            image_type: rec.image.as_ref().map(|(t, _)| t.as_str()),
-            file_name: rec.file.as_ref().map(|(n, _)| n.as_bytes()),
-            file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
-            msg_hash: rec.msg_hash.as_ref(),
-            file_id: file_id.as_ref(),
-            voice: rec.voice,
-        }) {
+        let (file_id, inserted) = crate::handlers::insert_with_file_reference(
+            store,
+            rec.file_ref.as_deref(),
+            min_store::inbox::InboxInsertFull {
+                from_hash: rec.source_hash,
+                title,
+                content: &rec.content,
+                received_at_ms: rec.received_at,
+                expires_at_ms: ttl_deadline(rec.received_at, rec.ttl_secs),
+                reply_to: rec.reply_to.map(crate::reply_ref::of_incoming),
+                reply_quote: rec.reply_quote.as_deref(),
+                lxmf_timestamp_f64: Some(rec.lxmf_timestamp),
+                image_bytes: rec.image.as_ref().map(|(_, b)| b.as_slice()),
+                image_type: rec.image.as_ref().map(|(t, _)| t.as_str()),
+                file_name: rec.file.as_ref().map(|(n, _)| n.as_bytes()),
+                file_bytes: rec.file.as_ref().map(|(_, b)| b.as_slice()),
+                msg_hash: rec.msg_hash.as_ref(),
+                file_id: None,
+                voice: rec.voice,
+            },
+        );
+        match inserted {
             // `PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER`: `Ok(None)` means we have already
             // stored this copy (both arrived while the app was minimised). The spool row
             // is deleted all the same and NO event is emitted: it has been dealt with,

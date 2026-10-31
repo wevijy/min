@@ -254,6 +254,42 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// TASK-490: whether [`Self::inbox_insert_full`] will refuse `a` without
+    /// writing a row: an oversized attachment, a message erased here
+    /// (TASK-417), or a copy already stored (the `msg_hash` dedup). A
+    /// receive path asks before it writes what the row is to name, the
+    /// file a reference brings, so a refused copy leaves nothing behind.
+    /// Reads only, so a locked store answers too.
+    pub fn inbox_refuses(&self, a: &InboxInsertFull) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        if crate::check_attach_size(a.image_bytes).is_err()
+            || crate::check_attach_size(a.file_bytes).is_err()
+            || self.inbox_erased(a)?
+        {
+            return Ok(true);
+        }
+        let Some(hash) = a.msg_hash else {
+            return Ok(false);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM inbox WHERE msg_hash = ?1",
+                params![&hash[..]],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// TASK-417: whether the message `a` was erased here.
+    fn inbox_erased(&self, a: &InboxInsertFull) -> Result<bool> {
+        match a.lxmf_timestamp_f64 {
+            Some(ts) => self.direct_tombstoned(a.from_hash, false, ts),
+            None => Ok(false),
+        }
+    }
+
     /// PROD-STORE-TX: atomic insert of an incoming message together with all its
     /// derived fields (expiry / reply-quote / wire timestamp / attachment) in one
     /// `INSERT`. Previously the receive path did `inbox_insert` plus up to 4 separate
@@ -282,10 +318,8 @@ impl Store {
         // it arrives (a resend, a propagation copy, or the message itself
         // after the peer's request to delete it). A read, so a locked store
         // answers it too and the copy is acknowledged, not spooled.
-        if let Some(ts) = a.lxmf_timestamp_f64 {
-            if self.direct_tombstoned(a.from_hash, false, ts)? {
-                return Ok(None);
-            }
+        if self.inbox_erased(&a)? {
+            return Ok(None);
         }
         let sealed_content = self.seal_col(cells::INBOX_CONTENT, a.content)?;
         let sealed_title: Option<Vec<u8>> = match a.title {
