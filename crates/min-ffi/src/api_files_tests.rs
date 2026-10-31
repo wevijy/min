@@ -50,6 +50,7 @@ fn import_by_fd_then_read_then_delete() {
             "picked.bin".into(),
             "application/pdf".into(),
             None,
+            u64::MAX,
         ))
         .expect("import");
     assert_eq!(imported.size, plain.len() as u64);
@@ -84,7 +85,7 @@ fn bad_arguments_are_refused() {
     let (dir, api) = scene("args");
     let rt = runtime();
     let negative =
-        rt.block_on(api.file_import_fd("alice".into(), -1, "a".into(), "b".into(), None));
+        rt.block_on(api.file_import_fd("alice".into(), -1, "a".into(), "b".into(), None, u64::MAX));
     let short = rt.block_on(api.file_read("alice".into(), "ab".repeat(16), 0, 1));
     let not_hex = rt.block_on(api.file_delete("alice".into(), "zz".repeat(32)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -102,6 +103,39 @@ fn bad_arguments_are_refused() {
     );
 }
 
+/// TASK-492 (5): a source that tells no size (a pipe) is read only up to
+/// the ceiling; one past it is refused and leaves no sealed file behind.
+#[test]
+fn an_import_past_its_ceiling_is_refused_and_leaves_nothing() {
+    let (dir, api) = scene("ceiling");
+    let rt = runtime();
+    let import = |len: usize, max_bytes: u64| {
+        let source = dir.join(format!("picked-{len}.bin"));
+        std::fs::write(&source, plaintext(len)).expect("source");
+        let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
+        rt.block_on(api.file_import_fd(
+            "alice".into(),
+            fd,
+            "picked.bin".into(),
+            "application/octet-stream".into(),
+            None,
+            max_bytes,
+        ))
+    };
+    let at = import(4_096, 4_096);
+    let files_dir = min_store::files::files_dir_for(&api.store_path("alice").expect("path"));
+    let held_after_at = std::fs::read_dir(&files_dir).expect("files dir").count();
+    let past = import(4_097, 4_096);
+    let held_after_past = std::fs::read_dir(&files_dir).expect("files dir").count();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(at.expect("at the ceiling: imported").size, 4_096);
+    assert!(
+        matches!(past, Err(FfiError::InvalidArgument(_))),
+        "past the ceiling: {past:?}"
+    );
+    assert_eq!(held_after_past, held_after_at, "nothing sealed is left");
+}
+
 /// The fd is taken before anything can fail: a call refused for its
 /// identity name still closes the descriptor it was handed.
 #[test]
@@ -112,8 +146,14 @@ fn a_refused_import_still_closes_the_fd() {
     let fd = std::fs::File::open(&source).expect("open").into_raw_fd();
     let before = fd_target(fd);
     assert!(before.is_some(), "scene: fd open");
-    let refused =
-        runtime().block_on(api.file_import_fd("../evil".into(), fd, "a".into(), "b".into(), None));
+    let refused = runtime().block_on(api.file_import_fd(
+        "../evil".into(),
+        fd,
+        "a".into(),
+        "b".into(),
+        None,
+        u64::MAX,
+    ));
     let after = fd_target(fd);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(refused.is_err(), "scene: the name is refused");
@@ -207,6 +247,7 @@ fn a_preview_is_kept_at_import_unless_the_wire_would_refuse_it() {
                 name.into(),
                 "video/mp4".into(),
                 Some(preview),
+                u64::MAX,
             ))
             .expect("import");
         rt.block_on(api.file_info("alice".into(), imported.file_id_hex))
@@ -249,6 +290,7 @@ fn a_file_and_a_voice_note_queue_offline_and_read_back_marked() {
             "report.pdf".into(),
             "application/pdf".into(),
             None,
+            u64::MAX,
         ))
         .expect("import");
     let peer = hex::encode([0x7Au8; min_identity::ADDRESS_LEN]);

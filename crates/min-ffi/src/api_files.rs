@@ -5,6 +5,8 @@
 //! node loop is not involved, as in the other store-direct calls.
 
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use min_crypto::file_seal::FILE_ID_LEN;
 
@@ -290,6 +292,36 @@ pub(super) fn parse_file_id(hex_str: &str) -> Result<[u8; FILE_ID_LEN], FfiError
     })
 }
 
+/// TASK-492 (5): reads `inner` while it stays within `left` bytes; one
+/// byte more fails the read and sets `over`.
+struct AtMost<R> {
+    inner: R,
+    left: u64,
+    over: Arc<AtomicBool>,
+}
+
+impl<R: std::io::Read> std::io::Read for AtMost<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.left == 0 {
+            // At the ceiling: the source may still end here.
+            if self.inner.read(&mut [0u8; 1])? == 0 {
+                return Ok(0);
+            }
+            self.over.store(true, Ordering::Relaxed);
+            return Err(std::io::Error::other("source over the import ceiling"));
+        }
+        let want = buf
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut buf[..want])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
 fn file_error(e: min_store::StoreError) -> FfiError {
     match e {
         min_store::StoreError::FileNotFound => FfiError::NotFound("file".into()),
@@ -307,6 +339,11 @@ impl NodeApi {
     /// `min_store::files::UNREFERENCED_GRACE_MS`. `preview` (TASK-335) goes
     /// into the reference; one the wire would refuse is left off, and the
     /// file imports without it.
+    ///
+    /// TASK-492 (5): a source longer than `max_bytes` (the send limit) is
+    /// refused with `InvalidArgument` and leaves nothing sealed. Kotlin
+    /// checks the size it is told before the import, but a pipe tells none
+    /// (`statSize == -1`), and the seal would read it to the end.
     pub async fn file_import_fd(
         &self,
         identity: String,
@@ -314,6 +351,7 @@ impl NodeApi {
         name: String,
         mime: String,
         preview: Option<FilePreview>,
+        max_bytes: u64,
     ) -> Result<ImportedFile, FfiError> {
         if fd < 0 {
             return Err(FfiError::InvalidArgument(format!("fd {fd}")));
@@ -327,7 +365,20 @@ impl NodeApi {
         let dek = self.dek_unlocked()?;
         tokio::task::spawn_blocking(move || {
             let dir = min_store::files::files_dir_for(&store_path);
-            let sealed = min_store::files::seal_into_dir(&dir, source).map_err(file_error)?;
+            let over = Arc::new(AtomicBool::new(false));
+            let capped = AtMost {
+                inner: source,
+                left: max_bytes,
+                over: Arc::clone(&over),
+            };
+            // A refused seal removes its `.part` (`seal_into_dir`).
+            let sealed = min_store::files::seal_into_dir(&dir, capped).map_err(|e| {
+                if over.load(Ordering::Relaxed) {
+                    FfiError::InvalidArgument(format!("file over {max_bytes} bytes"))
+                } else {
+                    file_error(e)
+                }
+            })?;
             // A failed insert leaves a sealed file no row names; the files
             // GC sweeps it after the grace.
             let preview = preview.and_then(|p| {

@@ -440,7 +440,11 @@ class MessageActions internal constructor(
             null
         }
         val importStarted = System.nanoTime()
-        val imported = app.nodeRepository.fileImportFd(identity, p.detachFd(), pick.name, pick.mime, preview)
+        // TASK-492 (5): a source that told no size (a pipe) stops at the send
+        // limit in the core instead of being sealed whole.
+        val imported = app.nodeRepository.fileImportFd(
+            identity, p.detachFd(), pick.name, pick.mime, preview, app.fileLimitsStore.limits.maxSendBytes,
+        )
         Timber.i(
             "file sealed: %d bytes, preview %d ms, import %d ms",
             pick.size,
