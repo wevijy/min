@@ -7,9 +7,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.MinApp
-import org.min.android.coroutine.launchFfi
+import org.min.android.R
 import org.min.android.store.ChatMuteStore
 import org.min.android.store.ChatPinStore
 import org.min.android.store.ContactStore
@@ -17,6 +18,7 @@ import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chats.FeedItem
 import org.min.android.ui.nfc.CardSource
+import timber.log.Timber
 
 /**
  * Contact actions of [NodeViewModel] (TASK-323, the row-K pattern): the
@@ -215,11 +217,19 @@ class ContactActions internal constructor(
      * path_table/ratchet by dest-hash; the Android side ([ContactStore.forget])
      * — all device-local labels (alias/verified/ttl/mute/block/noss).
      * The chat disappears from the feed immediately (msgMap/chatMap/nearbyRoster + blocked set).
-     * Idempotent; FFI fire-and-forget (log-only) — the UI is not blocked.
+     * Idempotent; the UI is not blocked. TASK-492 (1): with no node running
+     * the core erases store-direct; a refusal (a locked key) is shown, as the
+     * node's own refusal is (TASK-274), instead of only logged.
      */
     fun forgetContact(hash: String) {
-        scope.launchFfi("forgetContact") {
-            app.nodeRepository.forgetContact(hash)
+        val identity = app.activeIdentity
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                app.nodeRepository.forgetContact(checkNotNull(identity) { "no identity" }, hash)
+            }.onFailure { e ->
+                Timber.w(e, "forgetContact failed")
+                state.update { it.copy(error = R.string.err_forget_contact) }
+            }
         }
         contactStore.forget(hash)
         // Unit 11: pinning lives in its own store (the feed key, not the

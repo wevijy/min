@@ -453,10 +453,35 @@ impl NodeApi {
     /// `reset_ratchet`) nor `nonce_journal` (global replay protection).
     /// Idempotent. The Android `ContactStore` (alias/QR/verified) is cleared by the
     /// caller (Kotlin) — here only the Rust state.
-    pub async fn forget_contact(&self, peer_hash_hex: String) -> Result<(), FfiError> {
+    ///
+    /// TASK-492 (1): with no node running, `identity`'s store is wiped
+    /// directly, as [`Self::delete_message`] does (there is no in-memory
+    /// path or ratchet state to clear then). A locked key refuses here
+    /// rather than leaving the rows to come back.
+    pub async fn forget_contact(
+        &self,
+        identity: String,
+        peer_hash_hex: String,
+    ) -> Result<(), FfiError> {
         let peer_hash = parse_dest_hash(&peer_hash_hex)?;
-        self.dispatch_command(CoreCommand::ForgetContact { peer_hash })
-            .await
+        // Held through the store write: a start in between would load the
+        // rows the write is about to erase.
+        let guard = self.state.lock().await;
+        if let Some(running) = guard.as_ref() {
+            return running.send_command(CoreCommand::ForgetContact { peer_hash });
+        }
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|mut store| store.forget_contact(&peer_hash))
+                .map(drop)
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("forget_contact: {e}")))??;
+        drop(guard);
+        Ok(())
     }
 
     /// A-S1 S4a: reset the persisted MLS state for a peer — deletes the row
