@@ -87,14 +87,6 @@ internal fun ChatInputBar(
                         onPickFile()
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.attach_voice)) },
-                    leadingIcon = { MenuIcon(MinIcons.Mic) },
-                    onClick = {
-                        onAttachMenu(false)
-                        onVoice()
-                    },
-                )
             }
         }
         TextField(
@@ -113,8 +105,9 @@ internal fun ChatInputBar(
         )
         val canSend = draft.isNotBlank()
         // TASK-182 item 9: an empty field turns send into mic (prototype
-        // `.input-bar` without `has-text`), which opens the same voice
-        // recorder as the attach menu (TASK-457: in the Saved chat too).
+        // `.input-bar` without `has-text`), which opens the voice recorder
+        // (TASK-457: in the Saved chat too). Decided 2026-10-31: this is its only
+        // entry, the attach menu does not repeat it.
         val voice = !canSend
         val active = canSend || voice
         IconButton(

@@ -376,7 +376,6 @@
     <string name="attach_too_large">Файл больше %1$d МБ и не отправлен.</string>
     <string name="attach_file">Файл</string>
     <!-- MSGR-VOICE: voice-notes -->
-    <string name="attach_voice">Голосовое</string>
     <string name="chat_send_cd">Отправить</string>
     <string name="chat_attach_cd">Прикрепить</string>
     <string name="chat_voice_cd">Записать голосовое</string>

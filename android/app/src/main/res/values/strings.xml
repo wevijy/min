@@ -373,7 +373,6 @@
     <string name="attach_too_large">The file is larger than %1$d MB and was not sent.</string>
     <string name="attach_file">File</string>
     <!-- MSGR-VOICE: voice-notes -->
-    <string name="attach_voice">Voice</string>
     <string name="chat_send_cd">Send</string>
     <string name="chat_attach_cd">Attach</string>
     <string name="chat_voice_cd">Record a voice message</string>
