@@ -414,6 +414,11 @@ impl<A> ReversePathTable<A> {
             .retain(|_, (_, t)| now.saturating_duration_since(*t) <= ttl);
     }
 
+    /// TASK-488: keep only the entries whose value `keep` accepts.
+    pub fn retain(&mut self, mut keep: impl FnMut(&A) -> bool) {
+        self.entries.retain(|_, (via, _)| keep(via));
+    }
+
     /// Number of reverse paths held, expired ones included until GC.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -570,6 +575,13 @@ impl<A: PartialEq + Clone> LinkPathTable<A> {
         let ttl = self.ttl;
         self.entries
             .retain(|_, p| now.saturating_duration_since(p.last_seen) <= ttl);
+    }
+
+    /// TASK-488: delete every Link path with `via` on either side.
+    pub fn forget_neighbour(&mut self, via: &A) {
+        self.entries.retain(|_, p| {
+            p.toward_initiator.as_ref() != Some(via) && p.toward_responder.as_ref() != Some(via)
+        });
     }
 
     /// Number of Link paths held, expired ones included until GC.
@@ -897,6 +909,11 @@ impl<A> DiscoveryPathRequests<A> {
     pub fn take(&mut self, target: &[u8; ADDRESS_LEN], now: Instant) -> Option<A> {
         let (via, deadline) = self.entries.remove(target)?;
         (now <= deadline).then_some(via)
+    }
+
+    /// TASK-488: keep only the requests whose neighbour `keep` accepts.
+    pub fn retain(&mut self, mut keep: impl FnMut(&A) -> bool) {
+        self.entries.retain(|_, (via, _)| keep(via));
     }
 
     /// Number of waiting requests, expired ones included until the cap clears them.
@@ -1636,6 +1653,22 @@ impl<A: Copy + Eq + std::hash::Hash> RelayState<A> {
                 .record(*link_id, LinkSide::Initiator, from, now);
         }
         decision
+    }
+}
+
+impl<A: PartialEq + Clone> RelayState<A> {
+    /// TASK-488: forget everything kept under neighbour `via`: the Link
+    /// paths through it, and the answers (LinkProof, Proof, path) waiting
+    /// to go to it. For an address that never comes back — a BLE label
+    /// names one connection, and a reconnect brings a new one — so nothing
+    /// kept under it can match again. Not moved to the new label: the radio
+    /// gives no tie between the two by design, and guessing one from
+    /// traffic is the unsigned path takeover TASK-195 closed.
+    pub fn forget_neighbour(&mut self, via: &A) {
+        self.link_paths.forget_neighbour(via);
+        self.link_table.retain(|t| t.via != *via);
+        self.reverse_table.retain(|t| t.via != *via);
+        self.discovery.retain(|asked| asked != via);
     }
 }
 

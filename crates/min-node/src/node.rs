@@ -1557,6 +1557,13 @@ pub async fn node_loop<T: Transport>(
                 TransportEvent::PeerDisconnected(addr) => {
                     info!(?addr, "peer disconnected");
                     state.link_registry.forget_peer(&addr);
+                    // TASK-488: a BLE label names one connection and never
+                    // comes back, so what the relay keeps under it is dead.
+                    // A TCP or UDP address can return the same after a
+                    // reconnect, and a transit through it outlives the gap.
+                    if matches!(addr, TransportAddr::Ble(_)) {
+                        state.relay.forget_neighbour(&addr);
+                    }
                     state.file_uploads.note_peer(addr, false);
                     emit(&events_tx, NodeEvent::PeerDisconnected { addr });
                 }

@@ -101,8 +101,9 @@ pub const PARTIAL_BUFFER_TTL: Duration = Duration::from_secs(30);
 /// `back_to_back_packets_within_the_window_still_merge_known_residue`).
 pub const INTER_FRAGMENT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Sender identifier for reassembly. Step 6: a 16-byte
-/// identity hash of the peer (D2 — the peer is keyed by identity, NOT by MAC).
+/// Sender identifier for reassembly: the one-off label of the BLE
+/// connection the fragments came by (`TransportAddr::Ble`), not an identity
+/// and not the MAC (TASK-488).
 pub type SenderId = [u8; ADDRESS_LEN];
 
 /// The packet cutter for BLE fragments. Stateless (per-MTU).

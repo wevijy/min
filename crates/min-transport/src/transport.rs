@@ -54,9 +54,10 @@ pub enum TransportAddr {
         /// Scope id (ifindex) of the interface the peer is on.
         scope_id: u32,
     },
-    /// BLE peer (Step 6). Key = 16-byte identity hash, NOT the MAC/RPA
-    /// (D2: ble-reticulum keys `spawned_interfaces[id_hash]`;
-    /// MAC rotation is handled on the Kotlin side and does not leak into Rust).
+    /// BLE peer: the one-off label of one GATT connection
+    /// ([`crate::ble::link_policy::mint_label`]), neither an identity nor
+    /// the MAC/RPA. A reconnect of the same peer brings a new label, and
+    /// nothing ties the two (TASK-488).
     Ble([u8; ADDRESS_LEN]),
 }
 

@@ -1932,3 +1932,77 @@ fn relay_ignores_link_traffic_of_our_own_links() {
     );
     assert_eq!(r.link_paths.len(), 1, "control: the transit path is laid");
 }
+
+/// TASK-488: a BLE neighbour's address is a one-off label of one
+/// connection, so after it reconnects (label 1 → label 4) nothing the relay
+/// keeps under label 1 can match again. The choice: drop it at the
+/// disconnect. Moving it to label 4 would need a tie between the two labels,
+/// which the radio deliberately does not give, and guessing it from traffic
+/// is the unsigned path takeover TASK-195 closed. What the drop buys: the
+/// initiator's LR retry through the new label passes again instead of
+/// being refused as off the path (TASK-380), and the answers waiting for
+/// label 1 are not sent into a gone connection.
+#[test]
+fn link_path_survives_or_drops_on_ble_relabel() {
+    const GONE: u8 = 1;
+    const RESPONDER: u8 = 7;
+    const NEW_LABEL: u8 = 4;
+    let mut r: RelayState<u8> = RelayState::new([0; ADDRESS_LEN]);
+    let t0 = Instant::now();
+    let lr = fake_link_request(2);
+    let link_id = min_packet::compute_link_id(&lr);
+    r.admit_link_request(&lr, GONE, t0);
+    pass_link_proof(&mut r, link_id, RESPONDER, t0 + Duration::from_millis(3));
+    // A second Link through two other neighbours: the control that stays.
+    let other = LinkRequest {
+        destination_hash: [0x12; ADDRESS_LEN],
+        ..fake_link_request(2)
+    };
+    let other_id = min_packet::compute_link_id(&other);
+    r.admit_link_request(&other, 5, t0);
+    pass_link_proof(&mut r, other_id, 6, t0 + Duration::from_millis(3));
+    // Answers waiting for the gone label: a proof's and a path's.
+    let proof_key = [0x31; TRUNCATED_HASH_LEN];
+    r.reverse_table.record(
+        proof_key,
+        ProofTransit {
+            via: GONE,
+            dest_hash: [0x32; ADDRESS_LEN],
+        },
+        t0,
+    );
+    let target = [0x33; ADDRESS_LEN];
+    r.discovery.record(target, GONE, t0);
+
+    r.forget_neighbour(&GONE);
+
+    let t1 = t0 + crate::node::RATCHET_LR_RETRANSMIT_BASE;
+    assert!(
+        !r.link_paths.carries(&link_id, t1),
+        "the transit via the gone label stayed"
+    );
+    assert!(
+        r.reverse_table.peek(&proof_key, t0).is_none(),
+        "a proof would go to the gone label"
+    );
+    assert!(
+        r.discovery.take(&target, t0).is_none(),
+        "a path answer would go to the gone label"
+    );
+    assert!(
+        matches!(
+            r.admit_link_request(&lr, NEW_LABEL, t1),
+            LinkRequestRelay::Send { .. }
+        ),
+        "the initiator's retry through the new label is refused as off the path"
+    );
+    assert_eq!(
+        r.link_table.peek(&link_id, t1).map(|t| t.via),
+        Some(NEW_LABEL)
+    );
+    assert_eq!(
+        r.link_paths.next_hop(&other_id, &6, t1),
+        Some(5),
+        "control: a Link through other neighbours is kept"
+    );
+}
