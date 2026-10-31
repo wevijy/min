@@ -36,6 +36,34 @@ class AvatarCodecTest {
         return out.toByteArray()
     }
 
+    /** A stream of [size] zero bytes that counts what was read from it. */
+    private class CountingStream(private val size: Long) : java.io.InputStream() {
+        var served = 0L
+        override fun read(): Int = if (served < size) 0.also { served++ } else -1
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (served >= size) return -1
+            val n = minOf(len.toLong(), size - served).toInt()
+            served += n
+            return n
+        }
+    }
+
+    /**
+     * TASK-492 (4): the avatar picker read the whole source into the heap
+     * (`readBytes`) before anything looked at it; attachments stop at their
+     * ceiling (TASK-275). A source past it is too big, read one buffer past.
+     */
+    @Test
+    fun an_oversized_avatar_source_is_too_big_without_a_full_read() {
+        val ceiling = 1024 * 1024
+        val big = CountingStream(64L * ceiling)
+        assertTrue(encodeAvatar(big, cap, maxSourceBytes = ceiling) === AvatarEncoding.TooBig)
+        assertTrue(
+            "read ${big.served} B of a ${64L * ceiling} B source",
+            big.served <= ceiling + DEFAULT_BUFFER_SIZE,
+        )
+    }
+
     @Test
     fun noise_still_becomes_an_avatar_under_the_cap() {
         var considered = 0

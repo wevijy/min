@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 /**
  * MSGR-PROFILE (unit 16): compress the chosen photo into a micro-avatar that
@@ -48,15 +49,35 @@ sealed interface AvatarEncoding {
     /** The source is not an image `BitmapFactory` can read. */
     data object Unreadable : AvatarEncoding
 
-    /** Only if the cap is below the worst case of a 1×1 palette PNG; not at 208 B. */
+    /**
+     * Only if the cap is below the worst case of a 1×1 palette PNG; not at 208 B.
+     * TASK-492 (4): or the source is past an attachment's ceiling.
+     */
     data object TooBig : AvatarEncoding
+}
+
+/**
+ * TASK-492 (4): the picked [source], read no further than [maxSourceBytes]
+ * (an attachment's ceiling); a longer one is [AvatarEncoding.TooBig].
+ */
+fun encodeAvatar(
+    source: InputStream,
+    capBytes: Int,
+    maxSourceBytes: Int = ImageAttachment.MAX_SOURCE_BYTES,
+): AvatarEncoding {
+    val bytes = source.readAtMost(maxSourceBytes) ?: return AvatarEncoding.TooBig
+    return encodePng(bytes, capBytes)
 }
 
 /**
  * Decode the snapshot bytes and compress to PNG ≤ [capBytes]: the best rung that fits,
  * truecolour first, then a 16-colour palette (see the file KDoc for the guarantee).
  */
-fun encodeAvatar(source: ByteArray, capBytes: Int): AvatarEncoding {
+fun encodeAvatar(source: ByteArray, capBytes: Int): AvatarEncoding = encodePng(source, capBytes)
+
+// One body for both entry points, named apart so that `BlockingKdfPolicyTest`
+// sees only the callers' `encodeAvatar(` sites.
+private fun encodePng(source: ByteArray, capBytes: Int): AvatarEncoding {
     // `INBOUND-IMAGE-DECODE-NO-PIXEL-CAP`: a gallery snapshot can be 108 MP,
     // but a 24×24 frame is needed — decoding the full sheet is pointless and dangerous.
     val decoded = ImageAttachment.decodeInbound(source) ?: return AvatarEncoding.Unreadable

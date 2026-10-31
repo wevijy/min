@@ -145,8 +145,8 @@ private fun IdentityBody(
                 // TASK-213: the ceiling is an FFI call — here, not in composition.
                 val avatarCap = MinApp.from(appContext).nodeRepository.avatarMaxBytes().toInt()
                 runCatching {
-                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }.getOrNull()?.let { encodeAvatar(it, avatarCap) } ?: AvatarEncoding.Unreadable
+                    appContext.contentResolver.openInputStream(uri)?.use { encodeAvatar(it, avatarCap) }
+                }.getOrNull() ?: AvatarEncoding.Unreadable
             }
             // An honest refusal instead of a silent "nothing happened".
             avatarError = when (encoded) {
