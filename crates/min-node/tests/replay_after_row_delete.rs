@@ -185,8 +185,27 @@ fn counterfactual_tracker_without_memory_does_resurrect() {
     assert_eq!(sc.inbox_len(), 0, "pair_seen holds without the tracker");
     sc.store.pair_seen_purge_expired(u64::MAX).unwrap();
 
-    // A fresh tracker = no memory of the nonce = the old behaviour.
+    // TASK-504: the expiry leaves a tombstone, so a TTL-purged message stays
+    // gone even with no memory of the nonce at all.
     sc.deliver(&pkt, &mut NonceTracker::new());
+    assert_eq!(
+        sc.inbox_len(),
+        0,
+        "the expiry tombstone holds without the tracker and pair_seen"
+    );
+
+    // The retention cap leaves no tombstone: there a fresh tracker = no
+    // memory of the nonce = the old behaviour.
+    let other = sc.packet(b"delivered, then capped", 1701.0);
+    sc.deliver(&other, &mut NonceTracker::new());
+    assert_eq!(sc.inbox_len(), 1);
+    assert_eq!(
+        sc.store.inbox_gc(0).unwrap(),
+        1,
+        "setup: the cap removed the row"
+    );
+    sc.store.pair_seen_purge_expired(u64::MAX).unwrap();
+    sc.deliver(&other, &mut NonceTracker::new());
     assert_eq!(
         sc.inbox_len(),
         1,
