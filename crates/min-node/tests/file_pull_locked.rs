@@ -29,7 +29,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use min_identity::{Destination, PrivateIdentity};
+use min_crypto::file_seal::{FILE_CHUNK_LEN, FILE_ID_LEN};
+use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
 use min_node::config::Config;
 use min_node::events::FileTransferStatus;
 use min_node::file_policy::FileLimits;
@@ -448,4 +449,117 @@ async fn a_locked_store_pulls_on_with_background_delivery() {
     );
     let read = read_back(&bob_store, &sent, plain.len());
     assert!(read == plain, "the pulled file reads back as sent");
+}
+
+/// How long a lone node gets to act on its store before the scene gives up.
+const ACT: Duration = Duration::from_secs(15);
+
+/// A store with DEK holding one pull of a peer's file (no content, no peer
+/// on the wire); the file's id.
+fn store_with_a_pull(db: &std::path::Path) -> (Store, [u8; FILE_ID_LEN]) {
+    let store = Store::open(db, Some(BOB_DEK)).unwrap();
+    let reference = SealedFile {
+        file_id: rand::random(),
+        file_key: zeroize::Zeroizing::new(rand::random()),
+        size: 3 * MIB as u64,
+        chunk_len: FILE_CHUNK_LEN,
+        content_hash: [0xC0; 32],
+    };
+    let now = min_store::now_ms();
+    assert!(store
+        .file_record_reference(&reference, "big.bin", "application/octet-stream", now)
+        .unwrap());
+    assert!(store
+        .file_transfer_offer(&reference.file_id, &[0x5E; ADDRESS_LEN], None, now)
+        .unwrap());
+    (store, reference.file_id)
+}
+
+/// A node with `store` and no peer: its command sender, its stop token and
+/// its task. It downloads without a tap, so the pull stays downloading.
+async fn lone_node(store: Store) -> (mpsc::Sender<NodeCommand>, CancellationToken, JoinHandle<()>) {
+    let me = PrivateIdentity::generate();
+    let lxmf = Destination::single_input(&me.public(), "lxmf", &["delivery"]).unwrap();
+    let server = serve("127.0.0.1:0", None).await.expect("serve bind");
+    let cancel = CancellationToken::new();
+    let (ev_tx, mut ev_rx) = mpsc::channel::<NodeEvent>(1024);
+    let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
+    cmd_tx
+        .send(NodeCommand::SetFileLimits {
+            limits: FileLimits {
+                auto_download_bytes: 64 * MIB as u64,
+                ..FileLimits::default()
+            },
+        })
+        .await
+        .unwrap();
+    let ctx = NodeContext {
+        clock: Default::default(),
+        identity_name: "bob".to_string(),
+        me,
+        my_lxmf_dest: lxmf,
+        my_propagation_dest: None,
+        store,
+        seconds: 0,
+        config: fast_config(),
+        events_tx: Some(min_node::EventSink::test(ev_tx)),
+        shutdown: Some(cancel.clone()),
+        commands: Some(cmd_rx),
+    };
+    let join = tokio::spawn(async move {
+        tokio::spawn(async move { while ev_rx.recv().await.is_some() {} });
+        let _ = node_loop(server, ctx).await;
+    });
+    (cmd_tx, cancel, join)
+}
+
+/// Waits until the key copy of `file_id`, read through a second connection
+/// to `db`, is there (`want`) or gone; `false` when it never got so.
+async fn copy_becomes(db: &std::path::Path, file_id: &[u8; FILE_ID_LEN], want: bool) -> bool {
+    let reader = Store::open(db, Some(BOB_DEK)).unwrap();
+    let deadline = tokio::time::Instant::now() + ACT;
+    while tokio::time::Instant::now() < deadline {
+        if reader.file_transfer_key_copy(file_id).unwrap().is_some() == want {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// TASK-484 review: a process that died while locked leaves the copies it
+/// minted; a node that starts on an unlocked store opens the keys with the
+/// DEK, so it erases them. Red before the fix: the copy stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_started_unlocked_keeps_no_key_copy() {
+    let db = tmp_db("restart");
+    let (store, file_id) = store_with_a_pull(&db);
+    assert!(store
+        .file_transfer_key_copy_set(&file_id, b"left by a locked run")
+        .unwrap());
+    let (_cmd, cancel, join) = lone_node(store).await;
+    let gone = copy_becomes(&db, &file_id, false).await;
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), join).await;
+    assert!(gone, "the copy outlived a start on an unlocked store");
+}
+
+/// TASK-484 review: "background delivery" turned off means no download
+/// under the lock, so the copies the lock minted go at once. The lock is
+/// seen to mint one first (execution proof). Red before the fix: it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn background_delivery_off_erases_the_key_copies() {
+    let db = tmp_db("bg-off");
+    let (store, file_id) = store_with_a_pull(&db);
+    let (cmd, cancel, join) = lone_node(store).await;
+    cmd.send(NodeCommand::DekLock).await.unwrap();
+    let minted = copy_becomes(&db, &file_id, true).await;
+    cmd.send(NodeCommand::SetBackgroundDelivery { enabled: false })
+        .await
+        .unwrap();
+    let gone = copy_becomes(&db, &file_id, false).await;
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), join).await;
+    assert!(minted, "execution proof: the lock minted a key copy");
+    assert!(gone, "the copy outlived \"background delivery\" turned off");
 }

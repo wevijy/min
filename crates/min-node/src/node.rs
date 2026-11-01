@@ -1291,6 +1291,11 @@ pub async fn node_loop<T: Transport>(
     drain_awaiting_transport_at_startup(&env, &transport, &mut state).await;
     // TASK-417: a delete made while the node was not running, or cut short.
     delete::resume(clock, &me, &transport, &events_tx, &mut state).await;
+    // TASK-484: a run that died locked left its file key copies; a node that
+    // starts unlocked opens the keys with the DEK and needs none.
+    if !state.store.is_locked() {
+        file_pull::erase_key_copies(&state, "start");
+    }
 
     loop {
         let deadline_fut = async {

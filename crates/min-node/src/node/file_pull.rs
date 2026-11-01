@@ -359,6 +359,11 @@ pub(super) async fn start_pulls<T: Transport>(
     events_tx: &Option<EventSink>,
     state: &mut NodeLoopState,
 ) {
+    // TASK-484: a copy no pull may use goes on every tick, not only on the
+    // transitions that erase it — one a failed erase left stays no longer.
+    if !state.store.is_locked() || !state.device.background_delivery {
+        erase_key_copies(state, "tick");
+    }
     // TASK-483: a locked store cannot open a file key, so a segment pulled
     // now would be dropped and asked for again; the pulls wait for unlock.
     // TASK-484: unless "background delivery" is on and the lock left a key
@@ -507,6 +512,32 @@ pub(super) fn seal_key_copies(me: &PrivateIdentity, state: &NodeLoopState) {
                 "TASK-484: no key copy — the pull waits for unlock"
             );
         }
+    }
+}
+
+/// TASK-484: erase every file key copy, if one is held (a read otherwise).
+/// Copies are minted only at the lock ([`seal_key_copies`]), so they stop
+/// being needed wherever the store is unlocked — the DEK opens the keys —
+/// and when "background delivery" is off, which means no download under
+/// the lock. The callers are those places: the node's start, the unlock,
+/// the toggle turned off, and the tick as the catch-all. Never while the
+/// store is locked with the toggle on: a running download needs its copy.
+pub(super) fn erase_key_copies(state: &NodeLoopState, why: &'static str) {
+    let erased = state
+        .store
+        .file_transfer_key_copies_held()
+        .and_then(|held| match held {
+            true => state.store.file_transfer_key_copies_clear(),
+            false => Ok(0),
+        });
+    match erased {
+        Ok(0) => {}
+        Ok(n) => info!(n, why, "TASK-484: file key copies erased"),
+        Err(e) => warn!(
+            error = %e,
+            why,
+            "TASK-484: file key copies not erased — the next tick tries again"
+        ),
     }
 }
 

@@ -212,8 +212,10 @@ impl Store {
 
     /// Move the pull of `file_id` to `state`. A finished pull stays
     /// finished. `Ok(false)` when there is no such pull or it is done.
-    /// Done makes a dropped file held again (TASK-338). Done or refused
-    /// erases the pull's key copy (TASK-484): nothing is pulled any more.
+    /// Done makes a dropped file held again (TASK-338). Any state but
+    /// offered or downloading erases the pull's key copy (TASK-484): done
+    /// or refused pulls nothing more, and a pull that waits for the user's
+    /// word does not run under the lock.
     pub fn file_transfer_set(
         &self,
         file_id: &[u8; FILE_ID_LEN],
@@ -226,17 +228,17 @@ impl Store {
                 params![&file_id[..]],
             )?;
         }
-        let ended = matches!(state, TransferState::Done | TransferState::Refused);
+        let runs = matches!(state, TransferState::Offered | TransferState::Downloading);
         let changed = self.conn.execute(
             "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3, \
-             key_copy = CASE WHEN ?5 THEN NULL ELSE key_copy END \
+             key_copy = CASE WHEN ?5 THEN key_copy ELSE NULL END \
              WHERE file_id = ?1 AND state != ?4",
             params![
                 &file_id[..],
                 state.code(),
                 now_ms,
                 TransferState::Done.code(),
-                ended
+                runs
             ],
         )?;
         Ok(changed == 1)
@@ -268,9 +270,10 @@ impl Store {
     /// waits for the policy goes back to waiting for the tap, its progress
     /// kept; [`Self::file_transfer_accept`] resumes it. `Ok(false)` when
     /// there is no such pull, or it already waits for the tap, or it ended.
+    /// Its key copy goes (TASK-484): a paused pull does not run locked.
     pub fn file_transfer_pause(&self, file_id: &[u8; FILE_ID_LEN], now_ms: i64) -> Result<bool> {
         let changed = self.conn.execute(
-            "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3 \
+            "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3, key_copy = NULL \
              WHERE file_id = ?1 AND state IN (?4, ?5, ?6)",
             params![
                 &file_id[..],
@@ -313,19 +316,20 @@ impl Store {
     /// TASK-484: keep `sealed`, the pull's file key sealed to the node's own
     /// identity, so the pull goes on while the store is locked. Opaque to
     /// the store and written without the DEK, so it works locked too.
-    /// `Ok(false)` when there is no such pull, or it ended.
+    /// `Ok(false)` when there is no such pull, or it does not run on its own
+    /// (it waits for the user, or it ended).
     pub fn file_transfer_key_copy_set(
         &self,
         file_id: &[u8; FILE_ID_LEN],
         sealed: &[u8],
     ) -> Result<bool> {
         let changed = self.conn.execute(
-            "UPDATE file_transfers SET key_copy = ?2 WHERE file_id = ?1 AND state NOT IN (?3, ?4)",
+            "UPDATE file_transfers SET key_copy = ?2 WHERE file_id = ?1 AND state IN (?3, ?4)",
             params![
                 &file_id[..],
                 sealed,
-                TransferState::Done.code(),
-                TransferState::Refused.code()
+                TransferState::Offered.code(),
+                TransferState::Downloading.code()
             ],
         )?;
         Ok(changed == 1)
@@ -343,6 +347,20 @@ impl Store {
             )
             .optional()?
             .flatten())
+    }
+
+    /// TASK-484: whether any pull keeps a key copy; a read, so the node can
+    /// ask on every tick without writing.
+    pub fn file_transfer_key_copies_held(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM file_transfers WHERE key_copy IS NOT NULL LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// TASK-484: the store is unlocked, so the DEK opens every file key

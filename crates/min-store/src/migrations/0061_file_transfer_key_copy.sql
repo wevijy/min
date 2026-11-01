@@ -6,7 +6,9 @@
 -- written at the lock and opened by the node with its identity key.
 --
 -- An opaque BLOB the store never opens; NULL = no copy. It lives only while
--- the pull may need it: the unlock clears every copy, and a pull that ends
--- (done or refused) clears its own. The row's ON DELETE CASCADE takes it
--- with its file.
+-- the pull may need it, a locked store with background delivery on: the
+-- node erases every copy where the store is unlocked (its start, the unlock,
+-- each tick) and when background delivery is turned off; a pull that ends
+-- (done or refused) or waits for the user (paused, asks) erases its own.
+-- The row's ON DELETE CASCADE takes it with its file.
 ALTER TABLE file_transfers ADD COLUMN key_copy BLOB;

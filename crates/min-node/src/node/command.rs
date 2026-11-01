@@ -166,6 +166,11 @@ pub(super) async fn on_command<T: Transport>(
         NodeCommand::SetBackgroundDelivery { enabled } => {
             state.device.background_delivery = enabled;
             info!(enabled, "FT-net4: state.background_delivery toggle applied");
+            // TASK-484: off means no download under the lock, so the file
+            // key copies the lock minted go now, locked or not.
+            if !enabled {
+                super::file_pull::erase_key_copies(state, "background delivery off");
+            }
         }
         // MSGR-DELIVERY: the toggle for background resend of outgoing
         // (mirror of SetBackgroundDelivery — loop-local, read
@@ -559,9 +564,7 @@ pub(super) async fn on_command<T: Transport>(
             state.ratchet_registry.persist_unsaved(&mut state.store);
             // TASK-484: the DEK opens the file keys again; the copies the
             // lock left for the pulls go.
-            if let Err(e) = state.store.file_transfer_key_copies_clear() {
-                warn!(error = %e, "TASK-484: file key copies not cleared");
-            }
+            super::file_pull::erase_key_copies(state, "unlock");
             // TASK-417: the unlock erased the pending tombstones; the
             // requests a locked store could not queue go now.
             super::delete::send_delete_requests(clock, me, transport, events_tx, state).await;

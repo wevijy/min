@@ -1481,6 +1481,54 @@ fn a_file_key_copy_opens_under_lock_until_the_pull_ends() {
         "an ended pull takes no copy"
     );
     scene.store.unlock(DEK);
+    assert!(scene.store.file_transfer_key_copies_held().unwrap());
     assert_eq!(scene.store.file_transfer_key_copies_clear().unwrap(), 1);
     assert_eq!(scene.store.file_transfer_key_copy(&kept).unwrap(), None);
+    assert!(!scene.store.file_transfer_key_copies_held().unwrap());
+}
+
+/// TASK-484 review: a copy is for a pull that runs on its own. A pull
+/// paused, or waiting for the user's word, drops it; one that starts over
+/// from segment 0 keeps it, since a locked download still needs it.
+#[test]
+fn a_waiting_pull_drops_its_key_copy() {
+    let mut scene = Scene::new("key-copy-wait");
+    let pulls = [0xD1, 0xD2, 0xD3, 0xD4].map(|id| {
+        let held = reference(id, id);
+        scene
+            .store
+            .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+            .unwrap();
+        scene
+            .store
+            .file_transfer_offer(&held.file_id, &PEER, None, NOW)
+            .unwrap();
+        assert!(scene
+            .store
+            .file_transfer_key_copy_set(&held.file_id, &[id; 48])
+            .unwrap());
+        held.file_id
+    });
+    let [paused, slow, tap, restarted] = pulls;
+    scene.store.lock();
+    let store = &scene.store;
+    assert!(store.file_transfer_pause(&paused, NOW).unwrap());
+    assert!(store
+        .file_transfer_set(&slow, TransferState::AskSlow, NOW)
+        .unwrap());
+    assert!(store
+        .file_transfer_set(&tap, TransferState::AskToDownload, NOW)
+        .unwrap());
+    assert!(store
+        .file_transfer_set(&restarted, TransferState::Downloading, NOW)
+        .unwrap());
+    assert!(store.file_transfer_restart(&restarted, NOW).unwrap());
+    for (id, what) in [(paused, "paused"), (slow, "asks slow"), (tap, "asks tap")] {
+        assert_eq!(store.file_transfer_key_copy(&id).unwrap(), None, "{what}");
+    }
+    assert_eq!(
+        store.file_transfer_key_copy(&restarted).unwrap(),
+        Some(vec![0xD4; 48]),
+        "a restart goes on downloading"
+    );
 }
