@@ -323,7 +323,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 if (binder == null) return@collectLatest
                 binder.transportError.collect { msg ->
                     Timber.w("transport start refused: %s", msg)
-                    _state.update { it.copy(error = R.string.err_node_connect) }
+                    _state.update { it.copy(error = transportErrorText(msg)) }
                 }
             }
         }

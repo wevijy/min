@@ -150,9 +150,11 @@ class TransportActions internal constructor(
                 tcpOn = if (applied.tcpNodes == null) it.tcpOn else nodes.isNotEmpty(),
                 activeNodes = nodes,
                 nodeRunning = applied.wifi || applied.ble || nodes.isNotEmpty(),
-                // TASK-517: a settle follows a refusal whose reason is in the slot.
-                error = if (applied.tcpNodes == null) null else it.error,
-            )
+            ).let { s ->
+                // TASK-517: a settle follows a refusal whose reason is in the
+                // slot, so it keeps it; a shade tap clears it.
+                if (applied.tcpNodes == null) s.copy(error = null) else s
+            }
         }
     }
 

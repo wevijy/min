@@ -30,6 +30,8 @@ class ErrorNoticePolicyTest {
     private val writer = Regex("""\berror\s*=(?!=)\s*([^,)\n]+)""")
     private val stringRes = Regex("""R\.string\.(\w+)""")
     private val refusal = Regex("""refusalNotice\(\s*\w+\s*,\s*R\.string\.(\w+)\s*\)""")
+    /** TASK-517: `transportErrorText(msg)` names one of two resources (`TransportSwitch.kt`). */
+    private val transportText = Regex("""transportErrorText\(\s*\w+\s*\)?""")
 
     private fun masked(relative: String) = MainSourceTree.masked(MainSourceTree.file(relative).readText())
 
@@ -67,6 +69,7 @@ class ErrorNoticePolicyTest {
                 val name = stringRes.matchEntire(value)?.groupValues?.get(1)
                     ?: refusal.find(mask, m.range.first)?.takeIf { it.range.first == m.groups[1]!!.range.first }
                         ?.groupValues?.get(1)
+                    ?: if (transportText.matches(value)) "err_node_connect" else null
                 when {
                     name == null -> offenders += "$at writes `$value`, not a string resource"
                     name in inline && rel == "service/TransportActions.kt" && screensDeclare.isEmpty() -> {}

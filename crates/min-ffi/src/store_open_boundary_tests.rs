@@ -129,7 +129,14 @@ const SELF_MARKER: &str = "mod store_open_boundary_tests";
 /// the store is opened only when no node runs, under the `state` lock a
 /// start takes, held through the wipe, so no `NodeLoopState` exists to
 /// cross; with a node it stays the `ForgetContact` command.
-const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 52;
+///
+/// 2026-11-01, TASK-501 and TASK-502: +2, as `delete_message`. `send_edit`
+/// with no node writes our edited row and queues the signed edit; the
+/// helper `store_direct` serves `outbox_resend_offline`, `file_pause` and
+/// `file_upload_cancel`. Every caller holds the `state` lock a start takes
+/// through the write and opens the store only when no node runs, so no
+/// `NodeLoopState` exists to cross; with a node each stays a command.
+const KNOWN_DIRECT_STORE_OPEN_SITES: usize = 54;
 
 /// The production text of the file WITHOUT this module — see `SELF_MARKER`.
 fn production_source() -> &'static str {
