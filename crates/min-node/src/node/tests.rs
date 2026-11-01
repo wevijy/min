@@ -14722,8 +14722,12 @@ mod received_at_event_tests {
         }
     }
 
-    #[test]
-    fn lxmf_received_carries_the_stored_receive_time() {
+    /// Paused (TASK-529): `Clock::virtual_paused` counts from
+    /// `tokio::time::Instant::now()`, which outside a paused runtime is the
+    /// wall, so a loaded machine let milliseconds pass between the clock and
+    /// the row (`1800000000001` against `1800000000000`).
+    #[tokio::test(start_paused = true)]
+    async fn lxmf_received_carries_the_stored_receive_time() {
         let alice = PrivateIdentity::generate();
         let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
         let bob = PrivateIdentity::generate();
