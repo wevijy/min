@@ -1463,7 +1463,7 @@ class BleRadioManager(
     private fun finishCentralHandshake(gatt: BluetoothGatt, peerId: ByteArray) {
         val tx = gatt.getService(SERVICE_UUID)?.getCharacteristic(TX_CHAR_UUID) ?: return
         val peerHex = peerId.toHex()
-        if (!claimCentralLabel(centralGatts, peerHex, gatt)) {
+        if (!claimCentralLabel(centralGatts, serverLabelByAddr, peerHex, gatt)) {
             Timber.w("BLE central: label already held by a live link — drop %s", pseud(gatt.device.address))
             runCatching { gatt.disconnect() }
             return

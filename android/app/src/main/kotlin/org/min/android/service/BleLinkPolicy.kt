@@ -246,12 +246,21 @@ internal fun <G : Any> centralDisconnectCleanup(
  * The label is not ours to mint, so a second connection presenting a label overheard
  * on the air must not take the slot of the link that holds it: the first holder
  * stays, and `false` tells the caller to drop the newcomer.
+ *
+ * TASK-493 (Android twin of TASK-488): nor a label our GATT server minted for a
+ * connected central ([serverLabels], device address → label). A central reads it in
+ * the clear, so a device nearby can present it on its own IDENTITY; one label, one
+ * connection, so `blePeerDisconnected` names only the link that ends. The reverse
+ * order needs no check: the server mints from `SecureRandom` ([mintLinkLabel]), so
+ * nobody can make it mint a label a central link already holds.
  */
 internal fun <G : Any> claimCentralLabel(
     centralGatts: ConcurrentMap<String, G>,
+    serverLabels: Map<String, ByteArray>,
     peerHex: String,
     gatt: G,
 ): Boolean {
+    if (serverLabels.values.any { it.bleIdHex() == peerHex }) return false
     val holder = centralGatts.putIfAbsent(peerHex, gatt)
     return holder == null || holder === gatt
 }

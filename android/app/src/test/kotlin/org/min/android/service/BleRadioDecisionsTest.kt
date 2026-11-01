@@ -426,9 +426,28 @@ class BleRadioDecisionsTest {
     @Test
     fun a_second_central_with_the_same_label_does_not_displace_the_first() {
         val gatts = ConcurrentHashMap<String, String>()
-        assertTrue(claimCentralLabel(gatts, peerHex, "gatt-first"))
-        assertFalse(claimCentralLabel(gatts, peerHex, "gatt-second"))
+        assertTrue(claimCentralLabel(gatts, emptyMap(), peerHex, "gatt-first"))
+        assertFalse(claimCentralLabel(gatts, emptyMap(), peerHex, "gatt-second"))
         assertEquals("gatt-first", gatts[peerHex])
-        assertTrue("the holder re-claims its own slot", claimCentralLabel(gatts, peerHex, "gatt-first"))
+        assertTrue("the holder re-claims its own slot", claimCentralLabel(gatts, emptyMap(), peerHex, "gatt-first"))
+    }
+
+    /**
+     * TASK-493 (Android twin of TASK-488): the label our GATT server minted for a
+     * connected central is read in the clear, so a device nearby can present it on its
+     * own IDENTITY. Our central must not take a slot under it: one label, one
+     * connection, so `blePeerDisconnected` names only the link that ends.
+     */
+    @Test
+    fun aCentralLinkCannotTakeALabelOurGattServerMinted() {
+        val gatts = ConcurrentHashMap<String, String>()
+        val minted = ByteArray(AddressWidth.BYTES) { 0x5A }
+        val serverLabels = mapOf(addr to minted)
+        assertFalse(claimCentralLabel(gatts, serverLabels, minted.bleIdHex(), "gatt-impostor"))
+        assertTrue("the refused label takes no slot", gatts.isEmpty())
+        assertTrue(
+            "control: a label our server did not mint is claimed",
+            claimCentralLabel(gatts, serverLabels, peerHex, "gatt-honest"),
+        )
     }
 }
