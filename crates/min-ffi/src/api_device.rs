@@ -337,6 +337,8 @@ mod lock_dek_tests {
     /// TASK-503 (1): a full command queue must delay `DekLock`, not drop it.
     /// A dropped lock leaves the live store open behind the screen lock
     /// while the FFI side already reports the key locked.
+    // The `ARM` line is the execution proof of the arm, not a debug trace.
+    #[allow(clippy::print_stdout)]
     #[tokio::test]
     async fn lock_dek_is_not_lost_on_a_full_command_buffer() {
         let api = Arc::new(crate::event_channel_closed_tests::bare_api());
