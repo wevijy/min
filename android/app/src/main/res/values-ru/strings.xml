@@ -894,7 +894,6 @@
     <string name="viewer_close">Закрыть</string>
     <string name="viewer_open">Открыть на весь экран</string>
     <string name="viewer_controls">Показать или скрыть панели</string>
-    <string name="viewer_zoom_hint">Сведите пальцы или дважды коснитесь, чтобы увеличить</string>
     <string name="viewer_zoom_in">Увеличить</string>
     <string name="viewer_zoom_out">Уменьшить</string>
     <string name="viewer_failed">Не удалось открыть картинку</string>

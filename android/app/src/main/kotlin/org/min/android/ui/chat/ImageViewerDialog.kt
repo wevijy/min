@@ -14,19 +14,15 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,9 +66,7 @@ import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.MinMotion
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
-import org.min.android.ui.theme.viewerAccent
 import org.min.android.ui.theme.ViewerGround
-import org.min.android.ui.theme.ViewerHintGround
 import org.min.android.ui.theme.ViewerInk
 import org.min.android.ui.theme.ViewerInk2
 import org.min.android.ui.theme.ViewerScrim
@@ -133,7 +127,6 @@ internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare
         ViewerPanels(
             image,
             visible = chrome && zoom.dismissDrag == 0f,
-            zoomed = zoom.zoomed,
             onClose = onClose,
             onShare = onShare,
             onSave = onSave,
@@ -141,12 +134,11 @@ internal fun ImageViewerContent(image: ViewerImage, onClose: () -> Unit, onShare
     }
 }
 
-/** The panels and the zoom hint; the hint goes once the picture is zoomed. */
+/** The top and bottom panels. Decided 2026-11-01: no zoom hint — people know pinch and double tap. */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
     image: ViewerImage,
     visible: Boolean,
-    zoomed: Boolean,
     onClose: () -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit,
@@ -157,23 +149,6 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerPanels(
         ViewerTopBar(image.origin, stringResource(R.string.viewer_close), onClose) {
             ViewerIconButton(MinIcons.Share, stringResource(R.string.file_share), onShare)
             ViewerIconButton(MinIcons.Download, stringResource(R.string.file_save), onSave)
-        }
-    }
-    AnimatedVisibility(
-        visible && !zoomed && image.picture != null,
-        enter = enter,
-        exit = exit,
-        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 128.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .background(ViewerHintGround, CircleShape)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            Icon(MinIcons.Expand, null, tint = viewerAccent(), modifier = Modifier.size(22.dp))
-            Text(stringResource(R.string.viewer_zoom_hint), color = ViewerInk, style = MaterialTheme.typography.bodyMedium)
         }
     }
     AnimatedVisibility(visible, enter = enter, exit = exit, modifier = Modifier.align(Alignment.BottomCenter)) {
