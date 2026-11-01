@@ -2575,7 +2575,9 @@ async fn n27_the_anonymous_ceiling_holds_across_neighbours() {
 
 /// §17.4 item 4: the known lane has a quota of its own. One ticket shown
 /// more times than it holds in one window is refused with `budget_known`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// Paused like its siblings: on the wall, 17 M1 in debug outran the window
+/// under load (TASK-523).
+#[tokio::test(start_paused = true)]
 async fn n27_a_known_initiator_spends_its_own_quota() {
     let known = Client::new();
     let known_dest = known.delivery.hash;
