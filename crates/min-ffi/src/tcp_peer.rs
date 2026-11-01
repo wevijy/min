@@ -6,7 +6,7 @@
 use super::*;
 
 /// One TCP server for [`NodeApi::start_combined`] (several at once).
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TcpPeer {
     /// `host:port`.
     pub addr: String,
@@ -25,17 +25,30 @@ pub struct TcpPeer {
     pub sni: Option<String>,
 }
 
+/// How one server of [`NodeApi::start_combined`] came out.
+pub(super) enum TcpPeerStart {
+    /// Connected (or retried in the background by its supervisor).
+    Up(min_transport::TcpClientHandle),
+    /// Down or unusable this session; the others start.
+    Skipped,
+    /// TASK-517: it answered but did not confirm the `id=` of its link. It
+    /// is not connected — the probe was its only connection — and the
+    /// reason goes to the person; the others start.
+    Refused(FfiError),
+}
+
 /// Connect one server of [`NodeApi::start_combined`].
 ///
 /// A server that is down, or whose address does not resolve, is skipped
-/// (`Ok(None)`) or retried in the background, so it never stops the others
-/// (decision of 2026-09-23). The one hard error is a server that answers but
-/// is not the node its link names: that stays fail-closed for the whole
-/// start, as NET-RENDEZVOUS item 3 requires.
+/// or retried in the background, so it never stops the others (decision of
+/// 2026-09-23). A server that answers but is not the node its link names
+/// is refused: fail-closed for that node, as NET-RENDEZVOUS item 3
+/// requires, while the rest of the node starts (TASK-517, decision
+/// 2026-11-01).
 pub(super) async fn connect_tcp_peer(
     peer: &TcpPeer,
     config: &min_node::config::Config,
-) -> Result<Option<min_transport::TcpClientHandle>, FfiError> {
+) -> Result<TcpPeerStart, FfiError> {
     let ifac = config
         .resolve_ifac()
         .map_err(|e| FfiError::Transport(format!("IFAC: {e}")))?;
@@ -51,7 +64,7 @@ pub(super) async fn connect_tcp_peer(
             // Fail-closed for this server only: no plain fallback, and the
             // other servers still start.
             tracing::warn!(%addr, error = %e, "TCP server wrapper unusable, skipped");
-            return Ok(None);
+            return Ok(TcpPeerStart::Skipped);
         }
     };
     if let Some(hex_id) = peer.expect_id_hex.as_deref() {
@@ -62,25 +75,26 @@ pub(super) async fn connect_tcp_peer(
                 Err(e) => {
                     // Unverifiable while down: not connected this session.
                     tracing::warn!(%addr, error = %e, "verified TCP server unreachable, skipped");
-                    return Ok(None);
+                    return Ok(TcpPeerStart::Skipped);
                 }
             };
         let verified =
             resolve_via_path_request_with_retries(&mut probe, expect, NODE_ID_VERIFY_TIMEOUT).await;
         probe.close().await.ok();
-        verified.map_err(|e| {
-            FfiError::Transport(format!(
+        if let Err(e) = verified {
+            tracing::warn!(%addr, error = %e, "TCP node not confirmed, refused");
+            return Ok(TcpPeerStart::Refused(FfiError::Transport(format!(
                 "node not confirmed: dest_hash {} from link did not reply within \
                  {NODE_ID_VERIFY_TIMEOUT:?}: {e}",
                 hex::encode(expect)
-            ))
-        })?;
+            ))));
+        }
     }
     match min_transport::connect_supervised_obfs(addr, ifac, wrapper).await {
-        Ok(client) => Ok(Some(client)),
+        Ok(client) => Ok(TcpPeerStart::Up(client)),
         Err(e) => {
             tracing::warn!(%addr, error = %e, "TCP server address unresolved, skipped");
-            Ok(None)
+            Ok(TcpPeerStart::Skipped)
         }
     }
 }

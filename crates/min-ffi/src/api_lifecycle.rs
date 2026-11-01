@@ -197,11 +197,16 @@ impl NodeApi {
         // link-local) BEFORE the infallible BLE — an early Err does not leak a dangling port.
         let mut ifaces: Vec<Iface> = Vec::new();
 
+        // TASK-517: a node that does not confirm its `id=` refuses only itself.
+        let mut refused: Vec<(TcpPeer, FfiError)> = Vec::new();
         for peer in &tcp_peers {
-            if let Some(client) = connect_tcp_peer(peer, &config).await? {
-                ifaces.push(Iface::Client(client));
+            match connect_tcp_peer(peer, &config).await? {
+                TcpPeerStart::Up(client) => ifaces.push(Iface::Client(client)),
+                TcpPeerStart::Skipped => {}
+                TcpPeerStart::Refused(e) => refused.push((peer.clone(), e)),
             }
         }
+        self.set_refused_tcp_peers(refused.iter().map(|(peer, _)| peer.clone()).collect());
 
         if wifi {
             ifaces.push(Iface::Auto(start_wifi(device.as_deref(), &config)?));
@@ -217,6 +222,11 @@ impl NodeApi {
         };
 
         if ifaces.is_empty() {
+            // Nothing else to run on: the refusal is the start's error, as
+            // before TASK-517 for a TCP-only start.
+            if let Some((_, e)) = refused.into_iter().next() {
+                return Err(e);
+            }
             return Err(FfiError::InvalidArgument(
                 "start_combined: no transport selected".into(),
             ));
@@ -235,6 +245,16 @@ impl NodeApi {
         )
         .await?;
         Ok(format!("ble://{own_id_hex}"))
+    }
+
+    /// TASK-517: the TCP nodes the last [`Self::start_combined`] refused: each
+    /// answered but did not confirm the `id=` of its link, so it was not
+    /// connected while the rest of the node started. Empty when none.
+    pub fn refused_tcp_peers(&self) -> Vec<TcpPeer> {
+        match self.refused_tcp_peers.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     /// TASK-477: switch Wi-Fi (AutoInterface) and BLE on the running node,
