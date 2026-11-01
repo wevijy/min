@@ -50,7 +50,7 @@ class BleRadioStopReportTest {
         radio.auth.centralOnIdentityClaimed(centralAddr, hex)
         radio.auth.centralOnResponse(centralAddr, ByteArray(BleChallengeStateMachine.COMBINED_RESPONSE_LEN))
         assertTrue("execution proof: the central leg is authed", radio.auth.centralIsAuthed(centralAddr))
-        assertTrue(claimCentralLabel(radio.centralGatts, hex, gatt))
+        assertTrue(claimCentralLabel(radio.centralGatts, emptyMap(), hex, gatt))
         return radio
     }
 

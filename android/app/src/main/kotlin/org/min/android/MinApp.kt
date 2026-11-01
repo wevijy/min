@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
@@ -259,6 +260,14 @@ class MinApp : Application() {
             runCatching { api.lockDek() }.onFailure { Timber.w(it, "lockDek failed") }
         }
     }
+
+    /**
+     * TASK-500: a screen of Min has started and the process has not gone to the
+     * background since. `false` in a process the system restarted with no
+     * screen (`START_STICKY`, the NFC card service): there `ON_STOP` never comes.
+     */
+    val inForeground: Boolean
+        get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     /** TASK-420 (b): defers [lockNodeDekAsync] while an APK is written into the installer. */
     val dekHold: DekHold by lazy { DekHold(sec9Scope) { lockNodeDekAsync() } }

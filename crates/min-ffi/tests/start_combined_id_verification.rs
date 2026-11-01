@@ -280,3 +280,82 @@ fn start_combined_starts_on_the_live_server_when_others_are_down() {
     std::fs::remove_dir_all(&bob_dir).ok();
     std::fs::remove_dir_all(&alice_dir).ok();
 }
+
+/// TASK-517 (decision 2026-11-01, "refuse only that node"): a node
+/// that answers but does not confirm the `id=` of its link refuses only
+/// itself. BLE still starts, and the refused node is named, so the person
+/// learns why it is not connected. Its link is never opened: the probe is
+/// the only connection it got (NET-RENDEZVOUS fail-closed for that node).
+#[test]
+fn unconfirmed_tcp_node_still_starts_ble() {
+    let bob_dir = temp_dir("bob-ble");
+    write_slow_announce_config(&bob_dir);
+    let bob = NodeApi::new(bob_dir.to_string_lossy().into_owned(), None).unwrap();
+    bob.identity_create("bob".to_string(), false).unwrap();
+
+    let alice_dir = temp_dir("alice-ble");
+    let alice = NodeApi::new(alice_dir.to_string_lossy().into_owned(), None).unwrap();
+    alice.identity_create("alice".to_string(), false).unwrap();
+
+    let test_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+
+    test_rt.block_on(async {
+        let bob_addr = bob
+            .start_listen(
+                "bob".to_string(),
+                "127.0.0.1:0".to_string(),
+                "delivery".to_string(),
+            )
+            .await
+            .expect("bob start_listen");
+        let impostor = TcpPeer {
+            addr: bob_addr,
+            expect_id_hex: Some("42".repeat(min_identity::ADDRESS_LEN)),
+            wrapper: None,
+            pin: None,
+            sni: None,
+        };
+
+        let result = alice
+            .start_combined(
+                "alice".to_string(),
+                vec![impostor.clone()],
+                false,
+                true,
+                None,
+                "delivery".to_string(),
+            )
+            .await;
+        let url = result.expect("an unconfirmed node must not stop BLE");
+        assert!(url.starts_with("ble://"), "got {url}");
+        assert_eq!(
+            alice.refused_tcp_peers(),
+            vec![impostor],
+            "the refused node is named for the person"
+        );
+
+        // Proof of execution: the node runs, so a second start is refused.
+        let err = alice
+            .start_combined(
+                "alice".to_string(),
+                Vec::new(),
+                false,
+                false,
+                None,
+                "delivery".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::AlreadyRunning), "got {err:?}");
+
+        alice.stop().await.expect("alice stop");
+        bob.stop().await.expect("bob stop");
+    });
+
+    std::fs::remove_dir_all(&bob_dir).ok();
+    std::fs::remove_dir_all(&alice_dir).ok();
+}

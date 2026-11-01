@@ -3,8 +3,11 @@ package org.min.android.service
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.min.android.R
+import uniffi.min_ffi.FfiException
 
 /** TASK-477: which transport changes the running node takes without a restart. */
 class TransportSwitchTest {
@@ -46,5 +49,45 @@ class TransportSwitchTest {
         assertFalse("another identity", switchesHot(running, "bob", target))
         assertFalse("TCP node added", switchesHot(running, "alice", target.copy(tcpNodes = nodes + "10.0.0.2:4242")))
         assertFalse("TCP off", switchesHot(running, "alice", target.copy(tcpNodes = emptyList())))
+    }
+
+    /**
+     * TASK-517: after an apply the persisted set and the toggles read what runs.
+     * A refused TCP node leaves the set alone; a failed start leaves nothing
+     * (its stop came first); a failed switch leaves the old set; a locked key
+     * refuses the start, not the set, so nothing is rewritten.
+     */
+    @Test
+    fun aFailedApplySettlesOnWhatRuns() {
+        val impostor = "min://node?a=10.0.0.9:4242&id=42"
+        val asked = TransportSet(wifi = true, ble = true, tcpNodes = nodes + impostor)
+        val refusedAlone = settledTransport(asked, null, null, listOf(impostor))
+        assertEquals("refused node alone", TransportSet(true, true, nodes), refusedAlone)
+        assertEquals("nothing refused: the set stays", asked, settledTransport(asked, null, null, emptyList()))
+        assertEquals(
+            "failed start: nothing runs",
+            TransportSet(false, false, emptyList()),
+            settledTransport(asked, null, FfiException.Transport("link-local on wlan0"), emptyList()),
+        )
+        assertEquals(
+            "failed switch: the old set runs",
+            running.set,
+            settledTransport(asked, running.set, FfiException.Transport("link-local on wlan0"), emptyList()),
+        )
+        assertNull(
+            "locked key: the set stays for the next opening",
+            settledTransport(asked, null, FfiException.DekLocked("device DEK is locked"), emptyList()),
+        )
+    }
+
+    /** TASK-517: an unconfirmed node is named as such; any other refusal keeps the general text. */
+    @Test
+    fun anUnconfirmedNodeHasItsOwnReason() {
+        assertEquals(R.string.err_node_not_confirmed, transportErrorText(NODE_NOT_CONFIRMED))
+        assertEquals(
+            R.string.err_node_not_confirmed,
+            transportErrorText("node not confirmed: dest_hash 42 from link did not reply within 5s"),
+        )
+        assertEquals(R.string.err_node_connect, transportErrorText("link-local on wlan0"))
     }
 }

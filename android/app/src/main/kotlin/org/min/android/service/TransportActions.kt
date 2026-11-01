@@ -143,11 +143,15 @@ class TransportActions internal constructor(
      */
     internal fun onShadeApplied(applied: ShadeTransport.Applied) {
         state.update {
+            val nodes = applied.tcpNodes ?: it.activeNodes
             it.copy(
                 wifiOn = applied.wifi,
                 bleOn = applied.ble,
-                nodeRunning = applied.wifi || applied.ble || it.activeNodes.isNotEmpty(),
-                error = null,
+                tcpOn = if (applied.tcpNodes == null) it.tcpOn else nodes.isNotEmpty(),
+                activeNodes = nodes,
+                nodeRunning = applied.wifi || applied.ble || nodes.isNotEmpty(),
+                // TASK-517: a settle follows a refusal whose reason is in the slot.
+                error = if (applied.tcpNodes == null) null else it.error,
             )
         }
     }

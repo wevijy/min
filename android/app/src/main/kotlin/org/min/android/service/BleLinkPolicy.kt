@@ -110,6 +110,27 @@ internal fun shouldDialPeer(
     maxLinks: Int,
 ): Boolean = !alreadyConnected && activeLinks < maxLinks
 
+/**
+ * TASK-494: the central link that gives way when [shouldDialPeer] refuses a new
+ * peer for the cap: the one whose last inbound data is oldest, and only once it
+ * has been quiet for [quietMs]. `null` — none gives way, the new peer waits.
+ *
+ * The handshake proves only a one-off pair, so anyone can pass it; four links that
+ * then stay silent would keep this side from dialing anyone else. Eviction, not an
+ * idle timeout: nothing is cut while the cap has room, so a quiet neighbour that is
+ * the only link stays, and no timer wakes the radio; a link is cut only when a
+ * new peer needs its slot, and only one quiet longer than an honest neighbour,
+ * which announces every 240 s ± 10 %, ever is ([HELD_LINK_QUIET_MS]).
+ *
+ * [lastInboundMs]: peer label (hex) → when its link last delivered data, or was
+ * claimed if it never did.
+ */
+internal fun quietLinkToEvict(lastInboundMs: Map<String, Long>, nowMs: Long, quietMs: Long): String? =
+    lastInboundMs.entries
+        .filter { nowMs - it.value >= quietMs }
+        .minByOrNull { it.value }
+        ?.key
+
 /** `BLE-PREPARED-WRITE-UNHANDLED`: what to do with a fragment of an ATT write. */
 internal enum class BleWriteDisposition {
     /** A normal write: we run the protocol. */
@@ -246,12 +267,21 @@ internal fun <G : Any> centralDisconnectCleanup(
  * The label is not ours to mint, so a second connection presenting a label overheard
  * on the air must not take the slot of the link that holds it: the first holder
  * stays, and `false` tells the caller to drop the newcomer.
+ *
+ * TASK-493 (Android twin of TASK-488): nor a label our GATT server minted for a
+ * connected central ([serverLabels], device address → label). A central reads it in
+ * the clear, so a device nearby can present it on its own IDENTITY; one label, one
+ * connection, so `blePeerDisconnected` names only the link that ends. The reverse
+ * order needs no check: the server mints from `SecureRandom` ([mintLinkLabel]), so
+ * nobody can make it mint a label a central link already holds.
  */
 internal fun <G : Any> claimCentralLabel(
     centralGatts: ConcurrentMap<String, G>,
+    serverLabels: Map<String, ByteArray>,
     peerHex: String,
     gatt: G,
 ): Boolean {
+    if (serverLabels.values.any { it.bleIdHex() == peerHex }) return false
     val holder = centralGatts.putIfAbsent(peerHex, gatt)
     return holder == null || holder === gatt
 }

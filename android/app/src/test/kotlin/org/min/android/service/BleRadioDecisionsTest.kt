@@ -426,9 +426,53 @@ class BleRadioDecisionsTest {
     @Test
     fun a_second_central_with_the_same_label_does_not_displace_the_first() {
         val gatts = ConcurrentHashMap<String, String>()
-        assertTrue(claimCentralLabel(gatts, peerHex, "gatt-first"))
-        assertFalse(claimCentralLabel(gatts, peerHex, "gatt-second"))
+        assertTrue(claimCentralLabel(gatts, emptyMap(), peerHex, "gatt-first"))
+        assertFalse(claimCentralLabel(gatts, emptyMap(), peerHex, "gatt-second"))
         assertEquals("gatt-first", gatts[peerHex])
-        assertTrue("the holder re-claims its own slot", claimCentralLabel(gatts, peerHex, "gatt-first"))
+        assertTrue("the holder re-claims its own slot", claimCentralLabel(gatts, emptyMap(), peerHex, "gatt-first"))
+    }
+
+    /**
+     * TASK-493 (Android twin of TASK-488): the label our GATT server minted for a
+     * connected central is read in the clear, so a device nearby can present it on its
+     * own IDENTITY. Our central must not take a slot under it: one label, one
+     * connection, so `blePeerDisconnected` names only the link that ends.
+     */
+    @Test
+    fun aCentralLinkCannotTakeALabelOurGattServerMinted() {
+        val gatts = ConcurrentHashMap<String, String>()
+        val minted = ByteArray(AddressWidth.BYTES) { 0x5A }
+        val serverLabels = mapOf(addr to minted)
+        assertFalse(claimCentralLabel(gatts, serverLabels, minted.bleIdHex(), "gatt-impostor"))
+        assertTrue("the refused label takes no slot", gatts.isEmpty())
+        assertTrue(
+            "control: a label our server did not mint is claimed",
+            claimCentralLabel(gatts, serverLabels, peerHex, "gatt-honest"),
+        )
+    }
+
+    /**
+     * TASK-494: four links that passed the handshake and then stay silent fill the
+     * cap; once they have been quiet longer than an honest neighbour ever is, the
+     * quietest gives way and a new peer is dialed. Before that, and while a link
+     * carries data, nothing is cut.
+     */
+    @Test
+    fun idleAuthedLinksDoNotStarveANewPeer() {
+        val quiet = BleRadioManager.HELD_LINK_QUIET_MS
+        val max = BleRadioManager.MAX_CENTRAL_LINKS
+        val t0 = 1_000L
+        val links = (1..max).associate { "silent$it" to t0 + it }.toMutableMap()
+        assertFalse("scene: the cap is full", shouldDialPeer(false, links.size, max))
+        assertNull("not quiet long enough yet", quietLinkToEvict(links, t0 + quiet, quiet))
+
+        val later = t0 + max + quiet
+        val evicted = quietLinkToEvict(links, later, quiet)
+        assertEquals("the quietest gives way", "silent1", evicted)
+        links.remove(evicted)
+        assertTrue("the new peer is dialed", shouldDialPeer(false, links.size, max))
+
+        val talking = mapOf("talks" to later, "silent" to t0)
+        assertEquals("a link with traffic stays", "silent", quietLinkToEvict(talking, later, quiet))
     }
 }

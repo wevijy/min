@@ -154,7 +154,11 @@ fun shadeFixIntent(context: Context, blocker: BleBlocker): Intent = when (blocke
  * alive meanwhile; one created later reads them from prefs.
  */
 internal object ShadeTransport {
-    data class Applied(val wifi: Boolean, val ble: Boolean)
+    /**
+     * TASK-517: [tcpNodes] — the TCP nodes that run, when [MinService] settled
+     * an apply on what runs; `null` leaves them as they are (a shade tap).
+     */
+    data class Applied(val wifi: Boolean, val ble: Boolean, val tcpNodes: List<String>? = null)
 
     val applied = MutableSharedFlow<Applied>(extraBufferCapacity = 8)
 }

@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -26,6 +27,13 @@ use crate::ble::link_policy::{
 };
 use crate::ble::profile::GattChar;
 use crate::ble::transport_handle::{BleInbound, BleOutbound};
+
+/// TASK-494: how long a central that reached our GATT server may take to
+/// prove its pair before its connection is dropped. The desktop central gives
+/// its whole handshake as long (`CentralLinkConfig::handshake_timeout`), and
+/// so does the Android peripheral (`PROOF_TIMEOUT_MS`); an honest handshake
+/// takes a few connection intervals.
+pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// An ATT error answer to the central.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +76,8 @@ struct Conn {
     tx: Option<(mpsc::Sender<BleOutbound>, usize)>,
     auth_tx: Option<mpsc::Sender<Vec<u8>>>,
     announced: bool,
+    /// TASK-494: the central's first ATT operation here.
+    opened: Instant,
 }
 
 /// The GATT-server state of one radio: a connection per central address.
@@ -279,6 +289,19 @@ impl<A: Clone + Eq + Hash + fmt::Display, C: HandshakeCrypto> PeripheralCore<A, 
         self.conns.values().any(|c| c.handshake.label() == *label)
     }
 
+    /// TASK-494: the connections that have not proven their pair within
+    /// `deadline` of their first ATT operation. A central that never
+    /// challenges would otherwise hold a connection slot for good; an
+    /// authenticated one is never listed, however quiet it is.
+    pub fn overdue_handshakes(&self, now: Instant, deadline: Duration) -> Vec<A> {
+        self.conns
+            .iter()
+            .filter(|(_, c)| !c.handshake.is_authed())
+            .filter(|(_, c)| now.saturating_duration_since(c.opened) > deadline)
+            .map(|(addr, _)| addr.clone())
+            .collect()
+    }
+
     /// Whether the address has a connection here.
     pub fn knows(&self, addr: &A) -> bool {
         self.conns.contains_key(addr)
@@ -309,6 +332,7 @@ fn conn_in<'a, A: Clone + Eq + Hash + fmt::Display>(
             tx: None,
             auth_tx: None,
             announced: false,
+            opened: Instant::now(),
         }
     });
     conn.att_mtu = att_mtu;

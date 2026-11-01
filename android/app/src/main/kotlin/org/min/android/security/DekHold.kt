@@ -89,3 +89,21 @@ class DekHold(
         }
     }
 }
+
+/**
+ * TASK-500: run [start], a node start, then lock the key if the process is in
+ * the background ([foreground] `false`) — whether the start went through or
+ * not. A process the system restarts in the background (`START_STICKY`, the NFC
+ * card service) never reaches `ON_START`, so the `ON_STOP` lock never comes;
+ * the start needs the key to unseal the identity, so it locks after, through
+ * [hold] (a lease such as an install's still puts it off).
+ */
+internal suspend fun <T> lockedAfterBackgroundStart(
+    foreground: () -> Boolean,
+    hold: DekHold,
+    start: suspend () -> T,
+): T = try {
+    start()
+} finally {
+    if (!foreground()) hold.lockOrDefer()
+}

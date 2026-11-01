@@ -45,6 +45,7 @@ import org.min.android.store.ContactStore
 import org.min.android.store.GroupStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
+import org.min.android.security.lockedAfterBackgroundStart
 import org.min.android.uri.nodeEndpointOf
 import org.min.android.uri.nodeExpectIdOf
 import org.min.android.uri.nodePinOf
@@ -361,12 +362,12 @@ class MinService : Service() {
         ble: Boolean,
         device: String?,
         tcpNodes: List<String>,
-    ) = transportMutex.withLock {
+    ): List<String> = transportMutex.withLock {
         // TASK-464: what was asked and what came up, for the bug report.
         Timber.i("transport apply wifi=%b ble=%b tcp=%d device=%b", wifi, ble, tcpNodes.size, device != null)
         val target = TransportSet(wifi && device != null, ble, tcpNodes)
         if (switchesHot(runningTransport(), identity, target) && switchTransport(identity, target, device)) {
-            return@withLock
+            return@withLock emptyList()
         }
         // 1. bare-stop of the current (any) mode. NotRunning = already stopped → ok.
         runCatching { bleRadio?.stop() }.onFailure { Timber.w(it, "ble radio stop (switch)") }
@@ -393,19 +394,24 @@ class MinService : Service() {
             Timber.w("applyTransport wifi without device — skipping the Wi-Fi half")
         }
         val effectiveWifi = target.wifi
+        // TASK-517: the TCP nodes the start refused, each alone.
+        var refused = emptyList<String>()
         // Every active node at once; a node that is down does not
         // stop the start, its client keeps reconnecting in the background.
         if (!target.isEmpty) {
             checkRollbackAnchor(identity)
             val result =
                 nodeApi.startCombined(identity, tcpPeersOf(tcpNodes), effectiveWifi, ble, device, ASPECT)
+            // TASK-517: a node that answered but did not confirm its link's `id=`
+            // is not connected; the rest started.
+            refused = refusedNodes(tcpNodes, nodeApi.refusedTcpPeers())
             // The return of "ble://<hex>" is needed only by the BLE side (advertise),
             // now or when a switch turns BLE on (TASK-477).
             nodeUrl = result
             if (ble) spawnBleRadio(result)
             if (effectiveWifi) acquireMulticast()
             transportUp = true
-            applied = AppliedTransport(identity, target)
+            applied = AppliedTransport(identity, target.copy(tcpNodes = tcpNodes - refused.toSet()))
         }
         // else off: we stay stopped
         Timber.i("transport applied up=%b wifi=%b ble=%b", transportUp, effectiveWifi, ble)
@@ -432,6 +438,7 @@ class MinService : Service() {
             .onFailure { Timber.w(it, "PowerStateReader.read failed (transport switch)") }
             .getOrNull()
             ?.let { MinApp.from(this).setPowerStateAsync(it) }
+        refused
     }
 
     /** TASK-477: what the running node runs on; `null` while no [applyTransport] start is up. */
@@ -489,6 +496,10 @@ class MinService : Service() {
      * the `try/finally` blocks of `launchFfi`/`reapplyTransport` work as before.
      * we do not catch `CancellationException`: it is a coroutine cancellation
      * (shutdown/scope.cancel), not a refusal to apply the transport.
+     *
+     * TASK-517: a TCP node refused while the rest started sends
+     * [NODE_NOT_CONFIRMED] down the same channel, and either way the persisted
+     * set and the toggles follow what runs ([settleTransport]).
      */
     private suspend fun applyTransportReportingFailure(
         identity: String,
@@ -502,16 +513,49 @@ class MinService : Service() {
         // TASK-464 bug 3: the node's first lines come from Rust and do not
         // wait for the journal; the start waits for it instead, bounded.
         DiagJournal.awaitStarted(JOURNAL_WAIT_MS)
+        var refused = emptyList<String>()
+        var failure: Exception? = null
         try {
-            applyTransport(identity, wifi, ble, device, tcpNodes)
+            refused = applyTransport(identity, wifi, ble, device, tcpNodes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // TASK-464: the journal takes the exception's class, never its text.
             Timber.w(e, "transport start refused")
             transportErrorFanout.emit(e.message ?: "connecting to the node failed")
-            throw e
+            failure = e
         }
+        if (refused.isNotEmpty()) {
+            Timber.w("transport: %d TCP node(s) did not confirm their link's id, refused", refused.size)
+            transportErrorFanout.emit(NODE_NOT_CONFIRMED)
+        }
+        settleTransport(TransportSet(wifi, ble, tcpNodes), failure, refused)
+        failure?.let { throw it }
+    }
+
+    /**
+     * TASK-517 (the TASK-480 rollback, now for "Network" and the cold start):
+     * persist and show the set [settledTransport] picks, when it is not
+     * the one asked. The shade's own rollback ([ShadeToggle]) lands on the same
+     * Wi-Fi/BLE pair.
+     */
+    private fun settleTransport(asked: TransportSet, failure: Exception?, refused: List<String>) {
+        val settled = settledTransport(asked, runningTransport()?.set, failure, refused) ?: return
+        if (settled == asked) return
+        Timber.i("transport settled wifi=%b ble=%b tcp=%d", settled.wifi, settled.ble, settled.tcpNodes.size)
+        val app = MinApp.from(this)
+        app.wifiOn = settled.wifi
+        app.bleOn = settled.ble
+        app.tcpOn = settled.tcpNodes.isNotEmpty()
+        app.activeNodes = settled.tcpNodes
+        // The reconnect must not dial a node that was refused.
+        if (asked.tcpNodes.filterNot { it in settled.tcpNodes }.any { nodeEndpointOf(it) == app.lastNodeAddress }) {
+            val first = settled.tcpNodes.firstOrNull()
+            app.lastNodeAddress = first?.let(::nodeEndpointOf)
+            app.lastNodeExpectIdHex = first?.let(::nodeExpectIdOf)
+        }
+        ShadeTransport.applied.tryEmit(ShadeTransport.Applied(settled.wifi, settled.ble, settled.tcpNodes))
+        updateNotification()
     }
 
     override fun onCreate() {
@@ -714,6 +758,10 @@ class MinService : Service() {
                 MissedSource.keyFor(ev, contacts::isMuted, contacts::isBlocked, chatMutes::isMuted)
                     ?.let { notifyMissed(it, ev) }
             }
+            // TASK-505: a message erased "for everyone" leaves the notification too.
+            if (ev is NodeEvent.DeleteApplied) {
+                MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
+            }
             updateNotification()
             eventFanout.emit(ev)
         }
@@ -896,6 +944,9 @@ class MinService : Service() {
                 if (!wanted || identity == null || transportArmed || transportUp) {
                     // TASK-464: why an actionless start brought nothing up.
                     Timber.i("transport reapply skipped wanted=%b identity=%b armed=%b up=%b", wanted, identity != null, transportArmed, transportUp)
+                    // TASK-500: nothing starts here, so a process restarted in the
+                    // background locks the key now; a start in flight locks after itself.
+                    if (!transportArmed && !app.inForeground) app.dekHold.lockOrDefer()
                 }
                 if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
@@ -907,7 +958,12 @@ class MinService : Service() {
                     // brings up the others; an empty set never gets there (guard above).
                     scope.launchFfi("reapplyTransport") {
                         try {
-                            applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                            // TASK-500: a process restarted in the background (START_STICKY,
+                            // the NFC card service) gets no ON_STOP; the start needs the
+                            // key, so the key locks once it is over.
+                            lockedAfterBackgroundStart({ app.inForeground }, app.dekHold) {
+                                applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                            }
                         } finally {
                             transportArmed = false
                         }
@@ -985,9 +1041,27 @@ class MinService : Service() {
         val lockOn = appLock.isEnabled()
         val level = MinApp.from(this).notificationContent
         val keepText = level == NotificationContent.NAME_AND_TEXT && !lockOn
-        missed.record(missedKey, if (keepText) MissedPreview.of(event) else null)
+        missed.record(missedKey, if (keepText) MissedPreview.of(event) else null, MissedSource.timestampOf(event))
+        postMissed()
+    }
+
+    /**
+     * Post the missed-messages notification from [missed] as it is now; with
+     * nothing left in it (TASK-505: the last one was erased), take it down.
+     * [quiet] (TASK-505: a delete) rewrites only a notification still shown,
+     * without a second alert.
+     */
+    private fun postMissed(quiet: Boolean = false) {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (quiet && manager.activeNotifications.none { it.id == MSGR_NOTIF_ID }) return
+        val lockOn = appLock.isEnabled()
+        val level = MinApp.from(this).notificationContent
         // N2 atomicity: the summary and the lines come from ONE snapshot.
         val chats = missed.snapshot()
+        if (chats.isEmpty()) {
+            manager.cancel(MSGR_NOTIF_ID)
+            return
+        }
         Timber.i(
             "MSGR-NOTIFY: missed=%d from %d chat(s), level=%s, lock=%b (app backgrounded)",
             chats.sumOf { it.count },
@@ -1027,13 +1101,13 @@ class MinService : Service() {
             .setContentTitle(texts.title)
             .setContentText(texts.text)
             .setContentIntent(tap)
+            .setOnlyAlertOnce(quiet)
         if (texts.lines.isNotEmpty()) {
             val style = NotificationCompat.InboxStyle().setSummaryText(texts.text)
             texts.lines.forEach(style::addLine)
             builder.setStyle(style)
         }
-        getSystemService(NotificationManager::class.java)
-            .notify(MSGR_NOTIF_ID, builder.build())
+        manager.notify(MSGR_NOTIF_ID, builder.build())
     }
 
     /** Line name for a [MissedTracker] key ([MissedSource.nameOf]). */
@@ -1382,15 +1456,19 @@ internal fun parkingKeyOf(event: NodeEvent): Any? = when (event) {
  * Saved node entries to the servers `start_combined` connects to.
  * An entry that no longer parses (corrupted prefs) is skipped, not fatal.
  */
-private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> =
-    nodes.mapNotNull { entry ->
-        nodeEndpointOf(entry)?.let {
-            TcpPeer(
-                addr = it,
-                expectIdHex = nodeExpectIdOf(entry),
-                wrapper = nodeWrapperOf(entry),
-                pin = nodePinOf(entry),
-                sni = nodeSniOf(entry),
-            )
-        }
+private fun tcpPeersOf(nodes: List<String>): List<TcpPeer> = nodes.mapNotNull(::tcpPeerOf)
+
+private fun tcpPeerOf(entry: String): TcpPeer? =
+    nodeEndpointOf(entry)?.let {
+        TcpPeer(
+            addr = it,
+            expectIdHex = nodeExpectIdOf(entry),
+            wrapper = nodeWrapperOf(entry),
+            pin = nodePinOf(entry),
+            sni = nodeSniOf(entry),
+        )
     }
+
+/** TASK-517: the saved entries whose servers `start_combined` refused ([refusedPeers]). */
+private fun refusedNodes(nodes: List<String>, refusedPeers: List<TcpPeer>): List<String> =
+    nodes.filter { tcpPeerOf(it) in refusedPeers }

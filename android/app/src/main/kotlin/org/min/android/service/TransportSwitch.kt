@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import androidx.annotation.StringRes
+import org.min.android.R
+import uniffi.min_ffi.FfiException
+
 /** TASK-477: the transports a node runs on: Wi-Fi (AutoInterface), BLE and the TCP nodes. */
 internal data class TransportSet(val wifi: Boolean, val ble: Boolean, val tcpNodes: List<String>) {
     /** Nothing to run on: a node that is not running is not started for it. */
@@ -27,3 +31,45 @@ internal fun switchesHot(running: AppliedTransport?, identity: String, target: T
     running != null &&
         running.identity == identity &&
         running.set.tcpNodes == target.tcpNodes
+
+/**
+ * TASK-517: the set to persist and to show once an apply of [asked] ended,
+ * so the toggles never read a set that does not run.
+ *
+ * - It went through: [asked] without the [refused] TCP nodes — each answered
+ *   but did not confirm the `id=` of its link, and was not connected
+ *   (`refused_tcp_peers`). Wi-Fi asked for without an interface keeps the
+ *   wish, as before: the start skipped it without failing.
+ * - It failed: what still runs ([running]; `null` when no node runs — a
+ *   failed start stopped the old one first).
+ * - `null` — leave the persisted set: the device key was locked
+ *   ([FfiException.DekLocked]), which refuses the start, not the set; the
+ *   next opening of Min brings the set up again (as the shade's TASK-471).
+ */
+internal fun settledTransport(
+    asked: TransportSet,
+    running: TransportSet?,
+    failure: Exception?,
+    refused: List<String>,
+): TransportSet? = when {
+    failure is FfiException.DekLocked -> null
+    failure != null -> running ?: TransportSet(wifi = false, ble = false, tcpNodes = emptyList())
+    else -> asked.copy(tcpNodes = asked.tcpNodes.filterNot { it in refused })
+}
+
+/**
+ * TASK-517: the start of the error the core gives a node that answered but
+ * did not confirm the `id=` of its link (`tcp_peer.rs`): for a start that had
+ * nothing else to run on, and for the line [MinService] sends for a node
+ * refused while the rest started.
+ */
+internal const val NODE_NOT_CONFIRMED = "node not confirmed"
+
+/**
+ * TASK-517: the text for a transport error line of [MinService]: an
+ * unconfirmed node says so, anything else keeps the general "could not
+ * connect".
+ */
+@StringRes
+internal fun transportErrorText(message: String): Int =
+    if (message.startsWith(NODE_NOT_CONFIRMED)) R.string.err_node_not_confirmed else R.string.err_node_connect

@@ -598,6 +598,11 @@ pub struct NodeApi {
     /// sealed in prefs instead of the plaintext file; `None` = no override,
     /// the file decides (CLI).
     propagation_node_hex: std::sync::Mutex<Option<String>>,
+    /// TASK-517: the TCP nodes the last [`NodeApi::start_combined`] refused —
+    /// they answered but did not confirm the `id=` of their link. A field read
+    /// by a getter, as [`Self::config_fallback`]: the event channel exists only
+    /// once the node runs, and the reason must reach the person either way.
+    refused_tcp_peers: std::sync::Mutex<Vec<TcpPeer>>,
 }
 
 /// `FFI-CONFIG-ERRORS-SWALLOWED`: the reason why the node runs on a different
@@ -767,6 +772,7 @@ impl NodeApi {
             metrics: Arc::new(Metrics::default()),
             config_fallback: std::sync::Mutex::new(None),
             propagation_node_hex: std::sync::Mutex::new(None),
+            refused_tcp_peers: std::sync::Mutex::new(Vec::new()),
         });
         // `FFI-CONFIG-ERRORS-SWALLOWED`: read the config IMMEDIATELY, rather than waiting for
         // the first `start_*`. Otherwise the screen has no answer to "were my
@@ -874,6 +880,15 @@ fn force_android_battery_platform(config: min_node::config::Config) -> min_node:
 }
 
 impl NodeApi {
+    /// TASK-517: record the TCP nodes this `start_combined` refused, for
+    /// [`Self::refused_tcp_peers`].
+    fn set_refused_tcp_peers(&self, peers: Vec<TcpPeer>) {
+        match self.refused_tcp_peers.lock() {
+            Ok(mut guard) => *guard = peers,
+            Err(poisoned) => *poisoned.into_inner() = peers,
+        }
+    }
+
     /// The common tail of every `start_*` method: builds the cancel token, the
     /// three channels and the `NodeContext`, publishes the receiver ends (and,
     /// for BLE transports, the `BleRadioPort`), then spawns `node_loop` with

@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 use bluer::adv::{Advertisement, AdvertisementHandle, Type};
 use bluer::gatt::local::{
@@ -33,7 +34,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::{BluezError, CONNECTION_SWEEP};
-use crate::ble::peripheral::{AttError, WriteOutcome};
+use crate::ble::peripheral::{AttError, WriteOutcome, HANDSHAKE_DEADLINE};
 use crate::ble::profile::{GattChar, SERVICE_UUID};
 use crate::ble::radio::{chunk_fits, lock, SharedHub, LINK_LANE_DEPTH};
 use crate::ble::transport_handle::{BleInbound, BleOutbound};
@@ -358,6 +359,18 @@ async fn sweep_connections(
                     return;
                 }
             }
+        }
+        // TASK-494: a central that never proves its pair gives its slot back.
+        let overdue = lock(&hub)
+            .peripheral
+            .overdue_handshakes(Instant::now(), HANDSHAKE_DEADLINE);
+        for addr in overdue {
+            warn!(%addr, deadline = ?HANDSHAKE_DEADLINE, "BLE peripheral: no proof by the deadline, disconnect");
+            if let Ok(device) = adapter.device(addr) {
+                let _ = device.disconnect().await;
+            }
+            // Never announced, so no event to send.
+            let _ = lock(&hub).peripheral.disconnect(&addr);
         }
     }
 }
