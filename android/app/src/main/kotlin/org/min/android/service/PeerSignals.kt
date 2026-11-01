@@ -44,13 +44,23 @@ class PeerSignals internal constructor(
      * in the desync dialog). The FFI [NodeApi.resetRatchet] deletes the persisted
      * `mls_state` by credential key; a new handshake is started
      * automatically on the next send (`establishSecureSession`).
-     * Closes the prompt at once (fire-and-forget, log-only).
+     * Closes the prompt; TASK-502 (4): a reset the node did not take says so
+     * ([refusalNotice]) instead of closing it silently.
      */
     fun resetRatchet(peerCredentialPkHex: String) {
-        scope.launchFfi("resetRatchet") {
-            app.nodeRepository.resetRatchet(peerCredentialPkHex)
-        }
         dismissDesync()
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            state.update { it.copy(error = R.string.err_service_connecting) }
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { binder.nodeRepository.resetRatchet(peerCredentialPkHex) }
+                .onFailure { e ->
+                    Timber.w(e, "resetRatchet failed")
+                    state.update { it.copy(error = refusalNotice(e, R.string.err_reset_session_failed)) }
+                }
+        }
     }
 
     /**
@@ -254,10 +264,20 @@ class PeerSignals internal constructor(
      * (the caller must check before the call; the UI greys out the menu item).
      */
     fun react(peerHashHex: String, targetTs: Double, emoji: String) {
-        val binder = AppContainer.binder.value ?: return
-        // PROD-ANDROID-CONC: fire-and-forget UniFFI call → IO.
-        scope.launchFfi("react") {
-            binder.nodeRepository.sendReaction(peerHashHex, targetTs, emoji)
+        // TASK-502 (2): with no node the reaction has nowhere to go (the echo
+        // is the node's); the tap says why instead of doing nothing.
+        val binder = AppContainer.binder.value
+        if (binder == null) {
+            state.update { it.copy(error = R.string.err_service_connecting) }
+            return
+        }
+        // PROD-ANDROID-CONC: UniFFI call → IO.
+        scope.launch(Dispatchers.IO) {
+            runCatching { binder.nodeRepository.sendReaction(peerHashHex, targetTs, emoji) }
+                .onFailure { e ->
+                    Timber.w(e, "sendReaction failed")
+                    state.update { it.copy(error = refusalNotice(e, R.string.err_reaction_failed)) }
+                }
         }
     }
 

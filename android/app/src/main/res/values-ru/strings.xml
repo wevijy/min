@@ -827,6 +827,10 @@
     <string name="err_delete_failed">Не удалось удалить сообщение.</string>
     <string name="err_edit_failed">Не удалось изменить сообщение. Остался прежний текст.</string>
     <string name="err_secure_session">Не удалось установить защищённую связь с контактом. Попробуйте позже.</string>
+    <string name="err_needs_network">Сеть выключена. Включите Wi-Fi или Bluetooth в настройках сети и повторите.</string>
+    <string name="err_reaction_failed">Реакция не отправлена.</string>
+    <string name="err_reset_session_failed">Защищённую связь не удалось сбросить. Попробуйте ещё раз.</string>
+    <string name="err_transfer_stop_failed">Передачу файла не удалось остановить. Попробуйте ещё раз.</string>
     <!-- TASK-334: файлы ссылкой -->
     <string name="file_download">Скачать · %1$s</string>
     <string name="file_continue">Продолжить · %1$d%%</string>

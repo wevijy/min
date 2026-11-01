@@ -1009,8 +1009,20 @@ class MessageActions internal constructor(
         }
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { binder.nodeRepository.outboxResend(sendId) }
+                withContext(Dispatchers.IO) {
+                    try {
+                        binder.nodeRepository.outboxResend(sendId)
+                        true
+                    } catch (e: FfiException.NotRunning) {
+                        // TASK-502 (1): no node, as `send` meets it: the row
+                        // is revived store-direct and goes at the next start.
+                        val identity = app.activeIdentity ?: throw e
+                        if (!app.nodeRepository.outboxResendOffline(identity, sendId)) throw e
+                        false
+                    }
+                }
             }
+                .onSuccess { live -> if (!live) markAwaitingTransport(peerHashHex, sendId) }
                 .onFailure { e ->
                     Timber.w(e, "send failed")
                     markFailed(peerHashHex, sendId)

@@ -269,6 +269,27 @@ impl NodeApi {
         Ok(dir.join("messages.db"))
     }
 
+    /// TASK-502: run `op` on `identity`'s store on the blocking pool — the
+    /// store-direct path of an action taken with no node running. The
+    /// caller holds the node state lock across the call, so a start cannot
+    /// load what `op` is about to change. A locked key is `DekLocked`.
+    pub(super) async fn store_direct<T: Send + 'static>(
+        &self,
+        identity: &str,
+        label: &'static str,
+        op: impl FnOnce(&min_store::Store) -> min_store::Result<T> + Send + 'static,
+    ) -> Result<T, FfiError> {
+        let store_path = self.store_path(identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            min_store::Store::open(&store_path, dek)
+                .and_then(|store| op(&store))
+                .map_err(|e| FfiError::Store(e.to_string()))
+        })
+        .await
+        .map_err(|e| FfiError::Io(format!("{label}: {e}")))?
+    }
+
     /// ROSTER R-S3 — open `messages.db` under the current identity with the device DEK
     /// (if set). Used by the roster_* FFI methods; node_loop holds
     /// its own Store inside `min_node::NodeContext`.

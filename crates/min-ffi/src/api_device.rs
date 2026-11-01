@@ -121,6 +121,33 @@ impl NodeApi {
             .await
     }
 
+    /// TASK-502 (1): the retry of [`Self::outbox_resend`] when it refused
+    /// with `NotRunning`, as `queue_lxmf_offline` is for `send_lxmf`: the
+    /// row in `identity`'s store is revived directly
+    /// (`Store::outbox_revive_for_resend`), and the node's next start sends
+    /// it. `false` when no row was revived (unknown or already delivered).
+    /// `AlreadyRunning` when a node runs: then [`Self::outbox_resend`] is
+    /// the path.
+    pub async fn outbox_resend_offline(
+        &self,
+        identity: String,
+        send_id: String,
+    ) -> Result<bool, FfiError> {
+        // Held through the store write: a start in between would load the
+        // outbox the write is about to change.
+        let guard = self.state.lock().await;
+        if guard.is_some() {
+            return Err(FfiError::AlreadyRunning);
+        }
+        let revived = self
+            .store_direct(&identity, "outbox_resend_offline", move |store| {
+                store.outbox_revive_for_resend(&send_id, min_store::now_ms())
+            })
+            .await?;
+        drop(guard);
+        Ok(revived.is_some())
+    }
+
     /// MSGR-DELIVERY (SIM-FIND-8): the Privacy toggle "Resend in background" —
     /// the mirror of [`Self::set_background_delivery`] for OUTGOING messages. `true` ⇒
     /// the queue of unconfirmed messages is resent even when the app is

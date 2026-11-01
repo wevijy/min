@@ -192,18 +192,17 @@ fn file_limits_cross_the_boundary_unchanged() {
     }
 }
 
-/// TASK-336: the upload commands need a running node, and a malformed id
-/// is refused before that.
+/// TASK-336: the upload needs a running node, and a malformed id is
+/// refused before that. TASK-502 (3): the cancel does not — with no node
+/// it is written to the store, so the next start does not resume it.
 #[test]
 fn upload_commands_without_a_node_say_so() {
     let (dir, api) = scene("upload-cmd");
     let id = hex::encode([0xF1; 32]);
-    for call in [
-        runtime().block_on(api.file_upload(id.clone())),
-        runtime().block_on(api.file_upload_cancel(id.clone())),
-    ] {
-        assert!(matches!(call, Err(FfiError::NotRunning)), "{call:?}");
-    }
+    let upload = runtime().block_on(api.file_upload(id.clone()));
+    assert!(matches!(upload, Err(FfiError::NotRunning)), "{upload:?}");
+    let cancel = runtime().block_on(api.file_upload_cancel("alice".into(), id.clone()));
+    assert!(matches!(cancel, Ok(())), "{cancel:?}");
     assert!(matches!(
         runtime().block_on(api.file_upload("zz".into())),
         Err(FfiError::InvalidArgument(_))
@@ -465,7 +464,12 @@ fn file_info_tells_where_a_pull_stands() {
     drop(store);
     let id_hex = hex::encode(sealed.file_id);
     let meta = rt.block_on(api.file_info("alice".into(), id_hex.clone()));
-    let paused = rt.block_on(api.file_pause(id_hex));
+    let paused = rt.block_on(api.file_pause("alice".into(), id_hex));
+    let after = api
+        .open_store("alice")
+        .expect("store")
+        .file_transfer(&sealed.file_id)
+        .expect("pull");
     let _ = std::fs::remove_dir_all(&dir);
 
     let held = min_node::file_pull::bytes_before(size as u64, sealed.chunk_len, 1);
@@ -489,9 +493,12 @@ fn file_info_tells_where_a_pull_stands() {
             upload: None,
         })
     );
-    assert!(
-        matches!(paused, Err(FfiError::NotRunning)),
-        "a pause goes through the node: {paused:?}"
+    // TASK-502 (3): with no node the pause is written to the store.
+    assert!(matches!(paused, Ok(())), "{paused:?}");
+    assert_eq!(
+        after.map(|t| t.state),
+        Some(min_store::files::TransferState::AskToDownload),
+        "the paused pull waits for the tap, not for the next start"
     );
 }
 

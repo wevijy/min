@@ -815,6 +815,10 @@
     <string name="err_delete_failed">Could not delete the message.</string>
     <string name="err_edit_failed">Could not edit the message. The old text is kept.</string>
     <string name="err_secure_session">Could not set up a secure connection with the contact. Try again later.</string>
+    <string name="err_needs_network">The network is off. Turn on Wi-Fi or Bluetooth in Network settings and try again.</string>
+    <string name="err_reaction_failed">The reaction was not sent.</string>
+    <string name="err_reset_session_failed">The secure connection was not reset. Try again.</string>
+    <string name="err_transfer_stop_failed">The file transfer was not stopped. Try again.</string>
     <!-- TASK-334: files sent by reference -->
     <string name="file_download">Download · %1$s</string>
     <string name="file_continue">Continue · %1$d%%</string>

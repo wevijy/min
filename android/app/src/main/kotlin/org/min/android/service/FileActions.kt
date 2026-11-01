@@ -24,7 +24,9 @@ import org.min.android.media.PlayableVideo
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.FileTransferStatus
 import uniffi.min_ffi.FileUploadMode
+import uniffi.min_ffi.FileUploadStatus
 import uniffi.min_ffi.FilesClearScope
 import uniffi.min_ffi.FilesTally
 import uniffi.min_ffi.FilesUsage
@@ -65,7 +67,13 @@ class FileActions internal constructor(
 
     /** The cross on a running download: it waits for the tap again. */
     fun pause(fileIdHex: String) {
-        scope.launchFfi("filePause") { app.nodeRepository.filePause(fileIdHex) }
+        stopTransfer(
+            "filePause",
+            { s ->
+                val paused = FileTransferReducer.onStatus(s.fileTransfers[fileIdHex], FileTransferStatus.AskToDownload)
+                s.copy(fileTransfers = s.fileTransfers + (fileIdHex to paused))
+            },
+        ) { identity -> app.nodeRepository.filePause(identity, fileIdHex) }
     }
 
     /** TASK-336: the bubble's "upload to node" button. */
@@ -81,7 +89,32 @@ class FileActions internal constructor(
 
     /** TASK-336: the cross on a running upload; the recipient pulls from this device. */
     fun cancelUpload(fileIdHex: String) {
-        scope.launchFfi("fileUploadCancel") { app.nodeRepository.fileUploadCancel(fileIdHex) }
+        stopTransfer(
+            "fileUploadCancel",
+            { s -> s.copy(fileUploads = s.fileUploads + (fileIdHex to FileUploadStatus.Cancelled)) },
+        ) { identity -> app.nodeRepository.fileUploadCancel(identity, fileIdHex) }
+    }
+
+    /**
+     * TASK-502 (3): the cross on a transfer. With no node the core writes
+     * the store and no event follows, so the bubble takes the state the
+     * node's event would give it ([stopped]); a refusal (a locked key) is
+     * said, not only logged.
+     */
+    private fun stopTransfer(
+        label: String,
+        stopped: (NodeUiState) -> NodeUiState,
+        call: suspend (String) -> Unit,
+    ) {
+        val identity = app.activeIdentity ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { call(identity) }
+                .onSuccess { state.update(stopped) }
+                .onFailure { e ->
+                    Timber.tag(label).w(e, "FFI call failed")
+                    state.update { it.copy(error = R.string.err_transfer_stop_failed) }
+                }
+        }
     }
 
     /** TASK-336: uploads go only by the bubble's button. */
