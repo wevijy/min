@@ -247,6 +247,43 @@ mod queue1_blocked_send_drops {
         }
     }
 
+    /// TASK-535: a locked store refuses the durable mirror (`Locked`), and the
+    /// send stays held in memory all the same, so a "downloaded" sent after a
+    /// pull that ended under the lock waits for the peer's bundle rather than
+    /// being lost. Only a restart before the release loses it.
+    #[tokio::test]
+    async fn a_locked_mirror_still_holds_the_send() {
+        let mut store = min_store::Store::open(":memory:", Some([0x35; 32])).unwrap();
+        store.lock();
+        let (dest, peer) = core_only_peer();
+        let (events_tx, _metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let outcome = send_opportunistic(
+            &NullTransport,
+            test_me(),
+            dest,
+            &peer,
+            b"file got",
+            &mut blocked,
+            &events_tx,
+            &mut store,
+            0,
+            &mut MetaResourcePush::new(
+                &Default::default(),
+                &Default::default(),
+                &mut HashMap::new(),
+                &mut Default::default(),
+            ),
+        )
+        .await;
+        assert!(
+            store.blocked_send_push(&dest, b"probe", 0).is_err(),
+            "scene precondition: the locked store refuses the mirror"
+        );
+        assert_eq!(outcome, OpportunisticSend::Held);
+        assert_eq!(blocked.get(&dest), Some(&vec![b"file got".to_vec()]));
+    }
+
     /// The ninth send vanished indistinguishably from the eighth: the same `debug!`, the
     /// same `held`, the same `false`. A control arm is mandatory here — without
     /// a check that the EIGHTH is still `Held`, a counter counting everything would be

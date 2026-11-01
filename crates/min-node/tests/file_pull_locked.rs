@@ -112,6 +112,8 @@ struct Scene {
     evb_rx: mpsc::Receiver<NodeEvent>,
     cmdb_tx: mpsc::Sender<NodeCommand>,
     requests: mpsc::UnboundedReceiver<u64>,
+    /// Alice's `FileDownloadedByPeer` for the file: Bob's "downloaded".
+    got: mpsc::UnboundedReceiver<()>,
     cancel_a: CancellationToken,
     cancel_b: CancellationToken,
     join_a: JoinHandle<()>,
@@ -208,16 +210,20 @@ impl Scene {
             let _ = node_loop(client, ctx_a).await;
         });
         let (requests_tx, requests) = mpsc::unbounded_channel();
+        let (got_tx, got) = mpsc::unbounded_channel();
         let sent_id = sent.file_id;
         let requests_a = tokio::spawn(async move {
             while let Some(ev) = eva_rx.recv().await {
-                if let NodeEvent::FilePeerProgress {
-                    file_id, received, ..
-                } = ev
-                {
-                    if file_id == sent_id {
+                match ev {
+                    NodeEvent::FilePeerProgress {
+                        file_id, received, ..
+                    } if file_id == sent_id => {
                         let _ = requests_tx.send(received);
                     }
+                    NodeEvent::FileDownloadedByPeer { file_id, .. } if file_id == sent_id => {
+                        let _ = got_tx.send(());
+                    }
+                    _ => {}
                 }
             }
         });
@@ -277,6 +283,7 @@ impl Scene {
             evb_rx,
             cmdb_tx,
             requests,
+            got,
             cancel_a,
             cancel_b,
             join_a,
@@ -449,6 +456,46 @@ async fn a_locked_store_pulls_on_with_background_delivery() {
     );
     let read = read_back(&bob_store, &sent, plain.len());
     assert!(read == plain, "the pulled file reads back as sent");
+}
+
+/// TASK-535: Bob's "downloaded" for a file he pulled under the lock reaches
+/// Alice, so she stops holding her copy for him: at once, or once his
+/// store unlocks. The pull ends while locked, as in
+/// `a_locked_store_pulls_on_with_background_delivery`; then Alice is
+/// watched through a quiet window while Bob stays locked, and again after
+/// his unlock. Execution proof: `Done` came while locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_got_after_a_locked_pull_reaches_the_sender() {
+    let (mut scene, _) = Scene::start(true, false).await;
+    let file_id = scene.sent.file_id;
+    let tap = NodeCommand::FileDownload {
+        file_id,
+        accept_slow: false,
+    };
+    scene.cmdb_tx.send(tap).await.unwrap();
+    scene.cmdb_tx.send(NodeCommand::DekLock).await.unwrap();
+    scene
+        .done(
+            Duration::from_secs(90),
+            "the file arrives whole while locked",
+        )
+        .await;
+    let while_locked = tokio::time::timeout(QUIET, scene.got.recv()).await.is_ok();
+    let after_unlock = while_locked || {
+        scene
+            .cmdb_tx
+            .send(NodeCommand::DekUnlock {
+                dek: BOB_DEK.into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(QUIET, scene.got.recv()).await.is_ok()
+    };
+    let _ = scene.stop().await;
+    assert!(
+        after_unlock,
+        "alice never heard bob's \"downloaded\" (while locked: {while_locked})"
+    );
 }
 
 /// How long a lone node gets to act on its store before the scene gives up.
