@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ChatPreview
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
@@ -25,6 +26,7 @@ class NodeStateReducerTest {
         const val PEER = "aa11bb22"
         const val GID = "ff00ff00"
         const val MEMBER = "ccddeeff"
+        const val EIGHT_HOURS_MS = 8 * 3_600_000L
     }
 
     private fun mine(ts: Double, read: Long? = null) = ChatMsg(
@@ -86,15 +88,55 @@ class NodeStateReducerTest {
         assertNull(done.receiveProgress["rh"])
     }
 
+    /**
+     * TASK-511: a post handed on hours after it was stored shows the stored
+     * time, as the hydrated history does (`roster_posts.received_at_ms`).
+     */
     @Test
-    fun channel_post_received_appends_with_injected_now() {
-        val ev = NodeEvent.ChannelPostReceived(GID, "src1234567890", 1234.5, "hello", null)
+    fun channel_post_received_appends_with_the_stored_time() {
+        val stored = NOW - EIGHT_HOURS_MS
+        val ev = NodeEvent.ChannelPostReceived(GID, "src1234567890", 1234.5, "hello", null, stored)
         val next = NodeStateReducer.reduce(NodeUiState(), ev, NOW)
         val posts = next.channelPosts[GID]!!
         assertEquals(1, posts.size)
-        assertEquals(NOW, posts[0].timeMs)
+        assertEquals(stored, posts[0].timeMs)
         assertEquals("hello", posts[0].content)
     }
+
+    /**
+     * TASK-511: a direct message handed on eight hours after its row was
+     * stored (the Activity was stopped) shows the stored time, and its chat
+     * takes its place by it — under a chat that got a message since.
+     */
+    @Test
+    fun a_late_received_message_keeps_the_stored_time_and_place() {
+        val stored = NOW - EIGHT_HOURS_MS
+        val msg = NodeStateReducer.receivedMessage(received(stored), NOW, index = 0)
+        assertEquals(stored, msg.timeMs)
+        val row = NodeStateReducer.receivedPreview(null, msg, PEER, "Anna", "hi", open = false)
+        assertEquals(stored, row.lastMs)
+        val since = ChatPreview("bb", "Bob", "later", stored + 60_000L, 0)
+        val order = listOf(row, since).sortedByDescending { it.lastMs }.map { it.peerHashHex }
+        assertEquals(listOf("bb", PEER), order)
+    }
+
+    private fun received(receivedAtMs: Long) = NodeEvent.LxmfReceived(
+        sourceHashHex = PEER,
+        timestampUnix = 1.0,
+        title = "",
+        content = "hi",
+        verified = true,
+        replyQuote = null,
+        replyTo = null,
+        image = null,
+        files = emptyList(),
+        fileIdHex = null,
+        fileName = null,
+        voice = false,
+        resourceRhashHex = null,
+        viaRelay = false,
+        receivedAtMs = receivedAtMs,
+    )
 
     @Test
     fun group_member_blocked_then_unblocked_removes_empty_key() {

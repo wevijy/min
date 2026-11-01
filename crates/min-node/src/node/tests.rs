@@ -1043,6 +1043,7 @@ mod node_helper_tests {
             file_id: None,
             file_name: None,
             voice: false,
+            received_at_ms: 1_000,
         };
 
         // tx + spooled go into the reliable lane (unbounded) — they are not dropped.
@@ -1299,6 +1300,7 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            received_at_ms: None,
             file_id: None,
             voice: false,
         }
@@ -1717,6 +1719,7 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            received_at_ms: None,
             file_id: None,
             voice: false,
         }
@@ -1782,6 +1785,7 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            received_at_ms: None,
             file_id: None,
             voice: false,
         }
@@ -14445,5 +14449,119 @@ mod edit_order_recv_tests {
         chat.message().await;
         assert_eq!(chat.shown(), "second");
         assert_eq!(chat.shown_live().as_deref(), Some("second"));
+    }
+}
+
+/// TASK-511: `LxmfReceived` names the receive time its inbox row is stored
+/// under. The UI may get the event hours later (it is parked while the
+/// Activity is stopped), and it used to stamp the bubble and the chat's
+/// place with the hour it opened; the history shows the stored time.
+mod received_at_event_tests {
+    use super::{drain_inbound_spool_sync, emit_lxmf_or_apply_receipt, EventSink};
+    use crate::clock::Clock;
+    use crate::NodeEvent;
+    use min_identity::{Destination, PrivateIdentity, ADDRESS_LEN};
+    use min_packet::AnnouncePacket;
+    use min_path::PathTable;
+    use tokio::sync::mpsc;
+
+    const STORED_MS: u64 = 1_800_000_000_000;
+    /// The event is handed on eight hours after the row was written.
+    const LATER_MS: u64 = STORED_MS + 8 * 3_600_000;
+
+    fn received_at(ev: &NodeEvent) -> i64 {
+        match ev {
+            NodeEvent::LxmfReceived { received_at_ms, .. } => *received_at_ms,
+            other => panic!("expected LxmfReceived, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lxmf_received_carries_the_stored_receive_time() {
+        let alice = PrivateIdentity::generate();
+        let alice_lxmf = Destination::single_input(&alice.public(), "lxmf", &["delivery"]).unwrap();
+        let bob = PrivateIdentity::generate();
+        let bob_lxmf = Destination::single_input(&bob.public(), "lxmf", &["delivery"]).unwrap();
+        let mut table = PathTable::new();
+        table.record(
+            &AnnouncePacket::build(&alice, &alice_lxmf, crate::handlers::past_stamp(0x12), b""),
+            alice.public(),
+        );
+        let store = min_store::Store::open_in_memory().unwrap();
+
+        // A live receive: the row is written at STORED_MS, the event goes
+        // out on a clock eight hours on, so only the row can name STORED_MS.
+        let raw = min_lxmf::build_with_attachments(
+            &alice,
+            bob_lxmf.hash,
+            1_750_000_000.5,
+            b"live",
+            None,
+            None,
+            None,
+            &[],
+        );
+        let outcome = crate::handlers::ingest_link_lxmf(
+            Clock::virtual_paused(STORED_MS),
+            &raw,
+            &table,
+            Some(&store),
+            &bob,
+            true,
+            None,
+        )
+        .expect("verified and stored");
+        let (tx, mut rx) = mpsc::channel(8);
+        let sink = Some(EventSink::test(tx));
+        emit_lxmf_or_apply_receipt(
+            Clock::virtual_paused(LATER_MS),
+            &sink,
+            &store,
+            &bob,
+            outcome,
+        );
+        let live = received_at(&rx.try_recv().expect("the event goes out"));
+        let rows = store.inbox_list(10).unwrap();
+        assert_eq!(rows.len(), 1, "the live message is stored");
+        assert_eq!(rows[0].received_at_ms, STORED_MS as i64);
+        assert_eq!(
+            live, rows[0].received_at_ms,
+            "live: the event names the row's time"
+        );
+
+        // The drain of a locked store's spool: the row keeps the time the
+        // message came, and the event names that one too.
+        let spooled_at = STORED_MS as i64 + 60_000;
+        let rec = crate::spool::SpoolRecord {
+            source_hash: [0x33; ADDRESS_LEN],
+            title: None,
+            content: b"spooled".to_vec(),
+            received_at: spooled_at,
+            ttl_secs: None,
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp: 1_750_000_100.5,
+            image: None,
+            file: None,
+            msg_hash: Some([0x44; 16]),
+            file_ref: None,
+            voice: false,
+        };
+        let sealed = crate::spool::seal_to_self(&bob, &rec).unwrap();
+        store.spool_append(&sealed, rec.received_at).unwrap();
+        let events = drain_inbound_spool_sync(&store, &bob);
+        assert_eq!(events.len(), 1, "one spooled row, one event");
+        let drained = store
+            .inbox_list(10)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.content == b"spooled")
+            .expect("the drained row is stored");
+        assert_eq!(drained.received_at_ms, spooled_at);
+        assert_eq!(
+            received_at(&events[0]),
+            spooled_at,
+            "drain: the event names the row's time"
+        );
     }
 }

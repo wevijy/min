@@ -311,6 +311,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             voice,
             resource_rhash_hex,
             via_relay,
+            received_at_ms,
         } => NodeEvent::LxmfReceived {
             source_hash_hex: hex::encode(source_hash),
             timestamp_unix: timestamp,
@@ -329,6 +330,7 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             voice,
             resource_rhash_hex,
             via_relay,
+            received_at_ms,
         },
         CoreEvent::PeerConnected { addr } => NodeEvent::PeerConnected {
             addr: fmt_transport_addr(&addr),
@@ -435,12 +437,14 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             timestamp,
             content,
             relayed_from_hex,
+            received_at_ms,
         } => NodeEvent::ChannelPostReceived {
             roster_id_hex,
             source_hash_hex: hex::encode(source_hash),
             timestamp_unix: timestamp,
             content: String::from_utf8_lossy(&content).into_owned(),
             relayed_from_hex,
+            received_at_ms,
         },
         CoreEvent::EditApplied {
             peer_hash,

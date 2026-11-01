@@ -741,49 +741,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val list = msgMap.getOrPut(ev.sourceHashHex) { mutableListOf() }
                 // TASK-291: a parked event whose row the history already brought.
                 if (NodeStateReducer.holdsReceived(list, ev.timestampUnix)) return
-                list.add(
-                    ChatMsg(
-                        id = "rx-$now-${list.size}",
-                        mine = false,
-                        text = ev.content,
-                        timeMs = now,
-                        verified = ev.verified,
-                        // R3: quote from wire fields[0xFD]["min:reply"]
-                        // (R2 decode → FFI). Already ≤120 chars (Rust cap).
-                        replyQuote = ev.replyQuote,
-                        // TASK-433: the target, quoted from this device's copy.
-                        replyTo = ev.replyTo?.let {
-                            org.min.android.ui.chat.ReplyTarget(it.lxmfTimestampF64, it.mine)
-                        },
-                        // R4c: image from wire fields[0x06]
-                        // (R4b decode → FFI Attachment). name = type.
-                        imageBytes = ev.image?.bytes,
-                        imageType = ev.image?.name,
-                        // R4d: file from wire fields[0x05] (we take the first one;
-                        // the wire list is supported, UX — one file). TASK-468: a file
-                        // by reference is named by the event.
-                        fileName = ev.files.firstOrNull()?.name ?: ev.fileName,
-                        fileBytes = ev.files.firstOrNull()?.bytes,
-                        voice = ev.voice,
-                        fileIdHex = ev.fileIdHex,
-                        // MSGR-REACT (v9): sender-set wire-timestamp — UI
-                        // is needed as target_ts for react(). Identical to the
-                        // store.inbox.lxmf_timestamp_f64 (handlers write the
-                        // same ev.timestampUnix).
-                        lxmfTimestampF64 = ev.timestampUnix,
-                        // MSGR-ATTACH-progress receiver bar: the rhash is fetched
-                        // only for the Resource path (a large attachment). The UI
-                        // matches against `ui.receiveProgress[rhashHex]` to
-                        // draw the progress bar on a non-mine bubble.
-                        rhashHex = ev.resourceRhashHex,
-                        // UX-D-3: relayed path — the Bubble draws a
-                        // "↔↔" icon. Source = `DataPacket.hops > 0` on the
-                        // receive-side (opportunistic path).
-                        viaRelay = ev.viaRelay,
-                    ),
-                )
-                val prev = chatMap[ev.sourceHashHex]
-                chatMap[ev.sourceHashHex] = ChatPreview(
+                val msg = NodeStateReducer.receivedMessage(ev, now, list.size)
+                list.add(msg)
+                chatMap[ev.sourceHashHex] = NodeStateReducer.receivedPreview(
+                    prev = chatMap[ev.sourceHashHex],
+                    msg = msg,
                     peerHashHex = ev.sourceHashHex,
                     name = nameFor(ev.sourceHashHex),
                     lastText = chatPreviewText(
@@ -793,15 +755,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         voice = ev.voice,
                         labels = getApplication<Application>().previewLabels(),
                     ),
-                    lastMs = now,
                     // FT-net4 bug-4: a message into the OPEN chat is already read —
                     // do not accumulate unread (markRead only ran on entering the
                     // chat, and the counter in Chats hung until the chat was reopened).
-                    unread = if (ev.sourceHashHex == signals.activeChatPeer) {
-                        0
-                    } else {
-                        (prev?.unread ?: 0) + 1
-                    },
+                    open = ev.sourceHashHex == signals.activeChatPeer,
                 )
                 publish()
                 // TASK-418: read in the chat on screen ⇒ acknowledged now, not on the next open.

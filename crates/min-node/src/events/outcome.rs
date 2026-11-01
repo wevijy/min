@@ -358,6 +358,9 @@ pub struct LxmfOutcome {
     /// **The delivery acknowledgement must still be sent:** a sender cannot tell
     /// silence from loss and will keep retrying until the queue TTL.
     pub duplicate: bool,
+    /// TASK-511: Unix ms the inbox row of this message is stored under;
+    /// `None` when no row was written. `LxmfReceived` carries it.
+    pub received_at_ms: Option<i64>,
 }
 
 impl LxmfOutcome {
@@ -422,6 +425,7 @@ impl LxmfOutcome {
                 via_relay: false,
                 spooled_sender: None,
                 duplicate: false,
+                received_at_ms: None,
             }
         } else {
             Self {
@@ -477,6 +481,7 @@ impl LxmfOutcome {
                 via_relay: false,
                 spooled_sender: None,
                 duplicate: false,
+                received_at_ms: None,
             }
         }
     }

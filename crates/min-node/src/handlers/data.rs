@@ -259,12 +259,13 @@ pub fn handle_incoming_data_paired(
         return out;
     };
 
-    let (spooled, duplicate, file_id) = if verified {
+    let (spooled, duplicate, file_id, received_at_ms) = if verified {
         let StoreFate {
             spooled,
             duplicate,
             not_stored,
             file_id,
+            received_at_ms,
         } = store_verified_single(clock, me, store, background_delivery, &lxmf, &plaintext);
         // TASK-282: a DM nothing kept is neither proven nor shown. The proof
         // used to go out before the write, and a refused row reached the
@@ -279,9 +280,9 @@ pub fn handle_incoming_data_paired(
         // the write.
         push_delivery_proof(&mut out, packet_hash, me);
         nonce_tracker.mark_proven(&single_nonce);
-        (spooled, duplicate, file_id)
+        (spooled, duplicate, file_id, received_at_ms)
     } else {
-        (false, false, None)
+        (false, false, None, None)
     };
 
     // SEC-5: with verified=false the plaintext content does NOT go up
@@ -293,6 +294,7 @@ pub fn handle_incoming_data_paired(
     outcome.via_relay = data.hops > 0;
     outcome.duplicate = duplicate;
     outcome.file_id = file_id;
+    outcome.received_at_ms = received_at_ms;
     // FT-net4 bug-2/7: if it went into the spool (locked) — do NOT hand out
     // the live outcome, so node.rs does not emit LxmfReceived now (drain emits on unlock).
     // PROOFs (out.proofs) are already sent — the sender sees delivery, retransmit
@@ -586,6 +588,8 @@ pub(super) struct StoreFate {
     pub(super) not_stored: bool,
     /// TASK-332: the referenced file the inbox row names.
     pub(super) file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+    /// TASK-511: the time the inbox row is stored under; `None` if none was.
+    pub(super) received_at_ms: Option<i64>,
 }
 
 const _: () = assert!(min_lxmf::FILE_REF_ID_LEN == min_crypto::file_seal::FILE_ID_LEN);
@@ -700,6 +704,8 @@ fn store_verified_single(
     // TASK-282: the store refused the row and the spool did not take it.
     let mut not_stored = false;
     let mut file_id = None;
+    // TASK-511: the time the row went in under, for `LxmfReceived`.
+    let mut stored_at = None;
     // MSGR-READ/REACT: meta messages (empty content+title + either
     // min:read_to, or min:react_*) do NOT get into the inbox — node.rs
     // applies them to the outbox/inbox through its own dispatcher. The PROOF below
@@ -754,7 +760,7 @@ fn store_verified_single(
             );
             file_id = recorded;
             match inserted {
-                Ok(Some(_inbox_id)) => {}
+                Ok(Some(_inbox_id)) => stored_at = Some(received_at),
                 // PROP-NO-OFFLINE-FOR-ESTABLISHED-PEER: a copy already sits in the
                 // inbox. PROOF below goes out — and that is correct:
                 // silence on a duplicate would mean loss for the sender.
@@ -802,5 +808,6 @@ fn store_verified_single(
         duplicate,
         not_stored,
         file_id,
+        received_at_ms: stored_at,
     }
 }
