@@ -13,6 +13,40 @@ use crate::{ReactionSide, Result, Store};
 /// comparison never drops a row.
 pub(crate) const NEWEST: (i64, i64) = (i64::MAX, i64::MAX);
 
+/// TASK-508 (1): an inbox row is listed unless a tombstone names it. Such a
+/// row is a message erased while the store was locked, kept only until
+/// [`Store::erase_pending`] runs after the unlock.
+pub(crate) const INBOX_NOT_ERASED: &str = "NOT EXISTS (SELECT 1 FROM direct_tombstones t \
+     WHERE t.peer = inbox.from_hash AND t.mine = 0 AND t.lxmf_ts = inbox.lxmf_timestamp_f64)";
+
+/// The same for an outbox row.
+pub(crate) const OUTBOX_NOT_ERASED: &str = "NOT EXISTS (SELECT 1 FROM direct_tombstones t \
+     WHERE t.peer = outbox.dest_hash AND t.mine = 1 AND t.lxmf_ts = outbox.lxmf_timestamp_f64)";
+
+/// TASK-512: a filter on the ids of one side's rows (`mine`: the outbox)
+/// among the last `?2` messages of each chat, both sides counted together.
+///
+/// Why per chat: the list of chats takes each chat's last message from the
+/// history, and a chat shows both sides over one stretch of time. Two caps
+/// across all chats, one per side, broke both: a busy chat pushed another's
+/// incoming rows out while our older ones stayed, and a chat older than
+/// both caps was not listed at all.
+pub(crate) fn last_of_each_chat(mine: bool) -> String {
+    format!(
+        "id IN (SELECT id FROM ( \
+             SELECT side, id, ROW_NUMBER() OVER ( \
+                 PARTITION BY peer ORDER BY at_ms DESC, side DESC, id DESC) AS nth \
+             FROM ( \
+                 SELECT 0 AS side, id, from_hash AS peer, received_at_ms AS at_ms \
+                 FROM inbox WHERE {INBOX_NOT_ERASED} \
+                 UNION ALL \
+                 SELECT 1, id, dest_hash, created_at_ms FROM outbox \
+                 WHERE content IS NOT NULL AND {OUTBOX_NOT_ERASED})) \
+         WHERE side = {} AND nth <= ?2)",
+        u8::from(mine)
+    )
+}
+
 /// One incoming message as read back from the `inbox` table, with sealed
 /// columns already opened.
 #[derive(Debug, Clone)]
@@ -443,38 +477,63 @@ impl Store {
         self.inbox_list_inner(limit, false, before)
     }
 
+    /// TASK-512: the incoming rows among the last `per_chat` messages of
+    /// each chat, both sides counted together (see [`last_of_each_chat`]),
+    /// newest first and without the attachment bytes, as
+    /// [`Store::inbox_list_lite`]. The other half is
+    /// [`Store::outbox_list_lite_per_chat`].
+    pub fn inbox_list_lite_per_chat(&self, per_chat: usize) -> Result<Vec<InboxEntry>> {
+        // `LIMIT -1`: no cap on the list itself, the window caps each chat.
+        self.inbox_select(
+            false,
+            &last_of_each_chat(false),
+            params![-1_i64, per_chat as i64],
+        )
+    }
+
     fn inbox_list_inner(
         &self,
         limit: usize,
         load_bytes: bool,
         before: (i64, i64),
     ) -> Result<Vec<InboxEntry>> {
+        self.inbox_select(
+            load_bytes,
+            "(received_at_ms, id) < (?2, ?3)",
+            params![limit as i64, before.0, before.1],
+        )
+    }
+
+    /// The rows `filter` selects, at most `?1` of them, newest first. A row
+    /// whose erase waits for the unlock is not listed (TASK-508).
+    fn inbox_select(
+        &self,
+        load_bytes: bool,
+        filter: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<InboxEntry>> {
         // Blob columns (image_bytes/file_bytes) are selected ONLY with load_bytes
         // (last — the indices of the fixed columns do not depend on the mode).
         // Sizes via length() — cheap, without reading the blob into memory.
-        let sql = if load_bytes {
-            "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
-                    CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
-                    CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
-                    edit_content, edit_at_ms, deleted_at_ms, \
-                    CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms, image_bytes, file_bytes \
-             FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
-             ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
+        let blobs = if load_bytes {
+            ", image_bytes, file_bytes"
         } else {
+            ""
+        };
+        let sql = format!(
             "SELECT id, from_hash, title, content, received_at_ms, read, reply_quote, lxmf_timestamp_f64, \
                     CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, \
                     CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, \
                     edit_content, edit_at_ms, deleted_at_ms, \
                     CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), \
-                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms \
-             FROM inbox WHERE (received_at_ms, id) < (?2, ?3) \
+                    file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms{blobs} \
+             FROM inbox WHERE ({filter}) AND {INBOX_NOT_ERASED} \
              ORDER BY received_at_ms DESC, id DESC LIMIT ?1"
-        };
+        );
         let raw: Vec<RawInbox> = {
-            let mut stmt = self.conn.prepare(sql)?;
+            let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt
-                .query_map(params![limit as i64, before.0, before.1], |row| {
+                .query_map(args, |row| {
                     let from_blob: Vec<u8> = row.get(1)?;
                     let from_hash: [u8; ADDRESS_LEN] =
                         from_blob.try_into().map_err(|v: Vec<u8>| {
@@ -805,6 +864,68 @@ impl Store {
         )?;
         Ok(n as u64)
     }
+
+    /// TASK-508 (3): apply the peer's reaction `emoji` (`""` removes it) to
+    /// the message of the chat with `peer` stamped `target_ts_f64`: ours
+    /// first, then the peer's own (a self-react).
+    ///
+    /// The later change by its own stamp wins, not the later to arrive, as
+    /// edits since TASK-436: the pair channel and the storage node bring a
+    /// peer's reactions in any order. `stamp_ms` is the reaction's LXMF stamp
+    /// in milliseconds; it stays in `reaction_theirs_at_ms` after a removal
+    /// too, so an older reaction that arrives later is refused.
+    pub fn apply_their_reaction(
+        &self,
+        peer: [u8; ADDRESS_LEN],
+        target_ts_f64: f64,
+        emoji: &str,
+        stamp_ms: i64,
+    ) -> Result<TheirReaction> {
+        let sides = [
+            ("outbox", "dest_hash", cells::OUTBOX_REACTION_THEIRS),
+            ("inbox", "from_hash", cells::INBOX_REACTION_THEIRS),
+        ];
+        for (table, peer_col, cell) in sides {
+            let sealed = self.seal_text(cell, (!emoji.is_empty()).then_some(emoji))?;
+            // Table and column names come from the constant list above.
+            let applied = self.conn.execute(
+                &format!(
+                    "UPDATE {table} SET {} = ?3, reaction_theirs_at_ms = ?4 \
+                     WHERE {peer_col} = ?1 AND lxmf_timestamp_f64 = ?2 \
+                       AND (reaction_theirs_at_ms IS NULL OR reaction_theirs_at_ms < ?4)",
+                    cell.column
+                ),
+                params![&peer[..], target_ts_f64, sealed, stamp_ms],
+            )?;
+            if applied > 0 {
+                return Ok(TheirReaction::Applied(applied as u64));
+            }
+            let held: bool = self.conn.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM {table} \
+                     WHERE {peer_col} = ?1 AND lxmf_timestamp_f64 = ?2)"
+                ),
+                params![&peer[..], target_ts_f64],
+                |r| r.get(0),
+            )?;
+            if held {
+                return Ok(TheirReaction::Stale);
+            }
+        }
+        Ok(TheirReaction::NotFound)
+    }
+}
+
+/// TASK-508 (3): what became of a peer's reaction
+/// ([`Store::apply_their_reaction`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TheirReaction {
+    /// Applied to this many rows.
+    Applied(u64),
+    /// A later change by its stamp is already applied; nothing changed.
+    Stale,
+    /// No message of the chat carries the stamp it names.
+    NotFound,
 }
 
 #[cfg(test)]

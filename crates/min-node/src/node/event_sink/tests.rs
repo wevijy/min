@@ -635,3 +635,92 @@ fn pull_words_survive_a_full_droppable_band() {
     }
     assert_eq!(metrics.snapshot().dropped, 1, "no word was dropped");
 }
+
+/// The events that change what a chat shows. The UI applies each to its
+/// live list and does not read the history again, so a lost one leaves a
+/// deleted, edited or read message as it was until the app restarts.
+fn content_events() -> Vec<NodeEvent> {
+    let peer = [0x61; ADDRESS_LEN];
+    vec![
+        NodeEvent::LxmfReceived {
+            source_hash: peer,
+            timestamp: 1.0,
+            title: Vec::new(),
+            content: b"hi".to_vec(),
+            verified: true,
+            reply_quote: None,
+            reply_to: None,
+            image: None,
+            files: Vec::new(),
+            file_id: None,
+            file_name: None,
+            voice: false,
+            resource_rhash_hex: None,
+            via_relay: false,
+            received_at_ms: 1_000,
+        },
+        NodeEvent::EditApplied {
+            peer_hash: peer,
+            target_ts_f64: 1.0,
+            new_content: b"edited".to_vec(),
+            edit_at_ms: 2_000,
+            count: 1,
+        },
+        NodeEvent::ReactionApplied {
+            peer_hash: peer,
+            target_ts_f64: 1.0,
+            emoji: "+".into(),
+            side: min_store::ReactionSide::Theirs,
+            count: 1,
+        },
+        NodeEvent::ReadReceiptApplied {
+            peer_hash: peer,
+            read_to_f64: 1.0,
+            count: 1,
+        },
+        NodeEvent::DeleteApplied {
+            peer_hash: peer,
+            target_ts_f64: 1.0,
+            deleted_at_ms: 3_000,
+            count: 1,
+            mine: false,
+        },
+    ]
+}
+
+/// TASK-508 (2), the Rust half: announces fill the droppable lane (the
+/// network sets their pace), then a message arrives with its edit, reaction,
+/// read receipt and deletion. All of them reach the consumer, and in the
+/// order they were told: an edit applied before its message finds nothing.
+#[test]
+fn content_events_survive_a_full_droppable_band() {
+    let (events_tx, mut events_rx) = mpsc::channel::<NodeEvent>(PROD_EVENTS_BUFFER);
+    let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
+    let metrics = Arc::new(Metrics::default());
+    let sink = Some(EventSink::new(events_tx, receipts_tx).with_metrics(Arc::clone(&metrics)));
+    for i in 0..=PROD_EVENTS_BUFFER {
+        emit(&sink, announce(i as u8));
+    }
+    assert_eq!(
+        metrics.snapshot().dropped,
+        1,
+        "execution proof: the band is full before the episode"
+    );
+
+    let told: Vec<&'static str> = content_events().iter().map(|ev| event_band(ev).1).collect();
+    for ev in content_events() {
+        emit(&sink, ev);
+    }
+    // Drained as the FFI drains: the reliable lane first.
+    let arrived: Vec<&'static str> = std::iter::from_fn(|| receipts_rx.try_recv().ok())
+        .chain(std::iter::from_fn(|| events_rx.try_recv().ok()))
+        .map(|ev| event_band(&ev).1)
+        .filter(|kind| told.contains(kind))
+        .collect();
+    assert_eq!(arrived, told, "content events lost or reordered");
+    assert_eq!(
+        metrics.snapshot().dropped,
+        1,
+        "no content event was dropped"
+    );
+}

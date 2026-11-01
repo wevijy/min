@@ -85,7 +85,8 @@ class MinService : Service() {
     // GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND (the Kotlin half): previously here
     // stood a bare MutableSharedFlow(replay = 0) — without a subscriber, emits silently
     // were lost, and there is no subscriber for the whole time the Activity is in onStop.
-    private val eventFanout = EventFanout(EVENT_BACKLOG_CAPACITY, ::parkingKeyOf)
+    private val eventFanout =
+        EventFanout(EVENT_BACKLOG_CAPACITY, ::parkingKeyOf, ::expendableWhenParked)
     private val events = eventFanout.flow
 
     // NET-RENDEZVOUS item 3: a fail-closed refusal from start_combined (for example
@@ -1380,6 +1381,8 @@ class MinService : Service() {
  * The queue is bounded by [backlogCapacity] with eviction of the OLDEST item:
  * unbounded parking in the FGS means growth over a day in the background. How many were dropped
  * is counted by [dropped]: a silent zero is indistinguishable from "nothing was lost".
+ * TASK-508 (2): the oldest [expendable] item goes first, and the oldest of all only
+ * when none is parked, so announces from the network do not evict a message or its edit.
  *
  * An event with the key [coalesceKey] replaces the parked one with the same key and
  * goes to the end (TASK-241): so a flow that a peer sends without end holds
@@ -1392,6 +1395,7 @@ class MinService : Service() {
 internal class EventFanout<T>(
     private val backlogCapacity: Int,
     private val coalesceKey: (T) -> Any? = { null },
+    private val expendable: (T) -> Boolean = { false },
 ) {
 
     // The live buffer and the parking are about the same thing — "how many events we keep",
@@ -1415,7 +1419,7 @@ internal class EventFanout<T>(
         parkedLock.withLock {
             coalesceKey(event)?.let { key -> parked.removeAll { coalesceKey(it) == key } }
             if (parked.size >= backlogCapacity) {
-                parked.removeFirst()
+                parked.removeAt(parked.indexOfFirst(expendable).coerceAtLeast(0))
                 dropped++
             }
             parked.addLast(event)
@@ -1450,6 +1454,24 @@ internal fun parkingKeyOf(event: NodeEvent): Any? = when (event) {
     is NodeEvent.GroupInviteOffered -> NodeEvent.GroupInviteOffered::class to event.senderHex
     is NodeEvent.DiagPairRequested -> NodeEvent.DiagPairRequested::class
     else -> null
+}
+
+/**
+ * TASK-508 (2): the node events the parking gives up first when it is full.
+ * Each is repeated or superseded by the next of its kind: a node announces
+ * again, typing and progress are redrawn. The rest change what the UI shows
+ * and nothing tells it again: a message, its edit, deletion, reaction and ✓✓
+ * are applied to the live list, and the history is not read again.
+ */
+internal fun expendableWhenParked(event: NodeEvent): Boolean = when (event) {
+    is NodeEvent.AnnounceReceived,
+    is NodeEvent.PropagationNodeAnnounced,
+    is NodeEvent.TypingReceived,
+    is NodeEvent.ResourceSendProgress,
+    is NodeEvent.ResourceReceiveProgress,
+    is NodeEvent.FilePeerProgress,
+    -> true
+    else -> false
 }
 
 /**

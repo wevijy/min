@@ -1022,7 +1022,7 @@ mod node_helper_tests {
         use std::sync::Arc;
         use tokio::sync::mpsc;
 
-        // The events lane has capacity=1 ⇒ the second LxmfReceived will overflow it (dropped).
+        // The events lane has capacity=1 ⇒ the second droppable event overflows it (dropped).
         let (events_tx, _events_rx) = mpsc::channel::<NodeEvent>(1);
         let (receipts_tx, _receipts_rx) = mpsc::unbounded_channel::<NodeEvent>();
         let metrics = Arc::new(Metrics::default());
@@ -1068,9 +1068,18 @@ mod node_helper_tests {
                 status: SendStatus::Queued,
             },
         );
-        // The first rx fits, the second overflows the events lane.
+        // TASK-508: rx rides the reliable lane too; a droppable event
+        // overflows the events lane instead: the first fits, the second not.
         emit(&sink, rx_event());
         emit(&sink, rx_event());
+        for _ in 0..2 {
+            emit(
+                &sink,
+                NodeEvent::TypingReceived {
+                    peer_hash: [0x33; ADDRESS_LEN],
+                },
+            );
+        }
 
         let m = metrics.snapshot();
         assert_eq!(m.rx, 2, "both LxmfReceived count as rx (before try_send)");
@@ -1078,7 +1087,7 @@ mod node_helper_tests {
         assert_eq!(m.spooled, 1, "BackgroundMessageSpooled = spooled");
         assert_eq!(
             m.dropped, 1,
-            "the second rx overflowed the bounded events lane"
+            "the second droppable event overflowed the bounded events lane"
         );
     }
 
@@ -2000,7 +2009,12 @@ mod node_helper_tests {
         assert_eq!(foreign.file_got, Some(file_id));
         emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, foreign);
         assert!(!store.file_acked(&file_id).unwrap(), "still pinned");
-        assert!(receipts_rx.try_recv().is_err(), "no event");
+        // TASK-508: the stripped receipt goes on as an empty message, and
+        // `LxmfReceived` rides the reliable lane now; it is not the subject.
+        let told: Vec<NodeEvent> = std::iter::from_fn(|| receipts_rx.try_recv().ok())
+            .filter(|ev| !matches!(ev, NodeEvent::LxmfReceived { .. }))
+            .collect();
+        assert!(told.is_empty(), "no event: {told:?}");
 
         let genuine = LxmfOutcome::from_parsed(receipt(&recipient), true);
         emit_lxmf_or_apply_receipt(Clock::real(), &sink, &store, &me, genuine);

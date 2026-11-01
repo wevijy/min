@@ -11,6 +11,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
 import uniffi.min_ffi.NodeEvent
+import uniffi.min_ffi.PeerLink
+import uniffi.min_ffi.ReactionSide
 
 /**
  * `GROUP-ROSTER-MIRROR-DRIFTS-ON-BACKGROUND`, the Kotlin half. The activity in
@@ -104,7 +106,7 @@ class EventFanoutTest {
     /** An event with a parking key replaces the parked one of that key. */
     @Test
     fun aKeyedEventReplacesTheParkedOneOfItsKey() = runTest {
-        val fanout = EventFanout<Int>(backlogCapacity = 4) { if (it >= 10) it % 10 else null }
+        val fanout = EventFanout<Int>(backlogCapacity = 4, coalesceKey = { if (it >= 10) it % 10 else null })
         listOf(1, 11, 2, 21, 31, 12).forEach { fanout.emit(it) }
 
         val seen = mutableListOf<Int>()
@@ -174,6 +176,76 @@ class EventFanoutTest {
         assertSame(added, seen[0])
         assertSame(last, seen[1])
         assertEquals("nothing evicted", 0, fanout.dropped)
+        job.cancel()
+    }
+
+    /**
+     * TASK-508 (2): an hour in the background, a message with its edit, ✓✓,
+     * reaction and deletion, then more announces than the parking holds
+     * (the network sets their pace, and each names another node). The UI
+     * applies the content events to its live list and does not read the
+     * history again, so they must outlive the announces; an announce is
+     * repeated by its node. The positive control: announces were evicted.
+     */
+    @Test
+    fun content_events_survive_a_full_parking() = runTest {
+        val fanout = EventFanout(
+            MinService.EVENT_BACKLOG_CAPACITY,
+            ::parkingKeyOf,
+            ::expendableWhenParked,
+        )
+        val peer = "aa"
+        val content = listOf(
+            NodeEvent.LxmfReceived(
+                sourceHashHex = peer,
+                timestampUnix = 1.0,
+                title = "",
+                content = "hi",
+                verified = true,
+                replyQuote = null,
+                replyTo = null,
+                image = null,
+                files = emptyList(),
+                resourceRhashHex = null,
+                viaRelay = false,
+                fileIdHex = null,
+                fileName = null,
+                voice = false,
+                receivedAtMs = 1L,
+            ),
+            NodeEvent.EditApplied(peer, 1.0, "edited", 2L, 1uL),
+            NodeEvent.ReadReceiptApplied(peer, 1.0, 1uL),
+            NodeEvent.ReactionApplied(peer, 1.0, "+", ReactionSide.THEIRS, 1uL),
+            NodeEvent.DeleteApplied(peer, 1.0, 3L, 1uL, false),
+        )
+        content.forEach { fanout.emit(it) }
+        val flood = 2 * MinService.EVENT_BACKLOG_CAPACITY
+        repeat(flood) { i ->
+            fanout.emit(
+                NodeEvent.AnnounceReceived(
+                    destinationHashHex = "%048x".format(i),
+                    identityHashHex = null,
+                    appData = "node-$i",
+                    statusText = "",
+                    endpoint = null,
+                    hops = 1u,
+                    heardFrom = "tcp://192.0.2.1:4242",
+                    link = PeerLink.TCP,
+                ),
+            )
+        }
+
+        val seen = mutableListOf<NodeEvent>()
+        val job = launch { fanout.flow.toList(seen) }
+        yield()
+
+        assertEquals(
+            "execution proof: announces overflowed the parking",
+            flood + content.size - MinService.EVENT_BACKLOG_CAPACITY,
+            fanout.dropped,
+        )
+        assertEquals("content events, in their order", content, seen.filter { it !is NodeEvent.AnnounceReceived })
+        assertEquals("the parking stayed full", MinService.EVENT_BACKLOG_CAPACITY, seen.size)
         job.cancel()
     }
 }

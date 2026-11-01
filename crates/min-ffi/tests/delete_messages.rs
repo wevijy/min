@@ -169,3 +169,67 @@ fn a_group_message_is_deleted_for_me_by_its_row_id() {
     assert_eq!(occurrences(&dir, marker), 0);
     assert_eq!(insert(), None, "a catch-up copy stays out");
 }
+
+/// TASK-508 (1): a delete that comes while the store is locked leaves a
+/// pending tombstone and keeps the row until `erase_pending` runs after the
+/// spool drains. Between the unlock and that run the history must not show
+/// the message again, on either side of the chat.
+#[test]
+fn history_hides_a_pending_erase() {
+    let (api, dir) = api_with_identity("pending");
+    assert!(receive(&dir, b"theirs, erased while locked").is_some());
+    let sent_ts = TS + 1.0;
+    store(&dir)
+        .outbox_insert_full(min_store::outbox::OutboxInsertFull {
+            send_id: "s-pending",
+            dest_hash: PEER,
+            payload: b"wire",
+            payload_kind: min_store::outbox::PayloadKind::SignedLxmf,
+            title: None,
+            content: b"ours, erased while locked",
+            now_ms: 2_000,
+            expires_at_ms: None,
+            reply_quote: None,
+            reply_to: None,
+            lxmf_timestamp_f64: Some(sent_ts),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            file_id: None,
+            voice: false,
+        })
+        .unwrap();
+    assert_eq!(
+        api.history("alice".to_string(), 50).unwrap().len(),
+        2,
+        "control: both rows are shown before the delete"
+    );
+
+    let mut locked = store(&dir);
+    locked.lock();
+    for target in [
+        min_store::erase::ChatMessage::ReceivedAt(TS),
+        min_store::erase::ChatMessage::SentAt(sent_ts),
+    ] {
+        let out = locked.erase_direct(PEER, &target, false, 3_000).unwrap();
+        assert!(out.pending, "control: a locked store only tombstones");
+    }
+    drop(locked);
+    let unlocked = store(&dir);
+    assert!(
+        unlocked.inbox_get_attachment(PEER, TS).unwrap().is_some()
+            && unlocked
+                .outbox_get_by_send_id("s-pending")
+                .unwrap()
+                .is_some(),
+        "control: both rows wait for erase_pending"
+    );
+
+    let shown = api.history("alice".to_string(), 50).unwrap();
+    assert!(
+        shown.is_empty(),
+        "a message erased under the lock came back: {:?}",
+        shown.iter().map(|i| (&i.text, i.mine)).collect::<Vec<_>>()
+    );
+}
