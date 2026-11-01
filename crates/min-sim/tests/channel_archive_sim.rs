@@ -432,9 +432,16 @@ async fn an_empty_archive_lists_no_channel() {
 /// stamp off itself answers at once.
 ///
 /// Virtual time stands still while a blocking task runs (tokio inhibits
-/// auto-advance), so the wall clock is the only instrument. A stamp that
-/// happened to be found fast says nothing either way: such an attempt is
-/// discarded and the arm retries with the next post, up to
+/// auto-advance), so the wall clock is the only instrument, and it is the
+/// machine's: under load the probe itself slows down (TASK-529: 222 ms at
+/// load average 82, against a stamp found in under four times that). So
+/// the probe is weighed against the same publish timed just before it, with
+/// no stamp in flight (`baseline`): an attempt is a measurement only when
+/// the stamp took at least [`STALL_BASELINES`] baselines, and then the probe
+/// must come in under half the verdict. A loop that awaits the stamp answers
+/// at nearly the verdict; one that does not, at about the baseline. A stamp
+/// that happened to be found fast says nothing either way: such an attempt
+/// is discarded and the arm retries with the next post, up to
 /// [`STALL_ATTEMPTS`] times.
 #[tokio::test(start_paused = true)]
 #[allow(clippy::print_stdout)]
@@ -448,7 +455,9 @@ async fn the_node_answers_while_an_archive_stamp_is_worked() {
     let a = &mut nodes[0];
     let mut measured = Vec::new();
     for attempt in 0..STALL_ATTEMPTS {
+        let baseline_started = std::time::Instant::now();
         let post = publish(a, channel, &key, &body(2 * attempt)).await;
+        let baseline = baseline_started.elapsed();
         let started = std::time::Instant::now();
         a.cmd_tx
             .send(NodeCommand::ArchiveChannelPost {
@@ -484,20 +493,27 @@ async fn the_node_answers_while_an_archive_stamp_is_worked() {
             }
         }
         let (probe, verdict) = (probe.unwrap(), verdict.unwrap());
-        println!("TASK-279 attempt {attempt}: probe {probe:?}, archive verdict {verdict:?}");
-        measured.push((probe, verdict));
-        if verdict < STALL_FLOOR {
+        println!(
+            "TASK-279 attempt {attempt}: baseline {baseline:?}, probe {probe:?}, \
+             archive verdict {verdict:?}"
+        );
+        measured.push((baseline, probe, verdict));
+        if verdict < STALL_FLOOR.max(baseline * STALL_BASELINES) {
             continue;
         }
         assert!(
-            probe * 4 < verdict,
-            "the node answered the probe only {probe:?} after it was sent, the stamp took \
-             {verdict:?}: the loop waited for the stamp"
+            probe * 2 < verdict,
+            "the node answered the probe only {probe:?} after it was sent (a publish \
+             without a stamp took {baseline:?}), the stamp took {verdict:?}: the loop \
+             waited for the stamp"
         );
         shutdown(nodes).await;
         return;
     }
-    panic!("inconclusive: every stamp was found under {STALL_FLOOR:?}: {measured:?}");
+    panic!(
+        "inconclusive: every stamp was found under {STALL_FLOOR:?} or {STALL_BASELINES} \
+         baselines: {measured:?}"
+    );
 }
 
 /// Price of the archive stamp in the TASK-279 arm: seconds of work on one
@@ -506,6 +522,10 @@ const STALL_STAMP_COST: u32 = 15;
 /// A verdict faster than this means the stamp was found by luck: the attempt
 /// is not a measurement.
 const STALL_FLOOR: Duration = Duration::from_millis(300);
+/// A verdict under this many baselines (the same publish with no stamp in
+/// flight, timed just before) is not a measurement either: on a loaded
+/// machine the probe is that slow by itself.
+const STALL_BASELINES: u32 = 4;
 /// Attempts of the TASK-279 arm. The search for a stamp is geometric, so one
 /// attempt falls under the floor with probability about 1 - e^(-floor/mean);
 /// three make an inconclusive run rare.

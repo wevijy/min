@@ -483,7 +483,8 @@ pub enum NodeEvent {
         emoji: String,
         /// Whose reaction it is: ours or the peer's.
         side: ReactionSide,
-        /// Number of rows updated; 0 means the target was not found.
+        /// Number of rows updated; 0 means the target was not found. Only
+        /// our own reaction is told with 0: the peer's is not (TASK-532).
         count: u64,
     },
     /// MSGR-TYPING (meta-LXMF): the peer sent a typing marker. The UI should

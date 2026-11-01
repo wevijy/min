@@ -54,8 +54,9 @@ const PAST_DEADLINE: Duration =
 /// paused current-thread runtime (`start_paused`), where a node on the real
 /// clock would still wait out `LINK_PQ_UPGRADE_DEADLINE` on the wall; on
 /// virtual time the deadline passes as soon as both nodes are idle. The
-/// budget-window arms (N9, N27) run paused too: on the wall a loaded machine
-/// stretched their flood past `LINK_PQ_ANON_BUDGET_WINDOW` (TASK-183). Every
+/// budget-window arms (N9, N14, N15, N27) run paused too: on the wall a
+/// loaded machine stretched their flood past `LINK_PQ_ANON_BUDGET_WINDOW`
+/// (TASK-183, TASK-523, TASK-529). Every
 /// other scene here is multi-thread and keeps the real clock.
 fn scene_clock() -> min_node::Clock {
     match tokio::runtime::Handle::current().runtime_flavor() {
@@ -2984,7 +2985,7 @@ async fn fire_own(attempt: &mut Attempt, node: &Node, frames: &mut Frames) -> An
 /// N14: the peer's budget is its own. The neighbour's anonymous quota is
 /// spent, a peer with a verifiable claim still upgrades, and the next
 /// anonymous attempt is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n14_peer_budget_is_not_the_anonymous_one() {
     let p = Client::new();
     let anon = Client::new();
@@ -2997,7 +2998,7 @@ async fn n14_peer_budget_is_not_the_anonymous_one() {
     }
     let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
     let mut extra = prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await;
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     for attempt in flood.iter_mut() {
         assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
     }
@@ -3025,7 +3026,7 @@ async fn n14_peer_budget_is_not_the_anonymous_one() {
 
 /// N14 control: one shared budget (`separate_peer_budget = false`) spends
 /// the peer's upgrade on the anonymous quota, and it is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n14_control_shared_budget_refuses_the_peer() {
     let p = Client::new();
     let anon = Client::new();
@@ -3045,7 +3046,7 @@ async fn n14_control_shared_budget_refuses_the_peer() {
         flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
     }
     let mut peer = prepare_attempt(&r, &mut frames, &p, true, addr(0x21)).await;
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     for attempt in flood.iter_mut() {
         assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
     }
@@ -3067,7 +3068,7 @@ async fn n14_control_shared_budget_refuses_the_peer() {
 /// It is `claim_bad`, it is answered all the same (revision 6: the refusal
 /// waits for M3), and it pays the anonymous budget — the eighth attempt of
 /// the window.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n15_forged_claim_is_bad_and_pays_the_anonymous_budget() {
     let p = Client::new();
     let x = Client::new();
@@ -3083,7 +3084,7 @@ async fn n15_forged_claim_is_bad_and_pays_the_anonymous_budget() {
     let mut extra = prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await;
     let mut m1 = forged.resp.m1().to_vec();
     m1[lu::M1_LEN..lu::M1_LEN + ADDRESS_LEN].copy_from_slice(&p.propagation.hash);
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     for attempt in flood.iter_mut() {
         assert_eq!(fire_own(attempt, &r, &mut frames).await, Answer::Responded);
     }
@@ -3107,7 +3108,7 @@ async fn n15_forged_claim_is_bad_and_pays_the_anonymous_budget() {
 
 /// N15 control: P's own claim is verified, pays the peer budget, and the
 /// whole anonymous quota still fits after it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn n15_control_true_claim_pays_the_peer_budget() {
     let p = Client::new();
     let anon = Client::new();
@@ -3119,7 +3120,7 @@ async fn n15_control_true_claim_pays_the_peer_budget() {
     for _ in 0..quota {
         flood.push(prepare_attempt(&r, &mut frames, &anon, false, addr(0x21)).await);
     }
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     assert_eq!(
         fire_own(&mut peer, &r, &mut frames).await,
         Answer::Responded
