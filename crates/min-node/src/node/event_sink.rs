@@ -1132,6 +1132,10 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::BackgroundMessageSpooled { .. } => (Band::Reliable, "BackgroundMessageSpooled"),
         NodeEvent::SessionDesyncDetected { .. } => (Band::Reliable, "SessionDesyncDetected"),
         NodeEvent::ScreenPolicyReceived { .. } => (Band::Reliable, "ScreenPolicyReceived"),
+        // TASK-520: told once, and a loss leaves the expired text in the
+        // notification. At most one per stored received message, fired by
+        // the local sweep — no more than `BackgroundMessageSpooled` above.
+        NodeEvent::MessageExpired { .. } => (Band::Reliable, "MessageExpired"),
         NodeEvent::RosterRemovedSelf { .. } => (Band::Reliable, "RosterRemovedSelf"),
         // Reliable: the event is the only carrier of the invite. The store is
         // not mutated before an explicit accept, so a dropped event could only
@@ -1184,7 +1188,6 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ChannelPostReceived { .. } => (Band::Droppable, "ChannelPostReceived"),
         NodeEvent::EditApplied { .. } => (Band::Droppable, "EditApplied"),
         NodeEvent::DeleteApplied { .. } => (Band::Droppable, "DeleteApplied"),
-        NodeEvent::MessageExpired { .. } => (Band::Droppable, "MessageExpired"),
         NodeEvent::PeerConnected { .. } => (Band::Droppable, "PeerConnected"),
         NodeEvent::PeerDisconnected { .. } => (Band::Droppable, "PeerDisconnected"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),

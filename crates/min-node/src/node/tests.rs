@@ -4742,6 +4742,34 @@ mod receipt_lane_tests {
         ));
     }
 
+    /// TASK-520: the expiry of a disappearing message is told once; lost on
+    /// a full events lane, its text would stay in the notification for good.
+    #[tokio::test]
+    async fn an_expiry_survives_a_full_events_lane() {
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(1);
+        let (rtx, mut rrx) = mpsc::unbounded_channel::<NodeEvent>();
+        etx.try_send(NodeEvent::SendReceipt {
+            send_id: "filler".into(),
+            status: SendStatus::Queued,
+        })
+        .unwrap();
+        let sink = Some(EventSink::new(etx, rtx));
+        emit(
+            &sink,
+            NodeEvent::MessageExpired {
+                peer_hash: [7u8; ADDRESS_LEN],
+                target_ts_f64: 5.0,
+            },
+        );
+        assert!(
+            matches!(
+                rrx.try_recv(),
+                Ok(NodeEvent::MessageExpired { target_ts_f64, .. }) if target_ts_f64 == 5.0
+            ),
+            "the expiry went to the receipts lane"
+        );
+    }
+
     /// Fallback: `EventSink::test` (receipts == None) ⇒ reliable events
     /// fall into the events lane (the existing tests observe one channel).
     #[tokio::test]

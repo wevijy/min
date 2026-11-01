@@ -22,31 +22,33 @@ pub(super) fn on_path_gc(clock: Clock, path_ttl: Duration, state: &mut NodeLoopS
 /// `ephemeral_tick`: purges expired disappearing messages.
 ///
 /// TASK-520: each received one the sweep erased is announced
-/// (`MessageExpired`), so the UI takes its text out of the notification.
-/// The list is read before the sweep and told only once it committed.
+/// (`MessageExpired`, reliable lane), so the UI takes its text out of the
+/// notification. The list comes from the sweep's own transaction: a failed
+/// sweep erases nothing and the next tick tells them.
 pub(super) fn on_ephemeral(clock: Clock, tx: &Option<EventSink>, state: &mut NodeLoopState) {
-    let now = clock.unix_ms_i64();
-    let expired = state.store.expired_received(now).unwrap_or_else(|e| {
-        warn!(error = %e, "ephemeral: reading the expired messages failed");
-        Vec::new()
-    });
-    match state.store.purge_expired(now) {
-        Ok(n) if n > 0 => {
+    match state.store.purge_expired_received(clock.unix_ms_i64()) {
+        Ok((n, expired)) if n > 0 => {
             tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep");
-            for (peer_hash, target_ts_f64) in expired {
-                emit(
-                    tx,
-                    NodeEvent::MessageExpired {
-                        peer_hash,
-                        target_ts_f64,
-                    },
-                );
-            }
+            announce_expired(tx, expired);
         }
         Ok(_) => {}
         Err(e) => warn!(error = %e, "ephemeral purge failed"),
     }
     held_edits_gc(clock, state);
+}
+
+/// TASK-520: one `MessageExpired` per received message an ephemeral sweep
+/// erased — by the tick and by the on-open sweep.
+pub(super) fn announce_expired(tx: &Option<EventSink>, expired: Vec<([u8; ADDRESS_LEN], f64)>) {
+    for (peer_hash, target_ts_f64) in expired {
+        emit(
+            tx,
+            NodeEvent::MessageExpired {
+                peer_hash,
+                target_ts_f64,
+            },
+        );
+    }
 }
 
 /// TASK-436: edits held for messages that did not come, past their time or
