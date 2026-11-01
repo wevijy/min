@@ -50,6 +50,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
+import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.media3.ui.compose.state.PlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberProgressStateWithTickInterval
@@ -118,7 +119,14 @@ fun VideoPlayerDialog(
                 .background(ViewerGround)
                 .pointerInput(panels) { detectTapGestures(onTap = { panels.tap() }) },
         ) {
-            ContentFrame(player, Modifier.fillMaxSize().align(Alignment.Center))
+            // TASK-444: a TextureView, drawn inside the dialog's window. A
+            // SurfaceView punches through it, and on the Redmi (Android 11)
+            // the chat under the player showed around the video.
+            ContentFrame(
+                player,
+                Modifier.fillMaxSize().align(Alignment.Center),
+                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+            )
             val enter = fadeIn(MinMotion.state())
             val exit = fadeOut(MinMotion.state())
             AnimatedVisibility(panels.shown, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.ui.chat
 
+import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -104,6 +108,42 @@ class ViewerSystemBarsTest {
             handle.release()
         }
     }
+
+    /**
+     * TASK-444, field 2026-11-01 (Redmi, Android 11): a SurfaceView punches
+     * through the player's dialog window, so the chat under it showed around
+     * the video in portrait and landscape. The video goes through a
+     * TextureView, drawn inside the window like the picture viewer's image.
+     * Counter: every view of the dialog window is walked; the TextureView
+     * count is the live control that the walk reaches the player's surface.
+     */
+    @Test
+    fun the_video_player_draws_through_a_texture_view_not_a_surface_view() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val video = PlayableVideo("ab".repeat(16), "video/mp4", 4_096) { _, len -> ByteArray(len) }
+        val handle = ExoVideoHandle(ctx, video)
+        try {
+            val open = OpenVideo(video, MediaOrigin("Alexandra", 0L, ""), handle)
+            compose.setContent {
+                MinTheme { VideoPlayerDialog(open, onClose = {}, onUnplayable = {}, onShare = {}, onSave = {}) }
+            }
+            compose.waitForIdle()
+            val views = allViews(dialogWindow().decorView)
+            assertEquals(
+                "surfaces in the player window (of ${views.size} views)",
+                mapOf("surface" to 0, "texture" to 1),
+                mapOf(
+                    "surface" to views.count { it is SurfaceView },
+                    "texture" to views.count { it is TextureView },
+                ),
+            )
+        } finally {
+            handle.release()
+        }
+    }
+
+    private fun allViews(root: View): List<View> =
+        listOf(root) + ((root as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { allViews(g.getChildAt(it)) } } ?: emptyList())
 
     @Test
     fun control_a_plain_dialog_keeps_its_bars() {
