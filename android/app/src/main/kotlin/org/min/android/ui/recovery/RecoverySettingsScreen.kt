@@ -81,7 +81,11 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             // TASK-522: a failure comes back as a notice for the dialog, not
             // as an exception out of this scope.
             val sealed = withContext(Dispatchers.IO) {
-                sealCurrentDek(password, load = { IdentityDek.load(ctx) }, wrap = app.nodeRepository::recoveryWrapDek)
+                sealCurrentDek(
+                    password,
+                    load = { IdentityDek.load(ctx) },
+                    wrap = { dek, pw -> app.nodeRepository.recoveryWrapDek(dek, pw) },
+                )
             }
             val blob = when (sealed) {
                 is RecoveryWrap.Sealed -> sealed.blob
