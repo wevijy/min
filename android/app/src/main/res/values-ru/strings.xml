@@ -216,10 +216,10 @@
     <string name="net_node_scan_prompt">Наведите на QR-код узла</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_add_cancel">Отмена</string>
-    <string name="net_node_delete_title">Удалить сервер?</string>
-    <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот сервер продолжит работать — отозвать её нельзя.</string>
+    <string name="net_node_delete_title">Удалить узел?</string>
+    <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот узел продолжит работать — отозвать её нельзя.</string>
     <string name="net_node_delete_confirm">Удалить</string>
-    <string name="net_node_delete_cd">Удалить сервер</string>
+    <string name="net_node_delete_cd">Удалить узел</string>
     <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте адрес узла (32 знака: 0–9, a–f) или оставьте пустым.</string>
     <string name="net_prop_save">Сохранить</string>
     <string name="net_prop_invalid">Нужно 32 знака: цифры 0–9 и буквы a–f</string>

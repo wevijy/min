@@ -216,10 +216,10 @@
     <string name="net_node_scan_prompt">Point at the node\'s QR code</string>
     <string name="net_add_confirm">Add</string>
     <string name="net_add_cancel">Cancel</string>
-    <string name="net_node_delete_title">Remove server?</string>
-    <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this server keeps working — it cannot be revoked.</string>
+    <string name="net_node_delete_title">Remove node?</string>
+    <string name="net_node_delete_body">You will stop communicating through it. Other people\'s link to this node keeps working — it cannot be revoked.</string>
     <string name="net_node_delete_confirm">Remove</string>
-    <string name="net_node_delete_cd">Remove server</string>
+    <string name="net_node_delete_cd">Remove node</string>
     <string name="net_prop_body">Holds messages while the recipient is offline and delivers them later. Paste the node address (32 characters: 0–9, a–f) or leave empty.</string>
     <string name="net_prop_save">Save</string>
     <string name="net_prop_invalid">Need 32 characters: digits 0–9 and letters a–f</string>
