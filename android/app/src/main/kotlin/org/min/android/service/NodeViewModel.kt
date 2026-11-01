@@ -7,6 +7,7 @@ import androidx.annotation.StringRes
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -165,8 +166,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var postBindReloadDone = false
 
-    /** TASK-536: [MinBinder.contentLost] at the model's last look; `null` before the first. */
-    private var seenContentLost: Int? = null
+    /** TASK-544: the last full history read ([loadHistory] of every chat), which a first-look reread waits for. */
+    private var historyLoad: Job? = null
+
+    /** TASK-536 / TASK-544: the looks at [MinBinder.contentLost]. */
+    private val contentLoss = ContentLossLooks(viewModelScope, { historyLoad }, ::rereadAfterLoss)
 
     /**
      * UX-unified: Telegram-style single feed — 1:1 chats + MLS groups +
@@ -249,10 +253,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             AppContainer.binder.collectLatest { binder ->
                 if (binder == null) return@collectLatest
-                binder.contentLost.collect { lost ->
-                    if (contentLostSince(seenContentLost, lost)) rereadAfterLoss()
-                    seenContentLost = lost
-                }
+                binder.contentLost.collect(contentLoss::look)
             }
         }
         // Unit 11: pins are read as ONE value before the first
@@ -604,7 +605,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun loadHistory(only: String? = null) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        val load = viewModelScope.launch(Dispatchers.IO) {
             val items = loadOnceUnlocked(awaitUnlock = getApplication<MinApp>()::awaitDekUnlock) {
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
             } ?: return@launch
@@ -671,6 +672,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             publish()
             }
         }
+        if (only == null) historyLoad = load
     }
 
     /**
@@ -1172,6 +1174,38 @@ internal suspend fun <T> loadOnceUnlocked(
  * different count (a new service starts again from zero) is a loss too.
  */
 internal fun contentLostSince(seen: Int?, lost: Int): Boolean = seen != null && lost != seen
+
+/**
+ * TASK-536: the model's looks at [MinBinder.contentLost]; a count that moved
+ * since the last look reads the history again ([reread]).
+ *
+ * TASK-544: the first look has nothing to compare with, and the losses it
+ * sees happened while no binder listened — some may be newer than the
+ * history read of init. A count above zero there rereads once, but only
+ * after the full read in flight ([historyLoad], read when the reread is
+ * due) is applied: its older rows merged after the reread would bring back
+ * what the reread removed and count unread again. A loss older than the
+ * init read costs one needless read; the reread rebuilds, so nothing doubles.
+ */
+internal class ContentLossLooks(
+    private val scope: CoroutineScope,
+    private val historyLoad: () -> Job?,
+    private val reread: () -> Unit,
+) {
+    private var seen: Int? = null
+
+    fun look(lost: Int) {
+        val prior = seen
+        seen = lost
+        when {
+            prior != null -> if (contentLostSince(prior, lost)) reread()
+            lost > 0 -> scope.launch {
+                historyLoad()?.join()
+                reread()
+            }
+        }
+    }
+}
 
 /**
  * TASK-528: the group history read of a fresh VM, in the same window as
