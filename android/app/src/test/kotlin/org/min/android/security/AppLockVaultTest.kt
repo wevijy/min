@@ -32,11 +32,12 @@ class AppLockVaultTest {
             strings: Map<String, String?>,
             bools: Map<String, Boolean>,
             ints: Map<String, Int>,
-        ) {
+        ): Boolean {
             writes++
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
             bools.forEach { (k, v) -> this.bools[k] = v }
             ints.forEach { (k, v) -> this.ints[k] = v }
+            return true
         }
     }
 

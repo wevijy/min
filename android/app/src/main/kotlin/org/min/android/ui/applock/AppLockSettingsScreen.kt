@@ -28,6 +28,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
+import androidx.annotation.StringRes
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.MinApp
@@ -38,6 +40,8 @@ import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.switchRow
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.recovery.RecoveryStep
+import org.min.android.ui.recovery.recoveryStep
 import org.min.android.ui.theme.minColors
 
 /**
@@ -59,7 +63,25 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     var showChangeNew by remember { mutableStateOf(false) }
     var showDisable by remember { mutableStateOf(false) }
     var showBioVerify by remember { mutableStateOf(false) }
+    var setFailure by remember { mutableStateOf<Int?>(null) }
     val pinScope = rememberCoroutineScope()
+
+    // TASK-538: a PIN the disk refused stays in the dialog as a refusal, not "set".
+    fun savePin(pin: String, saved: () -> Unit) {
+        pinScope.launch {
+            setFailure = null
+            // TASK-190: PBKDF2 (100k iterations) off the main thread.
+            val step = recoveryStep(R.string.applock_save_failed) {
+                withContext(Dispatchers.Default) { vault.setPin(pin) } // atomic: cred + enabled
+                true
+            }
+            when (step) {
+                RecoveryStep.Done -> saved()
+                is RecoveryStep.Failed -> setFailure = step.notice
+                RecoveryStep.WrongSecret -> Unit
+            }
+        }
+    }
 
     val biometricAvailable = remember {
         BiometricManager.from(ctx).canAuthenticate(
@@ -105,8 +127,18 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
                     if (on) {
                         showBioVerify = true
                     } else {
-                        vault.disableBiometric()
-                        bio = vault.isBiometricEnabled()
+                        // TASK-538: a write the disk refused leaves biometrics on and says so.
+                        pinScope.launch {
+                            val step = recoveryStep(R.string.applock_save_failed) {
+                                vault.disableBiometric()
+                                true
+                            }
+                            if (step is RecoveryStep.Failed) {
+                                Toast.makeText(ctx, step.notice, Toast.LENGTH_LONG).show()
+                            } else {
+                                bio = vault.isBiometricEnabled()
+                            }
+                        }
                     }
                 },
                 subtitle = stringResource(
@@ -133,15 +165,17 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     if (showSet) {
         PinSetDialog(
             title = stringResource(R.string.applock_set_title),
+            failure = setFailure,
             onConfirm = { pin ->
-                // TASK-190: PBKDF2 (100k iterations) off the main thread.
-                pinScope.launch {
-                    withContext(Dispatchers.Default) { vault.setPin(pin) } // atomic: cred + enabled
+                savePin(pin) {
                     enabled = true
                     showSet = false
                 }
             },
-            onDismiss = { showSet = false },
+            onDismiss = {
+                showSet = false
+                setFailure = null
+            },
         )
     }
 
@@ -160,13 +194,12 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     if (showChangeNew) {
         PinSetDialog(
             title = stringResource(R.string.applock_change_new),
-            onConfirm = { pin ->
-                pinScope.launch {
-                    withContext(Dispatchers.Default) { vault.setPin(pin) }
-                    showChangeNew = false
-                }
+            failure = setFailure,
+            onConfirm = { pin -> savePin(pin) { showChangeNew = false } },
+            onDismiss = {
+                showChangeNew = false
+                setFailure = null
             },
-            onDismiss = { showChangeNew = false },
         )
     }
 
@@ -198,10 +231,14 @@ fun AppLockSettingsScreen(onBack: () -> Unit) {
     }
 }
 
-/** Dialog for entering a new PIN with confirmation (policy + match). */
+/**
+ * Dialog for entering a new PIN with confirmation (policy + match).
+ * [failure]: why the last save did not happen (TASK-538), shown in place.
+ */
 @Composable
-private fun PinSetDialog(
+internal fun PinSetDialog(
     title: String,
+    @StringRes failure: Int?,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -218,9 +255,9 @@ private fun PinSetDialog(
                 NumberField(pin, { pin = it }, stringResource(R.string.applock_pin_new))
                 NumberField(confirm, { confirm = it }, stringResource(R.string.applock_pin_confirm))
                 val err = when {
-                    pin.isEmpty() -> " "
-                    !policyOk -> stringResource(R.string.applock_pin_policy)
-                    !match -> stringResource(R.string.applock_pin_mismatch)
+                    pin.isNotEmpty() && !policyOk -> stringResource(R.string.applock_pin_policy)
+                    pin.isNotEmpty() && !match -> stringResource(R.string.applock_pin_mismatch)
+                    failure != null -> stringResource(failure)
                     else -> " "
                 }
                 Text(
@@ -260,6 +297,7 @@ private fun PinVerifyDialog(
 ) {
     var pin by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<Int?>(null) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     MinDialog(
@@ -272,9 +310,10 @@ private fun PinVerifyDialog(
                     pin = it
                     wrong = false
                 }, stringResource(R.string.applock_pin_current))
-                if (wrong) {
+                val err = if (wrong) R.string.applock_wrong_pin else failure
+                if (err != null) {
                     Text(
-                        stringResource(R.string.applock_wrong_pin),
+                        stringResource(err),
                         color = MaterialTheme.minColors.warn,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -289,7 +328,14 @@ private fun PinVerifyDialog(
                     inFlight = true
                     scope.launch {
                         try {
-                            if (verify(pin)) onSuccess() else wrong = true
+                            failure = null
+                            // TASK-538: a lock off or biometrics on that the disk
+                            // refused is shown, not reported as done.
+                            when (val step = recoveryStep(R.string.applock_save_failed) { verify(pin) }) {
+                                RecoveryStep.Done -> onSuccess()
+                                RecoveryStep.WrongSecret -> wrong = true
+                                is RecoveryStep.Failed -> failure = step.notice
+                            }
                         } finally {
                             inFlight = false
                         }

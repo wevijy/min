@@ -447,6 +447,7 @@
     <string name="applock_pin_policy">PIN: 4–12 цифр</string>
     <string name="applock_pin_mismatch">PIN не совпадает</string>
     <string name="applock_save">Сохранить</string>
+    <string name="applock_save_failed">PIN не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="applock_continue">Далее</string>
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
@@ -473,7 +474,7 @@
     <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
     <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_save_failed">Пароль не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
-    <string name="recovery_logout_failed">Выход не выполнен: не удалось прочитать настройку восстановления. Ничего не изменилось — попробуйте ещё раз.</string>
+    <string name="recovery_logout_failed">Выход не выполнен: не удалось прочитать или записать настройку восстановления. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно и сохранятся.</string>
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
