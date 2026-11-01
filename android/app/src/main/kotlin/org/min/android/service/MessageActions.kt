@@ -159,6 +159,7 @@ class MessageActions internal constructor(
         val before = list.getOrNull(i)
         if (before != null) {
             list[i] = before.copy(editContent = newContent, editAtMs = now)
+            previewEdit(peerHashHex, before.id)
             publish()
         }
         scope.launch {
@@ -180,7 +181,19 @@ class MessageActions internal constructor(
         val i = list.indexOfFirst { it.id == before.id && it.editAtMs == echoAt }
         if (i < 0) return
         list[i] = list[i].copy(editContent = before.editContent, editAtMs = before.editAtMs)
+        previewEdit(peerHashHex, before.id)
         publish()
+    }
+
+    /**
+     * TASK-515 (2): the message [editedId] of the chat with [peerHashHex]
+     * changed its text; the chat list shows the new one when it is the last.
+     * The caller publishes.
+     */
+    internal fun previewEdit(peerHashHex: String, editedId: String) {
+        val preview = chatMap[peerHashHex] ?: return
+        val list = msgMap[peerHashHex] ?: return
+        chatMap[peerHashHex] = NodeStateReducer.previewAfterEdit(preview, list, editedId, app.previewLabels())
     }
 
     /**
@@ -222,6 +235,8 @@ class MessageActions internal constructor(
             chatMap[peerHashHex] = preview.copy(
                 lastText = last?.previewText(app.previewLabels()).orEmpty(),
                 lastMs = last?.timeMs ?: preview.lastMs,
+                // TASK-515 (2): an unread message that went is no longer waiting.
+                unread = NodeStateReducer.unreadAfterDrop(preview.unread, list, updated),
             )
         }
         publish()
@@ -551,9 +566,18 @@ class MessageActions internal constructor(
         preparingPreviews.remove(sendId)
         val replyRef = send.target?.let { ReplyRef(it.lxmfTimestampF64, it.mine) }
         val list = msgMap.getOrPut(peerHashHex) { mutableListOf() }
-        val i = list.indexOfFirst { it.id == sendId }
-        if (i >= 0) {
-            list[i] = list[i].copy(sendId = sendId, fileIdHex = fileIdHex, preparing = false)
+        val sent = NodeStateReducer.sealedFileSent(list, sendId, fileIdHex, System.currentTimeMillis())
+        if (sent !== list) {
+            // TASK-515 (3): the store and the receiver place the file by the
+            // time it goes out, not by the pick; the chat shows the same order.
+            msgMap[peerHashHex] = sent.toMutableList()
+            val last = sent.last()
+            chatMap[peerHashHex]?.let { preview ->
+                chatMap[peerHashHex] = preview.copy(
+                    lastText = last.previewText(app.previewLabels()),
+                    lastMs = maxOf(preview.lastMs, last.timeMs),
+                )
+            }
             publish()
         }
         val content = send.content

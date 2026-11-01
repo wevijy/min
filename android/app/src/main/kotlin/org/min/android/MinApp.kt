@@ -100,7 +100,8 @@ class MinApp : Application() {
                     // heap copy of the DEK in Rust and signals the live node_loop to zero
                     // Store.dek (the reactive path will then get Err(Locked) and
                     // warn+drop instead of silent plaintext-on-disk). Fire-and-forget:
-                    // the zeroing Mutex is sync, the command send is sync, both fast. No
+                    // the zeroing Mutex is sync; the command send waits for room in a
+                    // full queue rather than drop the lock (TASK-503), off the main thread. No
                     // FFI errors are silenced here — the zeroing has already happened (or no-op
                     // if nodeApi was never instantiated).
                     // TASK-420 (b): the one exception — an APK being written into the
@@ -244,8 +245,8 @@ class MinApp : Application() {
     /**
      * SEC-9: application-scoped coroutine for fire-and-forget FFI calls
      * APPLOCK lock/unlock. SupervisorJob — the failure of one does not take down the others;
-     * Dispatchers.Default — no UI blocking (Mutex and try_send are fast,
-     * but off the main thread).
+     * Dispatchers.Default — no UI blocking (the Mutex is fast; the lock and
+     * unlock sends wait for room in a full command queue).
      */
     private val sec9Scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -275,6 +276,11 @@ class MinApp : Application() {
     /** The last [unlockNodeDekAsync]; a reader right after a return to the foreground waits for it. */
     @Volatile
     private var dekUnlock: Job? = null
+
+    /** TASK-503 (2): waits for the last [unlockNodeDekAsync]; returns at once when none runs. */
+    suspend fun awaitDekUnlock() {
+        dekUnlock?.join()
+    }
 
     /**
      * TASK-447: work a tap starts that must outlive the screen it was made

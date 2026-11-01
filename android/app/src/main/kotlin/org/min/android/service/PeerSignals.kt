@@ -204,6 +204,15 @@ class PeerSignals internal constructor(
     /** TASK-418: the chat with [peerHashHex] left the screen. */
     fun onChatHidden(peerHashHex: String) = readReceipts.onChatHidden(peerHashHex)
 
+    /**
+     * TASK-515 (6): whether a message from [peerHashHex] counts as read the
+     * moment it arrives — its chat is on screen, as for the read mark
+     * ([onMessageReceived]). [activeChatPeer] stays set while Min is in the
+     * background with the chat open, and the chat list then counted read
+     * what the store kept unread.
+     */
+    internal fun readsOnArrival(peerHashHex: String): Boolean = readReceipts.isOnScreen(peerHashHex)
+
     /** TASK-418: a message from [peerHashHex] arrived; acknowledged if its chat is on screen. */
     internal fun onMessageReceived(peerHashHex: String) = readReceipts.onMessageReceived(peerHashHex)
 

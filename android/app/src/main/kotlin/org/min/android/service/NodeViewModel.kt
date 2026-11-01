@@ -593,10 +593,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadHistory(only: String? = null) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val items = runCatching {
+            val items = loadOnceUnlocked(awaitUnlock = getApplication<MinApp>()::awaitDekUnlock) {
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
-            }.onFailure { Timber.w(it, "history load failed") }
-                .getOrNull() ?: return@launch
+            } ?: return@launch
             // MSGR-BLOCK: hydrate state.blocked from the persistent pref +
             // filter right away — a blocked peer does not get into
             // msgMap/chatMap (consistent with the reduce LxmfReceived path).
@@ -762,7 +761,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                     // FT-net4 bug-4: a message into the OPEN chat is already read —
                     // do not accumulate unread (markRead only ran on entering the
                     // chat, and the counter in Chats hung until the chat was reopened).
-                    open = ev.sourceHashHex == signals.activeChatPeer,
+                    open = signals.readsOnArrival(ev.sourceHashHex),
                 )
                 publish()
                 // TASK-418: read in the chat on screen ⇒ acknowledged now, not on the next open.
@@ -778,7 +777,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 msgMap.values.forEach { list ->
                     val i = list.indexOfFirst { it.sendId == ev.sendId }
-                    if (i >= 0) list[i] = list[i].copy(status = st)
+                    if (i >= 0) list[i] = list[i].copy(status = NodeStateReducer.receiptStatus(list[i].status, st))
                 }
                 // MSGR-ATTACH-progress: remove the progress on the final
                 // Delivered/Failed (Sending → progress keeps going
@@ -876,6 +875,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val updated = NodeStateReducer.applyEdit(list, ev.targetTsF64, ev.newContent, ev.editAtMs)
                 if (updated === list) return
                 msgMap[ev.peerHashHex] = updated.toMutableList()
+                // TASK-515 (2): the chat list shows the edit of its last message.
+                updated.indices.firstOrNull { updated[it] !== list[it] }
+                    ?.let { messaging.previewEdit(ev.peerHashHex, updated[it].id) }
                 publish()
             }
             is NodeEvent.DeleteApplied -> {
@@ -1079,6 +1081,49 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         const val PENDING_NAME_MAX_AGE_MS = 5 * 60 * 1000L
     }
 }
+
+/**
+ * TASK-503 (2): the history read of a fresh VM. A recreated Activity builds
+ * its VM while the unlock (`MainActivity.onStart` → `unlockNodeDekAsync`) is
+ * still in flight; a read in that window fails `DekLocked`, and nothing read
+ * it again, so the chat list stayed empty. Such a read waits for
+ * [awaitUnlock] and goes again, [attempts] reads in all, [retryDelayMs]
+ * apart (the unlock may not have been launched yet when the first read
+ * fails). Any other failure, or a key still locked after the last read —
+ * `null`, logged under [label].
+ */
+internal suspend fun <T> loadOnceUnlocked(
+    awaitUnlock: suspend () -> Unit,
+    attempts: Int = UNLOCK_READ_ATTEMPTS,
+    retryDelayMs: Long = UNLOCK_RETRY_MS,
+    label: String = "history",
+    load: suspend () -> T,
+): T? {
+    repeat(attempts) { attempt ->
+        try {
+            return load()
+        } catch (e: FfiException.DekLocked) {
+            if (attempt == attempts - 1) {
+                Timber.w(e, "%s load failed: the key stayed locked", label)
+                return null
+            }
+            awaitUnlock()
+            delay(retryDelayMs)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "%s load failed", label)
+            return null
+        }
+    }
+    return null
+}
+
+/** TASK-503 (2): reads of [loadOnceUnlocked]; with [UNLOCK_RETRY_MS], about 3 s. */
+private const val UNLOCK_READ_ATTEMPTS = 10
+
+/** TASK-503 (2): the pause between two reads of [loadOnceUnlocked]. */
+private const val UNLOCK_RETRY_MS = 300L
 
 /**
  * FFI [uniffi.min_ffi.MsgStatus] → UI [MsgStatus]. Top-level `internal` (not

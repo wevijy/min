@@ -36,6 +36,9 @@ class ReadReceiptTrigger(
         if (onScreen == peerHashHex) onScreen = null
     }
 
+    /** TASK-515 (6): whether the chat with [peerHashHex] is on screen now. */
+    fun isOnScreen(peerHashHex: String): Boolean = onScreen == peerHashHex
+
     /** A message from [peerHashHex] was received. */
     fun onMessageReceived(peerHashHex: String) {
         if (peerHashHex == onScreen) fire(peerHashHex)
