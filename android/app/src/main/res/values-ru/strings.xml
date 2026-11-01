@@ -39,6 +39,8 @@
     <string name="id_rename_failed">Не удалось сменить имя. Возможно, оно уже занято — попробуйте другое.</string>
     <string name="id_save">Сохранить</string>
     <string name="id_backup_unavailable">Для этого аккаунта секретная фраза недоступна (создан в старой версии или импортирован).</string>
+    <string name="id_backup_locked">Пока приложение заблокировано, фразу не показать. Разблокируйте и попробуйте снова.</string>
+    <string name="id_backup_failed">Не удалось показать фразу. Попробуйте ещё раз.</string>
     <!-- U6 FT-3: gate перед показом backup-фразы при включённом app-lock -->
     <string name="id_gate_title">Подтвердите доступ</string>
     <string name="id_gate_sub">Введите PIN, чтобы показать секретную фразу</string>
@@ -381,6 +383,8 @@
     <string name="chat_voice_cd">Записать голосовое</string>
     <string name="voice_record_title">Запись голосового</string>
     <string name="voice_record_starting">Подготовка…</string>
+    <string name="voice_record_start_failed">Микрофон не включился. Возможно, его занимает другое приложение.</string>
+    <string name="voice_record_empty">Ничего не записалось. Голосовое сообщение не отправлено.</string>
     <string name="voice_record_left">Осталось %1$s — потом отправится само</string>
     <string name="voice_record_hint">Нажмите «Отправить» когда закончите.</string>
     <string name="voice_record_send">Отправить</string>
@@ -664,6 +668,7 @@
     <string name="search_hint">Поиск по сообщениям</string>
     <string name="search_clear">Очистить</string>
     <string name="search_no_results">Ничего не найдено</string>
+    <string name="search_failed">Поиск не удался. Попробуйте ещё раз.</string>
     <string name="search_you_prefix">Вы:</string>
     <plurals name="search_scanned_last">
         <item quantity="one">Показаны результаты по последнему %1$d сообщению</item>
@@ -823,6 +828,8 @@
     <string name="err_file_unreadable">Не удалось прочитать файл. Ничего не отправлено.</string>
     <string name="err_file_over_send_limit">Файл больше лимита отправки (Настройки → Данные и память). Ничего не отправлено.</string>
     <string name="err_file_already_preparing">Этот файл уже готовится к отправке.</string>
+    <string name="err_file_no_space">На телефоне не хватает места для этого файла. Ничего не отправлено.</string>
+    <string name="err_file_locked">Приложение заблокировано, файл не подготовлен. Разблокируйте и отправьте снова.</string>
     <string name="err_saved_failed">Не удалось сохранить в Избранное.</string>
     <string name="err_delete_failed">Не удалось удалить сообщение.</string>
     <string name="err_edit_failed">Не удалось изменить сообщение. Остался прежний текст.</string>
@@ -919,6 +926,8 @@
     <string name="file_gone">Удалён с устройства</string>
     <string name="data_storage">Память</string>
     <string name="data_nothing">Файлов на устройстве нет</string>
+    <string name="data_usage_failed">Не удалось посчитать, сколько места занимают файлы</string>
+    <string name="data_clear_failed">Место не освобождено: файлы не удалось удалить.</string>
     <string name="data_used">%1$s · файлов: %2$d</string>
     <string name="data_pinned">Ждут получателей: %1$s</string>
     <string name="data_pinned_sub">Отправленные файлы, которые получатель ещё не скачал. Хранятся, пока не скачает или не выйдет срок</string>

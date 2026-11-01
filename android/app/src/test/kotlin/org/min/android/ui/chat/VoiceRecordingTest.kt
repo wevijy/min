@@ -116,6 +116,35 @@ class VoiceRecordingTest {
         assertTrue(sent.isEmpty())
     }
 
+    /**
+     * TASK-518 (3): a microphone another app holds, and a recorder that
+     * stopped with an empty file, are said instead of "Preparing…" forever
+     * and a dialog that closes on nothing.
+     */
+    @Test
+    fun voice_start_failure_is_shown() {
+        val busy = object : VoiceCapture {
+            override fun start(): Result<Unit> = Result.failure(IllegalStateException("mic busy"))
+            override fun stop(): Pair<String, ByteArray>? = null
+            override fun cancel() {}
+        }
+        val b = VoiceRecording(busy, { now }, { name, bytes -> sent += name to bytes })
+        assertFalse(b.begin())
+        assertEquals(VoiceFailure.MIC_BUSY, b.failure)
+
+        val empty = object : VoiceCapture {
+            override fun start(): Result<Unit> = Result.success(Unit)
+            override fun stop(): Pair<String, ByteArray>? = null
+            override fun cancel() {}
+        }
+        val e = VoiceRecording(empty, { now }, { name, bytes -> sent += name to bytes })
+        assertTrue(e.begin())
+        assertEquals("control: a started recorder has no failure", null, e.failure)
+        e.finish()
+        assertEquals(VoiceFailure.NOTHING_RECORDED, e.failure)
+        assertTrue(sent.isEmpty())
+    }
+
     @Test
     fun seconds_left_round_up_until_the_end() {
         assertEquals(600L, secondsLeft(0L, VOICE_RECORD_LIMIT_MS))

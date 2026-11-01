@@ -93,7 +93,7 @@ class MessageActions internal constructor(
             runCatching {
                 app.nodeRepository.searchMessages(identity, query, SEARCH_LIMIT, cursor)
             }.onFailure { Timber.w(it, "search failed") }.getOrNull()
-        } ?: return PagedHits()
+        } ?: return PagedHits(failed = true) // TASK-518 (5): not "nothing found"
         return toPagedHits(page)
     }
 
@@ -117,7 +117,7 @@ class MessageActions internal constructor(
                 app.nodeRepository
                     .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT, cursor)
             }.onFailure { Timber.w(it, "in-chat search failed") }.getOrNull()
-        } ?: return PagedHits()
+        } ?: return PagedHits(failed = true) // TASK-518 (5): not "nothing found"
         return toPagedHits(page)
     }
 
@@ -413,9 +413,9 @@ class MessageActions internal constructor(
                 }
             }
 
-            override fun dropped(peerHashHex: String, bubbleId: String) {
+            override fun dropped(peerHashHex: String, bubbleId: String, cause: Exception, size: Long) {
                 dropPreparingFile(peerHashHex, bubbleId)
-                app.toast(R.string.err_file_unreadable)
+                app.toast(importFailureNotice(cause, app.filesDir.usableSpace, size))
             }
 
             override fun stillShown(peerHashHex: String, bubbleId: String): Boolean =
@@ -641,7 +641,12 @@ class MessageActions internal constructor(
         val fileIdHex = msg.fileIdHex
         when {
             fileIdHex != null -> {
-                if (!fileHeldHere(identity, fileIdHex)) return R.string.forward_file_not_here
+                when (fileHeldHere(identity, fileIdHex)) {
+                    true -> {}
+                    false -> return R.string.forward_file_not_here
+                    // TASK-518 (7): a store that could not be read is not "download it first".
+                    null -> return R.string.forward_failed
+                }
                 if (toSaved) {
                     saveNoteFileById(fileIdHex, text, msg.fileName)
                 } else {
@@ -672,13 +677,17 @@ class MessageActions internal constructor(
         return R.string.forward_done
     }
 
-    /** TASK-457: is the content of [fileIdHex] whole on this device, as the store says. */
-    private suspend fun fileHeldHere(identity: String, fileIdHex: String): Boolean {
-        val meta = withContext(Dispatchers.IO) {
+    /**
+     * TASK-457: is the content of [fileIdHex] whole on this device, as the
+     * store says; `null` when the store could not be read.
+     */
+    private suspend fun fileHeldHere(identity: String, fileIdHex: String): Boolean? {
+        val read = withContext(Dispatchers.IO) {
             runCatching { app.nodeRepository.fileInfo(identity, fileIdHex) }
                 .onFailure { Timber.w(it, "fileInfo failed") }
-                .getOrNull()
-        } ?: return false
+        }
+        if (read.isFailure) return null
+        val meta = read.getOrNull() ?: return false
         return heldHere(meta.dropped, meta.pull?.state)
     }
 
@@ -909,7 +918,11 @@ class MessageActions internal constructor(
                     }
                     publish()
                 }
-                .onFailure { e -> Timber.w(e, "savedDelete failed") }
+                .onFailure { e ->
+                    // TASK-518 (7): the note stays; say so instead of nothing.
+                    Timber.w(e, "savedDelete failed")
+                    state.update { it.copy(error = R.string.err_delete_failed) }
+                }
         }
     }
 

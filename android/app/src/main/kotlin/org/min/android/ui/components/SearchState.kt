@@ -38,13 +38,15 @@ data class PagedHits<T, C>(
     val hits: List<T> = emptyList(),
     val scanned: Int = 0,
     val next: C? = null,
+    // TASK-518 (5): the search itself failed; "nothing found" would be false.
+    val failed: Boolean = false,
 ) {
     /** Older messages are left unsearched: the screen says so and offers to go on. */
     val truncated: Boolean get() = next != null
 
     /** These results followed by the next [page]'s. */
     fun append(page: PagedHits<T, C>): PagedHits<T, C> =
-        PagedHits(hits + page.hits, scanned + page.scanned, page.next)
+        PagedHits(hits + page.hits, scanned + page.scanned, page.next, page.failed)
 }
 
 /**
@@ -59,6 +61,7 @@ data class SearchState<T>(
     val truncated: Boolean = false,
     val loadingMore: Boolean = false,
     val loadMore: () -> Unit = {},
+    val failed: Boolean = false,
 )
 
 /** Wait after the last keystroke: each query decrypts message bodies. */
@@ -118,6 +121,7 @@ fun <T, C> rememberSearch(
         truncated = found.truncated,
         loadingMore = loadingMore,
         loadMore = loadMore,
+        failed = found.failed,
     )
 }
 
@@ -132,8 +136,9 @@ fun NoSearchResults(search: SearchState<*>, modifier: Modifier = Modifier) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // TASK-518 (5): a search that failed did not find nothing.
                 Text(
-                    stringResource(R.string.search_no_results),
+                    stringResource(if (search.failed) R.string.search_failed else R.string.search_no_results),
                     color = MaterialTheme.minColors.text2,
                     style = MaterialTheme.typography.bodyMedium,
                 )
