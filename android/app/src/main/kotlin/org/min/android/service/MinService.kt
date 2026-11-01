@@ -564,6 +564,9 @@ class MinService : Service() {
         Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
+        // TASK-531: a messages notification from a dead process may hold the
+        // text of a message gone since; this tracker never counted it.
+        MissedOrphan.clearOnStart(this, MSGR_NOTIF_ID)
         val idle = notice()
         ServiceCompat.startForeground(
             this,
