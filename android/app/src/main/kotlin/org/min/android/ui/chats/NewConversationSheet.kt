@@ -113,7 +113,8 @@ fun NewConversationSheet(
                     stringResource(R.string.new_conv_title),
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                    // Same start inset as the rows below (20 dp), so the title lines up.
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 )
             }
             item(key = "add") {

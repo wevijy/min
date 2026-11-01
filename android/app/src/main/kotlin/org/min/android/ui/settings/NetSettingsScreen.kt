@@ -229,7 +229,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                         stringResource(R.string.net_propagation_empty),
                         color = MaterialTheme.minColors.text3,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
                     )
                 } else {
                     ui.propagationNodes.forEach { node ->
@@ -454,7 +454,7 @@ internal fun DeleteButton(onClick: () -> Unit) {
     val label = stringResource(R.string.net_node_delete_cd)
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(MinDimens.touchTarget)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },

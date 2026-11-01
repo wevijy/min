@@ -216,10 +216,10 @@
     <string name="net_node_scan_prompt">Наведите на QR-код узла</string>
     <string name="net_add_confirm">Добавить</string>
     <string name="net_add_cancel">Отмена</string>
-    <string name="net_node_delete_title">Удалить сервер?</string>
-    <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот сервер продолжит работать — отозвать её нельзя.</string>
+    <string name="net_node_delete_title">Удалить узел?</string>
+    <string name="net_node_delete_body">Вы перестанете через него связываться. У других людей ссылка на этот узел продолжит работать — отозвать её нельзя.</string>
     <string name="net_node_delete_confirm">Удалить</string>
-    <string name="net_node_delete_cd">Удалить сервер</string>
+    <string name="net_node_delete_cd">Удалить узел</string>
     <string name="net_prop_body">Хранит сообщения, пока получатель офлайн, и доставляет позже. Вставьте адрес узла (32 знака: 0–9, a–f) или оставьте пустым.</string>
     <string name="net_prop_save">Сохранить</string>
     <string name="net_prop_invalid">Нужно 32 знака: цифры 0–9 и буквы a–f</string>
@@ -477,6 +477,8 @@
     <string name="recovery_save_failed">Пароль не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_logout_failed">Выход не выполнен: не удалось прочитать или записать настройку восстановления. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно и сохранятся.</string>
+    <string name="recovery_intro_title">Пароль восстановления ещё не задан</string>
+    <string name="recovery_intro_body">С ним можно выйти из Min на этом телефоне и вернуться позже — переписки сохранятся. Экспорт аккаунта тоже его попросит. Выберите такой, который запомните: сбросить его не сможет никто, даже мы.</string>
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
     <string name="s_backup">Резервная копия</string>
