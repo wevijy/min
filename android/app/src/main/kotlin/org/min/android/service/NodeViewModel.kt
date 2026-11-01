@@ -4,6 +4,7 @@ package org.min.android.service
 import android.app.Application
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -696,7 +697,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun reduce(ev: NodeEvent) {
+    /** Folds one node event into the state; `internal` for tests (TASK-526). */
+    @VisibleForTesting
+    internal fun reduce(ev: NodeEvent) {
         when (ev) {
             is NodeEvent.PeerConnected ->
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
@@ -886,6 +889,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 messaging.dropFromChat(
                     ev.peerHashHex,
                     NodeStateReducer.applyDelete(list, ev.targetTsF64, ev.mine),
+                )
+            }
+            is NodeEvent.MessageExpired -> {
+                // TASK-526: the disappearing timer erased an incoming message in the
+                // core (TASK-520); its bubble and chat-list line go as on a deletion.
+                // The model keeps no timer: `LxmfReceived` carries no TTL.
+                val list = msgMap[ev.peerHashHex] ?: return
+                messaging.dropFromChat(
+                    ev.peerHashHex,
+                    NodeStateReducer.applyDelete(list, ev.targetTsF64, mine = false),
                 )
             }
             is NodeEvent.TypingReceived -> {
