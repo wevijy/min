@@ -8,13 +8,16 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -25,6 +28,9 @@ import org.min.android.ui.channels.ChannelDiscoveryScreen
 import org.min.android.ui.channels.ChannelScreen
 import org.min.android.ui.chat.ChatScreen
 import org.min.android.ui.chats.ChatListScreen
+import org.min.android.ui.components.ErrorNoticeHost
+import org.min.android.ui.components.InlineErrors
+import org.min.android.ui.components.LocalInlineErrors
 import org.min.android.ui.components.MinTab
 import org.min.android.ui.components.NowPlayingBar
 import org.min.android.ui.desync.DesyncDialog
@@ -133,6 +139,10 @@ fun MinNavGraph(
     // desync prompt over any screen (the NavHost below hosts it).
     val rootActivity = LocalActivity.current as ComponentActivity
     val rootNodeVm: NodeViewModel = viewModel(viewModelStoreOwner = rootActivity)
+    val rootUi by rootNodeVm.state.collectAsStateWithLifecycle()
+    // TASK-516: the screens below declare the errors they show inline; the
+    // notice host at the bottom of this Box shows every other one.
+    CompositionLocalProvider(LocalInlineErrors provides remember { InlineErrors() }) {
     Box {
     Column {
     // TASK-415: the "now playing" strip over every screen; its title leads to the voice's chat.
@@ -364,5 +374,12 @@ fun MinNavGraph(
         org.min.android.ui.about.DiagPairDialog(rootNodeVm)
         // TASK-420 (b): the install of a received APK, across the trip to the system switch.
         org.min.android.ui.chat.ApkInstallDialog(org.min.android.MinApp.from(rootActivity).apkInstall)
+        // TASK-516: a failure an action left in NodeUiState.error, over any screen.
+        ErrorNoticeHost(
+            error = rootUi.error,
+            onShown = rootNodeVm::clearError,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
     }
 }
