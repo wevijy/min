@@ -42,9 +42,10 @@ class RecoveryStepTest {
         override fun string(key: String): String? = strings[key]
         override fun bool(key: String): Boolean = bools[key] ?: false
         override fun int(key: String): Int = 0
-        override fun write(strings: Map<String, String?>, bools: Map<String, Boolean>, ints: Map<String, Int>) {
+        override fun write(strings: Map<String, String?>, bools: Map<String, Boolean>, ints: Map<String, Int>): Boolean {
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
             this.bools.putAll(bools)
+            return true
         }
     }
 

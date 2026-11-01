@@ -444,6 +444,8 @@
     <string name="applock_pin_policy">PIN: 4–12 digits</string>
     <string name="applock_pin_mismatch">PIN does not match</string>
     <string name="applock_save">Save</string>
+    <string name="applock_save_failed">PIN not saved: writing it on this phone failed. Nothing changed — try again.</string>
+    <string name="applock_write_failed">Not saved: writing on this phone failed. Nothing changed — try again.</string>
     <string name="applock_continue">Next</string>
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —
@@ -470,7 +472,7 @@
     <string name="recovery_key_unavailable">Password not saved: this phone\'s key could not be read.</string>
     <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_save_failed">Password not saved: writing it on this phone failed. Nothing changed — try again.</string>
-    <string name="recovery_logout_failed">Not logged out: the recovery setting could not be read. Nothing changed — try again.</string>
+    <string name="recovery_logout_failed">Not logged out: the recovery setting could not be read or saved. Nothing changed — try again.</string>
     <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
 
     <!-- IDEXPORT #3 — encrypted backup -->

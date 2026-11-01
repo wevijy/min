@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import org.min.android.MainActivity
 import org.min.android.R
+import org.min.android.store.ContactPrefs
 import uniffi.min_ffi.FileTransferStatus
 import uniffi.min_ffi.NodeEvent
 
@@ -23,9 +24,15 @@ import uniffi.min_ffi.NodeEvent
  * level no file is told at all (TASK-540).
  *
  * `FileTransfer` names only the file, so the sender comes from the
- * `LxmfReceived` that offered it, seen by this process (the service hears
- * every event, Min open or not). A file offered in an earlier life of the
- * process has no sender here and is told without a name.
+ * `LxmfReceived` that offered it (the service hears every event, Min open or
+ * not). Under the lock FFI reads fail (TASK-484), so the store cannot be
+ * asked at the end; TASK-539: each pending offer's sender is kept in
+ * [offers] — the sealed prefs the contacts' mutes live in, readable under
+ * the lock — and a file offered before the process restarted is told as any
+ * other. One value under one key: the sealing decorator seals values, not
+ * key names, so a key per file would list file ids in `min_prefs.xml`. A
+ * file whose offer was not kept (evicted past [MAX_OFFERS], or offered
+ * before this was kept) is still told without a name.
  *
  * `@Synchronized`: events come from the event loop, [clear] from the
  * binder collector.
@@ -36,12 +43,29 @@ internal class FileDoneNotice(
     private val level: () -> NotificationContent,
     private val lockOn: () -> Boolean,
     private val silenced: (String) -> Boolean,
+    private val offers: ContactPrefs,
     private val nameOf: (String) -> String,
 ) {
     // The sender of each file an offer named, until its pull ends; the
     // oldest goes first past MAX_OFFERS (offers that never end: never tapped).
-    private val senders = object : LinkedHashMap<String, String>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > MAX_OFFERS
+    // Read from [offers] on first use, written back on every change.
+    private val senders by lazy {
+        object : LinkedHashMap<String, String>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > MAX_OFFERS
+        }.apply {
+            offers.getString(KEY_OFFERS)?.split(SEP)?.forEach { pair ->
+                val (file, sender) = pair.split(PAIR).takeIf { it.size == 2 } ?: return@forEach
+                put(file, sender)
+            }
+        }
+    }
+
+    private fun keep() {
+        if (senders.isEmpty()) {
+            offers.remove(KEY_OFFERS)
+        } else {
+            offers.putString(KEY_OFFERS, senders.entries.joinToString(SEP) { (file, sender) -> "$file$PAIR$sender" })
+        }
     }
 
     // Files told since Min was last in front, by sender; `null` = not known here.
@@ -51,7 +75,10 @@ internal class FileDoneNotice(
     @Synchronized
     fun onEvent(ev: NodeEvent, backgrounded: Boolean) {
         when (ev) {
-            is NodeEvent.LxmfReceived -> ev.fileIdHex?.let { senders[it.lowercase()] = ev.sourceHashHex }
+            is NodeEvent.LxmfReceived -> ev.fileIdHex?.let {
+                senders[it.lowercase()] = ev.sourceHashHex
+                keep()
+            }
             is NodeEvent.FileTransfer -> onTransfer(ev.fileIdHex.lowercase(), ev.status, backgrounded)
             else -> Unit
         }
@@ -60,7 +87,7 @@ internal class FileDoneNotice(
     private fun onTransfer(fileId: String, status: FileTransferStatus, backgrounded: Boolean) {
         val ended = status == FileTransferStatus.Done || status is FileTransferStatus.Refused
         if (!ended) return
-        val sender = senders.remove(fileId)
+        val sender = senders.remove(fileId)?.also { keep() }
         // In front, the chat's bubble shows the file.
         if (status != FileTransferStatus.Done || !backgrounded) return
         if (sender != null && silenced(sender)) return
@@ -109,5 +136,8 @@ internal class FileDoneNotice(
 
     private companion object {
         const val MAX_OFFERS = 256
+        const val KEY_OFFERS = "files.offered"
+        const val SEP = ","
+        const val PAIR = ":"
     }
 }

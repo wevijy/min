@@ -54,6 +54,7 @@ import org.min.android.ui.components.MinDialog
 import timber.log.Timber
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
+import org.min.android.security.PrefsWriteFailed
 import org.min.android.R
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.theme.minColors
@@ -95,6 +96,7 @@ fun LockGateScreen(
     var failed by remember { mutableIntStateOf(vault.failedAttempts()) }
     var lockRemaining by remember { mutableIntStateOf(0) } // seconds until input unlocks
     var error by remember { mutableStateOf(false) }
+    var writeFailed by remember { mutableStateOf(false) }
     var showForgot by remember { mutableStateOf(false) }
     var inFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -119,7 +121,17 @@ fun LockGateScreen(
         if (delaySec > 0) lockRemaining = delaySec
         scope.launch {
             try {
-                val ok = vault.verify(pin)
+                writeFailed = false
+                // TASK-538: a failed-attempts count the disk refused opens
+                // nothing — the PIN was not checked (fail closed).
+                val ok = try {
+                    vault.verify(pin)
+                } catch (e: PrefsWriteFailed) {
+                    Timber.w(e, "APPLOCK: attempt refused, the counter was not written")
+                    writeFailed = true
+                    pin = ""
+                    return@launch
+                }
                 if (ok) {
                     onUnlocked()
                 } else {
@@ -223,12 +235,13 @@ fun LockGateScreen(
         Spacer(Modifier.height(16.dp))
         val status = when {
             locked -> stringResource(R.string.applock_locked_for, lockRemaining)
+            writeFailed -> stringResource(R.string.applock_write_failed)
             error -> stringResource(R.string.applock_wrong_pin)
             else -> " "
         }
         Text(
             status,
-            color = if (locked || error) MaterialTheme.minColors.warn
+            color = if (locked || error || writeFailed) MaterialTheme.minColors.warn
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
             // TASK-190: "wrong PIN" and "locked for …" are announced.
@@ -297,8 +310,16 @@ fun LockGateScreen(
                     // Both remove the lock, but `forgotPinReset` leaves the mark "ownership
                     // not proven", and the backup-phrase gate reads it. With `disable()` this
                     // tap gave the BIP39 mnemonic on the neighbouring screen.
-                    vault.forgotPinReset()
-                    onUnlocked()
+                    // TASK-538: a reset the disk refused does not let the person in.
+                    val reset = try {
+                        vault.forgotPinReset()
+                        true
+                    } catch (e: PrefsWriteFailed) {
+                        Timber.w(e, "APPLOCK: PIN reset refused by the disk")
+                        writeFailed = true
+                        false
+                    }
+                    if (reset) onUnlocked()
                 }) {
                     Text(
                         stringResource(R.string.applock_forgot_confirm),

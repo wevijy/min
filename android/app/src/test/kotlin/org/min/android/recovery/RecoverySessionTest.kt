@@ -14,6 +14,7 @@ import org.min.android.security.AppLockVault
 import org.min.android.security.ByteSealer
 import org.min.android.security.IdentityDek
 import org.min.android.security.LockStore
+import org.min.android.security.PrefsWriteFailed
 import org.min.android.security.PREF_SEAL_SENTINEL
 import org.min.android.security.SealingLockStore
 import org.min.android.security.ValueSealer
@@ -32,6 +33,9 @@ class RecoverySessionTest {
         val bools = mutableMapOf<String, Boolean>()
         val ints = mutableMapOf<String, Int>()
         var writes = 0
+
+        /** The disk refuses every write (TASK-538): nothing lands, `false`. */
+        var refuse = false
         override fun string(key: String): String? = strings[key]
         override fun bool(key: String): Boolean = bools[key] ?: false
         override fun int(key: String): Int = ints[key] ?: 0
@@ -39,11 +43,13 @@ class RecoverySessionTest {
             strings: Map<String, String?>,
             bools: Map<String, Boolean>,
             ints: Map<String, Int>,
-        ) {
+        ): Boolean {
             writes++
+            if (refuse) return false
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
             bools.forEach { (k, v) -> this.bools[k] = v }
             ints.forEach { (k, v) -> this.ints[k] = v }
+            return true
         }
     }
 
@@ -253,6 +259,28 @@ class RecoverySessionTest {
         var seen = -1
         rs.throttledReauth { seen = rs.reauthFailures(); null }
         assertEquals("a kill during the attempt must still count it", 1, seen)
+    }
+
+    /**
+     * TASK-538, security review (same class as `AppLockVault.verify`): a
+     * re-auth count the disk refused still let the password be tried.
+     */
+    @Test
+    fun a_refused_reauth_count_runs_no_attempt() = runTest {
+        val s = FakeStore()
+        val rs = session(s)
+        s.refuse = true
+        var attempted = false
+        val refused = runCatching {
+            rs.throttledReauth {
+                attempted = true
+                "dek"
+            }
+        }
+        assertTrue("refused: $refused", refused.exceptionOrNull() is PrefsWriteFailed)
+        assertFalse("the password was not tried", attempted)
+        s.refuse = false
+        assertEquals("control: a working store runs it", "dek", rs.throttledReauth { "dek" })
     }
 
     @Test

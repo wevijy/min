@@ -84,6 +84,13 @@ object AppLockSealer : ByteSealer {
 }
 
 /**
+ * TASK-538: a settings write the disk refused — `SharedPreferences.commit()`
+ * says `false` instead of throwing. Thrown by the steps whose success the
+ * screen reports ("PIN set", "lock off"), so the screen shows a refusal.
+ */
+class PrefsWriteFailed(what: String) : java.io.IOException("settings write refused: $what")
+
+/**
  * Storage of the app-lock state. A seam: production = [SharedPreferences]
  * (atomic `edit().apply()` — all keys in one commit), the fake =
  * in-memory (plain JVM unit). [write] is batch-atomic — the load-bearing
@@ -99,12 +106,14 @@ interface LockStore {
      * remove. One commit ⇒ a partial state cannot be observed
      * (advisor: otherwise `enabled=true` without a PIN, on a kill between writes,
      * = a permanent lockout / bypass bug).
+     *
+     * TASK-538: `false` = the disk refused the write; nothing changed.
      */
     fun write(
         strings: Map<String, String?> = emptyMap(),
         bools: Map<String, Boolean> = emptyMap(),
         ints: Map<String, Int> = emptyMap(),
-    )
+    ): Boolean
 }
 
 /**
@@ -172,16 +181,18 @@ class AppLockVault(
      * Set the PIN and atomically enable the lock. `require` duplicates the
      * policy of [AppLockCrypto.isValidPin] at the vault boundary (we do not
      * rely on the caller having validated). Resets the failed-attempts counter
-     * (a new PIN = a new history).
+     * (a new PIN = a new history). A write the disk refused throws
+     * [PrefsWriteFailed] (TASK-538).
      */
     fun setPin(pin: String) {
         require(AppLockCrypto.isValidPin(pin)) { "PIN policy violation" }
         val blob = sealer.seal(AppLockCrypto.makeCredential(pin))
-        store.write(
+        val saved = store.write(
             strings = mapOf(KEY_CRED to blob),
             bools = mapOf(KEY_ENABLED to true),
             ints = mapOf(KEY_FAILED to 0),
         )
+        if (!saved) throw PrefsWriteFailed("app-lock PIN")
     }
 
     /**
@@ -197,13 +208,17 @@ class AppLockVault(
      *
      * No credential / corrupt blob → `false` WITHOUT an increment (this is not a
      * "wrong PIN" but a missing configuration).
+     *
+     * TASK-538 (security review): an increment the disk refused throws
+     * [PrefsWriteFailed] before the PIN is checked — fail closed; otherwise
+     * every attempt would be checked with the throttle never growing.
      */
     suspend fun verify(pin: String): Boolean {
         val blob = store.string(KEY_CRED) ?: return false
         val cred = sealer.unseal(blob) ?: return false
         val prior = store.int(KEY_FAILED)
         // 1) Increment FIRST (closes the ADB-loop bypass).
-        store.write(ints = mapOf(KEY_FAILED to prior + 1))
+        if (!store.write(ints = mapOf(KEY_FAILED to prior + 1))) throw PrefsWriteFailed("failed-attempts counter")
         // 2) Sleep along the curve FROM prior (on the very first attempt — 0).
         sleeper(AppLockCrypto.throttleDelayMs(prior))
         // 3) Verify; on success reset the counter in one commit.
@@ -224,13 +239,16 @@ class AppLockVault(
      */
     suspend fun enableBiometric(pin: String): Boolean {
         if (!isEnabled() || !verify(pin)) return false
-        store.write(bools = mapOf(KEY_BIO to true))
+        if (!store.write(bools = mapOf(KEY_BIO to true))) throw PrefsWriteFailed("biometric on")
         return true
     }
 
-    /** Turn biometric unlock off. Narrows access, so no proof is asked. */
+    /**
+     * Turn biometric unlock off. Narrows access, so no proof is asked.
+     * A write the disk refused throws [PrefsWriteFailed] (TASK-538).
+     */
     fun disableBiometric() {
-        store.write(bools = mapOf(KEY_BIO to false))
+        if (!store.write(bools = mapOf(KEY_BIO to false))) throw PrefsWriteFailed("biometric off")
     }
 
     /**
@@ -245,11 +263,12 @@ class AppLockVault(
      */
     suspend fun disable(pin: String): Boolean {
         if (!verify(pin)) return false
-        store.write(
+        val saved = store.write(
             strings = mapOf(KEY_CRED to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false),
             ints = mapOf(KEY_FAILED to 0),
         )
+        if (!saved) throw PrefsWriteFailed("app lock off")
         return true
     }
 
@@ -262,13 +281,15 @@ class AppLockVault(
      * is closed for good. Without it, the composition of two gates gave an authorization
      * bypass: tap "Forgot PIN?" → the neighbouring screen → the BIP39 mnemonic
      * (= the identity's master secret and the key to the backup archive).
+     * A write the disk refused throws [PrefsWriteFailed] (TASK-538).
      */
     fun forgotPinReset() {
-        store.write(
+        val saved = store.write(
             strings = mapOf(KEY_CRED to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false, KEY_PIN_LOST to true),
             ints = mapOf(KEY_FAILED to 0),
         )
+        if (!saved) throw PrefsWriteFailed("PIN reset")
     }
 
     companion object {
@@ -288,7 +309,8 @@ class AppLockVault(
         fun sharedStore(prefs: SharedPreferences): LockStore =
             SealingLockStore(rawStore(prefs), PrefSealer, MinApp.SEALED_PREF_KEYS)
 
-        private fun rawStore(prefs: SharedPreferences): LockStore = object : LockStore {
+        /** The unsealed [LockStore] over [prefs]; `internal` for tests (TASK-538). */
+        internal fun rawStore(prefs: SharedPreferences): LockStore = object : LockStore {
             override fun string(key: String): String? = prefs.getString(key, null)
             override fun bool(key: String): Boolean = prefs.getBoolean(key, false)
             override fun int(key: String): Int = prefs.getInt(key, 0)
@@ -305,7 +327,8 @@ class AppLockVault(
                 strings: Map<String, String?>,
                 bools: Map<String, Boolean>,
                 ints: Map<String, Int>,
-            ) {
+            ): Boolean {
+                val before = prefs.all
                 val e = prefs.edit()
                 strings.forEach { (k, v) -> if (v == null) e.remove(k) else e.putString(k, v) }
                 bools.forEach { (k, v) -> e.putBoolean(k, v) }
@@ -315,7 +338,22 @@ class AppLockVault(
                 // schedules an async write — a kill between schedule and flush
                 // could leave enabled-without-PIN or lose
                 // failed-attempts increment (ADB-loop bypass).
-                e.commit()
+                if (e.commit()) return true
+                // TASK-538: a refused commit() has already put the values in
+                // memory; this process would run on what the disk does not
+                // hold (a logout would drop the wrapped DEK here). The old
+                // values go back, in memory at least — the disk still has them.
+                val back = prefs.edit()
+                (strings.keys + bools.keys + ints.keys).forEach { k ->
+                    when (val old = before[k]) {
+                        is String -> back.putString(k, old)
+                        is Boolean -> back.putBoolean(k, old)
+                        is Int -> back.putInt(k, old)
+                        else -> back.remove(k)
+                    }
+                }
+                back.commit()
+                return false
             }
         }
 

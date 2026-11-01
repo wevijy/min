@@ -10,6 +10,7 @@ import org.min.android.security.AppLockCrypto
 import org.min.android.security.AppLockVault
 import org.min.android.security.IdentityDek
 import org.min.android.security.LockStore
+import org.min.android.security.PrefsWriteFailed
 
 /**
  * IDEXPORT #1 — state of the recovery session (in parallel with [di.AppContainer]).
@@ -81,13 +82,15 @@ class RecoverySession(
      * Set/change the recovery password: atomically blob + `recovery_set`
      * (one write — the pattern of `AppLockVault.setPin`). Only after
      * [authenticate] with the secret [current]; on refusal nothing is written.
+     * A write the disk refused throws [PrefsWriteFailed] (TASK-538).
      */
     suspend fun persistPassword(blobB64: String, current: String): Boolean {
         if (!authenticate(current)) return false
-        store.write(
+        val saved = store.write(
             strings = mapOf(KEY_RECOVERY_BLOB to blobB64),
             bools = mapOf(KEY_RECOVERY_SET to true),
         )
+        if (!saved) throw PrefsWriteFailed("recovery password")
         return true
     }
 
@@ -95,18 +98,20 @@ class RecoverySession(
      * B2-logout: ONE atomic write — raise `requires_passphrase` AND
      * erase the Keystore-wrapped DEK (`sec1_dek_*`). Only if the password
      * is set (Fork C; defense-at-boundary like `AppLockVault`) and [password]
-     * opens it (TASK-211); on refusal nothing is written.
+     * opens it (TASK-211); on refusal nothing is written. A write the disk
+     * refused throws [PrefsWriteFailed] (TASK-538).
      */
     suspend fun logout(password: String): Boolean {
         check(isSet()) { "recovery password is not set — logout forbidden" }
         if (!authenticate(password)) return false
-        store.write(
+        val saved = store.write(
             strings = mapOf(
                 IdentityDek.PREF_DEK_CT to null,
                 IdentityDek.PREF_DEK_IV to null,
             ),
             bools = mapOf(KEY_REQUIRES_PASSPHRASE to true),
         )
+        if (!saved) throw PrefsWriteFailed("logout")
         _requires.value = true
         return true
     }
@@ -120,11 +125,12 @@ class RecoverySession(
      * [AppLockVault.verify]: raise the counter (one commit) → pause by the
      * curve from the prior count → attempt → reset on success. The counter
      * is written before the attempt runs, so killing the app mid-attempt
-     * does not erase it.
+     * does not erase it. TASK-538: a raise the disk refused throws
+     * [PrefsWriteFailed] and runs no attempt — fail closed.
      */
     suspend fun <T : Any> throttledReauth(attempt: suspend () -> T?): T? {
         val prior = reauthFailures()
-        store.write(ints = mapOf(KEY_REAUTH_FAILED to prior + 1))
+        if (!store.write(ints = mapOf(KEY_REAUTH_FAILED to prior + 1))) throw PrefsWriteFailed("re-auth counter")
         sleeper(AppLockCrypto.throttleDelayMs(prior))
         val result = attempt() ?: return null
         store.write(ints = mapOf(KEY_REAUTH_FAILED to 0))

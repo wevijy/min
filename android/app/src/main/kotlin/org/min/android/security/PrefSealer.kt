@@ -153,7 +153,7 @@ class SealingLockStore(
         strings: Map<String, String?>,
         bools: Map<String, Boolean>,
         ints: Map<String, Int>,
-    ) {
+    ): Boolean {
         val sealed = strings.mapValues { (key, value) ->
             if (value != null && key in sealedKeys) {
                 PREF_SEAL_SENTINEL + sealer.seal(value)
@@ -161,7 +161,7 @@ class SealingLockStore(
                 value
             }
         }
-        inner.write(sealed, bools, ints)
+        return inner.write(sealed, bools, ints)
     }
 }
 

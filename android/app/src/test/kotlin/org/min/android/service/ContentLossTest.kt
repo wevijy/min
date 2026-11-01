@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -125,5 +129,58 @@ class ContentLossTest {
         assertEquals("a chat the store holds nothing of is empty", emptyList<String>(), msgMap.getValue(bob).map { it.text })
         assertEquals("and its line too", "", chatMap.getValue(bob).lastText)
         assertEquals(0, chatMap.getValue(bob).unread)
+    }
+
+    /**
+     * TASK-544: before the first binder nothing listens, and the parking can
+     * lose an event the history read of init did not hold yet. The first look
+     * only took the count, so nothing read it again. Now a count above zero
+     * at the first look rereads once, after the init read is applied: its
+     * older rows applied after the reread would bring the erased back and
+     * count unread again.
+     */
+    @Test
+    fun a_loss_before_the_first_binder_rereads_once() = runTest {
+        val capacity = MinService.EVENT_BACKLOG_CAPACITY
+        val fanout = EventFanout(capacity, ::parkingKeyOf, ::expendableWhenParked)
+        fanout.emit(NodeEvent.DeleteApplied(alice, 2.0, 3L, 1uL, false))
+        repeat(capacity) { fanout.emit(received(100.0 + it)) }
+        assertEquals("execution proof: the deletion was lost before any binder", 1, fanout.lost.value)
+
+        // The model: init read Alice's two messages before the deletion; the
+        // read is still being applied when the first binder comes.
+        val msgMap = linkedMapOf<String, MutableList<ChatMsg>>()
+        val chatMap = linkedMapOf<String, ChatPreview>()
+        val initRead = CompletableDeferred<Unit>()
+        val initLoad = launch {
+            initRead.await()
+            mergeHistory(listOf(row(alice, 1), row(alice, 2)), msgMap, chatMap, emptySet(), { it }, labels)
+        }
+        var rereads = 0
+        val looks = ContentLossLooks(this, { initLoad }) {
+            rereads++
+            // The store after the deletion.
+            rereadHistory(listOf(row(alice, 1)), msgMap, chatMap, emptySet(), { it }, labels)
+        }
+
+        looks.look(fanout.lost.value)
+        runCurrent()
+        assertEquals("not before the init read is applied", 0, rereads)
+        initRead.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("the loss before the first binder rereads", 1, rereads)
+        assertEquals("the erased message is gone", listOf("m1"), msgMap.getValue(alice).map { it.text })
+        assertEquals("unread counted once", 1, chatMap.getValue(alice).unread)
+
+        looks.look(fanout.lost.value)
+        advanceUntilIdle()
+        assertEquals("a new binder with the same count: once", 1, rereads)
+        looks.look(fanout.lost.value + 1)
+        assertEquals("control (TASK-536): a later loss rereads again", 2, rereads)
+
+        var quiet = 0
+        ContentLossLooks(this, { null }) { quiet++ }.look(0)
+        advanceUntilIdle()
+        assertEquals("control: no loss before the first binder, no reread", 0, quiet)
     }
 }

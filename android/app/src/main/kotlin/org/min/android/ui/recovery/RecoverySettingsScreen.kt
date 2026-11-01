@@ -291,6 +291,9 @@ internal sealed interface RecoveryStep {
  * the Keystore refusing to seal the blob on its way into the prefs — comes
  * back as [RecoveryStep.Failed] with [failed], not as an exception out of
  * `scope.launch` (the class of TASK-522). Cancellation passes through.
+ * TASK-538: a write the disk refused throws too
+ * ([org.min.android.security.PrefsWriteFailed]), and
+ * the app-lock settings run their steps through here as well.
  */
 internal suspend fun recoveryStep(@StringRes failed: Int, step: suspend () -> Boolean): RecoveryStep =
     try {

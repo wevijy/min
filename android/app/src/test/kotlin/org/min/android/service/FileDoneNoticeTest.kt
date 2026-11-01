@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.MainSourceTree
 import org.min.android.R
+import org.min.android.store.ContactPrefs
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import uniffi.min_ffi.Attachment
@@ -38,7 +39,20 @@ class FileDoneNoticeTest {
         level: NotificationContent = NotificationContent.NAME_AND_TEXT,
         lockOn: Boolean = false,
         silenced: (String) -> Boolean = { false },
-    ) = FileDoneNotice(app, ID, { level }, { lockOn }, silenced) { if (it == SRC) "Anna" else it.take(8) }
+        offers: ContactPrefs = MemoryPrefs(),
+    ) = FileDoneNotice(app, ID, { level }, { lockOn }, silenced, offers) { if (it == SRC) "Anna" else it.take(8) }
+
+    /** The sealed prefs the service hands in; outlive a [FileDoneNotice] as the file outlives the process. */
+    private class MemoryPrefs : ContactPrefs {
+        val map = HashMap<String, String>()
+        override fun getString(key: String): String? = map[key]
+        override fun putString(key: String, value: String) {
+            map[key] = value
+        }
+        override fun remove(key: String) {
+            map.remove(key)
+        }
+    }
 
     private fun offer(fileId: String = FILE) = NodeEvent.LxmfReceived(
         sourceHashHex = SRC,
@@ -145,6 +159,39 @@ class FileDoneNoticeTest {
 
         files.clear()
         assertEquals("Min came to the front", null, shown())
+    }
+
+    /**
+     * TASK-539: the sender of a file offered before the process restarted
+     * was known only to the process that heard the offer; the file was told
+     * without a name and past the sender's mute. Control: the same restart
+     * with the sender not muted names it, and the lock still hides it.
+     */
+    @Test
+    fun a_file_offered_before_a_restart_respects_the_mute() {
+        val disk = MemoryPrefs()
+        notice(offers = disk).onEvent(offer(), backgrounded = true)
+        // The process restarts: a new notice over the same prefs.
+        notice(silenced = { it == SRC }, offers = disk).onEvent(done(), backgrounded = true)
+        assertEquals("the muted sender's file says nothing after a restart", null, shown())
+
+        val disk2 = MemoryPrefs()
+        notice(offers = disk2).onEvent(offer(), backgrounded = true)
+        val reborn = notice(offers = disk2)
+        reborn.onEvent(done(), backgrounded = true)
+        assertEquals("control: named as without the restart", listOf("Anna", app.getString(R.string.notif_file_done)), shown()?.texts())
+        assertEquals("the pull ended: nothing kept for it", null, disk2.map.values.singleOrNull()?.takeIf { FILE in it })
+        reborn.clear()
+
+        val disk3 = MemoryPrefs()
+        notice(offers = disk3).onEvent(offer(), backgrounded = true)
+        assertEquals(
+            "one key whose name says nothing (the sealing decorator seals values, not names)",
+            setOf("files.offered"),
+            disk3.map.keys,
+        )
+        notice(lockOn = true, offers = disk3).onEvent(done(), backgrounded = true)
+        assertEquals("control: the lock still hides the name", "Min", shown()?.texts()?.first())
     }
 
     private companion object {
