@@ -97,7 +97,8 @@ internal fun mergeHistory(
             peerHashHex = h.peerHashHex,
             name = nameFor(h.peerHashHex),
             lastText = chatPreviewText(
-                h.text,
+                // TASK-515 (2): the line shows the edit, as the bubble does.
+                h.editContent ?: h.text,
                 image = h.imageType != null,
                 fileName = h.fileName,
                 voice = h.voice,

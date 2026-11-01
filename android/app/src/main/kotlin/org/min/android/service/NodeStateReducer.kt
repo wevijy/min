@@ -4,9 +4,12 @@ package org.min.android.service
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
 import org.min.android.ui.chat.ChatPreview
+import org.min.android.ui.chat.MsgStatus
+import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.asReplyTarget
 import org.min.android.ui.chat.indexOfReplyTarget
+import org.min.android.ui.chat.previewText
 import uniffi.min_ffi.NodeEvent
 import uniffi.min_ffi.ReactionSide
 import uniffi.min_ffi.SendStatus
@@ -323,6 +326,87 @@ object NodeStateReducer {
         lastMs = msg.timeMs,
         unread = if (open) 0 else (prev?.unread ?: 0) + 1,
     )
+
+    /**
+     * TASK-515 (1): the status a send receipt leaves on a bubble that has
+     * [current]. "Delivered" is the end of the way: a later receipt of any
+     * other kind (a node's late "stored", a stray "sending") does not step it
+     * back. In transit the receipts move it either way, and a retry takes a
+     * failed one back to "sending".
+     */
+    fun receiptStatus(current: MsgStatus, incoming: MsgStatus): MsgStatus =
+        if (current == MsgStatus.DELIVERED) current else incoming
+
+    /**
+     * TASK-515 (2): the chat-list row after the message [editedId] of [list]
+     * changed its text: the new text when it is the last message, else [prev].
+     * The rule [MessageActions.dropFromChat] follows: the line is the last
+     * message's [previewText], an edit included.
+     */
+    internal fun previewAfterEdit(prev: ChatPreview, list: List<ChatMsg>, editedId: String, labels: PreviewLabels): ChatPreview {
+        val last = list.lastOrNull { !it.system } ?: return prev
+        if (last.id != editedId) return prev
+        return prev.copy(lastText = last.previewText(labels))
+    }
+
+    /**
+     * TASK-515 (2): the unread count of a chat that had [unread] after
+     * messages left it, [before] → [after]. The unread ones are the last
+     * [unread] incoming messages (a read mark clears the count to zero, and
+     * every incoming one after it adds one); each of those that went takes
+     * one off.
+     */
+    fun unreadAfterDrop(unread: Int, before: List<ChatMsg>, after: List<ChatMsg>): Int {
+        if (unread <= 0) return unread
+        val kept = after.mapTo(HashSet()) { it.id }
+        val incoming = before.filter { !it.mine && !it.system }
+        val gone = incoming.takeLast(unread).count { it.id !in kept }
+        return (unread - gone).coerceAtLeast(0)
+    }
+
+    /**
+     * TASK-515 (3): the preparing bubble [bubbleId] is sealed and goes out
+     * now, at [nowMs]. The core writes the queue row and stamps the message
+     * when it goes, so the store after a restart and the receiver place the
+     * file after the texts sent while it was sealed; the bubble moves there
+     * and takes that time, and the chat shows the same order.
+     */
+    fun sealedFileSent(list: List<ChatMsg>, bubbleId: String, fileIdHex: String, nowMs: Long): List<ChatMsg> {
+        val i = list.indexOfFirst { it.id == bubbleId }
+        if (i < 0) return list
+        val sent = list[i].copy(sendId = bubbleId, fileIdHex = fileIdHex, preparing = false, timeMs = nowMs)
+        return list.filterIndexed { j, _ -> j != i } + sent
+    }
+
+    /**
+     * TASK-515 (4): a channel's stored posts [hist], read from [readStartMs],
+     * merged with what the chat held meanwhile [live]. A live post the store
+     * holds (same author and stamp) is dropped for its stored row; a local
+     * echo of our own post made before the read is in the store under its
+     * real author and stamp, so it goes too. The rest came while the store
+     * was read and stays. Ordered by the stored time, as the history is.
+     */
+    fun mergeRosterPosts(hist: List<ChannelPost>, live: List<ChannelPost>, readStartMs: Long): List<ChannelPost> {
+        val stored = hist.mapTo(HashSet()) { it.sourceHashHex to it.timestampUnix }
+        val kept = live.filter { p ->
+            val echo = p.id.startsWith(ECHO_POST_PREFIX)
+            (p.sourceHashHex to p.timestampUnix) !in stored && !(echo && p.timeMs < readStartMs)
+        }
+        if (kept.isEmpty()) return hist
+        return (hist + kept).sortedBy { it.timeMs }
+    }
+
+    /**
+     * TASK-515 (4): the rosters of [rosterIds] whose posts the feed has not
+     * read yet. The posts were read only when a channel's screen opened, so
+     * after a restart the feed placed a channel by its join time with an
+     * empty line.
+     */
+    fun rostersToHydrate(rosterIds: List<String>, posts: Map<String, List<ChannelPost>>): List<String> =
+        rosterIds.filter { it !in posts }
+
+    /** UI-3: the id prefix of the local echo of our own channel post ([RosterActions.postChannel]). */
+    internal const val ECHO_POST_PREFIX = "cp-mine-"
 
     /**
      * TASK-291: whether a 1-1 chat already holds the received message with

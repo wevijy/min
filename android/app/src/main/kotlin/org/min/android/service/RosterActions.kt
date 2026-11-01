@@ -34,11 +34,15 @@ class RosterActions internal constructor(
         if (identity.isNullOrBlank()) return
         val nodeApi = app.nodeRepository
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            // TASK-503 (2): the VM of a recreated Activity reads before the unlock lands.
+            val list = loadOnceUnlocked(app::awaitDekUnlock, label = "refreshRosters") {
                 nodeApi.rosterList(identity)
-            }.onSuccess { list ->
-                state.update { it.copy(rosters = list) }
-            }.onFailure { Timber.w(it, "refreshRosters failed") }
+            } ?: return@launch
+            state.update { it.copy(rosters = list) }
+            // TASK-515 (4): the feed places and previews a channel by its last
+            // post; the posts otherwise come only when its screen opens.
+            NodeStateReducer.rostersToHydrate(list.map { it.rosterIdHex }, state.value.channelPosts)
+                .forEach { loadRosterPosts(it, limit = 1) }
         }
     }
 
@@ -175,13 +179,16 @@ class RosterActions internal constructor(
      * RosterViewScreen opens. Idempotent: a repeat call overwrites the
      * map entry (does not duplicate) — the ASC order is already sorted by the Rust side.
      * Live posts keep being appended via `reduce(ChannelPostReceived)`.
+     * [limit] — the last posts to read; the feed reads one, a channel's screen
+     * [ROSTER_POSTS_LIMIT].
      */
-    fun loadRosterPosts(rosterIdHex: String) {
+    fun loadRosterPosts(rosterIdHex: String, limit: Int = ROSTER_POSTS_LIMIT) {
         val identity = app.activeIdentity ?: return
         val nodeApi = app.nodeRepository
         scope.launch(Dispatchers.IO) {
+            val readStartMs = System.currentTimeMillis()
             val items = runCatching {
-                nodeApi.rosterPosts(identity, rosterIdHex, ROSTER_POSTS_LIMIT.toUInt())
+                nodeApi.rosterPosts(identity, rosterIdHex, limit.toUInt())
             }.onFailure { Timber.w(it, "roster_posts load failed") }
                 .getOrNull() ?: return@launch
             val mapped = items.mapIndexed { i, p ->
@@ -197,8 +204,13 @@ class RosterActions internal constructor(
                     relayedFromHex = null,
                 )
             }
+            // TASK-515 (4): posts that came while the store was read stay.
             state.update { st ->
-                st.copy(channelPosts = st.channelPosts + (rosterIdHex to mapped))
+                val live = st.channelPosts[rosterIdHex].orEmpty()
+                st.copy(
+                    channelPosts = st.channelPosts +
+                        (rosterIdHex to NodeStateReducer.mergeRosterPosts(mapped, live, readStartMs)),
+                )
             }
         }
     }
@@ -217,7 +229,7 @@ class RosterActions internal constructor(
         // Local echo: we use a placeholder for sourceHash until the real
         // event arrives (it will NOT go through fan-out to ourselves — the owner is NOT
         // in the recipient list). Simple UX: show it immediately.
-        val postId = "cp-mine-$now-${state.value.channelPosts[rosterIdHex]?.size ?: 0}"
+        val postId = "${NodeStateReducer.ECHO_POST_PREFIX}$now-${state.value.channelPosts[rosterIdHex]?.size ?: 0}"
         state.update { st ->
             val cur = st.channelPosts[rosterIdHex] ?: emptyList()
             st.copy(

@@ -404,49 +404,51 @@ private fun BubbleStatus(
             // MSGR-READ + IFACE-BACKING: ✓✓ is shown only with
             // showRead.
             val read = showRead && msg.readAtMs != null
+            // TASK-515 (1): a read message was delivered, whatever receipt came last.
+            val status = msg.shownStatus()
             val icon = when {
-                msg.status == MsgStatus.FAILED -> MinIcons.Warning
-                msg.status == MsgStatus.WAITING -> MinIcons.PeerAway
+                status == MsgStatus.FAILED -> MinIcons.Warning
+                status == MsgStatus.WAITING -> MinIcons.PeerAway
                 // SEND-WITHOUT-TRANSPORT-NOT-PERSISTED: "waiting for network".
                 // The glyph is the same Wi-Fi as in the transport
                 // toggles: the bubble shows exactly the thing the user
                 // needs to turn on for the letter to go out.
-                msg.status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
+                status == MsgStatus.AWAITING_TRANSPORT -> MinIcons.Wifi
                 // UI-STORED-ON-NODE-GLYPH: an envelope on the node, the addressee
                 // has not picked it up. The relay glyph is what means "going through
                 // an intermediary", not "lying with me".
-                msg.status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
-                msg.status == MsgStatus.SENDING -> MinIcons.Clock
+                status == MsgStatus.STORED_ON_NODE -> MinIcons.ViaRelay
+                status == MsgStatus.SENDING -> MinIcons.Clock
                 read -> MinIcons.Check2
                 else -> MinIcons.Check1
             }
             val c = when {
-                msg.status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
+                status == MsgStatus.FAILED -> MaterialTheme.colorScheme.error
                 // `WAITING` is not an error: the letter is alive and will go by itself.
                 // The same neutral shade as "in transit"; the whole
                 // difference is carried by the glyph.
-                msg.status == MsgStatus.WAITING -> meta
+                status == MsgStatus.WAITING -> meta
                 // Also not an error: the letter is intact and will go when the
                 // transport is turned on. Neutral shade, the difference is in the glyph.
-                msg.status == MsgStatus.AWAITING_TRANSPORT ->
+                status == MsgStatus.AWAITING_TRANSPORT ->
                     meta
                 // Neither an error nor a delivery: the letter is halfway there.
-                msg.status == MsgStatus.STORED_ON_NODE ->
+                status == MsgStatus.STORED_ON_NODE ->
                     meta
-                msg.status == MsgStatus.SENDING -> meta
+                status == MsgStatus.SENDING -> meta
                 read -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.minColors.okInk
             }
             val desc = when {
-                msg.status == MsgStatus.FAILED ->
+                status == MsgStatus.FAILED ->
                     stringResource(R.string.msg_status_failed)
-                msg.status == MsgStatus.WAITING ->
+                status == MsgStatus.WAITING ->
                     stringResource(R.string.msg_status_waiting)
-                msg.status == MsgStatus.AWAITING_TRANSPORT ->
+                status == MsgStatus.AWAITING_TRANSPORT ->
                     stringResource(R.string.msg_status_awaiting_transport)
-                msg.status == MsgStatus.STORED_ON_NODE ->
+                status == MsgStatus.STORED_ON_NODE ->
                     stringResource(R.string.msg_status_stored_on_node)
-                msg.status == MsgStatus.SENDING ->
+                status == MsgStatus.SENDING ->
                     stringResource(R.string.msg_status_pending)
                 read -> stringResource(R.string.msg_status_read)
                 else -> stringResource(R.string.msg_status_delivered)
@@ -456,7 +458,7 @@ private fun BubbleStatus(
             // sent again from the menu. The other states stay as a badge (a caption on
             // every message would be noise) — a screen reader reads them
             // via contentDescription.
-            if (msg.status == MsgStatus.FAILED) {
+            if (status == MsgStatus.FAILED) {
                 Text(
                     desc,
                     color = MaterialTheme.colorScheme.error,
@@ -674,3 +676,22 @@ private fun BubbleFailedPreview() {
         }
     }
 }
+
+/**
+ * TASK-515 (1): the delivery state the bubble draws for this message. A
+ * message the peer has read was delivered, whatever receipt came last: the
+ * badge of one still in transit (sending, waiting, stored on a node) gives way
+ * to "delivered", and the read mark then draws ✓✓. A failure stands.
+ */
+internal fun ChatMsg.shownStatus(): MsgStatus = when {
+    readAtMs == null -> status
+    status in IN_TRANSIT -> MsgStatus.DELIVERED
+    else -> status
+}
+
+private val IN_TRANSIT = setOf(
+    MsgStatus.SENDING,
+    MsgStatus.WAITING,
+    MsgStatus.AWAITING_TRANSPORT,
+    MsgStatus.STORED_ON_NODE,
+)

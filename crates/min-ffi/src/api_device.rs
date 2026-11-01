@@ -40,17 +40,16 @@ impl NodeApi {
         self.dek.clear_poison();
         // Then signal the live node_loop (if running). NotRunning =
         // best-effort: the caller wanted the lock anyway — the heap copy is already wiped.
+        // TASK-503 (1): reliable `send().await`, as `unlock_dek` does. `try_send`
+        // dropped the lock on a full buffer, and the live store stayed open in the
+        // background while this side already answered DekLocked: it failed open.
         let guard = self.state.lock().await;
         if let Some(state) = guard.as_ref() {
             state
                 .commands_tx
-                .try_send(CoreCommand::DekLock)
-                .map_err(|e| match e {
-                    mpsc::error::TrySendError::Full(_) => {
-                        FfiError::Transport("command buffer full".to_string())
-                    }
-                    mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-                })?;
+                .send(CoreCommand::DekLock)
+                .await
+                .map_err(|_| FfiError::NotRunning)?;
         }
         Ok(())
     }
@@ -332,6 +331,60 @@ mod lock_dek_tests {
         assert!(
             matches!(*state, DekState::Locked),
             "the key outlived lock_dek"
+        );
+    }
+
+    /// TASK-503 (1): a full command queue must delay `DekLock`, not drop it.
+    /// A dropped lock leaves the live store open behind the screen lock
+    /// while the FFI side already reports the key locked.
+    #[tokio::test]
+    async fn lock_dek_is_not_lost_on_a_full_command_buffer() {
+        let api = Arc::new(crate::event_channel_closed_tests::bare_api());
+        *api.dek.lock().unwrap() = DekState::Unlocked(Zeroizing::new([7; 32]));
+        let (commands_tx, mut commands_rx) = mpsc::channel::<CoreCommand>(COMMANDS_BUFFER);
+        for i in 0..COMMANDS_BUFFER {
+            commands_tx
+                .try_send(CoreCommand::SyncPropagation)
+                .unwrap_or_else(|e| panic!("prefill command {i} rejected: {e}"));
+        }
+        *api.state.lock().await = Some(RunState {
+            cancel: CancellationToken::new(),
+            join: tokio::spawn(std::future::pending::<Result<(), std::convert::Infallible>>()),
+            commands_tx,
+            local: None,
+        });
+
+        let locking = Arc::clone(&api);
+        let lock = tokio::spawn(async move { locking.lock_dek().await });
+        // The lock meets the queue full: the node loop is busy (a long inbound
+        // `.await`) and drains nothing until the lock call has run.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Then the node drains its queue; the lock must turn up behind the backlog.
+        let mut drained = 0usize;
+        let mut lock_seen = false;
+        while let Ok(Some(cmd)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), commands_rx.recv()).await
+        {
+            if matches!(cmd, CoreCommand::DekLock) {
+                lock_seen = true;
+                break;
+            }
+            drained += 1;
+        }
+        let result = lock.await.expect("lock_dek task");
+        println!(
+            "ARM full-queue drained={drained} lock_seen={lock_seen} result_ok={}",
+            result.is_ok()
+        );
+        assert_eq!(
+            drained, COMMANDS_BUFFER,
+            "the whole backlog was drained first"
+        );
+        assert!(lock_seen, "DekLock never reached the node loop");
+        assert!(result.is_ok(), "lock_dek reported a failure: {result:?}");
+        assert!(
+            matches!(*api.dek.lock().unwrap(), DekState::Locked),
+            "the FFI-side key must be locked"
         );
     }
 }

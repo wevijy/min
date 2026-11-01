@@ -5871,6 +5871,51 @@ mod prop_verdict_accepted_needs_upload_proof {
         ));
     }
 
+    /// TASK-515 (1): the node's `Accepted` that comes after the direct path
+    /// already delivered the row moves nothing in the store, and must not
+    /// tell the UI "stored on node" either: that receipt would step the
+    /// bubble back from "delivered".
+    #[tokio::test]
+    async fn stored_on_node_does_not_regress_delivered() {
+        let (store, mut tracked, id) = scene(true);
+        store
+            .outbox_mark_delivered(id, min_store::outbox::ProofKind::Lxmf)
+            .unwrap();
+        assert_eq!(
+            status(&store, id),
+            min_store::outbox::Status::DeliveredLxmf,
+            "scene precondition: the direct path delivered the row first"
+        );
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(4);
+        apply_upload_verdict(
+            &store,
+            &Some(EventSink::test(tx)),
+            &mut tracked,
+            LINK,
+            UploadVerdict::Accepted,
+        );
+        assert_eq!(
+            status(&store, id),
+            min_store::outbox::Status::DeliveredLxmf,
+            "the verdict downgraded a delivered row"
+        );
+        assert!(
+            !tracked.contains_key(&LINK),
+            "the verdict ran past the bytes_delivered gate, so the record is consumed"
+        );
+        let receipt = rx.try_recv();
+        assert!(
+            !matches!(
+                receipt,
+                Ok(NodeEvent::SendReceipt {
+                    status: SendStatus::StoredOnNode,
+                    ..
+                })
+            ),
+            "StoredOnNode was sent for a row the store kept as delivered"
+        );
+    }
+
     /// A refusal by the gate is not touched: it has no bytes by construction (the node
     /// rejects the envelope without receiving it), and it must bury the attempt
     /// at once. The third branch of the same call — without it the change would read as

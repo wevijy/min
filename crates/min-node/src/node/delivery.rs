@@ -886,23 +886,33 @@ pub(super) fn apply_upload_verdict(
             // the node, and the addressee has not yet seen it. The row leaves `in_flight` so
             // that the delivery tick does not re-upload what has already been accepted, but it
             // is NEVER promoted into `delivered_*`: the sender will get no evidence of handover.
-            match store.outbox_mark_stored_on_node(outbox_id) {
-                Ok(moved) => info!(
-                    outbox_id,
-                    send_id = %send_id,
-                    moved,
-                    "node accepted the upload for storage"
-                ),
-                Err(e) => warn!(error = %e, outbox_id,
-                    "outbox_mark_stored_on_node failed"),
+            let moved = match store.outbox_mark_stored_on_node(outbox_id) {
+                Ok(moved) => {
+                    info!(
+                        outbox_id,
+                        send_id = %send_id,
+                        moved,
+                        "node accepted the upload for storage"
+                    );
+                    moved
+                }
+                Err(e) => {
+                    warn!(error = %e, outbox_id, "outbox_mark_stored_on_node failed");
+                    false
+                }
+            };
+            // TASK-515 (1): only a row that actually left `in_flight` is "stored on
+            // node". One the direct path already delivered stays delivered, and a
+            // receipt here would step its bubble back.
+            if moved {
+                emit(
+                    events_tx,
+                    NodeEvent::SendReceipt {
+                        send_id,
+                        status: SendStatus::StoredOnNode,
+                    },
+                );
             }
-            emit(
-                events_tx,
-                NodeEvent::SendReceipt {
-                    send_id,
-                    status: SendStatus::StoredOnNode,
-                },
-            );
             return Some(outbox_id);
         }
         crate::propagation::UploadVerdict::Rejected(r) => r,

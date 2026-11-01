@@ -975,8 +975,21 @@ private fun DatePill(label: String) {
 internal fun dateLabel(context: Context, ms: Long, today: String, yesterday: String): String {
     val now = System.currentTimeMillis()
     if (sameDay(ms, now)) return today
-    if (sameDay(ms, now - 86_400_000L)) return yesterday
+    if (isYesterday(ms, now)) return yesterday
     return longDate(context, ms, now)
+}
+
+/**
+ * TASK-515 (5): whether [ms] falls on the calendar day before the day of
+ * [now]. "24 hours ago" missed it for an hour on the days the clocks change
+ * (a day is 23 or 25 hours long then).
+ */
+internal fun isYesterday(ms: Long, now: Long): Boolean {
+    val dayBefore = java.util.Calendar.getInstance().apply {
+        timeInMillis = now
+        add(java.util.Calendar.DAY_OF_YEAR, -1)
+    }
+    return sameDay(ms, dayBefore.timeInMillis)
 }
 
 /** TASK-275: tell the user the picked attachment is over [limit] and was not sent. */
