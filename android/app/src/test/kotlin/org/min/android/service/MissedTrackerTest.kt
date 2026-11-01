@@ -2,8 +2,11 @@
 package org.min.android.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.min_ffi.NodeEvent
 
 /**
  * MSGR-NOTIFY N3: per-sender counting logic "N missed from whom".
@@ -88,5 +91,46 @@ class MissedTrackerTest {
         assertEquals("a later message without content leaves no stale text", null, t.snapshot()[1].preview)
         t.reset()
         assertTrue(t.snapshot().isEmpty())
+    }
+
+    /**
+     * TASK-505: the peer erased a message "for everyone" while Min was in the
+     * background; the notification no longer holds its text or counts it.
+     */
+    @Test
+    fun a_deleted_message_leaves_the_notification() {
+        val t = MissedTracker()
+        t.record("alice", MissedPreview.Text("older"), messageTs = 1.0)
+        t.record("alice", MissedPreview.Text("secret"), messageTs = 2.0)
+        val deleted = NodeEvent.DeleteApplied(
+            peerHashHex = "alice",
+            targetTsF64 = 2.0,
+            deletedAtMs = 0L,
+            count = 1uL,
+            mine = false,
+        )
+        val target = MissedSource.deletedOf(deleted)
+        assertEquals("execution proof: the delete names the message", "alice" to 2.0, target)
+        assertTrue(t.forget(target!!.first, target.second))
+        val chat = t.snapshot().single()
+        assertEquals("one message left", 1, chat.count)
+        assertFalse("no erased text in the notification", chat.preview.toString().contains("secret"))
+        assertEquals(1, t.total())
+        assertFalse("control: a message never counted changes nothing", t.forget("alice", 9.0))
+        assertTrue("the last one goes too", t.forget("alice", 1.0))
+        assertTrue("nothing left to notify", t.snapshot().isEmpty())
+    }
+
+    /** TASK-505: our own message erased by the peer was never a missed one. */
+    @Test
+    fun a_delete_of_our_own_message_names_nothing() {
+        val mine = NodeEvent.DeleteApplied(
+            peerHashHex = "alice",
+            targetTsF64 = 2.0,
+            deletedAtMs = 0L,
+            count = 1uL,
+            mine = true,
+        )
+        assertNull(MissedSource.deletedOf(mine))
     }
 }

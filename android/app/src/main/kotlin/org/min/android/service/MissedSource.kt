@@ -41,6 +41,19 @@ object MissedSource {
         return chat.takeUnless(isChatMuted)
     }
 
+    /**
+     * TASK-505: the LXMF timestamp a recorded event names its message by, as a
+     * later delete names it (`target_ts_f64`); `null` for an event no delete reaches.
+     */
+    fun timestampOf(ev: NodeEvent): Double? = (ev as? NodeEvent.LxmfReceived)?.timestampUnix
+
+    /**
+     * TASK-505: the (direct-chat key, LXMF timestamp) of the message a delete
+     * erased, or `null` when it was ours — never a missed one.
+     */
+    fun deletedOf(ev: NodeEvent.DeleteApplied): Pair<String, Double>? =
+        if (ev.mine) null else ev.peerHashHex to ev.targetTsF64
+
     /** A direct-chat key (bare dest-hash) — the only kind a tap can deep-link to. */
     fun isDirect(key: String): Boolean = ':' !in key
 

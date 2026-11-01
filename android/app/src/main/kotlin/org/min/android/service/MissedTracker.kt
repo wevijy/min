@@ -40,12 +40,52 @@ class MissedTracker {
     // text" notification level (the caller passes null otherwise).
     private val lastPreview = HashMap<String, MissedPreview>()
 
-    /** Register a missed message from a sender; [preview] replaces the chat's last one. */
+    // TASK-505: the LXMF timestamps of the counted messages that carry one, and
+    // the timestamp of the message the chat's preview is from.
+    private val counted = HashMap<String, MutableList<Double>>()
+    private val previewTs = HashMap<String, Double>()
+
+    /**
+     * Register a missed message from a sender; [preview] replaces the chat's last one.
+     * [messageTs] — its LXMF timestamp, so a later delete can find it ([forget]).
+     */
     @Synchronized
-    fun record(senderHash: String, preview: MissedPreview? = null) {
+    fun record(senderHash: String, preview: MissedPreview? = null, messageTs: Double? = null) {
         perSender[senderHash] = (perSender[senderHash] ?: 0) + 1
         // A message without one (spooled, content unread) is the last now: no stale text.
         if (preview != null) lastPreview[senderHash] = preview else lastPreview.remove(senderHash)
+        if (messageTs != null) {
+            counted.getOrPut(senderHash) { mutableListOf() }.add(messageTs)
+            previewTs[senderHash] = messageTs
+        } else {
+            previewTs.remove(senderHash)
+        }
+    }
+
+    /**
+     * TASK-505: the message [messageTs] of [senderHash] was erased: it is no
+     * longer counted, and its text leaves the preview (the chat's earlier
+     * messages keep no text here, so the line falls back to the count).
+     * `false` when it was never counted — nothing changed.
+     */
+    @Synchronized
+    fun forget(senderHash: String, messageTs: Double): Boolean {
+        val stamps = counted[senderHash] ?: return false
+        if (!stamps.remove(messageTs)) return false
+        if (stamps.isEmpty()) counted.remove(senderHash)
+        if (previewTs[senderHash] == messageTs) {
+            previewTs.remove(senderHash)
+            lastPreview.remove(senderHash)
+        }
+        val left = (perSender[senderHash] ?: 1) - 1
+        if (left > 0) {
+            perSender[senderHash] = left
+        } else {
+            perSender.remove(senderHash)
+            lastPreview.remove(senderHash)
+            previewTs.remove(senderHash)
+        }
+        return true
     }
 
     /** Reset on return to the foreground (the notification has served its purpose). */
@@ -53,6 +93,8 @@ class MissedTracker {
     fun reset() {
         perSender.clear()
         lastPreview.clear()
+        counted.clear()
+        previewTs.clear()
     }
 
     /** TASK-428: one snapshot of chats, counts and last messages, in order of first appearance. */

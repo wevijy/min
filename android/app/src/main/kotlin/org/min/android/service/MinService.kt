@@ -758,6 +758,10 @@ class MinService : Service() {
                 MissedSource.keyFor(ev, contacts::isMuted, contacts::isBlocked, chatMutes::isMuted)
                     ?.let { notifyMissed(it, ev) }
             }
+            // TASK-505: a message erased "for everyone" leaves the notification too.
+            if (ev is NodeEvent.DeleteApplied) {
+                MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
+            }
             updateNotification()
             eventFanout.emit(ev)
         }
@@ -1037,9 +1041,27 @@ class MinService : Service() {
         val lockOn = appLock.isEnabled()
         val level = MinApp.from(this).notificationContent
         val keepText = level == NotificationContent.NAME_AND_TEXT && !lockOn
-        missed.record(missedKey, if (keepText) MissedPreview.of(event) else null)
+        missed.record(missedKey, if (keepText) MissedPreview.of(event) else null, MissedSource.timestampOf(event))
+        postMissed()
+    }
+
+    /**
+     * Post the missed-messages notification from [missed] as it is now; with
+     * nothing left in it (TASK-505: the last one was erased), take it down.
+     * [quiet] (TASK-505: a delete) rewrites only a notification still shown,
+     * without a second alert.
+     */
+    private fun postMissed(quiet: Boolean = false) {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (quiet && manager.activeNotifications.none { it.id == MSGR_NOTIF_ID }) return
+        val lockOn = appLock.isEnabled()
+        val level = MinApp.from(this).notificationContent
         // N2 atomicity: the summary and the lines come from ONE snapshot.
         val chats = missed.snapshot()
+        if (chats.isEmpty()) {
+            manager.cancel(MSGR_NOTIF_ID)
+            return
+        }
         Timber.i(
             "MSGR-NOTIFY: missed=%d from %d chat(s), level=%s, lock=%b (app backgrounded)",
             chats.sumOf { it.count },
@@ -1079,13 +1101,13 @@ class MinService : Service() {
             .setContentTitle(texts.title)
             .setContentText(texts.text)
             .setContentIntent(tap)
+            .setOnlyAlertOnce(quiet)
         if (texts.lines.isNotEmpty()) {
             val style = NotificationCompat.InboxStyle().setSummaryText(texts.text)
             texts.lines.forEach(style::addLine)
             builder.setStyle(style)
         }
-        getSystemService(NotificationManager::class.java)
-            .notify(MSGR_NOTIF_ID, builder.build())
+        manager.notify(MSGR_NOTIF_ID, builder.build())
     }
 
     /** Line name for a [MissedTracker] key ([MissedSource.nameOf]). */
