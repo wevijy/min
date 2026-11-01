@@ -411,6 +411,7 @@
     <string name="applock_enter_pin">Enter PIN</string>
     <string name="applock_wrong_pin">Wrong PIN</string>
     <string name="applock_locked_for">Try again in %d s</string>
+    <string name="applock_checking">Checking PIN…</string>
     <string name="applock_unlock">Unlock</string>
     <string name="applock_delete">Delete</string>
     <string name="applock_digits_entered">Digits entered: %1$d</string>

@@ -414,6 +414,7 @@
     <string name="applock_enter_pin">Введите PIN</string>
     <string name="applock_wrong_pin">Неверный PIN</string>
     <string name="applock_locked_for">Повторите через %d с</string>
+    <string name="applock_checking">Проверяем PIN…</string>
     <string name="applock_unlock">Разблокировать</string>
     <string name="applock_delete">Удалить</string>
     <string name="applock_digits_entered">Введено цифр: %1$d</string>
