@@ -3,17 +3,26 @@ package org.min.android.ui.components
 
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.R
 import org.min.android.service.BleBlocker
+import org.min.android.service.BleRadioHealth
 import org.min.android.service.blePermissions
+import org.min.android.ui.nearby.HeroHint
+import org.min.android.ui.nearby.PillState
+import org.min.android.ui.nearby.searchHero
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -64,6 +73,40 @@ class BleBlockerFollowTest {
         shade(on = true)
         assertNull(blocker)
     }
+
+    /**
+     * TASK-521: the system refused the scan (or advertising, or the GATT
+     * server) while every grant was in place and Bluetooth on; the open
+     * Network row and the Nearby pill name it instead of "on, searching".
+     */
+    @Test
+    fun a_failed_ble_scan_is_shown() {
+        var blocker: BleBlocker? = BleBlocker.NO_ADAPTER
+        compose.setContent {
+            MinTheme {
+                blocker = rememberBleBlocker(bleOn = true)
+                blocker?.let { BleBlockerRow(blocker = it, onFix = {}) }
+            }
+        }
+        compose.waitForIdle()
+        assertNull("execution proof: the scene starts unblocked", blocker)
+        BleRadioHealth.scanFailed(ScanCallback.SCAN_FAILED_ALREADY_STARTED)
+        compose.waitForIdle()
+        assertNull("control: a scan already running is no failure", blocker)
+        BleRadioHealth.scanFailed(ScanCallback.SCAN_FAILED_INTERNAL_ERROR)
+        compose.waitForIdle()
+        assertEquals(BleBlocker.RADIO_FAILED, blocker)
+        compose.onNodeWithText(app.getString(R.string.ble_blocker_radio_failed)).assertHasClickAction()
+        val hero = searchHero(wifiOn = false, bleOn = true, bleBlocker = blocker)
+        assertEquals("the Nearby pill is down, not on", PillState.DOWN, hero.ble)
+        assertEquals(HeroHint.BleDown(BleBlocker.RADIO_FAILED, viaWifi = false), hero.hint)
+        BleRadioHealth.started()
+        compose.waitForIdle()
+        assertNull("a fresh start clears it", blocker)
+    }
+
+    @After
+    fun radioHealthy() = BleRadioHealth.started()
 
     @Test
     fun with_bluetooth_off_in_min_the_adapter_names_no_blocker() {

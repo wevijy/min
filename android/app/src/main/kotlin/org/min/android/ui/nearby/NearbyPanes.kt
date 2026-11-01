@@ -440,6 +440,7 @@ private fun bleReason(blocker: BleBlocker): Int = when (blocker) {
     BleBlocker.ADAPTER_OFF -> R.string.nearby_ble_reason_off
     BleBlocker.NO_PERMISSION -> R.string.nearby_ble_reason_no_permission
     BleBlocker.LOCATION_OFF -> R.string.nearby_ble_reason_location_off
+    BleBlocker.RADIO_FAILED -> R.string.nearby_ble_reason_radio_failed
 }
 
 @Composable

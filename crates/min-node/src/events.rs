@@ -223,6 +223,15 @@ pub enum NodeEvent {
         /// The message was ours (sent to the peer), not the peer's.
         mine: bool,
     },
+    /// TASK-520: a received disappearing message ran out its timer and the
+    /// ephemeral sweep erased it; the UI takes its text out of the
+    /// notification. Ours expire silently: they were never a missed one.
+    MessageExpired {
+        /// The sender of the expired message.
+        peer_hash: [u8; ADDRESS_LEN],
+        /// LXMF wire timestamp of the expired message, Unix seconds.
+        target_ts_f64: f64,
+    },
     /// A peer connected to the transport.
     PeerConnected {
         /// Transport address of the peer.

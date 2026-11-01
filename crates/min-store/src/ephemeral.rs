@@ -17,6 +17,9 @@ use rusqlite::params;
 
 use crate::{Result, Store};
 
+/// TASK-520: the sender and LXMF stamp of a received message the sweep erased.
+pub type ExpiredReceived = ([u8; ADDRESS_LEN], f64);
+
 impl Store {
     /// Delete expired rows (`expires_at_ms` set and `< now_ms`) from
     /// `outbox` and `inbox`. Returns the total number of deleted rows.
@@ -33,6 +36,16 @@ impl Store {
     /// An edit of our expired message goes with it: its row (TASK-432)
     /// carries the edited text and has no timer of its own.
     pub fn purge_expired(&self, now_ms: i64) -> Result<u64> {
+        self.purge_expired_received(now_ms).map(|(n, _)| n)
+    }
+
+    /// TASK-520: [`Store::purge_expired`] that also returns the (sender,
+    /// LXMF stamp) of each received message it erased, so the node can tell
+    /// the UI which ones went. Read in the sweep's own transaction: a failed
+    /// sweep erases nothing and the next one finds them again, so no erased
+    /// message goes untold. A row without a stamp has nothing the UI could
+    /// match it by and is left out of the list.
+    pub fn purge_expired_received(&self, now_ms: i64) -> Result<(u64, Vec<ExpiredReceived>)> {
         let tx = self.conn.unchecked_transaction()?;
         let edited: Vec<(Vec<u8>, f64)> = {
             let mut stmt = tx.prepare(
@@ -52,6 +65,15 @@ impl Store {
             "DELETE FROM outbox WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1",
             params![now_ms],
         )?;
+        let received: Vec<(Vec<u8>, f64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT from_hash, lxmf_timestamp_f64 FROM inbox \
+                 WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1 \
+                   AND lxmf_timestamp_f64 IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         tx.execute(
             "INSERT OR IGNORE INTO direct_tombstones \
              (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
@@ -65,7 +87,13 @@ impl Store {
             params![now_ms],
         )?;
         tx.commit()?;
-        Ok((outbox + inbox) as u64)
+        let received = received
+            .into_iter()
+            .filter_map(|(peer, ts)| {
+                Some((<[u8; ADDRESS_LEN]>::try_from(peer.as_slice()).ok()?, ts))
+            })
+            .collect();
+        Ok(((outbox + inbox) as u64, received))
     }
 }
 

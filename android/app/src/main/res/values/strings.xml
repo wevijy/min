@@ -462,6 +462,8 @@
     <string name="recovery_gate_title">Enter recovery password</string>
     <string name="recovery_gate_hint">This is the recovery password — not the PIN, not the backup phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
+    <string name="recovery_key_unavailable">Password not saved: this phone\'s key could not be read.</string>
+    <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
 
     <!-- IDEXPORT #3 — encrypted backup -->
@@ -970,6 +972,7 @@
     <string name="ble_blocker_off">Bluetooth is not running: it is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>
     <string name="ble_blocker_location_off">Bluetooth cannot find anyone: location is off on this phone. Tap to turn it on.</string>
+    <string name="ble_blocker_radio_failed">Bluetooth is not running: the phone would not start it. Tap, then switch Bluetooth off and on.</string>
     <string name="nearby_hero_off_title">Search is off</string>
     <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
     <string name="nearby_hero_hint_off">Turn on Wi-Fi or Bluetooth so people can find you.</string>
@@ -980,6 +983,7 @@
     <string name="nearby_ble_reason_off">it is off on this phone</string>
     <string name="nearby_ble_reason_location_off">location is off</string>
     <string name="nearby_ble_reason_no_adapter">this phone has none</string>
+    <string name="nearby_ble_reason_radio_failed">the phone would not start it</string>
     <!-- Breaks only before the dot: the state wraps whole, "Bluetooth" / "· not working". -->
     <string name="nearby_pill_separator" translatable="false">" · "</string>
     <string name="nearby_pill_on">on</string>

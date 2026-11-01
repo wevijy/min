@@ -465,6 +465,8 @@
     <string name="recovery_gate_title">Введите пароль восстановления</string>
     <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не секретная фраза. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
+    <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
+    <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно и сохранятся.</string>
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
@@ -979,6 +981,7 @@
     <string name="ble_blocker_off">Bluetooth не работает: он выключен на телефоне. Нажмите, чтобы включить.</string>
     <string name="ble_blocker_no_adapter">На этом телефоне нет Bluetooth.</string>
     <string name="ble_blocker_location_off">Bluetooth никого не найдёт: на телефоне выключено местоположение. Нажмите, чтобы включить.</string>
+    <string name="ble_blocker_radio_failed">Bluetooth не работает: телефон не дал его запустить. Нажмите, затем выключите и снова включите Bluetooth.</string>
     <string name="nearby_hero_off_title">Поиск выключен</string>
     <string name="nearby_hero_hint_off">Включите Wi-Fi или Bluetooth, чтобы вас нашли.</string>
     <string name="nearby_hero_hint_on">Новый человек появится здесь сам.</string>
@@ -988,6 +991,7 @@
     <string name="nearby_ble_reason_off">выключен на телефоне</string>
     <string name="nearby_ble_reason_location_off">выключено местоположение</string>
     <string name="nearby_ble_reason_no_adapter">на телефоне его нет</string>
+    <string name="nearby_ble_reason_radio_failed">телефон не дал его запустить</string>
     <string name="nearby_pill_on">вкл</string>
     <string name="nearby_pill_off">выкл</string>
     <string name="nearby_pill_down">не работает</string>

@@ -71,6 +71,7 @@ pub(super) fn convert_core_event(core: CoreEvent) -> Option<NodeEvent> {
         | CoreEvent::ChannelPostReceived { .. }
         | CoreEvent::EditApplied { .. }
         | CoreEvent::DeleteApplied { .. }
+        | CoreEvent::MessageExpired { .. }
         | CoreEvent::TypingReceived { .. }
         | CoreEvent::ScreenPolicyReceived { .. }
         | CoreEvent::AvatarReceived { .. }
@@ -471,6 +472,13 @@ fn convert_message_event(core: CoreEvent) -> Option<NodeEvent> {
             deleted_at_ms,
             count,
             mine,
+        },
+        CoreEvent::MessageExpired {
+            peer_hash,
+            target_ts_f64,
+        } => NodeEvent::MessageExpired {
+            peer_hash_hex: hex::encode(peer_hash),
+            target_ts_f64,
         },
         CoreEvent::TypingReceived { peer_hash } => NodeEvent::TypingReceived {
             peer_hash_hex: hex::encode(peer_hash),

@@ -141,6 +141,7 @@ internal fun shadeViews(
 fun shadeFixIntent(context: Context, blocker: BleBlocker): Intent = when (blocker) {
     BleBlocker.ADAPTER_OFF -> bluetoothEnableRequest()
     BleBlocker.LOCATION_OFF -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+    BleBlocker.RADIO_FAILED -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
     // NEW_TASK alone only brings a running Min to the front and drops the
     // intent (seen on the emulator); SINGLE_TOP hands it to onNewIntent.
     BleBlocker.NO_PERMISSION, BleBlocker.NO_ADAPTER ->

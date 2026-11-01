@@ -4412,7 +4412,7 @@ mod node_helper_tests {
         let config = crate::config::Config::default();
         type Tick = fn(Clock, &crate::config::Config, &mut super::NodeLoopState);
         let ticks: [(&str, Tick); 2] = [
-            ("ephemeral", |c, _, s| super::on_ephemeral(c, s)),
+            ("ephemeral", |c, _, s| super::on_ephemeral(c, &None, s)),
             ("retention", super::on_proof_gc),
         ];
         for (name, tick) in ticks {
@@ -4443,6 +4443,67 @@ mod node_helper_tests {
                 "{name}: the tick dropped it"
             );
         }
+    }
+
+    /// TASK-520: a received disappearing message erased by the ephemeral
+    /// tick is announced by its sender and stamp, so the UI can take its
+    /// text out of the notification. Ours and an unexpired one are not.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_received_message_is_announced() {
+        use crate::node::EventSink;
+        use crate::NodeEvent;
+        use min_store::inbox::InboxInsertFull;
+        const NOW: i64 = 1_800_000_000_000;
+        let bob = [0x2B; ADDRESS_LEN];
+        let mut state = sync_scene_state([0x11; ADDRESS_LEN]);
+        let row = |stamp: f64, expires_at_ms: i64| InboxInsertFull {
+            from_hash: bob,
+            title: None,
+            content: b"secret",
+            received_at_ms: 1,
+            expires_at_ms: Some(expires_at_ms),
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(stamp),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            msg_hash: None,
+            file_id: None,
+            voice: false,
+        };
+        state.store.inbox_insert_full(row(5.0, NOW - 1)).unwrap();
+        state
+            .store
+            .inbox_insert_full(row(6.0, NOW + 60_000))
+            .unwrap();
+        let ours = state
+            .store
+            .outbox_insert(bob, b"p", 1)
+            .expect("our own message");
+        state.store.outbox_set_expires(ours, Some(NOW - 1)).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        super::on_ephemeral(
+            Clock::virtual_paused(NOW as u64),
+            &Some(EventSink::test(tx)),
+            &mut state,
+        );
+        let expired: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|ev| match ev {
+                NodeEvent::MessageExpired {
+                    peer_hash,
+                    target_ts_f64,
+                } => Some((peer_hash, target_ts_f64)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(expired, vec![(bob, 5.0)], "only the expired received one");
+        assert_eq!(
+            state.store.inbox_list(10).unwrap().len(),
+            1,
+            "execution proof: the sweep ran and kept the unexpired one"
+        );
     }
 }
 
@@ -4693,6 +4754,34 @@ mod receipt_lane_tests {
             rrx.try_recv(),
             Ok(NodeEvent::BackgroundMessageSpooled { .. })
         ));
+    }
+
+    /// TASK-520: the expiry of a disappearing message is told once; lost on
+    /// a full events lane, its text would stay in the notification for good.
+    #[tokio::test]
+    async fn an_expiry_survives_a_full_events_lane() {
+        let (etx, _erx) = mpsc::channel::<NodeEvent>(1);
+        let (rtx, mut rrx) = mpsc::unbounded_channel::<NodeEvent>();
+        etx.try_send(NodeEvent::SendReceipt {
+            send_id: "filler".into(),
+            status: SendStatus::Queued,
+        })
+        .unwrap();
+        let sink = Some(EventSink::new(etx, rtx));
+        emit(
+            &sink,
+            NodeEvent::MessageExpired {
+                peer_hash: [7u8; ADDRESS_LEN],
+                target_ts_f64: 5.0,
+            },
+        );
+        assert!(
+            matches!(
+                rrx.try_recv(),
+                Ok(NodeEvent::MessageExpired { target_ts_f64, .. }) if target_ts_f64 == 5.0
+            ),
+            "the expiry went to the receipts lane"
+        );
     }
 
     /// Fallback: `EventSink::test` (receipts == None) ⇒ reliable events

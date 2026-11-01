@@ -128,9 +128,10 @@ use secure_establish::*;
 use secure_send::*;
 use stamp_work::{on_stamp_done, FollowUp};
 use ticks::{
-    on_announce_tick, on_ephemeral, on_files_gc, on_group_pending, on_kp_req_retry,
-    on_nonce_persist, on_outbox_tick, on_pair_prune, on_path_gc, on_prekey_rotation, on_proof_gc,
-    on_resource_rx_check, on_resource_watchdog, on_secure_flush, on_sync_debt, on_watchdog,
+    announce_expired, on_announce_tick, on_ephemeral, on_files_gc, on_group_pending,
+    on_kp_req_retry, on_nonce_persist, on_outbox_tick, on_pair_prune, on_path_gc,
+    on_prekey_rotation, on_proof_gc, on_resource_rx_check, on_resource_watchdog, on_secure_flush,
+    on_sync_debt, on_watchdog,
 };
 mod dest_hash;
 use dest_hash::*;
@@ -1171,14 +1172,18 @@ pub async fn node_loop<T: Transport>(
     // the DELETE sweep is in a separate spawn_blocking (owned Store move). The order
     // purge-AFTER-replay is kept: an expired pending outbox row is handled by replay
     // before deletion, as in the source.
+    // TASK-520: the received ones it erased are told, as by the tick.
     let (store_back, purge_res) = crate::blocking::join(tokio::task::spawn_blocking(move || {
-        let r = store.purge_expired(clock.unix_ms_i64());
+        let r = store.purge_expired_received(clock.unix_ms_i64());
         (store, r)
     }))
     .await;
     let store = store_back;
     match purge_res {
-        Ok(n) if n > 0 => tracing::debug!(purged = n, "MSGR-EPHEMERAL on-open sweep"),
+        Ok((n, expired)) if n > 0 => {
+            tracing::debug!(purged = n, "MSGR-EPHEMERAL on-open sweep");
+            announce_expired(&events_tx, expired);
+        }
         Ok(_) => {}
         Err(e) => warn!(error = %e, "ephemeral on-open purge failed"),
     }
@@ -1483,7 +1488,7 @@ pub async fn node_loop<T: Transport>(
         }
 
         _ = ephemeral_tick.tick() => {
-            on_ephemeral(clock, &mut state);
+            on_ephemeral(clock, &events_tx, &mut state);
         }
 
         _ = prekey_rotation_tick.tick() => {

@@ -2,6 +2,7 @@
 package org.min.android.ui.recovery
 
 import android.util.Base64
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,6 +42,7 @@ import org.min.android.ui.components.MinRow
 import org.min.android.ui.components.ScreenHeader
 import org.min.android.ui.theme.minColors
 import org.min.android.ui.takeWithoutSplitting
+import timber.log.Timber
 
 /**
  * IDEXPORT #1 — the recovery-password settings. Set/Change = wrap the current
@@ -60,6 +63,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
     var showLogout by remember { mutableStateOf(false) }
     var wrongSecret by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
 
     fun persist(password: String, current: String) {
@@ -72,21 +76,24 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
         // applied at one site out of two.
         if (busy) return
         busy = true
+        failure = null
         scope.launch {
-            val blob = withContext(Dispatchers.IO) {
-                // The node is running (we are in Settings, requires=false) ⇒ the DEK is available.
-                val dek = IdentityDek.load(ctx) ?: return@withContext null
-                // KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE: recoveryWrapDek —
-                // a synchronous FFI call, safe to zero right after.
-                try {
-                    app.nodeRepository.recoveryWrapDek(dek, password)
-                } finally {
-                    dek.fill(0)
-                }
+            // TASK-522: a failure comes back as a notice for the dialog, not
+            // as an exception out of this scope.
+            val sealed = withContext(Dispatchers.IO) {
+                sealCurrentDek(
+                    password,
+                    load = { IdentityDek.load(ctx) },
+                    wrap = { dek, pw -> app.nodeRepository.recoveryWrapDek(dek, pw) },
+                )
             }
-            if (blob == null) {
-                busy = false
-                return@launch
+            val blob = when (sealed) {
+                is RecoveryWrap.Sealed -> sealed.blob
+                is RecoveryWrap.Failed -> {
+                    busy = false
+                    failure = sealed.notice
+                    return@launch
+                }
             }
             // TASK-211: the current secret is checked inside the session.
             val ok = session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP), current)
@@ -116,7 +123,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                     if (isSet) R.string.recovery_change else R.string.recovery_set,
                 ),
                 subtitle = stringResource(R.string.s_recovery_sub),
-                onClick = { wrongSecret = false; showSet = true },
+                onClick = { wrongSecret = false; failure = null; showSet = true },
             )
             if (isSet) {
                 MinRow(
@@ -140,6 +147,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             ),
             proof = session.proof(),
             wrongSecret = wrongSecret,
+            failure = failure,
             onEdit = { wrongSecret = false },
             onConfirm = ::persist,
             onDismiss = { showSet = false },
@@ -210,12 +218,53 @@ private fun WrongSecret(shown: Boolean, message: Int) {
     )
 }
 
+/** TASK-522: what sealing the device key under a new recovery password gave. */
+internal sealed interface RecoveryWrap {
+    /** The key sealed under the password: the blob to persist. */
+    class Sealed(val blob: ByteArray) : RecoveryWrap
+
+    /** Nothing sealed; [notice] says why, in the dialog. */
+    data class Failed(@StringRes val notice: Int) : RecoveryWrap
+}
+
+/**
+ * TASK-522: seals the device key ([load]) under [password] with [wrap] and
+ * zeroes the key after (KEY-MATERIAL-NOT-ZEROED-ON-KOTLIN-SIDE). A key that
+ * is missing or cannot be read, and a wrap that throws, come back as
+ * [RecoveryWrap.Failed]: the wrap used to throw out of `scope.launch` and
+ * take the app down, and a missing key ended the attempt without a word.
+ */
+internal suspend fun sealCurrentDek(
+    password: String,
+    load: () -> ByteArray?,
+    wrap: suspend (ByteArray, String) -> ByteArray,
+): RecoveryWrap {
+    val dek = try {
+        load()
+    } catch (e: Exception) {
+        // Keystore: a GeneralSecurityException, or a ProviderException.
+        Timber.w(e, "recovery: the device key could not be read")
+        null
+    } ?: return RecoveryWrap.Failed(R.string.recovery_key_unavailable)
+    return try {
+        RecoveryWrap.Sealed(wrap(dek, password))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.w(e, "recovery: sealing the device key failed")
+        RecoveryWrap.Failed(R.string.recovery_wrap_failed)
+    } finally {
+        dek.fill(0)
+    }
+}
+
 /** Input of a new recovery password + confirmation (policy + match). */
 @Composable
-private fun PasswordSetDialog(
+internal fun PasswordSetDialog(
     title: String,
     proof: RecoverySession.Proof,
     wrongSecret: Boolean,
+    @StringRes failure: Int?,
     onEdit: () -> Unit,
     onConfirm: (password: String, current: String) -> Unit,
     onDismiss: () -> Unit,
@@ -259,6 +308,7 @@ private fun PasswordSetDialog(
                     color = MaterialTheme.minColors.warn,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                failure?.let { WrongSecret(shown = true, message = it) }
             }
         },
         confirmButton = {

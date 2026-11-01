@@ -49,10 +49,15 @@ object MissedSource {
 
     /**
      * TASK-505: the (direct-chat key, LXMF timestamp) of the message a delete
-     * erased, or `null` when it was ours — never a missed one.
+     * or its disappearing timer (TASK-520) erased, or `null` when it was ours — never a missed one — or the event
+     * erases nothing.
      */
-    fun deletedOf(ev: NodeEvent.DeleteApplied): Pair<String, Double>? =
-        if (ev.mine) null else ev.peerHashHex to ev.targetTsF64
+    fun deletedOf(ev: NodeEvent): Pair<String, Double>? = when (ev) {
+        is NodeEvent.DeleteApplied -> if (ev.mine) null else ev.peerHashHex to ev.targetTsF64
+        // TASK-520: the core announces only received ones — ours were never missed.
+        is NodeEvent.MessageExpired -> ev.peerHashHex to ev.targetTsF64
+        else -> null
+    }
 
     /** A direct-chat key (bare dest-hash) — the only kind a tap can deep-link to. */
     fun isDirect(key: String): Boolean = ':' !in key
