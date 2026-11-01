@@ -337,21 +337,64 @@ impl NodeApi {
     /// as `HistoryItem.lxmf_timestamp_f64`). The recipient applies it to
     /// its inbox via the B3 dispatcher. Returns the send_id (for
     /// correlation with SendReceipt).
+    ///
+    /// TASK-501: without the node `identity`'s store is written directly,
+    /// as [`Self::delete_message`] does: our row takes the new text and the
+    /// signed edit waits in the outbox (`Store::edit_request_enqueue`) for
+    /// the node's next start, which sends it like any signed row. A locked
+    /// key refuses (`DekLocked`) rather than dropping the edit.
     pub async fn send_edit(
         &self,
+        identity: String,
         peer_hash_hex: String,
         target_ts_f64: f64,
         new_content: String,
     ) -> Result<String, FfiError> {
         let recipient_hash = parse_dest_hash(&peer_hash_hex)?;
         let send_id = generate_send_id();
-        self.dispatch_command(CoreCommand::SendEdit {
-            send_id: send_id.clone(),
-            recipient_hash,
-            target_ts_f64,
-            new_content,
+        // Held through the store write: a start in between would load the
+        // outbox the write is about to change.
+        let guard = self.state.lock().await;
+        if let Some(running) = guard.as_ref() {
+            running.send_command(CoreCommand::SendEdit {
+                send_id: send_id.clone(),
+                recipient_hash,
+                target_ts_f64,
+                new_content,
+            })?;
+            return Ok(send_id);
+        }
+        let identity_path = self.identity_path(&identity)?;
+        let store_path = self.store_path(&identity)?;
+        let dek = self.dek_unlocked()?;
+        tokio::task::spawn_blocking(move || {
+            let me = Self::read_identity_with_dek(&identity_path, dek)?;
+            let store = min_store::Store::open(&store_path, dek)
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let now_ms = current_time_ms();
+            store
+                .outbox_set_edit(
+                    recipient_hash,
+                    target_ts_f64,
+                    new_content.as_bytes(),
+                    now_ms,
+                )
+                .map_err(|e| FfiError::Store(e.to_string()))?;
+            let signed = min_node::build_edit_message(
+                &me,
+                recipient_hash,
+                now_ms as f64 / 1000.0,
+                target_ts_f64,
+                &new_content,
+            );
+            store
+                .edit_request_enqueue(recipient_hash, target_ts_f64, &signed, now_ms)
+                .map(drop)
+                .map_err(|e| FfiError::Store(e.to_string()))
         })
-        .await?;
+        .await
+        .map_err(|e| FfiError::Io(format!("send_edit: {e}")))??;
+        drop(guard);
         Ok(send_id)
     }
 

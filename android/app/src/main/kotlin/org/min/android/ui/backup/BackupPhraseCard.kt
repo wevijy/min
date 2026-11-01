@@ -135,6 +135,15 @@ fun BackupPhraseCard(vm: IdentityViewModel = viewModel()) {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        // TASK-518 (2): the phrase exists but could not be read now — not "unavailable".
+        (mnem as? MnemonicUi.Failed)?.let { failed ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(failed.reason),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("⚠️", style = MaterialTheme.typography.bodySmall)

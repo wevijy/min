@@ -5,13 +5,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.R
+import org.min.android.ui.theme.MinTheme
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
 
 /**
@@ -108,5 +113,28 @@ class SearchStateTest {
         assertFalse("everything searched: the line is gone", state.truncated)
         assertEquals(5007, state.scanned)
         assertEquals(listOf("garden", "garden"), runs)
+    }
+
+    /**
+     * TASK-518 (5): a search that threw said "Nothing found" (the class of
+     * TASK-303 on the app's side). A failed page is carried to the screen,
+     * which says the search failed.
+     */
+    @Test
+    fun a_failed_search_reaches_the_screen() {
+        showPages { PagedHits(failed = true) }
+        type("garden")
+        compose.mainClock.advanceTimeBy(SEARCH_DEBOUNCE_MS + 100)
+        assertFalse(state.pending)
+        assertTrue("the failure reaches the screen", state.failed)
+    }
+
+    @Test
+    fun a_failed_search_is_not_nothing_found() {
+        val failed = SearchState<String>(hits = emptyList(), pending = false, failed = true)
+        compose.setContent { MinTheme(useDarkTheme = false) { NoSearchResults(failed) } }
+        val ctx = RuntimeEnvironment.getApplication()
+        compose.onNodeWithText(ctx.getString(R.string.search_failed)).assertIsDisplayed()
+        compose.onNodeWithText(ctx.getString(R.string.search_no_results)).assertDoesNotExist()
     }
 }

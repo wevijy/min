@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.NodeViewModel
+import org.min.android.service.StorageRead
+import org.min.android.service.storageNotice
 import org.min.android.store.FileLimitsStore
 import org.min.android.ui.chat.humanSize
 import org.min.android.ui.components.ConfirmStopDialog
@@ -56,7 +58,6 @@ import org.min.android.ui.theme.minColors
 import uniffi.min_ffi.ChatFilesUsage
 import uniffi.min_ffi.FileUploadMode
 import uniffi.min_ffi.FilesClearScope
-import uniffi.min_ffi.FilesUsage
 
 /**
  * TASK-334: "Data and storage" — the file limits. Auto-download is a switch
@@ -163,10 +164,11 @@ private fun StorageSection(nodeVm: NodeViewModel) {
     val resources = LocalResources.current
     val ui by nodeVm.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var usage by remember { mutableStateOf<FilesUsage?>(null) }
+    var read by remember { mutableStateOf<StorageRead?>(null) }
     var busy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<StorageClear?>(null) }
-    LaunchedEffect(ui.filesEpoch) { usage = nodeVm.files.usage() }
+    LaunchedEffect(ui.filesEpoch) { read = nodeVm.files.usage() }
+    val usage = (read as? StorageRead.Read)?.usage
     val names = remember(ui.chats) { ui.chats.associate { it.peerHashHex to it.name } }
 
     fun run(clear: StorageClear) {
@@ -174,24 +176,25 @@ private fun StorageSection(nodeVm: NodeViewModel) {
         scope.launch {
             val freed = nodeVm.files.clear(clear.scope, clear.peerHashHex)
             busy = false
-            if (freed != null) {
-                Toast.makeText(
-                    ctx,
-                    resources.getString(R.string.data_freed, humanSize(ctx, freed.bytes.toLong())),
-                    Toast.LENGTH_SHORT,
-                ).show()
+            // TASK-518 (6): a clear that failed says so instead of nothing.
+            val said = if (freed != null) {
+                resources.getString(R.string.data_freed, humanSize(ctx, freed.bytes.toLong()))
+            } else {
+                resources.getString(R.string.data_clear_failed)
             }
+            Toast.makeText(ctx, said, Toast.LENGTH_SHORT).show()
         }
     }
 
     SectionLabel(stringResource(R.string.data_storage))
     Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
         val held = usage?.held
+        val notice = storageNotice(read)
         MinRow(
-            title = if (held == null || held.files == 0uL) {
-                stringResource(R.string.data_nothing)
-            } else {
-                stringResource(R.string.data_used, humanSize(ctx, held.bytes.toLong()), held.files.toInt())
+            title = when {
+                notice != null -> stringResource(notice)
+                held == null -> stringResource(R.string.data_nothing)
+                else -> stringResource(R.string.data_used, humanSize(ctx, held.bytes.toLong()), held.files.toInt())
             },
         )
         val pinned = usage?.pinned

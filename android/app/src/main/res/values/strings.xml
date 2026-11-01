@@ -39,6 +39,8 @@
     <string name="id_rename_failed">Couldn\'t change the name. It may already be taken — try another one.</string>
     <string name="id_save">Save</string>
     <string name="id_backup_unavailable">Backup phrase is unavailable for this account (created on an older version or imported).</string>
+    <string name="id_backup_locked">The phrase cannot be shown while the app is locked. Unlock it and try again.</string>
+    <string name="id_backup_failed">Could not show the phrase. Try again.</string>
     <!-- U6 FT-3: gate before revealing the backup phrase when app-lock is on -->
     <string name="id_gate_title">Confirm access</string>
     <string name="id_gate_sub">Enter your PIN to show the backup phrase</string>
@@ -378,6 +380,8 @@
     <string name="chat_voice_cd">Record a voice message</string>
     <string name="voice_record_title">Recording voice note</string>
     <string name="voice_record_starting">Preparing…</string>
+    <string name="voice_record_start_failed">The microphone did not turn on. Another app may be using it.</string>
+    <string name="voice_record_empty">Nothing was recorded. The voice message was not sent.</string>
     <string name="voice_record_left">%1$s left — then it sends by itself</string>
     <string name="voice_record_hint">Tap «Send» when you\'re done.</string>
     <string name="voice_record_send">Send</string>
@@ -659,6 +663,7 @@
     <string name="search_hint">Search messages</string>
     <string name="search_clear">Clear</string>
     <string name="search_no_results">Nothing found</string>
+    <string name="search_failed">Search failed. Try again.</string>
     <string name="search_you_prefix">You:</string>
     <plurals name="search_scanned_last">
         <item quantity="one">Showing results from the last %1$d message</item>
@@ -811,9 +816,16 @@
     <string name="err_file_unreadable">Could not read the file. Nothing was sent.</string>
     <string name="err_file_over_send_limit">The file is over the send limit (Settings → Data and storage). Nothing was sent.</string>
     <string name="err_file_already_preparing">This file is already being prepared to send.</string>
+    <string name="err_file_no_space">There is not enough free space on the phone for this file. Nothing was sent.</string>
+    <string name="err_file_locked">The app is locked, so the file was not prepared. Unlock it and send again.</string>
     <string name="err_saved_failed">Could not add to Saved.</string>
     <string name="err_delete_failed">Could not delete the message.</string>
+    <string name="err_edit_failed">Could not edit the message. The old text is kept.</string>
     <string name="err_secure_session">Could not set up a secure connection with the contact. Try again later.</string>
+    <string name="err_needs_network">The network is off. Turn on Wi-Fi or Bluetooth in Network settings and try again.</string>
+    <string name="err_reaction_failed">The reaction was not sent.</string>
+    <string name="err_reset_session_failed">The secure connection was not reset. Try again.</string>
+    <string name="err_transfer_stop_failed">The file transfer was not stopped. Try again.</string>
     <!-- TASK-334: files sent by reference -->
     <string name="file_download">Download · %1$s</string>
     <string name="file_continue">Continue · %1$d%%</string>
@@ -905,6 +917,8 @@
     <string name="file_gone">Freed on this device</string>
     <string name="data_storage">Storage</string>
     <string name="data_nothing">No files on this device</string>
+    <string name="data_usage_failed">Could not count the space files take</string>
+    <string name="data_clear_failed">Nothing was freed: the files could not be cleared.</string>
     <string name="data_used">%1$s · files: %2$d</string>
     <string name="data_pinned">Waiting for recipients: %1$s</string>
     <string name="data_pinned_sub">Sent files a recipient has not downloaded yet. Kept until they do or the wait ends</string>

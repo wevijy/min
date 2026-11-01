@@ -24,7 +24,9 @@ import org.min.android.media.PlayableVideo
 import timber.log.Timber
 import uniffi.min_ffi.FfiException
 import uniffi.min_ffi.FileMeta
+import uniffi.min_ffi.FileTransferStatus
 import uniffi.min_ffi.FileUploadMode
+import uniffi.min_ffi.FileUploadStatus
 import uniffi.min_ffi.FilesClearScope
 import uniffi.min_ffi.FilesTally
 import uniffi.min_ffi.FilesUsage
@@ -65,7 +67,13 @@ class FileActions internal constructor(
 
     /** The cross on a running download: it waits for the tap again. */
     fun pause(fileIdHex: String) {
-        scope.launchFfi("filePause") { app.nodeRepository.filePause(fileIdHex) }
+        stopTransfer(
+            "filePause",
+            { s ->
+                val paused = FileTransferReducer.onStatus(s.fileTransfers[fileIdHex], FileTransferStatus.AskToDownload)
+                s.copy(fileTransfers = s.fileTransfers + (fileIdHex to paused))
+            },
+        ) { identity -> app.nodeRepository.filePause(identity, fileIdHex) }
     }
 
     /** TASK-336: the bubble's "upload to node" button. */
@@ -81,19 +89,47 @@ class FileActions internal constructor(
 
     /** TASK-336: the cross on a running upload; the recipient pulls from this device. */
     fun cancelUpload(fileIdHex: String) {
-        scope.launchFfi("fileUploadCancel") { app.nodeRepository.fileUploadCancel(fileIdHex) }
+        stopTransfer(
+            "fileUploadCancel",
+            { s -> s.copy(fileUploads = s.fileUploads + (fileIdHex to FileUploadStatus.Cancelled)) },
+        ) { identity -> app.nodeRepository.fileUploadCancel(identity, fileIdHex) }
+    }
+
+    /**
+     * TASK-502 (3): the cross on a transfer. With no node the core writes
+     * the store and no event follows, so the bubble takes the state the
+     * node's event would give it ([stopped]); a refusal (a locked key) is
+     * said, not only logged.
+     */
+    private fun stopTransfer(
+        label: String,
+        stopped: (NodeUiState) -> NodeUiState,
+        call: suspend (String) -> Unit,
+    ) {
+        val identity = app.activeIdentity ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { call(identity) }
+                .onSuccess { state.update(stopped) }
+                .onFailure { e ->
+                    Timber.tag(label).w(e, "FFI call failed")
+                    state.update { it.copy(error = R.string.err_transfer_stop_failed) }
+                }
+        }
     }
 
     /** TASK-336: uploads go only by the bubble's button. */
     fun uploadByHand(): Boolean = app.fileLimitsStore.limits.upload == FileUploadMode.BUTTON_ONLY
 
-    /** TASK-338: the space files take; `null` without an identity or on failure. */
-    suspend fun usage(): FilesUsage? {
+    /**
+     * TASK-338: the space files take; `null` without an identity. TASK-518
+     * (6): a failed read is [StorageRead.Failed], not "no files".
+     */
+    suspend fun usage(): StorageRead? {
         val identity = app.activeIdentity ?: return null
         return withContext(Dispatchers.IO) {
             runCatching { app.nodeRepository.filesUsage(identity, app.fileLimitsStore.limits) }
                 .onFailure { Timber.w(it, "filesUsage failed") }
-                .getOrNull()
+                .fold({ StorageRead.Read(it) }, { StorageRead.Failed })
         }
     }
 
@@ -110,12 +146,7 @@ class FileActions internal constructor(
                 .onFailure { Timber.w(it, "filesClear failed") }
                 .getOrNull()
         }
-        state.update { s ->
-            s.copy(
-                fileTransfers = FileTransferReducer.afterClear(s.fileTransfers),
-                filesEpoch = s.filesEpoch + 1,
-            )
-        }
+        state.update { s -> clearedState(s, freed) }
         return freed
     }
 
@@ -277,6 +308,40 @@ class FileActions internal constructor(
         const val SAVE_BLOCK: Long = 1L shl 20
     }
 }
+
+/** TASK-518 (6): what reading the space files take gave. */
+sealed interface StorageRead {
+    data class Read(val usage: FilesUsage) : StorageRead
+
+    data object Failed : StorageRead
+}
+
+/**
+ * TASK-518 (6): the storage section's headline when it is not a size: a
+ * read that failed, or nothing held. `null` when files are held (the
+ * screen names their size) or before the first read.
+ */
+@androidx.annotation.StringRes
+internal fun storageNotice(read: StorageRead?): Int? = when (read) {
+    null -> null
+    StorageRead.Failed -> R.string.data_usage_failed
+    is StorageRead.Read -> if (read.usage.held.files == 0uL) R.string.data_nothing else null
+}
+
+/**
+ * TASK-338: the state after a clear that freed [freed]: the live "done"
+ * entries go and the bubbles read the store again. TASK-518 (6): a clear
+ * that failed (`null`) freed nothing and changes nothing.
+ */
+internal fun clearedState(s: NodeUiState, freed: FilesTally?): NodeUiState =
+    if (freed == null) {
+        s
+    } else {
+        s.copy(
+            fileTransfers = FileTransferReducer.afterClear(s.fileTransfers),
+            filesEpoch = s.filesEpoch + 1,
+        )
+    }
 
 /** A short notice; chat screens show no `NodeUiState.error`. Main thread. */
 internal fun MinApp.toast(@androidx.annotation.StringRes text: Int) {

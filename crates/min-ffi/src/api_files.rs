@@ -466,21 +466,24 @@ impl NodeApi {
 
     /// TASK-334: pause the download of a file (the cross on its bubble); the
     /// tap that resumes it is [`Self::file_download`]. The pull answers
-    /// with `NodeEvent::FileTransfer` `AskToDownload`. `NotRunning` without
-    /// a node: then nothing is downloading.
-    pub async fn file_pause(&self, file_id_hex: String) -> Result<(), FfiError> {
+    /// with `NodeEvent::FileTransfer` `AskToDownload`.
+    ///
+    /// TASK-502 (3): without the node `identity`'s store is written
+    /// directly, so the next start does not resume the pull
+    /// (`start_pulls` reads `Store::file_transfers_pending`).
+    pub async fn file_pause(&self, identity: String, file_id_hex: String) -> Result<(), FfiError> {
         let file_id = parse_file_id(&file_id_hex)?;
+        // Held through the store write, as `delete_message` holds it.
         let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::FilePause { file_id })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })
+        if let Some(running) = guard.as_ref() {
+            return running.send_command(CoreCommand::FilePause { file_id });
+        }
+        self.store_direct(&identity, "file_pause", move |store| {
+            store.file_transfer_pause(&file_id, min_store::now_ms())
+        })
+        .await?;
+        drop(guard);
+        Ok(())
     }
 
     /// TASK-336: upload a file this device sent to the node its message
@@ -502,20 +505,27 @@ impl NodeApi {
     }
 
     /// TASK-336: stop the upload of a file this device sent; its recipient
-    /// pulls it from this device. `NotRunning` without a node.
-    pub async fn file_upload_cancel(&self, file_id_hex: String) -> Result<(), FfiError> {
+    /// pulls it from this device.
+    ///
+    /// TASK-502 (3): without the node `identity`'s store is written
+    /// directly, so the next start does not resume the upload
+    /// (`start_uploads` reads `Store::file_uploads_pending`).
+    pub async fn file_upload_cancel(
+        &self,
+        identity: String,
+        file_id_hex: String,
+    ) -> Result<(), FfiError> {
         let file_id = parse_file_id(&file_id_hex)?;
         let guard = self.state.lock().await;
-        let state = guard.as_ref().ok_or(FfiError::NotRunning)?;
-        state
-            .commands_tx
-            .try_send(CoreCommand::FileUploadCancel { file_id })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => {
-                    FfiError::Transport("command buffer full".to_string())
-                }
-                mpsc::error::TrySendError::Closed(_) => FfiError::NotRunning,
-            })
+        if let Some(running) = guard.as_ref() {
+            return running.send_command(CoreCommand::FileUploadCancel { file_id });
+        }
+        self.store_direct(&identity, "file_upload_cancel", move |store| {
+            store.file_upload_cancel(&file_id, min_store::now_ms())
+        })
+        .await?;
+        drop(guard);
+        Ok(())
     }
 
     /// Plaintext bytes `[offset, offset + len)` of a file, decrypting only the

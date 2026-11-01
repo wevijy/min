@@ -93,7 +93,7 @@ class MessageActions internal constructor(
             runCatching {
                 app.nodeRepository.searchMessages(identity, query, SEARCH_LIMIT, cursor)
             }.onFailure { Timber.w(it, "search failed") }.getOrNull()
-        } ?: return PagedHits()
+        } ?: return PagedHits(failed = true) // TASK-518 (5): not "nothing found"
         return toPagedHits(page)
     }
 
@@ -117,7 +117,7 @@ class MessageActions internal constructor(
                 app.nodeRepository
                     .searchMessagesInChat(identity, peerHashHex, query, SEARCH_LIMIT, cursor)
             }.onFailure { Timber.w(it, "in-chat search failed") }.getOrNull()
-        } ?: return PagedHits()
+        } ?: return PagedHits(failed = true) // TASK-518 (5): not "nothing found"
         return toPagedHits(page)
     }
 
@@ -142,23 +142,45 @@ class MessageActions internal constructor(
      * an instant visual response); Rust self-applies the outbox in the background
      * + fans out a meta message to the peer. `lxmfTimestampF64` — the identifier from
      * ChatMsg; null ⇒ a legacy/pre-v8 row, nothing is done.
+     *
+     * TASK-501: with no node the core keeps the edit store-direct and sends
+     * it at the next start; a refusal (a locked key) takes the echo back
+     * and says so, instead of a "(edited)" the store never kept.
      */
     fun sendEdit(peerHashHex: String, lxmfTimestampF64: Double?, newContent: String) {
         if (lxmfTimestampF64 == null || newContent.isBlank()) return
-        val nodeApi = app.nodeRepository
+        val identity = app.activeIdentity ?: return
         val list = msgMap[peerHashHex] ?: return
         val now = System.currentTimeMillis()
         val i = list.indexOfFirst { m ->
             m.lxmfTimestampF64 != null
                 && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
         }
-        if (i >= 0) {
-            list[i] = list[i].copy(editContent = newContent, editAtMs = now)
+        val before = list.getOrNull(i)
+        if (before != null) {
+            list[i] = before.copy(editContent = newContent, editAtMs = now)
             publish()
         }
-        scope.launchFfi("sendEdit") {
-            nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    app.nodeRepository.sendEdit(identity, peerHashHex, lxmfTimestampF64, newContent)
+                }
+            }.onFailure { e ->
+                Timber.w(e, "sendEdit failed")
+                if (before != null) undoEditEcho(peerHashHex, before, now)
+                state.update { it.copy(error = R.string.err_edit_failed) }
+            }
         }
+    }
+
+    /** TASK-501: the echo of an edit stamped [echoAt] goes back to [before]. */
+    private fun undoEditEcho(peerHashHex: String, before: ChatMsg, echoAt: Long) {
+        val list = msgMap[peerHashHex] ?: return
+        val i = list.indexOfFirst { it.id == before.id && it.editAtMs == echoAt }
+        if (i < 0) return
+        list[i] = list[i].copy(editContent = before.editContent, editAtMs = before.editAtMs)
+        publish()
     }
 
     /**
@@ -391,9 +413,9 @@ class MessageActions internal constructor(
                 }
             }
 
-            override fun dropped(peerHashHex: String, bubbleId: String) {
+            override fun dropped(peerHashHex: String, bubbleId: String, cause: Exception, size: Long) {
                 dropPreparingFile(peerHashHex, bubbleId)
-                app.toast(R.string.err_file_unreadable)
+                app.toast(importFailureNotice(cause, app.filesDir.usableSpace, size))
             }
 
             override fun stillShown(peerHashHex: String, bubbleId: String): Boolean =
@@ -619,7 +641,12 @@ class MessageActions internal constructor(
         val fileIdHex = msg.fileIdHex
         when {
             fileIdHex != null -> {
-                if (!fileHeldHere(identity, fileIdHex)) return R.string.forward_file_not_here
+                when (fileHeldHere(identity, fileIdHex)) {
+                    true -> {}
+                    false -> return R.string.forward_file_not_here
+                    // TASK-518 (7): a store that could not be read is not "download it first".
+                    null -> return R.string.forward_failed
+                }
                 if (toSaved) {
                     saveNoteFileById(fileIdHex, text, msg.fileName)
                 } else {
@@ -650,13 +677,17 @@ class MessageActions internal constructor(
         return R.string.forward_done
     }
 
-    /** TASK-457: is the content of [fileIdHex] whole on this device, as the store says. */
-    private suspend fun fileHeldHere(identity: String, fileIdHex: String): Boolean {
-        val meta = withContext(Dispatchers.IO) {
+    /**
+     * TASK-457: is the content of [fileIdHex] whole on this device, as the
+     * store says; `null` when the store could not be read.
+     */
+    private suspend fun fileHeldHere(identity: String, fileIdHex: String): Boolean? {
+        val read = withContext(Dispatchers.IO) {
             runCatching { app.nodeRepository.fileInfo(identity, fileIdHex) }
                 .onFailure { Timber.w(it, "fileInfo failed") }
-                .getOrNull()
-        } ?: return false
+        }
+        if (read.isFailure) return null
+        val meta = read.getOrNull() ?: return false
         return heldHere(meta.dropped, meta.pull?.state)
     }
 
@@ -887,7 +918,11 @@ class MessageActions internal constructor(
                     }
                     publish()
                 }
-                .onFailure { e -> Timber.w(e, "savedDelete failed") }
+                .onFailure { e ->
+                    // TASK-518 (7): the note stays; say so instead of nothing.
+                    Timber.w(e, "savedDelete failed")
+                    state.update { it.copy(error = R.string.err_delete_failed) }
+                }
         }
     }
 
@@ -987,8 +1022,20 @@ class MessageActions internal constructor(
         }
         scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { binder.nodeRepository.outboxResend(sendId) }
+                withContext(Dispatchers.IO) {
+                    try {
+                        binder.nodeRepository.outboxResend(sendId)
+                        true
+                    } catch (e: FfiException.NotRunning) {
+                        // TASK-502 (1): no node, as `send` meets it: the row
+                        // is revived store-direct and goes at the next start.
+                        val identity = app.activeIdentity ?: throw e
+                        if (!app.nodeRepository.outboxResendOffline(identity, sendId)) throw e
+                        false
+                    }
+                }
             }
+                .onSuccess { live -> if (!live) markAwaitingTransport(peerHashHex, sendId) }
                 .onFailure { e ->
                     Timber.w(e, "send failed")
                     markFailed(peerHashHex, sendId)

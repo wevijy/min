@@ -63,6 +63,7 @@ import org.min.android.uri.nodeIsVerified
 import org.min.android.uri.endpointHostPort
 import org.min.android.uri.tcpPeerIs
 import org.min.android.service.NodeViewModel
+import org.min.android.service.SET_TRANSPORT_ERRORS
 import org.min.android.service.wifiVpnHint
 import org.min.android.ui.components.BleBlockerRow
 import org.min.android.ui.components.DialogGhostButton
@@ -70,6 +71,7 @@ import org.min.android.ui.components.DialogPrimaryButton
 import org.min.android.ui.components.MinDialog
 import org.min.android.ui.components.MinIcons
 import org.min.android.ui.components.ScreenHeader
+import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.components.Toggle
@@ -123,6 +125,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { nodeVm.clearError() }
+    ShowsErrorsInline(SET_TRANSPORT_ERRORS)
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val bleFix = rememberBleFix()
     val vpnCovers = rememberVpnCoversApp()
@@ -251,7 +254,7 @@ fun NetSettingsScreen(nodeVm: NodeViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            ui.error?.let {
+            ui.error?.takeIf { it in SET_TRANSPORT_ERRORS }?.let {
                 Text(
                     stringResource(it),
                     color = MaterialTheme.colorScheme.error,

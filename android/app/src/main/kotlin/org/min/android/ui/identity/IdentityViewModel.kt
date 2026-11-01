@@ -16,6 +16,7 @@ import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.MinService
 import timber.log.Timber
+import uniffi.min_ffi.FfiException
 
 sealed interface IdentityUi {
     data object Loading : IdentityUi
@@ -29,7 +30,23 @@ sealed interface MnemonicUi {
     data object Hidden : MnemonicUi
     data object Loading : MnemonicUi
     data class Shown(val phrase: String) : MnemonicUi
-    data class Unavailable(val message: String) : MnemonicUi
+    /** There is no phrase to show: a legacy or imported identity (`NotFound`). */
+    data object Unavailable : MnemonicUi
+
+    /** TASK-518 (2): there is a phrase, but it could not be read now. */
+    data class Failed(@StringRes val reason: Int) : MnemonicUi
+}
+
+/**
+ * TASK-518 (2): what a failed `identityMnemonic` tells the user. Only
+ * `NotFound` means there is no phrase (a legacy or imported identity);
+ * every failure used to say so, and a person whose phrase was only locked
+ * away for the moment read that there was nothing to restore from.
+ */
+internal fun mnemonicFailure(e: Throwable): MnemonicUi = when (e) {
+    is FfiException.NotFound -> MnemonicUi.Unavailable
+    is FfiException.DekLocked -> MnemonicUi.Failed(R.string.id_backup_locked)
+    else -> MnemonicUi.Failed(R.string.id_backup_failed)
 }
 
 /**
@@ -72,7 +89,10 @@ class IdentityViewModel(app: Application) : AndroidViewModel(app) {
             }
             _mnemonic.value = r.fold(
                 onSuccess = { MnemonicUi.Shown(it) },
-                onFailure = { e -> MnemonicUi.Unavailable(e.message ?: "unavailable") },
+                onFailure = { e ->
+                    Timber.w(e, "identityMnemonic failed")
+                    mnemonicFailure(e)
+                },
             )
         }
     }

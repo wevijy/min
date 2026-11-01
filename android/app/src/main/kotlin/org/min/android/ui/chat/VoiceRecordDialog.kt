@@ -61,12 +61,15 @@ fun VoiceRecordDialog(
     var recording by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
+    // TASK-518 (3): a microphone that would not start, or an empty clip, is said here.
+    var failure by remember { mutableStateOf<VoiceFailure?>(null) }
 
     val askPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             recording = session.begin()
+            failure = session.failure
         } else {
             permissionDenied = true
         }
@@ -77,9 +80,16 @@ fun VoiceRecordDialog(
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
             recording = session.begin()
+            failure = session.failure
         } else {
             askPerm.launch(android.Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    /** The recording ended: close on a sent clip, stay open to say why otherwise. */
+    fun ended() {
+        failure = session.failure
+        if (failure == null) dismiss() else recording = false
     }
 
     // TASK-190: elapsed time is read from the clock; adding 100 ms per
@@ -90,7 +100,7 @@ fun VoiceRecordDialog(
         while (true) {
             elapsedMs = session.tick()
             if (!session.recording) {
-                dismiss()
+                ended()
                 return@LaunchedEffect
             }
             delay(100)
@@ -107,12 +117,12 @@ fun VoiceRecordDialog(
         // throws a recording away; only «Cancel» does.
         dismissible = !recording,
         title = { Text(stringResource(R.string.voice_record_title)) },
-        text = { VoiceRecordBody(permissionDenied, recording, elapsedMs, session.limitMs) },
+        text = { VoiceRecordBody(permissionDenied, failure, recording, elapsedMs, session.limitMs) },
         confirmButton = {
             DialogPrimaryButton(
                 onClick = {
                     session.finish()
-                    onDismiss()
+                    ended()
                 },
                 enabled = recording,
             ) { Text(stringResource(R.string.voice_record_send)) }
@@ -127,8 +137,27 @@ fun VoiceRecordDialog(
 
 /** The time recorded, the time left before the limit, and the hint. */
 @Composable
-private fun VoiceRecordBody(permissionDenied: Boolean, recording: Boolean, elapsedMs: Long, limitMs: Long) {
+private fun VoiceRecordBody(
+    permissionDenied: Boolean,
+    failure: VoiceFailure?,
+    recording: Boolean,
+    elapsedMs: Long,
+    limitMs: Long,
+) {
     Column {
+        if (failure != null) {
+            Text(
+                stringResource(
+                    when (failure) {
+                        VoiceFailure.MIC_BUSY -> R.string.voice_record_start_failed
+                        VoiceFailure.NOTHING_RECORDED -> R.string.voice_record_empty
+                    },
+                ),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.error,
+            )
+            return@Column
+        }
         Text(
             if (permissionDenied) stringResource(R.string.voice_record_perm_denied)
             else if (recording) formatElapsed(elapsedMs)
@@ -162,8 +191,9 @@ private fun VoiceRecordBody(permissionDenied: Boolean, recording: Boolean, elaps
 private fun VoiceRecordBodyPreview() {
     MinPreviewSurface {
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            VoiceRecordBody(permissionDenied = false, recording = true, elapsedMs = 83_000L, limitMs = VOICE_RECORD_LIMIT_MS)
-            VoiceRecordBody(permissionDenied = false, recording = true, elapsedMs = 571_400L, limitMs = VOICE_RECORD_LIMIT_MS)
+            VoiceRecordBody(false, null, recording = true, elapsedMs = 83_000L, limitMs = VOICE_RECORD_LIMIT_MS)
+            VoiceRecordBody(false, null, recording = true, elapsedMs = 571_400L, limitMs = VOICE_RECORD_LIMIT_MS)
+            VoiceRecordBody(false, VoiceFailure.MIC_BUSY, recording = false, elapsedMs = 0L, limitMs = VOICE_RECORD_LIMIT_MS)
         }
     }
 }

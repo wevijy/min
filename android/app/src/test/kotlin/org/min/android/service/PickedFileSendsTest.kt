@@ -24,6 +24,9 @@ class PickedFileSendsTest {
     private val seals = mutableListOf<CompletableDeferred<String>>()
     private val closed = mutableListOf<Int>()
 
+    // TASK-518 (1): what each failed seal handed to the chat.
+    private val dropCauses = mutableListOf<Exception>()
+
     // TASK-491: bubbles taken out of their chat while their file is sealed.
     private val gone = mutableSetOf<String>()
 
@@ -38,8 +41,9 @@ class PickedFileSendsTest {
         override fun sealed(peerHashHex: String, bubbleId: String, fileIdHex: String, send: String) {
             events += "sealed $bubbleId $fileIdHex $send"
         }
-        override fun dropped(peerHashHex: String, bubbleId: String) {
+        override fun dropped(peerHashHex: String, bubbleId: String, cause: Exception, size: Long) {
             events += "dropped $bubbleId"
+            dropCauses += cause
         }
         override fun stillShown(peerHashHex: String, bubbleId: String): Boolean = bubbleId !in gone
         override fun discarded(peerHashHex: String, bubbleId: String, fileIdHex: String?, send: String) {
@@ -148,6 +152,8 @@ class PickedFileSendsTest {
             listOf("shown b0 clip.mp4 198000000", "dropped b0", "shown b1 clip.mp4 198000000"),
             events,
         )
+        // TASK-518 (1): the chat gets the seal's own failure to name.
+        assertEquals(listOf("import failed"), dropCauses.map { it.message })
         seals[1].complete("f1")
         runCurrent()
     }

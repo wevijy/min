@@ -34,6 +34,10 @@ internal class VoiceRecording(
     var recording: Boolean = false
         private set
 
+    /** TASK-518 (3): why the note did not go, for the dialog to say. */
+    var failure: VoiceFailure? = null
+        private set
+
     private var startedAt = 0L
     private var elapsed = 0L
     private var over = false
@@ -41,10 +45,13 @@ internal class VoiceRecording(
     /** Start the recorder; `true` if it is recording. */
     fun begin(): Boolean {
         if (recording || over) return recording
-        capture.start().onSuccess {
-            startedAt = nowMs()
-            recording = true
-        }
+        capture.start()
+            .onSuccess {
+                startedAt = nowMs()
+                recording = true
+                failure = null
+            }
+            .onFailure { failure = VoiceFailure.MIC_BUSY }
         return recording
     }
 
@@ -61,7 +68,12 @@ internal class VoiceRecording(
         if (!recording) return
         recording = false
         over = true
-        capture.stop()?.let { (name, bytes) -> onSend(name, bytes) }
+        val clip = capture.stop()
+        if (clip == null) {
+            failure = VoiceFailure.NOTHING_RECORDED
+            return
+        }
+        onSend(clip.first, clip.second)
     }
 
     /** The dialog went away: drop the clip. */
@@ -70,6 +82,15 @@ internal class VoiceRecording(
         over = true
         capture.cancel()
     }
+}
+
+/** TASK-518 (3): a voice note that did not go, and why. */
+internal enum class VoiceFailure {
+    /** The recorder would not start: another app holds the microphone. */
+    MIC_BUSY,
+
+    /** The recorder stopped with nothing in the file. */
+    NOTHING_RECORDED,
 }
 
 /** Whole seconds left before the limit, rounded up: "0:01" until the very end. */

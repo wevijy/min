@@ -29,6 +29,23 @@ internal sealed interface PickOpening<out H> {
 internal enum class PickRefusal { UNREADABLE, OVER_LIMIT, ALREADY_PREPARING }
 
 /**
+ * TASK-518 (1): the notice for a seal ([PickedFileSends.Ui.dropped]) that
+ * failed with [e], when [freeBytes] are left on the device for a file of
+ * [size] bytes. Every failure used to read "could not read the file": a
+ * full disk and a locked key among them. The core reports a full disk as a
+ * plain store or I/O error, so the free space decides that one; a source
+ * over the send limit (one that told no size) is `InvalidArgument`
+ * (TASK-492 (5)).
+ */
+@androidx.annotation.StringRes
+internal fun importFailureNotice(e: Throwable, freeBytes: Long, size: Long): Int = when {
+    e is uniffi.min_ffi.FfiException.DekLocked -> org.min.android.R.string.err_file_locked
+    e is uniffi.min_ffi.FfiException.InvalidArgument -> org.min.android.R.string.err_file_over_send_limit
+    freeBytes < size -> org.min.android.R.string.err_file_no_space
+    else -> org.min.android.R.string.err_file_unreadable
+}
+
+/**
  * TASK-442: a picked file goes out in two steps. Opening it (name, size,
  * the send limit) is quick; sealing it in the core (`fileImportFd`, plus a
  * video's preview) reads the whole file and takes long for a big one. The
@@ -53,8 +70,11 @@ internal class PickedFileSends<H, T>(
         /** The seal is done: the bubble becomes a sent file and goes out. */
         fun sealed(peerHashHex: String, bubbleId: String, fileIdHex: String, send: T)
 
-        /** The seal failed: the bubble goes and the user is told. */
-        fun dropped(peerHashHex: String, bubbleId: String)
+        /**
+         * The seal of a file of [size] bytes failed with [cause]: the bubble
+         * goes and the user is told why (TASK-518 (1): [importFailureNotice]).
+         */
+        fun dropped(peerHashHex: String, bubbleId: String, cause: Exception, size: Long)
 
         /**
          * TASK-491: whether the bubble is still in its chat. The chat may be
@@ -111,12 +131,14 @@ internal class PickedFileSends<H, T>(
         val entry = Preparing(peerHashHex, pick.uri, pick.name, pick.size)
         preparing += entry
         val bubbleId = ui.showPreparing(peerHashHex, pick, send)
+        var failure: Exception? = null
         val fileIdHex = try {
             withContext(io) { seal(pick) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Timber.w(e, "file import failed")
+            failure = e
             null
         } finally {
             preparing -= entry
@@ -124,7 +146,7 @@ internal class PickedFileSends<H, T>(
         when {
             // TASK-491: the chat went (forget, block) or the bubble was cancelled meanwhile.
             !ui.stillShown(peerHashHex, bubbleId) -> ui.discarded(peerHashHex, bubbleId, fileIdHex, send)
-            fileIdHex == null -> ui.dropped(peerHashHex, bubbleId)
+            fileIdHex == null -> ui.dropped(peerHashHex, bubbleId, failure!!, pick.size)
             else -> ui.sealed(peerHashHex, bubbleId, fileIdHex, send)
         }
     }

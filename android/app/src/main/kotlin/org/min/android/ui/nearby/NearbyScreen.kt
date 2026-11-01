@@ -30,6 +30,7 @@ import org.min.android.service.NodeViewModel
 import org.min.android.service.SET_TRANSPORT_ERRORS
 import org.min.android.ui.components.BottomTabBar
 import org.min.android.ui.components.MinSegmented
+import org.min.android.ui.components.ShowsErrorsInline
 import org.min.android.ui.components.rememberBleBlocker
 import org.min.android.ui.components.rememberBleFix
 import org.min.android.ui.contacts.CardSheetMode
@@ -71,6 +72,7 @@ fun NearbyScreen(
 
     // TASK-462: an error left from before is not this visit's; the network screen does the same.
     LaunchedEffect(Unit) { nodeVm.clearError() }
+    ShowsErrorsInline(SET_TRANSPORT_ERRORS)
     val bleBlocker = rememberBleBlocker(ui.bleOn)
     val bleFix = rememberBleFix()
     val split = splitNearby(ui.nearby, ui.contacts)
