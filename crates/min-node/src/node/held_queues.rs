@@ -460,6 +460,17 @@ pub(super) async fn replay_held_inbound<T: Transport>(
             );
             continue;
         }
+        // TASK-499: what the siblings honour (`ingest_secure_app_body`, the
+        // Resource leg). A held message was never proved, so a copy nothing
+        // kept is neither shown nor counted: the sender's retry is the copy
+        // that lands, and its pair stays unreleased with it.
+        if lxmf.not_stored {
+            warn!(
+                peer = %hex::encode(peer),
+                "TASK-499: released held message not stored — not shown"
+            );
+            continue;
+        }
         parsed += 1;
         if lxmf.verified && lxmf.source_hash == peer {
             let (rode, rest) = held_pairs.into_iter().partition(|p| p.rode_with(&wire));
@@ -485,7 +496,16 @@ pub(super) async fn replay_held_inbound<T: Transport>(
         )
         .await;
         if !consumed {
-            emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
+            // TASK-499: spooled under a locked store ⇒ the content-less
+            // notification, and the drain emits the message on unlock.
+            if let Some(src) = lxmf.spooled_sender {
+                emit(
+                    events_tx,
+                    NodeEvent::BackgroundMessageSpooled { source_hash: src },
+                );
+            } else {
+                emit_lxmf_or_apply_receipt(clock, events_tx, store, me, lxmf);
+            }
         }
         send_relay_copies(
             relay_copies,

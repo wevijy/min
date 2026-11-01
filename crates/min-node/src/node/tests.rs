@@ -8629,6 +8629,64 @@ mod pair_transfer_node_tests {
         .await;
     }
 
+    /// TASK-499: a held message released while the store is locked follows
+    /// its siblings. Background delivery off: nothing kept it, so no
+    /// `LxmfReceived` (the chat would show a message the disk lacks). On:
+    /// spooled, so a content-less `BackgroundMessageSpooled` and no
+    /// `LxmfReceived` with its text (TASK-428). The print is evidence that
+    /// both arms ran, not a debug trace.
+    #[allow(clippy::print_stdout)]
+    #[tokio::test]
+    async fn held_inbound_replay_honours_not_stored() {
+        let now = Clock::real().unix_secs();
+        let mut wrong = Vec::new();
+        for background_delivery in [false, true] {
+            let a = Side::new();
+            let mut b = Side::new();
+            b.knows(&a);
+            b.state.store.lock();
+            let wire = min_lxmf::build(&a.me, b.lxmf.hash, now as f64, b"held while locked");
+            let me = Arc::clone(&b.me);
+            super::replay_held_inbound(
+                Clock::real(),
+                a.lxmf.hash,
+                vec![wire],
+                &me,
+                &Capture::default(),
+                &b.sink,
+                background_delivery,
+                &mut b.state,
+            )
+            .await;
+            let (mut received, mut spooled) = (0, 0);
+            while let Ok(ev) = b._events.try_recv() {
+                match ev {
+                    NodeEvent::LxmfReceived { .. } => received += 1,
+                    NodeEvent::BackgroundMessageSpooled { .. } => spooled += 1,
+                    _ => {}
+                }
+            }
+            let rows = b.state.store.spool_count().unwrap();
+            println!(
+                "background_delivery={background_delivery}: LxmfReceived={received} \
+                 BackgroundMessageSpooled={spooled} spool rows={rows}"
+            );
+            let expected = if background_delivery {
+                (0, 1, 1)
+            } else {
+                (0, 0, 0)
+            };
+            if (received, spooled, rows) != expected {
+                wrong.push(background_delivery);
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "a held message released under a locked store was shown against \
+             the store on background_delivery = {wrong:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_pair_held_with_its_message_is_taken_when_the_message_is_released() {
         let now = Clock::real().unix_secs();
