@@ -199,9 +199,11 @@ impl NodeApi {
 
     /// Rebuild the chat history from the on-device `messages.db`. The node loop does NOT
     /// have to be running — read-only path, it opens the Store directly. `limit` —
-    /// a cap per table (inbox/outbox) separately. Returns a flat
-    /// list sorted by `timestamp_ms` ASC; Android groups by
-    /// `peer_hash_hex`. Empty/nonexistent store → `Ok(vec![])`.
+    /// TASK-512: the last `limit` messages of each chat, both sides
+    /// together, so every chat is listed and shows both sides over the same
+    /// stretch of time. A message erased under a lock is not shown
+    /// (TASK-508). Returns a flat list sorted by `timestamp_ms` ASC; Android
+    /// groups by `peer_hash_hex`. Empty/nonexistent store → `Ok(vec![])`.
     pub fn history(&self, identity: String, limit: u32) -> Result<Vec<HistoryItem>, FfiError> {
         let store_path = self.store_path(&identity)?;
         let store = min_store::Store::open(&store_path, self.dek_unlocked()?)
@@ -210,7 +212,7 @@ impl NodeApi {
         let mut items: Vec<HistoryItem> = Vec::new();
 
         let inbox = store
-            .inbox_list_lite(n)
+            .inbox_list_lite_per_chat(n)
             .map_err(|e| FfiError::Store(e.to_string()))?;
         if store.unreadable_rows_skipped() > 0 {
             tracing::warn!(
@@ -252,7 +254,7 @@ impl NodeApi {
             });
         }
         for e in store
-            .outbox_list_lite(n)
+            .outbox_list_lite_per_chat(n)
             .map_err(|e| FfiError::Store(e.to_string()))?
         {
             // outbox_list already filters content IS NOT NULL.

@@ -1173,6 +1173,20 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::GroupRoleChanged { .. } => (Band::Reliable, "GroupRoleChanged"),
         NodeEvent::GroupMemberBlocked { .. } => (Band::Reliable, "GroupMemberBlocked"),
         NodeEvent::GroupMemberUnblocked { .. } => (Band::Reliable, "GroupMemberUnblocked"),
+        // Reliable (TASK-508): what a chat shows. The UI applies each to its
+        // live list and does not read the history again, so a lost one keeps
+        // a deleted, edited or read message as it was until the app restarts;
+        // and announces, whose pace the network sets, filled the droppable
+        // lane before them. One lane keeps a message ahead of its edit,
+        // deletion and reaction, and `OutboxLxmfTimestampSet` ahead of a
+        // reaction or ✓✓ to our message. Their number is that of verified
+        // messages received, the bound `BackgroundMessageSpooled` has too,
+        // not that of packets; a duplicate body stops before the emit.
+        NodeEvent::LxmfReceived { .. } => (Band::Reliable, "LxmfReceived"),
+        NodeEvent::EditApplied { .. } => (Band::Reliable, "EditApplied"),
+        NodeEvent::DeleteApplied { .. } => (Band::Reliable, "DeleteApplied"),
+        NodeEvent::ReadReceiptApplied { .. } => (Band::Reliable, "ReadReceiptApplied"),
+        NodeEvent::ReactionApplied { .. } => (Band::Reliable, "ReactionApplied"),
         // Reliable (`LINK-PQ-UPGRADE` §9): the security outcome of I's own
         // attempt; its number is bounded by I's own schedule, so no third
         // party can fill the lane with it.
@@ -1180,10 +1194,7 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // Droppable — on overflow of the lane they are lost; the UI will ask again
         // for the state itself or survive the skipped frame.
         NodeEvent::AnnounceReceived { .. } => (Band::Droppable, "AnnounceReceived"),
-        NodeEvent::LxmfReceived { .. } => (Band::Droppable, "LxmfReceived"),
         NodeEvent::ChannelPostReceived { .. } => (Band::Droppable, "ChannelPostReceived"),
-        NodeEvent::EditApplied { .. } => (Band::Droppable, "EditApplied"),
-        NodeEvent::DeleteApplied { .. } => (Band::Droppable, "DeleteApplied"),
         NodeEvent::PeerConnected { .. } => (Band::Droppable, "PeerConnected"),
         NodeEvent::PeerDisconnected { .. } => (Band::Droppable, "PeerDisconnected"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),
@@ -1234,7 +1245,6 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
             ..
         } => (Band::Droppable, "FileUpload"),
         NodeEvent::FileUpload { .. } => (Band::Reliable, "FileUpload"),
-        NodeEvent::ReadReceiptApplied { .. } => (Band::Droppable, "ReadReceiptApplied"),
         // TASK-426: the bubble's last word on a sent voice, one per voice;
         // nothing redraws its dot until the history reloads.
         NodeEvent::HeardReceiptApplied { .. } => (Band::Reliable, "HeardReceiptApplied"),
@@ -1242,7 +1252,6 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         // reactions and deletion on for a fresh own message; nothing asks for
         // it again until the history reloads. One per own send.
         NodeEvent::OutboxLxmfTimestampSet { .. } => (Band::Reliable, "OutboxLxmfTimestampSet"),
-        NodeEvent::ReactionApplied { .. } => (Band::Droppable, "ReactionApplied"),
         NodeEvent::TypingReceived { .. } => (Band::Droppable, "TypingReceived"),
         NodeEvent::ScreenshotTaken { .. } => (Band::Droppable, "ScreenshotTaken"),
         NodeEvent::AvatarReceived { .. } => (Band::Droppable, "AvatarReceived"),

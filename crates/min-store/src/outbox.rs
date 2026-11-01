@@ -24,6 +24,7 @@
 use min_identity::ADDRESS_LEN;
 use rusqlite::{params, OptionalExtension};
 
+use crate::inbox::OUTBOX_NOT_ERASED;
 use crate::reply::ReplyTo;
 use crate::{cells, ReactionSide, Result, Store};
 mod retry;
@@ -1059,7 +1060,7 @@ impl Store {
             let mut stmt = self.conn.prepare(&format!(
                 "SELECT * FROM ( \
                      SELECT {OUTBOX_COLS} FROM outbox \
-                     WHERE content IS NOT NULL \
+                     WHERE content IS NOT NULL AND {OUTBOX_NOT_ERASED} \
                      ORDER BY created_at_ms DESC, id DESC \
                      LIMIT ?1 \
                  ) ORDER BY created_at_ms ASC, id ASC"
@@ -1090,19 +1091,45 @@ impl Store {
         before: (i64, i64),
         limit: usize,
     ) -> Result<Vec<OutboxEntry>> {
+        self.outbox_select_lite(
+            "(created_at_ms, id) < (?2, ?3)",
+            params![limit as i64, before.0, before.1],
+        )
+    }
+
+    /// TASK-512: the outgoing rows among the last `per_chat` messages of
+    /// each chat, both sides counted together, oldest → newest and without
+    /// the attachment bytes, as [`Store::outbox_list_lite`]. The other half
+    /// is [`Store::inbox_list_lite_per_chat`].
+    pub fn outbox_list_lite_per_chat(&self, per_chat: usize) -> Result<Vec<OutboxEntry>> {
+        // `LIMIT -1`: no cap on the list itself, the window caps each chat.
+        self.outbox_select_lite(
+            &crate::inbox::last_of_each_chat(true),
+            params![-1_i64, per_chat as i64],
+        )
+    }
+
+    /// The rows with content that `filter` selects, at most `?1` of the
+    /// newest, oldest → newest. A row whose erase waits for the unlock is
+    /// not listed (TASK-508).
+    fn outbox_select_lite(
+        &self,
+        filter: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<OutboxEntry>> {
         let raws: Vec<RawOutbox> = {
             // HISTORY-OUTBOX-CAP-KEEPS-OLDEST — see `outbox_list`.
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare(&format!(
                 "SELECT * FROM ( \
                  SELECT id, dest_hash, payload, status, attempts, created_at_ms, next_attempt_at_ms, last_error, send_id, content, title, reply_quote, lxmf_timestamp_f64, read_at_ms, CAST(reaction_mine_emoji AS BLOB), reaction_mine_at_ms, CAST(reaction_theirs_emoji AS BLOB), reaction_theirs_at_ms, edit_content, edit_at_ms, deleted_at_ms, CAST(image_type AS BLOB), file_name, length(image_bytes), length(file_bytes), waiting_peer_since_ms, payload_kind, file_id, voice, reply_to_ts, reply_to_mine, heard_at_ms \
                  FROM outbox \
-                 WHERE content IS NOT NULL AND (created_at_ms, id) < (?2, ?3) \
+                 WHERE content IS NOT NULL AND ({filter}) AND {OUTBOX_NOT_ERASED} \
                  ORDER BY created_at_ms DESC, id DESC \
                  LIMIT ?1 \
              ) ORDER BY created_at_ms ASC, id ASC",
-            )?;
+            ))?;
             let rows = stmt
-                .query_map(params![limit as i64, before.0, before.1], row_to_raw_lite)?
+                .query_map(args, row_to_raw_lite)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };

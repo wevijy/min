@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+//! TASK-512: the window `history()` reads on startup.
+//!
+//! Before the cure it was the last `limit` incoming rows across all chats and,
+//! apart from them, the last `limit` outgoing ones: a chat whose incoming rows
+//! were pushed out by other chats showed our old messages without the
+//! answers between them, and a chat older than both windows vanished. The
+//! window is now the last `limit` messages of each chat, both sides together.
+
+use min_ffi::{HistoryItem, NodeApi};
+use min_identity::ADDRESS_LEN;
+use min_store::inbox::InboxInsertFull;
+use min_store::outbox::{OutboxInsertFull, PayloadKind};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+const A: [u8; ADDRESS_LEN] = [0xA1; ADDRESS_LEN];
+const B: [u8; ADDRESS_LEN] = [0xB2; ADDRESS_LEN];
+const CAROL: [u8; ADDRESS_LEN] = [0xC3; ADDRESS_LEN];
+const LIMIT: u32 = 2;
+
+fn api_with_identity(tag: &str) -> (std::sync::Arc<NodeApi>, PathBuf) {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!(
+        "min-ffi-history-window-{}-{}-{}",
+        tag,
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let api = NodeApi::new(dir.to_string_lossy().into_owned(), None).unwrap();
+    api.identity_create("alice".to_string(), false).unwrap();
+    // The FFI makes this directory at its first store open; the test
+    // writes the store before that.
+    std::fs::create_dir_all(dir.join("alice")).unwrap();
+    (api, dir)
+}
+
+fn store(dir: &Path) -> min_store::Store {
+    min_store::Store::open(dir.join("alice").join("messages.db"), None).unwrap()
+}
+
+/// One message of the scene: its chat, side and time in seconds.
+#[derive(Clone, Copy)]
+struct Row {
+    peer: [u8; ADDRESS_LEN],
+    mine: bool,
+    at_s: i64,
+}
+
+fn write(dir: &Path, rows: &[Row]) {
+    let s = store(dir);
+    for (i, r) in rows.iter().enumerate() {
+        let text = format!("{}-{}", hex::encode(&r.peer[..1]), r.at_s);
+        let ts = r.at_s as f64 + 0.5;
+        if r.mine {
+            s.outbox_insert_full(OutboxInsertFull {
+                send_id: &format!("s-{i}"),
+                dest_hash: r.peer,
+                payload: b"wire",
+                payload_kind: PayloadKind::SignedLxmf,
+                title: None,
+                content: text.as_bytes(),
+                now_ms: r.at_s * 1_000,
+                expires_at_ms: None,
+                reply_quote: None,
+                reply_to: None,
+                lxmf_timestamp_f64: Some(ts),
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+                file_id: None,
+                voice: false,
+            })
+            .unwrap();
+        } else {
+            s.inbox_insert_full(InboxInsertFull {
+                from_hash: r.peer,
+                title: None,
+                content: text.as_bytes(),
+                received_at_ms: r.at_s * 1_000,
+                expires_at_ms: None,
+                reply_to: None,
+                reply_quote: None,
+                lxmf_timestamp_f64: Some(ts),
+                image_bytes: None,
+                image_type: None,
+                file_name: None,
+                file_bytes: None,
+                msg_hash: None,
+                file_id: None,
+                voice: false,
+            })
+            .unwrap()
+            .expect("inserted");
+        }
+    }
+}
+
+fn shown_of(items: &[HistoryItem], peer: [u8; ADDRESS_LEN]) -> BTreeSet<(i64, bool)> {
+    items
+        .iter()
+        .filter(|i| i.peer_hash_hex == hex::encode(peer))
+        .map(|i| (i.timestamp_ms / 1_000, i.mine))
+        .collect()
+}
+
+/// AC#1: three incoming from A, then a reply from B and three of ours to B,
+/// newer than A's. Whatever the window, each chat it shows must show both
+/// sides over the same stretch of time: no message of that chat newer than
+/// the oldest one shown may be missing. The old windows showed B's reply at
+/// 15 s and our messages at 21 s and 22 s, without ours at 20 s between them.
+#[test]
+fn history_window_is_per_peer_or_shared_in_time() {
+    let (api, dir) = api_with_identity("shared");
+    let mut scene = Vec::new();
+    for at_s in [10, 11, 12] {
+        scene.push(Row {
+            peer: A,
+            mine: false,
+            at_s,
+        });
+    }
+    scene.push(Row {
+        peer: B,
+        mine: false,
+        at_s: 15,
+    });
+    for at_s in [20, 21, 22] {
+        scene.push(Row {
+            peer: B,
+            mine: true,
+            at_s,
+        });
+    }
+    write(&dir, &scene);
+
+    let items = api.history("alice".to_string(), LIMIT).unwrap();
+    assert!(!items.is_empty(), "execution proof: the history read rows");
+    let mut visible = 0;
+    for peer in [A, B] {
+        let shown = shown_of(&items, peer);
+        let Some(&(oldest, _)) = shown.iter().next() else {
+            continue;
+        };
+        visible += 1;
+        let due: BTreeSet<(i64, bool)> = scene
+            .iter()
+            .filter(|r| r.peer == peer && r.at_s >= oldest)
+            .map(|r| (r.at_s, r.mine))
+            .collect();
+        assert_eq!(
+            shown,
+            due,
+            "chat {} shows a gap inside its own window",
+            hex::encode(&peer[..1])
+        );
+    }
+    assert!(visible > 0, "execution proof: a chat was checked");
+}
+
+/// AC#2, the choice: a window per chat. Each chat keeps its last `limit`
+/// messages, both sides together, however busy the other chats are; a
+/// chat older than all the others stays in the list.
+#[test]
+fn history_keeps_the_last_messages_of_every_chat() {
+    let (api, dir) = api_with_identity("per-chat");
+    let mut scene = vec![
+        Row {
+            peer: CAROL,
+            mine: false,
+            at_s: 1,
+        },
+        Row {
+            peer: CAROL,
+            mine: true,
+            at_s: 2,
+        },
+        Row {
+            peer: CAROL,
+            mine: false,
+            at_s: 3,
+        },
+    ];
+    for at_s in [10, 11, 12] {
+        scene.push(Row {
+            peer: A,
+            mine: false,
+            at_s,
+        });
+    }
+    for at_s in [20, 21, 22] {
+        scene.push(Row {
+            peer: B,
+            mine: true,
+            at_s,
+        });
+    }
+    write(&dir, &scene);
+
+    let items = api.history("alice".to_string(), LIMIT).unwrap();
+    assert_eq!(
+        shown_of(&items, CAROL),
+        BTreeSet::from([(2, true), (3, false)])
+    );
+    assert_eq!(
+        shown_of(&items, A),
+        BTreeSet::from([(11, false), (12, false)])
+    );
+    assert_eq!(
+        shown_of(&items, B),
+        BTreeSet::from([(21, true), (22, true)])
+    );
+    assert_eq!(items.len(), 6, "nothing else is shown");
+    assert!(
+        items
+            .windows(2)
+            .all(|w| w[0].timestamp_ms <= w[1].timestamp_ms),
+        "the list stays sorted by time"
+    );
+}

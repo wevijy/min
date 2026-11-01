@@ -50,7 +50,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             return;
         }
         if let Some(r) = lxmf.reaction {
-            apply_incoming_reaction(clock, tx, store, lxmf.source_hash, r);
+            apply_incoming_reaction(tx, store, lxmf.source_hash, r, lxmf.timestamp);
             return;
         }
         // MSGR-EDITDEL B3: the peer author edits its previously sent message.
@@ -544,51 +544,47 @@ pub(super) fn apply_incoming_delivery_ack(
     }
 }
 
+/// TASK-508 (3): the peer's reaction, sent at `stamp` (its LXMF stamp,
+/// seconds), applied in the order of the stamps rather than of arrival. An
+/// older one that arrives late changes nothing and tells the UI nothing.
 pub(super) fn apply_incoming_reaction(
-    clock: Clock,
     tx: &Option<EventSink>,
     store: &min_store::Store,
     peer_hash: [u8; ADDRESS_LEN],
     reaction: min_lxmf::ReactionRef,
+    stamp: f64,
 ) {
-    let now = clock.unix_ms_i64();
+    use min_store::inbox::TheirReaction;
     let ts = reaction.target_ts;
-    let emoji = reaction.emoji;
-    let try_apply = |table: &str, n: u64| {
-        emit(
-            tx,
-            NodeEvent::ReactionApplied {
-                peer_hash,
-                target_ts_f64: ts,
-                emoji: emoji.clone(),
-                side: min_store::ReactionSide::Theirs,
-                count: n,
-            },
-        );
-        if n == 0 {
+    let stamp_ms = (stamp * 1_000.0) as i64;
+    let count = match store.apply_their_reaction(peer_hash, ts, &reaction.emoji, stamp_ms) {
+        Ok(TheirReaction::Applied(rows)) => rows,
+        Ok(TheirReaction::NotFound) => {
+            tracing::debug!(target_ts = ts, "reaction target not found (legacy/no ts)");
+            0
+        }
+        Ok(TheirReaction::Stale) => {
             tracing::debug!(
-                table,
                 target_ts = ts,
-                "reaction target not found in {table} (legacy/no ts)"
+                "a later reaction by its stamp is applied — ignored"
             );
+            return;
+        }
+        Err(e) => {
+            warn!(error = %e, "apply_their_reaction failed (incoming react drop)");
+            return;
         }
     };
-    match store.outbox_set_reaction(peer_hash, ts, min_store::ReactionSide::Theirs, &emoji, now) {
-        Ok(n) if n > 0 => {
-            try_apply("outbox", n);
-            return;
-        }
-        Ok(_) => {}
-        Err(e) => {
-            warn!(error = %e, "outbox_set_reaction failed (incoming react drop)");
-            return;
-        }
-    }
-    // Fallback: the peer self-reacts to its own message (our inbox).
-    match store.inbox_set_reaction(peer_hash, ts, min_store::ReactionSide::Theirs, &emoji, now) {
-        Ok(n) => try_apply("inbox", n),
-        Err(e) => warn!(error = %e, "inbox_set_reaction failed (incoming react drop)"),
-    }
+    emit(
+        tx,
+        NodeEvent::ReactionApplied {
+            peer_hash,
+            target_ts_f64: ts,
+            emoji: reaction.emoji,
+            side: min_store::ReactionSide::Theirs,
+            count,
+        },
+    );
 }
 
 /// GROUP-leave-wire S2: apply an incoming roster-leave. Mirror of C-S2
@@ -1099,3 +1095,6 @@ pub(super) async fn ingest_secure_app_body<T: Transport>(
     .await;
     true
 }
+
+#[cfg(test)]
+mod tests;
