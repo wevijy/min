@@ -120,6 +120,18 @@ class NodeStateReducerTest {
         assertEquals(listOf("bb", PEER), order)
     }
 
+    /**
+     * TASK-514: the user renamed a nearby contact who announces itself
+     * "Olga" to "Мама"; every screen goes by the alias. Without one the
+     * live announce still wins over the stored name.
+     */
+    @Test
+    fun an_alias_wins_over_the_nearby_name() {
+        assertEquals("Мама", NodeStateReducer.peerName(PEER, alias = "Мама", heard = "Olga", cached = "Olga", shown = "Olga"))
+        assertEquals("Olga", NodeStateReducer.peerName(PEER, alias = null, heard = "Olga", cached = "Оля", shown = null))
+        assertEquals(PEER.take(8), NodeStateReducer.peerName(PEER, alias = null, heard = null, cached = null, shown = null))
+    }
+
     private fun received(receivedAtMs: Long) = NodeEvent.LxmfReceived(
         sourceHashHex = PEER,
         timestampUnix = 1.0,

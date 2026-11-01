@@ -251,6 +251,16 @@ object NodeStateReducer {
     }
 
     /**
+     * The name a 1-1 peer goes by on every screen. TASK-514: the user's
+     * [alias] first — the missed notification already put it first
+     * (`ContactStore.trustedName`) — then the live nearby announce [heard],
+     * the stored announce name [cached], the name the chat row shows
+     * [shown], the address's start.
+     */
+    fun peerName(hash: String, alias: String?, heard: String?, cached: String?, shown: String?): String =
+        alias ?: heard ?: cached ?: shown ?: hash.take(8)
+
+    /**
      * The bubble of the received 1-1 message [ev]; [index] (the chat's size)
      * and [nowMs] keep its id unique. TASK-511: its time is the inbox row's
      * (`receivedAtMs`), not the moment the event reached the screen — events

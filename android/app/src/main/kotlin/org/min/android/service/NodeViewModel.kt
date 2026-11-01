@@ -662,9 +662,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // Priority (advisor): live nearby announce > saved alias, then the
-    // stored announce name ([ContactStore.displayName]) > name from the
-    // session chat > hex placeholder.
+    // Priority: the user's alias > live nearby announce > the stored
+    // announce name > name from the session chat > hex placeholder
+    // ([NodeStateReducer.peerName], TASK-514).
     private fun nameFor(hash: String): String =
         // Unit 12: our own address is "Favorites", and the name has to be
         // one and the same in ALL places, not just in the feed: search results and
@@ -676,10 +676,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (hash.equals(myDestHashHex, ignoreCase = true)) {
             getApplication<Application>().getString(R.string.saved_title)
         } else {
-            nearbyRoster.nameOf(hash)
-                ?: contactStore.displayName(hash) // FT-net3 bug-3a: survives a restart
-                ?: chatMap[hash]?.name
-                ?: hash.take(8)
+            NodeStateReducer.peerName(
+                hash = hash,
+                alias = contactStore.nameFor(hash),
+                heard = nearbyRoster.nameOf(hash),
+                // FT-net3 bug-3a: survives a restart
+                cached = contactStore.cachedName(hash),
+                shown = chatMap[hash]?.name,
+            )
         }
 
     private fun publish() {
