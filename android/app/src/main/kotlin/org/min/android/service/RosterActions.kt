@@ -35,7 +35,7 @@ class RosterActions internal constructor(
         val nodeApi = app.nodeRepository
         scope.launch(Dispatchers.IO) {
             // TASK-503 (2): the VM of a recreated Activity reads before the unlock lands.
-            val list = loadOnceUnlocked(app::awaitDekUnlock, label = "refreshRosters") {
+            val list = loadOnceUnlocked(app.dekUnlocks, label = "refreshRosters") {
                 nodeApi.rosterList(identity)
             } ?: return@launch
             state.update { it.copy(rosters = list) }

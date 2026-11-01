@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.ui.applock
+
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import kotlinx.coroutines.awaitCancellation
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.min.android.R
+import org.min.android.security.AppLockVault
+import org.min.android.security.ByteSealer
+import org.min.android.security.LockStore
+import org.min.android.ui.theme.MinTheme
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * TASK-550: the gate wrote "Try again in 0 s" while the PIN was checked —
+ * `locked` also covers a check in flight, and the status line then took the
+ * pause text with a pause of zero. A check with no pause left says it is
+ * checking; a real pause still counts down.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w360dp-h800dp-port")
+class LockGateCheckingTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val app = RuntimeEnvironment.getApplication()
+
+    private class MemoryStore : LockStore {
+        val strings = mutableMapOf<String, String?>()
+        val bools = mutableMapOf<String, Boolean>()
+        val ints = mutableMapOf<String, Int>()
+        override fun string(key: String): String? = strings[key]
+        override fun bool(key: String): Boolean = bools[key] ?: false
+        override fun int(key: String): Int = ints[key] ?: 0
+        override fun write(
+            strings: Map<String, String?>,
+            bools: Map<String, Boolean>,
+            ints: Map<String, Int>,
+        ): Boolean {
+            strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
+            bools.forEach { (k, v) -> this.bools[k] = v }
+            ints.forEach { (k, v) -> this.ints[k] = v }
+            return true
+        }
+    }
+
+    private class PlainSealer : ByteSealer {
+        override fun seal(plaintext: ByteArray): String = plaintext.joinToString(",")
+        override fun unseal(blob: String): ByteArray? =
+            if (blob.isEmpty()) ByteArray(0) else blob.split(",").map { it.toByte() }.toByteArray()
+    }
+
+    /** A vault whose check never ends: the gate stays in flight for the test. */
+    private fun hangingVault(failedBefore: Int): AppLockVault {
+        val store = MemoryStore()
+        val vault = AppLockVault(store, PlainSealer(), sleeper = { awaitCancellation() })
+        vault.setPin(PIN)
+        store.ints[AppLockVault.KEY_FAILED] = failedBefore
+        return vault
+    }
+
+    private fun typePinAndSubmit() {
+        PIN.forEach { compose.onNodeWithText(it.toString()).performClick() }
+        compose.onNodeWithContentDescription(app.getString(R.string.applock_unlock)).performClick()
+    }
+
+    private fun zeroWait() = compose.onAllNodesWithText(app.getString(R.string.applock_locked_for, 0))
+
+    @Test
+    fun a_check_in_flight_shows_no_zero_second_wait() {
+        compose.setContent { MinTheme { LockGateScreen(vault = hangingVault(failedBefore = 0), onUnlocked = {}) } }
+        typePinAndSubmit()
+        zeroWait().assertCountEquals(0)
+        compose.onNodeWithText(app.getString(R.string.applock_checking)).assertIsDisplayed()
+    }
+
+    /**
+     * The field path: after a wrong PIN the next check starts with a one
+     * second pause; it counts down to zero while the check is still running.
+     */
+    @Test
+    fun a_pause_after_a_wrong_pin_counts_down_and_then_says_it_is_checking() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { MinTheme { LockGateScreen(vault = hangingVault(failedBefore = 1), onUnlocked = {}) } }
+        typePinAndSubmit()
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText(app.getString(R.string.applock_locked_for, 1)).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(PAUSE_PLUS_FRAMES_MS)
+        zeroWait().assertCountEquals(0)
+        compose.onNodeWithText(app.getString(R.string.applock_checking)).assertIsDisplayed()
+    }
+
+    private companion object {
+        const val PIN = "1234"
+        const val PAUSE_PLUS_FRAMES_MS = 1_100L
+    }
+}

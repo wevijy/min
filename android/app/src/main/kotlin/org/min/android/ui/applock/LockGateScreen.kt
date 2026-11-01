@@ -233,16 +233,22 @@ fun LockGateScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+        // TASK-550: a check in flight with no pause left is not a wait of
+        // "0 s"; it says it is checking, in the quiet colour, not a warning.
         val status = when {
-            locked -> stringResource(R.string.applock_locked_for, lockRemaining)
+            lockRemaining > 0 -> stringResource(R.string.applock_locked_for, lockRemaining)
+            inFlight -> stringResource(R.string.applock_checking)
             writeFailed -> stringResource(R.string.applock_write_failed)
             error -> stringResource(R.string.applock_wrong_pin)
             else -> " "
         }
         Text(
             status,
-            color = if (locked || error || writeFailed) MaterialTheme.minColors.warn
-            else MaterialTheme.colorScheme.onBackground,
+            color = when {
+                lockRemaining > 0 || error || writeFailed -> MaterialTheme.minColors.warn
+                inFlight -> MaterialTheme.minColors.text2
+                else -> MaterialTheme.colorScheme.onBackground
+            },
             style = MaterialTheme.typography.bodyMedium,
             // TASK-190: "wrong PIN" and "locked for …" are announced.
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
