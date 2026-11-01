@@ -21,6 +21,7 @@ import uniffi.min_ffi.NodeEvent
  * `peers` — TASK-428: the transport links up now, owned by the service
  * ([LivePeers]); the UI shows this set instead of keeping its own.
  * `nodeDowns` — TASK-473: [LivePeers.nodeDowns].
+ * `contentLost` — TASK-536: [EventFanout.lost] of `events`.
  */
 class MinBinder(
     val nodeApi: NodeApi,
@@ -28,6 +29,7 @@ class MinBinder(
     val transportError: SharedFlow<String>,
     val peers: StateFlow<Set<String>>,
     val nodeDowns: StateFlow<Long>,
+    val contentLost: StateFlow<Int>,
     private val service: MinService,
 ) : Binder() {
     fun service(): MinService = service

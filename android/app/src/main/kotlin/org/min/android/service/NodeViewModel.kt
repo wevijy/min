@@ -165,6 +165,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var postBindReloadDone = false
 
+    /** TASK-536: [MinBinder.contentLost] at the model's last look; `null` before the first. */
+    private var seenContentLost: Int? = null
+
     /**
      * UX-unified: Telegram-style single feed — 1:1 chats + MLS groups +
      * channels / roster groups. A field derived from `_state` (no
@@ -238,6 +241,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         publish()
                     }
                     seen = downs
+                }
+            }
+        }
+        // TASK-536: the service's parking lost an event about content while no
+        // one listened; the lists it would have changed are read again.
+        viewModelScope.launch {
+            AppContainer.binder.collectLatest { binder ->
+                if (binder == null) return@collectLatest
+                binder.contentLost.collect { lost ->
+                    if (contentLostSince(seenContentLost, lost)) rereadAfterLoss()
+                    seenContentLost = lost
                 }
             }
         }
@@ -655,6 +669,28 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
             if (only == null) seedContactChats(chatMap, stored, blockedContacts, ::nameFor)
             contacts.refreshContacts()
             publish()
+            }
+        }
+    }
+
+    /**
+     * TASK-536: the 1:1 chats rebuilt from the store ([rereadHistory]) and the
+     * group history read again, after the parking lost an event about content.
+     */
+    private fun rereadAfterLoss() {
+        Timber.i("content event lost in the parking: reading the history again")
+        loadGroupHistory()
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = loadOnceUnlocked(awaitUnlock = getApplication<MinApp>()::awaitDekUnlock) {
+                getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
+            } ?: return@launch
+            withContext(Dispatchers.Main) {
+                rereadHistory(
+                    items, msgMap, chatMap, _state.value.blocked, ::nameFor,
+                    getApplication<Application>().previewLabels(),
+                )
+                publish()
             }
         }
     }
@@ -1128,6 +1164,14 @@ internal suspend fun <T> loadOnceUnlocked(
     }
     return null
 }
+
+/**
+ * TASK-536: the parking of the service lost an event about content between
+ * the model's last look at the count ([seen]) and now ([lost]). The first
+ * look only takes the count: a new model reads the history at init. A
+ * different count (a new service starts again from zero) is a loss too.
+ */
+internal fun contentLostSince(seen: Int?, lost: Int): Boolean = seen != null && lost != seen
 
 /**
  * TASK-528: the group history read of a fresh VM, in the same window as

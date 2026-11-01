@@ -27,7 +27,10 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.isActive
@@ -974,7 +977,8 @@ class MinService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = MinBinder(nodeApi, events, transportErrors, peers.flow, peers.nodeDowns, this)
+    override fun onBind(intent: Intent?): IBinder =
+        MinBinder(nodeApi, events, transportErrors, peers.flow, peers.nodeDowns, eventFanout.lost, this)
 
     /**
      * TASK-428: bring back an instance whose node "Stop" shut down — Min was
@@ -1408,6 +1412,15 @@ internal class EventFanout<T>(
     var dropped: Int = 0
         private set
 
+    private val lostCount = MutableStateFlow(0)
+
+    /**
+     * TASK-536: how many evicted events were not [expendable] — an event about
+     * content no later event repeats. The live model reads the history again
+     * when this moves, instead of keeping a list the lost event would have changed.
+     */
+    val lost: StateFlow<Int> = lostCount.asStateFlow()
+
     /** The stream for subscribers: on subscription it first hands out the parking. */
     val flow: SharedFlow<T> = shared.onSubscription {
         takeParked().forEach { emit(it) }
@@ -1418,7 +1431,9 @@ internal class EventFanout<T>(
         parkedLock.withLock {
             coalesceKey(event)?.let { key -> parked.removeAll { coalesceKey(it) == key } }
             if (parked.size >= backlogCapacity) {
-                parked.removeAt(parked.indexOfFirst(expendable).coerceAtLeast(0))
+                val spare = parked.indexOfFirst(expendable)
+                if (spare < 0) lostCount.value++
+                parked.removeAt(spare.coerceAtLeast(0))
                 dropped++
             }
             parked.addLast(event)
