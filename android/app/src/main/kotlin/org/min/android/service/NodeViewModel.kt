@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -37,7 +38,6 @@ import org.min.android.security.PrefSealer
 import org.min.android.store.PropagationNodeInfo
 import org.min.android.store.PropagationNodeStore
 import org.min.android.security.sealedContactPrefs
-import org.min.android.coroutine.launchFfi
 import org.min.android.di.AppContainer
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
@@ -189,6 +189,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         )
 
     private var configFallbackJob: Job? = null
+
+    /** TASK-548: the address read in flight, which may wait for the key. */
+    private var myDestHashLoad: Job? = null
 
     /**
      * F11-S4: FIFO queue of names PENDING for the matching GroupCreated event.
@@ -418,11 +421,25 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         return (direct + groups + channels).toList().orderedForFeed()
     }
 
+    /**
+     * TASK-548: the address read waits for the key like the history does.
+     * A sealed identity read with the key locked fails `Identity` ("DEK not
+     * provided"), not `DekLocked` (field log 2026-11-01: twice behind the app
+     * lock, and "Favorites" stayed hidden). Any `Identity` failure is taken
+     * for the lock: one that is not costs one read per unlock. One read at a
+     * time: init and the binder both call this.
+     */
     private fun loadMyDestHash() {
         val identity = getApplication<MinApp>().activeIdentity ?: return
-        viewModelScope.launchFfi("loadMyDestHash") {
-            val hex = getApplication<MinApp>().nodeRepository
-                .identityLoad(identity).destinationHashHex
+        if (myDestHashLoad?.isActive == true) return
+        myDestHashLoad = viewModelScope.launch(Dispatchers.IO) {
+            val hex = loadOnceUnlocked(
+                getApplication<MinApp>().dekUnlocks,
+                label = "loadMyDestHash",
+                isLocked = { isDekLocked(it) || it is FfiException.Identity },
+            ) {
+                getApplication<MinApp>().nodeRepository.identityLoad(identity).destinationHashHex
+            } ?: return@launch
             myDestHashHex = hex
             // Unit 12: the same address — the key of the "Favorites" chat.
             _state.update { it.copy(savedChatHash = hex) }
@@ -560,7 +577,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (gids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val nodeApi = getApplication<MinApp>().nodeRepository
-            val loaded = loadGroupsOnceUnlocked(gids, getApplication<MinApp>()::awaitDekUnlock) { gid ->
+            val loaded = loadGroupsOnceUnlocked(gids, getApplication<MinApp>().dekUnlocks) { gid ->
                 nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
             }
             val per: MutableMap<String, List<GroupMsg>> = mutableMapOf()
@@ -606,7 +623,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadHistory(only: String? = null) {
         val identity = getApplication<MinApp>().activeIdentity ?: return
         val load = viewModelScope.launch(Dispatchers.IO) {
-            val items = loadOnceUnlocked(awaitUnlock = getApplication<MinApp>()::awaitDekUnlock) {
+            val items = loadOnceUnlocked(getApplication<MinApp>().dekUnlocks) {
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
             } ?: return@launch
             // MSGR-BLOCK: hydrate state.blocked from the persistent pref +
@@ -684,7 +701,7 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         loadGroupHistory()
         val identity = getApplication<MinApp>().activeIdentity ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val items = loadOnceUnlocked(awaitUnlock = getApplication<MinApp>()::awaitDekUnlock) {
+            val items = loadOnceUnlocked(getApplication<MinApp>().dekUnlocks) {
                 getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
             } ?: return@launch
             withContext(Dispatchers.Main) {
@@ -1131,40 +1148,69 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 /**
- * TASK-503 (2): the history read of a fresh VM. A recreated Activity builds
- * its VM while the unlock (`MainActivity.onStart` → `unlockNodeDekAsync`) is
- * still in flight; a read in that window fails `DekLocked`, and nothing read
- * it again, so the chat list stayed empty. Such a read waits for
- * [awaitUnlock] and goes again, [attempts] reads in all, [retryDelayMs]
- * apart (the unlock may not have been launched yet when the first read
- * fails). Any other failure, or a key still locked after the last read —
- * `null`, logged under [label].
+ * TASK-548: the unlocks of the device key, as the readers of a model see
+ * them. [unlocked] counts each finished `MinApp.unlockNodeDekAsync`;
+ * [reset] (logout, restore) starts a new epoch, and a reader of the old
+ * one gives up instead of reading the next identity's store into its model.
+ */
+internal class DekUnlocks {
+    /** A reader's look at the unlocks before its read. */
+    internal data class Mark(val epoch: Long, val unlocks: Long)
+
+    private val state = MutableStateFlow(Mark(epoch = 0, unlocks = 0))
+
+    fun mark(): Mark = state.value
+
+    fun unlocked() = state.update { it.copy(unlocks = it.unlocks + 1) }
+
+    fun reset() = state.update { it.copy(epoch = it.epoch + 1) }
+
+    /**
+     * Suspends until an unlock or a reset lands after [seen], however long
+     * that takes; `true` for an unlock in the same epoch. Cancellable.
+     */
+    suspend fun awaitUnlockSince(seen: Mark): Boolean = state.first { it != seen }.epoch == seen.epoch
+}
+
+/** TASK-548: the key is locked, so the read may succeed after the next unlock. */
+internal fun isDekLocked(e: Exception): Boolean = e is FfiException.DekLocked
+
+/**
+ * TASK-503 (2), TASK-548: a store read of a model built while the key is
+ * locked. A recreated Activity builds its model while the unlock is in
+ * flight, and a model built behind the app lock (`MainActivity.onResume`
+ * reaches it before the PIN) reads while the gate still waits. A read that
+ * fails [isLocked] waits for the next real unlock — no budget a slow PIN
+ * can outrun — and reads again; the look at [unlocks] is taken before each
+ * read, so an unlock that lands during the read is not missed. A reset of
+ * the node while waiting, or any other failure — `null`, logged under
+ * [label]. Each retry needs an unlock of its own, so a key that stays
+ * locked costs one read per unlock, not a loop.
  */
 internal suspend fun <T> loadOnceUnlocked(
-    awaitUnlock: suspend () -> Unit,
-    attempts: Int = UNLOCK_READ_ATTEMPTS,
-    retryDelayMs: Long = UNLOCK_RETRY_MS,
+    unlocks: DekUnlocks,
     label: String = "history",
+    isLocked: (Exception) -> Boolean = ::isDekLocked,
     load: suspend () -> T,
 ): T? {
-    repeat(attempts) { attempt ->
+    while (true) {
+        val seen = unlocks.mark()
         try {
             return load()
-        } catch (e: FfiException.DekLocked) {
-            if (attempt == attempts - 1) {
-                Timber.w(e, "%s load failed: the key stayed locked", label)
-                return null
-            }
-            awaitUnlock()
-            delay(retryDelayMs)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Timber.w(e, "%s load failed", label)
-            return null
+            if (!isLocked(e)) {
+                Timber.w(e, "%s load failed", label)
+                return null
+            }
+            Timber.i("%s load waits for the key to unlock", label)
+            if (!unlocks.awaitUnlockSince(seen)) {
+                Timber.i("%s load dropped: the node was reset while it waited", label)
+                return null
+            }
         }
     }
-    return null
 }
 
 /**
@@ -1210,17 +1256,15 @@ internal class ContentLossLooks(
 /**
  * TASK-528: the group history read of a fresh VM, in the same window as
  * [loadOnceUnlocked]: every group read `DekLocked`, was skipped, and the
- * groups stayed empty. A `DekLocked` on any group waits for the unlock and
- * reads all groups again, under one budget of [attempts]; any other failure
+ * groups stayed empty. A `DekLocked` on any group waits for the next unlock
+ * and reads all groups again (TASK-548: with no budget); any other failure
  * skips its group only. Groups with no rows are left out.
  */
 internal suspend fun <T> loadGroupsOnceUnlocked(
     gids: List<String>,
-    awaitUnlock: suspend () -> Unit,
-    attempts: Int = UNLOCK_READ_ATTEMPTS,
-    retryDelayMs: Long = UNLOCK_RETRY_MS,
+    unlocks: DekUnlocks,
     load: suspend (gid: String) -> List<T>,
-): Map<String, List<T>> = loadOnceUnlocked(awaitUnlock, attempts, retryDelayMs, label = "groupHistory") {
+): Map<String, List<T>> = loadOnceUnlocked(unlocks, label = "groupHistory") {
     gids.associateWith { gid ->
         try {
             load(gid)
@@ -1235,12 +1279,6 @@ internal suspend fun <T> loadGroupsOnceUnlocked(
         }
     }.filterValues { it.isNotEmpty() }
 }.orEmpty()
-
-/** TASK-503 (2): reads of [loadOnceUnlocked]; with [UNLOCK_RETRY_MS], about 3 s. */
-private const val UNLOCK_READ_ATTEMPTS = 10
-
-/** TASK-503 (2): the pause between two reads of [loadOnceUnlocked]. */
-private const val UNLOCK_RETRY_MS = 300L
 
 /**
  * FFI [uniffi.min_ffi.MsgStatus] → UI [MsgStatus]. Top-level `internal` (not

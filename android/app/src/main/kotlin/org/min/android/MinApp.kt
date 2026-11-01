@@ -31,6 +31,7 @@ import org.min.android.security.IdentityDek
 import org.min.android.security.sealedContactPrefs
 import org.min.android.service.ApkInstall
 import org.min.android.service.ConscryptTlsConnector
+import org.min.android.service.DekUnlocks
 import org.min.android.service.MinService
 import org.min.android.service.NodeRepository
 import org.min.android.service.NotificationContent
@@ -234,6 +235,8 @@ class MinApp : Application() {
     /** Reset the holder (logout). The next access creates a fresh NodeApi. */
     fun resetNode() {
         synchronized(nodeApiLock) { _nodeApi = null }
+        // TASK-548: a model read still waiting for the old key gives up.
+        dekUnlocks.reset()
         // Logout, restore and its rollback all pass here: the voice of the
         // account that is gone must not keep playing or stay measured.
         purgeVoice()
@@ -277,10 +280,12 @@ class MinApp : Application() {
     @Volatile
     private var dekUnlock: Job? = null
 
-    /** TASK-503 (2): waits for the last [unlockNodeDekAsync]; returns at once when none runs. */
-    suspend fun awaitDekUnlock() {
-        dekUnlock?.join()
-    }
+    /**
+     * TASK-548: the finished unlocks, which a model read that met a locked
+     * key waits for. Joining [dekUnlock] returned at once while the app-lock
+     * gate still waited for the PIN: no unlock had been launched yet.
+     */
+    internal val dekUnlocks = DekUnlocks()
 
     /**
      * TASK-447: work a tap starts that must outlive the screen it was made
@@ -329,6 +334,9 @@ class MinApp : Application() {
             } finally {
                 dek.fill(0)
             }
+            // TASK-548: after the call, whatever it answered: a reader that
+            // still meets a locked key waits for the next unlock again.
+            dekUnlocks.unlocked()
         }
     }
 
