@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +44,9 @@ enum class ChatFolder(val labelRes: Int) {
     Groups(R.string.folder_groups),
     Channels(R.string.folder_channels),
 }
+
+/** Test tag of the selected folder's underline. */
+internal const val FOLDER_INDICATOR_TAG = "chat-folder-indicator"
 
 /** TASK-455: the folders shown as tabs; "Groups" and "Channels" only with [GROUPS_AND_CHANNELS_SHOWN]. */
 internal fun chatFolders(groupsAndChannels: Boolean = GROUPS_AND_CHANNELS_SHOWN): List<ChatFolder> =
@@ -87,11 +91,13 @@ fun ChatFolderTabs(
                         .clip(MinShapes.segmentButton)
                         // TASK-190: a tab with its selected state and a 48 dp target.
                         .selectable(selected = active, role = Role.Tab, onClick = { onSelect(folder) })
-                        .heightIn(min = MinDimens.touchTarget)
-                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                        .heightIn(min = MinDimens.touchTarget),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Row(
+                        // The padding is the label's, so the underline below
+                        // can sit on the tab's own bottom edge.
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -123,15 +129,23 @@ fun ChatFolderTabs(
                         }
                     }
                     if (active) {
+                        // `fillMaxWidth()` straight in the tab measured 0 dp: the
+                        // scrolled row gives an unbounded width. The tab's own
+                        // size, taken after measuring the label, bounds it.
                         Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 2.dp)
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(MinShapes.folderIndicator)
-                                .background(MaterialTheme.colorScheme.primary),
-                        )
+                            modifier = Modifier.matchParentSize(),
+                            contentAlignment = Alignment.BottomCenter,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .testTag(FOLDER_INDICATOR_TAG)
+                                    .clip(MinShapes.folderIndicator)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
                     }
                 }
             }
