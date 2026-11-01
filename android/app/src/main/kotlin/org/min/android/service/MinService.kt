@@ -103,15 +103,19 @@ class MinService : Service() {
     private val peers = LivePeers()
     private val missed = MissedTracker()
 
-    // TASK-527: a file pulled whole while Min is in the background.
-    private val fileDone = FileDoneNotice(
-        this,
-        FILE_NOTIF_ID,
-        level = { MinApp.from(this).notificationContent },
-        lockOn = { appLock.isEnabled() },
-        silenced = { contacts.isMuted(it) || contacts.isBlocked(it) },
-        nameOf = ::missedName,
-    )
+    // TASK-527: a file pulled whole while Min is in the background. `by lazy`:
+    // TASK-539 hands it [sealedPrefs], declared below.
+    private val fileDone by lazy {
+        FileDoneNotice(
+            this,
+            FILE_NOTIF_ID,
+            level = { MinApp.from(this).notificationContent },
+            lockOn = { appLock.isEnabled() },
+            silenced = { contacts.isMuted(it) || contacts.isBlocked(it) },
+            offers = sealedPrefs,
+            nameOf = ::missedName,
+        )
+    }
 
     // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
     // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
