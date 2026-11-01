@@ -481,6 +481,11 @@ impl Store {
                     params![&peer[..], mine, ts],
                 )?;
             }
+            // TASK-507: the edit row of our message (TASK-432) carries the
+            // edited text; it goes with the message, delivered or not.
+            if mine {
+                crate::editdel::delete_edit_request(&tx, peer, ts)?;
+            }
             tx.execute(
                 "UPDATE direct_tombstones SET pending = 0 \
                  WHERE peer = ?1 AND mine = ?2 AND lxmf_ts = ?3",

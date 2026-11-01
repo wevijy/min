@@ -635,3 +635,69 @@ fn a_quote_by_reference_goes_with_its_own_target_only() {
     drop(s);
     cleanup(&db);
 }
+
+/// How many outbox rows carry the edit of our message to `peer` at `ts`.
+fn edit_rows(s: &Store, peer: [u8; ADDRESS_LEN], ts: f64) -> i64 {
+    s.conn
+        .query_row(
+            "SELECT COUNT(*) FROM outbox WHERE send_id = ?1",
+            params![crate::edit_request_send_id(peer, ts)],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// TASK-507: our edited message, erased. Its edit row (TASK-432) carries
+/// the edited text in a signed LXMF; it goes with the message, its bytes
+/// with it, and another chat's edit of the same stamp stays.
+#[test]
+fn erasing_a_message_erases_its_pending_edit() {
+    let db = temp_db("edit");
+    let marker = b"EDIT-MARKER-4e1b20";
+    let (before, after, left, other) = {
+        let s = Store::open(&db, None).unwrap();
+        sent(&s, PEER, "m1", "original", Some(30.0), None);
+        let mut signed = b"signed edit: ".to_vec();
+        signed.extend_from_slice(marker);
+        s.edit_request_enqueue(PEER, 30.0, &signed, 2_000).unwrap();
+        s.edit_request_enqueue(OTHER, 30.0, b"other chat", 2_000)
+            .unwrap();
+        let before = occurrences(&db, marker);
+        s.erase_direct(PEER, &ChatMessage::SentAt(30.0), false, 3_000)
+            .unwrap();
+        (
+            before,
+            occurrences(&db, marker),
+            edit_rows(&s, PEER, 30.0),
+            edit_rows(&s, OTHER, 30.0),
+        )
+    };
+    cleanup(&db);
+    assert!(before >= 1, "control: the marker is in the file ({before})");
+    assert_eq!(other, 1, "another chat's edit row must stay");
+    assert_eq!(left, 0, "the erased message's edit row stayed");
+    assert_eq!(after, 0, "the edited text is still in the file");
+}
+
+/// The same under a locked store: the tombstone waits, and the unlock
+/// erases the edit row with the message.
+#[test]
+fn a_locked_store_erases_the_edit_row_after_the_unlock() {
+    let mut s = Store::open_in_memory().unwrap();
+    s.unlock(DEK);
+    sent(&s, PEER, "m1", "original", Some(31.0), None);
+    s.edit_request_enqueue(PEER, 31.0, b"edited", 2_000)
+        .unwrap();
+    s.lock();
+    let out = s
+        .erase_direct(PEER, &ChatMessage::SentAt(31.0), false, 3_000)
+        .unwrap();
+    assert!(out.pending, "control: a locked store only tombstones");
+    s.unlock(DEK);
+    s.erase_pending().unwrap();
+    assert_eq!(
+        edit_rows(&s, PEER, 31.0),
+        0,
+        "the edit row outlived the unlock"
+    );
+}
