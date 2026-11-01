@@ -146,7 +146,7 @@ impl Scene {
 
 /// Both receive paths: a stored DM of alice, the store locked, her edit of
 /// it arrives and is accepted. After the unlock the edit is in the row.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_edit_received_while_locked_is_applied_after_unlock() {
     let mut lost = Vec::new();
     for path in [Path::Single, Path::Carried] {
@@ -190,7 +190,7 @@ async fn an_edit_received_while_locked_is_applied_after_unlock() {
 
 /// The same rule for a channel post: accepted under a locked store, it is
 /// in the channel's history after the unlock.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_channel_post_received_while_locked_is_kept_after_unlock() {
     let mut lost = Vec::new();
     for path in [Path::Single, Path::Carried] {
@@ -229,8 +229,8 @@ async fn a_channel_post_received_while_locked_is_kept_after_unlock() {
 /// The rule, by class, on both paths: under a locked store a meta message
 /// whose apply needs the DEK is spooled, proved and announced to nobody;
 /// one that applies under a lock is not spooled.
-#[test]
-fn the_meta_messages_deferred_under_a_lock_are_those_needing_the_dek() {
+#[tokio::test(start_paused = true)]
+async fn the_meta_messages_deferred_under_a_lock_are_those_needing_the_dek() {
     type Build = fn(&PrivateIdentity, [u8; ADDRESS_LEN]) -> Vec<u8>;
     const TS: f64 = MSG_TS + 1.0;
     const RID: &str = "52525252525252525252525252525252";
@@ -312,8 +312,8 @@ fn the_meta_messages_deferred_under_a_lock_are_those_needing_the_dek() {
 /// With background delivery off a locked store keeps nothing, so a meta
 /// message it cannot apply is not proved: the sender's retry lands after
 /// the unlock, as for a DM.
-#[test]
-fn a_deferred_meta_message_without_background_delivery_is_not_proved() {
+#[tokio::test(start_paused = true)]
+async fn a_deferred_meta_message_without_background_delivery_is_not_proved() {
     let mut proved = Vec::new();
     for path in [Path::Single, Path::Carried] {
         let mut scene = Scene::new();

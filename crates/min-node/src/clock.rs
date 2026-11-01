@@ -55,10 +55,23 @@ impl Clock {
     /// Captures the current `tokio::time::Instant` as the zero point of the wall axis.
     /// Call it INSIDE the scenario's runtime (min-sim harness) — otherwise the zero
     /// point will not match the virtual scale of the nodes.
+    ///
+    /// # Panics
+    /// Outside a paused runtime (TASK-543): there `tokio::time::Instant::now()`
+    /// is the wall clock, and the "virtual" clock would drift between two
+    /// readings by however long the machine took — a test comparing them
+    /// fails under load. A plain `#[test]` takes
+    /// `#[tokio::test(start_paused = true)]`.
     pub fn virtual_paused(wall_epoch_ms: u64) -> Self {
+        let mono_epoch = tokio::time::Instant::now();
+        assert!(
+            time_stands_still(mono_epoch),
+            "Clock::virtual_paused needs a paused tokio runtime \
+             (#[tokio::test(start_paused = true)]): outside one it follows the wall clock"
+        );
         Clock(ClockKind::Virtual {
             wall_epoch_ms,
-            mono_epoch: tokio::time::Instant::now(),
+            mono_epoch,
             wall_shift: None,
         })
     }
@@ -142,6 +155,19 @@ impl Clock {
     }
 }
 
+/// TASK-543: how many reads [`time_stands_still`] takes. Paused tokio time
+/// does not move between reads at all; the wall clock (nanosecond
+/// resolution, tens of nanoseconds a read) moves within two, and this many
+/// leave it a few microseconds to show it.
+const PAUSE_PROBE_READS: usize = 1_000;
+
+/// TASK-543: whether tokio time is paused here. tokio has no query for it;
+/// paused time stands still until advanced, any other time runs on, so
+/// `first` is read again until it moves or the probe is spent.
+fn time_stands_still(first: tokio::time::Instant) -> bool {
+    (0..PAUSE_PROBE_READS).all(|_| tokio::time::Instant::now() == first)
+}
+
 impl Default for Clock {
     fn default() -> Self {
         Clock::real()
@@ -192,6 +218,32 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .expect("post-epoch"),
             Duration::from_millis(1_002_500)
+        );
+    }
+
+    /// TASK-543: outside a paused runtime `tokio::time::Instant::now()` is the
+    /// wall clock, so a "virtual" clock made there moves by however long a
+    /// loaded machine takes between two of its reads, and a test that compares
+    /// two readings fails now and then. It refuses to be made there: with no
+    /// runtime, and in a runtime that runs in real time. A paused runtime is
+    /// the live control.
+    #[test]
+    fn virtual_paused_needs_a_paused_runtime() {
+        let make = || std::panic::catch_unwind(|| Clock::virtual_paused(1_000_000)).is_ok();
+        let runtime = |paused: bool| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(paused)
+                .build()
+                .expect("runtime")
+        };
+        let no_runtime = make();
+        let real_time = runtime(false).block_on(async { make() });
+        let paused = runtime(true).block_on(async { make() });
+        assert_eq!(
+            (no_runtime, real_time, paused),
+            (false, false, true),
+            "(no runtime, a real-time runtime, a paused runtime): made or refused"
         );
     }
 

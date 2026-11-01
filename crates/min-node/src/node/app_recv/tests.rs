@@ -84,8 +84,8 @@ fn theirs_reaction(store: &min_store::Store, mine: bool) -> Option<String> {
 /// it comes first, and a reaction sent after a removal stays when the
 /// removal comes late. A late, older one tells the UI nothing either: the
 /// UI shows what the event says until the history reloads.
-#[test]
-fn a_late_reaction_does_not_override_a_newer_one() {
+#[tokio::test(start_paused = true)]
+async fn a_late_reaction_does_not_override_a_newer_one() {
     let me = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let peer = delivery_hash(&alice);
@@ -137,8 +137,8 @@ fn a_late_reaction_does_not_override_a_newer_one() {
 /// message of the chat carries changes no row, and the UI's own lookup
 /// finds nothing for it either: it tells the UI nothing. The live control
 /// is the same reaction once the message exists.
-#[test]
-fn a_reaction_to_an_unknown_message_emits_nothing() {
+#[tokio::test(start_paused = true)]
+async fn a_reaction_to_an_unknown_message_emits_nothing() {
     let me = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let peer = delivery_hash(&alice);

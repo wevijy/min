@@ -1726,8 +1726,8 @@ mod node_helper_tests {
     /// TASK-383: the author resent its post after a lost ack, and the owner
     /// relayed it a second time 30 s later. The reader keeps one post and
     /// is told about it once.
-    #[test]
-    fn a_post_relayed_twice_reaches_the_reader_once() {
+    #[tokio::test(start_paused = true)]
+    async fn a_post_relayed_twice_reaches_the_reader_once() {
         let author = PrivateIdentity::generate();
         let scene = relay_scene(&[&author]);
         let post = member_post(&author, &scene.rid, 1_750_000_000.5);
@@ -1749,8 +1749,8 @@ mod node_helper_tests {
 
     /// TASK-383: two authors stamp their posts with one timestamp. The
     /// reader keeps both: the author is part of the dedup key.
-    #[test]
-    fn two_authors_with_one_stamp_are_two_posts() {
+    #[tokio::test(start_paused = true)]
+    async fn two_authors_with_one_stamp_are_two_posts() {
         let first = PrivateIdentity::generate();
         let second = PrivateIdentity::generate();
         let scene = relay_scene(&[&first, &second]);
@@ -4414,7 +4414,7 @@ mod node_helper_tests {
     /// clock (`pn_files::on_put`), so their GC reads the same clock. A
     /// virtual clock far from the system's must neither drop a fresh upload
     /// nor keep one past its TTL.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn held_files_gc_reads_the_clock_they_are_dated_by() {
         use min_store::pn_files::{PnFileRequest, PnReservation};
         let db = std::env::temp_dir().join(format!("min-node-pn-gc-{}.db", std::process::id()));
@@ -5882,7 +5882,7 @@ mod prekey_rotation_tick_tests {
     /// The node is idle (not a single foreign request for part B) for longer than `T`: without
     /// the tick the epoch would stay overdue until the next load. The tick is
     /// the only acting party here.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn idle_node_still_rotates_on_the_tick_alone() {
         const T0: u64 = 1_700_000_000;
         let me = min_identity::PrivateIdentity::generate();
@@ -5896,8 +5896,8 @@ mod prekey_rotation_tick_tests {
 
         // `on_prekey_rotation` only reads `clock.unix_ms()` — no timers to
         // drive, so the clock is built directly at the target wall-time
-        // rather than via `tokio::time::advance` (which needs a paused
-        // runtime this test does not otherwise need).
+        // rather than via `tokio::time::advance`. The runtime is paused all
+        // the same: a virtual clock outside one follows the wall (TASK-543).
         let clock = Clock::virtual_paused((T0 + PREKEY_ROTATION_PERIOD_SECS + 1) * 1000);
 
         on_prekey_rotation(clock, &me, &dest, &mut own_prekeys, &mut false, &mut state);
@@ -5920,7 +5920,7 @@ mod prekey_rotation_tick_tests {
 
     /// Counter-fact: before the deadline the tick touches nothing — otherwise "rotates" would be
     /// indistinguishable from "rotates ALWAYS, regardless of the deadline".
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_fresh_epoch_is_not_rotated_early() {
         const T0: u64 = 1_700_000_000;
         let me = min_identity::PrivateIdentity::generate();

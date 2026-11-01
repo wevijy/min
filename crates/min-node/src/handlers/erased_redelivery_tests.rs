@@ -141,8 +141,8 @@ impl Scene {
 
 /// Both receive paths, each on its own store: receive, erase, receive the
 /// same wire again. The copy is acknowledged, and the file stays gone.
-#[test]
-fn a_redelivered_erased_message_does_not_bring_its_file_back() {
+#[tokio::test(start_paused = true)]
+async fn a_redelivered_erased_message_does_not_bring_its_file_back() {
     type Take = fn(&mut Scene, &[u8]) -> bool;
     let paths: [(&str, Take); 2] = [
         ("single packet", Scene::take_single),
