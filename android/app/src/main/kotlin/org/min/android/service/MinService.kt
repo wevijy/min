@@ -100,6 +100,16 @@ class MinService : Service() {
     private val peers = LivePeers()
     private val missed = MissedTracker()
 
+    // TASK-527: a file pulled whole while Min is in the background.
+    private val fileDone = FileDoneNotice(
+        this,
+        FILE_NOTIF_ID,
+        level = { MinApp.from(this).notificationContent },
+        lockOn = { appLock.isEnabled() },
+        silenced = { contacts.isMuted(it) || contacts.isBlocked(it) },
+        nameOf = ::missedName,
+    )
+
     // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
     // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
@@ -711,6 +721,7 @@ class MinService : Service() {
             if (b != null) {
                 missed.reset()
                 getSystemService(NotificationManager::class.java).cancel(MSGR_NOTIF_ID)
+                fileDone.clear()
             }
         }
     }
@@ -767,6 +778,8 @@ class MinService : Service() {
             // TASK-505: a message erased "for everyone" leaves the notification too;
             // TASK-520: so does one its disappearing timer erased.
             MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
+            // TASK-527: a file pulled whole while Min is in the background is told.
+            fileDone.onEvent(ev, AppContainer.binder.value == null)
             updateNotification()
             eventFanout.emit(ev)
         }
@@ -1319,6 +1332,7 @@ class MinService : Service() {
             else -> StartKind.REAPPLY
         }
         private const val MSGR_NOTIF_ID = 2
+        private const val FILE_NOTIF_ID = 3
         private const val ASPECT = "delivery"
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"
