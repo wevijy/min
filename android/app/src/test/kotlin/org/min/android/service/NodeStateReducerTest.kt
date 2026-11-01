@@ -380,6 +380,20 @@ class NodeStateReducerTest {
         assertFalse(PEER in next.securePending)
     }
 
+    /**
+     * Field 2026-11-01 (Redmi): the node retries a session on its own for a
+     * queued message, and every retry against an offline contact put the
+     * error at the bottom of the screen, every 10–20 s. Only a session the
+     * person asked for (pending from the shield) is reported; the control
+     * is the test above — the same event with the session pending.
+     */
+    @Test
+    fun a_background_session_retry_that_fails_shows_no_error() {
+        val ev = NodeEvent.SecureSessionFailed(PEER, "ratchet Link handshake timeout (no LinkProof)")
+        val next = NodeStateReducer.reduce(NodeUiState(), ev, NOW)
+        assertEquals(null, next.error)
+    }
+
     // --- TASK-190: a failed group send stays visible ------------------------
 
     private fun groupMsg(id: String) = GroupMsg(id = id, mine = true, senderHex = "me", text = id, timeMs = 1L)

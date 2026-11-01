@@ -75,12 +75,19 @@ object NodeStateReducer {
             is NodeEvent.PqBundleBound ->
                 state.copy(pqBoundPeers = state.pqBoundPeers + event.destHex)
 
+            // TASK-545, field 2026-11-01: only a session the person asked for
+            // is reported; the node's own retries for a queued message fail
+            // quietly, or an offline contact repeats the error every 10–20 s.
             is NodeEvent.SecureSessionFailed ->
-                state.copy(
-                    securePending = state.securePending - event.destHex,
-                    // TASK-190: plain words; the core's reason is logged by the VM.
-                    error = R.string.err_secure_session,
-                )
+                if (event.destHex in state.securePending) {
+                    state.copy(
+                        securePending = state.securePending - event.destHex,
+                        // TASK-190: plain words; the core's reason is logged by the VM.
+                        error = R.string.err_secure_session,
+                    )
+                } else {
+                    state
+                }
 
             is NodeEvent.ChannelPostReceived -> {
                 // UI-3: append to posts for this roster (live-only).
