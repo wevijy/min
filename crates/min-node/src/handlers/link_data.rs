@@ -112,6 +112,7 @@ pub fn ingest_link_lxmf_proved(
         duplicate,
         not_stored,
         file_id,
+        deferred,
     } = store_verified_carried(
         clock,
         me,
@@ -130,6 +131,7 @@ pub fn ingest_link_lxmf_proved(
     outcome.resource_rhash_hex = resource_rhash_hex;
     outcome.duplicate = duplicate;
     outcome.not_stored = not_stored;
+    outcome.deferred = deferred;
     outcome.file_id = file_id;
     // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
     // `data.hops`, the number of hops THIS packet went through. A payload
@@ -186,6 +188,8 @@ fn store_verified_carried(
     // TASK-282: see `LxmfOutcome::not_stored`.
     let mut not_stored = false;
     let mut file_id = None;
+    // TASK-498: see `defer_locked_meta`.
+    let mut deferred = false;
     if verified {
         // MSGR-READ/REACT: meta messages do NOT go into the inbox (see
         // handle_incoming_data, the same skip criterion).
@@ -194,6 +198,14 @@ fn store_verified_carried(
         let is_meta_msg =
             lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(lxmf);
         let is_channel_post = lxmf.channel_id.is_some();
+        if is_meta_msg || is_channel_post {
+            if let Some(spooled) =
+                defer_locked_meta(clock, me, store, background_delivery, lxmf, raw_signed_lxmf)
+            {
+                deferred = spooled;
+                not_stored = !spooled;
+            }
+        }
         if !is_meta_msg && !is_channel_post {
             if let Some(s) = store {
                 let title: Option<&[u8]> = if lxmf.title.is_empty() {
@@ -282,6 +294,7 @@ fn store_verified_carried(
         duplicate,
         not_stored,
         file_id,
+        deferred,
     }
 }
 

@@ -72,6 +72,16 @@
 //! ```text
 //! 0x50 | base_version(u64 BE,8) | blob: u32 BE len + bytes
 //! ```
+//!
+//! TASK-498: a meta message that needs the DEK to apply (an edit, a
+//! reaction, a channel post, a roster message) and arrived while the store
+//! was locked rides the spool as a [`MetaSpoolRecord`] under
+//! [`SPOOL_META_VER`]: the verified signed LXMF itself, applied by the same
+//! dispatcher as a live one after the unlock. It was proved to its sender,
+//! so this row is the only copy left:
+//! ```text
+//! 0x4D | received_at(i64 BE,8) | signed_lxmf: u32 BE len + bytes
+//! ```
 
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
@@ -97,6 +107,8 @@ const STATE_FLAG_PREVIOUS_MEMBERSHIP: u8 = 0b01;
 const STATE_FLAG_PRIOR_UNREAD: u8 = 0b10;
 /// TASK-253: the tag of a pre-join snapshot row ('P').
 const SPOOL_PREJOIN_VER: u8 = 0x50;
+/// TASK-498: the tag of a deferred meta message row ('M').
+const SPOOL_META_VER: u8 = 0x4D;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -421,6 +433,45 @@ impl PrejoinSpoolRecord {
     }
 }
 
+/// TASK-498: a verified meta message a locked store could not apply —
+/// the signed LXMF as it arrived, and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetaSpoolRecord {
+    pub received_at: i64,
+    pub signed_lxmf: Vec<u8>,
+}
+
+impl MetaSpoolRecord {
+    /// Serialize as the meta row of the module doc.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + 8 + 4 + self.signed_lxmf.len());
+        out.push(SPOOL_META_VER);
+        out.extend_from_slice(&self.received_at.to_be_bytes());
+        out.extend_from_slice(&(self.signed_lxmf.len() as u32).to_be_bytes());
+        out.extend_from_slice(&self.signed_lxmf);
+        out
+    }
+
+    /// Parse a meta row back; loud on any cut or trailing byte.
+    pub fn decode(buf: &[u8]) -> Result<Self, SpoolError> {
+        let mut c = Cursor { buf, pos: 0 };
+        let ver = c.u8()?;
+        if ver != SPOOL_META_VER {
+            return Err(SpoolError::BadVersion(ver));
+        }
+        let received_at = i64::from_be_bytes(c.take(8)?.try_into().unwrap());
+        let len = c.u32_len()?;
+        let signed_lxmf = c.take(len)?.to_vec();
+        if c.pos != buf.len() {
+            return Err(SpoolError::BadRecord("trailing bytes"));
+        }
+        Ok(MetaSpoolRecord {
+            received_at,
+            signed_lxmf,
+        })
+    }
+}
+
 /// One spool row, any kind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpoolEntry {
@@ -428,6 +479,7 @@ pub enum SpoolEntry {
     Group(GroupSpoolRecord),
     GroupState(GroupStateSpoolRecord),
     Prejoin(PrejoinSpoolRecord),
+    Meta(MetaSpoolRecord),
 }
 
 impl SpoolEntry {
@@ -439,6 +491,7 @@ impl SpoolEntry {
                 GroupStateSpoolRecord::decode(buf).map(Self::GroupState)
             }
             Some(&SPOOL_PREJOIN_VER) => PrejoinSpoolRecord::decode(buf).map(Self::Prejoin),
+            Some(&SPOOL_META_VER) => MetaSpoolRecord::decode(buf).map(Self::Meta),
             _ => SpoolRecord::decode(buf).map(Self::Lxmf),
         }
     }
@@ -470,6 +523,14 @@ pub fn seal_group_state_to_self(
 pub fn seal_prejoin_to_self(
     me: &PrivateIdentity,
     rec: &PrejoinSpoolRecord,
+) -> Result<Vec<u8>, SpoolError> {
+    seal_encoded_to_self(me, &rec.encode())
+}
+
+/// [`seal_to_self`] for a deferred meta row (TASK-498).
+pub fn seal_meta_to_self(
+    me: &PrivateIdentity,
+    rec: &MetaSpoolRecord,
 ) -> Result<Vec<u8>, SpoolError> {
     seal_encoded_to_self(me, &rec.encode())
 }
@@ -733,12 +794,40 @@ mod tests {
 
     #[test]
     fn the_group_tag_is_none_of_the_lxmf_versions() {
-        for tag in [SPOOL_GROUP_VER, SPOOL_GROUP_STATE_VER, SPOOL_PREJOIN_VER] {
-            assert_ne!(SPOOL_VER, tag);
+        let tags = [
+            SPOOL_VER,
+            SPOOL_VER_NO_REPLY_TO,
+            SPOOL_GROUP_VER,
+            SPOOL_GROUP_STATE_VER,
+            SPOOL_PREJOIN_VER,
+            SPOOL_META_VER,
+        ];
+        for (i, a) in tags.iter().enumerate() {
+            for b in &tags[i + 1..] {
+                assert_ne!(a, b);
+            }
         }
-        assert_ne!(SPOOL_GROUP_VER, SPOOL_GROUP_STATE_VER);
-        assert_ne!(SPOOL_GROUP_VER, SPOOL_PREJOIN_VER);
-        assert_ne!(SPOOL_GROUP_STATE_VER, SPOOL_PREJOIN_VER);
+    }
+
+    #[test]
+    fn a_meta_row_seals_opens_and_is_loud_on_cuts() {
+        let me = PrivateIdentity::generate();
+        let rec = MetaSpoolRecord {
+            received_at: 1_700_000_000_789,
+            signed_lxmf: vec![0x4E; 300],
+        };
+        let sealed = seal_meta_to_self(&me, &rec).expect("seal");
+        assert_eq!(
+            unseal(&me, &sealed).expect("unseal"),
+            SpoolEntry::Meta(rec.clone())
+        );
+        let bytes = rec.encode();
+        for cut in [1, 9, bytes.len() - 1] {
+            assert!(MetaSpoolRecord::decode(&bytes[..cut]).is_err(), "cut {cut}");
+        }
+        let mut padded = bytes;
+        padded.push(0);
+        assert!(MetaSpoolRecord::decode(&padded).is_err());
     }
 
     #[test]

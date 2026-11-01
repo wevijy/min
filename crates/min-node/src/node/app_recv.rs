@@ -12,6 +12,10 @@ pub(super) fn emit_lxmf_or_apply_receipt(
     me: &PrivateIdentity,
     lxmf: crate::events::LxmfOutcome,
 ) {
+    // TASK-498: spooled for the unlock, which applies it through here.
+    if lxmf.deferred {
+        return;
+    }
     let is_meta = lxmf.content.is_empty() && lxmf.title.is_empty();
     if is_meta {
         // MSGR-DELIVERY (SIM-FIND-8): confirmation of delivery of our message.

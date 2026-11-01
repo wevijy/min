@@ -360,6 +360,9 @@ pub(super) fn drain_inbound_spool_sync(
             Ok(crate::spool::SpoolEntry::GroupState(_) | crate::spool::SpoolEntry::Prejoin(_)) => {
                 continue
             }
+            // TASK-498: applied after this drain (`take_spooled_meta`), so an
+            // edit finds the message it edits among the rows just drained.
+            Ok(crate::spool::SpoolEntry::Meta(_)) => continue,
             Err(e) => {
                 warn!(error = %e, spool_id = id,
                     "FT-net4: spool unseal/decode failed — deleting poison row");
@@ -465,6 +468,44 @@ pub(super) fn drain_inbound_spool_sync(
     events
 }
 
+/// TASK-498: the meta messages a locked store spooled, in arrival order, as
+/// the outcomes the live dispatcher takes, each with its spool row id. The
+/// rows stay until the caller has applied them, so a run that dies in
+/// between applies them at the next unlock; every class deferred is
+/// idempotent (an edit and a reaction are last-writer-wins, a post is
+/// `INSERT OR IGNORE`, a roster change is set-like). A row that no longer
+/// parses is poison and goes.
+pub(super) fn take_spooled_meta(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+) -> Vec<(i64, crate::events::LxmfOutcome)> {
+    let rows = match store.spool_list() {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "TASK-498: spool_list for meta failed — skipped");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for (id, sealed) in rows {
+        let Ok(crate::spool::SpoolEntry::Meta(rec)) = crate::spool::unseal(me, &sealed) else {
+            continue;
+        };
+        match min_lxmf::parse_carried(&rec.signed_lxmf) {
+            // Verified when spooled: only `defer_locked_meta` writes this
+            // kind, and only for a verified sender (the drain's rule).
+            Ok(lxmf) => out.push((id, crate::events::LxmfOutcome::from_parsed(lxmf, true))),
+            Err(e) => {
+                warn!(error = %e, spool_id = id, "TASK-498: spooled meta does not parse — dropped");
+                if let Err(e2) = store.spool_delete(id) {
+                    warn!(error = %e2, spool_id = id, "spool_delete (meta poison) failed");
+                }
+            }
+        }
+    }
+    out
+}
+
 /// TASK-219: write a spooled group message into the history. Its event went
 /// when it came, so none goes now; a row already there (`Ok(None)`) is a
 /// repeat and its spool row is used up the same. A failed insert keeps the
@@ -501,6 +542,7 @@ pub(super) fn drain_group_row(
 /// move (the OPT-2 / PROD-ASYNC-BLOCKING-IO pattern); ownership of the `Store` is returned
 /// to the caller. The order "drain before the UI sees unlocked" is kept: `emit` after `.await`.
 pub(super) async fn handle_dek_unlock(
+    clock: Clock,
     dek: crate::events::Dek,
     me: Arc<PrivateIdentity>,
     mut store: min_store::Store,
@@ -510,18 +552,29 @@ pub(super) async fn handle_dek_unlock(
     // executor thread. The heavy drain goes to spawn_blocking below.
     store.unlock(*dek.expose());
     info!("SEC-9: Store unlocked — at-rest operations resumed");
-    let (store, events) = crate::blocking::join(tokio::task::spawn_blocking(move || {
-        let evs = drain_inbound_spool_sync(&store, &me);
+    let me_drain = Arc::clone(&me);
+    let (store, events, meta) = crate::blocking::join(tokio::task::spawn_blocking(move || {
+        let evs = drain_inbound_spool_sync(&store, &me_drain);
         // TASK-417: what a locked store could only tombstone is erased now,
         // after the spool: a spooled copy of an erased message stays out.
         if let Err(e) = store.erase_pending() {
             warn!(error = %e, "TASK-417: erasing the pending tombstones failed");
         }
-        (store, evs)
+        let meta = take_spooled_meta(&store, &me_drain);
+        (store, evs, meta)
     }))
     .await;
     for ev in events {
         emit(events_tx, ev);
+    }
+    // TASK-498: the deferred meta goes through the live dispatcher, here on
+    // the loop: it needs the real sink (roster prompts are bounded there),
+    // and each is one small store write, as when it arrives unlocked.
+    for (id, lxmf) in meta {
+        super::app_recv::emit_lxmf_or_apply_receipt(clock, events_tx, &store, &me, lxmf);
+        if let Err(e) = store.spool_delete(id) {
+            warn!(error = %e, spool_id = id, "TASK-498: spool_delete (meta) failed");
+        }
     }
     store
 }

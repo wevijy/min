@@ -1299,6 +1299,7 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            deferred: false,
             file_id: None,
             voice: false,
         }
@@ -1717,6 +1718,7 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            deferred: false,
             file_id: None,
             voice: false,
         }
@@ -1782,6 +1784,7 @@ mod node_helper_tests {
             via_relay: false,
             spooled_sender: None,
             duplicate: false,
+            deferred: false,
             file_id: None,
             voice: false,
         }

@@ -1668,4 +1668,6 @@ fn record_outgoing_lxmf(
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
+mod locked_meta_tests;
+#[cfg(test)]
 mod tests;

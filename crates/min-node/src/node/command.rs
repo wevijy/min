@@ -543,6 +543,7 @@ pub(super) async fn on_command<T: Transport>(
         // SendLxmfSecure), ownership of Store returns from the helper.
         NodeCommand::DekUnlock { dek } => {
             state.store = handle_dek_unlock(
+                clock,
                 dek,
                 Arc::clone(me),
                 std::mem::take(&mut state.store),

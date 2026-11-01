@@ -166,6 +166,33 @@ pub(super) fn spool_record(
     }
 }
 
+/// TASK-498: the meta half of [`spool_locked_inbound`]. A verified meta
+/// message whose apply needs the DEK ([`super::deferred_under_lock`]) is
+/// proved to its sender like a DM, so a locked store must keep it or refuse
+/// it, never drop it after the proof. The signed wire goes to the spool and
+/// the unlock applies it through the live dispatcher; the same toggle and
+/// flood guard hold. Returns whether it went: `false` withholds the proof,
+/// as for a DM, and the sender's retry is the copy that lands.
+pub(super) fn spool_locked_meta(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    background_delivery: bool,
+    signed_lxmf: &[u8],
+    received_at: i64,
+) -> bool {
+    if !background_delivery {
+        warn!("meta message under a locked store + background delivery OFF — not acknowledged");
+        return false;
+    }
+    let rec = crate::spool::MetaSpoolRecord {
+        received_at,
+        signed_lxmf: signed_lxmf.to_vec(),
+    };
+    append_sealed_to_spool(store, signed_lxmf.len(), received_at, || {
+        crate::spool::seal_meta_to_self(me, &rec)
+    })
+}
+
 /// TASK-219: the group half of [`spool_locked_inbound`]. A group message is
 /// decrypted before its row is written and MLS has spent its key, so a row
 /// a locked store refused goes to the spool or is lost. The same toggle and

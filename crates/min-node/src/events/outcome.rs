@@ -358,6 +358,10 @@ pub struct LxmfOutcome {
     /// **The delivery acknowledgement must still be sent:** a sender cannot tell
     /// silence from loss and will keep retrying until the queue TTL.
     pub duplicate: bool,
+    /// TASK-498: a meta message whose apply needs the DEK arrived while the
+    /// store was locked and went to the spool; the unlock applies it. The
+    /// live dispatcher neither applies nor announces it now.
+    pub deferred: bool,
 }
 
 impl LxmfOutcome {
@@ -422,6 +426,7 @@ impl LxmfOutcome {
                 via_relay: false,
                 spooled_sender: None,
                 duplicate: false,
+                deferred: false,
             }
         } else {
             Self {
@@ -477,6 +482,7 @@ impl LxmfOutcome {
                 via_relay: false,
                 spooled_sender: None,
                 duplicate: false,
+                deferred: false,
             }
         }
     }

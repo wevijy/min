@@ -99,6 +99,52 @@ pub(super) fn carries_meta_payload(lxmf: &min_lxmf::LxmfMessage) -> bool {
         || carries_group_meta(lxmf)
 }
 
+/// TASK-498: a meta message whose apply reads or writes a sealed column, so
+/// a locked store refuses it with `Err(Locked)`: an edit, a reaction (both
+/// sealed in their rows), a channel post and every roster message (each
+/// reads the roster, whose name is sealed; `roster_join_sig` rides with
+/// `channel_id`). Such a message is proved to its sender like a DM, so a
+/// locked store spools it for the unlock or refuses it (the DM rule), and
+/// the live apply does not drop it after the proof.
+///
+/// Left out by design: the receipts (`delivery_ack`, `read_to`, `file_got`,
+/// `heard`) write plain columns and apply under a lock; a delete tombstones
+/// under a lock and erases at the unlock (TASK-417); typing, the screen
+/// policy, the avatar, `diag_pair` and `ss_taken` are events with no store
+/// write; group meta has its own spool (TASK-219/252) and is never deferred
+/// here.
+pub(super) fn deferred_under_lock(lxmf: &min_lxmf::LxmfMessage) -> bool {
+    !carries_group_meta(lxmf)
+        && (lxmf.edit_ref.is_some()
+            || lxmf.reaction.is_some()
+            || lxmf.channel_id.is_some()
+            || lxmf.roster_leave.is_some()
+            || lxmf.roster_remove.is_some()
+            || lxmf.roster_invite_blob.is_some())
+}
+
+/// TASK-498: spool a meta message [`deferred_under_lock`] names while the
+/// store is locked. `None` — not such a message, or no locked store: it is
+/// applied live. `Some(true)` — spooled for the unlock; `Some(false)` —
+/// refused, and the proof is withheld as for a DM.
+pub(super) fn defer_locked_meta(
+    clock: Clock,
+    me: &PrivateIdentity,
+    store: Option<&min_store::Store>,
+    background_delivery: bool,
+    lxmf: &min_lxmf::LxmfMessage,
+    signed_lxmf: &[u8],
+) -> Option<bool> {
+    let s = store.filter(|s| s.is_locked() && deferred_under_lock(lxmf))?;
+    Some(spool_locked_meta(
+        s,
+        me,
+        background_delivery,
+        signed_lxmf,
+        clock.unix_ms_i64(),
+    ))
+}
+
 /// The delivery proof for `packet_hash`: one, of the LXMF kind.
 ///
 /// TASK-351: a transport proof used to go with it. Both went out at the same
@@ -259,12 +305,13 @@ pub fn handle_incoming_data_paired(
         return out;
     };
 
-    let (spooled, duplicate, file_id) = if verified {
+    let (spooled, duplicate, file_id, deferred) = if verified {
         let StoreFate {
             spooled,
             duplicate,
             not_stored,
             file_id,
+            deferred,
         } = store_verified_single(clock, me, store, background_delivery, &lxmf, &plaintext);
         // TASK-282: a DM nothing kept is neither proven nor shown. The proof
         // used to go out before the write, and a refused row reached the
@@ -279,9 +326,9 @@ pub fn handle_incoming_data_paired(
         // the write.
         push_delivery_proof(&mut out, packet_hash, me);
         nonce_tracker.mark_proven(&single_nonce);
-        (spooled, duplicate, file_id)
+        (spooled, duplicate, file_id, deferred)
     } else {
-        (false, false, None)
+        (false, false, None, false)
     };
 
     // SEC-5: with verified=false the plaintext content does NOT go up
@@ -297,6 +344,11 @@ pub fn handle_incoming_data_paired(
     // the live outcome, so node.rs does not emit LxmfReceived now (drain emits on unlock).
     // PROOFs (out.proofs) are already sent — the sender sees delivery, retransmit
     // will not fire; that is exactly why the spool is mandatory (single-shot opportunistic).
+    // TASK-498: a meta message deferred to the unlock is neither applied nor
+    // announced now; it is no new message, so no notification either.
+    if deferred {
+        return out;
+    }
     if !spooled {
         out.lxmf = Some(outcome);
     } else {
@@ -586,6 +638,8 @@ pub(super) struct StoreFate {
     pub(super) not_stored: bool,
     /// TASK-332: the referenced file the inbox row names.
     pub(super) file_id: Option<[u8; min_lxmf::FILE_REF_ID_LEN]>,
+    /// TASK-498: a meta message went to the spool for the unlock to apply.
+    pub(super) deferred: bool,
 }
 
 const _: () = assert!(min_lxmf::FILE_REF_ID_LEN == min_crypto::file_seal::FILE_ID_LEN);
@@ -712,6 +766,15 @@ fn store_verified_single(
     let is_meta_msg =
         lxmf.content.is_empty() && lxmf.title.is_empty() && carries_meta_payload(lxmf);
     let is_channel_post = lxmf.channel_id.is_some();
+    let mut deferred = false;
+    if is_meta_msg || is_channel_post {
+        if let Some(spooled) =
+            defer_locked_meta(clock, me, store, background_delivery, lxmf, plaintext)
+        {
+            deferred = spooled;
+            not_stored = !spooled;
+        }
+    }
     if !is_meta_msg && !is_channel_post {
         if let Some(s) = store {
             let title: Option<&[u8]> = if lxmf.title.is_empty() {
@@ -802,5 +865,6 @@ fn store_verified_single(
         duplicate,
         not_stored,
         file_id,
+        deferred,
     }
 }
