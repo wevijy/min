@@ -18,6 +18,9 @@
 //! Bodies are sealed with `seal_col`: outbound holds group messages and
 //! invitations, inbound holds decrypted LXMF. On a locked Store both writes and
 //! reads honestly return `Err(Locked)` instead of storing plaintext.
+//! TASK-542: an outbound row may instead hold the wire sealed by the node to
+//! its own identity (`sealed_to_self`, migration 0062), which a locked store
+//! writes and reads as an opaque blob; the store never opens it.
 //!
 //! Order is restored by `id`, not by time: two sends in the same
 //! millisecond must keep their order: a Welcome must be processed
@@ -92,10 +95,43 @@ impl Store {
         Ok(())
     }
 
-    /// All held outbound items, grouped by peer. Used when the loop starts up.
+    /// TASK-542: record a held send whose wire the node sealed to its own
+    /// identity, because the store is locked and has no DEK. `sealed` is
+    /// opaque to the store and written without the DEK, so it works locked.
+    pub fn blocked_send_push_sealed_to_self(
+        &self,
+        dest_hash: &[u8; ADDRESS_LEN],
+        sealed: &[u8],
+        now_ms: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO blocked_sends_spool (dest_hash, wire, queued_at, sealed_to_self) \
+             VALUES (?1, ?2, ?3, 1)",
+            params![dest_hash.as_slice(), sealed, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// All held outbound items, grouped by peer, for a mirror with no row
+    /// sealed to the identity (see [`Store::blocked_send_load_all_with`]).
     pub fn blocked_send_load_all(&self) -> Result<Vec<SpooledQueue>> {
+        self.blocked_send_load_all_with(|_, _| None)
+    }
+
+    /// All held outbound items, grouped by peer. Used when the loop starts up.
+    ///
+    /// TASK-542: a row sealed to the node's identity is opened by
+    /// `open_self(peer, sealed)`; a DEK row by the store. A locked store
+    /// opens no DEK row, so a peer that has one is left out whole and its
+    /// rows stay for an unlocked start: half a queue in memory would be
+    /// released out of order.
+    pub fn blocked_send_load_all_with(
+        &self,
+        mut open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<Vec<SpooledQueue>> {
         let mut stmt = self.conn.prepare(
-            "SELECT dest_hash, wire, queued_at FROM blocked_sends_spool ORDER BY id ASC",
+            "SELECT dest_hash, wire, queued_at, sealed_to_self FROM blocked_sends_spool \
+             ORDER BY id ASC",
         )?;
         let rows = stmt
             .query_map([], |row| {
@@ -103,20 +139,98 @@ impl Store {
                     row.get::<_, Vec<u8>>(0)?,
                     row.get::<_, Vec<u8>>(1)?,
                     row.get::<_, i64>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let total = rows.len();
         let rows: Vec<_> = rows
             .into_iter()
-            .filter_map(|(addr, sealed, ts)| Some((addr_from_blob(addr)?, sealed, ts)))
+            .filter_map(|(addr, sealed, ts, to_self)| {
+                Some((addr_from_blob(addr)?, sealed, ts, to_self))
+            })
             .collect();
         self.note_unreadable(total - rows.len());
+        let locked_out: std::collections::HashSet<[u8; ADDRESS_LEN]> = match self.locked {
+            true => rows.iter().filter(|r| !r.3).map(|r| r.0).collect(),
+            false => Default::default(),
+        };
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| !locked_out.contains(&r.0))
+            .collect();
         // TASK-303: a row that does not decrypt is skipped ([`Store::keep_readable`]).
-        let out = self.keep_readable(rows, |(addr, sealed, ts)| {
-            Ok((addr, self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?, ts))
+        let out = self.keep_readable(rows, |(addr, sealed, ts, to_self)| {
+            let wire = match to_self {
+                true => open_self(&addr, &sealed).ok_or(crate::StoreError::Decrypt)?,
+                false => self.open_col(cells::BLOCKED_SEND_WIRE, &sealed)?,
+            };
+            Ok((addr, wire, ts))
         })?;
         Ok(group_rows(out))
+    }
+
+    /// TASK-542: at the lock, while the DEK still opens them, reseal each
+    /// DEK row to the node's identity with `seal_self(peer, wire)`, in
+    /// place: its `id` (the order) and its mark stay. A row `seal_self`
+    /// refuses stays as it was. Returns the number resealed.
+    pub fn blocked_send_seal_to_self(
+        &self,
+        mut seal_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<usize> {
+        let mut resealed = 0;
+        for (id, peer, stored) in self.blocked_send_rows(false)? {
+            let wire = self.open_col(cells::BLOCKED_SEND_WIRE, &stored)?;
+            if let Some(sealed) = seal_self(&peer, &wire) {
+                resealed += self.blocked_send_rewrite(id, &sealed, true)?;
+            }
+        }
+        Ok(resealed)
+    }
+
+    /// TASK-542: where the store is unlocked, reseal each row sealed to the
+    /// identity under the DEK, in place; `open_self(peer, sealed)` opens it.
+    /// A row that does not open stays as it was. Returns the number resealed.
+    pub fn blocked_send_seal_under_dek(
+        &self,
+        mut open_self: impl FnMut(&[u8; ADDRESS_LEN], &[u8]) -> Option<Vec<u8>>,
+    ) -> Result<usize> {
+        let mut resealed = 0;
+        for (id, peer, stored) in self.blocked_send_rows(true)? {
+            if let Some(wire) = open_self(&peer, &stored) {
+                let sealed = self.seal_col(cells::BLOCKED_SEND_WIRE, &wire)?;
+                resealed += self.blocked_send_rewrite(id, &sealed, false)?;
+            }
+        }
+        Ok(resealed)
+    }
+
+    /// The mirror rows of one seal: `(id, peer, stored wire)`.
+    fn blocked_send_rows(&self, to_self: bool) -> Result<Vec<(i64, [u8; ADDRESS_LEN], Vec<u8>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, dest_hash, wire FROM blocked_sends_spool WHERE sealed_to_self = ?1 \
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![to_self], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, addr, wire)| Some((id, addr_from_blob(addr)?, wire)))
+            .collect())
+    }
+
+    fn blocked_send_rewrite(&self, id: i64, stored: &[u8], to_self: bool) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE blocked_sends_spool SET wire = ?2, sealed_to_self = ?3 WHERE id = ?1",
+            params![id, stored, to_self],
+        )?)
     }
 
     /// Clear a peer's queue: on release, on expiry, and on path loss.
@@ -331,6 +445,65 @@ mod tests {
         assert_eq!(
             left[0].since_ms, 100,
             "the mark on the surviving record must be ORIGINAL: a fresh one would mean an overwrite, and with it the full validity period again"
+        );
+    }
+
+    /// TASK-542: the store's half of a held send under the lock. A row sealed to
+    /// the identity is written and read locked; a locked store leaves out a
+    /// peer with a DEK row whole; the reseals go both ways in place, keeping the
+    /// order and the mark. The "seal" here is a byte flip: the store never
+    /// opens such a row, the node does.
+    #[test]
+    fn rows_sealed_to_self_live_through_the_lock() {
+        let flip = |_: &[u8; ADDRESS_LEN], b: &[u8]| Some(b.iter().map(|x| !x).collect());
+        let mut s = Store::open(":memory:", Some([0x42; 32])).unwrap();
+        s.blocked_send_push(&addr(1), b"dek", 10).unwrap();
+        s.lock();
+        assert!(
+            s.blocked_send_push(&addr(2), b"x", 20).is_err(),
+            "precondition: locked"
+        );
+        s.blocked_send_push_sealed_to_self(&addr(2), &[!b'a', !b'b'], 20)
+            .unwrap();
+        s.blocked_send_push_sealed_to_self(&addr(2), &[!b'c'], 21)
+            .unwrap();
+        let locked = s.blocked_send_load_all_with(flip).unwrap();
+        assert_eq!(
+            locked.iter().map(|q| q.peer).collect::<Vec<_>>(),
+            vec![addr(2)],
+            "locked: the DEK peer stays on disk, the sealed-to-self peer opens"
+        );
+        assert_eq!(locked[0].wires, vec![b"ab".to_vec(), b"c".to_vec()]);
+        assert_eq!(locked[0].since_ms, 20);
+
+        s.unlock([0x42; 32]);
+        assert_eq!(s.blocked_send_seal_under_dek(flip).unwrap(), 2);
+        let plain = s.blocked_send_load_all().unwrap();
+        assert_eq!(
+            plain
+                .iter()
+                .map(|q| (q.peer, q.wires.clone(), q.since_ms))
+                .collect::<Vec<_>>(),
+            vec![
+                (addr(1), vec![b"dek".to_vec()], 10),
+                (addr(2), vec![b"ab".to_vec(), b"c".to_vec()], 20)
+            ],
+            "unlocked: every row under the DEK, order and marks kept"
+        );
+
+        assert_eq!(s.blocked_send_seal_to_self(flip).unwrap(), 3);
+        s.lock();
+        let relocked = s.blocked_send_load_all_with(flip).unwrap();
+        assert_eq!(
+            relocked
+                .iter()
+                .map(|q| (q.peer, q.wires.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (addr(1), vec![b"dek".to_vec()]),
+                (addr(2), vec![b"ab".to_vec(), b"c".to_vec()])
+            ],
+            "resealed to self at the lock: a locked load opens every row"
         );
     }
 

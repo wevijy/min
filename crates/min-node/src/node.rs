@@ -1077,6 +1077,7 @@ pub async fn node_loop<T: Transport>(
 
     restore_held_queues(
         clock,
+        &me,
         &store,
         &events_tx,
         &mut blocked_sends,
@@ -1300,6 +1301,8 @@ pub async fn node_loop<T: Transport>(
     // starts unlocked opens the keys with the DEK and needs none.
     if !state.store.is_locked() {
         file_pull::erase_key_copies(&state, "start");
+        // TASK-542: so did its held-sends mirror rows sealed to self.
+        seal_held_mirror_under_dek(&me, &state.store, "start");
     }
 
     loop {

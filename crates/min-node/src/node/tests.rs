@@ -78,8 +78,9 @@ fn seal_under_scene_pair(
 #[cfg(test)]
 mod queue1_blocked_send_drops {
     use super::{
-        drive_blocked_sends, send_opportunistic, EventSink, MetaResourcePush, Metrics,
-        OpportunisticSend, MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
+        drive_blocked_sends, open_held_row, seal_held_mirror_to_self, seal_held_mirror_under_dek,
+        send_opportunistic, EventSink, MetaResourcePush, Metrics, OpportunisticSend,
+        MAX_BLOCKED_SENDS_PER_PEER, MAX_BLOCKED_SEND_PEERS,
     };
     use min_identity::{PrivateIdentity, PublicIdentity, ADDRESS_LEN};
     use min_path::PathTable;
@@ -250,7 +251,8 @@ mod queue1_blocked_send_drops {
     /// TASK-535: a locked store refuses the durable mirror (`Locked`), and the
     /// send stays held in memory all the same, so a "downloaded" sent after a
     /// pull that ended under the lock waits for the peer's bundle rather than
-    /// being lost. Only a restart before the release loses it.
+    /// being lost. A restart before the release keeps it too since TASK-542
+    /// (`a_locked_mirror_row_is_sealed_to_self`).
     #[tokio::test]
     async fn a_locked_mirror_still_holds_the_send() {
         let mut store = min_store::Store::open(":memory:", Some([0x35; 32])).unwrap();
@@ -282,6 +284,67 @@ mod queue1_blocked_send_drops {
         );
         assert_eq!(outcome, OpportunisticSend::Held);
         assert_eq!(blocked.get(&dest), Some(&vec![b"file got".to_vec()]));
+    }
+
+    /// TASK-542: under the lock the send's mirror row is sealed to our own
+    /// identity: no DEK opens it, our identity does, the store still locked.
+    /// The unlock reseals it under the DEK, and the next lock back to the
+    /// identity, so it opens wherever a restart finds it.
+    #[tokio::test]
+    async fn a_locked_mirror_row_is_sealed_to_self() {
+        const DEK: [u8; 32] = [0x42; 32];
+        let mut store = min_store::Store::open(":memory:", Some(DEK)).unwrap();
+        store.lock();
+        let (dest, peer) = core_only_peer();
+        let (events_tx, _metrics) = sink_with_metrics();
+        let mut blocked: HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>> = HashMap::new();
+        let outcome = send_opportunistic(
+            &NullTransport,
+            test_me(),
+            dest,
+            &peer,
+            b"file got",
+            &mut blocked,
+            &events_tx,
+            &mut store,
+            0,
+            &mut MetaResourcePush::new(
+                &Default::default(),
+                &Default::default(),
+                &mut HashMap::new(),
+                &mut Default::default(),
+            ),
+        )
+        .await;
+        assert_eq!(outcome, OpportunisticSend::Held);
+        let by_self = |store: &min_store::Store| {
+            store
+                .blocked_send_load_all_with(|d, s| open_held_row(test_me(), d, s))
+                .unwrap()
+                .into_iter()
+                .map(|q| (q.peer, q.wires))
+                .collect::<Vec<_>>()
+        };
+        let held = vec![(dest, vec![b"file got".to_vec()])];
+        assert_eq!(by_self(&store), held, "locked: our identity opens the row");
+        assert!(
+            store.blocked_send_load_all().is_err(),
+            "locked: without the identity the row does not open"
+        );
+
+        store.unlock(DEK);
+        seal_held_mirror_under_dek(test_me(), &store, "test");
+        let under_dek: Vec<_> = store
+            .blocked_send_load_all()
+            .unwrap()
+            .into_iter()
+            .map(|q| (q.peer, q.wires))
+            .collect();
+        assert_eq!(under_dek, held, "unlocked: the row is under the DEK");
+
+        seal_held_mirror_to_self(test_me(), &store);
+        store.lock();
+        assert_eq!(by_self(&store), held, "relocked: sealed to self again");
     }
 
     /// The ninth send vanished indistinguishably from the eighth: the same `debug!`, the
