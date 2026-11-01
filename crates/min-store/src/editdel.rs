@@ -46,6 +46,20 @@ pub fn edit_request_send_id(peer: [u8; ADDRESS_LEN], lxmf_ts: f64) -> String {
     format!("{EDIT_REQUEST_ID_PREFIX}{peer}:{:016x}", lxmf_ts.to_bits())
 }
 
+/// TASK-504/507: delete the edit row of our message to `peer` stamped
+/// `lxmf_ts`, queued or delivered. It carries the edited text, so it goes
+/// with the message. Returns the rows deleted.
+pub(crate) fn delete_edit_request(
+    conn: &rusqlite::Connection,
+    peer: [u8; ADDRESS_LEN],
+    lxmf_ts: f64,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM outbox WHERE send_id = ?1",
+        params![edit_request_send_id(peer, lxmf_ts)],
+    )?)
+}
+
 impl Store {
     /// TASK-432: queue the edit of our message to `peer` stamped `lxmf_ts`
     /// as an outbox row of its own: `signed_lxmf` is the signed meta LXMF the

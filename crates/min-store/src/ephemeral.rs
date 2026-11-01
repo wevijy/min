@@ -12,6 +12,7 @@
 //! source of ANR, so it is not needed. The FK `proof_index → outbox ON DELETE CASCADE`
 //! itself removes the orphaned proof of a deleted message.
 
+use min_identity::ADDRESS_LEN;
 use rusqlite::params;
 
 use crate::{Result, Store};
@@ -20,15 +21,50 @@ impl Store {
     /// Delete expired rows (`expires_at_ms` set and `< now_ms`) from
     /// `outbox` and `inbox`. Returns the total number of deleted rows.
     /// Idempotent; `NULL`-TTL rows are left untouched.
+    ///
+    /// TASK-504: an expired received message leaves a settled tombstone
+    /// (TASK-417), keyed by its sender and stamp, in the same transaction.
+    /// Without it a later copy (a resend after a lost ACK, a storage node's
+    /// copy) found no row to collide with and was stored again with a fresh
+    /// timer, and an edit waiting for it was applied to it. The tombstone
+    /// also keeps an edit of it from being held (`inbox_set_edit`). A
+    /// row without a stamp has nothing a copy could be matched by. Our own
+    /// expired rows need none: nothing from the wire writes an outbox row.
+    /// An edit of our expired message goes with it: its row (TASK-432)
+    /// carries the edited text and has no timer of its own.
     pub fn purge_expired(&self, now_ms: i64) -> Result<u64> {
-        let outbox = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let edited: Vec<(Vec<u8>, f64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT dest_hash, lxmf_timestamp_f64 FROM outbox \
+                 WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1 \
+                   AND lxmf_timestamp_f64 IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (peer, ts) in edited {
+            if let Ok(peer) = <[u8; ADDRESS_LEN]>::try_from(peer.as_slice()) {
+                crate::editdel::delete_edit_request(&tx, peer, ts)?;
+            }
+        }
+        let outbox = tx.execute(
             "DELETE FROM outbox WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1",
             params![now_ms],
         )?;
-        let inbox = self.conn.execute(
+        tx.execute(
+            "INSERT OR IGNORE INTO direct_tombstones \
+             (peer, mine, lxmf_ts, erased_at_ms, pending, notify) \
+             SELECT from_hash, 0, lxmf_timestamp_f64, ?1, 0, 0 FROM inbox \
+             WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1 \
+               AND lxmf_timestamp_f64 IS NOT NULL",
+            params![now_ms],
+        )?;
+        let inbox = tx.execute(
             "DELETE FROM inbox WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1",
             params![now_ms],
         )?;
+        tx.commit()?;
         Ok((outbox + inbox) as u64)
     }
 }
@@ -107,6 +143,108 @@ mod tests {
         // now is 1 ms later → expired.
         assert_eq!(s.purge_expired(1_001).unwrap(), 1);
         assert_eq!(count(&s, "outbox"), 0);
+    }
+
+    /// TASK-504: a disappeared message stays gone when a copy of it comes
+    /// again (a resend after a lost ACK, a storage node's copy), and an
+    /// edit of it is not held for it.
+    #[test]
+    fn an_expired_message_does_not_come_back_on_redelivery() {
+        const PEER: [u8; min_identity::ADDRESS_LEN] = [0x50; min_identity::ADDRESS_LEN];
+        const TS: f64 = 1_700_000_000.0;
+        const HASH: [u8; 16] = [0xE4; 16];
+        let s = Store::open_in_memory().unwrap();
+        let copy = |received_at_ms: i64| crate::inbox::InboxInsertFull {
+            from_hash: PEER,
+            title: None,
+            content: b"vanishing",
+            received_at_ms,
+            expires_at_ms: Some(received_at_ms + 60_000),
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(TS),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            msg_hash: Some(&HASH),
+            file_id: None,
+            voice: false,
+        };
+        assert!(s.inbox_insert_full(copy(1_000)).unwrap().is_some());
+        assert_eq!(
+            s.inbox_insert_full(copy(1_500)).unwrap(),
+            None,
+            "control: a copy of a stored message is refused"
+        );
+        assert_eq!(s.purge_expired(100_000).unwrap(), 1, "the message expired");
+
+        assert_eq!(
+            s.inbox_insert_full(copy(200_000)).unwrap(),
+            None,
+            "a copy of an expired message is stored again"
+        );
+        assert_eq!(count(&s, "inbox"), 0);
+        assert_eq!(
+            s.inbox_set_edit(PEER, TS, b"edited", TS + 1.0, 200_000)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            s.held_edits_count().unwrap(),
+            0,
+            "an edit of an expired message is held for it"
+        );
+    }
+
+    /// TASK-504, the outbox half: the edit row of our expired message
+    /// carries the edited text and has no timer; it goes with the message.
+    #[test]
+    fn an_edit_of_our_expired_message_goes_with_it() {
+        const PEER: [u8; ADDRESS_LEN] = [0x51; ADDRESS_LEN];
+        const TS: f64 = 1_700_000_100.0;
+        let s = Store::open_in_memory().unwrap();
+        s.outbox_insert_full(crate::outbox::OutboxInsertFull {
+            send_id: "s1",
+            dest_hash: PEER,
+            payload: b"wire",
+            payload_kind: crate::outbox::PayloadKind::SignedLxmf,
+            title: None,
+            content: b"vanishing",
+            now_ms: 1_000,
+            expires_at_ms: Some(61_000),
+            reply_to: None,
+            reply_quote: None,
+            lxmf_timestamp_f64: Some(TS),
+            image_bytes: None,
+            image_type: None,
+            file_name: None,
+            file_bytes: None,
+            file_id: None,
+            voice: false,
+        })
+        .unwrap();
+        s.edit_request_enqueue(PEER, TS, b"EDITED-TEXT", 2_000)
+            .unwrap();
+        s.edit_request_enqueue([0x52; ADDRESS_LEN], TS, b"OTHER", 2_000)
+            .unwrap();
+        assert_eq!(
+            count(&s, "outbox"),
+            3,
+            "control: the message and two edit rows"
+        );
+
+        assert_eq!(s.purge_expired(100_000).unwrap(), 1, "the message expired");
+        let edit_rows: i64 = s
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE send_id = ?1",
+                params![crate::edit_request_send_id(PEER, TS)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(edit_rows, 0, "the edit of the expired message stayed");
+        assert_eq!(count(&s, "outbox"), 1, "another chat's edit row stays");
     }
 
     #[test]
