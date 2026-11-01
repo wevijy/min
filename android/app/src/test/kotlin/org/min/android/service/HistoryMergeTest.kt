@@ -122,6 +122,42 @@ class HistoryMergeTest {
     }
 
     /**
+     * TASK-510: a live message reached the new view model before its history
+     * did. It keeps its place in time — after the earlier history, not above
+     * it — and the chat list shows it, not the message before it.
+     */
+    @Test
+    fun history_merged_after_a_live_message_keeps_time_order() {
+        msgMap[alice] = mutableListOf(
+            ChatMsg(id = "rx-live", mine = false, text = "X", timeMs = 3L, lxmfTimestampF64 = 3.0),
+        )
+        val history = listOf(
+            row(alice, 1, lxmfTs = 1.0).copy(text = "A"),
+            row(alice, 3, lxmfTs = 3.0).copy(text = "X"),
+        )
+        mergeHistory(history, msgMap, chatMap, emptySet(), { it.take(4) }, labels)
+        assertEquals(listOf("A", "X"), msgMap.getValue(alice).map { it.text })
+        assertEquals("X", chatMap.getValue(alice).lastText)
+    }
+
+    /**
+     * TASK-510: a live message the history does not hold came after it; it
+     * stays last, and the chat list keeps the preview it set.
+     */
+    @Test
+    fun a_live_message_newer_than_the_history_stays_last_and_shown() {
+        msgMap[alice] = mutableListOf(
+            ChatMsg(id = "rx-live", mine = false, text = "Y", timeMs = 9L, lxmfTimestampF64 = 9.0),
+        )
+        chatMap[alice] = ChatPreview(alice, "a", "Y", 9L, 1)
+        mergeHistory(listOf(row(alice, 1, lxmfTs = 1.0).copy(text = "A")), msgMap, chatMap, emptySet(), { it.take(4) }, labels)
+        assertEquals(listOf("A", "Y"), msgMap.getValue(alice).map { it.text })
+        assertEquals("Y", chatMap.getValue(alice).lastText)
+        assertEquals(9L, chatMap.getValue(alice).lastMs)
+        assertEquals(2, chatMap.getValue(alice).unread)
+    }
+
+    /**
      * TASK-332: the bubble shows a player by the sender's voice mark and a
      * file by its reference; both reach the chat model from the history row.
      */

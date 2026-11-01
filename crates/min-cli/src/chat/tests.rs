@@ -160,6 +160,7 @@ fn message(
         voice: false,
         resource_rhash_hex: None,
         via_relay: false,
+        received_at_ms: 0,
     }
 }
 

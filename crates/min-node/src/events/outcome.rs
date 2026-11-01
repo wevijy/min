@@ -362,6 +362,9 @@ pub struct LxmfOutcome {
     /// store was locked and went to the spool; the unlock applies it. The
     /// live dispatcher neither applies nor announces it now.
     pub deferred: bool,
+    /// TASK-511: Unix ms the inbox row of this message is stored under;
+    /// `None` when no row was written. `LxmfReceived` carries it.
+    pub received_at_ms: Option<i64>,
 }
 
 impl LxmfOutcome {
@@ -427,6 +430,7 @@ impl LxmfOutcome {
                 spooled_sender: None,
                 duplicate: false,
                 deferred: false,
+                received_at_ms: None,
             }
         } else {
             Self {
@@ -483,6 +487,7 @@ impl LxmfOutcome {
                 spooled_sender: None,
                 duplicate: false,
                 deferred: false,
+                received_at_ms: None,
             }
         }
     }

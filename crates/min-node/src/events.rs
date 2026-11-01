@@ -162,6 +162,9 @@ pub enum NodeEvent {
         /// always `false` — task `UX-D-3-resource-via-relay`
         /// (requires plumbing hops through 4 resource-completion layers).
         via_relay: bool,
+        /// TASK-511: Unix ms the inbox row is stored under (`received_at_ms`),
+        /// so a UI handed the event late still shows when it came.
+        received_at_ms: i64,
     },
     /// MSGR-CHANNEL C-S2: a channel post was accepted (`fields[0xFD]["min:channel"]`
     /// was present AND passed sender verification: `source_hash ==
@@ -183,6 +186,8 @@ pub enum NodeEvent {
         /// post came via the owner relay (member → owner → re-fan). The UI
         /// shows 'Bob: hello'. `None` for direct owner posts / channels.
         relayed_from_hex: Option<String>,
+        /// TASK-511: Unix ms the `roster_posts` row is stored under.
+        received_at_ms: i64,
     },
     /// MSGR-EDITDEL B3: an incoming edit was applied to an inbox row (the peer
     /// edited its previously sent message). The UI updates the text

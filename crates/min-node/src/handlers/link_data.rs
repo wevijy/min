@@ -113,6 +113,7 @@ pub fn ingest_link_lxmf_proved(
         not_stored,
         file_id,
         deferred,
+        received_at_ms,
     } = store_verified_carried(
         clock,
         me,
@@ -133,6 +134,7 @@ pub fn ingest_link_lxmf_proved(
     outcome.not_stored = not_stored;
     outcome.deferred = deferred;
     outcome.file_id = file_id;
+    outcome.received_at_ms = received_at_ms;
     // `UX-D-3-resource-via-relay`: for a single packet the flag comes from
     // `data.hops`, the number of hops THIS packet went through. A payload
     // assembled by a Resource has no such number at all: the hops sit on the
@@ -190,6 +192,8 @@ fn store_verified_carried(
     let mut file_id = None;
     // TASK-498: see `defer_locked_meta`.
     let mut deferred = false;
+    // TASK-511: the time the row went in under, for `LxmfReceived`.
+    let mut stored_at = None;
     if verified {
         // MSGR-READ/REACT: meta messages do NOT go into the inbox (see
         // handle_incoming_data, the same skip criterion).
@@ -248,7 +252,7 @@ fn store_verified_carried(
                 );
                 file_id = recorded;
                 match inserted {
-                    Ok(Some(_inbox_id)) => {}
+                    Ok(Some(_inbox_id)) => stored_at = Some(received_at),
                     // A copy is already in the inbox (direct delivery + an offline envelope from
                     // the node on top of it). The delivery receipt still goes out
                     // further up the stack, see `ingest_secure_app_body`.
@@ -295,6 +299,7 @@ fn store_verified_carried(
         not_stored,
         file_id,
         deferred,
+        received_at_ms: stored_at,
     }
 }
 

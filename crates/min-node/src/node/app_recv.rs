@@ -282,6 +282,7 @@ pub(super) fn emit_lxmf_or_apply_receipt(
                                     timestamp: lxmf.timestamp,
                                     content: lxmf.content,
                                     relayed_from_hex,
+                                    received_at_ms: now_ms,
                                 },
                             );
                             return;
@@ -340,6 +341,8 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             voice: lxmf.voice,
             resource_rhash_hex: lxmf.resource_rhash_hex,
             via_relay: lxmf.via_relay,
+            // TASK-511: the row's time; a path that wrote none takes now.
+            received_at_ms: lxmf.received_at_ms.unwrap_or_else(|| clock.unix_ms_i64()),
         },
     );
     if let Some(ev) = held_edit {

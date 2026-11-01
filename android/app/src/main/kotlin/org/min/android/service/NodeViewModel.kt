@@ -662,9 +662,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // Priority (advisor): live nearby announce > saved alias, then the
-    // stored announce name ([ContactStore.displayName]) > name from the
-    // session chat > hex placeholder.
+    // Priority: the user's alias > live nearby announce > the stored
+    // announce name > name from the session chat > hex placeholder
+    // ([NodeStateReducer.peerName], TASK-514).
     private fun nameFor(hash: String): String =
         // Unit 12: our own address is "Favorites", and the name has to be
         // one and the same in ALL places, not just in the feed: search results and
@@ -676,10 +676,14 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (hash.equals(myDestHashHex, ignoreCase = true)) {
             getApplication<Application>().getString(R.string.saved_title)
         } else {
-            nearbyRoster.nameOf(hash)
-                ?: contactStore.displayName(hash) // FT-net3 bug-3a: survives a restart
-                ?: chatMap[hash]?.name
-                ?: hash.take(8)
+            NodeStateReducer.peerName(
+                hash = hash,
+                alias = contactStore.nameFor(hash),
+                heard = nearbyRoster.nameOf(hash),
+                // FT-net3 bug-3a: survives a restart
+                cached = contactStore.cachedName(hash),
+                shown = chatMap[hash]?.name,
+            )
         }
 
     private fun publish() {
@@ -741,49 +745,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 val list = msgMap.getOrPut(ev.sourceHashHex) { mutableListOf() }
                 // TASK-291: a parked event whose row the history already brought.
                 if (NodeStateReducer.holdsReceived(list, ev.timestampUnix)) return
-                list.add(
-                    ChatMsg(
-                        id = "rx-$now-${list.size}",
-                        mine = false,
-                        text = ev.content,
-                        timeMs = now,
-                        verified = ev.verified,
-                        // R3: quote from wire fields[0xFD]["min:reply"]
-                        // (R2 decode → FFI). Already ≤120 chars (Rust cap).
-                        replyQuote = ev.replyQuote,
-                        // TASK-433: the target, quoted from this device's copy.
-                        replyTo = ev.replyTo?.let {
-                            org.min.android.ui.chat.ReplyTarget(it.lxmfTimestampF64, it.mine)
-                        },
-                        // R4c: image from wire fields[0x06]
-                        // (R4b decode → FFI Attachment). name = type.
-                        imageBytes = ev.image?.bytes,
-                        imageType = ev.image?.name,
-                        // R4d: file from wire fields[0x05] (we take the first one;
-                        // the wire list is supported, UX — one file). TASK-468: a file
-                        // by reference is named by the event.
-                        fileName = ev.files.firstOrNull()?.name ?: ev.fileName,
-                        fileBytes = ev.files.firstOrNull()?.bytes,
-                        voice = ev.voice,
-                        fileIdHex = ev.fileIdHex,
-                        // MSGR-REACT (v9): sender-set wire-timestamp — UI
-                        // is needed as target_ts for react(). Identical to the
-                        // store.inbox.lxmf_timestamp_f64 (handlers write the
-                        // same ev.timestampUnix).
-                        lxmfTimestampF64 = ev.timestampUnix,
-                        // MSGR-ATTACH-progress receiver bar: the rhash is fetched
-                        // only for the Resource path (a large attachment). The UI
-                        // matches against `ui.receiveProgress[rhashHex]` to
-                        // draw the progress bar on a non-mine bubble.
-                        rhashHex = ev.resourceRhashHex,
-                        // UX-D-3: relayed path — the Bubble draws a
-                        // "↔↔" icon. Source = `DataPacket.hops > 0` on the
-                        // receive-side (opportunistic path).
-                        viaRelay = ev.viaRelay,
-                    ),
-                )
-                val prev = chatMap[ev.sourceHashHex]
-                chatMap[ev.sourceHashHex] = ChatPreview(
+                val msg = NodeStateReducer.receivedMessage(ev, now, list.size)
+                list.add(msg)
+                chatMap[ev.sourceHashHex] = NodeStateReducer.receivedPreview(
+                    prev = chatMap[ev.sourceHashHex],
+                    msg = msg,
                     peerHashHex = ev.sourceHashHex,
                     name = nameFor(ev.sourceHashHex),
                     lastText = chatPreviewText(
@@ -793,15 +759,10 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         voice = ev.voice,
                         labels = getApplication<Application>().previewLabels(),
                     ),
-                    lastMs = now,
                     // FT-net4 bug-4: a message into the OPEN chat is already read —
                     // do not accumulate unread (markRead only ran on entering the
                     // chat, and the counter in Chats hung until the chat was reopened).
-                    unread = if (ev.sourceHashHex == signals.activeChatPeer) {
-                        0
-                    } else {
-                        (prev?.unread ?: 0) + 1
-                    },
+                    open = ev.sourceHashHex == signals.activeChatPeer,
                 )
                 publish()
                 // TASK-418: read in the chat on screen ⇒ acknowledged now, not on the next open.
@@ -869,19 +830,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 publish()
             }
             is NodeEvent.ReadReceiptApplied -> {
-                // MSGR-READ: the peer has read our messages. We have no exact cmp by
-                // lxmf_timestamp_f64 in the UI — but msgMap is sorted
-                // chronologically-ascending (as the store orders by
-                // lxmf_timestamp), and the store marks oldest-first
-                // (lxmf_ts <= cursor). We walk the same ordering and
-                // stop at ev.count → exactly the same boundary
-                // as in the store (no over-marking of later in-flight messages,
-                // advisor-catch). loadHistory on restart reads the store
+                // MSGR-READ: the peer has read our messages. TASK-513: mark by
+                // the cursor ev.readToF64 (lxmf_ts <= cursor), the boundary the
+                // store used; the list's order is not the stamps' order, and a
+                // bubble with no stamp yet is not read. ev.count == 0 ⇒ the store
+                // marked nothing. loadHistory on restart reads the store
                 // truth (read_at_ms persisted, v8) — final reconciliation.
                 val target = ev.count.toInt()
                 if (target == 0) return
                 val list = msgMap[ev.peerHashHex] ?: return
-                val updated = NodeStateReducer.applyReadReceipt(list, target, System.currentTimeMillis())
+                val updated = NodeStateReducer.applyReadReceipt(list, target, ev.readToF64, System.currentTimeMillis())
                 if (updated === list) return
                 msgMap[ev.peerHashHex] = updated.toMutableList()
                 publish()

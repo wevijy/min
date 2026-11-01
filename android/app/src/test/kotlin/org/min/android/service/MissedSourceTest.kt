@@ -36,7 +36,7 @@ class MissedSourceTest {
 
     @Test
     fun channel_post_keys_by_channel() {
-        val ev = NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null)
+        val ev = NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null, 0L)
         assertEquals("c:$RID", MissedSource.keyFor(ev, none, none, none))
     }
 
@@ -71,7 +71,7 @@ class MissedSourceTest {
     fun muted_group_and_channel_are_silenced() {
         val mutedChats: (String) -> Boolean = { it == "g:$GID" || it == "c:$RID" }
         assertNull(MissedSource.keyFor(NodeEvent.GroupMessageReceived(GID, SRC, SRC, byteArrayOf(), 0L), none, none, mutedChats))
-        assertNull(MissedSource.keyFor(NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null), none, none, mutedChats))
+        assertNull(MissedSource.keyFor(NodeEvent.ChannelPostReceived(RID, SRC, 1.0, "hi", null, 0L), none, none, mutedChats))
         // A direct chat is not silenced by a chat-mute of some group.
         assertEquals(SRC, MissedSource.keyFor(NodeEvent.BackgroundMessageSpooled(SRC), none, none, mutedChats))
     }
@@ -109,6 +109,7 @@ class MissedSourceTest {
         fileIdHex = null,
         fileName = null,
         voice = false,
+        receivedAtMs = 0L,
     )
 
     private companion object {

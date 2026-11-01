@@ -543,6 +543,12 @@ impl From<min_node::RefusedCommand> for RefusedCommand {
 
 /// FFI-level event. An analogue of `min_node::NodeEvent` with UTF-8 lossy
 /// decoded strings instead of `Vec<u8>` (Kotlin works with `String` more pleasantly).
+// TASK-511: UniFFI packs every `///` line of this enum, its variants and
+// their fields into one const metadata buffer of 32 KiB
+// (`uniffi_core::metadata::BUF_SIZE`); past it `min-ffi` does not compile
+// (`MetadataBuffer::concat_long_str`). Keep each `///` to a summary and put
+// the detail of a variant in `//` lines under it, which rustdoc and UniFFI
+// both skip.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum NodeEvent {
     /// A peer announced itself; refresh its contact entry.
@@ -615,6 +621,8 @@ pub enum NodeEvent {
         /// UX-D-3: the packet travelled through relays (transport hops > 0).
         /// Android draws a "↔↔" icon on the bubble.
         via_relay: bool,
+        /// TASK-511: when the inbox row was stored, Unix ms.
+        received_at_ms: i64,
     },
     /// A transport-level peer connected.
     PeerConnected {
@@ -812,6 +820,8 @@ pub enum NodeEvent {
         /// post arrived via owner-relay (group policy). The UI draws "Bob:".
         /// `None` for direct owner posts / channels.
         relayed_from_hex: Option<String>,
+        /// TASK-511: when the post was stored, Unix ms.
+        received_at_ms: i64,
     },
     /// MSGR-EDITDEL B3: the peer edits its message to us. The UI updates the
     /// Bubble with `lxmf_timestamp_f64 == target_ts_f64` from `peer_hash_hex`:
@@ -947,16 +957,17 @@ pub enum NodeEvent {
         /// The invite; pass it to `roster_accept` if the user accepts.
         invite_bytes: Vec<u8>,
     },
-    /// GROUP-FS F4: an MLS group was created locally (via the `create_group` command
-    /// or via handle_welcome from the owner). `group_id_hex` = `Session::
-    /// group_id_bytes` (hex). `members_hex` — the LXMF dest hashes of the members known
-    /// at this moment (hex, including us). The owner after create_group:
-    /// `members=[me]`; a member after Welcome: `members=[owner, me]`.
-    ///
-    /// F11-S1: `previous_membership` — a sticky flag (rejoin distinction).
-    /// `true` ⇒ rejoin (there was a tombstone from F9 leave/remove); `false` ⇒
-    /// fresh join or owner. UI: with `true` it draws a separator "new
-    /// messages since [this Welcome]".
+    /// GROUP-FS F4: an MLS group was created locally (`create_group` or a Welcome).
+    // GROUP-FS F4: an MLS group was created locally (via the `create_group` command
+    // or via handle_welcome from the owner). `group_id_hex` = `Session::
+    // group_id_bytes` (hex). `members_hex` — the LXMF dest hashes of the members known
+    // at this moment (hex, including us). The owner after create_group:
+    // `members=[me]`; a member after Welcome: `members=[owner, me]`.
+    //
+    // F11-S1: `previous_membership` — a sticky flag (rejoin distinction).
+    // `true` ⇒ rejoin (there was a tombstone from F9 leave/remove); `false` ⇒
+    // fresh join or owner. UI: with `true` it draws a separator "new
+    // messages since [this Welcome]".
     GroupCreated {
         /// MLS group id, hex.
         group_id_hex: String,
@@ -1075,15 +1086,15 @@ pub enum NodeEvent {
     },
     /// `GROUP-ADMIN-REMOVE-NO-CRED-MAP`: `remove_group_member` was refused,
     /// the group membership did NOT change.
-    ///
-    /// UI must return the member's row to its original state and show the
-    /// `reason`. Until this event the refusal lived only in the Rust log: the button
-    /// "remove" did nothing and stayed silent about it.
-    ///
-    /// `reason` is human-readable text; do not branch on it.
-    /// In practice there are three causes: the member's credential is unknown to us (we did not
-    /// invite them and joined not via their Welcome), the member is the group's owner,
-    /// the member is us (for ourselves there is `leave_group`).
+    //
+    // UI must return the member's row to its original state and show the
+    // `reason`. Until this event the refusal lived only in the Rust log: the button
+    // "remove" did nothing and stayed silent about it.
+    //
+    // `reason` is human-readable text; do not branch on it.
+    // In practice there are three causes: the member's credential is unknown to us (we did not
+    // invite them and joined not via their Welcome), the member is the group's owner,
+    // the member is us (for ourselves there is `leave_group`).
     GroupMemberRemoveFailed {
         /// MLS group id, hex.
         group_id_hex: String,
@@ -1151,15 +1162,15 @@ pub enum NodeEvent {
         new_role: u8,
     },
     /// GROUP-ROLES S7: snapshot reply to [`NodeApi::request_group_roles`].
-    /// `members` — the roles of the requested members, as `F` reads them over the current
-    /// group state; `open` — the group's openness (a Member may invite ⇔ open).
-    /// `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — our own
-    /// invite-authorized role RIGHT NOW (wire byte,
-    /// 0=Owner/1=Admin/2=Member) — what `F` gives our leaf key.
-    /// The UI hydrates per-member badges and computes
-    /// affordances (`GroupPerms.canInvite`) from it, not from `members[self]`.
-    /// Unknown group ⇒ empty `members` + `open=false` + `my_invite_role=2`.
-    /// Live deltas are `GroupRoleChanged`.
+    // `members` — the roles of the requested members, as `F` reads them over the current
+    // group state; `open` — the group's openness (a Member may invite ⇔ open).
+    // `my_invite_role` (`GROUP-BURST-ANCHOR-FROM-RATCHET-TREE` S5) — our own
+    // invite-authorized role RIGHT NOW (wire byte,
+    // 0=Owner/1=Admin/2=Member) — what `F` gives our leaf key.
+    // The UI hydrates per-member badges and computes
+    // affordances (`GroupPerms.canInvite`) from it, not from `members[self]`.
+    // Unknown group ⇒ empty `members` + `open=false` + `my_invite_role=2`.
+    // Live deltas are `GroupRoleChanged`.
     GroupRolesSnapshot {
         /// MLS group id, hex.
         group_id_hex: String,
@@ -1231,25 +1242,25 @@ pub enum NodeEvent {
     },
     /// `PKT-F10d` **G1**: a mail-pull pass from a propagation node
     /// ([`NodeApi::sync_propagation`]).
-    ///
-    /// A flat view of the core enum `PropagationSyncStatus` — UniFFI does not carry
-    /// nested enums with data across the boundary cheaply, and the UI shows one status line
-    /// anyway. `state` — **stable** strings;
-    /// Kotlin matches on them:
-    /// - `"no_node"` — nothing to pull from (the node is not configured, its path is unknown,
-    ///   or it declared that it does not store mail); the reason is in `reason`;
-    /// - `"linking"` — setting up a Link to the node;
-    /// - `"requested"` — the list was requested;
-    /// - `"offered"` — the node replied: `available` offered in this page,
-    ///   `wanted` of them requested. There may be several pages per sync
-    ///   (`"requested"` → `"offered"` repeat) until the queue runs out;
-    ///   `available > wanted` — part of what was offered was already requested in this
-    ///   sync (this is not the end), and `wanted = 0` — a guaranteed
-    ///   end: there is nothing more to ask for;
-    /// - `"failed"` — a refusal from the node or a dropped connection; the reason is in `reason`.
-    ///
-    /// There is deliberately no terminal "sync complete": the bodies arrive as
-    /// separate Resources and appear as ordinary [`NodeEvent::LxmfReceived`].
+    //
+    // A flat view of the core enum `PropagationSyncStatus` — UniFFI does not carry
+    // nested enums with data across the boundary cheaply, and the UI shows one status line
+    // anyway. `state` — **stable** strings;
+    // Kotlin matches on them:
+    // - `"no_node"` — nothing to pull from (the node is not configured, its path is unknown,
+    //   or it declared that it does not store mail); the reason is in `reason`;
+    // - `"linking"` — setting up a Link to the node;
+    // - `"requested"` — the list was requested;
+    // - `"offered"` — the node replied: `available` offered in this page,
+    //   `wanted` of them requested. There may be several pages per sync
+    //   (`"requested"` → `"offered"` repeat) until the queue runs out;
+    //   `available > wanted` — part of what was offered was already requested in this
+    //   sync (this is not the end), and `wanted = 0` — a guaranteed
+    //   end: there is nothing more to ask for;
+    // - `"failed"` — a refusal from the node or a dropped connection; the reason is in `reason`.
+    //
+    // There is deliberately no terminal "sync complete": the bodies arrive as
+    // separate Resources and appear as ordinary [`NodeEvent::LxmfReceived`].
     PropagationSyncState {
         /// One of the stable strings listed above.
         state: String,

@@ -3,6 +3,7 @@ package org.min.android.service
 
 import org.min.android.R
 import org.min.android.ui.chat.ChatMsg
+import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.asReplyTarget
 import org.min.android.ui.chat.indexOfReplyTarget
@@ -87,7 +88,8 @@ object NodeStateReducer {
                     sourceHashHex = event.sourceHashHex,
                     timestampUnix = event.timestampUnix,
                     content = event.content,
-                    timeMs = nowMs,
+                    // TASK-511: the stored time, as the hydrated history shows.
+                    timeMs = event.receivedAtMs,
                     relayedFromHex = event.relayedFromHex,
                 )
                 state.copy(
@@ -249,6 +251,80 @@ object NodeStateReducer {
     }
 
     /**
+     * The name a 1-1 peer goes by on every screen. TASK-514: the user's
+     * [alias] first — the missed notification already put it first
+     * (`ContactStore.trustedName`) — then the live nearby announce [heard],
+     * the stored announce name [cached], the name the chat row shows
+     * [shown], the address's start.
+     */
+    fun peerName(hash: String, alias: String?, heard: String?, cached: String?, shown: String?): String =
+        alias ?: heard ?: cached ?: shown ?: hash.take(8)
+
+    /**
+     * The bubble of the received 1-1 message [ev]; [index] (the chat's size)
+     * and [nowMs] keep its id unique. TASK-511: its time is the inbox row's
+     * (`receivedAtMs`), not the moment the event reached the screen — events
+     * wait while the Activity is stopped, and the history shows the row's.
+     */
+    fun receivedMessage(ev: NodeEvent.LxmfReceived, nowMs: Long, index: Int): ChatMsg =
+        ChatMsg(
+            id = "rx-$nowMs-$index",
+            mine = false,
+            text = ev.content,
+            timeMs = ev.receivedAtMs,
+            verified = ev.verified,
+            // R3: quote from wire fields[0xFD]["min:reply"]
+            // (R2 decode → FFI). Already ≤120 chars (Rust cap).
+            replyQuote = ev.replyQuote,
+            // TASK-433: the target, quoted from this device's copy.
+            replyTo = ev.replyTo?.let { ReplyTarget(it.lxmfTimestampF64, it.mine) },
+            // R4c: image from wire fields[0x06]
+            // (R4b decode → FFI Attachment). name = type.
+            imageBytes = ev.image?.bytes,
+            imageType = ev.image?.name,
+            // R4d: file from wire fields[0x05] (we take the first one;
+            // the wire list is supported, UX — one file). TASK-468: a file
+            // by reference is named by the event.
+            fileName = ev.files.firstOrNull()?.name ?: ev.fileName,
+            fileBytes = ev.files.firstOrNull()?.bytes,
+            voice = ev.voice,
+            fileIdHex = ev.fileIdHex,
+            // MSGR-REACT (v9): sender-set wire-timestamp — UI
+            // is needed as target_ts for react(). Identical to the
+            // store.inbox.lxmf_timestamp_f64 (handlers write the
+            // same ev.timestampUnix).
+            lxmfTimestampF64 = ev.timestampUnix,
+            // MSGR-ATTACH-progress receiver bar: the rhash is fetched
+            // only for the Resource path (a large attachment). The UI
+            // matches against `ui.receiveProgress[rhashHex]` to
+            // draw the progress bar on a non-mine bubble.
+            rhashHex = ev.resourceRhashHex,
+            // UX-D-3: relayed path — the Bubble draws a
+            // "↔↔" icon. Source = `DataPacket.hops > 0` on the
+            // receive-side (opportunistic path).
+            viaRelay = ev.viaRelay,
+        )
+
+    /**
+     * The chat-list row after the received [msg]: its place is the message's
+     * time, and one more unread unless the chat is [open] on screen.
+     */
+    fun receivedPreview(
+        prev: ChatPreview?,
+        msg: ChatMsg,
+        peerHashHex: String,
+        name: String,
+        lastText: String,
+        open: Boolean,
+    ): ChatPreview = ChatPreview(
+        peerHashHex = peerHashHex,
+        name = name,
+        lastText = lastText,
+        lastMs = msg.timeMs,
+        unread = if (open) 0 else (prev?.unread ?: 0) + 1,
+    )
+
+    /**
      * TASK-291: whether a 1-1 chat already holds the received message with
      * wire timestamp [lxmfTs] — the key history and `LxmfReceived` share
      * (`inbox.lxmf_timestamp_f64`).
@@ -281,22 +357,25 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-READ: mark our (mine) messages as read. Walk the same
-     * chronologically-ascending order as the store, and mark the first
-     * `count` still-unread mine rows with `readAtMs = nowMs`. Returns a
-     * NEW list OR the original instance if nothing was marked (the caller decides
-     * whether to publish() that way). `count == 0` ⇒ no-op (idempotent re-mark).
+     * MSGR-READ: mark our (mine) messages as read with `readAtMs = nowMs`.
+     * TASK-513: by the cursor [readTo], as the store does
+     * (`outbox_mark_read_to`: `lxmf_timestamp_f64 <= read_to`), not by
+     * [count] in list order: a bubble with no wire stamp yet stays unread,
+     * and the list's order is not the stamps' order. Returns a NEW list OR
+     * the original instance if nothing was marked (the caller decides
+     * whether to publish() that way). `count == 0` ⇒ the store marked
+     * nothing ⇒ no-op (idempotent re-mark).
      */
-    fun applyReadReceipt(list: List<ChatMsg>, count: Int, nowMs: Long): List<ChatMsg> {
+    fun applyReadReceipt(list: List<ChatMsg>, count: Int, readTo: Double, nowMs: Long): List<ChatMsg> {
         if (count <= 0) return list
         var marked = 0
         val out = list.toMutableList()
         for (i in out.indices) {
             val m = out[i]
-            if (m.mine && m.readAtMs == null) {
+            val ts = m.lxmfTimestampF64 ?: continue
+            if (m.mine && m.readAtMs == null && ts <= readTo) {
                 out[i] = m.copy(readAtMs = nowMs)
                 marked++
-                if (marked >= count) break
             }
         }
         return if (marked > 0) out else list

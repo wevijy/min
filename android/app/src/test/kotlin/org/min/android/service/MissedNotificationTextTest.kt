@@ -123,6 +123,7 @@ class MissedNotificationTextTest {
         voice = voice,
         resourceRhashHex = null,
         viaRelay = false,
+        receivedAtMs = 0L,
     )
 
     @Test

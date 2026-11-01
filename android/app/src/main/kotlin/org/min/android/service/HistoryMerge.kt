@@ -29,20 +29,34 @@ internal fun mergeHistory(
         msgMap.remove(only)
         chatMap.remove(only)
     }
+    // TASK-510: what a chat held before its history came (live events that
+    // got here first). The history goes first and these after it, as for
+    // groups (`mergeGroupHistory`), so a live message no longer stands above
+    // all the history.
+    val live = HashMap<String, List<ChatMsg>>()
+    val livePreview = HashMap<String, ChatPreview>()
     items.forEach { h ->
         if (h.peerHashHex in blockedPeers) return@forEach
         if (only != null && h.peerHashHex != only) return@forEach
         // TASK-417: a row soft-deleted before store v57 waits to be erased at
         // the next unlocked pass; a deleted message shows no bubble.
         if (h.deletedAtMs != null) return@forEach
-        val list = msgMap.getOrPut(h.peerHashHex) { mutableListOf() }
-        // TASK-291: a live event got here before the history did.
-        if (!h.mine && NodeStateReducer.holdsReceived(list, h.lxmfTimestampF64)) return@forEach
+        if (h.peerHashHex !in live) {
+            live[h.peerHashHex] = msgMap[h.peerHashHex].orEmpty().toList()
+            chatMap[h.peerHashHex]?.let { livePreview[h.peerHashHex] = it }
+            msgMap[h.peerHashHex] = mutableListOf()
+        }
+        val list = msgMap.getValue(h.peerHashHex)
+        // TASK-291: a live event got here before the history did; its bubble
+        // takes the row's place and is not counted unread twice.
+        val shownLive = if (h.mine) null else live.getValue(h.peerHashHex).firstOrNull {
+            !it.mine && h.lxmfTimestampF64 != null && it.lxmfTimestampF64 == h.lxmfTimestampF64
+        }
         val id =
             if (h.mine) h.sendId ?: "snd-hist-${h.timestampMs}-${list.size}"
             else "rx-${h.timestampMs}-${h.peerHashHex.take(8)}-${list.size}"
         list.add(
-            ChatMsg(
+            shownLive ?: ChatMsg(
                 id = id,
                 mine = h.mine,
                 text = h.text,
@@ -90,7 +104,17 @@ internal fun mergeHistory(
                 labels = labels,
             ),
             lastMs = h.timestampMs,
-            unread = (prev?.unread ?: 0) + if (!h.mine && !h.read) 1 else 0,
+            unread = (prev?.unread ?: 0) + if (!h.mine && !h.read && shownLive == null) 1 else 0,
         )
+    }
+    // TASK-510: live messages the history did not bring came after it; they
+    // follow it, and the row keeps the preview they had set.
+    live.forEach { (peer, held) ->
+        val list = msgMap.getValue(peer)
+        val later = held.filter { it !in list }
+        if (later.isEmpty()) return@forEach
+        list.addAll(later)
+        val shown = livePreview[peer] ?: return@forEach
+        chatMap[peer] = chatMap.getValue(peer).copy(lastText = shown.lastText, lastMs = shown.lastMs)
     }
 }
