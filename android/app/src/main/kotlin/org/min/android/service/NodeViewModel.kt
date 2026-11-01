@@ -826,19 +826,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 publish()
             }
             is NodeEvent.ReadReceiptApplied -> {
-                // MSGR-READ: the peer has read our messages. We have no exact cmp by
-                // lxmf_timestamp_f64 in the UI — but msgMap is sorted
-                // chronologically-ascending (as the store orders by
-                // lxmf_timestamp), and the store marks oldest-first
-                // (lxmf_ts <= cursor). We walk the same ordering and
-                // stop at ev.count → exactly the same boundary
-                // as in the store (no over-marking of later in-flight messages,
-                // advisor-catch). loadHistory on restart reads the store
+                // MSGR-READ: the peer has read our messages. TASK-513: mark by
+                // the cursor ev.readToF64 (lxmf_ts <= cursor), the boundary the
+                // store used; the list's order is not the stamps' order, and a
+                // bubble with no stamp yet is not read. ev.count == 0 ⇒ the store
+                // marked nothing. loadHistory on restart reads the store
                 // truth (read_at_ms persisted, v8) — final reconciliation.
                 val target = ev.count.toInt()
                 if (target == 0) return
                 val list = msgMap[ev.peerHashHex] ?: return
-                val updated = NodeStateReducer.applyReadReceipt(list, target, System.currentTimeMillis())
+                val updated = NodeStateReducer.applyReadReceipt(list, target, ev.readToF64, System.currentTimeMillis())
                 if (updated === list) return
                 msgMap[ev.peerHashHex] = updated.toMutableList()
                 publish()

@@ -347,22 +347,25 @@ object NodeStateReducer {
     }
 
     /**
-     * MSGR-READ: mark our (mine) messages as read. Walk the same
-     * chronologically-ascending order as the store, and mark the first
-     * `count` still-unread mine rows with `readAtMs = nowMs`. Returns a
-     * NEW list OR the original instance if nothing was marked (the caller decides
-     * whether to publish() that way). `count == 0` ⇒ no-op (idempotent re-mark).
+     * MSGR-READ: mark our (mine) messages as read with `readAtMs = nowMs`.
+     * TASK-513: by the cursor [readTo], as the store does
+     * (`outbox_mark_read_to`: `lxmf_timestamp_f64 <= read_to`), not by
+     * [count] in list order: a bubble with no wire stamp yet stays unread,
+     * and the list's order is not the stamps' order. Returns a NEW list OR
+     * the original instance if nothing was marked (the caller decides
+     * whether to publish() that way). `count == 0` ⇒ the store marked
+     * nothing ⇒ no-op (idempotent re-mark).
      */
-    fun applyReadReceipt(list: List<ChatMsg>, count: Int, nowMs: Long): List<ChatMsg> {
+    fun applyReadReceipt(list: List<ChatMsg>, count: Int, readTo: Double, nowMs: Long): List<ChatMsg> {
         if (count <= 0) return list
         var marked = 0
         val out = list.toMutableList()
         for (i in out.indices) {
             val m = out[i]
-            if (m.mine && m.readAtMs == null) {
+            val ts = m.lxmfTimestampF64 ?: continue
+            if (m.mine && m.readAtMs == null && ts <= readTo) {
                 out[i] = m.copy(readAtMs = nowMs)
                 marked++
-                if (marked >= count) break
             }
         }
         return if (marked > 0) out else list

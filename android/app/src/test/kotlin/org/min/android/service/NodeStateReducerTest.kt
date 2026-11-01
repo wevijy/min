@@ -219,11 +219,24 @@ class NodeStateReducerTest {
     @Test
     fun read_receipt_marks_first_n_unread_mine() {
         val list = listOf(mine(1.0), theirs(2.0), mine(3.0), mine(4.0))
-        val out = NodeStateReducer.applyReadReceipt(list, count = 2, nowMs = NOW)
+        val out = NodeStateReducer.applyReadReceipt(list, count = 2, readTo = 3.0, nowMs = NOW)
         assertEquals(NOW, out[0].readAtMs)
         assertNull(out[1].readAtMs) // theirs untouched
         assertEquals(NOW, out[2].readAtMs)
         assertNull(out[3].readAtMs) // beyond count
+    }
+
+    /**
+     * TASK-513: the receipt marks by the cursor, as the store does
+     * (`lxmf_timestamp_f64 <= read_to`): a bubble with no wire stamp yet
+     * ("preparing") stays unread though it stands before a read one.
+     */
+    @Test
+    fun read_receipt_marks_by_cursor_not_by_count() {
+        val preparing = mine(0.0).copy(id = "p", lxmfTimestampF64 = null)
+        val list = listOf(mine(1.0), preparing, mine(3.0))
+        val out = NodeStateReducer.applyReadReceipt(list, count = 2, readTo = 3.0, nowMs = NOW)
+        assertEquals(listOf(NOW, null, NOW), out.map { it.readAtMs })
     }
 
     /**
@@ -271,7 +284,7 @@ class NodeStateReducerTest {
     @Test
     fun read_receipt_zero_count_is_noop_same_instance() {
         val list = listOf(mine(1.0))
-        assertSame(list, NodeStateReducer.applyReadReceipt(list, count = 0, nowMs = NOW))
+        assertSame(list, NodeStateReducer.applyReadReceipt(list, count = 0, readTo = 1.0, nowMs = NOW))
     }
 
     @Test
