@@ -45,6 +45,7 @@ import org.min.android.store.ContactStore
 import org.min.android.store.GroupStore
 import org.min.android.MainActivity
 import org.min.android.MinApp
+import org.min.android.security.lockedAfterBackgroundStart
 import org.min.android.uri.nodeEndpointOf
 import org.min.android.uri.nodeExpectIdOf
 import org.min.android.uri.nodePinOf
@@ -939,6 +940,9 @@ class MinService : Service() {
                 if (!wanted || identity == null || transportArmed || transportUp) {
                     // TASK-464: why an actionless start brought nothing up.
                     Timber.i("transport reapply skipped wanted=%b identity=%b armed=%b up=%b", wanted, identity != null, transportArmed, transportUp)
+                    // TASK-500: nothing starts here, so a process restarted in the
+                    // background locks the key now; a start in flight locks after itself.
+                    if (!transportArmed && !app.inForeground) app.dekHold.lockOrDefer()
                 }
                 if (wanted && identity != null && !transportArmed && !transportUp) {
                     transportArmed = true
@@ -950,7 +954,12 @@ class MinService : Service() {
                     // brings up the others; an empty set never gets there (guard above).
                     scope.launchFfi("reapplyTransport") {
                         try {
-                            applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                            // TASK-500: a process restarted in the background (START_STICKY,
+                            // the NFC card service) gets no ON_STOP; the start needs the
+                            // key, so the key locks once it is over.
+                            lockedAfterBackgroundStart({ app.inForeground }, app.dekHold) {
+                                applyTransportReportingFailure(identity, wifi, ble, device, tcpNodes)
+                            }
                         } finally {
                             transportArmed = false
                         }
