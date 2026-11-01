@@ -261,13 +261,19 @@ impl Store {
     /// file a reference brings, so a refused copy leaves nothing behind.
     /// Reads only, so a locked store answers too.
     pub fn inbox_refuses(&self, a: &InboxInsertFull) -> Result<bool> {
-        use rusqlite::OptionalExtension;
         if crate::check_attach_size(a.image_bytes).is_err()
             || crate::check_attach_size(a.file_bytes).is_err()
             || self.inbox_erased(a)?
         {
             return Ok(true);
         }
+        self.inbox_holds_copy(a)
+    }
+
+    /// Whether the inbox already holds the message `a` by its dedup key
+    /// (`msg_hash`). A read, so a locked store answers it too.
+    fn inbox_holds_copy(&self, a: &InboxInsertFull) -> Result<bool> {
+        use rusqlite::OptionalExtension;
         let Some(hash) = a.msg_hash else {
             return Ok(false);
         };
@@ -319,6 +325,12 @@ impl Store {
         // after the peer's request to delete it). A read, so a locked store
         // answers it too and the copy is acknowledged, not spooled.
         if self.inbox_erased(&a)? {
+            return Ok(None);
+        }
+        // TASK-506: so does a copy already stored, before any seal: a locked
+        // store refused it as `Locked`, and the receive path spooled it and
+        // raised a notification of a message that is not new.
+        if self.inbox_holds_copy(&a)? {
             return Ok(None);
         }
         let sealed_content = self.seal_col(cells::INBOX_CONTENT, a.content)?;

@@ -154,3 +154,48 @@ fn spool_persists_across_reopen() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, b"survives-restart");
 }
+
+/// TASK-506: a copy of a stored message that arrives on a locked store is
+/// answered by the dedup before any seal: `Ok(None)` (acknowledged, not
+/// shown), not `Err(Locked)` (which sent it to the spool and raised a
+/// notification of a message that is not new).
+#[test]
+fn a_duplicate_on_a_locked_store_is_refused_not_spooled() {
+    const HASH: [u8; 16] = [0x5D; 16];
+    let mut store = Store::open_in_memory().unwrap();
+    store.unlock(dek());
+    let copy = |hash| crate::inbox::InboxInsertFull {
+        from_hash: [0xAA; ADDRESS_LEN],
+        title: None,
+        content: b"once",
+        received_at_ms: 1_000,
+        expires_at_ms: None,
+        reply_to: None,
+        reply_quote: None,
+        lxmf_timestamp_f64: Some(1_700_000_000.0),
+        image_bytes: None,
+        image_type: None,
+        file_name: None,
+        file_bytes: None,
+        msg_hash: hash,
+        file_id: None,
+        voice: false,
+    };
+    assert!(store
+        .inbox_insert_full(copy(Some(&HASH)))
+        .unwrap()
+        .is_some());
+    store.lock();
+    assert!(
+        matches!(
+            store.inbox_insert_full(copy(Some(&[0x5E; 16]))),
+            Err(StoreError::Locked)
+        ),
+        "control: a new message on a locked store is Locked"
+    );
+    let dup = store.inbox_insert_full(copy(Some(&HASH)));
+    assert!(
+        matches!(dup, Ok(None)),
+        "a duplicate on a locked store: {dup:?}"
+    );
+}

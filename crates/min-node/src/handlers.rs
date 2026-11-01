@@ -204,3 +204,6 @@ mod proof_identity_tests;
 /// TASK-490: a copy of a message erased here brings back nothing it named.
 #[cfg(test)]
 mod erased_redelivery_tests;
+/// TASK-506: a copy of a stored DM on a locked store is a duplicate.
+#[cfg(test)]
+mod locked_duplicate_tests;
