@@ -70,6 +70,10 @@ fn group_rows(rows: Vec<([u8; ADDRESS_LEN], Vec<u8>, i64)>) -> Vec<SpooledQueue>
     out
 }
 
+/// TASK-542: one outbound mirror row as a reseal reads it: `(id, peer,
+/// stored wire)`.
+type MirrorRow = (i64, [u8; ADDRESS_LEN], Vec<u8>);
+
 /// Read `[u8; ADDRESS_LEN]` from a BLOB column.
 ///
 /// A row of the wrong width is SKIPPED, not fatal: the spool is a mirror, and a broken
@@ -205,8 +209,8 @@ impl Store {
         Ok(resealed)
     }
 
-    /// The mirror rows of one seal: `(id, peer, stored wire)`.
-    fn blocked_send_rows(&self, to_self: bool) -> Result<Vec<(i64, [u8; ADDRESS_LEN], Vec<u8>)>> {
+    /// The mirror rows of one seal.
+    fn blocked_send_rows(&self, to_self: bool) -> Result<Vec<MirrorRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, dest_hash, wire FROM blocked_sends_spool WHERE sealed_to_self = ?1 \
              ORDER BY id ASC",
