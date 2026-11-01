@@ -131,3 +131,41 @@ fn a_late_reaction_does_not_override_a_newer_one() {
     }
     assert_eq!(checked, 4, "execution proof: every case ran");
 }
+
+/// TASK-532: the reliable lane is unbounded, so the number of events in it
+/// must not be one a foreign node chooses. A reaction naming a stamp no
+/// message of the chat carries changes no row, and the UI's own lookup
+/// finds nothing for it either: it tells the UI nothing. The live control
+/// is the same reaction once the message exists.
+#[test]
+fn a_reaction_to_an_unknown_message_emits_nothing() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let peer = delivery_hash(&alice);
+    let mut told_by_case = Vec::new();
+    for target_exists in [false, true] {
+        let store = min_store::Store::open_in_memory().unwrap();
+        if target_exists {
+            target_row(&store, peer, true);
+        }
+        let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+        let sink = Some(EventSink::test(tx));
+        emit_lxmf_or_apply_receipt(
+            Clock::virtual_paused(2_000_000_000_000),
+            &sink,
+            &store,
+            &me,
+            reaction(&alice, MSG_TS + 10.0, "👍"),
+        );
+        let told = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|ev| matches!(ev, NodeEvent::ReactionApplied { .. }))
+            .count();
+        told_by_case.push((target_exists, told));
+    }
+    assert_eq!(
+        told_by_case,
+        vec![(false, 0), (true, 1)],
+        "(target exists, ReactionApplied events): an unknown target tells \
+         nothing, a known one tells once"
+    );
+}

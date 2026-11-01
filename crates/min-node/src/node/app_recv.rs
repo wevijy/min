@@ -401,8 +401,7 @@ pub(super) fn parse_roster_id_hex_node(s: &str) -> Option<[u8; 16]> {
 /// may be in our outbox (the peer reacts to our message) OR in the inbox
 /// (the peer self-reacts to its own message, which we received).
 /// We try the outbox first — the more frequent scenario. Emits ReactionApplied
-/// regardless of count (the UI applies it optimistically; count=0 = a legacy
-/// row without lxmf_ts).
+/// only when a row took it (TASK-532).
 /// MSGR-DELIVERY (SIM-FIND-8): apply an incoming delivery confirmation.
 ///
 /// The `msg_hash` is sent by the recipient AFTER it has decrypted and recorded our
@@ -546,7 +545,8 @@ pub(super) fn apply_incoming_delivery_ack(
 
 /// TASK-508 (3): the peer's reaction, sent at `stamp` (its LXMF stamp,
 /// seconds), applied in the order of the stamps rather than of arrival. An
-/// older one that arrives late changes nothing and tells the UI nothing.
+/// older one that arrives late changes nothing and tells the UI nothing, nor
+/// does one whose target no message of the chat carries (TASK-532).
 pub(super) fn apply_incoming_reaction(
     tx: &Option<EventSink>,
     store: &min_store::Store,
@@ -559,9 +559,12 @@ pub(super) fn apply_incoming_reaction(
     let stamp_ms = (stamp * 1_000.0) as i64;
     let count = match store.apply_their_reaction(peer_hash, ts, &reaction.emoji, stamp_ms) {
         Ok(TheirReaction::Applied(rows)) => rows,
+        // TASK-532: no row took it, so the UI has nothing to change; and the
+        // reliable lane is unbounded, so a foreign node must not choose how
+        // many of these events there are.
         Ok(TheirReaction::NotFound) => {
             tracing::debug!(target_ts = ts, "reaction target not found (legacy/no ts)");
-            0
+            return;
         }
         Ok(TheirReaction::Stale) => {
             tracing::debug!(
