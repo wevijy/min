@@ -4,8 +4,10 @@ package org.min.android.ui.recovery
 import android.util.Base64
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -118,30 +120,10 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             .background(MaterialTheme.colorScheme.background),
     ) {
         ScreenHeader(title = stringResource(R.string.recovery_title), onBack = onBack)
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            MinRow(
-                title = stringResource(
-                    if (isSet) R.string.recovery_change else R.string.recovery_set,
-                ),
-                subtitle = stringResource(R.string.s_recovery_sub),
-                onClick = { wrongSecret = false; failure = null; showSet = true },
-            )
-            if (isSet) {
-                MinRow(
-                    title = stringResource(R.string.recovery_logout),
-                    onClick = { wrongSecret = false; failure = null; showLogout = true },
-                )
-            }
-        }
-        Text(
-            stringResource(R.string.recovery_footer),
-            color = MaterialTheme.minColors.text3,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(16.dp),
+        RecoveryOptions(
+            isSet = isSet,
+            onSet = { wrongSecret = false; failure = null; showSet = true },
+            onLogout = { wrongSecret = false; failure = null; showLogout = true },
         )
     }
 
@@ -221,6 +203,63 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             },
         )
     }
+}
+
+/**
+ * The body of the screen under its header: what can be done with the password now.
+ * TASK-549: with no password yet, the one thing to do is to set it, so it is
+ * a button in view under a plain-words reason, not a settings row about
+ * logging out, which does not exist until a password does.
+ */
+@Composable
+internal fun RecoveryOptions(isSet: Boolean, onSet: () -> Unit, onLogout: () -> Unit) {
+    if (!isSet) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.recovery_intro_title),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                stringResource(R.string.recovery_intro_body),
+                color = MaterialTheme.minColors.text2,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            DialogPrimaryButton(onClick = onSet, modifier = Modifier.padding(top = 8.dp)) {
+                Text(stringResource(R.string.recovery_set))
+            }
+        }
+        return
+    }
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        MinRow(
+            title = stringResource(R.string.recovery_change),
+            onClick = onSet,
+        )
+        // The footer below says what logging out does; a subtitle here
+        // would repeat the title ("Log out — Log out, conversations stay").
+        MinRow(
+            title = stringResource(R.string.recovery_logout),
+            onClick = onLogout,
+        )
+    }
+    Text(
+        stringResource(R.string.recovery_footer),
+        color = MaterialTheme.minColors.text3,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(16.dp),
+    )
 }
 
 @Composable

@@ -474,6 +474,8 @@
     <string name="recovery_save_failed">Password not saved: writing it on this phone failed. Nothing changed — try again.</string>
     <string name="recovery_logout_failed">Not logged out: the recovery setting could not be read or saved. Nothing changed — try again.</string>
     <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
+    <string name="recovery_intro_title">No recovery password yet</string>
+    <string name="recovery_intro_body">With it you can log out of Min on this phone and come back later — your chats stay. Exporting your account asks for it too. Pick one you will remember: nobody, not even us, can reset it.</string>
 
     <!-- IDEXPORT #3 — encrypted backup -->
     <string name="s_backup">Backup</string>
