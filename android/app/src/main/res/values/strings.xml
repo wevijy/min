@@ -813,6 +813,7 @@
     <string name="err_file_already_preparing">This file is already being prepared to send.</string>
     <string name="err_saved_failed">Could not add to Saved.</string>
     <string name="err_delete_failed">Could not delete the message.</string>
+    <string name="err_edit_failed">Could not edit the message. The old text is kept.</string>
     <string name="err_secure_session">Could not set up a secure connection with the contact. Try again later.</string>
     <!-- TASK-334: files sent by reference -->
     <string name="file_download">Download · %1$s</string>

@@ -142,23 +142,45 @@ class MessageActions internal constructor(
      * an instant visual response); Rust self-applies the outbox in the background
      * + fans out a meta message to the peer. `lxmfTimestampF64` — the identifier from
      * ChatMsg; null ⇒ a legacy/pre-v8 row, nothing is done.
+     *
+     * TASK-501: with no node the core keeps the edit store-direct and sends
+     * it at the next start; a refusal (a locked key) takes the echo back
+     * and says so, instead of a "(edited)" the store never kept.
      */
     fun sendEdit(peerHashHex: String, lxmfTimestampF64: Double?, newContent: String) {
         if (lxmfTimestampF64 == null || newContent.isBlank()) return
-        val nodeApi = app.nodeRepository
+        val identity = app.activeIdentity ?: return
         val list = msgMap[peerHashHex] ?: return
         val now = System.currentTimeMillis()
         val i = list.indexOfFirst { m ->
             m.lxmfTimestampF64 != null
                 && kotlin.math.abs(m.lxmfTimestampF64 - lxmfTimestampF64) < 1e-9
         }
-        if (i >= 0) {
-            list[i] = list[i].copy(editContent = newContent, editAtMs = now)
+        val before = list.getOrNull(i)
+        if (before != null) {
+            list[i] = before.copy(editContent = newContent, editAtMs = now)
             publish()
         }
-        scope.launchFfi("sendEdit") {
-            nodeApi.sendEdit(peerHashHex, lxmfTimestampF64, newContent)
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    app.nodeRepository.sendEdit(identity, peerHashHex, lxmfTimestampF64, newContent)
+                }
+            }.onFailure { e ->
+                Timber.w(e, "sendEdit failed")
+                if (before != null) undoEditEcho(peerHashHex, before, now)
+                state.update { it.copy(error = R.string.err_edit_failed) }
+            }
         }
+    }
+
+    /** TASK-501: the echo of an edit stamped [echoAt] goes back to [before]. */
+    private fun undoEditEcho(peerHashHex: String, before: ChatMsg, echoAt: Long) {
+        val list = msgMap[peerHashHex] ?: return
+        val i = list.indexOfFirst { it.id == before.id && it.editAtMs == echoAt }
+        if (i < 0) return
+        list[i] = list[i].copy(editContent = before.editContent, editAtMs = before.editAtMs)
+        publish()
     }
 
     /**

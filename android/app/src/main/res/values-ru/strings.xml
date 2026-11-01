@@ -825,6 +825,7 @@
     <string name="err_file_already_preparing">Этот файл уже готовится к отправке.</string>
     <string name="err_saved_failed">Не удалось сохранить в Избранное.</string>
     <string name="err_delete_failed">Не удалось удалить сообщение.</string>
+    <string name="err_edit_failed">Не удалось изменить сообщение. Остался прежний текст.</string>
     <string name="err_secure_session">Не удалось установить защищённую связь с контактом. Попробуйте позже.</string>
     <!-- TASK-334: файлы ссылкой -->
     <string name="file_download">Скачать · %1$s</string>
