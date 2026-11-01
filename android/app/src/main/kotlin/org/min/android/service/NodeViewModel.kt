@@ -4,6 +4,7 @@ package org.min.android.service
 import android.app.Application
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +165,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var postBindReloadDone = false
 
+    /** TASK-536: [MinBinder.contentLost] at the model's last look; `null` before the first. */
+    private var seenContentLost: Int? = null
+
     /**
      * UX-unified: Telegram-style single feed — 1:1 chats + MLS groups +
      * channels / roster groups. A field derived from `_state` (no
@@ -237,6 +241,17 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                         publish()
                     }
                     seen = downs
+                }
+            }
+        }
+        // TASK-536: the service's parking lost an event about content while no
+        // one listened; the lists it would have changed are read again.
+        viewModelScope.launch {
+            AppContainer.binder.collectLatest { binder ->
+                if (binder == null) return@collectLatest
+                binder.contentLost.collect { lost ->
+                    if (contentLostSince(seenContentLost, lost)) rereadAfterLoss()
+                    seenContentLost = lost
                 }
             }
         }
@@ -544,14 +559,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (gids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val nodeApi = getApplication<MinApp>().nodeRepository
+            val loaded = loadGroupsOnceUnlocked(gids, getApplication<MinApp>()::awaitDekUnlock) { gid ->
+                nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
+            }
             val per: MutableMap<String, List<GroupMsg>> = mutableMapOf()
-            for (gid in gids) {
-                val items = runCatching {
-                    nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
-                }.onFailure {
-                    Timber.w(it, "groupHistory load failed for gid=${gid.take(8)}")
-                }.getOrNull() ?: continue
-                if (items.isEmpty()) continue
+            for ((gid, items) in loaded) {
                 per[gid] = items.mapIndexed { idx, it ->
                     GroupMsg(
                         id = if (it.mine) "gtx-hist-${it.tsMs}-$idx"
@@ -661,6 +673,28 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * TASK-536: the 1:1 chats rebuilt from the store ([rereadHistory]) and the
+     * group history read again, after the parking lost an event about content.
+     */
+    private fun rereadAfterLoss() {
+        Timber.i("content event lost in the parking: reading the history again")
+        loadGroupHistory()
+        val identity = getApplication<MinApp>().activeIdentity ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = loadOnceUnlocked(awaitUnlock = getApplication<MinApp>()::awaitDekUnlock) {
+                getApplication<MinApp>().nodeRepository.history(identity, HISTORY_LIMIT)
+            } ?: return@launch
+            withContext(Dispatchers.Main) {
+                rereadHistory(
+                    items, msgMap, chatMap, _state.value.blocked, ::nameFor,
+                    getApplication<Application>().previewLabels(),
+                )
+                publish()
+            }
+        }
+    }
+
     // Priority: the user's alias > live nearby announce > the stored
     // announce name > name from the session chat > hex placeholder
     // ([NodeStateReducer.peerName], TASK-514).
@@ -696,7 +730,9 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun reduce(ev: NodeEvent) {
+    /** Folds one node event into the state; `internal` for tests (TASK-526). */
+    @VisibleForTesting
+    internal fun reduce(ev: NodeEvent) {
         when (ev) {
             is NodeEvent.PeerConnected ->
                 _state.update { NodeStateReducer.reduce(it, ev, System.currentTimeMillis()) }
@@ -886,6 +922,16 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
                 messaging.dropFromChat(
                     ev.peerHashHex,
                     NodeStateReducer.applyDelete(list, ev.targetTsF64, ev.mine),
+                )
+            }
+            is NodeEvent.MessageExpired -> {
+                // TASK-526: the disappearing timer erased an incoming message in the
+                // core (TASK-520); its bubble and chat-list line go as on a deletion.
+                // The model keeps no timer: `LxmfReceived` carries no TTL.
+                val list = msgMap[ev.peerHashHex] ?: return
+                messaging.dropFromChat(
+                    ev.peerHashHex,
+                    NodeStateReducer.applyDelete(list, ev.targetTsF64, mine = false),
                 )
             }
             is NodeEvent.TypingReceived -> {
@@ -1118,6 +1164,43 @@ internal suspend fun <T> loadOnceUnlocked(
     }
     return null
 }
+
+/**
+ * TASK-536: the parking of the service lost an event about content between
+ * the model's last look at the count ([seen]) and now ([lost]). The first
+ * look only takes the count: a new model reads the history at init. A
+ * different count (a new service starts again from zero) is a loss too.
+ */
+internal fun contentLostSince(seen: Int?, lost: Int): Boolean = seen != null && lost != seen
+
+/**
+ * TASK-528: the group history read of a fresh VM, in the same window as
+ * [loadOnceUnlocked]: every group read `DekLocked`, was skipped, and the
+ * groups stayed empty. A `DekLocked` on any group waits for the unlock and
+ * reads all groups again, under one budget of [attempts]; any other failure
+ * skips its group only. Groups with no rows are left out.
+ */
+internal suspend fun <T> loadGroupsOnceUnlocked(
+    gids: List<String>,
+    awaitUnlock: suspend () -> Unit,
+    attempts: Int = UNLOCK_READ_ATTEMPTS,
+    retryDelayMs: Long = UNLOCK_RETRY_MS,
+    load: suspend (gid: String) -> List<T>,
+): Map<String, List<T>> = loadOnceUnlocked(awaitUnlock, attempts, retryDelayMs, label = "groupHistory") {
+    gids.associateWith { gid ->
+        try {
+            load(gid)
+        } catch (e: FfiException.DekLocked) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // An argument, not a string template: `DiagTree` hides it (TASK-361).
+            Timber.w(e, "groupHistory load failed for gid=%s", gid.take(8))
+            emptyList()
+        }
+    }.filterValues { it.isNotEmpty() }
+}.orEmpty()
 
 /** TASK-503 (2): reads of [loadOnceUnlocked]; with [UNLOCK_RETRY_MS], about 3 s. */
 private const val UNLOCK_READ_ATTEMPTS = 10

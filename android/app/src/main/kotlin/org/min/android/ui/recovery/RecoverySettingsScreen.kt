@@ -96,14 +96,19 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                 }
             }
             // TASK-211: the current secret is checked inside the session.
-            val ok = session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP), current)
-            busy = false
-            if (!ok) {
-                wrongSecret = true
-                return@launch
+            // TASK-533: a failed write is a notice too, not an exception.
+            val step = recoveryStep(R.string.recovery_save_failed) {
+                session.persistPassword(Base64.encodeToString(blob, Base64.NO_WRAP), current)
             }
-            isSet = true
-            showSet = false
+            busy = false
+            when (step) {
+                RecoveryStep.Done -> {
+                    isSet = true
+                    showSet = false
+                }
+                RecoveryStep.WrongSecret -> wrongSecret = true
+                is RecoveryStep.Failed -> failure = step.notice
+            }
         }
     }
 
@@ -128,7 +133,7 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
             if (isSet) {
                 MinRow(
                     title = stringResource(R.string.recovery_logout),
-                    onClick = { wrongSecret = false; showLogout = true },
+                    onClick = { wrongSecret = false; failure = null; showLogout = true },
                 )
             }
         }
@@ -169,19 +174,29 @@ fun RecoverySettingsScreen(onBack: () -> Unit) {
                         stringResource(R.string.recovery_pw_current),
                     )
                     WrongSecret(wrongSecret, R.string.recovery_wrong)
+                    failure?.let { WrongSecret(shown = true, message = it) }
                 }
             },
             confirmButton = {
                 DialogPrimaryButton(stop = true, enabled = pw.isNotEmpty() && !busy, onClick = {
                     busy = true
+                    failure = null
                     scope.launch {
                         // Seq (advisor): (1) atomic prefs write + emit(true),
                         // only after the password opens the blob (TASK-211).
-                        val ok = session.logout(pw)
+                        // TASK-533: a step that throws is shown, not thrown.
+                        val step = recoveryStep(R.string.recovery_logout_failed) { session.logout(pw) }
                         busy = false
-                        if (!ok) {
-                            wrongSecret = true
-                            return@launch
+                        when (step) {
+                            RecoveryStep.Done -> Unit
+                            RecoveryStep.WrongSecret -> {
+                                wrongSecret = true
+                                return@launch
+                            }
+                            is RecoveryStep.Failed -> {
+                                failure = step.notice
+                                return@launch
+                            }
                         }
                         showLogout = false
                         // (3)+(4) the teardown is centralized in the Activity (the owner
@@ -257,6 +272,35 @@ internal suspend fun sealCurrentDek(
         dek.fill(0)
     }
 }
+
+/** TASK-533: what a step of the recovery session (a password write or a logout) gave. */
+internal sealed interface RecoveryStep {
+    /** The step is written. */
+    data object Done : RecoveryStep
+
+    /** The secret shown did not open; nothing written. */
+    data object WrongSecret : RecoveryStep
+
+    /** The step failed; [notice] says so in the dialog. */
+    data class Failed(@StringRes val notice: Int) : RecoveryStep
+}
+
+/**
+ * TASK-533: runs a step of the recovery session ([RecoverySession.persistPassword],
+ * [RecoverySession.logout]); `false` is a wrong secret. A step that throws —
+ * the Keystore refusing to seal the blob on its way into the prefs — comes
+ * back as [RecoveryStep.Failed] with [failed], not as an exception out of
+ * `scope.launch` (the class of TASK-522). Cancellation passes through.
+ */
+internal suspend fun recoveryStep(@StringRes failed: Int, step: suspend () -> Boolean): RecoveryStep =
+    try {
+        if (step()) RecoveryStep.Done else RecoveryStep.WrongSecret
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.w(e, "recovery: the session step failed")
+        RecoveryStep.Failed(failed)
+    }
 
 /** Input of a new recovery password + confirmation (policy + match). */
 @Composable

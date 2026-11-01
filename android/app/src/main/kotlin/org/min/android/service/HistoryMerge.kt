@@ -6,6 +6,7 @@ import org.min.android.ui.chat.ChatPreview
 import org.min.android.ui.chat.PreviewLabels
 import org.min.android.ui.chat.ReplyTarget
 import org.min.android.ui.chat.chatPreviewText
+import org.min.android.ui.chat.previewText
 import uniffi.min_ffi.HistoryItem
 
 /**
@@ -118,4 +119,42 @@ internal fun mergeHistory(
         val shown = livePreview[peer] ?: return@forEach
         chatMap[peer] = chatMap.getValue(peer).copy(lastText = shown.lastText, lastMs = shown.lastMs)
     }
+}
+
+/**
+ * TASK-536: the history read again after the service's parking lost an event
+ * about content (a message, its edit, deletion, reaction, ✓✓). The store is
+ * the truth, so every chat is rebuilt from its rows as on a cold start; a
+ * second full [mergeHistory] pass over the live chats would double them and
+ * count unread twice. [items] hold the last rows of every chat (FFI
+ * `history`), so a chat with none left lost them all. What only this device
+ * holds stays, after the rows: a service row, a file still being sealed, and
+ * a send of ours the store does not list.
+ */
+internal fun rereadHistory(
+    items: List<HistoryItem>,
+    msgMap: MutableMap<String, MutableList<ChatMsg>>,
+    chatMap: MutableMap<String, ChatPreview>,
+    blockedPeers: Set<String>,
+    nameFor: (String) -> String,
+    labels: PreviewLabels,
+) {
+    val stored = items.mapTo(HashSet()) { it.peerHashHex }
+    val sent = items.mapNotNullTo(HashSet()) { it.sendId }
+    for (entry in msgMap.entries) {
+        val peer = entry.key
+        val kept = entry.value.filterTo(mutableListOf()) {
+            it.system || it.preparing || (it.mine && it.sendId != null && it.sendId !in sent)
+        }
+        entry.setValue(kept)
+        if (peer in stored) {
+            chatMap.remove(peer)
+        } else {
+            chatMap[peer]?.let { preview ->
+                val last = kept.lastOrNull { !it.system }
+                chatMap[peer] = preview.copy(lastText = last?.previewText(labels).orEmpty(), unread = 0)
+            }
+        }
+    }
+    mergeHistory(items, msgMap, chatMap, blockedPeers, nameFor, labels)
 }

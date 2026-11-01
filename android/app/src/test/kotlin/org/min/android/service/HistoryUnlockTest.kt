@@ -35,6 +35,36 @@ class HistoryUnlockTest {
         assertEquals("one read in the window, one after the unlock", 2, reads)
     }
 
+    /**
+     * TASK-528: the group history had the same window: every group read
+     * `DekLocked`, was skipped, and the groups stayed empty until restart.
+     */
+    @Test
+    fun group_history_load_waits_for_the_unlock() = runTest {
+        var keyUnlocked = false
+        val reads = mutableListOf<String>()
+        val unlock = CompletableDeferred<Unit>()
+        launch {
+            keyUnlocked = true
+            unlock.complete(Unit)
+        }
+        val loaded = loadGroupsOnceUnlocked(listOf("g1", "g2", "g3"), awaitUnlock = { unlock.await() }) { gid ->
+            reads += gid
+            if (!keyUnlocked) throw FfiException.DekLocked("device DEK is locked")
+            when (gid) {
+                "g2" -> throw FfiException.Store("disk")
+                "g3" -> emptyList()
+                else -> listOf("$gid-row")
+            }
+        }
+        assertEquals("the reads after the unlock bring the rows", mapOf("g1" to listOf("g1-row")), loaded)
+        assertEquals(
+            "one read in the window; after the unlock one per group, the failed one not again",
+            listOf("g1", "g1", "g2", "g3"),
+            reads,
+        )
+    }
+
     @Test
     fun a_failure_that_is_not_the_lock_is_not_retried() = runTest {
         var reads = 0
