@@ -208,13 +208,17 @@ class AppLockVault(
      *
      * No credential / corrupt blob → `false` WITHOUT an increment (this is not a
      * "wrong PIN" but a missing configuration).
+     *
+     * TASK-538 (security review): an increment the disk refused throws
+     * [PrefsWriteFailed] before the PIN is checked — fail closed; otherwise
+     * every attempt would be checked with the throttle never growing.
      */
     suspend fun verify(pin: String): Boolean {
         val blob = store.string(KEY_CRED) ?: return false
         val cred = sealer.unseal(blob) ?: return false
         val prior = store.int(KEY_FAILED)
         // 1) Increment FIRST (closes the ADB-loop bypass).
-        store.write(ints = mapOf(KEY_FAILED to prior + 1))
+        if (!store.write(ints = mapOf(KEY_FAILED to prior + 1))) throw PrefsWriteFailed("failed-attempts counter")
         // 2) Sleep along the curve FROM prior (on the very first attempt — 0).
         sleeper(AppLockCrypto.throttleDelayMs(prior))
         // 3) Verify; on success reset the counter in one commit.
@@ -277,13 +281,15 @@ class AppLockVault(
      * is closed for good. Without it, the composition of two gates gave an authorization
      * bypass: tap "Forgot PIN?" → the neighbouring screen → the BIP39 mnemonic
      * (= the identity's master secret and the key to the backup archive).
+     * A write the disk refused throws [PrefsWriteFailed] (TASK-538).
      */
     fun forgotPinReset() {
-        store.write(
+        val saved = store.write(
             strings = mapOf(KEY_CRED to null),
             bools = mapOf(KEY_ENABLED to false, KEY_BIO to false, KEY_PIN_LOST to true),
             ints = mapOf(KEY_FAILED to 0),
         )
+        if (!saved) throw PrefsWriteFailed("PIN reset")
     }
 
     companion object {

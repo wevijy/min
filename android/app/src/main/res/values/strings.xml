@@ -445,6 +445,7 @@
     <string name="applock_pin_mismatch">PIN does not match</string>
     <string name="applock_save">Save</string>
     <string name="applock_save_failed">PIN not saved: writing it on this phone failed. Nothing changed — try again.</string>
+    <string name="applock_write_failed">Not saved: writing on this phone failed. Nothing changed — try again.</string>
     <string name="applock_continue">Next</string>
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —

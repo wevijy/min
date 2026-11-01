@@ -38,6 +38,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.min.android.security.AppLockCrypto
 import org.min.android.security.IdentityDek
+import org.min.android.security.PrefsWriteFailed
+import timber.log.Timber
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.recovery.RecoverySession
@@ -78,6 +80,7 @@ fun RecoveryGateScreen(
     var failed by remember { mutableIntStateOf(session.reauthFailures()) }
     var lockRemaining by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf(false) }
+    var writeFailed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     LaunchedEffect(lockRemaining) {
@@ -96,16 +99,25 @@ fun RecoveryGateScreen(
         if (d > 0) lockRemaining = d
         val password = pw
         scope.launch {
-            val dek = session.throttledReauth {
-                try {
-                    withContext(Dispatchers.IO) {
-                        val blob = Base64.decode(blobB64, Base64.NO_WRAP)
-                        MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, password)
+            writeFailed = false
+            // TASK-538: a count the disk refused runs no attempt (fail closed).
+            val dek = try {
+                session.throttledReauth {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val blob = Base64.decode(blobB64, Base64.NO_WRAP)
+                            MinApp.from(ctx).nodeRepository.recoveryUnwrapDek(blob, password)
+                        }
+                    } catch (_: Exception) {
+                        // Any FFI error = "wrong password" (S2 From mapping).
+                        null
                     }
-                } catch (_: Exception) {
-                    // Any FFI error = "wrong password" (S2 From mapping).
-                    null
                 }
+            } catch (e: PrefsWriteFailed) {
+                Timber.w(e, "recovery: attempt refused, the counter was not written")
+                writeFailed = true
+                busy = false
+                return@launch
             }
             if (dek == null) {
                 failed = session.reauthFailures()
@@ -174,12 +186,13 @@ fun RecoveryGateScreen(
         Spacer(Modifier.height(12.dp))
         val status = when {
             locked -> stringResource(R.string.applock_locked_for, lockRemaining)
+            writeFailed -> stringResource(R.string.applock_write_failed)
             error -> stringResource(R.string.recovery_wrong)
             else -> " "
         }
         Text(
             status,
-            color = if (locked || error) MaterialTheme.minColors.warn
+            color = if (locked || error || writeFailed) MaterialTheme.minColors.warn
             else MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.bodyMedium,
         )

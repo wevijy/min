@@ -448,6 +448,7 @@
     <string name="applock_pin_mismatch">PIN не совпадает</string>
     <string name="applock_save">Сохранить</string>
     <string name="applock_save_failed">PIN не сохранён: не удалось записать его на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
+    <string name="applock_write_failed">Не сохранено: не удалось записать на этом телефоне. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="applock_continue">Далее</string>
 
     <!-- IDEXPORT #1: recovery-password (logout/re-auth; B2 honest copy —

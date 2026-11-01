@@ -331,7 +331,7 @@ private fun PinVerifyDialog(
                             failure = null
                             // TASK-538: a lock off or biometrics on that the disk
                             // refused is shown, not reported as done.
-                            when (val step = recoveryStep(R.string.applock_save_failed) { verify(pin) }) {
+                            when (val step = recoveryStep(R.string.applock_write_failed) { verify(pin) }) {
                                 RecoveryStep.Done -> onSuccess()
                                 RecoveryStep.WrongSecret -> wrong = true
                                 is RecoveryStep.Failed -> failure = step.notice

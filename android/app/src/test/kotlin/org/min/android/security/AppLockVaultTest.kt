@@ -25,6 +25,9 @@ class AppLockVaultTest {
         val bools = mutableMapOf<String, Boolean>()
         val ints = mutableMapOf<String, Int>()
         var writes = 0
+
+        /** The disk refuses every write (TASK-538): nothing lands, `false`. */
+        var refuse = false
         override fun string(key: String): String? = strings[key]
         override fun bool(key: String): Boolean = bools[key] ?: false
         override fun int(key: String): Int = ints[key] ?: 0
@@ -34,6 +37,7 @@ class AppLockVaultTest {
             ints: Map<String, Int>,
         ): Boolean {
             writes++
+            if (refuse) return false
             strings.forEach { (k, v) -> if (v == null) this.strings.remove(k) else this.strings[k] = v }
             bools.forEach { (k, v) -> this.bools[k] = v }
             ints.forEach { (k, v) -> this.ints[k] = v }
@@ -104,6 +108,27 @@ class AppLockVaultTest {
         assertFalse(v.isBiometricEnabled())
         assertFalse(v.verify("4815"))
         assertEquals("disable resets the failed-attempts counter", 0, v.failedAttempts())
+    }
+
+    /**
+     * TASK-538, security review: a failed-attempts count the disk refused
+     * still let the PIN be checked, and the throttle never grew — a
+     * brute-force bypass. The attempt is refused before the PIN is checked,
+     * and "Forgot PIN?" refused by the disk is not reported as done.
+     * Control: the same PIN on a working store opens.
+     */
+    @Test
+    fun a_refused_failure_count_does_not_open_the_lock() = runTest {
+        val (s, delays, v) = vault()
+        v.setPin("2580")
+        s.refuse = true
+        val refused = runCatching { v.verify("2580") }
+        assertTrue("the right PIN does not open: $refused", refused.exceptionOrNull() is PrefsWriteFailed)
+        assertEquals("not even checked: no pause was taken", emptyList<Long>(), delays.calls)
+        assertThrows(PrefsWriteFailed::class.java) { v.forgotPinReset() }
+        s.refuse = false
+        assertTrue("control: the lock stays on", v.isEnabled())
+        assertTrue("control: the same PIN on a working store opens", v.verify("2580"))
     }
 
     @Test

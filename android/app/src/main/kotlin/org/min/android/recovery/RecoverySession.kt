@@ -125,11 +125,12 @@ class RecoverySession(
      * [AppLockVault.verify]: raise the counter (one commit) → pause by the
      * curve from the prior count → attempt → reset on success. The counter
      * is written before the attempt runs, so killing the app mid-attempt
-     * does not erase it.
+     * does not erase it. TASK-538: a raise the disk refused throws
+     * [PrefsWriteFailed] and runs no attempt — fail closed.
      */
     suspend fun <T : Any> throttledReauth(attempt: suspend () -> T?): T? {
         val prior = reauthFailures()
-        store.write(ints = mapOf(KEY_REAUTH_FAILED to prior + 1))
+        if (!store.write(ints = mapOf(KEY_REAUTH_FAILED to prior + 1))) throw PrefsWriteFailed("re-auth counter")
         sleeper(AppLockCrypto.throttleDelayMs(prior))
         val result = attempt() ?: return null
         store.write(ints = mapOf(KEY_REAUTH_FAILED to 0))
