@@ -198,3 +198,26 @@ fn disconnect_is_reported_only_for_an_announced_peer() {
     assert_eq!(peer, label);
     assert!(core.route(&label).is_none());
 }
+
+/// TASK-494: a central that reaches our GATT server and never proves its pair
+/// holds a connection slot only until the handshake deadline; one that did is
+/// left alone however quiet it is.
+#[test]
+fn a_central_that_never_challenges_is_overdue() {
+    let mut core = Core::default();
+    let silent = "cc:dd".to_owned();
+    core.read_identity(&silent, 0, ATT).expect("identity");
+    let mut subs = subscribe_auth(&mut core);
+    authenticate(&mut core, &mut subs, true);
+    let now = Instant::now();
+    assert!(
+        core.overdue_handshakes(now, HANDSHAKE_DEADLINE).is_empty(),
+        "within the deadline nobody is overdue"
+    );
+    let later = now + HANDSHAKE_DEADLINE + Duration::from_secs(1);
+    assert_eq!(
+        core.overdue_handshakes(later, HANDSHAKE_DEADLINE),
+        vec![silent],
+        "the silent connection is overdue, the authenticated one is not"
+    );
+}

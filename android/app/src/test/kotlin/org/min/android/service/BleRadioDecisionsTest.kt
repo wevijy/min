@@ -450,4 +450,29 @@ class BleRadioDecisionsTest {
             claimCentralLabel(gatts, serverLabels, peerHex, "gatt-honest"),
         )
     }
+
+    /**
+     * TASK-494: four links that passed the handshake and then stay silent fill the
+     * cap; once they have been quiet longer than an honest neighbour ever is, the
+     * quietest gives way and a new peer is dialed. Before that, and while a link
+     * carries data, nothing is cut.
+     */
+    @Test
+    fun idleAuthedLinksDoNotStarveANewPeer() {
+        val quiet = BleRadioManager.HELD_LINK_QUIET_MS
+        val max = BleRadioManager.MAX_CENTRAL_LINKS
+        val t0 = 1_000L
+        val links = (1..max).associate { "silent$it" to t0 + it }.toMutableMap()
+        assertFalse("scene: the cap is full", shouldDialPeer(false, links.size, max))
+        assertNull("not quiet long enough yet", quietLinkToEvict(links, t0 + quiet, quiet))
+
+        val later = t0 + max + quiet
+        val evicted = quietLinkToEvict(links, later, quiet)
+        assertEquals("the quietest gives way", "silent1", evicted)
+        links.remove(evicted)
+        assertTrue("the new peer is dialed", shouldDialPeer(false, links.size, max))
+
+        val talking = mapOf("talks" to later, "silent" to t0)
+        assertEquals("a link with traffic stays", "silent", quietLinkToEvict(talking, later, quiet))
+    }
 }

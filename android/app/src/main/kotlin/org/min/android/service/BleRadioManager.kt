@@ -99,6 +99,8 @@ class BleRadioManager(
 
     // identity hash (hex) → active connection / context.
     private val centralGatts = ConcurrentHashMap<String, BluetoothGatt>()
+    /** TASK-494: when each central link (label hex) last delivered data, or was claimed. */
+    private val centralLastInbound = ConcurrentHashMap<String, Long>()
     private val centralTx = ConcurrentHashMap<String, BluetoothGattCharacteristic>()
     private val centralMtu = ConcurrentHashMap<String, Int>()
     // peripheral side: device address → peer identity (after handshake).
@@ -213,6 +215,7 @@ class BleRadioManager(
         }
         gatts.forEach { runCatching { it.close() } }
         centralGatts.clear()
+        centralLastInbound.clear()
         centralTx.clear()
         centralMtu.clear()
         centralLabelByAddr.clear()
@@ -519,6 +522,8 @@ class BleRadioManager(
                     secondConnectionSeen(device, "connect")
                 } else {
                     serverQueues.put(device.address, newQueue())?.close()
+                    // TASK-494: a central that never challenges must not hold the slot for good.
+                    armProofTimeout(device)
                 }
             }
             // TASK-472 review: every disconnect ends the held link, a second connection or not.
@@ -861,7 +866,8 @@ class BleRadioManager(
     /**
      * TASK-461 review: the peripheral had no handshake timeout. A central whose proof
      * never lands (a 0.0.17 central whose write met a busy stack) left this side in
-     * `AwaitingPeerProof` for the life of the link.
+     * `AwaitingPeerProof` for the life of the link. TASK-494: armed at the connection
+     * too, so one that never challenges is dropped as well; the challenge re-arms it.
      */
     private fun armProofTimeout(device: BluetoothDevice) {
         val addr = device.address
@@ -1034,6 +1040,7 @@ class BleRadioManager(
                     addr,
                     MAX_CENTRAL_LINKS,
                 )
+                if (!centralConnectedByAddr(addr) && !dialing.containsKey(addr)) evictQuietCentralLink()
                 return
             }
             if (dialing.putIfAbsent(addr, true) != null) return
@@ -1049,6 +1056,21 @@ class BleRadioManager(
         override fun onScanFailed(errorCode: Int) {
             Timber.w("BLE scan failed: %d", errorCode)
         }
+    }
+
+    /**
+     * TASK-494: the cap is full and another Min peripheral is in range: the link
+     * quiet longest, if quiet past [HELD_LINK_QUIET_MS], gives way ([quietLinkToEvict]).
+     * Its disconnect callback frees the slot; a later scan result dials the new peer.
+     */
+    @SuppressLint("MissingPermission")
+    private fun evictQuietCentralLink() {
+        val quiet = quietLinkToEvict(centralLastInbound, SystemClock.elapsedRealtime(), HELD_LINK_QUIET_MS) ?: return
+        // Taken out first, so the next scan result does not pick it again.
+        centralLastInbound.remove(quiet)
+        val gatt = centralGatts[quiet] ?: return
+        Timber.i("BLE central: cap full, quiet link gives way addr=%s", pseud(gatt.device.address))
+        runCatching { gatt.disconnect() }
     }
 
     private fun centralConnectedByAddr(addr: String): Boolean =
@@ -1088,6 +1110,7 @@ class BleRadioManager(
                     if (peerHex != null) {
                         centralTx.remove(peerHex)
                         centralMtu.remove(peerHex)
+                        centralLastInbound.remove(peerHex)
                         hexToBytes(peerHex)?.let { pid ->
                             scope.launch {
                                 runCatching { nodeApi.blePeerDisconnected(pid) }
@@ -1469,6 +1492,7 @@ class BleRadioManager(
             return
         }
         centralTx[peerHex] = tx
+        centralLastInbound[peerHex] = SystemClock.elapsedRealtime()
         val mtu = pendingMtu[gatt.device.address] ?: DEFAULT_MTU
         centralMtu[peerHex] = mtu
         Timber.i("BLE central: peer connected addr=%s mtu=%d", pseud(gatt.device.address), mtu)
@@ -1495,6 +1519,7 @@ class BleRadioManager(
             }
             return
         }
+        centralLastInbound[peerHex] = SystemClock.elapsedRealtime()
         hexToBytes(peerHex)?.let { pid ->
             scope.launch {
                 runCatching { nodeApi.ingestBleChunk(pid, data) }

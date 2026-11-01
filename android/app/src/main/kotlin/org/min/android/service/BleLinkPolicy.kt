@@ -110,6 +110,27 @@ internal fun shouldDialPeer(
     maxLinks: Int,
 ): Boolean = !alreadyConnected && activeLinks < maxLinks
 
+/**
+ * TASK-494: the central link that gives way when [shouldDialPeer] refuses a new
+ * peer for the cap: the one whose last inbound data is oldest, and only once it
+ * has been quiet for [quietMs]. `null` — none gives way, the new peer waits.
+ *
+ * The handshake proves only a one-off pair, so anyone can pass it; four links that
+ * then stay silent would keep this side from dialing anyone else. Eviction, not an
+ * idle timeout: nothing is cut while the cap has room, so a quiet neighbour that is
+ * the only link stays, and no timer wakes the radio; a link is cut only when a
+ * new peer needs its slot, and only one quiet longer than an honest neighbour,
+ * which announces every 240 s ± 10 %, ever is ([HELD_LINK_QUIET_MS]).
+ *
+ * [lastInboundMs]: peer label (hex) → when its link last delivered data, or was
+ * claimed if it never did.
+ */
+internal fun quietLinkToEvict(lastInboundMs: Map<String, Long>, nowMs: Long, quietMs: Long): String? =
+    lastInboundMs.entries
+        .filter { nowMs - it.value >= quietMs }
+        .minByOrNull { it.value }
+        ?.key
+
 /** `BLE-PREPARED-WRITE-UNHANDLED`: what to do with a fragment of an ATT write. */
 internal enum class BleWriteDisposition {
     /** A normal write: we run the protocol. */
