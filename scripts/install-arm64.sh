@@ -13,19 +13,29 @@
 # re-sign with the debug keystore -> adb install.
 #
 # Usage:
-#   scripts/install-arm64.sh [serial]
+#   scripts/install-arm64.sh [serial]          repack, keep the copy, install
+#   scripts/install-arm64.sh --no-install      repack and keep the copy only
+#
+# The repacked APK stays at $OUT (default
+# android/app/build/outputs/apk/debug/app-arm64-debug.apk), so it can be
+# copied to a phone by hand (decided 2026-11-01).
 #
 # Env overrides:
 #   APK            input APK (default: app/build/outputs/apk/debug/app-debug.apk)
 #   DEBUG_KEYSTORE debug keystore (default: ~/.config/.android then ~/.android)
 #   SERIAL         device serial (or pass as $1; default: sole adb device)
+#   OUT            where the repacked APK is kept
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$WORKSPACE_ROOT"
 
+NO_INSTALL=0
+if [ "${1:-}" = "--no-install" ]; then NO_INSTALL=1; shift; fi
+
 APK="${APK:-android/app/build/outputs/apk/debug/app-debug.apk}"
+OUT="${OUT:-android/app/build/outputs/apk/debug/app-arm64-debug.apk}"
 [ -f "$APK" ] || { echo "ERR: APK not found: $APK (build it first: cd android && ./gradlew assembleDebug)"; exit 1; }
 
 # Debug keystore: this repo uses ANDROID_AVD_HOME=~/.config/.android, so the
@@ -57,7 +67,9 @@ NDK="${ANDROID_NDK_HOME:-/opt/android-ndk}"
 
 SERIAL="${1:-${SERIAL:-}}"
 ADB=(adb)
-if [ -n "$SERIAL" ]; then
+if [ "$NO_INSTALL" = "1" ]; then
+  :  # no device needed
+elif [ -n "$SERIAL" ]; then
   ADB=(adb -s "$SERIAL")
 else
   # Default to the sole connected device; bail if 0 or >1 to avoid surprises.
@@ -122,7 +134,12 @@ echo ">>> sign with debug keystore"
   --ks-key-alias androiddebugkey --key-pass pass:android \
   --out "$SIGNED" "$ALIGNED"
 
-echo ">>> install ($(du -h "$SIGNED" | cut -f1))"
-"${ADB[@]}" install -r -t "$SIGNED"
+mkdir -p "$(dirname "$OUT")"
+cp "$SIGNED" "$OUT"
+echo ">>> kept $OUT ($(du -h "$OUT" | cut -f1))"
+[ "$NO_INSTALL" = "1" ] && exit 0
+
+echo ">>> install ($(du -h "$OUT" | cut -f1))"
+"${ADB[@]}" install -r -t "$OUT"
 echo ">>> free space on device:"
 "${ADB[@]}" shell df -h /data 2>/dev/null | head -2
