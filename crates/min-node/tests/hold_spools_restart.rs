@@ -123,6 +123,28 @@ async fn spawn_bob(
     me: PrivateIdentity,
     my_dest: Destination,
 ) -> Bob {
+    spawn_bob_on(server, Store::open(db, None).unwrap(), me, my_dest).await
+}
+
+/// TASK-542: the DEK of Bob's store in the locked scenes.
+const DEK: [u8; 32] = [0x42; 32];
+
+/// TASK-542: Bob's store under [`DEK`], locked before the node gets it: an
+/// app the system started in the background, with no DEK in memory.
+fn locked_store(db: std::path::PathBuf) -> Store {
+    let mut store = Store::open(db, Some(DEK)).unwrap();
+    store.lock();
+    store
+}
+
+/// [`spawn_bob`] on a store already opened, so a scene can hand it a
+/// locked one.
+async fn spawn_bob_on(
+    server: min_transport::ServerHandle,
+    store: Store,
+    me: PrivateIdentity,
+    my_dest: Destination,
+) -> Bob {
     let cancel = CancellationToken::new();
     let (ev_tx, ev_rx) = mpsc::channel::<NodeEvent>(256);
     let (cmd_tx, cmd_rx) = mpsc::channel::<NodeCommand>(16);
@@ -135,7 +157,7 @@ async fn spawn_bob(
         me,
         my_lxmf_dest: my_dest,
         my_propagation_dest: None,
-        store: Store::open(db, None).unwrap(),
+        store,
         seconds: 0,
         config: fast_announce(),
         events_tx: Some(EventSink::test(ev_tx).with_metrics(metrics.clone())),
@@ -182,11 +204,23 @@ async fn spawn_alice(
     tokio::spawn(async move { node_loop(ta, ctx).await })
 }
 
+/// TASK-542: when Bob's store is locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BobLock {
+    /// No DEK at all, as before.
+    Never,
+    /// Locked in both of his lives: the send is held under the lock.
+    Always,
+    /// Unlocked while the send is held, locked by `DekLock` right after,
+    /// and locked in his second life.
+    AfterHold,
+}
+
 /// `restart = true` — Bob restarts between holding and Alice's arrival.
 ///
 /// Returns the `opportunistic_released` of the Bob node that SURVIVED to
 /// binding: in the restart arm this is the second start.
-async fn run_scene(tag: &str, restart: bool) -> u64 {
+async fn run_scene(tag: &str, restart: bool, lock: BobLock) -> u64 {
     let alice_lxmf =
         Destination::single_input(&ident(tag, 1).public(), "lxmf", &["delivery"]).unwrap();
     let bob_lxmf =
@@ -203,7 +237,12 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
     // irrelevant to the scene: it is about whether the restart kept the queue in Store, and
     // Alice, in real life, finds the node again.
     let mut bob_addr = server.local_addr.to_string();
-    let mut bob_node = spawn_bob(server, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
+    let first_store = match lock {
+        BobLock::Never => Store::open(&bob_db, None).unwrap(),
+        BobLock::Always => locked_store(bob_db.clone()),
+        BobLock::AfterHold => Store::open(&bob_db, Some(DEK)).unwrap(),
+    };
+    let mut bob_node = spawn_bob_on(server, first_store, ident(tag, 2), bob_lxmf.clone()).await;
 
     // --- Alice shows up and leaves ---
     //
@@ -237,6 +276,14 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
         .await
         .expect("CreateGroup delivered");
     tokio::time::sleep(HOLD_WINDOW).await;
+    if lock == BobLock::AfterHold {
+        bob_node
+            .commands
+            .send(NodeCommand::DekLock)
+            .await
+            .expect("DekLock delivered");
+        tokio::time::sleep(HOLD_WINDOW).await;
+    }
 
     // --- Restart arm: kill Bob and bring him up on the SAME Store ---
     if restart {
@@ -246,7 +293,11 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
         // address, otherwise Alice's client would never connect a second time.
         let server2 = serve("127.0.0.1:0", None).await.expect("re-bind bob");
         bob_addr = server2.local_addr.to_string();
-        bob_node = spawn_bob(server2, bob_db.clone(), ident(tag, 2), bob_lxmf.clone()).await;
+        let second_store = match lock {
+            BobLock::Never => Store::open(&bob_db, None).unwrap(),
+            BobLock::Always | BobLock::AfterHold => locked_store(bob_db.clone()),
+        };
+        bob_node = spawn_bob_on(server2, second_store, ident(tag, 2), bob_lxmf.clone()).await;
     }
 
     // --- Alice returns: now the bundle is available to ask someone ---
@@ -282,7 +333,7 @@ async fn run_scene(tag: &str, restart: bool) -> u64 {
 /// arm cannot be told apart from 'the scene does not work'.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn released_without_restart_outgoing() {
-    let released = run_scene("no-restart", false).await;
+    let released = run_scene("no-restart", false, BobLock::Never).await;
     assert!(
         released > 0,
         "control arm: the held item must be released after binding, \
@@ -294,10 +345,52 @@ async fn released_without_restart_outgoing() {
 /// between holding and binding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn survives_restart_outgoing() {
-    let released = run_scene("restart", true).await;
+    let released = run_scene("restart", true, BobLock::Never).await;
     assert!(
         released > 0,
         "the held send did not survive a node restart: \
+         opportunistic_released = {released} on the restarted Bob"
+    );
+}
+
+/// TASK-542, control: Bob's store is locked, he does not restart, and the
+/// held send leaves once Alice is bound. Without this arm a zero in the
+/// next one would also read as "a locked node cannot bind at all".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_send_is_released_under_lock() {
+    let released = run_scene("locked-no-restart", false, BobLock::Always).await;
+    assert!(
+        released > 0,
+        "control arm: the held send must leave a locked node after binding, \
+         got opportunistic_released = {released}"
+    );
+}
+
+/// TASK-542 (class A5-HOLD): a send held while the store is locked has no
+/// DEK to seal its mirror with, and it used to live in memory only, so a
+/// restart under the lock before the peer was bound lost it. The mirror
+/// row is sealed to the node's own identity instead, and the restarted,
+/// still locked node releases it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_send_survives_a_restart_under_lock() {
+    let released = run_scene("locked-restart", true, BobLock::Always).await;
+    assert!(
+        released > 0,
+        "the send held under the lock did not survive a restart under the lock: \
+         opportunistic_released = {released} on the restarted Bob"
+    );
+}
+
+/// TASK-542, the same class from the other side: the send is held while the
+/// store is unlocked, its mirror row is under the DEK, and the lock comes
+/// before the restart. A locked store opens no DEK row, so the lock reseals
+/// the mirror to the identity, and the restarted, locked node releases it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_held_before_the_lock_survives_a_restart_under_lock() {
+    let released = run_scene("lock-after-hold-restart", true, BobLock::AfterHold).await;
+    assert!(
+        released > 0,
+        "the send held before the lock did not survive a restart under the lock: \
          opportunistic_released = {released} on the restarted Bob"
     );
 }

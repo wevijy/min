@@ -1,0 +1,13 @@
+-- TASK-542 (class A5-HOLD): a send held while the store is locked has no
+-- DEK to seal its mirror row with, so the row was not written and a
+-- restart under the lock lost the send. Such a row now holds the wire
+-- sealed to the node's own identity (the hybrid offline envelope of the
+-- inbound spool, `min-node::spool`), opaque to the store; this flag says
+-- which seal a row carries: 0 = `seal_col` under the DEK, 1 = to the
+-- identity.
+--
+-- Rows sealed to the identity live only while the store is locked: the
+-- node reseals them under the DEK where the store is unlocked (its start,
+-- the unlock), and at the lock reseals the DEK rows to the identity, so a
+-- locked restart opens every row it finds.
+ALTER TABLE blocked_sends_spool ADD COLUMN sealed_to_self INTEGER NOT NULL DEFAULT 0;

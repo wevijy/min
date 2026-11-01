@@ -233,8 +233,8 @@ fn distinct_message_after_replay_still_delivered() {
 /// TASK-224: the nonce cache lives `NonceCache::DEFAULT_TTL_MS` (1 hour); a
 /// replay past it used to pass again. The pair's own record of what it
 /// opened (`pair_seen`) lives as long as the pair and holds it.
-#[test]
-fn replay_beyond_cache_ttl_does_not_resurrect() {
+#[tokio::test(start_paused = true)]
+async fn replay_beyond_cache_ttl_does_not_resurrect() {
     let mut sc = scene();
     let mut tracker = NonceTracker::new();
     let pkt = sc.packet(b"once delivered", 1700.0);
@@ -282,8 +282,8 @@ fn replay_beyond_cache_ttl_does_not_resurrect() {
 /// 32-byte HMAC tag of the Token, and where it came from does not matter to the cache.
 /// 10k real deliveries would cost 10k hybrid encryptions for exactly the same
 /// state.
-#[test]
-fn replay_beyond_cache_capacity_does_not_resurrect() {
+#[tokio::test(start_paused = true)]
+async fn replay_beyond_cache_capacity_does_not_resurrect() {
     let mut sc = scene();
     let mut tracker = NonceTracker::new();
     let pkt = sc.packet(b"once delivered", 1700.0);

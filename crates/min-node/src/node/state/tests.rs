@@ -39,8 +39,8 @@ fn the_start_window_draw_follows_the_seed_and_spreads_over_the_window() {
 
 /// TASK-379: messages composed within one millisecond get distinct wire
 /// timestamps, and the stamp rejoins the clock once the clock is ahead.
-#[test]
-fn wire_timestamps_never_repeat_within_a_millisecond() {
+#[tokio::test(start_paused = true)]
+async fn wire_timestamps_never_repeat_within_a_millisecond() {
     let clock = Clock::virtual_paused(1_700_000_000_000);
     let mut wire = WireClock::default();
     let burst: Vec<f64> = (0..3).map(|_| wire.next(clock)).collect();
@@ -54,8 +54,8 @@ fn wire_timestamps_never_repeat_within_a_millisecond() {
 }
 
 /// TASK-379 class: group stamps share the wire clock, in milliseconds.
-#[test]
-fn group_stamps_never_repeat_within_a_millisecond() {
+#[tokio::test(start_paused = true)]
+async fn group_stamps_never_repeat_within_a_millisecond() {
     let clock = Clock::virtual_paused(1_700_000_000_000);
     let mut wire = WireClock::default();
     let burst: Vec<i64> = (0..3).map(|_| wire.next_ms(clock)).collect();

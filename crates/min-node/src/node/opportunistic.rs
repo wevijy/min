@@ -102,11 +102,12 @@ pub(super) async fn send_opportunistic<T: Transport>(
         // mirror
         // error does NOT drop the send: the working set is still in RAM, only durability is lost,
         // but
-        // one must not stay silent about it: a locked Store honestly returns `Locked` here.
-        if let Err(e) = store.blocked_send_push(&dest_hash, signed_lxmf, now_ms) {
+        // one must not stay silent about it. TASK-542: a locked Store has no DEK, so there the
+        // row is sealed to our own identity instead (`mirror_held_send`).
+        if let Err(error) = mirror_held_send(me, store, &dest_hash, signed_lxmf, now_ms) {
             tracing::warn!(
                 dest_hash = %hex::encode(dest_hash),
-                error = %e,
+                error = %error,
                 "A5-HOLD: held send not written to the durable mirror — survives the hold, but \
                     not a restart"
             );

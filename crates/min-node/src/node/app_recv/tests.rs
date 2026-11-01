@@ -84,8 +84,8 @@ fn theirs_reaction(store: &min_store::Store, mine: bool) -> Option<String> {
 /// it comes first, and a reaction sent after a removal stays when the
 /// removal comes late. A late, older one tells the UI nothing either: the
 /// UI shows what the event says until the history reloads.
-#[test]
-fn a_late_reaction_does_not_override_a_newer_one() {
+#[tokio::test(start_paused = true)]
+async fn a_late_reaction_does_not_override_a_newer_one() {
     let me = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let peer = delivery_hash(&alice);
@@ -137,8 +137,8 @@ fn a_late_reaction_does_not_override_a_newer_one() {
 /// message of the chat carries changes no row, and the UI's own lookup
 /// finds nothing for it either: it tells the UI nothing. The live control
 /// is the same reaction once the message exists.
-#[test]
-fn a_reaction_to_an_unknown_message_emits_nothing() {
+#[tokio::test(start_paused = true)]
+async fn a_reaction_to_an_unknown_message_emits_nothing() {
     let me = PrivateIdentity::generate();
     let alice = PrivateIdentity::generate();
     let peer = delivery_hash(&alice);
@@ -167,5 +167,102 @@ fn a_reaction_to_an_unknown_message_emits_nothing() {
         vec![(false, 0), (true, 1)],
         "(target exists, ReactionApplied events): an unknown target tells \
          nothing, a known one tells once"
+    );
+}
+
+/// What the receive path tells the UI for one LXMF meta message.
+fn told_for(
+    store: &min_store::Store,
+    me: &PrivateIdentity,
+    lxmf: crate::events::LxmfOutcome,
+) -> Vec<NodeEvent> {
+    let (tx, mut rx) = mpsc::channel::<NodeEvent>(8);
+    let sink = Some(EventSink::test(tx));
+    emit_lxmf_or_apply_receipt(
+        Clock::virtual_paused(2_000_000_000_000),
+        &sink,
+        store,
+        me,
+        lxmf,
+    );
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+/// TASK-541: the read receipt of `author` with the cursor `read_to`, as the
+/// receive path takes it.
+fn read_receipt(author: &PrivateIdentity, read_to: f64) -> crate::events::LxmfOutcome {
+    let wire = min_lxmf::build_read_receipt(author, [0x09; ADDRESS_LEN], MSG_TS + 30.0, read_to);
+    let parsed = min_lxmf::parse(&wire).expect("parse read receipt");
+    crate::events::LxmfOutcome::from_parsed(parsed, true)
+}
+
+/// TASK-541: the reliable lane is unbounded, so the number of events in it
+/// must not be one a foreign node chooses (TASK-532). A read receipt that
+/// marks no row — none of ours is under its cursor, or all are read
+/// already — changes nothing the UI shows, and the UI drops a 0 anyway:
+/// it tells the UI nothing. The live control is the first receipt over our
+/// message, which marks it and is told once.
+#[tokio::test(start_paused = true)]
+async fn a_read_receipt_for_nothing_emits_nothing() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let peer = delivery_hash(&alice);
+    let counts = |told: Vec<NodeEvent>| -> Vec<u64> {
+        told.into_iter()
+            .filter_map(|ev| match ev {
+                NodeEvent::ReadReceiptApplied { count, .. } => Some(count),
+                _ => None,
+            })
+            .collect()
+    };
+    let store = min_store::Store::open_in_memory().unwrap();
+    let no_target = counts(told_for(&store, &me, read_receipt(&alice, MSG_TS)));
+    target_row(&store, peer, true);
+    let first = counts(told_for(&store, &me, read_receipt(&alice, MSG_TS)));
+    let again = counts(told_for(&store, &me, read_receipt(&alice, MSG_TS)));
+    assert_eq!(
+        (no_target, first, again),
+        (vec![], vec![1], vec![]),
+        "(no message under the cursor, the first receipt, the same receipt \
+         again): only the receipt that marks a row is told"
+    );
+}
+
+/// TASK-541: an incoming edit that changes no row tells the UI nothing.
+/// Its 0 meant one of three things (`Store::inbox_set_edit`): the message
+/// is here and the edit is older than the one applied, or the message is
+/// deleted, or it is not here yet and the edit is held for it — and a held
+/// edit is announced with its message (`applied_edit_event`, count 1;
+/// `an_edit_before_its_message_shows_when_it_comes`). None needs the 0 now,
+/// and the UI drops it. The live control is the newer edit, told once.
+#[tokio::test(start_paused = true)]
+async fn an_edit_that_changes_nothing_emits_nothing() {
+    let me = PrivateIdentity::generate();
+    let alice = PrivateIdentity::generate();
+    let peer = delivery_hash(&alice);
+    let edit = |stamp: f64, text: &str| {
+        let wire = min_lxmf::build_edit_message(&alice, [0x09; ADDRESS_LEN], stamp, MSG_TS, text);
+        let parsed = min_lxmf::parse(&wire).expect("parse edit");
+        crate::events::LxmfOutcome::from_parsed(parsed, true)
+    };
+    let counts = |told: Vec<NodeEvent>| -> Vec<u64> {
+        told.into_iter()
+            .filter_map(|ev| match ev {
+                NodeEvent::EditApplied { count, .. } => Some(count),
+                _ => None,
+            })
+            .collect()
+    };
+    let held_store = min_store::Store::open_in_memory().unwrap();
+    let held = counts(told_for(&held_store, &me, edit(MSG_TS + 10.0, "held")));
+    let store = min_store::Store::open_in_memory().unwrap();
+    target_row(&store, peer, false);
+    let newer = counts(told_for(&store, &me, edit(MSG_TS + 10.0, "newer")));
+    let older = counts(told_for(&store, &me, edit(MSG_TS + 5.0, "older")));
+    assert_eq!(
+        (held, newer, older),
+        (vec![], vec![1], vec![]),
+        "(an edit held for its message, a newer edit, an older one after \
+         it): only the edit that changes the row is told"
     );
 }

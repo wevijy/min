@@ -192,7 +192,8 @@ pub enum NodeEvent {
     /// MSGR-EDITDEL B3: an incoming edit was applied to an inbox row (the peer
     /// edited its previously sent message). The UI updates the text
     /// in the Bubble and draws an '(edited)' label. `count` = the number of updated
-    /// rows (0 = target_ts not found / LWW rejected / deleted state).
+    /// rows, never 0: an edit that changed no row (older than the applied one,
+    /// deleted message, or held until its message comes) is not told (TASK-541).
     /// An unverified edit is rejected at `LxmfOutcome::from_parsed`
     /// (this event is emitted only after sender verification).
     EditApplied {
@@ -432,8 +433,8 @@ pub enum NodeEvent {
     },
     /// MSGR-READ: an incoming read receipt was applied — the UI should mark the
     /// outbox messages to `peer_hash` with `lxmf_timestamp_f64 <= read_to_f64`
-    /// as read (✓✓ blue). `count` = the number of marked rows
-    /// (0 = idempotent re-mark / no matches).
+    /// as read (✓✓ blue). `count` = the number of marked rows, never 0: a
+    /// receipt that marked none (re-mark or no match) is not told (TASK-541).
     ReadReceiptApplied {
         /// The peer that read our messages.
         peer_hash: [u8; ADDRESS_LEN],

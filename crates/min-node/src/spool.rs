@@ -114,6 +114,9 @@ const SPOOL_META_VER: u8 = 0x4D;
 /// TASK-484: the tag of a file key copy ('K'); never a spool row, but kept
 /// apart from the row tags all the same.
 const SPOOL_FILE_KEY_VER: u8 = 0x4B;
+/// TASK-542: the tag of a held send's mirror row sealed to self ('H');
+/// never a spool row either.
+const SPOOL_HELD_SEND_VER: u8 = 0x48;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -603,6 +606,48 @@ pub fn unseal_file_key(
     Ok(out)
 }
 
+/// TASK-542: seal the wire of a send held for `dest` to this node's own
+/// epoch 0, like a spool row, so its mirror row is written while the store
+/// is locked and opens after a locked restart. Not a spool row: it lives in
+/// `blocked_sends_spool`. The plaintext names the peer, so a row moved to
+/// another peer's queue does not open there:
+/// `SPOOL_HELD_SEND_VER | dest | wire`.
+pub fn seal_held_send_to_self(
+    me: &PrivateIdentity,
+    dest: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    let mut plain = Zeroizing::new(Vec::with_capacity(1 + ADDRESS_LEN + wire.len()));
+    plain.push(SPOOL_HELD_SEND_VER);
+    plain.extend_from_slice(dest);
+    plain.extend_from_slice(wire);
+    seal_encoded_to_self(me, &plain)
+}
+
+/// TASK-542: open a row [`seal_held_send_to_self`] made for `dest`.
+pub fn unseal_held_send(
+    me: &PrivateIdentity,
+    dest: &[u8; ADDRESS_LEN],
+    sealed: &[u8],
+) -> Result<Vec<u8>, SpoolError> {
+    let (mlkem_dk, _) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+    let (_, plain) = open_offline_envelope(me, &mlkem_dk, sealed).map_err(SpoolError::Decrypt)?;
+    let plain = Zeroizing::new(plain);
+    let Some((&ver, rest)) = plain.split_first() else {
+        return Err(SpoolError::BadRecord("held send row empty"));
+    };
+    if ver != SPOOL_HELD_SEND_VER {
+        return Err(SpoolError::BadVersion(ver));
+    }
+    let Some((named, wire)) = rest.split_at_checked(ADDRESS_LEN) else {
+        return Err(SpoolError::BadRecord("held send row truncated"));
+    };
+    if named != dest {
+        return Err(SpoolError::BadRecord("held send row names another peer"));
+    }
+    Ok(wire.to_vec())
+}
+
 fn put_opt_blob(out: &mut Vec<u8>, blob: Option<&[u8]>) {
     match blob {
         Some(b) => {
@@ -828,6 +873,33 @@ mod tests {
         assert!(
             unseal(&me, &sealed).is_err(),
             "not a spool row: the drain does not take it"
+        );
+    }
+
+    /// TASK-542: a held send's row opens only for its peer, with our identity,
+    /// and is no spool row and no file key copy.
+    #[test]
+    fn a_held_send_row_opens_only_for_its_peer() {
+        let me = PrivateIdentity::generate();
+        let dest = [0x3C; ADDRESS_LEN];
+        let sealed = seal_held_send_to_self(&me, &dest, b"signed lxmf").unwrap();
+        assert_eq!(
+            unseal_held_send(&me, &dest, &sealed).unwrap(),
+            b"signed lxmf"
+        );
+        assert!(matches!(
+            unseal_held_send(&me, &[0x4D; ADDRESS_LEN], &sealed),
+            Err(SpoolError::BadRecord(_))
+        ));
+        let other = PrivateIdentity::generate();
+        assert!(matches!(
+            unseal_held_send(&other, &dest, &sealed),
+            Err(SpoolError::Decrypt(_))
+        ));
+        assert!(unseal(&me, &sealed).is_err(), "not a spool row");
+        assert!(
+            unseal_file_key(&me, &[0x1D; FILE_ID_LEN], &sealed).is_err(),
+            "not a file key copy"
         );
     }
 

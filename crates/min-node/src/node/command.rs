@@ -565,6 +565,8 @@ pub(super) async fn on_command<T: Transport>(
             // TASK-484: the DEK opens the file keys again; the copies the
             // lock left for the pulls go.
             super::file_pull::erase_key_copies(state, "unlock");
+            // TASK-542: the held-sends mirror goes back under the DEK.
+            super::seal_held_mirror_under_dek(me, &state.store, "unlock");
             // TASK-417: the unlock erased the pending tombstones; the
             // requests a locked store could not queue go now.
             super::delete::send_delete_requests(clock, me, transport, events_tx, state).await;
@@ -742,6 +744,9 @@ pub(super) async fn handle_command<T: Transport>(
             // TASK-484: the pulls keep their file keys sealed to the identity
             // first, while the DEK still opens them.
             super::file_pull::seal_key_copies(me, state);
+            // TASK-542: so does the held-sends mirror, so a restart under
+            // the lock opens it.
+            super::seal_held_mirror_to_self(me, &state.store);
             state.store.lock();
             info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
         }

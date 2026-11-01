@@ -633,11 +633,85 @@ pub(super) async fn drive_held_inbound<T: Transport>(
     }
 }
 
+/// TASK-542: write the durable mirror row of a send held for `dest`. An
+/// unlocked store seals it under the DEK; a locked one has none, and the row
+/// is sealed to our own identity (`spool::seal_held_send_to_self`), so a
+/// restart under the lock still finds the send.
+pub(super) fn mirror_held_send(
+    me: &PrivateIdentity,
+    store: &min_store::Store,
+    dest: &[u8; ADDRESS_LEN],
+    wire: &[u8],
+    now_ms: i64,
+) -> Result<(), String> {
+    if !store.is_locked() {
+        return store
+            .blocked_send_push(dest, wire, now_ms)
+            .map_err(|e| e.to_string());
+    }
+    let sealed = crate::spool::seal_held_send_to_self(me, dest, wire).map_err(|e| e.to_string())?;
+    store
+        .blocked_send_push_sealed_to_self(dest, &sealed, now_ms)
+        .map_err(|e| e.to_string())
+}
+
+/// TASK-542: at the lock, while the DEK still opens them, the mirror rows
+/// are resealed to our identity, so a restart under the lock opens them.
+pub(super) fn seal_held_mirror_to_self(me: &PrivateIdentity, store: &min_store::Store) {
+    let sealed = store.blocked_send_seal_to_self(|dest, wire| {
+        crate::spool::seal_held_send_to_self(me, dest, wire)
+            .inspect_err(|e| warn!(error = %e, "TASK-542: held send not sealed to self"))
+            .ok()
+    });
+    match sealed {
+        Ok(0) => {}
+        Ok(n) => info!(n, "TASK-542: held-sends mirror sealed to self at the lock"),
+        Err(e) => warn!(
+            error = %e,
+            "TASK-542: held-sends mirror not sealed to self — a restart under the lock skips it"
+        ),
+    }
+}
+
+/// TASK-542: where the store is unlocked (the node's start, the unlock), the
+/// rows sealed to our identity go back under the DEK: they are needed only
+/// while the store is locked.
+pub(super) fn seal_held_mirror_under_dek(
+    me: &PrivateIdentity,
+    store: &min_store::Store,
+    why: &'static str,
+) {
+    let resealed =
+        store.blocked_send_seal_under_dek(|dest, sealed| open_held_row(me, dest, sealed));
+    match resealed {
+        Ok(0) => {}
+        Ok(n) => info!(n, why, "TASK-542: held-sends mirror resealed under the DEK"),
+        Err(e) => warn!(
+            error = %e,
+            why,
+            "TASK-542: held-sends mirror not resealed under the DEK — the next unlock tries again"
+        ),
+    }
+}
+
+/// TASK-542: open a mirror row sealed to our identity; one that does not
+/// open is skipped, as a DEK row that does not decrypt.
+pub(super) fn open_held_row(
+    me: &PrivateIdentity,
+    dest: &[u8; ADDRESS_LEN],
+    sealed: &[u8],
+) -> Option<Vec<u8>> {
+    crate::spool::unseal_held_send(me, dest, sealed)
+        .inspect_err(|e| warn!(dest = %hex::encode(dest), error = %e, "TASK-542: held send row does not open"))
+        .ok()
+}
+
 /// `A5-HOLD-NOT-DURABLE-ACROSS-RESTART`: raises the held queues of `node_loop`
 /// (outgoing `blocked_sends`, incoming `awaiting_sender_bundle`) from their
 /// durable mirror, under the same caps as on receipt.
 pub(super) fn restore_held_queues(
     clock: Clock,
+    me: &PrivateIdentity,
     store: &min_store::Store,
     events_tx: &Option<EventSink>,
     blocked_sends: &mut HashMap<[u8; ADDRESS_LEN], Vec<Vec<u8>>>,
@@ -660,7 +734,8 @@ pub(super) fn restore_held_queues(
     // stale) or get its full lifetime again (`HeldInbound`).
     let restore_now = tokio::time::Instant::now();
     let restore_now_ms = clock.unix_ms_i64();
-    match store.blocked_send_load_all() {
+    // TASK-542: a row sealed to our identity opens locked too.
+    match store.blocked_send_load_all_with(|dest, sealed| open_held_row(me, dest, sealed)) {
         Ok(spooled) => {
             let mut wires = 0usize;
             let mut refused = 0usize;

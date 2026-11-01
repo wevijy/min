@@ -91,8 +91,8 @@ impl Scene {
     }
 }
 
-#[test]
-fn a_duplicate_on_a_locked_store_is_proved_not_spooled_nor_notified() {
+#[tokio::test(start_paused = true)]
+async fn a_duplicate_on_a_locked_store_is_proved_not_spooled_nor_notified() {
     type Take = fn(&Scene, &[u8]) -> Seen;
     let paths: [(&str, Take); 2] = [
         ("single packet", Scene::single),
