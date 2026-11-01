@@ -20,10 +20,10 @@ class TimberTemplatePolicyTest {
 
     /** Calls whose message is a string template, by file. */
     private val known = mapOf(
-        // `gid.take(8)`: a hex prefix, which the scrub turns into a pseudonym.
         // TASK-464: `ev.command.javaClass.simpleName`, a UniFFI class name
-        // (code, kept from R8 by the `uniffi.**` rule).
-        "service/NodeViewModel.kt" to 2,
+        // (code, kept from R8 by the `uniffi.**` rule). TASK-528: the group
+        // history's `gid.take(8)` became an argument.
+        "service/NodeViewModel.kt" to 1,
     )
 
     private val head = Regex("""\bTimber\.(i|w|e|wtf)\(""")

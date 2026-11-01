@@ -545,14 +545,11 @@ class NodeViewModel(app: Application) : AndroidViewModel(app) {
         if (gids.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val nodeApi = getApplication<MinApp>().nodeRepository
+            val loaded = loadGroupsOnceUnlocked(gids, getApplication<MinApp>()::awaitDekUnlock) { gid ->
+                nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
+            }
             val per: MutableMap<String, List<GroupMsg>> = mutableMapOf()
-            for (gid in gids) {
-                val items = runCatching {
-                    nodeApi.groupHistory(identity, gid, HISTORY_LIMIT)
-                }.onFailure {
-                    Timber.w(it, "groupHistory load failed for gid=${gid.take(8)}")
-                }.getOrNull() ?: continue
-                if (items.isEmpty()) continue
+            for ((gid, items) in loaded) {
                 per[gid] = items.mapIndexed { idx, it ->
                     GroupMsg(
                         id = if (it.mine) "gtx-hist-${it.tsMs}-$idx"
@@ -1131,6 +1128,35 @@ internal suspend fun <T> loadOnceUnlocked(
     }
     return null
 }
+
+/**
+ * TASK-528: the group history read of a fresh VM, in the same window as
+ * [loadOnceUnlocked]: every group read `DekLocked`, was skipped, and the
+ * groups stayed empty. A `DekLocked` on any group waits for the unlock and
+ * reads all groups again, under one budget of [attempts]; any other failure
+ * skips its group only. Groups with no rows are left out.
+ */
+internal suspend fun <T> loadGroupsOnceUnlocked(
+    gids: List<String>,
+    awaitUnlock: suspend () -> Unit,
+    attempts: Int = UNLOCK_READ_ATTEMPTS,
+    retryDelayMs: Long = UNLOCK_RETRY_MS,
+    load: suspend (gid: String) -> List<T>,
+): Map<String, List<T>> = loadOnceUnlocked(awaitUnlock, attempts, retryDelayMs, label = "groupHistory") {
+    gids.associateWith { gid ->
+        try {
+            load(gid)
+        } catch (e: FfiException.DekLocked) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // An argument, not a string template: `DiagTree` hides it (TASK-361).
+            Timber.w(e, "groupHistory load failed for gid=%s", gid.take(8))
+            emptyList()
+        }
+    }.filterValues { it.isNotEmpty() }
+}.orEmpty()
 
 /** TASK-503 (2): reads of [loadOnceUnlocked]; with [UNLOCK_RETRY_MS], about 3 s. */
 private const val UNLOCK_READ_ATTEMPTS = 10
