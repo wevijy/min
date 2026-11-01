@@ -1184,6 +1184,7 @@ fn event_band(ev: &NodeEvent) -> (Band, &'static str) {
         NodeEvent::ChannelPostReceived { .. } => (Band::Droppable, "ChannelPostReceived"),
         NodeEvent::EditApplied { .. } => (Band::Droppable, "EditApplied"),
         NodeEvent::DeleteApplied { .. } => (Band::Droppable, "DeleteApplied"),
+        NodeEvent::MessageExpired { .. } => (Band::Droppable, "MessageExpired"),
         NodeEvent::PeerConnected { .. } => (Band::Droppable, "PeerConnected"),
         NodeEvent::PeerDisconnected { .. } => (Band::Droppable, "PeerDisconnected"),
         NodeEvent::LinkEstablished { .. } => (Band::Droppable, "LinkEstablished"),

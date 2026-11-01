@@ -758,10 +758,9 @@ class MinService : Service() {
                 MissedSource.keyFor(ev, contacts::isMuted, contacts::isBlocked, chatMutes::isMuted)
                     ?.let { notifyMissed(it, ev) }
             }
-            // TASK-505: a message erased "for everyone" leaves the notification too.
-            if (ev is NodeEvent.DeleteApplied) {
-                MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
-            }
+            // TASK-505: a message erased "for everyone" leaves the notification too;
+            // TASK-520: so does one its disappearing timer erased.
+            MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
             updateNotification()
             eventFanout.emit(ev)
         }

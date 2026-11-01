@@ -121,6 +121,29 @@ class MissedTrackerTest {
         assertTrue("nothing left to notify", t.snapshot().isEmpty())
     }
 
+    /**
+     * TASK-520: a disappearing message ran out its timer while Min was in the
+     * background; the core erased it and said so, and the notification lets
+     * go of its text and its count, as for a delete.
+     */
+    @Test
+    fun an_expired_message_leaves_the_notification() {
+        val t = MissedTracker()
+        t.record("alice", MissedPreview.Text("older"), messageTs = 1.0)
+        t.record("alice", MissedPreview.Text("vanishing"), messageTs = 2.0)
+        val expired = NodeEvent.MessageExpired(peerHashHex = "alice", targetTsF64 = 2.0)
+        val target = MissedSource.deletedOf(expired)
+        assertEquals("execution proof: the expiry names the message", "alice" to 2.0, target)
+        assertTrue(t.forget(target!!.first, target.second))
+        val chat = t.snapshot().single()
+        assertEquals("one message left", 1, chat.count)
+        assertFalse("no expired text in the notification", chat.preview.toString().contains("vanishing"))
+        assertNull(
+            "control: an event that erases nothing names nothing",
+            MissedSource.deletedOf(NodeEvent.TypingReceived("alice")),
+        )
+    }
+
     /** TASK-505: our own message erased by the peer was never a missed one. */
     @Test
     fun a_delete_of_our_own_message_names_nothing() {

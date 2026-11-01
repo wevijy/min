@@ -855,6 +855,14 @@ pub enum NodeEvent {
         /// The message was ours (sent to the peer), not the peer's.
         mine: bool,
     },
+    /// TASK-520: the timer erased a received disappearing message.
+    // The notification drops its text, as for `DeleteApplied` (TASK-505).
+    MessageExpired {
+        /// The sender, LXMF address hex.
+        peer_hash_hex: String,
+        /// LXMF timestamp of the expired message.
+        target_ts_f64: f64,
+    },
     /// MSGR-TYPING: the peer sent a typing marker. The UI shows "X is typing…"
     /// for 8 seconds; each new event extends the timer. Verified-only.
     TypingReceived {

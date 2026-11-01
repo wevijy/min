@@ -18,6 +18,29 @@ use rusqlite::params;
 use crate::{Result, Store};
 
 impl Store {
+    /// TASK-520: the (sender, LXMF stamp) of each received message that
+    /// [`Store::purge_expired`] at `now_ms` would erase, read before the
+    /// sweep so the node can tell the UI which ones went. A row without a
+    /// stamp has nothing the UI could match it by and is left out.
+    pub fn expired_received(&self, now_ms: i64) -> Result<Vec<([u8; ADDRESS_LEN], f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_hash, lxmf_timestamp_f64 FROM inbox \
+             WHERE expires_at_ms IS NOT NULL AND expires_at_ms < ?1 \
+               AND lxmf_timestamp_f64 IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![now_ms], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, f64>(1)?))
+        })?;
+        let mut expired = Vec::new();
+        for row in rows {
+            let (peer, ts) = row?;
+            if let Ok(peer) = <[u8; ADDRESS_LEN]>::try_from(peer.as_slice()) {
+                expired.push((peer, ts));
+            }
+        }
+        Ok(expired)
+    }
+
     /// Delete expired rows (`expires_at_ms` set and `< now_ms`) from
     /// `outbox` and `inbox`. Returns the total number of deleted rows.
     /// Idempotent; `NULL`-TTL rows are left untouched.

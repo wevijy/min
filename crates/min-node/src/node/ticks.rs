@@ -20,10 +20,28 @@ pub(super) fn on_path_gc(clock: Clock, path_ttl: Duration, state: &mut NodeLoopS
 }
 
 /// `ephemeral_tick`: purges expired disappearing messages.
-pub(super) fn on_ephemeral(clock: Clock, state: &mut NodeLoopState) {
-    match state.store.purge_expired(clock.unix_ms_i64()) {
+///
+/// TASK-520: each received one the sweep erased is announced
+/// (`MessageExpired`), so the UI takes its text out of the notification.
+/// The list is read before the sweep and told only once it committed.
+pub(super) fn on_ephemeral(clock: Clock, tx: &Option<EventSink>, state: &mut NodeLoopState) {
+    let now = clock.unix_ms_i64();
+    let expired = state.store.expired_received(now).unwrap_or_else(|e| {
+        warn!(error = %e, "ephemeral: reading the expired messages failed");
+        Vec::new()
+    });
+    match state.store.purge_expired(now) {
         Ok(n) if n > 0 => {
-            tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep")
+            tracing::debug!(purged = n, "MSGR-EPHEMERAL sweep");
+            for (peer_hash, target_ts_f64) in expired {
+                emit(
+                    tx,
+                    NodeEvent::MessageExpired {
+                        peer_hash,
+                        target_ts_f64,
+                    },
+                );
+            }
         }
         Ok(_) => {}
         Err(e) => warn!(error = %e, "ephemeral purge failed"),

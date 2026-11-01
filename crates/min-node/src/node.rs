@@ -1478,7 +1478,7 @@ pub async fn node_loop<T: Transport>(
         }
 
         _ = ephemeral_tick.tick() => {
-            on_ephemeral(clock, &mut state);
+            on_ephemeral(clock, &events_tx, &mut state);
         }
 
         _ = prekey_rotation_tick.tick() => {
