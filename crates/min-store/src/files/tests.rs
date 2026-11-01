@@ -1415,3 +1415,72 @@ fn file_held_answers_for_the_content_here() {
         .unwrap();
     assert!(!store.file_held(&own.file_id).unwrap(), "dropped");
 }
+
+/// TASK-484: a locked store opens no file key, but keeps the copy sealed
+/// to the identity and lets the pull advance; the copy goes when its pull
+/// is done or refused, and every copy goes at the unlock.
+#[test]
+fn a_file_key_copy_opens_under_lock_until_the_pull_ends() {
+    let mut scene = Scene::new("key-copy");
+    let pulls = [0xC1, 0xC2, 0xC3].map(|id| {
+        let held = reference(id, id);
+        scene
+            .store
+            .file_record_reference(&held, "big.bin", "application/octet-stream", NOW)
+            .unwrap();
+        scene
+            .store
+            .file_transfer_offer(&held.file_id, &PEER, None, NOW)
+            .unwrap();
+        held.file_id
+    });
+    let [done, refused, kept] = pulls;
+    for id in &pulls {
+        let copy = [id[0]; 48];
+        assert!(scene.store.file_transfer_key_copy_set(id, &copy).unwrap());
+    }
+    assert!(
+        !scene
+            .store
+            .file_transfer_key_copy_set(&[0xEE; FILE_ID_LEN], &[1; 48])
+            .unwrap(),
+        "no pull, no copy"
+    );
+    scene.store.lock();
+    let store = &scene.store;
+    assert!(matches!(store.file_key(&done), Err(StoreError::Locked)));
+    assert_eq!(
+        store.file_transfer_key_copy(&done).unwrap(),
+        Some(vec![0xC1; 48]),
+        "the copy opens without the DEK"
+    );
+    assert!(store
+        .file_transfer_set(&done, TransferState::Downloading, NOW)
+        .unwrap());
+    assert!(store.file_transfer_advance(&done, 3, NOW).unwrap());
+    assert_eq!(store.file_transfer(&done).unwrap().unwrap().next_segment, 3);
+    assert!(store
+        .file_transfer_set(&done, TransferState::Done, NOW)
+        .unwrap());
+    assert!(store
+        .file_transfer_set(&refused, TransferState::Refused, NOW)
+        .unwrap());
+    assert_eq!(store.file_transfer_key_copy(&done).unwrap(), None, "done");
+    assert_eq!(
+        store.file_transfer_key_copy(&refused).unwrap(),
+        None,
+        "refused"
+    );
+    assert_eq!(
+        store.file_transfer_key_copy(&kept).unwrap(),
+        Some(vec![0xC3; 48]),
+        "a pull that goes on keeps its copy"
+    );
+    assert!(
+        !store.file_transfer_key_copy_set(&done, &[1; 48]).unwrap(),
+        "an ended pull takes no copy"
+    );
+    scene.store.unlock(DEK);
+    assert_eq!(scene.store.file_transfer_key_copies_clear().unwrap(), 1);
+    assert_eq!(scene.store.file_transfer_key_copy(&kept).unwrap(), None);
+}

@@ -361,7 +361,9 @@ pub(super) async fn start_pulls<T: Transport>(
 ) {
     // TASK-483: a locked store cannot open a file key, so a segment pulled
     // now would be dropped and asked for again; the pulls wait for unlock.
-    if state.store.is_locked() {
+    // TASK-484: unless "background delivery" is on and the lock left a key
+    // copy ([`may_run`]).
+    if state.store.is_locked() && !state.device.background_delivery {
         return;
     }
     let now = tokio::time::Instant::now();
@@ -374,6 +376,9 @@ pub(super) async fn start_pulls<T: Transport>(
         }
     };
     for t in pending {
+        if !may_run(&t.file_id, state) {
+            continue;
+        }
         let from_holder = state.file_pulls.from_holder(&t.file_id, t.holder.is_some());
         let held = received_of(&t, t.next_segment);
         match state.file_pulls.start_gate(&t.file_id, from_holder, now) {
@@ -454,6 +459,79 @@ pub(super) async fn start_pulls<T: Transport>(
     }
 }
 
+/// TASK-484: whether the pull of `file_id` may run now. Unlocked, always;
+/// locked, only with "background delivery" on and the key copy the lock
+/// left for it ([`seal_key_copies`]). Otherwise it waits for the unlock.
+fn may_run(file_id: &FileId, state: &NodeLoopState) -> bool {
+    if !state.store.is_locked() {
+        return true;
+    }
+    state.device.background_delivery
+        && matches!(state.store.file_transfer_key_copy(file_id), Ok(Some(_)))
+}
+
+/// TASK-484 (decision 2026-10-27): the store is about to lock. With
+/// "background delivery" on, each pull with work left keeps its file key
+/// sealed to this node's own identity, as the inbound spool seals a
+/// message, so its segments are verified and written under the lock. No
+/// plaintext reaches the disk: the segments stay sealed under the file key.
+/// The unlock clears the copies; a pull that ends clears its own.
+pub(super) fn seal_key_copies(me: &PrivateIdentity, state: &NodeLoopState) {
+    if !state.device.background_delivery || state.store.is_locked() {
+        return;
+    }
+    let pending = match state.store.file_transfers_pending() {
+        Ok(pending) => pending,
+        Err(e) => {
+            warn!(error = %e, "TASK-484: pulls not listed — they wait for unlock");
+            return;
+        }
+    };
+    for t in pending {
+        let sealed = match state.store.file_key(&t.file_id) {
+            Ok(Some(key)) => {
+                crate::spool::seal_file_key_to_self(me, &t.file_id, &key).map_err(|e| e.to_string())
+            }
+            found => Err(format!("file key: {:?}", found.err())),
+        };
+        let kept = sealed.and_then(|sealed| {
+            state
+                .store
+                .file_transfer_key_copy_set(&t.file_id, &sealed)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(error) = kept {
+            warn!(
+                file_id = %hex::encode(t.file_id),
+                error = %error,
+                "TASK-484: no key copy — the pull waits for unlock"
+            );
+        }
+    }
+}
+
+/// The key of the file a pull writes: under the DEK, or, while the store is
+/// locked, from the copy sealed to `me` (TASK-484).
+fn pull_key(
+    me: &PrivateIdentity,
+    file_id: &FileId,
+    state: &NodeLoopState,
+) -> Result<zeroize::Zeroizing<[u8; min_crypto::file_seal::FILE_KEY_LEN]>, String> {
+    if !state.store.is_locked() {
+        return match state.store.file_key(file_id) {
+            Ok(Some(key)) => Ok(key),
+            Ok(None) => Err("no file row".into()),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    let sealed = state
+        .store
+        .file_transfer_key_copy(file_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("store locked and no key copy")?;
+    crate::spool::unseal_file_key(me, file_id, &sealed).map_err(|e| e.to_string())
+}
+
 /// The pull on `link_id` asks for its next segment.
 pub(super) async fn ask_next<T: Transport>(
     link_id: [u8; min_packet::LINK_ID_LEN],
@@ -477,7 +555,7 @@ async fn send_request<T: Transport>(
 ) -> Option<u32> {
     let now = tokio::time::Instant::now();
     let file_id = state.file_pulls.get(&link_id).map(|p| p.file_id)?;
-    if state.store.is_locked() {
+    if !may_run(&file_id, state) {
         info!(
             file_id = %hex::encode(file_id),
             "TASK-483: store locked — the pull waits for unlock"
@@ -631,13 +709,13 @@ pub(super) async fn on_answer<T: Transport>(
     };
     // TASK-483: the key is sealed under the DEK; the segment it cannot open
     // was dropped silently, so a locked store's spinning went unseen.
-    let key = match state.store.file_key(&file_id) {
-        Ok(Some(key)) => key,
-        found => {
+    let key = match pull_key(me, &file_id, state) {
+        Ok(key) => key,
+        Err(error) => {
             warn!(
                 file_id = %hex::encode(file_id),
                 segment,
-                error = ?found.err(),
+                error = %error,
                 "TASK-483: segment dropped — its file key does not open"
             );
             state.file_pulls.end(&link_id, None);

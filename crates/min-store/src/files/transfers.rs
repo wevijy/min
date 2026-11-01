@@ -212,7 +212,8 @@ impl Store {
 
     /// Move the pull of `file_id` to `state`. A finished pull stays
     /// finished. `Ok(false)` when there is no such pull or it is done.
-    /// Done makes a dropped file held again (TASK-338).
+    /// Done makes a dropped file held again (TASK-338). Done or refused
+    /// erases the pull's key copy (TASK-484): nothing is pulled any more.
     pub fn file_transfer_set(
         &self,
         file_id: &[u8; FILE_ID_LEN],
@@ -225,14 +226,17 @@ impl Store {
                 params![&file_id[..]],
             )?;
         }
+        let ended = matches!(state, TransferState::Done | TransferState::Refused);
         let changed = self.conn.execute(
-            "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3 \
+            "UPDATE file_transfers SET state = ?2, updated_at_ms = ?3, \
+             key_copy = CASE WHEN ?5 THEN NULL ELSE key_copy END \
              WHERE file_id = ?1 AND state != ?4",
             params![
                 &file_id[..],
                 state.code(),
                 now_ms,
-                TransferState::Done.code()
+                TransferState::Done.code(),
+                ended
             ],
         )?;
         Ok(changed == 1)
@@ -304,6 +308,50 @@ impl Store {
             params![&file_id[..], now_ms],
         )?;
         Ok(changed == 1)
+    }
+
+    /// TASK-484: keep `sealed`, the pull's file key sealed to the node's own
+    /// identity, so the pull goes on while the store is locked. Opaque to
+    /// the store and written without the DEK, so it works locked too.
+    /// `Ok(false)` when there is no such pull, or it ended.
+    pub fn file_transfer_key_copy_set(
+        &self,
+        file_id: &[u8; FILE_ID_LEN],
+        sealed: &[u8],
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE file_transfers SET key_copy = ?2 WHERE file_id = ?1 AND state NOT IN (?3, ?4)",
+            params![
+                &file_id[..],
+                sealed,
+                TransferState::Done.code(),
+                TransferState::Refused.code()
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// TASK-484: the copy [`Self::file_transfer_key_copy_set`] kept for
+    /// `file_id`; `Ok(None)` when there is none. Works locked.
+    pub fn file_transfer_key_copy(&self, file_id: &[u8; FILE_ID_LEN]) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT key_copy FROM file_transfers WHERE file_id = ?1",
+                params![&file_id[..]],
+                |r| r.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// TASK-484: the store is unlocked, so the DEK opens every file key
+    /// again: every copy goes. The number cleared.
+    pub fn file_transfer_key_copies_clear(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE file_transfers SET key_copy = NULL WHERE key_copy IS NOT NULL",
+            [],
+        )?)
     }
 
     /// Whether this device sent `file_id` to `dest` in a message that is

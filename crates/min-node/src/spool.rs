@@ -83,12 +83,14 @@
 //! 0x4D | received_at(i64 BE,8) | signed_lxmf: u32 BE len + bytes
 //! ```
 
+use min_crypto::file_seal::{FILE_ID_LEN, FILE_KEY_LEN};
 use min_identity::PrivateIdentity;
 use min_identity::ADDRESS_LEN;
 use min_ratchet::offline_envelope::{open_offline_envelope, seal_offline_envelope};
 use min_ratchet::pqxdh::derive_static_mlkem_from_seed;
 use min_ratchet::RatchetError;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 /// The record version written.
 const SPOOL_VER: u8 = 5;
@@ -109,6 +111,9 @@ const STATE_FLAG_PRIOR_UNREAD: u8 = 0b10;
 const SPOOL_PREJOIN_VER: u8 = 0x50;
 /// TASK-498: the tag of a deferred meta message row ('M').
 const SPOOL_META_VER: u8 = 0x4D;
+/// TASK-484: the tag of a file key copy ('K'); never a spool row, but kept
+/// apart from the row tags all the same.
+const SPOOL_FILE_KEY_VER: u8 = 0x4B;
 
 #[derive(Debug, Error)]
 pub enum SpoolError {
@@ -554,6 +559,50 @@ pub fn unseal(me: &PrivateIdentity, sealed: &[u8]) -> Result<SpoolEntry, SpoolEr
     SpoolEntry::decode(&plain)
 }
 
+/// TASK-484: seal the key of the pull of `file_id` to this node's own epoch
+/// 0, like a spool row, so a locked store can verify its segments. Not a
+/// spool row: it lives in `file_transfers.key_copy`. The plaintext names the
+/// file, so a copy moved to another pull's row does not open there:
+/// `SPOOL_FILE_KEY_VER | file_id | key`.
+pub fn seal_file_key_to_self(
+    me: &PrivateIdentity,
+    file_id: &[u8; FILE_ID_LEN],
+    key: &[u8; FILE_KEY_LEN],
+) -> Result<Vec<u8>, SpoolError> {
+    let mut plain = Zeroizing::new(Vec::with_capacity(1 + FILE_ID_LEN + FILE_KEY_LEN));
+    plain.push(SPOOL_FILE_KEY_VER);
+    plain.extend_from_slice(file_id);
+    plain.extend_from_slice(key);
+    seal_encoded_to_self(me, &plain)
+}
+
+/// TASK-484: open a copy [`seal_file_key_to_self`] made for `file_id`.
+pub fn unseal_file_key(
+    me: &PrivateIdentity,
+    file_id: &[u8; FILE_ID_LEN],
+    sealed: &[u8],
+) -> Result<Zeroizing<[u8; FILE_KEY_LEN]>, SpoolError> {
+    let (mlkem_dk, _) = derive_static_mlkem_from_seed(&me.mlkem_derivation_seed());
+    let (_, plain) = open_offline_envelope(me, &mlkem_dk, sealed).map_err(SpoolError::Decrypt)?;
+    let plain = Zeroizing::new(plain);
+    let (Some((&ver, rest)), true) = (
+        plain.split_first(),
+        plain.len() == 1 + FILE_ID_LEN + FILE_KEY_LEN,
+    ) else {
+        return Err(SpoolError::BadRecord("file key copy length"));
+    };
+    if ver != SPOOL_FILE_KEY_VER {
+        return Err(SpoolError::BadVersion(ver));
+    }
+    let (named, key) = rest.split_at(FILE_ID_LEN);
+    if named != file_id {
+        return Err(SpoolError::BadRecord("file key copy names another file"));
+    }
+    let mut out = Zeroizing::new([0u8; FILE_KEY_LEN]);
+    out.copy_from_slice(key);
+    Ok(out)
+}
+
 fn put_opt_blob(out: &mut Vec<u8>, blob: Option<&[u8]>) {
     match blob {
         Some(b) => {
@@ -757,6 +806,29 @@ mod tests {
         );
         let back = unseal(&me, &sealed).unwrap();
         assert_eq!(SpoolEntry::Lxmf(rec), back);
+    }
+
+    /// TASK-484: a file key copy opens with this identity, for its own
+    /// file only, and for no other identity.
+    #[test]
+    fn a_file_key_copy_opens_only_for_its_file() {
+        let me = PrivateIdentity::generate();
+        let (file_id, key) = ([0x1D; FILE_ID_LEN], [0x6B; FILE_KEY_LEN]);
+        let sealed = seal_file_key_to_self(&me, &file_id, &key).unwrap();
+        assert_eq!(*unseal_file_key(&me, &file_id, &sealed).unwrap(), key);
+        assert!(matches!(
+            unseal_file_key(&me, &[0x2E; FILE_ID_LEN], &sealed),
+            Err(SpoolError::BadRecord(_))
+        ));
+        let other = PrivateIdentity::generate();
+        assert!(matches!(
+            unseal_file_key(&other, &file_id, &sealed),
+            Err(SpoolError::Decrypt(_))
+        ));
+        assert!(
+            unseal(&me, &sealed).is_err(),
+            "not a spool row: the drain does not take it"
+        );
     }
 
     fn group_sample() -> GroupSpoolRecord {

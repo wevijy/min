@@ -557,6 +557,11 @@ pub(super) async fn on_command<T: Transport>(
             state.group_registry.persist_prejoin(me, &mut state.store);
             // TASK-261: so does a 1:1 session reached while locked.
             state.ratchet_registry.persist_unsaved(&mut state.store);
+            // TASK-484: the DEK opens the file keys again; the copies the
+            // lock left for the pulls go.
+            if let Err(e) = state.store.file_transfer_key_copies_clear() {
+                warn!(error = %e, "TASK-484: file key copies not cleared");
+            }
             // TASK-417: the unlock erased the pending tombstones; the
             // requests a locked store could not queue go now.
             super::delete::send_delete_requests(clock, me, transport, events_tx, state).await;
@@ -731,6 +736,9 @@ pub(super) async fn handle_command<T: Transport>(
         NodeCommand::DekLock => {
             // SEC-9: APPLOCK lock — zero the DEK in the live Store, so that the
             // reactive path does not write plaintext to disk (Err(Locked) → drop).
+            // TASK-484: the pulls keep their file keys sealed to the identity
+            // first, while the DEK still opens them.
+            super::file_pull::seal_key_copies(me, state);
             state.store.lock();
             info!("SEC-9: Store locked — DEK zeroed, new seal/open will be rejected");
         }

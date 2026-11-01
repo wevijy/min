@@ -1,0 +1,12 @@
+-- TASK-484: a pull goes on while the store is locked, when background
+-- delivery is on. Its segments are verified with the file key, and
+-- `files.file_key` is sealed under the DEK, which a locked store has
+-- dropped. `key_copy` holds the same key sealed to the node's own identity
+-- (the hybrid offline envelope of the inbound spool, `min-node::spool`),
+-- written at the lock and opened by the node with its identity key.
+--
+-- An opaque BLOB the store never opens; NULL = no copy. It lives only while
+-- the pull may need it: the unlock clears every copy, and a pull that ends
+-- (done or refused) clears its own. The row's ON DELETE CASCADE takes it
+-- with its file.
+ALTER TABLE file_transfers ADD COLUMN key_copy BLOB;
