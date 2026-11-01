@@ -165,6 +165,7 @@ class BleRadioManager(
     @SuppressLint("MissingPermission") // hasBlePerms() gates every path.
     override fun start() {
         if (started) return
+        BleRadioHealth.started()
         val ad = adapter
         if (ad == null || !ad.isEnabled) {
             Timber.w("BLE: adapter unavailable/disabled — radio not started")
@@ -191,6 +192,7 @@ class BleRadioManager(
             Timber.i("BLE radio started")
         } else {
             Timber.w("BLE: radio start failed — rolled back")
+            BleRadioHealth.refused()
         }
     }
 
@@ -418,6 +420,7 @@ class BleRadioManager(
         }
         val srv = btManager?.openGattServer(context, gattServerCallback) ?: run {
             Timber.w("BLE: openGattServer returned null")
+            BleRadioHealth.refused()
             return
         }
         val service = BluetoothGattService(
@@ -502,6 +505,7 @@ class BleRadioManager(
     private val advCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
             Timber.w("BLE advertise failed: %d", errorCode)
+            BleRadioHealth.advertiseFailed(errorCode)
         }
     }
 
@@ -998,6 +1002,7 @@ class BleRadioManager(
     private fun startScan(ad: BluetoothAdapter) {
         val sc = ad.bluetoothLeScanner ?: run {
             Timber.w("BLE: scanner unavailable")
+            BleRadioHealth.refused()
             return
         }
         scanner = sc
@@ -1055,6 +1060,7 @@ class BleRadioManager(
 
         override fun onScanFailed(errorCode: Int) {
             Timber.w("BLE scan failed: %d", errorCode)
+            BleRadioHealth.scanFailed(errorCode)
         }
     }
 

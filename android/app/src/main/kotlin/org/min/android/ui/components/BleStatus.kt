@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,10 +35,12 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import org.min.android.MinApp
 import org.min.android.R
 import org.min.android.service.BleBlocker
+import org.min.android.service.BleRadioHealth
 import org.min.android.service.BluetoothStateReceiver
 import org.min.android.service.bleBlocker
 import org.min.android.service.bluetoothEnableRequest
 import org.min.android.service.missingBlePermissions
+import org.min.android.service.withRadioFailure
 import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinPreviewSurface
 import org.min.android.ui.theme.MinPreviews
@@ -53,10 +56,14 @@ import timber.log.Timber
  * TASK-462: also re-read on every adapter state change while the screen is
  * started — Bluetooth switched from the system shade does not pause the
  * activity, and the screen kept saying "on" until the next resume.
+ *
+ * TASK-521: and a radio the system refused ([BleRadioHealth]) is named the
+ * moment its callback says so, after any system cause.
  */
 @Composable
 fun rememberBleBlocker(bleOn: Boolean): BleBlocker? {
     val context = LocalContext.current
+    val radioFailed by BleRadioHealth.failed.collectAsState()
     var blocker by remember { mutableStateOf(if (bleOn) bleBlocker(context) else null) }
     LifecycleResumeEffect(bleOn) {
         blocker = if (bleOn) bleBlocker(context) else null
@@ -73,7 +80,7 @@ fun rememberBleBlocker(bleOn: Boolean): BleBlocker? {
         )
         onStopOrDispose { context.unregisterReceiver(receiver) }
     }
-    return blocker
+    return if (bleOn) withRadioFailure(blocker, radioFailed) else null
 }
 
 /** The text that names [blocker] and what a tap does about it. */
@@ -83,6 +90,7 @@ fun bleBlockerText(blocker: BleBlocker): Int = when (blocker) {
     BleBlocker.ADAPTER_OFF -> R.string.ble_blocker_off
     BleBlocker.NO_PERMISSION -> R.string.ble_blocker_no_permission
     BleBlocker.LOCATION_OFF -> R.string.ble_blocker_location_off
+    BleBlocker.RADIO_FAILED -> R.string.ble_blocker_radio_failed
 }
 
 /**
@@ -110,6 +118,8 @@ fun rememberBleFix(): (BleBlocker) -> Unit {
                 openSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS)
             }
             BleBlocker.LOCATION_OFF -> openSettings(context, Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            // TASK-521: the person switches Bluetooth off and on there.
+            BleBlocker.RADIO_FAILED -> openSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS)
             BleBlocker.NO_ADAPTER -> Unit
         }
     }

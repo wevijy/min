@@ -4,6 +4,8 @@ package org.min.android.service
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.ScanCallback
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +13,9 @@ import android.location.LocationManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * TASK-395: why the BLE radio would not come up, so the screen can say so.
@@ -32,7 +37,54 @@ enum class BleBlocker {
      * Android 11 a BLE scan returns nothing then, every grant in place.
      */
     LOCATION_OFF,
+
+    /**
+     * TASK-521: Bluetooth is on and allowed, but the system refused the
+     * radio — advertising, the scan or the GATT server did not start
+     * ([BleRadioHealth]). Switching Bluetooth off and on usually clears it.
+     */
+    RADIO_FAILED,
 }
+
+/**
+ * TASK-521: whether the system refused the BLE radio since its last start.
+ * [BleRadioManager] only logged these, and the screens said "on, searching"
+ * over a radio that neither advertised nor scanned. Set by the radio's
+ * callbacks, cleared at each start, read by the screens
+ * ([withRadioFailure]).
+ */
+object BleRadioHealth {
+    private val failedFlow = MutableStateFlow(false)
+    val failed: StateFlow<Boolean> = failedFlow.asStateFlow()
+
+    /** A new start: whatever failed before is tried again. */
+    fun started() {
+        failedFlow.value = false
+    }
+
+    /** `AdvertiseCallback.onStartFailure`; advertising already running is no failure. */
+    fun advertiseFailed(errorCode: Int) {
+        if (errorCode != AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) failedFlow.value = true
+    }
+
+    /** `ScanCallback.onScanFailed`; a scan already running is no failure. */
+    fun scanFailed(errorCode: Int) {
+        if (errorCode != ScanCallback.SCAN_FAILED_ALREADY_STARTED) failedFlow.value = true
+    }
+
+    /** No GATT server, no scanner, or a start step threw and was rolled back. */
+    fun refused() {
+        failedFlow.value = true
+    }
+}
+
+/**
+ * TASK-521: [blocker] from the system state, else [BleBlocker.RADIO_FAILED]
+ * when the radio was refused — a system cause is named first, it is the one
+ * the person can fix by its own name.
+ */
+fun withRadioFailure(blocker: BleBlocker?, radioFailed: Boolean): BleBlocker? =
+    blocker ?: BleBlocker.RADIO_FAILED.takeIf { radioFailed }
 
 /**
  * The runtime permissions BLE needs on [sdk]: SCAN, ADVERTISE and CONNECT on

@@ -970,6 +970,7 @@
     <string name="ble_blocker_off">Bluetooth is not running: it is off on this phone. Tap to turn it on.</string>
     <string name="ble_blocker_no_adapter">This phone has no Bluetooth.</string>
     <string name="ble_blocker_location_off">Bluetooth cannot find anyone: location is off on this phone. Tap to turn it on.</string>
+    <string name="ble_blocker_radio_failed">Bluetooth is not running: the phone would not start it. Tap, then switch Bluetooth off and on.</string>
     <string name="nearby_hero_off_title">Search is off</string>
     <!-- TASK-454: the search card with the Wi-Fi and Bluetooth pills. -->
     <string name="nearby_hero_hint_off">Turn on Wi-Fi or Bluetooth so people can find you.</string>
@@ -980,6 +981,7 @@
     <string name="nearby_ble_reason_off">it is off on this phone</string>
     <string name="nearby_ble_reason_location_off">location is off</string>
     <string name="nearby_ble_reason_no_adapter">this phone has none</string>
+    <string name="nearby_ble_reason_radio_failed">the phone would not start it</string>
     <!-- Breaks only before the dot: the state wraps whole, "Bluetooth" / "· not working". -->
     <string name="nearby_pill_separator" translatable="false">" · "</string>
     <string name="nearby_pill_on">on</string>
