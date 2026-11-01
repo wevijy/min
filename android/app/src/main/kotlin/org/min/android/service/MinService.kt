@@ -575,6 +575,8 @@ class MinService : Service() {
         eventsJob = scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
+        // TASK-534: a radio the system refused redraws the shade at once.
+        scope.launch { BleRadioHealth.failed.collect { updateNotification() } }
         registerNetworkChangePush()
         // A protected system broadcast: only the system sends it, so the
         // receiver is exported. Below API 33 NOT_EXPORTED guards it with an
@@ -687,7 +689,7 @@ class MinService : Service() {
             tcp = if (app.tcpOn) app.activeNodes.size else 0,
             up = transportUp,
             radio = bleRadio != null,
-            blocker = bleBlocker(this),
+            blocker = bleBlockerNow(this),
             batteryExempt = isBatteryExempt(this),
             links = peers.flow.value,
         )
@@ -1136,7 +1138,7 @@ class MinService : Service() {
         return ServiceNotice(
             serviceNoticeTitle(this, anyOn),
             serviceNoticeLine(this, anyOn, shadeRefusal, reconnecting, peers.size),
-            shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null),
+            shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlockerNow(this) else null),
         )
     }
 
