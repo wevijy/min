@@ -37,6 +37,10 @@ pub(super) fn emit_lxmf_or_apply_receipt(
         if let Some(read_to_f64) = lxmf.read_to {
             let now = clock.unix_ms_i64();
             match store.outbox_mark_read_to(lxmf.source_hash, read_to_f64, now) {
+                // TASK-541: a receipt that marked no row changes nothing the
+                // UI shows; the reliable lane is unbounded, so a foreign
+                // node must not choose how many of these there are.
+                Ok(0) => debug!("read receipt marked nothing"),
                 Ok(count) => emit(
                     tx,
                     NodeEvent::ReadReceiptApplied {
@@ -62,6 +66,12 @@ pub(super) fn emit_lxmf_or_apply_receipt(
             // TASK-436: the later edit by its own stamp wins; one that
             // came before its message is held for it.
             match store.inbox_set_edit(lxmf.source_hash, e.target_ts, &bytes, lxmf.timestamp, now) {
+                // TASK-541: 0 = older than the applied edit, the message is
+                // deleted, or it is not here and the edit is held for it —
+                // a held edit is announced with its message
+                // (`applied_edit_event`). Nothing to tell now, as for a read
+                // receipt that marked nothing.
+                Ok(0) => debug!("edit changed no row"),
                 Ok(count) => emit(
                     tx,
                     NodeEvent::EditApplied {

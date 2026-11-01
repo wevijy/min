@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use min_node::config::Config;
 use min_node::{NodeCommand, NodeEvent};
+use min_sim::trace::{PktCtx, PktOutcome, TraceEvent, TraceRecord};
 use min_sim::{
     spawn_scenario, KnownPeer, LinkModel, LossModel, MtuPolicy, NodeId, Scenario, ScheduledAction,
     ScheduledEvent, SimRun, SpawnArgs, Topology, Workload,
@@ -189,6 +190,8 @@ async fn receipt_ms(arm: Arm) -> Option<u64> {
         let row = store.known_dest_get(writer).expect("read").expect("row");
         assert_eq!(row.hops, min_node::pq_bundle_session::NO_PATH_HOPS);
     }
+    let (trace_tx, mut trace_rx) = tokio::sync::mpsc::unbounded_channel::<TraceRecord>();
+    run.set_trace(trace_tx);
     run.nodes[READER.0 as usize]
         .cmd_tx
         .send(NodeCommand::SendReadReceipt {
@@ -214,21 +217,45 @@ async fn receipt_ms(arm: Arm) -> Option<u64> {
     )
     .await;
     // The cost side: the owed cursor goes once. Two more cards of the
-    // writer reach the reader inside this window.
+    // writer reach the reader inside this window. A second copy marks
+    // nothing and so tells the writer's UI nothing (TASK-541): it is
+    // counted on the wire, as LXMF from the reader that reached the writer.
     if let Some((at_ms, _)) = applied {
         let window_ms = 25_000;
-        let again = wait_for(&mut run, at_ms + window_ms, |node, ev| match ev {
-            NodeEvent::ReadReceiptApplied { .. } if node == WRITER => Some(()),
-            _ => None,
-        })
-        .await;
-        assert!(again.is_none(), "{arm:?}: the receipt went twice");
+        wait_for(&mut run, at_ms + window_ms, |_, _| None::<()>).await;
     }
     run.shutdown().await;
+    let receipts_delivered = receipts_on_the_wire(&mut trace_rx);
     applied.map(|(at_ms, count)| {
         assert_eq!(count, 1, "{arm:?}: the receipt marked the writer's text");
+        // Exactly 1: the receipt that was applied is one of them (the
+        // instrument sees it), and a second one is the receipt going twice.
+        assert_eq!(
+            receipts_delivered, 1,
+            "{arm:?}: LXMF packets from the reader that reached the writer"
+        );
         at_ms - from_ms
     })
+}
+
+/// LXMF packets from the reader that reached the writer, from the trace.
+fn receipts_on_the_wire(trace_rx: &mut tokio::sync::mpsc::UnboundedReceiver<TraceRecord>) -> u64 {
+    let mut delivered = 0;
+    while let Ok(rec) = trace_rx.try_recv() {
+        if let TraceEvent::Pkt {
+            from,
+            to,
+            outcome: PktOutcome::Ok,
+            ctx: Some(PktCtx::Lxmf),
+            ..
+        } = rec.event
+        {
+            if from == READER.0 && to == WRITER.0 {
+                delivered += 1;
+            }
+        }
+    }
+    delivered
 }
 
 #[tokio::test(start_paused = true)]
