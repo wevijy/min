@@ -3,6 +3,8 @@ package org.min.android.ui.settings
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -10,6 +12,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.min.android.R
+import org.min.android.ui.theme.MinDimens
 import org.min.android.ui.theme.MinTheme
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -27,5 +30,14 @@ class DeleteButtonLabelTest {
         compose.setContent { MinTheme { DeleteButton(onClick = {}) } }
         compose.onNodeWithContentDescription(label).assertHasClickAction()
         compose.onAllNodesWithText("✕").assertCountEquals(0)
+    }
+
+    @Test
+    fun delete_button_is_a_full_touch_target() {
+        val label = RuntimeEnvironment.getApplication().getString(R.string.net_node_delete_cd)
+        compose.setContent { MinTheme { DeleteButton(onClick = {}) } }
+        compose.onNodeWithContentDescription(label)
+            .assertWidthIsAtLeast(MinDimens.touchTarget)
+            .assertHeightIsAtLeast(MinDimens.touchTarget)
     }
 }

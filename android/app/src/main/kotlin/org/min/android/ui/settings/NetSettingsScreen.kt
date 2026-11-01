@@ -454,7 +454,7 @@ internal fun DeleteButton(onClick: () -> Unit) {
     val label = stringResource(R.string.net_node_delete_cd)
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(MinDimens.touchTarget)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
