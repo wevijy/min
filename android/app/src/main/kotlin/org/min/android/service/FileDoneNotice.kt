@@ -19,7 +19,8 @@ import uniffi.min_ffi.NodeEvent
  * sender's name only at a level that shows names and with the app lock off,
  * and never the file's name or what it holds — "File downloaded", as the
  * "name and text" level labels a file message "File". A muted or blocked
- * contact's file says nothing, as its messages do.
+ * contact's file says nothing, as its messages do, and at the "Nothing"
+ * level no file is told at all (TASK-540).
  *
  * `FileTransfer` names only the file, so the sender comes from the
  * `LxmfReceived` that offered it, seen by this process (the service hears
@@ -63,6 +64,8 @@ internal class FileDoneNotice(
         // In front, the chat's bubble shows the file.
         if (status != FileTransferStatus.Done || !backgrounded) return
         if (sender != null && silenced(sender)) return
+        // TASK-540, decided 2026-11-01: "Nothing" means no file notice at all.
+        if (level() == NotificationContent.NOTHING) return
         done[sender] = (done[sender] ?: 0) + 1
         post()
     }

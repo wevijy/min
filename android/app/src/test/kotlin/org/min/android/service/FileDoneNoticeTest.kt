@@ -93,14 +93,27 @@ class FileDoneNoticeTest {
 
     @Test
     fun the_name_follows_the_privacy_level_and_the_lock() {
-        for ((level, lock) in listOf(NotificationContent.NOTHING to false, NotificationContent.NAME_AND_TEXT to true)) {
-            nm.cancelAll()
-            val files = notice(level, lock)
-            files.onEvent(offer(), backgrounded = true)
-            files.onEvent(done(), backgrounded = true)
-            assertEquals("$level lock=$lock", listOf("Min", app.getString(R.string.notif_file_done)), shown()?.texts())
-        }
+        val locked = notice(NotificationContent.NAME_AND_TEXT, lockOn = true)
+        locked.onEvent(offer(), backgrounded = true)
+        locked.onEvent(done(), backgrounded = true)
+        assertEquals(listOf("Min", app.getString(R.string.notif_file_done)), shown()?.texts())
         nm.cancelAll()
+        val named = notice(NotificationContent.NAME)
+        named.onEvent(offer(), backgrounded = true)
+        named.onEvent(done(), backgrounded = true)
+        assertEquals("Anna", shown()?.texts()?.first())
+    }
+
+    /**
+     * TASK-540, decided 2026-11-01: at the "Nothing" level a finished file
+     * shows no notification at all. Control: the same scene at "Name" does.
+     */
+    @Test
+    fun at_level_nothing_a_finished_file_shows_nothing() {
+        val quiet = notice(NotificationContent.NOTHING)
+        quiet.onEvent(offer(), backgrounded = true)
+        quiet.onEvent(done(), backgrounded = true)
+        assertEquals(null, shown())
         val named = notice(NotificationContent.NAME)
         named.onEvent(offer(), backgrounded = true)
         named.onEvent(done(), backgrounded = true)
