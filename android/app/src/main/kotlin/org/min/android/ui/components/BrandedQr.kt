@@ -2,11 +2,19 @@
 package org.min.android.ui.components
 
 import androidx.compose.ui.graphics.toArgb
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.ReaderException
+import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.decoder.Version
 import com.google.zxing.qrcode.encoder.ByteMatrix
 import com.google.zxing.qrcode.encoder.Encoder
+import com.google.zxing.qrcode.encoder.QRCode
 import org.min.android.ui.theme.QrFinder
 import org.min.android.ui.theme.QrInk
 import org.min.android.ui.theme.QrLogoAccent
@@ -30,6 +38,9 @@ import kotlin.math.sqrt
  * around the image is paper and adds it. [level] and [logo] exist for the
  * test's control arms. [version] forces the QR version (zxing's
  * `QR_VERSION` hint); `null` lets the encoder pick the smallest that fits.
+ * [mask] forces the mask pattern (`QR_MASK_PATTERN`, 0 until
+ * [QRCode.NUM_MASK_PATTERNS]); `null` lets the encoder pick the one its
+ * penalty rule scores best.
  */
 internal fun brandedQrPixels(
     content: String,
@@ -37,10 +48,84 @@ internal fun brandedQrPixels(
     level: ErrorCorrectionLevel = ErrorCorrectionLevel.H,
     logo: Boolean = true,
     version: Int? = null,
+    mask: Int? = null,
 ): IntArray {
-    val hints = version?.let { mapOf(EncodeHintType.QR_VERSION to it) }.orEmpty()
+    val hints = buildMap<EncodeHintType, Any> {
+        version?.let { put(EncodeHintType.QR_VERSION, it) }
+        mask?.let { put(EncodeHintType.QR_MASK_PATTERN, it) }
+    }
     return BrandedRaster(Encoder.encode(content, level, hints).matrix, sizePx, logo).pixels()
 }
+
+/**
+ * TASK-524: a frame of a card loop that the scanner can read off this very
+ * raster. The encoder picks the mask by its penalty rule, blind to the logo
+ * plate over the middle; for some frames the mask it picks leaves a raster
+ * zxing cannot decode even clean (host search with the scanner's own reader
+ * on the 545 px raster: 18 of 200 cards of 17 frames had such a frame, and
+ * a card assembles only from all of its frames). So the showing phone reads each frame back with the scanner's
+ * own reader ([scannerReads]) and, when that fails, draws it with the other
+ * masks in turn. The payload, the version and the raster side stay those of
+ * [shape]: the wire and the loop's look do not change, only the mask bits
+ * the reader undoes anyway.
+ *
+ * Whether a raster reads depends on where it falls on the binarizer's
+ * 8-pixel block grid: a read-back on one 20 px margin left frame 16 of
+ * `BrandedQrTest`'s seed-18 card unreadable on the test's 23 px one. So a
+ * frame passes only if it reads at every offset of that grid; a frame no
+ * mask passes at all of them is drawn with the mask that reads at the most
+ * (the encoder's on a tie).
+ * CPU work, up to 9 rasters and 72 decodes a frame: call it off the main thread.
+ */
+internal fun readableFramePixels(content: String, shape: QrLoopShape): IntArray {
+    val chosen = brandedQrPixels(content, shape.sidePx, version = shape.version)
+    var best = chosen
+    var bestReads = scannerReads(chosen, shape, content)
+    for (mask in 0 until QRCode.NUM_MASK_PATTERNS) {
+        if (bestReads == BINARIZER_BLOCK_PX) break
+        val pixels = brandedQrPixels(content, shape.sidePx, version = shape.version, mask = mask)
+        val reads = scannerReads(pixels, shape, content)
+        if (reads > bestReads) {
+            best = pixels
+            bestReads = reads
+        }
+    }
+    return best
+}
+
+/**
+ * At how many of the [BINARIZER_BLOCK_PX] offsets the card scanner's reader
+ * decodes [pixels] to [content]: what `DefaultDecoderFactory(listOf(QR_CODE))`
+ * of `CardScanner` builds — `MultiFormatReader` limited to QR, no
+ * `TRY_HARDER`, `HybridBinarizer` — over the raster on a quiet zone of
+ * paper, as the card box draws it, the zone widened by each offset in turn.
+ */
+private fun scannerReads(pixels: IntArray, shape: QrLoopShape, content: String): Int =
+    (0 until BINARIZER_BLOCK_PX).count { offset -> scannerReadsAt(pixels, shape, content, offset) }
+
+private fun scannerReadsAt(pixels: IntArray, shape: QrLoopShape, content: String, offset: Int): Boolean {
+    val modulePx = shape.sidePx / Version.getVersionForNumber(shape.version).dimensionForVersion
+    val margin = QUIET_ZONE_MODULES * modulePx + offset
+    val side = shape.sidePx + 2 * margin
+    val framed = IntArray(side * side) { QrPaper.toArgb() }
+    for (y in 0 until shape.sidePx) {
+        pixels.copyInto(framed, (y + margin) * side + margin, y * shape.sidePx, (y + 1) * shape.sidePx)
+    }
+    val reader = MultiFormatReader().apply {
+        setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
+    }
+    return try {
+        reader.decodeWithState(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(side, side, framed)))).text == content
+    } catch (_: ReaderException) {
+        false
+    }
+}
+
+/** The quiet zone of the QR standard, in modules. */
+private const val QUIET_ZONE_MODULES = 4
+
+/** `HybridBinarizer`'s block side: the grid a raster's position falls on. */
+private const val BINARIZER_BLOCK_PX = 8
 
 /**
  * TASK-414: the shape every frame of one animated QR shares. Each frame on

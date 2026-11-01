@@ -128,6 +128,7 @@ private fun encodeQr(content: String, sizePx: Int): Bitmap {
 private fun brandedQrBitmap(content: String, shape: QrLoopShape): Bitmap {
     val side = shape.sidePx
     return Bitmap.createBitmap(side, side, Bitmap.Config.RGB_565).apply {
-        setPixels(brandedQrPixels(content, side, version = shape.version), 0, side, 0, 0, side, side)
+        // TASK-524: read back with the scanner's reader, another mask if it fails.
+        setPixels(readableFramePixels(content, shape), 0, side, 0, 0, side, side)
     }
 }
