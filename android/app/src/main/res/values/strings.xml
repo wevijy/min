@@ -462,6 +462,8 @@
     <string name="recovery_gate_title">Enter recovery password</string>
     <string name="recovery_gate_hint">This is the recovery password — not the PIN, not the backup phrase. Without it you cannot get in.</string>
     <string name="recovery_wrong">Wrong password</string>
+    <string name="recovery_key_unavailable">Password not saved: this phone\'s key could not be read.</string>
+    <string name="recovery_wrap_failed">Password not saved: encrypting with it failed. Nothing changed — try again.</string>
     <string name="recovery_footer">“Log out” blocks access to the account until this password is entered. The password itself cannot be recovered. Messages are encrypted separately and stay intact.</string>
 
     <!-- IDEXPORT #3 — encrypted backup -->

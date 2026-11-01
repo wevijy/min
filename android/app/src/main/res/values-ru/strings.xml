@@ -465,6 +465,8 @@
     <string name="recovery_gate_title">Введите пароль восстановления</string>
     <string name="recovery_gate_hint">Это пароль восстановления — не PIN и не секретная фраза. Без него вход невозможен.</string>
     <string name="recovery_wrong">Неверный пароль</string>
+    <string name="recovery_key_unavailable">Пароль не сохранён: не удалось прочитать ключ этого телефона.</string>
+    <string name="recovery_wrap_failed">Пароль не сохранён: шифрование не удалось. Ничего не изменилось — попробуйте ещё раз.</string>
     <string name="recovery_footer">«Выйти» закрывает доступ к аккаунту до ввода этого пароля. Восстановления самого пароля нет. Сообщения зашифрованы отдельно и сохранятся.</string>
 
     <!-- IDEXPORT #3 — зашифрованный backup -->
