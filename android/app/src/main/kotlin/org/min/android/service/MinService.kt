@@ -103,6 +103,16 @@ class MinService : Service() {
     private val peers = LivePeers()
     private val missed = MissedTracker()
 
+    // TASK-527: a file pulled whole while Min is in the background.
+    private val fileDone = FileDoneNotice(
+        this,
+        FILE_NOTIF_ID,
+        level = { MinApp.from(this).notificationContent },
+        lockOn = { appLock.isEnabled() },
+        silenced = { contacts.isMuted(it) || contacts.isBlocked(it) },
+        nameOf = ::missedName,
+    )
+
     // Step 6 S4: BLE radio (Kotlin GATT central+peripheral). Lives while the
     // node is in BLE mode; teardown in shutdown() BEFORE nodeApi.stop().
     private var bleRadio: BleRadioManager? = null
@@ -567,6 +577,9 @@ class MinService : Service() {
         Timber.i("MinService created")
         nodeApi = MinApp.from(this).nodeApi
         MinNotifications.ensureChannels(this)
+        // TASK-531: a messages notification from a dead process may hold the
+        // text of a message gone since; this tracker never counted it.
+        MissedOrphan.clearOnStart(this, MSGR_NOTIF_ID)
         val idle = notice()
         ServiceCompat.startForeground(
             this,
@@ -578,6 +591,8 @@ class MinService : Service() {
         eventsJob = scope.launch { superviseEvents() }
         scope.launch { observeForegroundClear() }
         scope.launch { pushPowerStateLoop() }
+        // TASK-534: a radio the system refused redraws the shade at once.
+        scope.launch { BleRadioHealth.failed.collect { updateNotification() } }
         registerNetworkChangePush()
         // A protected system broadcast: only the system sends it, so the
         // receiver is exported. Below API 33 NOT_EXPORTED guards it with an
@@ -690,7 +705,7 @@ class MinService : Service() {
             tcp = if (app.tcpOn) app.activeNodes.size else 0,
             up = transportUp,
             radio = bleRadio != null,
-            blocker = bleBlocker(this),
+            blocker = bleBlockerNow(this),
             batteryExempt = isBatteryExempt(this),
             links = peers.flow.value,
         )
@@ -709,6 +724,7 @@ class MinService : Service() {
             if (b != null) {
                 missed.reset()
                 getSystemService(NotificationManager::class.java).cancel(MSGR_NOTIF_ID)
+                fileDone.clear()
             }
         }
     }
@@ -765,6 +781,8 @@ class MinService : Service() {
             // TASK-505: a message erased "for everyone" leaves the notification too;
             // TASK-520: so does one its disappearing timer erased.
             MissedSource.deletedOf(ev)?.let { (key, ts) -> if (missed.forget(key, ts)) postMissed(quiet = true) }
+            // TASK-527: a file pulled whole while Min is in the background is told.
+            fileDone.onEvent(ev, AppContainer.binder.value == null)
             updateNotification()
             eventFanout.emit(ev)
         }
@@ -1140,7 +1158,7 @@ class MinService : Service() {
         return ServiceNotice(
             serviceNoticeTitle(this, anyOn),
             serviceNoticeLine(this, anyOn, shadeRefusal, reconnecting, peers.size),
-            shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlocker(this) else null),
+            shadeButtons(app.wifiOn, bleOn, if (bleOn) bleBlockerNow(this) else null),
         )
     }
 
@@ -1318,6 +1336,7 @@ class MinService : Service() {
             else -> StartKind.REAPPLY
         }
         private const val MSGR_NOTIF_ID = 2
+        private const val FILE_NOTIF_ID = 3
         private const val ASPECT = "delivery"
         private const val DEFAULT_LISTEN = "0.0.0.0:4242"
         const val ACTION_START_LISTEN = "org.min.android.START_LISTEN"

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.min.android.service
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import androidx.core.app.NotificationCompat
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.min.android.MainSourceTree
+import org.min.android.R
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import uniffi.min_ffi.Attachment
+import uniffi.min_ffi.FileTransferStatus
+import uniffi.min_ffi.NodeEvent
+
+/**
+ * TASK-527: a file the node pulls whole while Min is in the background
+ * (TASK-484: under the lock too) tells the person so; the notification
+ * names the sender by the "Privacy" level and never the file.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class FileDoneNoticeTest {
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val nm = app.getSystemService(NotificationManager::class.java)
+
+    @Before
+    fun channels() = MinNotifications.ensureChannels(app)
+
+    private fun notice(
+        level: NotificationContent = NotificationContent.NAME_AND_TEXT,
+        lockOn: Boolean = false,
+        silenced: (String) -> Boolean = { false },
+    ) = FileDoneNotice(app, ID, { level }, { lockOn }, silenced) { if (it == SRC) "Anna" else it.take(8) }
+
+    private fun offer(fileId: String = FILE) = NodeEvent.LxmfReceived(
+        sourceHashHex = SRC,
+        timestampUnix = 1.0e9,
+        title = "",
+        content = "",
+        verified = true,
+        replyQuote = null,
+        replyTo = null,
+        image = null,
+        files = emptyList<Attachment>(),
+        resourceRhashHex = null,
+        viaRelay = false,
+        fileIdHex = fileId,
+        fileName = FILE_NAME,
+        voice = false,
+        receivedAtMs = 0L,
+    )
+
+    private fun done(fileId: String = FILE) = NodeEvent.FileTransfer(fileId, FileTransferStatus.Done)
+
+    private fun shown(): Notification? = nm.activeNotifications.singleOrNull { it.id == ID }?.notification
+
+    private fun Notification.texts(): List<String> =
+        listOf(NotificationCompat.EXTRA_TITLE, NotificationCompat.EXTRA_TEXT, NotificationCompat.EXTRA_BIG_TEXT)
+            .mapNotNull { extras.getCharSequence(it)?.toString() } + listOfNotNull(tickerText?.toString())
+
+    @Test
+    fun a_file_finished_in_background_is_notified() {
+        val files = notice()
+        // The message came while Min was open; the pull ends after it went to the background.
+        files.onEvent(offer(), backgrounded = false)
+        assertEquals("control: an offer alone posts nothing", null, shown())
+
+        files.onEvent(done(), backgrounded = true)
+
+        val n = shown()
+        assertTrue("a file pulled in the background is told", n != null)
+        assertEquals(MinNotifications.MESSAGES_CHANNEL, n!!.channelId)
+        assertEquals(listOf("Anna", app.getString(R.string.notif_file_done)), n.texts())
+        assertTrue("never the file's name: ${n.texts()}", n.texts().none { "passport" in it })
+
+        // The service feeds it every event, with whether Min is in the
+        // background, and takes it down when Min comes to the front.
+        val service = MainSourceTree.file("service/MinService.kt").readText()
+        val sites = mapOf(
+            "feed" to Regex("""fileDone\.onEvent\(ev, AppContainer\.binder\.value == null\)"""),
+            "clear" to Regex("""fileDone\.clear\(\)"""),
+        )
+        assertEquals(mapOf("feed" to 1, "clear" to 1), sites.mapValues { (_, re) -> re.findAll(service).count() })
+    }
+
+    @Test
+    fun the_name_follows_the_privacy_level_and_the_lock() {
+        for ((level, lock) in listOf(NotificationContent.NOTHING to false, NotificationContent.NAME_AND_TEXT to true)) {
+            nm.cancelAll()
+            val files = notice(level, lock)
+            files.onEvent(offer(), backgrounded = true)
+            files.onEvent(done(), backgrounded = true)
+            assertEquals("$level lock=$lock", listOf("Min", app.getString(R.string.notif_file_done)), shown()?.texts())
+        }
+        nm.cancelAll()
+        val named = notice(NotificationContent.NAME)
+        named.onEvent(offer(), backgrounded = true)
+        named.onEvent(done(), backgrounded = true)
+        assertEquals("Anna", shown()?.texts()?.first())
+    }
+
+    @Test
+    fun no_notice_in_the_foreground_for_a_muted_chat_or_before_the_end() {
+        val files = notice(silenced = { it == SRC })
+        files.onEvent(offer(), backgrounded = true)
+        files.onEvent(NodeEvent.FileTransfer(FILE, FileTransferStatus.Queued(0uL, 10uL)), backgrounded = true)
+        files.onEvent(done(), backgrounded = true)
+        assertEquals("muted", null, shown())
+
+        val open = notice()
+        open.onEvent(offer(OTHER), backgrounded = false)
+        open.onEvent(done(OTHER), backgrounded = false)
+        assertEquals("Min is open: the bubble shows it", null, shown())
+    }
+
+    @Test
+    fun several_files_are_counted_and_a_sender_unknown_to_this_process_is_not_named() {
+        val files = notice()
+        files.onEvent(offer(), backgrounded = true)
+        files.onEvent(done(), backgrounded = true)
+        // Offered in an earlier life of the process: the sender is not known here.
+        files.onEvent(done(OTHER), backgrounded = true)
+        assertEquals(listOf("Min", app.getString(R.string.notif_files_done, 2)), shown()?.texts())
+
+        files.clear()
+        assertEquals("Min came to the front", null, shown())
+    }
+
+    private companion object {
+        const val ID = 3
+        const val SRC = "00112233445566778899aabbccddeeff"
+        const val FILE = "0f0e0d0c0b0a09080706050403020100"
+        const val OTHER = "ffeeddccbbaa99887766554433221100"
+        const val FILE_NAME = "passport-scan.pdf"
+    }
+}

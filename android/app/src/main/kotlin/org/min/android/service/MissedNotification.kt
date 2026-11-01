@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.min.android.service
 
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import org.min.android.MainActivity
 import org.min.android.R
 import uniffi.min_ffi.NodeEvent
 
@@ -110,5 +114,43 @@ object MissedNotificationText {
         MissedPreview.Voice -> context.getString(R.string.notif_preview_voice)
         MissedPreview.Photo -> context.getString(R.string.notif_preview_photo)
         MissedPreview.File -> context.getString(R.string.notif_preview_file)
+    }
+}
+
+/**
+ * TASK-531: the missed-messages notification a dead process left behind.
+ * Android keeps a posted notification when the process dies, but the
+ * [MissedTracker] that could take a message's text out of it
+ * ([MissedTracker.forget]) dies with the process. A message that expired
+ * (its `MessageExpired` was lost with the process, or arrived to a fresh
+ * tracker that never counted it) or was erased meanwhile kept its text in
+ * the shade until Min was opened.
+ *
+ * Nothing says which of its messages are still there: the tracker kept no
+ * record outside memory, and the notification's own extras are readable by
+ * notification listeners, so they carry no chat keys. So the start keeps
+ * only the signal — "New messages", with neither who nor what nor how many —
+ * and rewrites it without a second alert.
+ */
+internal object MissedOrphan {
+    fun clearOnStart(context: Context, notificationId: Int) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.activeNotifications.none { it.id == notificationId }) return
+        val open = Intent(context, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        val tap = PendingIntent.getActivity(
+            context,
+            0,
+            open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notice = MinNotifications.messagesBuilder(context)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notif_missed_unknown))
+            .setContentIntent(tap)
+            .setOnlyAlertOnce(true)
+            .build()
+        manager.notify(notificationId, notice)
     }
 }

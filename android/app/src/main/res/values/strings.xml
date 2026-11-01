@@ -250,6 +250,11 @@
     <!-- TASK-428: notification texts by the "Privacy" level; nothing of the message by default -->
     <string name="notif_new_message">New message</string>
     <string name="notif_new_messages">New messages: %1$d</string>
+    <!-- TASK-531: a notification a dead process left behind: neither who nor what, nor how many -->
+    <string name="notif_missed_unknown">New messages</string>
+    <!-- TASK-527: a file pulled whole while Min was in the background; never its name -->
+    <string name="notif_file_done">File downloaded</string>
+    <string name="notif_files_done">Files downloaded: %1$d</string>
     <!-- TASK-428: "name: last message" line of the name-and-text level -->
     <string name="notif_line_text">%1$s: %2$s</string>
     <string name="notif_preview_voice">Voice message</string>

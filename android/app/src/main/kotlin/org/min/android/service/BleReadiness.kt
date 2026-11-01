@@ -87,6 +87,15 @@ fun withRadioFailure(blocker: BleBlocker?, radioFailed: Boolean): BleBlocker? =
     blocker ?: BleBlocker.RADIO_FAILED.takeIf { radioFailed }
 
 /**
+ * TASK-534: what stops the radio now, the system's causes ([bleBlocker]) and
+ * then the radio's own refusal ([BleRadioHealth]). The shade and the diag
+ * line read this, as the screens read [withRadioFailure], so a refused radio
+ * reads "not working" everywhere and not only on Nearby and Network.
+ */
+fun bleBlockerNow(context: Context): BleBlocker? =
+    withRadioFailure(bleBlocker(context), BleRadioHealth.failed.value)
+
+/**
  * The runtime permissions BLE needs on [sdk]: SCAN, ADVERTISE and CONNECT on
  * Android 12+, FINE_LOCATION before it (a pre-12 scan goes through location;
  * the manifest caps that permission at API 30).

@@ -2,6 +2,8 @@
 package org.min.android.service
 
 import android.app.PendingIntent
+import android.bluetooth.BluetoothManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.widget.FrameLayout
@@ -11,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.min.android.MainSourceTree
 import org.min.android.R
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -174,5 +177,43 @@ class ShadeTransportTest {
             serviceNoticeLine(context, anyOn = false, ShadeOutcome.WIFI_FAILED, reconnecting = false, peers = 0),
         )
         assertEquals("Min работает", serviceNoticeTitle(context, anyOn = true))
+    }
+
+    /**
+     * TASK-534: a radio the system refused ([BleRadioHealth]) reads "not
+     * working" in the shade and in the diag line, as it does on Nearby and
+     * Network. Both read [bleBlockerNow]; the service redraws the shade when
+     * the flag moves. The service half is source text: [MinService.notice]
+     * and the diag state are private and need a running node.
+     */
+    @Test
+    @Config(sdk = [35])
+    fun a_failed_ble_radio_is_shown_in_the_shade() {
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        shadowOf(manager.adapter).setEnabled(true)
+        shadowOf(context).grantPermissions(*blePermissions(35))
+        try {
+            assertEquals("control: a healthy radio is not blocked", null, bleBlockerNow(context))
+            BleRadioHealth.refused()
+            val ble = shadeButtons(wifiOn = true, bleOn = true, bleBlocker = bleBlockerNow(context))[1]
+            assertEquals(R.string.nearby_pill_down, ble.state)
+            assertEquals(R.drawable.ic_shade_ble_down, ble.icon)
+            assertEquals(ShadeTap.FixBle(BleBlocker.RADIO_FAILED), ble.tap)
+
+            val service = MainSourceTree.file("service/MinService.kt").readText()
+            val sites = mapOf(
+                "shade" to Regex("""shadeButtons\([^\n]*bleBlockerNow\(this\)"""),
+                "diag" to Regex("""blocker = bleBlockerNow\(this\)"""),
+                "redraw" to Regex("""BleRadioHealth\.failed\.collect \{ updateNotification\(\) \}"""),
+                "system-only reads (must be none)" to Regex("""\bbleBlocker\(this\)"""),
+            )
+            val counts = sites.mapValues { (_, re) -> re.findAll(service).count() }
+            assertEquals(
+                mapOf("shade" to 1, "diag" to 1, "redraw" to 1, "system-only reads (must be none)" to 0),
+                counts,
+            )
+        } finally {
+            BleRadioHealth.started()
+        }
     }
 }

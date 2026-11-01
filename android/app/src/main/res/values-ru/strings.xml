@@ -252,6 +252,11 @@
     <!-- TASK-428: тексты уведомления по уровню «Приватности»; по умолчанию ничего из сообщения -->
     <string name="notif_new_message">Новое сообщение</string>
     <string name="notif_new_messages">Новые сообщения: %1$d</string>
+    <!-- TASK-531: a notification a dead process left behind: neither who nor what, nor how many -->
+    <string name="notif_missed_unknown">Новые сообщения</string>
+    <!-- TASK-527: a file pulled whole while Min was in the background; never its name -->
+    <string name="notif_file_done">Файл скачан</string>
+    <string name="notif_files_done">Скачано файлов: %1$d</string>
     <!-- TASK-428: строка «имя: последнее сообщение» уровня «Имя и текст» -->
     <string name="notif_line_text">%1$s: %2$s</string>
     <string name="notif_preview_voice">Голосовое сообщение</string>

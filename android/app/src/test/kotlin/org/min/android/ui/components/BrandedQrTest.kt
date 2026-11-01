@@ -2,8 +2,10 @@
 package org.min.android.ui.components
 
 import androidx.compose.ui.graphics.toArgb
+import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
@@ -60,6 +62,21 @@ class BrandedQrTest {
     private fun read(pixels: IntArray, rasterSide: Int = size): String =
         QRCodeReader().decode(paperBitmap(pixels, rasterSide), mapOf(DecodeHintType.TRY_HARDER to true)).text
 
+    /**
+     * TASK-524: what the card scanner reads — `CardScanner`'s
+     * `DefaultDecoderFactory(listOf(QR_CODE))` builds a `MultiFormatReader`
+     * limited to QR over a `HybridBinarizer`, without `TRY_HARDER` (seen in
+     * the 4.3.0 bytecode); `null` when it reads nothing. Kept apart from the
+     * app's own read-back, with this test's paper margin, so the two do not
+     * share a mistake.
+     */
+    private fun scannerRead(pixels: IntArray, rasterSide: Int): String? = try {
+        val reader = MultiFormatReader().apply { setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))) }
+        reader.decodeWithState(paperBitmap(pixels, rasterSide)).text
+    } catch (_: ReaderException) {
+        null
+    }
+
     /** Modules across the code, as zxing's detector finds them on the raster. */
     private fun modulesOnRaster(pixels: IntArray, rasterSide: Int): Int =
         Detector(paperBitmap(pixels, rasterSide).blackMatrix).detect(mapOf(DecodeHintType.TRY_HARDER to true)).bits.width
@@ -88,6 +105,38 @@ class BrandedQrTest {
     fun every_frame_of_a_card_draws_at_one_version_and_one_width() {
         assertOneShape("largest card", largestCardFrames())
         assertOneShape("short tail", shortTailFrames())
+    }
+
+    /**
+     * TASK-524: a card assembles only from all of its frames, so one frame
+     * the scanner cannot read off a clean raster is a card that never
+     * assembles. Seeds 18 and 34 of the largest card (7058 + 64 random
+     * bytes, `Random(seed)`) each have one: frame 16 and frame 3, at the
+     * encoder's own mask, out of a search over seeds 0..199 that found 18
+     * such cards. The loop draws each frame read back and, failing that,
+     * with another mask; every frame then reads, at the loop's one version
+     * and one width.
+     */
+    @Test
+    fun every_card_frame_decodes_from_its_own_raster() {
+        for (seed in listOf(18, 34)) {
+            val frames = IntroQr.frames(Random(seed).nextBytes(7058 + 64))
+            val shape = qrLoopShape(frames, size)
+            val atEncodersMask = frames.indices.filter { i ->
+                scannerRead(brandedQrPixels(frames[i], shape.sidePx, version = shape.version), shape.sidePx) != frames[i]
+            }
+            assertTrue("control: card $seed has a frame the encoder's mask leaves unreadable", atEncodersMask.isNotEmpty())
+
+            val drawn = frames.map { readableFramePixels(it, shape) }
+            val unread = frames.indices.filter { scannerRead(drawn[it], shape.sidePx) != frames[it] }
+            println("QR_SELF_READ card=$seed unread_at_encoders_mask=$atEncodersMask unread_drawn=$unread")
+            assertEquals("card $seed: frames the scanner cannot read", emptyList<Int>(), unread)
+
+            val modules = drawn.map { modulesOnRaster(it, shape.sidePx) }.toSet()
+            val widths = drawn.map { drawnWidth(it, shape.sidePx) }.toSet()
+            assertEquals("card $seed: modules per frame", setOf(VERSION_23_MODULES), modules)
+            assertEquals("card $seed: drawn width per frame", setOf(shape.sidePx), widths)
+        }
     }
 
     @Test
@@ -150,5 +199,10 @@ class BrandedQrTest {
         }
         println("LEVEL_L_BROKEN_BY_LOGO $broken of ${frames.size}")
         assertTrue("level L read through the logo on every frame — the logo erases nothing", broken > 0)
+    }
+
+    private companion object {
+        /** Modules across a version 23 code, the version the largest card's loop shares. */
+        const val VERSION_23_MODULES = 109
     }
 }
